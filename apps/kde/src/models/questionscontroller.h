@@ -123,6 +123,12 @@ public:
     Q_INVOKABLE void showInTerminal();
     /// Sends an answer to Core, then types what Core says, into this agent's terminal only.
     void answerAgent(const QJsonObject &answer, const QString &id);
+    // A message that Core wrote for an agent ("Send to agent" of a pull request) takes the way of an answer: the
+    // terminal is the one at the click, and nothing else is typed for that agent meanwhile.
+    /// The terminal that would be typed into now; 0 when there is none or something is already on its way.
+    quint64 reserve(const QString &id);
+    /// Types Core's steps (none: nothing to type) and frees the agent; `done` gets a sentence when it was not typed.
+    void typeSteps(const QString &id, quint64 terminal, const QList<TerminalStep> &steps, std::function<void(const QString &)> done);
     /// Enter, `y` or a digit was pressed in this agent's terminal: Core cannot see that a permission or a plan was
     /// answered there.
     Q_INVOKABLE void ownerAnsweredInTerminal(const QString &id);
@@ -150,6 +156,7 @@ private:
         bool pasted = false, waited = false;
         QString dialog, command; // to be seen on the screen before anything is sent
         qint64 deadline = 0, dialogDeadline = 0;
+        std::function<void(const QString &)> done; // set for a message that answers no question
     };
     void setOpen(bool open, bool byOwner = true);
     void refresh();

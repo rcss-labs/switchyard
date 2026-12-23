@@ -4050,6 +4050,55 @@ private slots:
     }
 
 
+    // ---- follow the pull request (0.1.11, section 17) ----
+
+    void thePullRequestPanelShowsAFailedCheckAndMergesOnlyAfterAsking()
+    {
+        Harness s;
+        s.daemon.seedPulls();
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "");
+        QTRY_VERIFY(shown(s, "panelButton-pull"));
+        QCOMPARE(s.daemon.pullGets, 0); // not asked while the panel is not shown
+        click(s, "panelButton-pull");
+        s.settle(400);
+        QTRY_VERIFY(shown(s, "pullCheck_c1"));
+        QCOMPARE(s.itemNamed("pullTitle")->property("text").toString(), QString("Send large files in parts"));
+        click(s, "pullCheck_c1");
+        QTRY_VERIFY(shown(s, "pullLog_c1"));
+        QVERIFY(s.itemNamed("pullLog_c1")->property("text").toString().contains("unused variable"));
+        QVERIFY(!s.itemNamed("pullMerge")->isEnabled()); // GitHub does not allow it yet
+        s.shot("pull-failed");
+        QJsonObject pull = s.daemon.pulls.value("s3");
+        pull.insert("merge_state", "ready");
+        pull.insert("fetched_at", "2026-12-23T10:30:00Z");
+        pull.insert("checks", QJsonArray{QJsonObject{{"id", "c1"}, {"name", "Lint"}, {"state", "passed"}, {"duration_seconds", 41}},
+                                         QJsonObject{{"id", "c2"}, {"name", "Unit tests"}, {"state", "passed"}, {"duration_seconds", 130}}});
+        pull.remove("threads");
+        s.daemon.pulls["s3"] = pull;
+        s.daemon.pushPull("s3");
+        QTRY_VERIFY(s.itemNamed("pullMerge")->isEnabled());
+        s.shot("pull-ready");
+        click(s, "pullMerge");
+        auto *dialog = s.window->quickWidget()->rootObject()->findChild<QObject *>("mergeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(s.daemon.pullCalls.isEmpty()); // asked first
+        QVERIFY(s.itemNamed("mergeQuestion")->property("text").toString().contains("Merge fix/agent-image into main?"));
+        s.settle(600);
+        s.shot("pull-confirm");
+        click(s, "mergeButtonsAccept");
+        QTRY_COMPARE(s.daemon.pullCalls.size(), 1);
+        QCOMPARE(s.daemon.pullCalls.first().value("head_sha").toString(), QString("a1b2c3d4"));
+        QCOMPARE(s.daemon.pullCalls.first().value("method").toString(), QString("squash"));
+        QTRY_VERIFY(shown(s, "pullFinish"));
+        const int asked = s.daemon.pullGets;
+        click(s, "panelClose");
+        s.settle(600);
+        QCOMPARE(s.daemon.pullGets, asked);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     // ---- templates (0.1.10, section 12) ----
 
     void aTemplateFillsTheFormAndStartWaitsForItsBlanks()

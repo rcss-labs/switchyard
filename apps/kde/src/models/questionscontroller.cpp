@@ -515,6 +515,11 @@ void QuestionsController::typeNext(std::shared_ptr<Typing> typing)
 
 void QuestionsController::typed(std::shared_ptr<Typing> typing, const QString &problem)
 {
+    if (typing->done) {
+        m_busy.remove(typing->id);
+        refresh();
+        return typing->done(problem);
+    }
     if (!problem.isEmpty()) {
         ended(typing->id, typing->key, {ready, {}});
         report(problem, typing->id, typing->key, typing->answer);
@@ -525,6 +530,25 @@ void QuestionsController::typed(std::shared_ptr<Typing> typing, const QString &p
     const auto a = ask(typing->id);
     const bool over = m_withdrawn.remove(typing->id) || typing->questionId.isEmpty() || !a || a->key != typing->key;
     ended(typing->id, typing->key, {over ? ready : QStringLiteral("sent"), {}});
+}
+
+quint64 QuestionsController::reserve(const QString &id)
+{
+    const quint64 terminal = m_terminals && !m_busy.contains(id) ? m_terminals->typable(id) : 0;
+    if (terminal == 0) return 0;
+    m_busy.insert(id);
+    refresh();
+    return terminal;
+}
+
+void QuestionsController::typeSteps(const QString &id, quint64 terminal, const QList<TerminalStep> &steps, std::function<void(const QString &)> done)
+{
+    auto typing = std::make_shared<Typing>();
+    typing->id = id;
+    typing->terminal = terminal;
+    typing->steps = steps;
+    typing->done = std::move(done);
+    typeNext(typing);
 }
 
 void QuestionsController::ownerAnsweredInTerminal(const QString &id)

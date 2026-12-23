@@ -35,7 +35,8 @@ enum class TerminalStatus { None, Wanted, Live, Elsewhere };
 enum class HostStatus { Connected, Connecting, Disconnected, NeedsUpdate };
 enum class NoteKind { Plan, Decision, Summary };
 enum class RuleScope { Global, Repo, Folder };
-enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, UpdateAvailable, WaitingOnYou, ConnectorRefused };
+enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, UpdateAvailable, WaitingOnYou, ConnectorRefused,
+                        PullRequestChecks, PullRequestReview, PullRequestReady, PullRequestMerged };
 enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
 SY_WIRE_ENUM(SourceKind, "jira", "github", "slack")
@@ -48,7 +49,8 @@ SY_WIRE_ENUM(HostStatus, "connected", "connecting", "disconnected", "needs_updat
 SY_WIRE_ENUM(NoteKind, "plan", "decision", "summary")
 SY_WIRE_ENUM(RuleScope, "global", "repo", "folder")
 SY_WIRE_ENUM(NoticeKind, "agent_finished", "agent_failed", "credential_unavailable",
-             "update_available", "waiting_on_you", "connector_refused")
+             "update_available", "waiting_on_you", "connector_refused",
+             "pull_request_checks", "pull_request_review", "pull_request_ready", "pull_request_merged")
 SY_WIRE_ENUM(UpdatePhase, "idle", "checking", "downloading", "installing")
 SY_WIRE_ENUM(SuggestConfidence, "high", "medium", "low", "none")
 
@@ -464,7 +466,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged
@@ -475,6 +477,7 @@ struct Event {
     QString connector;              // a connector_refused notice; an older Core sends none
     QString questionId;             // a waiting_on_you notice while a question is open
     UpdateStatus update; // UpdateChanged
+    QJsonObject data;    // PullRequestChanged (`PullView`), SearchIndexChanged (`SearchStatus`)
     static std::optional<Event> fromJson(const QJsonObject &o);
 };
 

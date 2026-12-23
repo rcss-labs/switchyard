@@ -14,7 +14,10 @@ Item {
 
     /// What the strip offers, top to bottom. A new panel is one entry here; `fills` adds a button that widens it to
     /// the whole terminal area.
-    readonly property var panels: [
+    readonly property bool hasPull: app.pulls.revision >= 0 && app.pulls.has(agent.id || "")
+    readonly property var panels: basePanels.concat(hasPull ? [{ name: "pull", title: "Pull request", icon: "vcs-merge-request", width: Kirigami.Units.gridUnit * 30, content: pullPanel, fills: true }] : [])
+    Component { id: pullPanel; PullTab { agent: page.agent; onFinishRequested: { app.closePanel(); page.finish() } } }
+    readonly property var basePanels: [
         { name: "brief", title: "Brief", icon: "view-list-text", width: Kirigami.Units.gridUnit * 24, content: briefPanel },
         { name: "diff", title: "Diff", icon: "vcs-diff", width: Kirigami.Units.gridUnit * 40, content: diffPanel },
         { name: "rules", title: "Rules", icon: "format-list-unordered", width: Kirigami.Units.gridUnit * 24, content: rulesPanel },

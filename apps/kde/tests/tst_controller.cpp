@@ -1602,6 +1602,185 @@ private slots:
         QVERIFY(!env.controller.templates()->supported());
     }
 
+    void aPullRequestIsAskedAboutOnlyWhileItsPanelIsShown()
+    {
+        Env env;
+        env.daemon.seedPulls();
+        QVERIFY(env.connected());
+        PullsController *pulls = env.controller.pulls();
+        QTRY_VERIFY(pulls->supported());
+        QVERIFY(pulls->has("s3"));
+        QVERIFY(!pulls->has("s1"));
+        QCOMPARE(env.daemon.pullGets, 0);
+        pulls->setPollInterval(40);
+        pulls->watch("s3");
+        QTRY_VERIFY(env.daemon.pullGets >= 3);
+        QCOMPARE(pulls->card().value("title").toString(), QString("Send large files in parts"));
+        QCOMPARE(pulls->card().value("chipText").toString(), QString("Blocked"));
+        pulls->setShown(false); // the window is away
+        QTest::qWait(100);
+        const int then = env.daemon.pullGets;
+        QTest::qWait(200);
+        QCOMPARE(env.daemon.pullGets, then);
+        pulls->setShown(true);
+        QTRY_VERIFY(env.daemon.pullGets > then);
+        pulls->unwatch("s3");
+        QTest::qWait(100);
+        const int closed = env.daemon.pullGets;
+        QTest::qWait(200);
+        QCOMPARE(env.daemon.pullGets, closed);
+        // What was read earlier does not replace what is shown.
+        pulls->watch("s3");
+        pulls->setPollInterval(30000);
+        QJsonObject old = env.daemon.pulls.value("s3");
+        old.insert("fetched_at", "2026-12-23T09:00:00Z");
+        old.insert("title", "Older");
+        pulls->take({{"session_id", "s3"}, {"pull", old}});
+        QCOMPARE(pulls->card().value("title").toString(), QString("Send large files in parts"));
+        // Its four notices are shown like any other.
+        QSignalSpy notices(&env.controller, &AppController::notify);
+        for (const char *kind : {"pull_request_checks", "pull_request_review", "pull_request_ready", "pull_request_merged"})
+            env.server.pushEvent({{"type", "notice"}, {"data", QJsonObject{{"kind", kind}, {"title", "Jenkins agent image: checks failed"}, {"body", "Lint"}, {"session_id", "s3"}}}});
+        QTRY_COMPARE(notices.count(), 4);
+    }
+
+    void sendingAPullRequestsFailureTypesItIntoTheAgentsTerminal()
+    {
+        struct Terminals : AnswerTerminals {
+            quint64 there = 1;
+            QString typed;
+            quint64 typable(const QString &) const override { return there; }
+            void type(const QString &, const QString &bytes) override { typed += bytes; }
+            QStringList screen(const QString &) const override { return {}; }
+            void showAsked(const QString &, const QString &) override {}
+        } terminals;
+        Env env;
+        env.daemon.seedPulls();
+        QVERIFY(env.connected());
+        env.controller.question()->setTerminals(&terminals);
+        env.controller.question()->setEnterDelay(1);
+        PullsController *pulls = env.controller.pulls();
+        QTRY_VERIFY(pulls->supported());
+        pulls->watch("s3");
+        QTRY_COMPARE(pulls->card().value("checks").toList().size(), 3);
+        pulls->toggleLog("c1");
+        QTRY_VERIFY(pulls->card().value("checks").toList().first().toMap().value("log").toString().contains("unused variable"));
+        pulls->sendMarked(); // nothing marked: all of it
+        pulls->sendMarked(); // a double click
+        QTRY_VERIFY(terminals.typed.endsWith('\r'));
+        QCOMPARE(env.daemon.pullSends.size(), 1);
+        QCOMPARE(env.daemon.pullSends.first().value("all").toBool(), true);
+        QCOMPARE(terminals.typed, pasteInput("Lint failed:\nunused variable") + "\r");
+        QTRY_VERIFY(!pulls->card().value("busy").toBool());
+        pulls->mark("t1", true);
+        QCOMPARE(pulls->card().value("sendLabel").toString(), QString("Send 1 to agent"));
+        pulls->sendMarked();
+        QTRY_COMPARE(env.daemon.pullSends.size(), 2);
+        QCOMPARE(env.daemon.pullSends.last().value("threads").toArray().at(0).toString(), QString("t1"));
+        QVERIFY(env.daemon.pullSends.last().value("checks").toArray().isEmpty());
+        // Without the terminal nothing is asked of Core: its message would have nowhere to go.
+        QTRY_VERIFY(!pulls->card().value("busy").toBool());
+        terminals.there = 0;
+        pulls->sendOne("c1");
+        QVERIFY(pulls->card().value("note").toString().contains("terminal"));
+        QCOMPARE(env.daemon.pullSends.size(), 2);
+        // A merge sends the commit shown; a lost answer says to look first.
+        env.daemon.pullLosesAnswer = true;
+        pulls->merge("squash", "a1b2c3d4");
+        QTRY_VERIFY(pulls->card().value("problem").toString().contains("Look at the pull request"));
+        QCOMPARE(env.daemon.pullCalls.last().value("head_sha").toString(), QString("a1b2c3d4"));
+        QCOMPARE(env.daemon.pullCalls.last().value("method").toString(), QString("squash"));
+        env.controller.question()->setTerminals(nullptr);
+    }
+
+    void aLateSearchAnswerNeverReplacesANewerOne()
+    {
+        Env env;
+        env.daemon.seedSearch();
+        env.daemon.searchDeferred = true;
+        QVERIFY(env.connected());
+        SearchController *search = env.controller.search();
+        QTRY_VERIFY(search->supported());
+        search->setPauseMs(20);
+        search->setWords("nging");
+        search->setWords("nginx");
+        QTRY_COMPARE(env.daemon.searches.size(), 1); // only after the pause
+        search->setWords("multipart");
+        QTRY_COMPARE(env.daemon.searches.size(), 2);
+        const QJsonObject newer = env.daemon.searchResults(env.daemon.searches.last());
+        QVERIFY(env.server.release("search.query", FakeReply::ok(env.daemon.searchResults(env.daemon.searches.first()))));
+        QTest::qWait(100);
+        QVERIFY(!search->answered());
+        QVERIFY(env.server.release("search.query", FakeReply::ok(newer)));
+        QTRY_COMPARE(search->hits().size(), 3);
+        QCOMPARE(search->notSearched(), QString("build-mini"));
+        env.daemon.searchDeferred = false;
+        search->setProject("shop-api");
+        search->setAgent("claude");
+        search->setDays(7);
+        search->setInOutput(true);
+        QTRY_COMPARE(search->hits().size(), 1);
+        const QJsonObject asked = env.daemon.searches.last();
+        QCOMPARE(asked.value("project").toString(), QString("shop-api"));
+        QCOMPARE(asked.value("in_output").toBool(), true);
+        QVERIFY(asked.contains("since"));
+        search->setWords("  ");
+        QTRY_VERIFY(!search->answered());
+        QCOMPARE(env.daemon.searches.last(), asked); // no words, no search
+    }
+
+    void aLongConversationIsReadInPagesAtItsMatches()
+    {
+        Env env;
+        env.daemon.seedSearch();
+        auto &long_ = env.daemon.conversations[2];
+        long_.messages.clear();
+        for (int n = 0; n < 5000; ++n) long_.messages << QPair<QString, QString>{n % 2 ? "agent" : "owner", n == 700 || n == 4200 ? "the multipart <b> part\nsecond line" : "line"};
+        QVERIFY(env.connected());
+        SearchController *search = env.controller.search();
+        QTRY_VERIFY(search->supported());
+        search->setPauseMs(1);
+        search->setWords("multipart");
+        QTRY_VERIFY(search->answered());
+        search->read("k3", 700);
+        QTRY_COMPARE(search->messages()->rowCount(), 100);
+        QCOMPARE(search->current(), 700);
+        QCOMPARE(search->match(), 1);
+        QCOMPARE(search->matchCount(), 2);
+        const int row = search->messages()->rowOf(700);
+        const QString html = search->messages()->index(row, 0).data(MessagesModel::HtmlRole).toString();
+        QVERIFY2(html.contains("&lt;b&gt;") && html.contains("<br>") && html.contains("<b>multipart</b></span>"), qPrintable(html));
+        const int first = search->messages()->firstNumber(), last = search->messages()->lastNumber();
+        search->earlier();
+        QTRY_VERIFY(search->messages()->firstNumber() < first);
+        search->later();
+        QTRY_VERIFY(search->messages()->lastNumber() > last);
+        search->step(1);
+        QTRY_VERIFY(search->messages()->rowOf(4200) >= 0);
+        QCOMPARE(search->current(), 4200);
+        QVERIFY(search->messages()->rowCount() <= 100); // the far page replaces what was there
+        // Core refuses to continue one that an agent has: the reason, and the agent to open.
+        env.daemon.continueRefused = true;
+        search->continueFrom("k3");
+        QTRY_COMPARE(search->conversation().value("sessionId").toString(), QString("s3"));
+        QCOMPARE(search->problem(), QString("An agent has this conversation."));
+        env.daemon.continueRefused = false;
+        search->continueFrom("k1", "/home/sam/IdeaProjects/infra");
+        QTRY_VERIFY(!env.controller.selectedAgentId().isEmpty());
+        QCOMPARE(env.daemon.continues.last().value("folder").toString(), QString("/home/sam/IdeaProjects/infra"));
+    }
+
+    void aCoreWithoutTheCapabilitiesOffersNeitherPullRequestsNorSearch()
+    {
+        Env env(true);
+        env.daemon.seedPulls();
+        QVERIFY(env.connected());
+        QTest::qWait(100);
+        QVERIFY(!env.controller.pulls()->supported());
+        QVERIFY(!env.controller.pulls()->has("s3"));
+        QVERIFY(!env.controller.search()->supported());
+    }
+
     void severalTicketsStartTogetherAndOneThatFailsStaysWithItsReason()
     {
         Env env;
