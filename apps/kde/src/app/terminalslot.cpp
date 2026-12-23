@@ -52,4 +52,6 @@ void registerSwitchyardQmlTypes()
     qmlRegisterType<TerminalSlot>("Switchyard.Native", 1, 0, "TerminalSlot");
     qmlRegisterType<LineGraph>("Switchyard.Native", 1, 0, "LineGraph");
     qmlRegisterType<ArcGauge>("Switchyard.Native", 1, 0, "ArcGauge");
+    qmlRegisterType<WorkerLines>("Switchyard.Native", 1, 0, "WorkerLines");
+    qmlRegisterType<WorkerMark>("Switchyard.Native", 1, 0, "WorkerMark");
 }

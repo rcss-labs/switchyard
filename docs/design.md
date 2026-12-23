@@ -316,7 +316,7 @@ Both apps have the same structure and differ only in platform conventions.
   - **Diff** — changes in the worktree vs base branch
   - **Rules** — effective CLAUDE.md / AGENTS.md
   - **Info** — agent, host, branch, tokens and cost
-  - **Workers** (Mac and GNOME apps) — the agent, its subagents, theirs and its background commands as boxes joined by lines, live (`docs/superpowers/specs/2026-12-23-workers-diagram-design.md`)
+  - **Workers** — the agent, its subagents, theirs and its background commands as boxes joined by lines, live (`docs/superpowers/specs/2026-12-23-workers-diagram-design.md`)
 - **Header** of the focus pane: task title, source link (or "Manual" + Link to ticket…), agent badge, host, state. Scratch agents also show **Graduate to repo…** and **Finish & discard**.
 
 **Terminal first.** The live terminal takes most of the window. Everything else is compressed above it: one header row (key, title, agent, host, state) and a banner of one row only when needed. The branch (or folder) and the source are at the top of Info. Notifications auto-dismiss after a few seconds so they never sit on top of the controls.

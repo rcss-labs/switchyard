@@ -21,6 +21,48 @@ FakeReply sessionReply(const Session &s) { return FakeReply::ok(s.toJson()); }
 FakeReply notFound(const QString &what) { return FakeReply::error(error_code::NotFound, what + " not found"); }
 } // namespace
 
+static QJsonObject demoWorker(const QString &id, const QString &parent, const QString &kind, const QString &title, const QString &state,
+                              const QDateTime &started, const QString &activity = {}, const QString &model = "claude-sonnet-5-6")
+{
+    auto text = [](const QString &v) { return v.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(v); };
+    const bool live = state == "running" || state == "waiting";
+    return {{"id", id}, {"parent", text(parent)}, {"kind", kind}, {"title", title}, {"role", text(kind == "subagent" ? "general-purpose" : QString())},
+            {"model", text(kind == "command" ? QString() : model)}, {"state", state}, {"started_at", formatTime(started)},
+            {"ended_at", live || state == "stopped" ? QJsonValue(QJsonValue::Null) : QJsonValue(formatTime(started.addSecs(95)))},
+            {"activity", text(activity)}};
+}
+
+static QJsonObject demoMain(const Session &s)
+{
+    const QString state = s.state == SessionState::WaitingOnMe ? "waiting" : s.state == SessionState::Running ? "running"
+                          : s.state == SessionState::Failed ? "failed" : "done";
+    return demoWorker("main", {}, "main", "Main agent", state, s.createdAt, {}, "claude-opus-5-5");
+}
+
+/// The main agent and `count` workers: a few with their own, the rest mostly finished, like a long day's work.
+static QJsonArray demoWorkers(const Session &session, int count)
+{
+    const auto now = QDateTime::currentDateTimeUtc();
+    QJsonArray out{demoMain(session)};
+    const QStringList jobs{"Side panel in the KDE app", "Side panel in the GNOME app", "Read the CLI logs", "Draw the diagram",
+                           "Review the changes", "Check the documentation", "Look for the failing test"};
+    const QStringList activities{"Editing AgentPage.qml", "Running the tests", "Reading the design", "Searching the code"};
+    for (int i = 1; i <= count; ++i) {
+        // The newest few are at work; with five, two of them run and each way of ending is there once.
+        QString state = i > count - 3 ? "running" : "done", parent = "main", kind = "subagent";
+        if (count == 5) state = QStringList{"done", "running", "failed", "running", "stopped"}.at(i - 1);
+        else if (i % 11 == 0) state = "failed";
+        else if (i % 13 == 0) state = "stopped";
+        if (count == 5 && i == 4) parent = "w2";
+        else if (count > 5 && i % 7 == 0) parent = QString("w%1").arg(i - 1);
+        if (i % 5 == 0) kind = "command";
+        const QString title = kind == "command" ? "scripts/container-test.sh --critical" : jobs.at((i - 1) % jobs.size());
+        out << demoWorker(QString("w%1").arg(i), parent, kind, title, state, now.addSecs(-30 * (count - i + 1) - 10),
+                          state == "running" ? activities.at(i % activities.size()) : QString());
+    }
+    return out;
+}
+
 FakeDaemon::FakeDaemon(FakeServer &server, QObject *parent) : QObject(parent), m_server(server)
 {
     Host local;
@@ -299,6 +341,25 @@ void FakeDaemon::install()
         const QString id = p.value("id").toString();
         if (!sessions.contains(id)) return notFound("agent");
         return FakeReply::ok(QJsonObject{{"base", sessions[id].baseBranch.isEmpty() ? "main" : sessions[id].baseBranch}, {"patch", diffs.value(id)}});
+    });
+    s.setHandler("sessions.workers", [this](const QJsonObject &p) {
+        if (!workersMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        const QString id = p.value("id").toString();
+        if (!sessions.contains(id)) return notFound("agent");
+        QJsonArray out;
+        if (workersSupported) out = workers.contains(id) ? workers.value(id) : QJsonArray{demoMain(sessions.value(id))};
+        return FakeReply::ok(QJsonObject{{"supported", workersSupported}, {"workers", out}});
+    });
+    s.setHandler("sessions.worker", [this](const QJsonObject &p) {
+        if (!workersMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        const QString worker = p.value("worker").toString();
+        const auto now = QDateTime::currentDateTimeUtc();
+        QJsonArray steps;
+        const QStringList texts{"Read the task and the design", "Searched for the files to change", "Read AgentPage.qml", "Edited the layout",
+                                "Ran the tests: 2 failed", "Fixed the failing tests", "Ran the tests again"};
+        for (int i = 0; i < texts.size(); ++i)
+            steps << QJsonObject{{"at", formatTime(now.addSecs(-20 * (texts.size() - i)))}, {"text", texts[i]}};
+        return FakeReply::ok(QJsonObject{{"task", workerTask(worker)}, {"steps", steps}});
     });
     s.setHandler("sessions.rules", [this](const QJsonObject &) { return FakeReply::ok(toArray(rules)); });
 
@@ -742,6 +803,11 @@ MachineStatus FakeDaemon::machineStatus(const QString &period) const
     return m;
 }
 
+QString FakeDaemon::workerTask(const QString &worker) const
+{
+    return QString("Task of %1: change what the design asks for, keep the tests passing and report what was not verified.").arg(worker);
+}
+
 void FakeDaemon::seedDemo()
 
 {
@@ -796,6 +862,8 @@ void FakeDaemon::seedDemo()
                          {"method", "link"}, {"problem", QJsonValue::Null}};
     suggestions["i3"] = {{"primary", repo("ci-tools")}, {"also", QJsonArray{repo("infra")}}, {"confidence", "low"}, {"reason", "Jenkins is mentioned."},
                          {"method", "agent"}, {"problem", QJsonValue::Null}};
+    // The workers diagram: 5 workers (s3), 40 (s1), 1000 (s5); the others have the agent alone.
+    for (const auto &[id, count] : {std::pair<QString, int>{"s3", 5}, {"s1", 40}, {"s5", 1000}}) workers[id] = demoWorkers(sessions.value(id), count);
     suggestions["jenkins"] = {{"primary", repo("ci-tools")}, {"also", QJsonArray{repo("infra")}}, {"confidence", "medium"}, {"reason", "The text is about the Jenkins agent image."},
                               {"method", "agent"}, {"problem", QJsonValue::Null}};
 
