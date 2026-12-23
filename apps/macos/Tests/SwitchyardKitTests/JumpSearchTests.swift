@@ -43,12 +43,23 @@ import FakeCoreKit
 
         let yes = store.jumpResults("answer").filter { if case .answerYes = $0.action { true } else { false } }
         #expect(yes.map(\.command) == ["rm -rf build"])
+        // Claude's hook takes it: no terminal is needed.
         terminal.canType = false
-        #expect(!store.jumpResults("answer").contains { if case .answerYes = $0.action { true } else { false } })
-        terminal.canType = true
+        #expect(store.jumpResults("answer").first?.action == yes[0].action)
+        #expect(JumpSearch.preferred(store.jumpResults("answer"))?.action == yes[0].action)
         store.jump(yes[0].action)
         #expect(await waitUntil { server.state.answers.map(\.question) == ["p1"] })
 
-        #expect(store.jumpResults("write tests").last?.action == .newAgent(task: "write tests"))
+        // Return takes the first that is chosen for it: never a new agent while anything else matches.
+        for typed in ["refresh", "hosts", "cert"] {
+            let chosen = JumpSearch.preferred(store.jumpResults(typed))
+            #expect(chosen != nil && chosen?.action != .newAgent(task: typed), "\(typed)")
+        }
+        #expect(store.jumpResults("refresh").first { $0.group == .act }?.action == .refreshInbox)
+        #expect(JumpSearch.preferred(store.jumpResults("write tests"))?.action == .newAgent(task: "write tests"))
+
+        // Slack's ids mean nothing to anyone.
+        let slack = store.jumpResults("cert").filter { $0.group == .inbox && $0.title.contains("staging cert") }
+        #expect(!slack.isEmpty && slack.allSatisfy { !$0.detail.contains("/") })
     }
 }
