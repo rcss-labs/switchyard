@@ -660,7 +660,15 @@ impl Terminals {
         let Some(session) = self.ctx.controller.snapshot().agents.get(id).cloned() else {
             return;
         };
-        let focus = !self.covered.get() && self.root.visible_child_name().as_deref() == Some(id);
+        // Something that happens by itself takes the keyboard from nothing else: words being typed
+        // elsewhere, in the jump field say, must not end up in the agent.
+        let free = self
+            .root
+            .root()
+            .and_then(|window| window.focus())
+            .is_none_or(|f| f == page.stack || f.is_ancestor(&page.outer));
+        let visible = self.root.visible_child_name().as_deref() == Some(id);
+        let focus = !self.covered.get() && visible && free;
         self.show_direct(&session, &page, focus);
     }
 

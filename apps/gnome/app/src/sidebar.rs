@@ -38,6 +38,10 @@ pub struct Sidebar {
     ctx: Rc<Ctx>,
     last_signature: Cell<u64>,
     selection: RefCell<Selection>,
+    /// A row's menu is open: the rows are not rebuilt.
+    menu_open: Cell<bool>,
+    /// Itself, for what has to draw again later.
+    me: std::rc::Weak<Sidebar>,
 }
 
 fn row_name(selection: &Selection) -> String {
@@ -123,7 +127,7 @@ impl Sidebar {
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&footer);
 
-        let sidebar = Rc::new(Sidebar {
+        let sidebar = Rc::new_cyclic(|me| Sidebar {
             root,
             search,
             list,
@@ -131,6 +135,8 @@ impl Sidebar {
             ctx,
             last_signature: Cell::new(0),
             selection: RefCell::new(Selection::Inbox),
+            menu_open: Cell::new(false),
+            me: me.clone(),
         });
 
         let grouping = gio::SimpleAction::new_stateful(
@@ -270,6 +276,19 @@ impl Sidebar {
         }
     }
 
+    fn menu_watch(&self) -> MenuWatch {
+        let me = self.me.clone();
+        Rc::new(move |open| {
+            if let Some(sidebar) = me.upgrade() {
+                sidebar.menu_open.set(open);
+                if !open {
+                    let state = sidebar.ctx.controller.snapshot();
+                    sidebar.refresh(&state);
+                }
+            }
+        })
+    }
+
     pub fn refresh(&self, state: &AppState) {
         let search = self.search_text();
         let grouping = self.ctx.view.borrow().grouping();
@@ -277,15 +296,29 @@ impl Sidebar {
         let questions = open_questions(state).len();
         // Shown while something is open, and while it is the page on show.
         let listed = questions > 0 || *self.selection.borrow() == Selection::Questions;
-        // What names the agents of Slack items.
-        let titles: Vec<String> = groups
+        // Only what the rows show and their menus offer: agents change all the time.
+        let shown: Vec<_> = groups
             .iter()
-            .flat_map(|section| &section.agents)
-            .map(|agent| agent_title(agent, state))
+            .map(|section| {
+                let rows: Vec<_> = section
+                    .agents
+                    .iter()
+                    .map(|agent| {
+                        (
+                            (&agent.id, agent_title(agent, state), row_detail(agent)),
+                            (state_css(agent), state_label(agent.state)),
+                            state.project_colors.get(project_path(agent)),
+                            (agent.pinned, project_path(agent), can_remove(state, agent)),
+                        )
+                    })
+                    .collect();
+                let header = header_class(&section.kind, &section.agents);
+                (&section.kind, &section.title, header, rows)
+            })
             .collect();
+        let finished = finished_agent_ids(state, &search);
         let sig = signature(&(
-            (questions, listed, &titles),
-            &groups,
+            (questions, listed, &shown, finished),
             state.inbox_unseen(),
             &search,
             state.loaded_once,
@@ -293,7 +326,8 @@ impl Sidebar {
             (state.projects_supported, &state.project_colors, grouping),
             app_core::search::supported(&state.capabilities),
         ));
-        if sig == self.last_signature.get() {
+        // A rebuild would close the menu under the owner's pointer: it waits until that is gone.
+        if sig == self.last_signature.get() || self.menu_open.get() {
             return;
         }
         self.last_signature.set(sig);
@@ -339,7 +373,8 @@ impl Sidebar {
             for &agent in &section.agents {
                 let color = state.project_colors.get(project_path(agent)).copied();
                 let row = agent_row(agent, &agent_title(agent, state), color);
-                attach_menu(&self.ctx, &row, agent_menu(state, agent, color));
+                let menu = agent_menu(state, agent, color);
+                attach_menu(&self.ctx, &row, menu, self.menu_watch());
                 self.list.append(&row);
             }
         }
@@ -377,7 +412,7 @@ impl Sidebar {
             menu.remove = Some(("Remove all finished", finished_agent_ids(state, search)));
         }
         let row = fixed_row(&header);
-        attach_menu(&self.ctx, &row, menu);
+        attach_menu(&self.ctx, &row, menu, self.menu_watch());
         row
     }
 }
@@ -430,6 +465,9 @@ fn header_class(kind: &SectionKind, agents: &[&Session]) -> Option<&'static str>
         _ => None,
     }
 }
+
+/// Told when a row's menu opens and when it is gone.
+type MenuWatch = Rc<dyn Fn(bool)>;
 
 /// What a right click on a row offers.
 #[derive(Default)]
@@ -576,7 +614,7 @@ fn menu_popover(ctx: &Rc<Ctx>, menu: &Menu) -> gtk::Popover {
 
 /// A right click on the row, or the menu key, offers what can be done with it. The menu is made
 /// when it is asked for.
-fn attach_menu(ctx: &Rc<Ctx>, row: &gtk::ListBoxRow, menu: Menu) {
+fn attach_menu(ctx: &Rc<Ctx>, row: &gtk::ListBoxRow, menu: Menu, watch: MenuWatch) {
     if menu.is_empty() {
         return;
     }
@@ -586,12 +624,15 @@ fn attach_menu(ctx: &Rc<Ctx>, row: &gtk::ListBoxRow, menu: Menu) {
         popover.set_parent(row);
         popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
         // Freed once it is closed, and with its row.
-        popover.connect_closed(|popover| {
-            let popover = popover.clone();
+        watch(true);
+        let closed = watch.clone();
+        popover.connect_closed(move |popover| {
+            let (popover, closed) = (popover.clone(), closed.clone());
             glib::idle_add_local_once(move || {
                 if popover.parent().is_some() {
                     popover.unparent();
                 }
+                closed(false);
             });
         });
         let weak = popover.downgrade();
@@ -623,6 +664,18 @@ fn attach_menu(ctx: &Rc<Ctx>, row: &gtk::ListBoxRow, menu: Menu) {
     row.insert_action_group("row", Some(&actions));
 }
 
+/// The second line of an agent's row.
+fn row_detail(agent: &Session) -> String {
+    let what = match agent.state {
+        // One line: a question may have several.
+        switchyard_proto::SessionState::WaitingOnMe => {
+            app_core::questions::words(agent).replace('\n', " ")
+        }
+        _ => state_label(agent.state).to_string(),
+    };
+    format!("{} · {what}", agent_kind_label(agent.agent))
+}
+
 fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::ListBoxRow {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     line.set_margin_top(6);
@@ -647,21 +700,7 @@ fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::L
     let title = label(name);
     title.set_ellipsize(gtk::pango::EllipsizeMode::End);
     text.append(&title);
-    let detail = match agent.state {
-        switchyard_proto::SessionState::WaitingOnMe => {
-            format!(
-                "{} · {}",
-                agent_kind_label(agent.agent),
-                // One line: a question may have several.
-                app_core::questions::words(agent).replace('\n', " ")
-            )
-        }
-        _ => format!(
-            "{} · {}",
-            agent_kind_label(agent.agent),
-            state_label(agent.state)
-        ),
-    };
+    let detail = row_detail(agent);
     let sub = dim_label(&detail);
     sub.add_css_class("caption");
     sub.add_css_class("sy-secondary");

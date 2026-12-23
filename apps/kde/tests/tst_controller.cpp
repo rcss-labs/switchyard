@@ -1785,7 +1785,7 @@ private slots:
         QCOMPARE(env.daemon.pullSends.size(), 2);
         // A merge sends the commit shown; a lost answer says to look first.
         env.daemon.pullLosesAnswer = true;
-        pulls->merge("squash", "a1b2c3d4");
+        pulls->merge("s3", "squash", "a1b2c3d4");
         QTRY_VERIFY(pulls->card().value("problem").toString().contains("Look at the pull request"));
         QCOMPARE(env.daemon.pullCalls.last().value("head_sha").toString(), QString("a1b2c3d4"));
         QCOMPARE(env.daemon.pullCalls.last().value("method").toString(), QString("squash"));
@@ -1859,6 +1859,7 @@ private slots:
         QCOMPARE(search->current(), 4200);
         QVERIFY(search->messages()->rowCount() <= 100); // the far page replaces what was there
         // Core refuses to continue one that an agent has: the reason, and the agent to open.
+        env.controller.setSection("search");
         env.daemon.continueRefused = true;
         search->continueFrom("k3");
         QTRY_COMPARE(search->conversation().value("sessionId").toString(), QString("s3"));
@@ -1935,6 +1936,7 @@ private slots:
         QTRY_COMPARE(search->problem(), QString("disk"));
         QCOMPARE(search->match(), 1);
         // "Continue from here" made an agent: that one is offered from now on.
+        env.controller.setSection("search");
         search->closeConversation();
         search->continueFrom("k3");
         QTRY_VERIFY(!env.controller.selectedAgentId().isEmpty());
@@ -1991,6 +1993,65 @@ private slots:
         quiet.pullNeedsYou = false;
         env.daemon.pushSession(quiet);
         QTRY_VERIFY(!pulls->needsOwner("s3"));
+    }
+
+    void anAnswerAskedBeforeThePullRequestWasChangedIsDropped()
+    {
+        Env env;
+        env.daemon.seedPulls();
+        QVERIFY(env.connected());
+        PullsController *pulls = env.controller.pulls();
+        QTRY_VERIFY(pulls->supported());
+        const QJsonObject old = env.daemon.pullView("s3");
+        env.daemon.pullGetDeferred = true;
+        pulls->setPollInterval(30000);
+        pulls->watch("s3");
+        QTRY_COMPARE(env.daemon.pullGets, 1);
+        pulls->setUrl("s3", "https://github.com/example/shop-api/pull/77");
+        QTRY_VERIFY(pulls->card().value("url").toString().endsWith("/77"));
+        QVERIFY(env.server.release("pulls.get", FakeReply::ok(old)));
+        QTest::qWait(100);
+        QVERIFY(pulls->card().value("url").toString().endsWith("/77"));
+        pulls->refresh();
+        QTRY_COMPARE(env.daemon.pullGets, 2);
+        const QJsonObject followed = env.daemon.pullView("s3");
+        pulls->setUrl("s3", "");
+        QTRY_VERIFY(!pulls->has("s3"));
+        QVERIFY(env.server.release("pulls.get", FakeReply::ok(followed)));
+        QTest::qWait(100);
+        QVERIFY(!pulls->has("s3"));
+        // Nor does an event of what is not followed any more.
+        pulls->take(old);
+        QVERIFY(!pulls->has("s3"));
+    }
+
+    void aLateAnswerDoesNotTakeTheOwnerElsewhere()
+    {
+        Env env;
+        env.daemon.seedPulls();
+        env.daemon.seedSearch();
+        QVERIFY(env.connected());
+        PullsController *pulls = env.controller.pulls();
+        QTRY_VERIFY(pulls->supported());
+        QTRY_VERIFY(env.controller.session("s3"));
+        QSignalSpy notices(&env.controller, &AppController::notify);
+        const QString url = "https://github.com/example/shop-api/pull/77";
+        env.controller.openAgent("s1", "terminal");
+        pulls->setUrl("s3", url);
+        QTRY_COMPARE(notices.count(), 1);
+        QCOMPARE(env.controller.selectedAgentId(), QString("s1"));
+        QCOMPARE(notices.last().at(3).toString(), QString("s3"));
+        env.controller.openAgent("s3", "info");
+        pulls->setUrl("s3", url);
+        QTRY_COMPARE(env.controller.panel(), QString("pull"));
+        QCOMPARE(notices.count(), 1);
+        // "Continue from here", answered after the owner left the search page.
+        env.controller.selectAgent({});
+        env.controller.setSection("inbox");
+        env.controller.search()->continueFrom("k3");
+        QTRY_COMPARE(notices.count(), 2);
+        QCOMPARE(env.controller.selectedAgentId(), QString());
+        QVERIFY(!notices.last().at(3).toString().isEmpty());
     }
 
     void aCoreWithoutTheCapabilitiesOffersNeitherPullRequestsNorSearch()

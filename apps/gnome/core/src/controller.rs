@@ -98,6 +98,8 @@ struct Inner {
     write_timeout: Mutex<Duration>,
     /// Numbers the questions about connectors: an older answer does not win over a newer one.
     connectors_asked: AtomicU64,
+    /// Numbers the `inbox.list` calls.
+    lists_asked: AtomicU64,
 }
 
 type Done = Box<dyn FnOnce(RpcResult<()>) + Send>;
@@ -150,6 +152,7 @@ impl Controller {
                 answer_timeout: Mutex::new(Duration::from_secs(30)),
                 write_timeout: Mutex::new(Duration::from_secs(90)),
                 connectors_asked: AtomicU64::new(0),
+                lists_asked: AtomicU64::new(0),
             }
         });
         Controller { inner }
@@ -662,6 +665,7 @@ impl Controller {
                 reading.changes.clear();
             }
             item.seen = true;
+            s.inbox_edits += 1;
             reading.asked += 1;
             reading.opening = supported;
             asked = supported.then_some(reading.asked);
@@ -747,11 +751,37 @@ impl Controller {
     }
 
     pub fn load_inbox(&self) {
-        self.load(
+        let number = self.inner.lists_asked.fetch_add(1, Ordering::SeqCst) + 1;
+        let edits = self.snapshot().inbox_edits;
+        let this = self.clone();
+        self.inner.client.call_typed(
             method::INBOX_LIST,
             json!({"include_dismissed": true}),
-            Area::Inbox,
-            |s, v: Vec<SourceItem>| s.set_inbox(v),
+            move |result: RpcResult<Vec<SourceItem>>| {
+                let mut again = false;
+                this.update(|s| {
+                    // An older answer than one already taken says nothing.
+                    if number < s.inbox_list {
+                        return;
+                    }
+                    match result {
+                        // Something was dismissed or opened meanwhile: this list may not know.
+                        Ok(_) if s.inbox_edits != edits => again = true,
+                        Ok(list) => {
+                            s.inbox_list = number;
+                            s.load_errors.remove(&Area::Inbox);
+                            s.set_inbox(list);
+                        }
+                        Err(RpcError::Disconnected) => {}
+                        Err(e) => {
+                            s.load_errors.insert(Area::Inbox, e.user_message());
+                        }
+                    }
+                });
+                if again {
+                    this.load_inbox();
+                }
+            },
         );
     }
 
@@ -1321,6 +1351,7 @@ impl Controller {
                 }
             }
             INBOX_MARK_SEEN | INBOX_DISMISS => {
+                s.inbox_edits += 1;
                 if let Ok(item) = serde_json::from_value::<SourceItem>(decode(value)) {
                     if let Some(slot) = s.inbox.iter_mut().find(|i| i.id == item.id) {
                         *slot = item;

@@ -208,11 +208,13 @@ extension AppStore {
         search.setContinuing(true)
         defer { search.setContinuing(false) }
         search.problem = nil
+        let from = route, shown = search.opened
         do {
             let session = try await client.continueConversation(key, folder: folder)
             take(session)
             search.taken(key, by: session.id)
-            open(agent: session.id)
+            if route == from, search.opened == shown { open(agent: session.id) }
+            else { showToast("\(title(for: session)) was continued.", isError: false) }
         } catch {
             search.problem = sentence(error)
             // An agent may have it by now: the screen then offers to open it.

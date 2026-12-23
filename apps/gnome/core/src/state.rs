@@ -139,6 +139,10 @@ pub struct AppState {
     pub readings: BTreeMap<String, Reading>,
     /// False once this Core said that it cannot open items; asked again after a new connection.
     pub open_supported: bool,
+    /// Counts what was changed in the inbox from here: a list asked for before is out of date.
+    pub(crate) inbox_edits: u64,
+    /// The number of the newest list that was taken.
+    pub(crate) inbox_list: u64,
     pub hosts: Vec<Host>,
     pub settings: Option<Settings>,
     /// Core's answer to `settings.get` had the field `remote_control`. An older Core has no such setting,
@@ -221,6 +225,8 @@ impl Default for AppState {
             inbox: vec![],
             readings: BTreeMap::new(),
             open_supported: true,
+            inbox_edits: 0,
+            inbox_list: 0,
             hosts: vec![],
             settings: None,
             repos: vec![],

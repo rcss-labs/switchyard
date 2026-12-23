@@ -213,7 +213,7 @@ struct InfoTab: View {
 
     private func follow() {
         let id = session.id, address = pullAddress
-        Task { if await store.setPullURL(id, address) { pullAddress = ""; store.open(agent: id, panel: .pull) } }
+        Task { if await store.followPull(id, address) { pullAddress = "" } }
     }
 
     @ViewBuilder private var lfsNote: some View {

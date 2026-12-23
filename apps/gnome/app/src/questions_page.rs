@@ -553,6 +553,15 @@ impl QuestionsPage {
             }
         });
         window.upcast_ref::<gtk::Window>().add_controller(keys);
+        // A key that comes up while the keyboard is elsewhere is never heard of again.
+        let weak = Rc::downgrade(self);
+        window
+            .upcast_ref::<gtk::Window>()
+            .connect_is_active_notify(move |window| {
+                if let Some(page) = weak.upgrade().filter(|_| !window.is_active()) {
+                    page.held.borrow_mut().clear();
+                }
+            });
     }
 
     /// True when the page used the key.
