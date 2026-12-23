@@ -532,8 +532,8 @@ public final class AppStore {
     // MARK: Derived
 
     public var unseenCount: Int { inbox.filter { !$0.seen && !$0.dismissed }.count }
-    /// Agents that really ask something.
-    public var waitingCount: Int { sessions.filter { $0.state == .waitingOnMe && !$0.isFinishedTurn }.count }
+    /// The number on the Dock and in the menu bar: what Questions lists, so never a finished turn.
+    public var waitingCount: Int { openQuestions.count }
 
     /// Every agent waiting for the owner, the finished ones below those that ask.
     public var waitingSessions: [Session] { askingFirst(sessions.filter { $0.state == .waitingOnMe }) }

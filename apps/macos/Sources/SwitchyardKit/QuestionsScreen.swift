@@ -32,7 +32,10 @@ extension AppStore {
 
     private func waiting(finished: Bool) -> [OpenQuestion] {
         sessions.compactMap { session in
-            guard session.isFinishedTurn == finished, let ask = ask(for: session.id) else { return nil }
+            guard session.state == .waitingOnMe, session.isFinishedTurn == finished else { return nil }
+            // Interrupted, or a reason this app has no words for: it needs the owner all the same, and only
+            // its terminal says why.
+            let ask = ask(for: session.id) ?? AgentAsk(key: "waiting", kind: .terminal, title: AgentAsk.words(for: session))
             return OpenQuestion(session: session, ask: ask, since: session.question?.askedAt ?? lastActivity(of: session.id) ?? session.createdAt)
         }
     }
