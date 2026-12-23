@@ -28,7 +28,7 @@ FocusScope {
     function isReturn(event) { return event.key === Qt.Key_Return || event.key === Qt.Key_Enter }
     function sendKey(event) {
         event.accepted = true
-        if (!event.isAutoRepeat) app.question.send()
+        if (!event.isAutoRepeat) app.question.send(card.key)
     }
     // In a field Return sends, as in the terminal, and Shift+Return is the field's own: a new line. While an input
     // method composes, Return is its own, and from an empty field nothing is sent.
@@ -176,7 +176,9 @@ FocusScope {
                             Accessible.name: modelData.label + (modelData.description ? ". " + modelData.description : "")
                             Accessible.checkable: !drop.controls.sendsOnPick
                             Accessible.checked: chosen
-                            onClicked: app.question.pickOption(one.index, index)
+                            property string clicked
+                            onPressed: clicked = drop.card.key
+                            onClicked: app.question.pickOption(one.index, index, clicked)
                             background: Rectangle {
                                 radius: Kirigami.Units.cornerRadius
                                 color: option.hovered && option.enabled ? Qt.tint(drop.colors.box, Qt.rgba(0.96, 0.45, 0, 0.14)) : drop.colors.box
@@ -295,7 +297,9 @@ FocusScope {
                             objectName: "answer_" + slot.index
                             text: slot.modelData.title
                             enabled: slot.modelData.enabled
-                            onClicked: app.question.clickButton(slot.index)
+                            property string clicked
+                            onPressed: clicked = drop.card.key
+                            onClicked: app.question.clickButton(slot.index, clicked)
                         }
                     }
                     Component {
@@ -305,7 +309,9 @@ FocusScope {
                             objectName: "answer_" + slot.index
                             text: slot.modelData.title
                             enabled: slot.modelData.enabled
-                            onClicked: app.question.clickButton(slot.index)
+                            property string clicked
+                            onPressed: clicked = drop.card.key
+                            onClicked: app.question.clickButton(slot.index, clicked)
                         }
                     }
                 }
@@ -364,7 +370,9 @@ FocusScope {
             objectName: "answerSend"
             text: "Send"
             enabled: !!drop.controls.sendEnabled
-            onClicked: app.question.send()
+            property string clicked
+            onPressed: clicked = drop.card.key
+            onClicked: app.question.send(clicked)
         }
     }
     Component {
@@ -373,7 +381,9 @@ FocusScope {
             objectName: "answerSend"
             text: "Send"
             enabled: !!drop.controls.sendEnabled
-            onClicked: app.question.send()
+            property string clicked
+            onPressed: clicked = drop.card.key
+            onClicked: app.question.send(clicked)
         }
     }
 }

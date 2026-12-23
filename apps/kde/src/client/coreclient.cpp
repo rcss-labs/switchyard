@@ -167,6 +167,7 @@ void CoreClient::failAllPending(const QString &why)
     RpcResult failure;
     failure.errorCode = error_code::Disconnected;
     failure.errorMessage = why;
+    failure.sent = true;
     for (const auto &p : std::as_const(pending))
         if (!p.hasContext || p.context) p.callback(failure);
 }

@@ -330,6 +330,7 @@ void AppController::dropAgent(const QString &id)
         selectAgent(next);
     }
     m_agents.remove(id);
+    m_questions.forget(id);
     emitCounts();
     Q_EMIT agentRemoved(id);
 }

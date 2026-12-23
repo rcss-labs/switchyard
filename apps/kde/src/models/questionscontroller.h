@@ -51,6 +51,10 @@ public:
 
     void setTerminals(AnswerTerminals *terminals) { m_terminals = terminals; }
     void setPromptLimit(int ms) { m_promptLimit = ms; }
+    /// How long Core has to answer before it is not known whether the answer arrived.
+    void setAnswerLimit(int ms) { m_answerLimit = ms; }
+    /// The session is gone: what was typed for it goes too.
+    void forget(const QString &id);
     /// Enter follows pasted text after this: a CLI may take an Enter that comes at once for a part of the paste.
     void setEnterDelay(int ms) { m_enterDelay = ms; }
 
@@ -93,9 +97,10 @@ public:
     Q_INVOKABLE void setText(const QString &text);
     Q_INVOKABLE void setOwn(int question, const QString &text);
     /// A click on an option: picks it, or answers at once when that is all there is to answer.
-    Q_INVOKABLE void pickOption(int question, int option);
-    Q_INVOKABLE void clickButton(int index);
-    Q_INVOKABLE void send();
+    Q_INVOKABLE void pickOption(int question, int option, const QString &clicked = {});
+    // `clicked` is the card's key at the click: nothing is sent for another question.
+    Q_INVOKABLE void clickButton(int index, const QString &clicked = {});
+    Q_INVOKABLE void send(const QString &clicked = {});
     Q_INVOKABLE void showInTerminal();
     /// Sends an answer to Core, then types what Core says, into this agent's terminal only.
     void answerAgent(const QJsonObject &answer, const QString &id);
@@ -125,6 +130,8 @@ private:
     };
     void setOpen(bool open);
     void refresh();
+    bool isStale(const QString &clicked) const;
+    void dropDrafts(const QString &id);
     AnswerControls controlsFor(const AgentAsk &ask, const Session &session) const;
     void began(const QString &id, const QString &key);
     void ended(const QString &id, const QString &key, const Phase &phase);
@@ -140,7 +147,7 @@ private:
     RpcFunction m_rpc;
     SessionLookup m_session;
     AnswerTerminals *m_terminals = nullptr;
-    int m_promptLimit = 5000, m_enterDelay = 120, m_revision = 0;
+    int m_promptLimit = 5000, m_enterDelay = 120, m_answerLimit = 30000, m_revision = 0;
     bool m_supported = false, m_open = false;
     std::function<qint64()> m_clock;
     QTimer m_settle; // runs while the next question takes no answer yet

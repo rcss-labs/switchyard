@@ -220,27 +220,32 @@ AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool can
 bool showsDialog(const QStringList &screen, const QString &text, const QString &dialogCommand)
 {
     const QString wanted = lettersAndDigits(text);
-    QString last;
+    QString last, lastTwelve;
     int lines = 0;
-    for (auto row = screen.crbegin(); row != screen.crend() && lines < 5; ++row) {
+    for (auto row = screen.crbegin(); row != screen.crend() && lines < 12; ++row) {
         if (row->trimmed().isEmpty()) continue;
-        last.prepend(lettersAndDigits(*row));
+        const QString letters = lettersAndDigits(*row);
+        if (lines < 5) last.prepend(letters);
+        lastTwelve.prepend(letters);
         ++lines;
     }
     if (wanted.isEmpty() || !last.contains(wanted)) return false;
+    // An edit or another tool: a dialog that asks about a command is another question's.
+    if (dialogCommand.isEmpty()) return !lastTwelve.contains(QLatin1String("runthefollowingcommand"));
     const QString command = lettersAndDigits(dialogCommand);
     if (command.isEmpty()) return true;
-    bool commands = false;
-    for (const QString &row : screen) {
-        const QString line = row.trimmed();
+    for (qsizetype i = screen.size() - 1; i >= 0; --i) {
+        const QString line = screen[i].trimmed();
         if (!line.startsWith(QLatin1String("$ "))) continue;
-        commands = true;
-        // Over the length of the shorter one: the dialog may cut or wrap a long command.
+        // The line is no more than the command, and with what it wraps into it is all of it.
         const QString shown = lettersAndDigits(line.mid(2));
-        const qsizetype length = std::min(shown.size(), command.size());
-        if (length > 0 && shown.left(length) == command.left(length)) return true;
+        if (!command.startsWith(shown)) return false;
+        const QString start = command.left(120);
+        QString joined = shown;
+        for (qsizetype below = i + 1; below < screen.size() && joined.size() < start.size(); ++below) joined += lettersAndDigits(screen[below]);
+        return joined.startsWith(start);
     }
-    return !commands;
+    return true;
 }
 
 std::optional<int> findRow(const QString &needle, const QStringList &rows)

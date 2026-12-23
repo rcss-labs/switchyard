@@ -80,7 +80,8 @@ struct StubCore {
     QHash<QString, QList<Question>> next;
     QuestionsController *controller = nullptr;
     QList<QPair<QString, QJsonObject>> answers; // {session/question, answer}
-    bool older = false, holdsPrompt = false;
+    bool older = false, holdsPrompt = false, silent = false, lost = false;
+    QList<std::function<void(const RpcResult &)>> held;
     std::optional<QPair<int, QString>> failure;
 
     void set(const Session &s) { sessions.insert(s.id, s); if (controller) controller->sessionChanged(s); }
@@ -111,6 +112,8 @@ struct StubCore {
             if (p.isEmpty()) return fail(error_code::InvalidParams, "missing id");
             const QString id = p.value("id").toString(), question = p.value("question_id").toString();
             const QJsonObject answer = p.value("answer").toObject();
+            if (silent) { held << done; return; }
+            if (lost) { r.sent = true; return fail(error_code::Disconnected, "Connection to Switchyard Core was lost"); }
             if (failure) { const auto f = *failure; failure.reset(); return fail(f.first, f.second); }
             Session s = sessions.value(id);
             if (!question.isEmpty() && (!s.question || s.question->id != question)) return fail(error_code::QuestionGone, "that question is not open any more");
@@ -723,7 +726,7 @@ private slots:
 
     void aDialogIsSeenOnlyInTheLastLinesOfTheScreen()
     {
-        QVERIFY(showsDialog(codexDialog, "esc to cancel"));
+        QVERIFY(showsDialog(codexDialog, "esc to cancel", "ls -la"));
         QVERIFY(showsDialog({"Press enter to confirm or ESC to", "  cancel  "}, "esc to cancel"));
         QVERIFY2(showsDialog({"esc to cancel", "", "a", "", "b", "c", "d", "", ""}, "esc to cancel"), "empty lines do not count");
         QVERIFY(!showsDialog({"esc to cancel", "a", "b", "c", "d", "e"}, "esc to cancel"));
@@ -743,13 +746,18 @@ private slots:
         QTest::addColumn<bool>("fits");
         QTest::newRow("its own") << QStringList{"  $ ls -la"} << "ls -la" << true;
         QTest::newRow("another") << QStringList{"  $ rm -r build"} << "ls -la" << false;
-        QTest::newRow("cut") << QStringList{"  $ aws s3 sync ./build/site s3://acme-st\u2026"} << "aws s3 sync ./build/site s3://acme-static.example.com --delete" << true;
+        QTest::newRow("cut short") << QStringList{"  $ aws s3 sync ./build/site s3://acme-st\u2026"} << "aws s3 sync ./build/site s3://acme-static.example.com --delete" << false;
+        const QString longer = "echo " + QString("abcdefghij").repeated(20);
+        QTest::newRow("cut after 120") << QStringList{"  $ " + longer.left(150) + "\u2026"} << longer << true;
+        QTest::newRow("longer on the screen") << QStringList{"  $ rm -rf build/cache"} << "rm -rf build" << false;
+        QTest::newRow("shorter on the screen") << QStringList{"  $ rm -rf build"} << "rm -rf build/cache" << false;
+        QTest::newRow("its own only further up") << QStringList{"  $ ls -la", "  total 0", "  $ rm -r build"} << "ls -la" << false;
         QTest::newRow("wrapped") << QStringList{"  $ aws s3 sync ./build/site s3://acme-", "    static.example.com --delete"} << "aws s3 sync ./build/site s3://acme-static.example.com --delete" << true;
         QTest::newRow("several lines") << QStringList{"  $ set -e", "    make clean", "    make"} << "set -e" << true;
         QTest::newRow("several lines of another") << QStringList{"  $ set -x", "    make"} << "set -e" << false;
         QTest::newRow("one of two") << QStringList{"  $ cat notes", "  $ ls -la"} << "ls -la" << true;
         QTest::newRow("no command line") << QStringList{"  envs/dev/eks.tf (+2 -1)"} << "ls -la" << true;
-        QTest::newRow("an edit while an old command line shows") << QStringList{"  $ rm -r build", "  envs/dev/eks.tf (+2 -1)"} << "" << true;
+        QTest::newRow("an edit while a command's dialog is up") << QStringList{"  $ rm -r build"} << "" << false;
         QTest::newRow("a command without words") << QStringList{"  $ :"} << "ls -la" << false;
     }
     void theCommandInTheDialogIsTheQuestionsOwn()
@@ -760,17 +768,121 @@ private slots:
         QCOMPARE(showsDialog(dialogOf(command), "esc to cancel", dialogCommand), fits);
     }
 
+    static QStringList editDialog()
+    {
+        return {"  $ rm -r build", "  removed", "", "  Would you like to make the following edits?", "",
+                "  envs/dev/eks.tf (+2 -1)", "", "  Press enter to confirm or esc to cancel"};
+    }
+
+    void anOldCommandDialogFarUpDoesNotHoldAnEditBack()
+    {
+        QStringList screen{"  Would you like to run the following command?"};
+        for (int i = 0; i < 11; ++i) screen << QString("  line %1").arg(i) << "";
+        screen << "  Press enter to confirm or esc to cancel";
+        QVERIFY(showsDialog(screen, "esc to cancel"));
+        screen.removeAt(1);
+        screen.removeAt(1);
+        QVERIFY(!showsDialog(screen, "esc to cancel"));
+    }
+
     /// Its detail is a path, and Core names no command for it.
     void anEditIsAnsweredWhileAnOldCommandLineShows()
     {
         Setup t;
-        t.terminals.screens["s2"] = dialogOf({"  $ rm -r build", "  envs/dev/eks.tf (+2 -1)"});
+        t.terminals.screens["s2"] = editDialog();
         Question edit = codexPermission();
         edit.detail = "/home/sam/infra/envs/dev/eks.tf";
         edit.dialogCommand.clear();
         askCodex(t, edit);
         t.c.clickButton(0);
         QCOMPARE(t.core.answers.size(), 1);
+    }
+
+    // ---- an answer belongs to the question that was on screen ------------------------------------------
+
+    void aClickForAQuestionThatIsGoneSendsNothing()
+    {
+        Setup t;
+        t.core.ask("s1", permission("p1"));
+        t.open("s1");
+        const QString clicked = t.c.card().value("key").toString();
+        QVERIFY(!clicked.isEmpty());
+        // Another one takes its place between the click and the call.
+        t.core.ask("s1", permission("p2"));
+        t.open("s1");
+        t.c.setText("use find");
+        t.c.clickButton(0, clicked);
+        t.c.send(clicked);
+        t.core.ask("s1", oneChoice());
+        t.c.pickOption(0, 0, clicked);
+        QVERIFY(t.core.answers.isEmpty());
+        t.c.pickOption(0, 0, t.c.card().value("key").toString());
+        QCOMPARE(t.core.answers.size(), 1);
+    }
+
+    void aQuestionThatChangedDuringTheWaitGetsNothing()
+    {
+        Setup t;
+        askCodex(t);
+        t.c.clickButton(0);
+        // The session has changed already; the event for it is still to come.
+        t.core.sessions["s2"].question = codexPermission("p2");
+        t.terminals.screens["s2"] = codexDialog;
+        QTRY_VERIFY(!t.c.busy("s2"));
+        QVERIFY(t.core.answers.isEmpty() && t.terminals.typed.isEmpty());
+        QCOMPARE(t.c.notice(), QString());
+        QCOMPARE(t.c.controls().value("note").toString(), QString("The answer was not sent: the agent asks something else now."));
+    }
+
+    void anAnswerThatMayHaveArrivedIsSaidToBeUnknown()
+    {
+        {
+            Setup t;
+            t.c.setAnswerLimit(50);
+            t.core.ask("s1", message());
+            t.open("s1");
+            t.c.setText("apply it");
+            t.core.silent = true;
+            t.c.send();
+            QTRY_VERIFY(!t.c.busy("s1"));
+            const QString sentence = "Switchyard Core did not answer in time. It is not known whether the answer arrived.";
+            QCOMPARE(t.c.phaseSentence("s1", "m1"), sentence);
+            QCOMPARE(t.c.draftText(), QString("apply it"));
+            // What comes after that types nothing.
+            RpcResult late;
+            late.ok = true;
+            late.result = QJsonObject{{"type", QJsonArray{QJsonObject{{"key", "enter"}}}}};
+            t.core.held.takeFirst()(late);
+            QVERIFY(t.terminals.typed.isEmpty());
+            QCOMPARE(t.c.phaseSentence("s1", "m1"), sentence);
+        }
+        {
+            Setup t;
+            t.core.ask("s1", permission("p1"));
+            t.open("s1");
+            t.core.lost = true;
+            t.c.clickButton(0);
+            QCOMPARE(t.c.phaseSentence("s1", "p1"),
+                     QString("The connection to Switchyard Core was lost. It is not known whether the answer arrived."));
+        }
+    }
+
+    void theDraftsOfAnEndedSessionAreDropped()
+    {
+        Setup t;
+        for (const QString id : {"s1", "s2", "s3"}) {
+            t.core.ask(id, message());
+            t.open(id);
+            t.c.setText("half");
+        }
+        Session s = t.core.sessions.value("s1");
+        s.state = SessionState::Done;
+        t.core.set(s);
+        s = t.core.sessions.value("s2");
+        s.state = SessionState::Failed;
+        t.core.set(s);
+        t.c.forget("s3"); // removed
+        for (const QString id : {"s1", "s2", "s3"}) QVERIFY2(t.c.draft(id, "m1").isEmpty(), qPrintable(id));
     }
 
     void anotherCommandsDialogIsNotAnswered()

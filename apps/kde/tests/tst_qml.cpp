@@ -3178,6 +3178,7 @@ private slots:
         QTRY_VERIFY(shown(s, "askBar"));
         click(s, "askBar");
         QWidget *scene = s.window->quickWidget();
+        QTRY_VERIFY(s.itemNamed("own_0") && s.itemNamed("own_0")->isVisible());
         s.scrollTo("own_0");
         click(s, "own_0");
         for (const char c : QByteArray("us-east-1")) QTest::keyClick(scene, c);
