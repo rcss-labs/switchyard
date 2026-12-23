@@ -319,6 +319,7 @@ impl Engine {
             title: format!("Switchyard {version} is available"),
             body: "Open Switchyard to update.".into(),
             session_id: None,
+            connector: None,
         });
     }
 

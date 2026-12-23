@@ -102,7 +102,26 @@ enum ConnectorTour {
         _ = await open(.github)
         await shot("form-github-replace")
         store.closeConnectorForm()
+        store.previewConnectors([jira, entry("github", .notSet), slack, entry("onepassword", .notSet)])
         await wait()
+        _ = await open(.github)
+        await shot("form-github-empty")
+        _ = await open(.onepassword)
+        await shot("form-1password-empty")
+        // As the owner gets it: site and email from the settings, the keyboard on the empty token.
+        var settings = store.settings
+        settings.jiraBaseUrl = "https://acme.atlassian.net"
+        settings.jiraEmail = "sam@acme.example"
+        _ = await store.saveSettings(settings)
+        store.closeConnectorForm()
+        store.previewConnectors([jira, github, slack, onePassword])
+        await wait()
+        store.openConnectorForm(.jira)
+        await shot("form-jira-edit")
+        store.closeConnectorForm()
+        await wait()
+
+        await credentialEditors(model: model, dir: dir, wait: wait)
 
         // Jira's query. The fake Core answers by the words of the query.
         store.previewConnectors([jira, github, slack, onePassword])
@@ -133,5 +152,48 @@ enum ConnectorTour {
         store.focusedConnector = .slack
         await shot("sources-opened-from-inbox-slack")
         AppQuit.request()
+    }
+
+    /// The editor of a value under Credentials, in a window of its own that is outside every screen too.
+    private static func credentialEditors(model: AppModel, dir: String, wait: (Double) async -> Void) async {
+        func editor(_ name: String, _ fill: (inout CredentialForm) -> Void, isNew: Bool = true, value: String? = nil, show: Bool = false) async {
+            var form = CredentialForm()
+            fill(&form)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(rootView: CredentialEditor(form: form, isNew: isNew).environment(model.store).environment(model))
+            window.orderFrontRegardless()
+            window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+            await wait(1)
+            func fields(_ view: NSView) -> [NSTextField] {
+                if let field = view as? NSTextField, field.isEditable { return [field] }
+                return view.subviews.flatMap(fields)
+            }
+            if let value, let secure = window.contentView.map(fields)?.first(where: { $0 is NSSecureTextField }), window.makeFirstResponder(secure),
+               let text = window.firstResponder as? NSTextView {
+                text.insertText(value, replacementRange: text.selectedRange())
+                await wait(0.5)
+                if show {
+                    let frame = secure.convert(secure.bounds, to: nil)
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: frame.maxX + 32, y: frame.midY), modifierFlags: [],
+                                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                          context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.sendEvent(event) }
+                    }
+                }
+            }
+            await wait(1)
+            Snapshotter.shoot(window, to: "\(dir)/\(name).png")
+            window.close()
+        }
+        await editor("credential-new", { $0.binding.kind = .keychain })
+        await editor("credential-value-hidden", { $0.binding.kind = .keychain; $0.binding.name = "deploy-key"; $0.binding.envVar = "DEPLOY_KEY" },
+                     value: "made-up-value-123456")
+        await editor("credential-value-shown", { $0.binding.kind = .keychain; $0.binding.name = "deploy-key"; $0.binding.envVar = "DEPLOY_KEY" },
+                     value: "-----BEGIN MADE UP KEY-----\nbm90IGEgcmVhbCBrZXk=\n-----END MADE UP KEY-----", show: true)
+        await editor("credential-aws-role", {
+            $0.binding.kind = .awsRole; $0.binding.name = "aws-dev-readonly"
+            $0.binding.reference = "arn:aws:iam::111111111111:role/agent-readonly"
+        }, isNew: false)
     }
 }

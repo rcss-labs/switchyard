@@ -602,6 +602,7 @@ async fn a_poll_finds_a_login_that_is_no_longer_accepted_and_says_so_once() {
     let notices = rig.notices().await;
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert_eq!(notices[0]["kind"], "connector_refused");
+    assert_eq!(notices[0]["connector"], "github");
     rig.refresh().await;
     assert!(rig.notices().await.is_empty());
     rig.restart().await;

@@ -50,7 +50,7 @@ struct ConnectorRulesTests {
     @Test(arguments: [
         (ConnectorService.github, ["repo"], "Connected as sam, but it may not read your private repositories (repo)."),
         (.slack, ["search:read", "todos:read", "reactions:read"],
-         "Connected as sam, but it may not read your mentions (search:read), your saved items (todos:read), your reactions (reactions:read)."),
+         "Connected as sam, but it may not read your mentions (search:read), your saved items (todos:read) and your reactions (reactions:read)."),
         (.slack, ["channels:later"], "Connected as sam, but it may not read channels:later."),
     ])
     func missingPermissionsInPlainWords(service: ConnectorService, missing: [String], words: String) {
@@ -59,6 +59,13 @@ struct ConnectorRulesTests {
 
     @Test func theNoticeKindOfCore() throws {
         #expect(try CoreJSON.decoder.decode([NoticeKind].self, from: Data(#"["connector_refused"]"#.utf8)) == [.connectorRefused])
+    }
+
+    @Test func theNoticeNamesItsConnector() throws {
+        let data = Data(#"{"type":"notice","data":{"kind":"connector_refused","title":"T","body":"b","session_id":null,"connector":"slack"}}"#.utf8)
+        let event = try CoreJSON.decoder.decode(Event.self, from: data)
+        #expect(event == .notice(kind: .connectorRefused, title: "T", body: "b", sessionId: nil, connector: "slack"))
+        #expect(try CoreJSON.decoder.decode(Event.self, from: CoreJSON.encoder.encode(event)) == event)
     }
 
     @Test func connectedWithoutANameOrPlace() {
@@ -71,15 +78,15 @@ struct ConnectorRulesTests {
         let c = card(.github, status("github", .refused, problem: "GitHub no longer accepts this token."))
         #expect(c.shape == .warning)
         #expect(c.words == "GitHub no longer accepts this token.")
-        #expect(c.actions.map(\.title) == ["Replace token"])
+        #expect(c.actions.map(\.title) == ["Replace token", "Disconnect"])
         #expect(card(.slack, status("slack", .refused)).words == "Slack no longer accepts this token.")
     }
 
     @Test func incomplete() {
         let c = card(.slack, status("slack", .incomplete, account: "sam", missing: ["search:read", "todos:read"]))
         #expect(c.shape == .warning)
-        #expect(c.words == "Connected as sam, but it may not read your mentions (search:read), your saved items (todos:read).")
-        #expect(c.actions.map(\.title) == ["Replace token"])
+        #expect(c.words == "Connected as sam, but it may not read your mentions (search:read) and your saved items (todos:read).")
+        #expect(c.actions.map(\.title) == ["Replace token", "Disconnect"])
         #expect(card(.slack, status("slack", .incomplete, missing: ["todos:read"])).words == "Connected, but it may not read your saved items (todos:read).")
     }
 
@@ -87,7 +94,7 @@ struct ConnectorRulesTests {
         let c = card(.slack, status("slack", .unreachable, workedAt: earlier))
         #expect(c.shape == .warning)
         #expect(c.words == "Slack cannot be reached. Last worked 14:05.")
-        #expect(c.actions.map(\.title) == ["Check again", "Edit"])
+        #expect(c.actions.map(\.title) == ["Check again", "Edit", "Disconnect"])
         #expect(card(.slack, status("slack", .unreachable)).words == "Slack cannot be reached.")
     }
 
@@ -101,7 +108,7 @@ struct ConnectorRulesTests {
         let c = card(.jira, status("jira", .unchecked))
         #expect(c.shape == .empty)
         #expect(c.words == "Saved, not checked yet")
-        #expect(c.actions.map(\.title) == ["Check now", "Edit"])
+        #expect(c.actions.map(\.title) == ["Check now", "Edit", "Disconnect"])
     }
 
     /// An older Core sends only `is_set`, and cannot check.

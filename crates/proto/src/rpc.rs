@@ -125,6 +125,9 @@ pub enum Event {
         title: String,
         body: String,
         session_id: Option<String>,
+        /// The connector a `connector_refused` notice is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connector: Option<String>,
     },
 }
 

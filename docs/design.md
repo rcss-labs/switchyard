@@ -246,6 +246,8 @@ Each step is optional, with defaults in settings:
 - Agents use MCP servers (Atlassian, GitHub, Slack) for lookups while they work.
 - Inbox items show what changed since I last saw them and whether an agent is already working on them.
 - **Connecting a source** (the contract is in [api.md](api.md), "Connectors"): Settings has one card per service (Jira, GitHub and Slack under Sources, 1Password under Credentials) that says whether the login really works, as words and a shape, not by colour alone. One form asks for what the service needs and has Core check it before anything is stored; a refusal stays in the form beside its field. The token is never shown again. In the Mac app:
+  - Every field is a bordered box with its label above; a refusal puts the keyboard on the refused field with its text selected. The value editor under Credentials looks the same, and its Show keeps the lines of a key.
+  - Disconnect is offered in every state but "not connected".
   - The form cleans a pasted token, takes the site out of a pasted address, and sends the check on a connection of its own, so Cancel closes it and nothing is saved.
   - A source that is on and has a problem gets a row above the Inbox with a button that opens its card; the notification about a refused login does the same.
   - With a Core that cannot check, the form saves as before and the card says "Saved, not checked".

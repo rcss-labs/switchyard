@@ -347,12 +347,13 @@ fn agent_row(agent: &switchyard_proto::Session) -> gtk::ListBoxRow {
     let title = label(&agent.name);
     title.set_ellipsize(gtk::pango::EllipsizeMode::End);
     text.append(&title);
-    let detail = match agent.waiting_reason {
-        Some(reason) if agent.state == switchyard_proto::SessionState::WaitingOnMe => {
+    let detail = match agent.state {
+        switchyard_proto::SessionState::WaitingOnMe => {
             format!(
                 "{} · {}",
                 agent_kind_label(agent.agent),
-                waiting_reason_label(reason)
+                // One line: a question may have several.
+                app_core::questions::words(agent).replace('\n', " ")
             )
         }
         _ => format!(

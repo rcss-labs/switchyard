@@ -13,7 +13,7 @@ use switchyard_proto::{SessionState, TerminalStatus, WaitingReason};
 use vte::prelude::*;
 
 /// Every widget under `root` that `wanted` says yes to, hidden ones included.
-fn all(root: &gtk::Widget, wanted: &dyn Fn(&gtk::Widget) -> bool) -> Vec<gtk::Widget> {
+pub(crate) fn all(root: &gtk::Widget, wanted: &dyn Fn(&gtk::Widget) -> bool) -> Vec<gtk::Widget> {
     let mut found = vec![];
     let mut child = root.first_child();
     while let Some(widget) = child {
@@ -26,7 +26,7 @@ fn all(root: &gtk::Widget, wanted: &dyn Fn(&gtk::Widget) -> bool) -> Vec<gtk::Wi
     found
 }
 
-fn named(root: &gtk::Widget, name: &str) -> gtk::Widget {
+pub(crate) fn named(root: &gtk::Widget, name: &str) -> gtk::Widget {
     all(root, &|w| w.widget_name() == name)
         .into_iter()
         .next()
@@ -41,18 +41,18 @@ fn buttons(root: &gtk::Widget, label: &str) -> usize {
     .len()
 }
 
-struct Page {
-    _core: app_core::testing::FakeCore,
-    controller: app_core::controller::Controller,
-    view: Rc<AgentView>,
-    terminals: Rc<Terminals>,
+pub(crate) struct Page {
+    pub(crate) _core: app_core::testing::FakeCore,
+    pub(crate) controller: app_core::controller::Controller,
+    pub(crate) view: Rc<AgentView>,
+    pub(crate) terminals: Rc<Terminals>,
     window: gtk::Window,
-    id: String,
+    pub(crate) id: String,
     _dir: tempfile::TempDir,
 }
 
 impl Page {
-    fn new(width: i32, edit: impl FnOnce(&mut FakeData)) -> Page {
+    pub(crate) fn new(width: i32, edit: impl FnOnce(&mut FakeData)) -> Page {
         let dir = tempfile::tempdir().unwrap();
         let (core, controller, ctx, id) = rig_with_agent(dir.path(), edit);
         let terminals = Terminals::new(ctx.clone());
@@ -76,7 +76,7 @@ impl Page {
         }
     }
 
-    fn root(&self) -> gtk::Widget {
+    pub(crate) fn root(&self) -> gtk::Widget {
         self.view.root.clone().upcast()
     }
 
@@ -86,7 +86,7 @@ impl Page {
         pump_until_idle();
     }
 
-    fn click(&self, name: &str) {
+    pub(crate) fn click(&self, name: &str) {
         named(&self.root(), name)
             .downcast::<gtk::Button>()
             .expect("a button")
@@ -94,12 +94,12 @@ impl Page {
         pump_until_idle();
     }
 
-    fn card(&self) -> gtk::Widget {
+    pub(crate) fn card(&self) -> gtk::Widget {
         named(&self.root(), "sy-panel")
     }
 
     /// Left edge, top, width and height of `widget` in the page.
-    fn bounds(&self, widget: &impl IsA<gtk::Widget>) -> (i32, i32, i32, i32) {
+    pub(crate) fn bounds(&self, widget: &impl IsA<gtk::Widget>) -> (i32, i32, i32, i32) {
         let r = widget.compute_bounds(&self.view.root).expect("in the page");
         (
             r.x().round() as i32,
@@ -109,18 +109,18 @@ impl Page {
         )
     }
 
-    fn focus_is_in(&self, widget: &impl IsA<gtk::Widget>) -> bool {
+    pub(crate) fn focus_is_in(&self, widget: &impl IsA<gtk::Widget>) -> bool {
         gtk::prelude::GtkWindowExt::focus(&self.window)
             .is_some_and(|f| &f == widget.upcast_ref() || f.is_ancestor(widget))
     }
 
-    fn close(self) {
+    pub(crate) fn close(self) {
         self.window.destroy();
         self.controller.stop();
     }
 }
 
-fn running_terminal(page: &Page) -> vte::Terminal {
+pub(crate) fn running_terminal(page: &Page) -> vte::Terminal {
     page.terminals
         .run_for_test(&page.id, vec!["sleep".into(), "60".into()]);
     pump_until("the terminal to be shown", || {

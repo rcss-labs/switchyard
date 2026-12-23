@@ -5,6 +5,7 @@
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::dialogs;
 use crate::panel::PanelHost;
+use crate::question::QuestionView;
 use crate::terminal::Terminals;
 use crate::theme::state_css;
 use crate::util::*;
@@ -72,6 +73,9 @@ pub struct AgentView {
     folder_note: gtk::Label,
     panels: Rc<PanelHost>,
     workers: Rc<WorkersPane>,
+    question: Rc<QuestionView>,
+    /// The line under the header, which the orange bar takes the place of.
+    divider: gtk::Separator,
     brief: MarkdownPane,
     diff_summary: gtk::Label,
     diff_view: gtk::TextView,
@@ -111,8 +115,11 @@ impl AgentView {
         folder_note.set_margin_bottom(4);
         root.append(&folder_note);
         root.append(&banner);
+        let question = QuestionView::new(ctx.clone(), terminals.clone());
+        root.append(&question.bar);
 
-        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let divider = gtk::Separator::new(gtk::Orientation::Horizontal);
+        root.append(&divider);
 
         let brief = MarkdownPane::new();
 
@@ -150,7 +157,7 @@ impl AgentView {
         let info_scroller = scrolled(&clamped(&info, 760));
         let workers = WorkersPane::new(ctx.clone());
         let panels = PanelHost::new(
-            &terminals.root,
+            &question.area,
             &[
                 (Panel::Brief, brief.root.clone().upcast()),
                 (Panel::Diff, diff_column.upcast()),
@@ -173,6 +180,8 @@ impl AgentView {
             folder_note,
             panels,
             workers,
+            question,
+            divider,
             brief,
             diff_summary,
             diff_view,
@@ -200,6 +209,7 @@ impl AgentView {
             let state = view.ctx.controller.snapshot();
             if let Some(session) = view.session(&state) {
                 view.refresh_banner(&session);
+                view.question.refresh();
             }
         });
         view.panels.set_on_changed(move |panel| {
@@ -210,6 +220,15 @@ impl AgentView {
         let workers = view.workers.clone();
         view.panels
             .set_on_escape(move |panel| panel == Panel::Workers && workers.escape());
+        // The keyboard may be in the dropdown as in a panel; the two are never open together.
+        let weak = Rc::downgrade(&view);
+        view.question.set_on_opened(move || {
+            let Some(view) = weak.upgrade() else { return };
+            if view.question.is_open() {
+                view.panels.set_open(None);
+            }
+            view.cover();
+        });
         let terminals = view.terminals.clone();
         view.panels
             .set_on_inset(move |inset| terminals.set_inset(inset));
@@ -242,6 +261,7 @@ impl AgentView {
             set_text(&self.diff_view, "");
             clear_box(&self.rules);
             self.workers.set_agent(id);
+            self.question.set_agent(id);
             // Whatever was open belonged to the agent before.
             self.panels.set_open(None);
         }
@@ -268,6 +288,7 @@ impl AgentView {
         self.refresh_header(state, &session);
         self.refresh_folder_note(&session);
         self.refresh_banner(&session);
+        self.question.refresh();
 
         // Reload the open panel when the agent moved to another state: the diff grows.
         let data_sig = signature(&(session.state, session.waiting_reason, &session.pr_url));
@@ -294,17 +315,36 @@ impl AgentView {
     }
 
     fn panel_changed(self: &Rc<Self>, panel: Option<Panel>) {
-        // The keyboard may be in an open panel: the terminal does not take it from there.
-        self.terminals.set_covered(panel.is_some());
+        if panel.is_some() {
+            self.question.close(false);
+        }
+        self.cover();
         match panel {
             Some(panel) => self.load_panel(panel),
             // However the panel was closed, typing goes to the agent again.
+            None if self.question.is_open() => {}
             None => {
                 if let Some(session) = self.session(&self.ctx.controller.snapshot()) {
                     self.terminals.show(&session, true);
                 }
             }
         }
+    }
+
+    /// The keyboard may be in what lies over the terminal: the terminal does not take it from there.
+    fn cover(&self) {
+        self.terminals
+            .set_covered(self.panels.open().is_some() || self.question.is_open());
+    }
+
+    /// For screenshots: `ask`, the orange dropdown.
+    pub fn open_question(&self) {
+        self.question.open();
+    }
+
+    /// For screenshots: the first answer of the open dropdown.
+    pub fn answer_question(&self) {
+        self.question.answer_first();
     }
 
     /// For screenshots: `filled`, `fit` or the id of a box of the Workers panel.
@@ -349,9 +389,9 @@ impl AgentView {
             .append(&chip(agent_kind_label(session.agent), "agent"));
         self.detail_chips.append(&chip(&session.host, ""));
         self.header.append(&self.detail_chips);
-        let state_text = match (session.state, session.waiting_reason) {
-            (SessionState::WaitingOnMe, Some(r)) => waiting_reason_label(r).to_string(),
-            (s, _) => state_label(s).to_string(),
+        let state_text = match session.state {
+            SessionState::WaitingOnMe => app_core::questions::short_words(session),
+            s => state_label(s).to_string(),
         };
         let state_chip = chip(&state_text, state_css(session.state));
         state_chip.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -412,7 +452,10 @@ impl AgentView {
     }
 
     fn refresh_banner(self: &Rc<Self>, session: &Session) {
-        let banner = banner_for(session);
+        // What an agent asks is said by the orange bar, not here.
+        let asked = app_core::questions::AgentAsk::of(session).is_some();
+        self.divider.set_visible(!asked);
+        let banner = banner_for(session).filter(|_| !asked);
         // The terminal page of an interrupted agent has Continue: the banner then only says what happened.
         let pane = self.terminals.pane_view(&session.id);
         let offers_continue = banner_offers_continue(pane.as_ref());
