@@ -157,6 +157,29 @@ import FakeCoreKit
         #expect(store.inboxSelection == nil)
     }
 
+    // A list asked for before the dismissal and answered after it still holds the item.
+    @Test func aListThatAnswersLateBringsNothingBack() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let old = try JSONValue(encoding: store.inbox)
+        let late = Once()
+        server.override = { method, _ in
+            guard method == "inbox.list", late.take() else { return nil }
+            Thread.sleep(forTimeInterval: 0.3)
+            return .success(old)
+        }
+        let reload = Task { await store.reloadInbox() }
+        #expect(await waitUntil { server.receivedMethods.filter { $0 == "inbox.list" }.count >= 2 })
+        await store.dismiss(try #require(store.sourceItem("i6")))
+        await reload.value
+        #expect(store.sourceItem("i6") == nil)
+    }
+
+    private final class Once: @unchecked Sendable {
+        private let lock = NSLock()
+        private var taken = false
+        func take() -> Bool { lock.withLock { defer { taken = true }; return !taken } }
+    }
+
     // MARK: Opening an item
 
     private func sectionTitles(_ store: AppStore, _ id: String) -> [String] {

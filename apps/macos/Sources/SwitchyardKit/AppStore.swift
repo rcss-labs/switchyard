@@ -245,6 +245,8 @@ public final class AppStore {
     /// What had changed when the owner opened the item: opening marks it seen, and Core then forgets it.
     public private(set) var openedChanges: [String: [String]] = [:]
     private var openRequests: [String: Int] = [:]
+    @ObservationIgnored private var listsAsked = 0
+    @ObservationIgnored private var listsStaleUpTo = 0
     private var watchedItem: (id: String, signature: ItemSignature)?
     /// False once this Core said it cannot open items; asked again after a new connection.
     private var openSupported = true
@@ -871,7 +873,13 @@ public final class AppStore {
     }
 
     public func reloadInbox() async {
-        if let iv = try? await client.listInbox(includeDismissed: includeDismissed) { inbox = iv; followSummaries(); readAgainIfChanged() }
+        listsAsked += 1
+        let mine = listsAsked
+        // Answers can overtake each other, and one asked for before a dismissal would bring the item back.
+        if let iv = try? await client.listInbox(includeDismissed: includeDismissed), mine > listsStaleUpTo {
+            listsStaleUpTo = mine
+            inbox = iv; followSummaries(); readAgainIfChanged()
+        }
     }
 
     func apply(_ event: Event) {
@@ -1187,9 +1195,11 @@ public final class AppStore {
         }
         if includeDismissed, let i = inbox.firstIndex(where: { $0.id == item.id }) { inbox[i] = updated }
         else { inbox.removeAll { $0.id == item.id } }
+        listsStaleUpTo = listsAsked
     }
     public func dismissAll(_ ids: [String]) async {
         guard await run({ try await client.dismissItems(ids) }) != nil else { return }
+        listsStaleUpTo = listsAsked
         await reloadInbox()
     }
     /// Returns per-source errors from the refresh.
