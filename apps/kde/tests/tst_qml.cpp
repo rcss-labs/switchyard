@@ -4073,6 +4073,38 @@ private slots:
         QVERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
     }
 
+    void theJumpFieldOpenedAgainAtOnceKeepsTheKeyboard()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        auto *jump = s.window->quickWidget()->rootObject()->findChild<QObject *>("jumpField");
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        terminal->setFocus();
+        QTest::keyClick(terminal, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(jump->property("opened").toBool());
+        // Opened again the moment it closed, before the keyboard is back at the terminal.
+        QObject once;
+        bool again = false, taken = false;
+        connect(&s.controller, &AppController::jumpFinished, &once, [&] { if (!again) { again = true; s.controller.requestJump(); } }, Qt::QueuedConnection);
+        // Not even for a moment while the field is coming back: what is typed then would reach the agent.
+        connect(qApp, &QApplication::focusChanged, &once, [&](QWidget *, QWidget *now) {
+            if (again && now && s.window->terminalHost()->isAncestorOf(now)) taken = true;
+        });
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(again);
+        QTRY_VERIFY(jump->property("opened").toBool());
+        s.settle(300);
+        QVERIFY(!taken);
+        QVERIFY(s.itemNamed("jumpText")->hasActiveFocus());
+        // No more reopening.
+        s.controller.disconnect(&once);
+        qApp->disconnect(&once);
+        // Closed for good, it still knows where the keyboard was.
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!jump->property("opened").toBool());
+        QTRY_VERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+    }
+
     // ---- answering from the notification (section 2) ----
 
     void aNotificationAnswersOnlyTheQuestionItShowedAndGoesWhenItEnds()
