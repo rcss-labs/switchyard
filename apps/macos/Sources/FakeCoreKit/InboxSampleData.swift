@@ -4,6 +4,16 @@ import SwitchyardKit
 /// Invented tickets, pull requests and conversations, laid out as Core lays real ones out
 /// (docs/superpowers/specs/2026-12-23-readable-inbox-design.md).
 public enum InboxSamples {
+    /// Items written to files as Core answers them (`*.json`), to look at real output in the app. Their ids are
+    /// taken from the file names, so that several states of one item can be shown side by side.
+    public static func load(folder: String) throws -> [SourceItem] {
+        try FileManager.default.contentsOfDirectory(atPath: folder).filter { $0.hasSuffix(".json") }.sorted().map { name in
+            var item = try CoreJSON.decoder.decode(SourceItem.self, from: Data(contentsOf: URL(fileURLWithPath: folder).appending(path: name)))
+            item.id = "sample-" + name.dropLast(5)
+            return item
+        }
+    }
+
     public static func jira(now: Date) -> (body: String, detail: ItemDetail) {
         func ago(_ h: Double) -> Date { now.addingTimeInterval(-h * 3600) }
         let description = """
@@ -81,7 +91,7 @@ public enum InboxSamples {
                 ], note: "20 older comments are in Jira"),
             ],
             fetchedAt: now)
-        return ("We ran out of ports on the NAT gateway last week. Add a CloudWatch alarm.\n\n" + description, detail)
+        return (description, detail)
     }
 
     public static func pullRequest(now: Date) -> (body: String, detail: ItemDetail) {
@@ -174,6 +184,8 @@ public enum InboxSamples {
         let messages = conversation.map { ItemComment($0.0, $0.2, at: now.addingTimeInterval(-$0.1 * 60), marked: $0.3) }
         let facts = [ItemFact("Channel", "#platform"), ItemFact("From", "Dana Levi"), ItemFact("Sent", "today, 09:12")]
         let marked = conversation.first { $0.3 }?.2 ?? ""
+        // While there is no summary, the message is the title, without Markdown signs.
+        let title = "@Sam can you look? The job is cert-renew in Jenkins, the fix is probably the zone id…"
         let asked = "Fix the renewal of the staging certificate **before Monday**. The job `cert-renew` fails because the DNS challenge record points at the old zone."
         let context = """
         - The certificate expires on Monday.
@@ -198,12 +210,12 @@ public enum InboxSamples {
             let detail = ItemDetail(typeLabel: "Message", facts: facts,
                                     sections: [ItemSection("Original conversation", count: "\(messages.count)", comments: messages)],
                                     digest: Digest(.working), fetchedAt: now)
-            return (marked.components(separatedBy: "\n")[0], marked, detail)
+            return (title, marked, detail)
         case .failed:
             let detail = ItemDetail(typeLabel: "Message", facts: facts,
                                     sections: [ItemSection("Original conversation", count: "\(messages.count)", comments: messages)],
                                     digest: Digest(.failed, problem: "Claude Code did not answer in 90 seconds."), fetchedAt: now)
-            return (marked.components(separatedBy: "\n")[0], marked, detail)
+            return (title, marked, detail)
         }
     }
 }

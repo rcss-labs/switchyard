@@ -103,6 +103,7 @@ extension FakeCoreState {
         settings.remoteControl = true
         let state = FakeCoreState(sessions: sessions, inbox: inbox,
                                   credentials: creds, hosts: hosts, repos: repos, settings: settings)
+        if moreCases { state.openProblems["i4"] = "Jira did not answer in 15 seconds." }
         state.connectorsEnabled = connectors
         state.extensionsEnabled = extensions
         func skill(_ id: String, _ agent: AgentKind, _ scope: ExtensionScope, _ name: String, _ desc: String, plugin: String? = nil, toggle: Bool = true, remove: Bool = true, path: String? = nil) -> Extension {
