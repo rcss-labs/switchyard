@@ -136,6 +136,16 @@ fn stylesheet(dark: bool) -> String {
         TEAL_TEXT_ON_LIGHT
     };
     let inbox = inbox_css(dark);
+    let projects: String = app_core::grouping::COLORS
+        .iter()
+        .map(|(_, name, light, on_dark)| {
+            let shade = if dark { on_dark } else { light };
+            format!(
+                ".sy-project-bar.sy-project-{name}, .sy-swatch.sy-project-{name} {{ background-color: #{shade:06x}; }}\n\
+                 .sy-q-line.sy-edge-{name}, .sy-ask.sy-q-card.sy-edge-{name} {{ border-left-color: #{shade:06x}; }}\n"
+            )
+        })
+        .collect();
     format!(
         r#"
 @define-color accent_bg_color {SIGNAL_ORANGE};
@@ -173,6 +183,13 @@ fn stylesheet(dark: bool) -> String {
 .sy-dot.state-failed {{ background: @error_color; }}
 
 .sy-group-header {{ font-weight: 700; font-size: 0.85em; opacity: 0.8; padding: 10px 12px 2px 12px; }}
+.sy-project-bar {{ min-width: 3px; border-radius: 2px; }}
+.sy-swatch {{ min-width: 9px; min-height: 9px; border-radius: 3px; }}
+.sy-swatch-large {{ min-width: 16px; min-height: 16px; border-radius: 999px; }}
+.sy-swatch.sy-project-none {{ border: 2px solid alpha(currentColor, 0.45); min-width: 12px; min-height: 12px; }}
+button.sy-swatch-button {{ padding: 4px; min-width: 24px; min-height: 24px; border: 2px solid transparent; border-radius: 999px; }}
+button.sy-swatch-button.chosen {{ border-color: @accent_color; }}
+{projects}
 .sy-group-header.waiting {{ color: {accent_text}; opacity: 1; }}
 .sy-group-header.finished {{ color: {teal_text}; opacity: 1; }}
 
@@ -199,6 +216,12 @@ button.sy-link {{ padding-left: 0; padding-right: 0; }}
 .sy-ask-bar {{ padding: 6px 12px; min-height: 24px; border-radius: 0; font-weight: normal; }}
 .sy-ask-drop {{ box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); outline: none; }}
 .sy-ask-content {{ padding: 8px 14px 10px 14px; }}
+.sy-ask.sy-q-card {{ border-radius: 9px; border-left-width: 3px; }}
+.sy-q-head {{ padding: 10px 14px 0 14px; }}
+.sy-q-line {{ padding: 7px 14px 7px 11px; border-radius: 9px; border-left: 3px solid transparent; font-weight: normal; }}
+.sy-key-hint {{ font-size: 0.8em; font-weight: 700; padding: 0 6px; border-radius: 4px; background: alpha(currentColor, 0.14); }}
+.sy-count.finished {{ background: {TEAL}; }}
+button.sy-q-finished {{ color: {teal_text}; }}
 .sy-ask-footer {{ padding: 8px 14px 12px 14px; }}
 {orange_ask}{teal_ask}.sy-side-strip {{ padding: 8px 4px; border-left: 1px solid alpha(currentColor, 0.15); }}
 .sy-side-strip button {{ min-width: 30px; min-height: 30px; padding: 2px; }}

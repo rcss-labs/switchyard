@@ -64,6 +64,9 @@ impl SettingsPage {
 #[derive(Debug, Clone)]
 pub enum UiCommand {
     OpenInbox,
+    OpenQuestions,
+    /// The agent with the dropdown of its question open.
+    AskAgent(String),
     /// The agent at its terminal, with a panel over it when one is named.
     OpenAgent(String, Option<app_core::panel::Panel>),
     OpenSettings(SettingsPage),

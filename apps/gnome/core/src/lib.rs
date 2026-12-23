@@ -2,6 +2,7 @@
 //! the form rules. Everything here is tested against a fake Core, without a display.
 
 pub mod api_types;
+pub mod asknotice;
 pub mod client;
 pub mod connectors;
 pub mod containers;
@@ -9,6 +10,7 @@ pub mod controller;
 pub mod error;
 pub mod extensions;
 pub mod forms;
+pub mod grouping;
 pub mod machine;
 pub mod markdown;
 pub mod modelusage;
