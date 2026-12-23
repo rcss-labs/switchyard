@@ -1602,6 +1602,70 @@ private slots:
         QVERIFY(!env.controller.templates()->supported());
     }
 
+    void severalTicketsStartTogetherAndOneThatFailsStaysWithItsReason()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        env.daemon.suggestDeferred = true;
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        StartPlan *plan = env.controller.startPlan();
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        // i1 has an agent already: shown, and left out.
+        plan->begin({"i1", "i2", "i3", "i4"});
+        auto field = [&](const char *id, const char *name) {
+            for (const auto &l : plan->lines())
+                if (l.toMap().value("id") == id) return l.toMap().value(name);
+            return QVariant();
+        };
+        QCOMPARE(plan->lines().size(), 4);
+        QCOMPARE(field("i1", "included").toBool(), false);
+        QCOMPARE(field("i1", "agentName").toString(), QString("DO-4631 DocDB migration"));
+        // Two suggestions at a time.
+        QTRY_COMPARE(env.daemon.suggestAsked.size(), 2);
+        plan->setRepo("i2", "/home/sam/IdeaProjects/infra");
+        QVERIFY(env.server.release("workspace.suggest", FakeReply::ok(QJsonObject{{"primary", QJsonObject{{"path", "/elsewhere"}, {"name", "x"}}},
+                                                                                    {"confidence", "high"}, {"method", "link"}})));
+        QTest::qWait(100);
+        QCOMPARE(field("i2", "repo").toString(), QString("/home/sam/IdeaProjects/infra")); // chosen by hand stays
+        QCOMPARE(field("i3", "branch").toString(), QString("find-why-the-jenkins-agent-image-is-flak")); // no Slack id
+        plan->setRepo("i3", "/home/sam/IdeaProjects/infra");
+        plan->setRepo("i4", "/home/sam/IdeaProjects/infra");
+        QVERIFY(plan->canStart());
+        QCOMPARE(plan->startCount(), 3);
+        env.daemon.createFailures = {"i3"};
+        plan->start();
+        plan->start(); // a double click
+        QTRY_COMPARE(env.daemon.creates.size(), 3);
+        QTRY_COMPARE(field("i3", "status").toString(), QString("failed"));
+        QCOMPARE(field("i3", "error").toString(), QString("the branch is checked out somewhere else"));
+        QTRY_COMPARE(field("i2", "status").toString(), QString("started"));
+        QVERIFY(!plan->done());
+        env.daemon.createFailures.clear();
+        plan->retry("i3");
+        QTRY_COMPARE(field("i3", "status").toString(), QString("started"));
+        QCOMPARE(env.daemon.creates.size(), 4);
+        QVERIFY(plan->done());
+
+        // One template for all, with its blank typed once and each ticket's own words.
+        plan->begin({"i2", "i4"});
+        QCOMPARE(field("i2", "included").toBool(), false); // has an agent now
+        plan->setIncluded("i2", true);
+        plan->setIncluded("i4", true);
+        plan->useTemplate("t1");
+        QCOMPARE(plan->blanks(), QStringList{"area"});
+        QVERIFY(!plan->canStart());
+        plan->setValue("area", "modules");
+        QVERIFY(plan->canStart());
+        env.daemon.creates.clear();
+        plan->start();
+        QTRY_COMPARE(env.daemon.creates.size(), 2);
+        QVERIFY(env.daemon.creates[0].value("first_prompt").toString().startsWith("Fix infra#812: Review: add EKS node group autoscaling"));
+        QCOMPARE(env.daemon.creates[0].value("workspace").toObject().value("branch").toString(), QString("fix/infra-812-review-add-eks-node-group-autoscaling"));
+    }
+
     void noInternalSlackIdIsShownForAnItemOrItsAgent()
     {
         Env env;

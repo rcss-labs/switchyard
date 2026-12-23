@@ -16,6 +16,7 @@ add_library(switchyard_client STATIC
     models/noticeplan.cpp models/noticeplan.h
     models/itemactions.cpp models/itemactions.h
     models/templates.cpp models/templates.h
+    models/startplan.cpp models/startplan.h
     models/markdownblocks.cpp models/markdownblocks.h models/inboxreader.cpp models/inboxreader.h
     models/connectors.cpp models/connectors.h models/connectorscontroller.cpp models/connectorscontroller.h
     models/workerslayout.cpp models/workerslayout.h models/workerscontroller.cpp models/workerscontroller.h
@@ -102,6 +103,7 @@ qt_add_qml_module(switchyard_ui
         qml/InboxRow.qml
         qml/ItemActionButton.qml
         qml/ItemComment.qml
+        qml/StartSheet.qml
         qml/TemplateCards.qml
         qml/TemplateDialog.qml
         qml/TemplateEditor.qml

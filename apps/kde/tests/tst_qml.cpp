@@ -4100,6 +4100,42 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+
+    // ---- several tickets at once (0.1.10, section 11) ----
+
+    void pickedTicketsStartFromOneSheetAndOneThatFailsSaysWhy()
+    {
+        Harness s;
+        s.daemon.createFailures = {"i3"};
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "inboxRow_i2") && shown(s, "inboxRow_i3"));
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+        auto ctrlClick = [&](const char *row) {
+            QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::ControlModifier, sceneRect(s.itemNamed(row)).center());
+            s.settle(300);
+        };
+        ctrlClick("inboxRow_i2");
+        ctrlClick("inboxRow_i3");
+        QTRY_VERIFY(shown(s, "inboxSelected"));
+        // Space takes a row out and puts it back.
+        s.itemNamed("inboxRow_i3")->forceActiveFocus();
+        const int picked = s.itemNamed("inboxSelectedCount")->property("text").toString().section(' ', 0, 0).toInt();
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Space);
+        QTRY_COMPARE(s.itemNamed("inboxSelectedCount")->property("text").toString(), QString("%1 selected").arg(picked - 1));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Space);
+        QTRY_COMPARE(s.itemNamed("inboxSelectedCount")->property("text").toString(), QString("%1 selected").arg(picked));
+        click(s, "startSeveral");
+        s.settle(700); // the sheet slides in
+        QTRY_VERIFY(shown(s, "startLine_i2") && shown(s, "startLine_i3"));
+        QTRY_VERIFY(s.itemNamed("startButtons")->property("acceptEnabled").toBool());
+        click(s, "startButtonsAccept");
+        QTRY_VERIFY(shown(s, "startError_i3"));
+        QCOMPARE(s.itemNamed("startError_i3")->property("text").toString(), QString("the branch is checked out somewhere else"));
+        QTRY_COMPARE(s.itemNamed("startStatus_i2")->property("text").toString(), QString("Started"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
 };
 
 int main(int argc, char **argv)

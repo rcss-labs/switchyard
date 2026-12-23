@@ -100,6 +100,8 @@ public:
     QJsonObject noSuggestion;
     QList<QJsonObject> suggestAsked;
     QJsonObject lastCreate; // the params of the last sessions.create
+    QList<QJsonObject> creates;
+    QSet<QString> createFailures; // source item ids whose sessions.create is refused
 
     // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core
     // (tests clear it for that),

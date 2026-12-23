@@ -89,6 +89,7 @@ Item {
             }
             InboxPage {
                 id: inboxPage
+                onStartSeveral: (items) => startSheet.start(items)
                 anchors.fill: parent
                 visible: view.connected && !view.agentSelected && view.section === "inbox"
                 onSendToAgent: (item) => view.newAgent(item)
@@ -144,6 +145,7 @@ Item {
         else if (entry.kind === "finish") { openAgentPage(entry.id); Qt.callLater(() => agentPage.finish()) }
     }
 
+    StartSheet { id: startSheet }
     TemplateDialog { id: templateDialog }
     Connections { target: app.templates; function onProposed(values) { templateDialog.propose(values) } }
 

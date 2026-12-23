@@ -21,6 +21,20 @@ QQC2.ItemDelegate {
     required property string sessionId
     required property var updatedAt
     signal openLink()
+    /// Several rows are being picked: each shows its check box.
+    property bool picking: false
+    property bool picked: false
+    signal pickToggled()
+    /// Ctrl or Shift with a click.
+    signal pickClicked(int modifiers)
+    objectName: "inboxRow_" + itemId
+    Keys.onSpacePressed: row.pickToggled()
+    // Takes only a click with a modifier; any other goes to the row.
+    MouseArea {
+        anchors.fill: parent
+        onPressed: (mouse) => mouse.accepted = (mouse.modifiers & (Qt.ControlModifier | Qt.ShiftModifier)) !== 0
+        onClicked: (mouse) => row.pickClicked(mouse.modifiers)
+    }
     readonly property string sourceName: source === "jira" ? "Jira" : source === "github" ? "GitHub" : "Slack"
     readonly property string linkLabel: app.linkLabel(source, url)
     font: Kirigami.Theme.defaultFont
@@ -29,11 +43,26 @@ QQC2.ItemDelegate {
 
     contentItem: RowLayout {
         spacing: Kirigami.Units.smallSpacing
-        Rectangle {
+        // The dot of a new item; a check box on hover and while several are picked.
+        Item {
             Layout.alignment: Qt.AlignTop
-            Layout.topMargin: Kirigami.Units.smallSpacing
-            implicitWidth: Kirigami.Units.smallSpacing * 1.6; implicitHeight: implicitWidth; radius: width / 2
-            color: row.seen ? "transparent" : Brand.signalOrange
+            implicitWidth: check.implicitWidth
+            implicitHeight: check.implicitHeight
+            Rectangle {
+                anchors.centerIn: parent
+                visible: !check.visible
+                width: Kirigami.Units.smallSpacing * 1.6; height: width; radius: width / 2
+                color: row.seen ? "transparent" : Brand.signalOrange
+            }
+            QQC2.CheckBox {
+                id: check
+                objectName: "inboxCheck_" + row.itemId
+                visible: row.picking || row.hovered || hovered
+                checked: row.picked
+                padding: 0
+                Accessible.name: "Select " + row.title
+                onClicked: { row.pickToggled(); checked = Qt.binding(() => row.picked) }
+            }
         }
         Kirigami.Icon {
             Layout.alignment: Qt.AlignTop
