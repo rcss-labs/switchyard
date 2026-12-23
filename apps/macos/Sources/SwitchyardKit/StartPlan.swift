@@ -234,14 +234,15 @@ extension AppStore {
                 inboxSelection = newValue.first
             } else {
                 inboxChecked = newValue
-                if inboxSelection.map(newValue.contains) != true { inboxSelection = newValue.sorted().first }
+                // Which of them is shown afterwards was not chosen by the owner.
+                if inboxSelection.map(newValue.contains) != true { selectByApp(shownInbox.first { newValue.contains($0.id) }?.id) }
             }
         }
     }
 
-    /// The check box of a row, and the space bar.
+    /// The check box of a row, and the space bar. Ticking a row is not reading it.
     public func toggleChecked(_ id: String) {
         if inboxChecked.remove(id) == nil { inboxChecked.insert(id) }
-        if inboxChecked.count == 1 { inboxSelection = inboxChecked.first }
+        if inboxChecked.count == 1, let only = inboxChecked.first, only != inboxSelection { selectByApp(only) }
     }
 }

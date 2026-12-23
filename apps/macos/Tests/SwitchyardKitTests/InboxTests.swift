@@ -69,6 +69,94 @@ import FakeCoreKit
         #expect(store.inbox.contains { $0.id == "i6" })
     }
 
+    // MARK: The selection
+
+    /// The pauses of the wait before an item that the app selected is read; `at` runs during a pause.
+    private final class Dwell {
+        var pauses = 0, visible = true
+        var at: [Int: () async -> Void] = [:]
+        var waited: Double { Double(pauses) / 10 }
+    }
+
+    private func dwelling(_ store: AppStore) -> Dwell {
+        let dwell = Dwell()
+        store.inboxPause = { duration in
+            #expect(duration == .milliseconds(100))
+            dwell.pauses += 1
+            await dwell.at[dwell.pauses]?()
+        }
+        store.inboxOnScreen = { dwell.visible }
+        return dwell
+    }
+
+    private func opens(_ server: FakeCoreServer) -> Int { server.receivedMethods.filter { $0 == "inbox.open" }.count }
+
+    /// It is read whole once it has stayed selected where it can be seen; time out of sight does not count.
+    @Test(arguments: [0, 10]) func anItemTheAppSelectedIsReadAfterItStayedOnAVisibleScreen(hidden: Int) async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let dwell = dwelling(store)
+        dwell.visible = hidden == 0
+        dwell.at[hidden] = { dwell.visible = true }
+        dwell.at[hidden + 14] = { #expect(self.opens(server) == 0) }
+        store.selectInboxItemIfNone()
+        let id = try #require(store.inboxSelection)
+        await store.showSelectedItem()
+        #expect(dwell.pauses == max(15, hidden + 14))
+        #expect(opens(server) == 1 && store.sourceItem(id)?.seen == true && !sectionTitles(store, id).isEmpty)
+    }
+
+    @Test func aClickReadsAtOnceAndLeavingOrAnotherSelectionCancelsTheWait() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let dwell = dwelling(store)
+        store.selectInboxItemIfNone()
+        let id = try #require(store.inboxSelection)
+        dwell.at[3] = { store.closeItem() }
+        await store.showSelectedItem()
+        #expect(dwell.pauses == 3 && opens(server) == 0 && store.sourceItem(id)?.seen == false, "the Inbox was left")
+        dwell.at[6] = { store.chooseInboxItem(id) }
+        await store.showSelectedItem()
+        #expect(dwell.pauses == 6, "nothing is left to wait for")
+        #expect(await waitUntil { store.sourceItem(id)?.seen == true })
+        #expect(opens(server) == 1)
+    }
+
+    @Test func dismissingSeveralQuicklyReadsNoneInBetween() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let dwell = dwelling(store)
+        store.selectInboxItemIfNone()
+        for pause in [3, 6] {
+            dwell.at[pause] = {
+                guard let item = store.sourceItem(store.inboxSelection) else { return }
+                await store.dismiss(item)
+            }
+        }
+        // As the view does: each new selection is shown, and the wait of the one before ends.
+        await store.showSelectedItem()
+        await store.showSelectedItem()
+        #expect(opens(server) == 0)
+        await store.showSelectedItem()
+        #expect(opens(server) == 1 && dwell.pauses == 6 + 15)
+    }
+
+    @Test func dismissingTheSelectedItemSelectsItsNeighbour() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let ids = store.shownInbox.map(\.id)
+        try #require(ids.count > 3)
+        func dismiss(_ id: String) async throws { await store.dismiss(try #require(store.sourceItem(id))) }
+        store.chooseInboxItem(ids[1])
+        try await dismiss(ids[1])
+        #expect(store.inboxSelection == ids[2], "the next one")
+        // Another one that is dismissed moves nothing.
+        try await dismiss(ids[0])
+        #expect(store.inboxSelection == ids[2])
+        store.chooseInboxItem(try #require(ids.last))
+        try await dismiss(try #require(ids.last))
+        #expect(store.inboxSelection == ids[ids.count - 2], "none after it: the one before")
+        for id in store.shownInbox.map(\.id) where id != store.inboxSelection { try await dismiss(id) }
+        try await dismiss(try #require(store.inboxSelection))
+        #expect(store.inboxSelection == nil)
+    }
+
     // MARK: Opening an item
 
     private func sectionTitles(_ store: AppStore, _ id: String) -> [String] {

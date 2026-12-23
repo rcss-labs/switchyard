@@ -11,7 +11,7 @@ struct InboxView: View {
     @State private var starting: StartPlan?
 
     /// The picked items that are on screen.
-    private var picked: [SourceItem] { items.filter { store.inboxChecked.contains($0.id) } }
+    private var picked: [SourceItem] { store.pickedItems }
 
     private var items: [SourceItem] { store.shownInbox }
 
@@ -94,16 +94,17 @@ struct InboxView: View {
                 }
                 .frame(maxHeight: .infinity)
                 .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+                .background { ClickWatcher(store: store) }
             }
         }
         .navigationTitle("Inbox")
         .confirmation(dismissQuestion, onEnded: { dismissQuestion = nil })
-        .task(id: items.count) { if store.sourceItem(store.inboxSelection) == nil { store.inboxSelection = (items.first { !$0.seen } ?? items.first)?.id } }
+        .task(id: items.count) { store.selectInboxItemIfNone() }
         .sheet(item: $starting) { StartAgentsSheet(plan: $0) }
         .sheet(item: Binding(get: { store.shownItem(store.sendItemId) }, set: { store.sendItemId = $0?.id })) { SendToAgentSheet(item: $0) }
-        .onChange(of: store.inboxSelection, initial: true) { _, id in
-            if let id { Task { await store.openItem(id) } }
-        }
+        .onChange(of: store.inboxSelection, initial: true) { _, _ in Task { await store.showSelectedItem() } }
+        // Back to one item from several: the selection may be what it was.
+        .onChange(of: store.picksSeveral) { _, several in if !several { Task { await store.showSelectedItem() } } else { store.closeItem() } }
         .onDisappear { store.closeItem() }
     }
 
@@ -111,6 +112,49 @@ struct InboxView: View {
         refreshing = true
         refreshErrors = await store.refreshInbox()
         refreshing = false
+    }
+}
+
+/// A click into the list or the item says that the owner looks at what is selected, also when it changes
+/// no selection. It takes nothing away from what is clicked.
+private struct ClickWatcher: NSViewRepresentable {
+    let store: AppStore
+
+    func makeNSView(context: Context) -> Watcher { Watcher(store: store) }
+    func updateNSView(_ view: Watcher, context: Context) {}
+    static func dismantleNSView(_ view: Watcher, coordinator: ()) { view.remove() }
+
+    final class Watcher: NSView {
+        private let store: AppStore
+        private var monitor: Any?
+        init(store: AppStore) { self.store = store; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            remove()
+            guard window != nil else { return }
+            store.inboxOnScreen = { [weak self] in self?.window?.occlusionState.contains(.visible) == true }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                MainActor.assumeIsolated { self?.saw(event) }
+                return event
+            }
+        }
+
+        func remove() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func saw(_ event: NSEvent) {
+            guard let window, event.window === window, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            let store = store, selected = store.inboxSelection
+            // After the click has done its work: one that moves the selection, or dismisses the item, was not for reading it.
+            RunLoop.main.perform(inModes: [.default]) {
+                MainActor.assumeIsolated { if store.inboxSelection == selected { store.ownerClickedSelection() } }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
     }
 }
 
@@ -174,7 +218,7 @@ private struct InboxRow: View {
         case .failed:
             Label("No summary", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(ItemTone.bad.ink)
         default:
-            let line = MarkdownDocument.preview(item.body)
+            let line = PreviewCache.shared.line(for: item.body)
             if !line.isEmpty { Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1).followingDirection(of: line) }
         }
     }

@@ -46,6 +46,8 @@ extension AppStore {
             guard let had = before[session.id], had != AgentAsk.of(session)?.key else { continue }
             questions.changed(session.id)
             let answeredHere = had != nil && questions.answering.removeValue(forKey: session.id) == had
+            // What is being sent from here is looked after by the sending.
+            if let had, had != "finished", !answeredHere, !questions.isBusy(session.id) { keepUnsentText(of: had, session: session) }
             guard session.id == onScreenAgent, questionOpen else { continue }
             // A failure in the open dropdown was seen.
             questions.seen(session.id)
@@ -58,6 +60,25 @@ extension AppStore {
                 if !answeredHere { questions.closedByItself = session.id }
             }
         }
+    }
+
+    /// A question that ended elsewhere takes its fields with it. What was typed there also waits for the next
+    /// message, never under another question; it stays for its own one, should that come back.
+    private func keepUnsentText(of key: String, session: Session) {
+        let ended = questions.draft(session.id, key)
+        let typed = ([ended.text] + ended.own.sorted { $0.key < $1.key }.map(\.value)).map(plainAnswer).filter { !$0.isEmpty }
+        guard !typed.isEmpty, keepForNextMessage(typed.joined(separator: "\n"), session: session.id) else { return }
+        showToast("\(title(for: session)): that question ended. What you typed is kept for your next message.", isError: false)
+    }
+
+    /// false when it waits there already.
+    @discardableResult
+    func keepForNextMessage(_ text: String, session id: String) -> Bool {
+        var draft = questions.draft(id, "finished")
+        guard !draft.text.contains(text) else { return false }
+        draft.text = draft.text.isEmpty ? text : "\(draft.text)\n\(text)"
+        questions.setDraft(draft, id, "finished")
+        return true
     }
 
     /// An older Core answers -32601; a current one refuses a call without parameters, so asking changes nothing.

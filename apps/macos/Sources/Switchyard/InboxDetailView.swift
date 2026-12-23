@@ -61,6 +61,10 @@ struct InboxDetail: View {
                 }
                 if let facts = item.detail?.facts, !facts.isEmpty { InboxFacts(facts: facts) }
                 if let changes = store.openedChanges[item.id] ?? (item.changes.isEmpty ? nil : item.changes) { InboxChanges(changes: changes) }
+                if store.isHeld(item.id) {
+                    Label("This item left the list. It stays here while something is typed for it.", systemImage: "tray.and.arrow.up")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
                 InboxActionBar(item: item, send: send).id(item.id).padding(.top, 2)
                 InboxWriting(item: item).id(item.id)
                 Divider()
