@@ -84,6 +84,8 @@ impl Rig {
             self.page.refresh(&self.controller.snapshot());
             done(self)
         });
+        // Core's news can arrive between the drawing and the look: draw what was seen.
+        self.page.refresh(&self.controller.snapshot());
         pump_until_idle();
     }
 
@@ -182,6 +184,24 @@ pub(crate) fn the_questions_page() {
     where_typing_is_needed_and_no_terminal_runs_here_the_agent_is_opened();
     words_typed_for_a_question_that_ended_answer_nothing_and_are_kept();
     a_terminal_that_starts_later_brings_the_field();
+    a_key_released_elsewhere_is_not_held_for_ever();
+}
+
+fn a_key_released_elsewhere_is_not_held_for_ever() {
+    let rig = rig(&["q-command"], |_| {});
+    rig.settle();
+    // Down here; the window loses the keyboard before it comes up.
+    assert!(rig.key_down(gdk::Key::s, 39));
+    let other = gtk::Window::new();
+    other.present();
+    pump_until("the other window", || !rig.window.is_active());
+    other.destroy();
+    rig.window.present();
+    pump_until("this window again", || rig.window.is_active());
+    rig.settle();
+    rig.tap(gdk::Key::y, 39);
+    pump_until("the answer", || rig.answered() == ["q-command"]);
+    rig.close();
 }
 
 fn a_terminal_that_starts_later_brings_the_field() {

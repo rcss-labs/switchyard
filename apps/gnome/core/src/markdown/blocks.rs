@@ -161,6 +161,24 @@ fn push_piece(out: &mut Vec<String>, piece: &str) {
     }
 }
 
+/// A very long cell goes on in rows below, under its column, so that no label is huge.
+fn push_row(rows: &mut Vec<Vec<String>>, row: Vec<String>) {
+    if row.iter().all(|cell| cell.len() <= PIECE) {
+        rows.push(row);
+        return;
+    }
+    let parts: Vec<Vec<String>> = row.iter().map(|cell| pieces(cell)).collect();
+    let height = parts.iter().map(Vec::len).max().unwrap_or(1);
+    for at in 0..height {
+        rows.push(
+            parts
+                .iter()
+                .map(|cell| cell.get(at).cloned().unwrap_or_default())
+                .collect(),
+        );
+    }
+}
+
 enum Frame {
     Root(Vec<Block>),
     Quote(Vec<Block>),
@@ -341,8 +359,14 @@ impl Builder {
             TagEnd::Paragraph | TagEnd::HtmlBlock => self.flush(),
             TagEnd::Heading(level) => {
                 let markup = std::mem::take(&mut self.inline);
-                let rtl = is_rtl(&words(&markup));
-                self.push(Kind::Heading(level as u8, markup), rtl);
+                let mut parts = pieces(&markup);
+                if parts.is_empty() {
+                    parts.push(markup);
+                }
+                for part in parts {
+                    let rtl = is_rtl(&words(&part));
+                    self.push(Kind::Heading(level as u8, part), rtl);
+                }
             }
             TagEnd::BlockQuote(_) | TagEnd::List(_) | TagEnd::Item => self.close(),
             TagEnd::CodeBlock => {
@@ -361,7 +385,7 @@ impl Builder {
             TagEnd::TableHead | TagEnd::TableRow => {
                 let row = std::mem::take(&mut self.row);
                 if let Some((_, rows)) = &mut self.table {
-                    rows.push(row);
+                    push_row(rows, row);
                 }
             }
             TagEnd::Table => {
@@ -777,5 +801,24 @@ mod tests {
             let words: usize = markups.iter().map(|m| m.matches("bold").count()).sum();
             assert_eq!(words, 80_000, "nothing is dropped");
         }
+    }
+
+    #[test]
+    fn long_headings_and_cells_are_cut_like_paragraphs() {
+        let long = "word ".repeat(20_000);
+        let found = blocks(&format!("# {long}\n\n|a|b|\n|-|-|\n|{long}|x|\n"));
+        let mut words_shown = 0;
+        for block in &found {
+            let markups: Vec<&String> = match &block.kind {
+                Kind::Heading(_, m) => vec![m],
+                Kind::Table { rows, .. } => rows.iter().flatten().collect(),
+                _ => vec![],
+            };
+            for m in markups {
+                assert!(m.len() <= 2 * PIECE, "{}", m.len());
+                words_shown += m.matches("word").count();
+            }
+        }
+        assert_eq!(words_shown, 40_000, "nothing is dropped");
     }
 }
