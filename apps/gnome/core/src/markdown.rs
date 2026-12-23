@@ -119,6 +119,9 @@ pub fn to_pango(markdown: &str) -> String {
     out.join("\n")
 }
 
+mod blocks;
+pub use blocks::{blocks, opens_from_text, preview, Align, Block, Callout, Item, Kind, Marker};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLine {
     Added,
