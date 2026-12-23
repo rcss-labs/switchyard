@@ -51,10 +51,11 @@ QVariantMap shownMap(const QJsonObject &t, const QString &key)
 }
 QString htmlOf(const QVariantList &parts)
 {
+    // Line breaks are <br>: a "\n" after a marked word would carry its background over the whole next line.
     QString out = QStringLiteral("<div style=\"white-space: pre-wrap\">");
     for (const auto &value : parts) {
         const QString kind = value.toMap().value("kind").toString();
-        const QString text = value.toMap().value("text").toString().toHtmlEscaped();
+        const QString text = value.toMap().value("text").toString().toHtmlEscaped().replace(QLatin1Char('\n'), QStringLiteral("<br>"));
         if (kind == "text") out += text;
         else if (kind == "filled") out += QStringLiteral("<span style=\"background-color: #40f57400\">%1</span>").arg(text);
         else out += QStringLiteral("<span style=\"background-color: #70f57400\"><b>%1</b></span>").arg(text);

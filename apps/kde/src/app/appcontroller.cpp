@@ -44,7 +44,13 @@ AppController::AppController(QObject *parent)
       m_reader([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_inbox),
       m_itemActions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_reader),
       m_templates([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
-      m_startPlan([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+      // Several agents started together open none of them: the sheet shows each result.
+      m_startPlan([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) {
+                      m_client.call(m, p, this, [this, m, p, done](const RpcResult &r) {
+                          if (r.ok) applyResult(m, p, r.result, false);
+                          done(r);
+                      });
+                  },
                   {[this](const QString &id) { return m_inbox.find(id); }, [this](const QString &id) { return m_agents.find(id); },
                    [this] { return m_repos.values(); }, [this] { return m_settings; }},
                   &m_templates)
@@ -574,7 +580,7 @@ void AppController::callRpc(const QString &method, QJsonObject params, std::func
     });
 }
 
-void AppController::applyResult(const QString &method, const QJsonObject &params, const QJsonValue &result)
+void AppController::applyResult(const QString &method, const QJsonObject &params, const QJsonValue &result, bool select)
 {
     auto upsertSession = [this](const QJsonObject &o) {
         if (const auto s = Session::fromJson(o)) { m_agents.upsert(*s); emitCounts(); if (s->id == m_selected) Q_EMIT selectedAgentChanged(); }
@@ -585,7 +591,7 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         upsertSession(result.toObject());
     } else if (method == QLatin1String(method::SessionsCreate)) {
         upsertSession(result.toObject());
-        selectAgent(result.toObject().value("id").toString());
+        if (select) selectAgent(result.toObject().value("id").toString());
         // A sourced agent changes the inbox row ("agent already working on this").
         if (!params.value("source_item_id").isNull() && params.contains("source_item_id")) refreshInbox();
     } else if (method == QLatin1String(method::SessionsRetry) || method == QLatin1String(method::SessionsGraduate)

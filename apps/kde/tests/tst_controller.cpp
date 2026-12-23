@@ -1636,12 +1636,14 @@ private slots:
         QVERIFY(plan->canStart());
         QCOMPARE(plan->startCount(), 3);
         env.daemon.createFailures = {"i3"};
+        const QString shownBefore = env.controller.selectedAgentId();
         plan->start();
         plan->start(); // a double click
         QTRY_COMPARE(env.daemon.creates.size(), 3);
         QTRY_COMPARE(field("i3", "status").toString(), QString("failed"));
         QCOMPARE(field("i3", "error").toString(), QString("the branch is checked out somewhere else"));
         QTRY_COMPARE(field("i2", "status").toString(), QString("started"));
+        QCOMPARE(env.controller.selectedAgentId(), shownBefore); // the owner stays on the sheet
         QVERIFY(!plan->done());
         env.daemon.createFailures.clear();
         plan->retry("i3");

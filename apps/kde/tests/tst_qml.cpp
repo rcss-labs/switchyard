@@ -4086,6 +4086,25 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void anAgentIsSavedAsATemplateAfterALookAtIt()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        s.controller.templates()->fromSession("s1");
+        auto *dialog = s.window->quickWidget()->rootObject()->findChild<QObject *>("templateDialog");
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        s.settle(700);
+        QVERIFY(dialog->property("height").toReal() > 500); // every field, not only the title and the buttons
+        s.shot("save-as-template");
+        QCOMPARE(s.daemon.templates.size(), 2); // nothing is saved by looking
+        click(s, "templateDialogButtonsAccept");
+        QTRY_COMPARE(s.daemon.templates.size(), 3);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void anUnsavedTemplateEditSurvivesLeavingSettings()
     {
         Harness s;
@@ -4113,7 +4132,12 @@ private slots:
     {
         Harness s;
         s.daemon.createFailures = {"i3"};
+        s.daemon.seedDemo();
+        s.daemon.seedProjects();
+        s.daemon.seedTemplates();
+        s.daemon.seedInboxSamples();
         QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
         s.openInbox();
         QTRY_VERIFY(shown(s, "inboxRow_i2") && shown(s, "inboxRow_i3"));
         QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
@@ -4134,6 +4158,8 @@ private slots:
         click(s, "startSeveral");
         s.settle(700); // the sheet slides in
         QTRY_VERIFY(shown(s, "startLine_i2") && shown(s, "startLine_i3"));
+        // The lines are inside the sheet, not drawn over what is behind it.
+        QTRY_VERIFY(s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet")->property("height").toReal() > 250);
         QTRY_VERIFY(s.itemNamed("startButtons")->property("acceptEnabled").toBool());
         click(s, "startButtonsAccept");
         QTRY_VERIFY(shown(s, "startError_i3"));

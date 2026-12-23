@@ -364,7 +364,7 @@ private:
     QString relaunchedFor() const;
     void onEvent(const sy::Event &event);
     void load(const char *method, const QString &area, QJsonObject params, std::function<void(const QJsonValue &)> apply);
-    void applyResult(const QString &method, const QJsonObject &params, const QJsonValue &result);
+    void applyResult(const QString &method, const QJsonObject &params, const QJsonValue &result, bool select = true);
     void emitCounts();
     void dropAgent(const QString &id);
     void probeRemoveSupport();

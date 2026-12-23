@@ -8,12 +8,20 @@ SyDialog {
     id: sheet
     objectName: "startSheet"
     readonly property var plan: app.startPlan
-    title: plan.startCount === 1 ? "Start 1 agent" : "Start " + plan.startCount + " agents"
+    title: plan.done ? "Started" : plan.startCount === 1 ? "Start 1 agent" : "Start " + plan.startCount + " agents"
     preferredWidth: Kirigami.Units.gridUnit * 46
     function start(items) { plan.begin(items); template.currentIndex = 0; open() }
     onClosed: plan.end()
+    // Kirigami.Dialog binds the scrolled height to itself, so content that is filled after start stays at no height.
+    preferredHeight: body.implicitHeight + (header ? header.height : 0) + (footer ? footer.height : 0) + topPadding + bottomPadding
+    Binding {
+        target: sheet.contentItem.contentItem
+        property: "contentHeight"
+        value: body.implicitHeight + sheet.contentItem.topPadding + sheet.contentItem.bottomPadding
+    }
 
     ColumnLayout {
+        id: body
         spacing: Kirigami.Units.largeSpacing
         RowLayout {
             visible: app.templates.supported && app.templates.list.length > 0
@@ -61,7 +69,7 @@ SyDialog {
                 function fill() {
                     if (!line.id) return
                     if (repo.editText !== line.repo) repo.editText = line.repo
-                    if (!branch.activeFocus) show(branch, line.branch)
+                    if (!branch.activeFocus) { show(branch, line.branch); branch.cursorPosition = 0 } // the start of a long name, not its end
                     agent.currentIndex = line.agent === "codex" ? 1 : 0
                     host.currentIndex = Math.max(0, host.model.indexOf(line.host))
                 }
@@ -152,9 +160,9 @@ SyDialog {
 
     footer: DialogButtons {
         objectName: "startButtons"
-        acceptText: sheet.title
-        acceptEnabled: sheet.plan.canStart
+        acceptText: sheet.plan.done ? "Close" : sheet.title
+        acceptEnabled: sheet.plan.done || sheet.plan.canStart
         onRejected: sheet.close()
-        onAccepted: sheet.plan.start()
+        onAccepted: sheet.plan.done ? sheet.close() : sheet.plan.start()
     }
 }
