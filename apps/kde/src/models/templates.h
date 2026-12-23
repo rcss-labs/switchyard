@@ -107,7 +107,8 @@ private:
     QList<std::pair<QJsonObject, QStringList>> m_gone;
     QString m_problem, m_report, m_selection;
     bool m_supported = false;
-    int m_made = 0, m_asked = 0, m_revision = 0;
+    /// `m_changes` counts what was changed from here, so that a list asked before a change is asked again.
+    int m_made = 0, m_asked = 0, m_changes = 0, m_revision = 0;
 };
 
 } // namespace sy
