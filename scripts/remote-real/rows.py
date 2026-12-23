@@ -337,9 +337,15 @@ def usage(lab, agent):
     sid, t = idle_session(lab, agent)
     t.type_line("another turn")
     t.wait_for("another turn", 40)
-    t.pump(3)
-    u = lab.rpc.call("usage.summary", {})
-    mine = (u.get("by_session") or {}).get(sid)
+    u = {}
+
+    def counted():
+        nonlocal u
+        t.pump(1)
+        u = lab.rpc.call("usage.summary", {})
+        return (u.get("by_session") or {}).get(sid)
+    # Core asks a host once a minute.
+    mine = wait_until(counted, 90)
     expect(mine and (mine.get("input", 0) or mine.get("input_tokens", 0) or sum(v for v in mine.values() if isinstance(v, (int, float)))) > 0,
            f"no usage for the remote session: by_session={list((u.get('by_session') or {}).keys())[:3]} total={u.get('total')}")
     return f"usage.summary counts the remote session: {mine}"
