@@ -47,9 +47,17 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `inbox.list` | `{include_dismissed?}` | `SourceItem[]` |
 | `inbox.open` | `{id}` | `SourceItem` read whole, with `detail_error` when its source did not answer (see "Inbox items") |
 | `inbox.digest` | `{id}` | `SourceItem`, Slack only; another source is -32602 (see "Inbox items") |
+| `inbox.act` | `{id, action, value?}` | `SourceItem` with its new `detail` (see "Changing an item") |
+| `inbox.people` | `{id, query}` | `[{id, name}]`: who the ticket can be assigned to, at most 20 |
+| `inbox.draft_comment` | `{id}` | `{text}` (see "Changing an item") |
 | `inbox.refresh` | none | `{errors: string[]}` |
 | `inbox.mark_seen`, `inbox.dismiss` | `{id}` | `SourceItem` |
 | `inbox.dismiss_many` | `{ids: string[]}` | `{dismissed}`: how many were not dismissed before and are now; unknown ids are skipped; one `inbox_changed` event |
+| `templates.list` | none | `Template[]` in the owner's order (see "Templates") |
+| `templates.save` | `{template}` | `Template` |
+| `templates.delete` | `{id}` | `{}` |
+| `templates.sort` | `{ids: string[]}` | `Template[]` |
+| `templates.from_session` | `{id}` (a session) | `Template`, not saved |
 | `settings.get` | none | `Settings` |
 | `settings.save` | `{settings}`; a key that is missing keeps its stored value | `Settings` |
 | `extensions.warnings` | none | `string[]`: what the most recent `extensions.list`, `extensions.available` or `marketplaces.list` could not read, in plain words (see "Skills and plugins") |
@@ -106,7 +114,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -174,6 +182,43 @@ A marked message is listed at once, with `digest.state` `working`, its text as t
 - Work that a stop of Core cut off starts again after the next start. Another poll changes neither the summary nor `seen`.
 
 **The call.** One headless `claude` (model `sonnet`) or `codex` of the default agent, or the other when that is not installed, run as for `workspace.suggest` below: no tools, an empty private folder under `<data>/digest`, a small environment, limited to 90 seconds. What is sent to the AI provider: the channel name and the conversation (names, times, texts, names of files), cut at 32 KB keeping the marked message and the newest text, and marked with a code that is new for each request. No token. Of the links it answers only those that stand in the conversation are kept, and of its text only lines and lists stay Markdown.
+
+## Changing an item
+
+`detail.actions` (omitted when none) lists what the owner can do to the item: `{id, label, input, options?, blocked?}`. An app shows only these. `input` says what to ask before `inbox.act`: `none` (a button), `text` (may not be empty), `optional_text` (a button with a text that may stay empty), `choice` (one of `options`), `person` (one of `options`, or a result of `inbox.people`). An app leaves out an action whose `input` it does not know. `options` are `{value, label, url?}`: with a `url` the app opens it instead of calling (a Jira status that needs more fields, "Open in Jira"). With `blocked`, a sentence, the action is shown disabled with it.
+
+| Item | `id` | `input` | `value` |
+|---|---|---|---|
+| Jira | `status` | `choice` | the option's value |
+| | `assign` | `person` | `me`, `nobody` or a person's id |
+| | `comment` | `text` | Markdown |
+| GitHub pull request | `approve` | `optional_text` | Markdown |
+| | `request_changes`, `comment` | `text` | Markdown |
+| | `ready` (own draft) | `none` | |
+| GitHub issue | `close`, `reopen`, `assign_me` | `none` | |
+| | `comment` | `text` | Markdown |
+| Slack | `reply` (in the thread) | `text` | |
+| | `done` (puts the item away) | `none` | |
+
+On your own pull request there is no `approve` and no `request_changes`. `inbox.list` leaves the actions out.
+
+- **`inbox.act`** sends the change once and answers the item as the source then returns it. It is never sent a second time by Core, except when the source answered 429, which says that nothing was done. When the answer is unclear (no answer, or a 5xx), the item is read again and the call fails with -32012; its message says to look before trying again. An app therefore calls once, keeps a typed text until the call succeeds, and after an error shows the item again (`inbox.open`).
+- **Errors**: -32011 the source or Core refuses, `data: {reason}` and the same sentence as `message` (a missing permission is said this way; the connection stays as it is); -32012 not reachable or no clear answer; -32602 an action or value that does not fit; -32001 unknown item.
+- **`inbox.draft_comment`** has Claude Code or Codex (the default agent, the other when it is not installed) write a comment from the item and, when an agent works on it, that agent's last message. It sends nothing. -32012 with the reason when no program answers.
+
+## Templates
+
+`Template`: `{id, name, color, agent?, host?, workspace, repo_path?, base_branch?, branch_pattern?, first_prompt, remote_control?}`. `color` is one of the project colours (`grey` when left empty); `workspace` is `worktree`, `folder` or `scratch`; `repo_path` is the repository or the folder; no `host` is this computer; no `agent` the default one; no `remote_control` the setting.
+
+- **`templates.save`** with an empty `id` adds a template at the end; a known `id` changes it in place; an unknown one adds it with that id (to undo a delete, save it again and sort). `name` is 1 to 100 characters, `first_prompt` at most 32 KiB; at most 200 templates (-32602). A template may name a repository or computer that is gone: starting then fails as any start does.
+- **Five templates** are there from the start and are ordinary templates: changed or deleted, they stay so.
+- **Blanks** are `{name}` in `first_prompt` and `branch_pattern`: a word of letters, digits, spaces, `-` and `_` between braces. Apps find them in the template's own text only and fill them in one pass, so braces in a ticket's text or in a filled value are not blanks. From a ticket an app fills `{ticket}`, `{title}`, `{link}`, `{description}` and `{pull request}`.
+- **Start** is `sessions.create` as ever: the filled message is `first_prompt`, the filled pattern is `branch`.
+- **`templates_changed`** follows every save, delete and sort.
+
+## Starting several agents
+
+`sessions.create` may be called any number of times at once. Core makes the worktrees of one repository on one computer one after the other; each session fails on its own, with its `failure_reason`, and the others go on.
 
 ## Suggested repository
 
