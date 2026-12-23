@@ -234,6 +234,8 @@ ConversationView {key, agent, title, project, folder, gone, folder_exists, sessi
 
 - All words must occur in the conversation. A word also matches as the start of a longer one; a Hebrew word also matches behind its prefixes (ו, ה, ב, ל, מ, ש, כ). Vowel points are ignored.
 - Searched is what the owner wrote and what the agent answered; with `in_output` also commands and their output.
+- The index keeps of a message at most 64 KB, of a command or an output 16 KB (`cut`). A line of a file over 8 MB is passed over, and so is what a subagent wrote in its own file.
+- The first look starts some seconds after Core, or at the first `search.query`; after that, one a minute and one after each search.
 - Conversations with all words in one message come first, then the newest.
 - `gone`: the tool has deleted the original; show "The original is gone", offer no "Continue".
 - Offer "Open agent" when `session_id` is set, else "Continue from here" (`search.continue`, which answers with the new session). When `folder_exists` is false, say so and ask for another folder.

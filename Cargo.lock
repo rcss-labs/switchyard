@@ -1422,6 +1422,7 @@ dependencies = [
  "switchyard-intake",
  "switchyard-proto",
  "switchyard-runner",
+ "switchyard-search",
  "switchyard-secrets",
  "switchyard-store",
  "switchyard-update",
@@ -1496,6 +1497,20 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "yard",
+]
+
+[[package]]
+name = "switchyard-search"
+version = "0.1.8"
+dependencies = [
+ "chrono",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "switchyard-proto",
+ "tempfile",
+ "thiserror",
+ "tracing",
 ]
 
 [[package]]
