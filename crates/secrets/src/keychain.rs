@@ -30,6 +30,8 @@ pub trait KeychainBackend: Send + Sync {
     fn exists(&self, service: &str, account: &str) -> Result<bool, KeychainError>;
     /// Creates the item, or updates its value if it exists.
     fn set(&self, service: &str, account: &str, value: &Secret) -> Result<(), KeychainError>;
+    /// Removes the item. One that is not there is no error.
+    fn delete(&self, service: &str, account: &str) -> Result<(), KeychainError>;
 }
 
 /// Used where there is no macOS Keychain (Linux builds).
@@ -47,6 +49,11 @@ impl KeychainBackend for UnavailableKeychain {
         ))
     }
     fn set(&self, _: &str, _: &str, _: &Secret) -> Result<(), KeychainError> {
+        Err(KeychainError(
+            "the macOS Keychain is not available here".into(),
+        ))
+    }
+    fn delete(&self, _: &str, _: &str) -> Result<(), KeychainError> {
         Err(KeychainError(
             "the macOS Keychain is not available here".into(),
         ))
@@ -180,7 +187,7 @@ impl SystemKeychain {
         }
     }
 
-    fn delete(&self, service: &str, account: &str) -> Result<bool, KeychainError> {
+    fn remove(&self, service: &str, account: &str) -> Result<bool, KeychainError> {
         let args = ["delete-generic-password", "-s", service, "-a", account];
         match self.run(&args, None)?.code {
             Some(0) => Ok(true),
@@ -193,20 +200,20 @@ impl SystemKeychain {
     fn replace(&self, service: &str, account: &str, value: &Secret) -> Result<(), KeychainError> {
         let parts = parts_of(value.expose());
         if parts.len() <= 1 {
-            self.delete(service, account)?;
+            self.remove(service, account)?;
             self.add(service, account, value.expose())?;
         } else {
             for (i, part) in parts.iter().enumerate() {
-                self.delete(service, &part_name(account, i))?;
+                self.remove(service, &part_name(account, i))?;
                 self.add(service, &part_name(account, i), part)?;
             }
             let head = format!("{PARTS_MARK}{}:{}", parts.len(), digest(value.expose()));
-            self.delete(service, account)?;
+            self.remove(service, account)?;
             self.add(service, account, &head)?;
         }
         // What a longer value left behind.
         let mut i = if parts.len() <= 1 { 0 } else { parts.len() };
-        while self.delete(service, &part_name(account, i))? {
+        while self.remove(service, &part_name(account, i))? {
             i += 1;
         }
         Ok(())
@@ -342,6 +349,18 @@ impl KeychainBackend for SystemKeychain {
     fn set(&self, service: &str, account: &str, value: &Secret) -> Result<(), KeychainError> {
         let _turn = self.my_turn()?;
         self.replace(service, account, value)?;
+        let key = (service.to_string(), account.to_string());
+        self.refused.lock().unwrap().remove(&key);
+        Ok(())
+    }
+
+    fn delete(&self, service: &str, account: &str) -> Result<(), KeychainError> {
+        let _turn = self.my_turn()?;
+        self.remove(service, account)?;
+        let mut i = 0;
+        while self.remove(service, &part_name(account, i))? {
+            i += 1;
+        }
         let key = (service.to_string(), account.to_string());
         self.refused.lock().unwrap().remove(&key);
         Ok(())
