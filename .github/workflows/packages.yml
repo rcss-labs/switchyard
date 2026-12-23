@@ -22,9 +22,10 @@ jobs:
   pkg:
     name: macOS installer (.pkg)
     needs: terminal
-    # Our own Mac while scripts/mac-runner.sh runs there, else an Apple silicon Mac of GitHub, like the
-    # Macs the package is for: an Intel one takes three times as long. The same for a release.
-    runs-on: ${{ vars.MAC_RUNNER || 'macos-26' }}
+    # The owner's Mac while scripts/mac-runner.sh runs there, else an Intel Mac of GitHub, which takes
+    # three to four times as long: its Apple silicon Macs are so short that the job is often cancelled
+    # without ever starting. The same for a release.
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-26-intel' }}
     timeout-minutes: 45
     steps:
       - name: Check out

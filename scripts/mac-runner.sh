@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 #
-# Runs Switchyard's Mac CI jobs on a Mac you own, each in its own virtual machine that is deleted
-# after the job, so that no job of ours needs one of GitHub's Macs, which are often not available
-# for 15 minutes or more.
+# Builds Switchyard's Mac packages on a Mac you own, each in its own virtual machine that is deleted
+# after the job: GitHub's Apple silicon Macs are often not available, and its Intel ones are slow.
 
 set -euo pipefail
 
@@ -56,9 +55,8 @@ built here, by "library", never by a job: from a clean checkout of main, and kep
 ~/.switchyard-ci/library. Every virtual machine gets that folder read-only; the job that has to
 fill GitHub's cache only copies from it, so nothing a job runs can decide what the library is.
 
-While it runs, the repository variable MAC_RUNNER tells the workflows to use it, and then no job of
-ours runs on a Mac of GitHub. Without the variable, and always for pull requests of forks, they use
-GitHub's Macs. If this Mac is lost or stays off, delete the variable, or jobs wait for it:
+While it runs, the repository variable MAC_RUNNER tells packages.yml, release.yml and terminal.yml
+to use it. The tests run on GitHub's Macs in any case, and without the variable the packages do too. If this Mac is lost or stays off, delete the variable, or jobs wait for it:
   gh variable delete MAC_RUNNER
 
 Environment:
