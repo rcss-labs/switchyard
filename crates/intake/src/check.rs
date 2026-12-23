@@ -313,9 +313,10 @@ pub async fn slack(client: &dyn HttpClient, token: &Token) -> Result<Identity, C
     if token.expose().starts_with("xoxb-") {
         return Err(CheckError::Refused {
             field: Field::Token,
-            reason: "This is a bot token, which cannot search. Copy the User OAuth Token \
+            reason:
+                "This is a bot token, which cannot list your reactions. Copy the User OAuth Token \
                      (it starts with xoxp-)."
-                .into(),
+                    .into(),
         });
     }
     let url = format!("{}/auth.test", crate::slack::DEFAULT_API_BASE);

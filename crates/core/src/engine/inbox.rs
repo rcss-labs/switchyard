@@ -6,7 +6,7 @@ use std::time::Duration;
 use switchyard_intake::check::{poll_failure, PollFailure};
 use switchyard_intake::github::GithubSource;
 use switchyard_intake::jira::JiraSource;
-use switchyard_intake::slack::{SlackOptions, SlackSource};
+use switchyard_intake::slack::SlackSource;
 use switchyard_intake::{IntakeError, Source, Token};
 use switchyard_proto::{ItemDetail, SourceItem, SourceKind};
 use switchyard_secrets::Secret;
@@ -71,16 +71,7 @@ fn failure_words(name: &str, error: &IntakeError, token: &Secret) -> (PollFailur
 impl Engine {
     /// The source with the token it was made with.
     async fn source_for(&self, kind: SourceKind) -> Result<(Box<dyn Source>, Secret), String> {
-        let service = service_name(kind_name(kind));
-        let broker = self.broker.clone();
-        let token = super::blocking(self.cfg.secret_timeout, move || {
-            broker.connector_token(kind)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("{service}: {e}"))?
-        .ok_or_else(|| format!("{service}: no token set"))?;
-        let secret = token;
+        let secret = self.source_token(kind).await?;
         let token = Token::new(secret.expose());
         let settings = self.settings();
         let http = self.http.clone();
@@ -96,18 +87,31 @@ impl Engine {
                 .map_err(|e| format!("Jira: {e}"))?,
             ),
             SourceKind::Github => Box::new(GithubSource::new(http, token)),
-            SourceKind::Slack => Box::new(
-                SlackSource::new(http, token, &settings.slack_trigger_emoji).with_options(
-                    SlackOptions {
-                        mentions: false,
-                        saved: false,
-                        reactions: true,
-                        mention_days: 0,
-                    },
-                ),
-            ),
+            SourceKind::Slack => Box::new(self.slack_source(&secret)),
         };
         Ok((source, secret))
+    }
+
+    pub(super) fn slack_source(&self, secret: &Secret) -> SlackSource {
+        SlackSource::new(
+            self.http.clone(),
+            Token::new(secret.expose()),
+            &self.settings().slack_trigger_emoji,
+        )
+        .with_people(self.digests.people.clone())
+    }
+
+    pub(super) async fn source_token(&self, kind: SourceKind) -> Result<Secret, String> {
+        let service = service_name(kind_name(kind));
+        let broker = self.broker.clone();
+        let token = super::blocking(self.cfg.secret_timeout, move || {
+            broker.connector_token(kind)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{service}: {e}"))?
+        .ok_or_else(|| format!("{service}: no token set"))?;
+        Ok(token)
     }
 
     pub(crate) async fn comment_on(&self, item: &SourceItem, body: &str) -> Result<(), String> {
@@ -218,6 +222,7 @@ impl Engine {
     /// Each poll also says whether its connection works.
     pub(crate) async fn inbox_refresh(&self) -> ApiResult {
         let mut errors = Vec::new();
+        self.forget_old_slack();
         for kind in self.settings().enabled_sources {
             let name = kind_name(kind);
             let generation = self.connector_generation(name);
@@ -238,7 +243,7 @@ impl Engine {
             let failure = match source.poll().await {
                 Ok(items) => {
                     for item in items {
-                        if let Err(e) = self.store.upsert_source_item(&item) {
+                        if let Err(e) = self.store_polled(&item) {
                             errors.push(format!("{}: {e}", service_name(name)));
                         }
                     }
@@ -254,6 +259,7 @@ impl Engine {
                 .await;
         }
         self.publish_unseen();
+        self.summarize_waiting();
         Ok(json!({"errors": errors}))
     }
 }

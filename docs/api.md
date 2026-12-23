@@ -135,7 +135,7 @@ Clients ignore a kind they do not know.
 - **Errors.** -32011 refused, `data: {field: "token"|"site"|"email"|"jql", reason}`, `message` is the sentence to show. -32012 the service cannot be reached (also when it does not answer within 20 s, or `op` is not installed). -32004 the secret store failed. Nothing is saved. A store that answers only after Core stopped waiting is put back as it was; where that is not possible, the entry is `unchecked`.
 - **Missing input** is no refusal: `connectors.check` and a poll of a `jira` entry without a stored site or email leave it `unchecked`, with a `problem` that says what is missing, and ask Jira nothing.
 - **Cancel** is closing the connection the call was made on: a client makes `connectors.connect` on a connection of its own. Nothing is saved when it closes before the check ended.
-- **Permissions** (`incomplete`, never a refusal): GitHub `repo`, only when the service lists the token's scopes (a classic token). Slack those of the types that are on: `search:read` (mentions), `todos:read` (saved), `reactions:read` (reactions).
+- **Permissions** (`incomplete`, never a refusal): GitHub `repo`, only when the service lists the token's scopes (a classic token). Slack `reactions:read`, `channels:history`, `groups:history`, `im:history`, `mpim:history` and `users:read`.
 - **Polls.** Every poll of the inbox updates the state of its source. A refused login counts at once; a `connected` entry becomes `unreachable` at the third failure in a row; `connectors.check` and every other state at the first. An answer about a login that was replaced meanwhile is dropped. A successful poll of a token that was never checked asks once who it belongs to.
 - **`connectors.disconnect`** deletes the token and turns the source off; site, email, JQL and inbox items stay. A KWallet entry is emptied, not removed.
 - **`settings.save`** with another `jira_base_url` or `jira_email` makes the `jira` entry `unchecked`. It cannot tell an old value from a changed one: a client takes the settings over again after `connectors.connect` and `connectors.disconnect`, and sends the fields of a card only when the owner changed them.
@@ -152,7 +152,18 @@ Clients ignore a kind they do not know.
 - **Polls** keep what was read whole and update `type_label` and `chips` when the item changed. The first poll after an update that words texts differently marks nothing as unseen unless the item changed at its source.
 - **The brief** of a session holds the facts and all sections. An item not read since its last change is read first, for at most 10 s.
 
-Of Slack, only messages the owner marked with the trigger emoji are listed (`status` `reacted`), and whatever a session works on.
+Of Slack, only messages the owner marked with the trigger emoji are listed (`status` `reacted`), and whatever a session works on. Stored mentions and saved items of an earlier version are deleted unless a session works on them. The settings `slack_mentions`, `slack_saved`, `slack_reactions` and `slack_mention_days` are gone; stored or sent, they are ignored.
+
+### Slack summaries
+
+A marked message is listed at once, with `digest.state` `working`, its text as title and body, and the message as the section "Original conversation". Core then reads the conversation (see slack.md) and has it summarized; one summary per message, at most two at a time, newest first.
+
+- **`ready`**: `title` and `body` are the summary (`body`: "What is asked", "Context", "Links"), the sections are those three (empty ones omitted) and "Original conversation" (`collapsed`, the marked message `marked`). The facts are `Channel` (omitted when the token may not ask), `From`, `Sent`.
+- **`failed`**: `digest.problem` says why; the conversation is shown open. Only `inbox.digest` tries again.
+- A dismissed item, or one a session works on, is not summarized by itself: it has no `digest`.
+- Work that a stop of Core cut off starts again after the next start. Another poll changes neither the summary nor `seen`.
+
+**The call.** One headless `claude` (model `sonnet`) or `codex` of the default agent, or the other when that is not installed, run as for `workspace.suggest` below: no tools, an empty private folder under `<data>/digest`, a small environment, limited to 90 seconds. What is sent to the AI provider: the channel name and the conversation (names, times, texts, names of files), cut at 32 KB keeping the marked message and the newest text, and marked with a code that is new for each request. No token. Of the links it answers only those that stand in the conversation are kept, and of its text only lines and lists stay Markdown.
 
 ## Suggested repository
 

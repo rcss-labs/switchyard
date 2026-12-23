@@ -4,6 +4,7 @@
 mod admin;
 mod connectors;
 mod creds;
+mod digest;
 mod ext;
 mod hooks;
 mod inbox;
@@ -127,6 +128,8 @@ pub struct Engine {
     workers: Arc<WorkerCache>,
     /// The memory and private folders of `workspace.suggest`.
     suggest: suggest::Suggester,
+    /// The summaries of marked Slack conversations.
+    digests: digest::Digests,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -145,11 +148,13 @@ impl Engine {
         ));
         let machine = machine::MachineState::new(cfg.machine_interval, cfg.docker.clone());
         let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
+        let digests = digest::Digests::new(cfg.data_dir.join("digest"));
         let connectors = connectors::Connectors::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
             suggest,
+            digests,
             workers: Arc::default(),
             cfg,
             store,
@@ -217,6 +222,8 @@ impl Engine {
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         self.seed().map_err(store_err)?;
         self.suggest.clear_leftovers();
+        self.digests.clear_leftovers();
+        self.forget_old_slack();
         if let Some(links) = self.links.get() {
             for host in self.store.list_hosts().map_err(store_err)? {
                 links.set_programs(&host);
@@ -236,6 +243,8 @@ impl Engine {
         tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
+        // A summary that the last stop cut off.
+        self.summarize_waiting();
         Ok(())
     }
 
@@ -401,6 +410,7 @@ impl Api for Engine {
             Call::CredsGit(p) => self.creds_git(p).await,
             Call::InboxList(p) => self.inbox_list(p.include_dismissed.unwrap_or(false)),
             Call::InboxRefresh => self.inbox_refresh().await,
+            Call::InboxDigest(p) => self.inbox_digest(&p.id),
             Call::InboxOpen(p) => self.inbox_open(&p.id).await,
             Call::InboxMarkSeen(p) => self.inbox_flags(&p.id, Some(true), None),
             Call::InboxDismiss(p) => self.inbox_flags(&p.id, None, Some(true)),
@@ -478,6 +488,7 @@ impl Api for Engine {
 
     async fn shutdown(&self) {
         self.suggest.stop();
+        self.digests.stop();
         self.stop_background();
     }
 }

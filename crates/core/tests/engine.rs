@@ -2069,6 +2069,17 @@ impl Rig {
     }
 }
 
+/// An app from before this version still sends the Slack types that are gone.
+#[tokio::test]
+async fn settings_that_are_gone_are_accepted_and_ignored() {
+    let mut rig = rig().await;
+    let change = json!({"settings": {"slack_mentions": false, "slack_mention_days": 900,
+                                     "poll_interval_seconds": 60}});
+    let saved = rig.ok(1, "settings.save", change).await;
+    assert_eq!(saved["poll_interval_seconds"], 60, "{saved}");
+    assert!(saved.get("slack_mentions").is_none(), "{saved}");
+}
+
 #[tokio::test]
 async fn dismiss_many_dismisses_the_named_items_with_one_event() {
     use switchyard_proto::SourceKind::Github;
