@@ -58,6 +58,24 @@ import FakeCoreKit
         }
     }
 
+    /// The bar, the card and the line of a limit stand above the terminal area together.
+    @Test func anAgentWithEveryNoticeFitsTheSmallestWindow() async throws {
+        try await withModel(prepare: { $0.enableWatch() }) { model in
+            let store = model.store
+            for _ in 0..<100 where store.collisions.loud.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+            store.open(agent: "s3")
+            #expect(!store.collisions.cards(of: "s3").isEmpty)
+            let session = try #require(store.session("s3"))
+            #expect(store.shownCircles(session) != nil)
+            #expect(try await height(of: model) == Self.smallest.height)
+            // With both fields for words open.
+            store.tells.set("Pick a free port.", for: "circles:s3")
+            let card = try #require(store.collisions.cards(of: "s3").first)
+            store.tells.set(card.wordsForTheSecond, for: card.tellKey)
+            #expect(try await height(of: model) == Self.smallest.height, "with the fields")
+        }
+    }
+
     /// The rows about sources with a problem stand above the list of items.
     @Test func theInboxWithSourceProblemsFitsTheSmallestWindow() async throws {
         try await withModel { model in

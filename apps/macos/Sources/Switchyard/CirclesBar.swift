@@ -16,8 +16,14 @@ struct TellField: View {
         let words = tells.text(key, prefill: prefill)
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .bottom, spacing: 8) {
-                TextField(placeholder, text: Binding(get: { tells.text(key, prefill: prefill) }, set: { tells.set($0, for: key, prefill: prefill) }), axis: .vertical)
-                    .textFieldStyle(.roundedBorder).lineLimit(1...5).labelsHidden().followingDirection(of: words)
+                TextEditor(text: Binding(get: { tells.text(key, prefill: prefill) }, set: { tells.set($0, for: key, prefill: prefill) }))
+                    .font(.body).scrollContentBackground(.hidden).frame(height: 54).padding(4)
+                    .followingDirection(of: words)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color(nsColor: .textBackgroundColor)))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(Brand.fieldEdge))
+                    .overlay(alignment: .topLeading) {
+                        if words.isEmpty { Text(placeholder).foregroundStyle(.tertiary).padding(.horizontal, 9).padding(.vertical, 4).allowsHitTesting(false) }
+                    }
                     .accessibilityLabel("Words for the agent")
                 Button(tells.isSending(key) ? "Sending…" : "Send") { Task { await tells.send(to: session.id, key: key, prefill: prefill) } }
                     .buttonStyle(SignalButtonStyle())
@@ -25,7 +31,7 @@ struct TellField: View {
             }
             if let problem = tells.problem(key) {
                 Label { Text(verbatim: problem) } icon: { Image(systemName: "exclamationmark.circle") }
-                    .font(.caption).foregroundStyle(ItemTone.bad.ink).textSelection(.enabled)
+                    .font(.caption).foregroundStyle(ItemTone.bad.ink).textSelection(.enabled).lineLimit(3)
             } else if tells.wasSent(key) {
                 Label("Sent. The agent takes it after what it does now.", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
             }
@@ -43,27 +49,31 @@ struct CirclesBar: View {
 
     var body: some View {
         if let circles = store.shownCircles(session) {
+            // Every text is limited in lines and none fixes its height: at the narrowest width the column asks for,
+            // that would push the window's content out under the toolbar.
             VStack(alignment: .leading, spacing: 6) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(ItemTone.attention.ink)
                     TimelineView(.everyMinute) { time in
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(circles.headline(now: time.date)).font(.callout.weight(.semibold))
-                            Text(circles.sentence(now: time.date)).font(.callout).fixedSize(horizontal: false, vertical: true)
+                            Text(circles.headline(now: time.date)).font(.callout.weight(.semibold)).lineLimit(2)
+                            Text(circles.sentence(now: time.date)).font(.callout).lineLimit(3)
                         }
                     }
                     .help("A sign, not a verdict: a test run often on purpose, a long build, reading without edits or work outside this folder look the same.")
-                    Spacer(minLength: 8)
-                    if !(telling || store.tells.text(key) != "") { Button("Tell it something") { telling = true }.buttonStyle(QuietButtonStyle()) }
-                    if circles.kind == .sameError { Button("Show the tries") { showTries = true }.buttonStyle(QuietButtonStyle()) }
-                    Button("It is fine") { Task { await store.setCirclesQuiet(session.id, true) } }.buttonStyle(QuietButtonStyle())
-                        .help("No bar and no notice for this agent. Its menu has \"Watch for circles again\".")
                 }
                 if let sample = circles.sample {
                     Text(verbatim: sample).font(.caption.monospaced()).lineLimit(2).textSelection(.enabled)
                         .padding(.horizontal, 8).padding(.vertical, 4)
                         .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
                 }
+                HStack(spacing: 8) {
+                    if !(telling || store.tells.text(key) != "") { Button("Tell it something") { telling = true }.buttonStyle(QuietButtonStyle()) }
+                    if circles.kind == .sameError { Button("Show the tries") { showTries = true }.buttonStyle(QuietButtonStyle()) }
+                    Button("It is fine") { Task { await store.setCirclesQuiet(session.id, true) } }.buttonStyle(QuietButtonStyle())
+                        .help("No bar and no notice for this agent. Its menu has \"Watch for circles again\".")
+                }
+                .lineLimit(1)
                 if telling || store.tells.text(key) != "" || store.tells.wasSent(key) { TellField(session: session, key: key) }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
@@ -121,5 +131,38 @@ struct TriesSheet: View {
         .padding(10)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+    }
+}
+
+/// What stands above the terminal about this agent. It takes what it needs up to a limit and scrolls beyond, so
+/// that it never decides how tall the page is.
+struct NoticesArea: View {
+    let session: Session
+    var body: some View {
+        UpTo(height: 300) {
+            ScrollView {
+                VStack(spacing: 0) {
+                    CirclesBar(session: session)
+                    CollisionStrip(session: session)
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .id(session.id)
+    }
+}
+
+/// The height of its content, at most `height`, and nothing at all when there is no room.
+private struct UpTo: Layout {
+    let height: CGFloat
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {
+        let width = proposal.width ?? 0
+        let ideal = subviews.first?.sizeThatFits(ProposedViewSize(width: width, height: nil)).height ?? 0
+        return CGSize(width: width, height: max(0, min(ideal, height, proposal.height ?? height)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) {
+        subviews.first?.place(at: bounds.origin, proposal: ProposedViewSize(bounds.size))
     }
 }

@@ -20,8 +20,7 @@ struct CollisionCardView: View {
                 Image(systemName: "doc.on.doc").foregroundStyle(muted ? Color.secondary : ItemTone.attention.ink)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Two agents, one file").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
-                    Text(verbatim: card.headline).font(.callout.weight(.semibold)).textSelection(.enabled)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Text(verbatim: card.headline).font(.callout.weight(.semibold)).textSelection(.enabled).lineLimit(2).help(card.headline)
                 }
                 Spacer(minLength: 8)
                 Menu {
@@ -40,8 +39,9 @@ struct CollisionCardView: View {
                 .font(.callout)
             }
             Text(card.generated ? "A generated file: no notice is made of it." : card.quiet ? "You said this is fine." : card.verdict)
-                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            ForEach(Array(card.notes.enumerated()), id: \.offset) { Text(verbatim: $0.element).font(.caption).foregroundStyle(.secondary) }
+                .font(.callout).foregroundStyle(.secondary).lineLimit(2)
+            ForEach(Array(card.notes.enumerated()), id: \.offset) { Text(verbatim: $0.element).font(.caption).foregroundStyle(.secondary).lineLimit(2).help($0.element) }
+            // One line of buttons, however narrow the column is asked to be.
             HStack(spacing: 8) {
                 Button("Show both changes") { showBoth = true }.buttonStyle(QuietButtonStyle())
                 if !muted, let second { tellButton(second) }
@@ -53,6 +53,7 @@ struct CollisionCardView: View {
                         .help("Hides this file for these two agents")
                 }
             }
+            .lineLimit(1)
             if !muted, let second, telling || store.tells.text(card.tellKey) != "" || store.tells.wasSent(card.tellKey) {
                 TellField(session: second, key: card.tellKey, prefill: telling ? card.wordsForTheSecond : "")
             }
@@ -194,6 +195,7 @@ private struct PatchText: View {
     init(patch: String) { lines = patch.split(separator: "\n", omittingEmptySubsequences: false) }
 
     var body: some View {
+        GeometryReader { area in
         ScrollView([.vertical, .horizontal]) {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(lines.indices, id: \.self) { i in
@@ -204,8 +206,10 @@ private struct PatchText: View {
                                     : line.hasPrefix("-") && !line.hasPrefix("---") ? ItemTone.bad.fill : .clear)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, 6)
+            // A short patch stays at the top left.
+            .frame(minWidth: area.size.width, minHeight: area.size.height, alignment: .topLeading)
+        }
         }
         .font(.caption.monospaced())
         .textSelection(.enabled)
