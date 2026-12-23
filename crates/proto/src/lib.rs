@@ -14,9 +14,11 @@ pub mod pulls;
 pub mod rpc;
 pub mod search;
 pub mod sweep;
+pub mod watch;
 
 pub use insight::*;
 pub use model::*;
 pub use pulls::*;
 pub use rpc::*;
 pub use search::*;
+pub use watch::*;

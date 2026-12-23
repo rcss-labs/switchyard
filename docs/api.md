@@ -34,6 +34,13 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.workers` | `{id}` | `{supported, workers: Worker[]}` (see "Workers") |
 | `sessions.worker` | `{id, worker}` | `{task: string or null, steps: [{at, text}]}`: the newest 30 steps, oldest first (see "Workers") |
 | `sessions.answer` | `{id, question_id: string or null, answer}` | `{type: Step[]}`: what the app now types into the agent's terminal (see "Questions") |
+| `sessions.tell` | `{id, text}` | `{type: Step[]}` (see "Circles, collisions and limits", also the next six) |
+| `sessions.circles` | `{id}` | `{tries}` |
+| `sessions.circles_quiet` | `{id, quiet}` | `Session` |
+| `collisions.list`, `collisions.notes` | none | `Collision[]`, `string[]` |
+| `collisions.diff`, `collisions.quiet` | `{id}`, `{id, scope}` | the two patches, `Collision[]` |
+| `limits.get` | none | `Limits` |
+| `hook.status_line` | `{session_id, rate_limits, auto_continue, problem?}` | `{}` |
 | `hook.event` | `{session_id, event, payload?}` | `{}`, or `{question_id}` for a `PermissionRequest` of Claude Code (see "What an agent reports") |
 | `hook.answer` | `{session_id, question_id, over?: bool}` | `{}` (ask again), `{gone: true}` or `{output}`: the waiting part of that hook (see "Questions") |
 | `runs.claim` | `{session_id, take_over?, client_id?}` | `Launch` (see "Direct terminal") |
@@ -125,7 +132,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `collisions_changed {}`, `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}` and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -140,6 +147,11 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `pull_request_review` | A review comment that is not resolved arrived; once for each commit | The session's name and "a review arrived"; the title of the pull request |
 | `pull_request_ready` | It is ready to merge; once for each commit | The session's name and "ready to merge"; the title of the pull request |
 | `pull_request_merged` | It was merged | The session's name and "merged"; the title of the pull request |
+| `agent_in_circles` | An agent seems to go in circles; once in a turn | The session's name and "seems to go in circles"; the numbers in a sentence |
+| `agents_same_file` | Two agents changed the same lines; once for a pair and file | "Two agents, one file"; the path and the two names |
+| `limit_near` | A window will be full within 30 minutes and before its reset, or passes 90 % | The tool and window; when it is full, when new |
+| `limit_reached` | An agent stopped for a limit | The tool and window; when new, when known |
+| `limit_continued` | Agents were continued after a reset | What was done; their names |
 
 Clients ignore a kind they do not know.
 
@@ -346,6 +358,83 @@ An agent runs as it does in the owner's own terminal: the owner's `claude` or `c
 | no event within 5 s after the start | `waiting_on_me` / `terminal`: the program asks something before its first hook, for example whether to trust the folder |
 
 What cannot be told: Claude Code sends its `Notification` a few seconds after the question appears. A session that waits for an answer in its terminal counts as running again with the next `PostToolUse`, also that of another tool that ran at the same time.
+
+## Circles, collisions and limits
+
+Core watches and tells; none of it stops, delays or refuses anything an agent does. Three capabilities: `circles`, `collisions`, `limits`. Without one, an app shows nothing of that part.
+
+### Words for a working agent
+
+`sessions.tell {id, text}` -> `{type: Step[]}`: a `paste` and an `enter`, typed as for `sessions.answer`. Both tools keep a message typed while they work and take it after the running tool call. -32005 while the agent asks something in its terminal or its program is not running; -32602 for empty text or more than 16 KB.
+
+### Circles
+
+```
+Session.circles?  {since, kind, tries, calls?, sample?, command?, changed_after_try?}
+Session.circles_quiet                                        (left out when false)
+sessions.circles {id} -> {tries: [{at, command, error, changed_before?}]}   (newest 20, oldest first)
+sessions.circles_quiet {id, quiet} -> Session
+```
+
+- `kind`: `same_error` (the same command failed with the same error 4 times, the first and the last at least 10 minutes apart; `tries` says how often) or `no_change` (30 minutes and 30 tool calls of one turn, no file changed, no commit; `calls` says how many, `tries` is 0). `since` is the first of those tries, or the start of the turn. The app makes the sentence from the numbers.
+- `changed_after_try`: nothing in the folder changed since the try with this number (1 is the first); left out: not known. Texts are at most 300 characters.
+- It ends by itself when a file changes, a commit is made, the owner sends a message or the turn ends. "It is fine" is `quiet: true`, kept for this agent until `quiet: false`.
+- Codex tells no exit code to its hooks: Codex agents get only `no_change`.
+- Notice `agent_in_circles`, once in a turn; setting `notice_circles`.
+
+### Collisions
+
+```
+collisions.list -> Collision[]
+collisions.notes -> string[]          (what the panel says once: agents that are left out, and why)
+Collision {id, project, host?, path, lines, sides: Side[], second, found_at, quiet, generated?, notes?}
+Side      {session_id, name, state, branch, ranges?: [from, to][], whole?, pull_url?}
+collisions.diff {id} -> {path, sides: [{session_id, patch, cut}]}            (256 KB a side)
+collisions.quiet {id, scope} -> Collision[]      (scope: "pair", "file" or "undo")
+```
+
+- `lines`: `collide`, `apart` or `unknown`. One `Collision` for a file, with every agent that changes it and the worst of the pairs. `second` is the session that "Tell the second one" goes to (`sessions.tell`).
+- Quiet cards are listed too, with `quiet: true`. `generated`: a lock file or the like, shown greyed, never a notice. `Session.collisions` (left out when 0) counts the cards that are not quiet.
+- Event `collisions_changed {}`; clients list again. -32001 for a card that is gone.
+- Notice `agents_same_file`, once for a pair and file, only for `collide`.
+- Agents on two computers are not compared. A Runner without the operation leaves its agents out.
+
+### Limits
+
+```
+limits.get -> Limits
+Limits      {tools: ToolLimits[], waiting: [{session_id, continues_at?}], suggested_agent?}
+ToolLimits  {agent, host?, plan?, source, problem?, credits?, continues_itself?, windows: LimitWindow[]}
+LimitWindow {id, minutes, used_percent?, resets_at?, as_of, full_at?, outlook, reached}
+Session.limit_stop? {agent, window?, resets_at?, continued}
+terminal_type {session_id, client_id, steps: Step[], reason: "limit_reset"}      (event)
+```
+
+- `source`: `status_line`, `log`, `none`. `id`: `five_hours`, `week`, `other` (then `minutes` says it). `outlook`: `full_before_reset`, `enough`, `unknown`. No figure is ever estimated.
+- A window without `used_percent` whose `resets_at` is past: new since then.
+- Events `limits_changed` (`Limits`), at most every 30 seconds, and `terminal_type`: the app whose `terminals.register` had this `client_id` types the steps, and only if the session still shows `limit_stop`. An app that does not know the event types nothing.
+- `continued`: how often in a row Switchyard continued the agent without a message of the owner; after 3 it types no more.
+- Notices `limit_near`, `limit_reached`, once for a window and its reset (setting `limit_notices`), and `limit_continued`.
+- Settings `continue_after_limit` and `suggest_agent_by_limits`, both off at first.
+- `hook.status_line {session_id, rate_limits, auto_continue, problem?}` -> `{}`: for `yard statusline` only.
+
+**The status line.** Switchyard's settings file for a Claude Code agent sets `statusLine` to `yard statusline`, which hands `rate_limits` to Core and then runs the owner's own status line command with the same input and prints what it prints. An owner without one sees one blank row above the footer.
+
+### What was tested for this
+
+With Claude Code 2.1.357 and Codex 0.163.0, temporary `HOME`s without a login and a stand-in for both model APIs (2026-12-23):
+
+| Question | Result |
+|---|---|
+| `statusLine` of `--settings` against the user, project and local settings | It wins over all three |
+| The order of the owner's own | Local, then project, then user; run with `/bin/sh -c`. Project settings are those of the folder of the start; in a worktree the local settings of the main checkout count too |
+| A status line that prints nothing | No text, but one blank row; without a `statusLine` there is none |
+| Its input | Has `rate_limits.five_hour` and `seven_day`, each `{used_percentage, resets_at}` |
+| A limit of the plan (HTTP 429) | `StopFailure` with `error: "rate_limit"`. Claude Code then continues by itself: `Notification` `quota_auto_resume_fired`, then a `UserPromptSubmit` of its own |
+| Codex `PostToolUse` of a failed command | `tool_response` is the output text; no exit code |
+| A message typed while the tool works | Both take it after the running tool call, in the same turn, with a `UserPromptSubmit` |
+
+Not tested: a real plan limit of either service, and a Team plan.
 
 ## Questions
 

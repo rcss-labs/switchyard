@@ -113,6 +113,18 @@ pub enum Event {
     TerminalWanted {
         session_id: String,
     },
+    /// Files that two agents change: the list or a card changed; clients re-list.
+    CollisionsChanged {},
+    /// At most every 30 seconds.
+    LimitsChanged(crate::watch::Limits),
+    /// The client with this `client_id` types `steps` into the terminal of this agent, if the
+    /// session still shows `limit_stop`.
+    TerminalType {
+        session_id: String,
+        client_id: String,
+        steps: Vec<Step>,
+        reason: String,
+    },
     /// An entry of `connectors.list` changed; clients re-list.
     ConnectorsChanged {},
     /// Skills, plugins or marketplaces changed; clients re-list.
@@ -161,7 +173,26 @@ pub enum NoticeKind {
     PullRequestReview,
     PullRequestReady,
     PullRequestMerged,
+    /// An agent seems to go in circles; once in a turn.
+    AgentInCircles,
+    /// Two agents changed the same lines of a file; once for a pair and file.
+    AgentsSameFile,
+    /// A limit will be full soon, or is nearly full.
+    LimitNear,
+    LimitReached,
+    /// Switchyard continued agents after a limit had reset.
+    LimitContinued,
 }
+
+/// Core watches for circles: `Session.circles`, `sessions.circles`, `sessions.tell`.
+pub const CAPABILITY_CIRCLES: &str = "circles";
+/// Core has `collisions.*` and `sessions.tell`.
+pub const CAPABILITY_COLLISIONS: &str = "collisions";
+/// Core has `limits.get` and `sessions.tell`.
+pub const CAPABILITY_LIMITS: &str = "limits";
+
+/// `terminal_type.reason`: the limit has reset.
+pub const TYPE_LIMIT_RESET: &str = "limit_reset";
 
 /// In `capabilities` of `system.ping`: Core has `pulls.*`.
 pub const CAPABILITY_PULLS: &str = "pulls";
@@ -191,6 +222,15 @@ pub mod method {
     pub const SESSIONS_WORKER: &str = "sessions.worker";
     pub const HOOK_EVENT: &str = "hook.event";
     pub const HOOK_ANSWER: &str = "hook.answer";
+    pub const HOOK_STATUS_LINE: &str = "hook.status_line";
+    pub const SESSIONS_TELL: &str = "sessions.tell";
+    pub const SESSIONS_CIRCLES: &str = "sessions.circles";
+    pub const SESSIONS_CIRCLES_QUIET: &str = "sessions.circles_quiet";
+    pub const COLLISIONS_LIST: &str = "collisions.list";
+    pub const COLLISIONS_DIFF: &str = "collisions.diff";
+    pub const COLLISIONS_QUIET: &str = "collisions.quiet";
+    pub const COLLISIONS_NOTES: &str = "collisions.notes";
+    pub const LIMITS_GET: &str = "limits.get";
     pub const SESSIONS_ANSWER: &str = "sessions.answer";
     pub const CREDS_AWS: &str = "creds.aws";
     pub const CREDS_GIT: &str = "creds.git";
