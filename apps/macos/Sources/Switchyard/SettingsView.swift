@@ -3,13 +3,15 @@ import SwitchyardKit
 
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
-    private enum Pane: String, CaseIterable, Identifiable {
+    fileprivate enum Pane: String, CaseIterable, Identifiable {
         case general = "General", sources = "Sources", agents = "Agents"
         case credentials = "Credentials", hosts = "Hosts", finish = "Finish defaults", obsidian = "Obsidian export"
         var id: String { rawValue }
     }
     @AppStorage("settings.pane") private var paneName = Pane.general.rawValue
     private var pane: Pane { Pane(rawValue: paneName) ?? .general }
+    /// Held here, so that another page does not throw away what was not saved.
+    @State private var drafts = SettingsDrafts()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,16 +20,17 @@ struct SettingsView: View {
             Divider()
             Group {
                 switch pane {
-                case .general: SettingsDraft { GeneralPane(draft: $0) }
-                case .sources: SettingsDraft { SourcesPane(draft: $0) }
+                case .general: SettingsDraft(page: .general) { GeneralPane(draft: $0) }
+                case .sources: SettingsDraft(page: .sources) { SourcesPane(draft: $0) }
                 case .agents: AgentsPane()
                 case .credentials: CredentialsPane()
                 case .hosts: HostsView(embedded: true)
-                case .finish: SettingsDraft { FinishPane(draft: $0) }
-                case .obsidian: SettingsDraft { ObsidianPane(draft: $0) }
+                case .finish: SettingsDraft(page: .finish) { FinishPane(draft: $0) }
+                case .obsidian: SettingsDraft(page: .obsidian) { ObsidianPane(draft: $0) }
                 }
             }
         }
+        .environment(drafts)
         .navigationTitle("Settings")
         // Sent to a card, from the Inbox or a notification.
         .onChange(of: store.focusedConnector, initial: true) { _, card in if card != nil { paneName = Pane.sources.rawValue } }
@@ -37,17 +40,35 @@ struct SettingsView: View {
     }
 }
 
+/// The unsaved edits of the settings pages.
+@MainActor @Observable private final class SettingsDrafts {
+    /// `draft` was made from `base`, the settings as they were then.
+    struct Edit { var draft, base: CoreSettings }
+    var pages: [SettingsView.Pane: Edit] = [:]
+}
+
 /// Edits a copy of the settings; Save writes it all in one call.
 private struct SettingsDraft<Content: View>: View {
     @Environment(AppStore.self) private var store
+    @Environment(SettingsDrafts.self) private var drafts
+    let page: SettingsView.Pane
     @ViewBuilder let content: (Binding<CoreSettings>) -> Content
-    @State private var draft = CoreSettings()
-    @State private var loaded = false
     @State private var saving = false
+
+    private var draft: CoreSettings { drafts.pages[page]?.draft ?? store.settings }
+    private var binding: Binding<CoreSettings> {
+        Binding(get: { draft }, set: { drafts.pages[page] = .init(draft: $0, base: drafts.pages[page]?.base ?? store.settings) })
+    }
+
+    /// Settings changed elsewhere (a connect, a disconnect, another app) reach the draft; what was edited here stays.
+    private func follow() {
+        guard let edit = drafts.pages[page], edit.base != store.settings else { return }
+        drafts.pages[page] = .init(draft: edit.draft.rebased(from: edit.base, onto: store.settings), base: store.settings)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView { content($draft).padding(16).frame(maxWidth: 1240, alignment: .leading).frame(maxWidth: .infinity) }
+            ScrollView { content(binding).padding(16).frame(maxWidth: 1240, alignment: .leading).frame(maxWidth: .infinity) }
             Divider()
             if let error = store.settingsError {
                 Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)
@@ -55,18 +76,19 @@ private struct SettingsDraft<Content: View>: View {
             }
             HStack {
                 Spacer()
-                Button("Revert") { draft = store.settings }.disabled(draft == store.settings)
+                Button("Revert") { drafts.pages[page] = nil }.disabled(draft == store.settings)
                 Button {
-                    Task { saving = true; if await store.saveSettings(draft) { draft = store.settings }; saving = false }
+                    let sent = draft
+                    Task { saving = true; if await store.saveSettings(sent) { drafts.pages[page] = nil }; saving = false }
                 } label: { HStack { if saving { ProgressView().controlSize(.small) }; Text("Save") } }
                 .buttonStyle(SignalButtonStyle()).disabled(draft == store.settings || saving || store.connection != .connected)
                 .keyboardShortcut("s")
             }
             .padding(10)
         }
-        .onAppear { store.settingsError = nil; if !loaded { draft = store.settings; loaded = true } }
-        // Settings changed elsewhere (a connect, a disconnect, another app) reach the draft; what was edited here stays.
-        .onChange(of: store.settings) { old, new in draft = draft.rebased(from: old, onto: new) }
+        // Also what changed while another page was shown.
+        .onAppear { store.settingsError = nil; follow() }
+        .onChange(of: store.settings) { follow() }
     }
 }
 
@@ -171,7 +193,7 @@ private struct AgentsPane: View {
     @State private var editing: RepoConfig?
 
     var body: some View {
-        SettingsDraft { draft in
+        SettingsDraft(page: .agents) { draft in
             FormColumns {
                 Section("Defaults") {
                     Picker("Agent", selection: draft.defaultAgent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }

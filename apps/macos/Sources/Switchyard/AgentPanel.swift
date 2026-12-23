@@ -127,11 +127,19 @@ private struct PanelCard: View {
 /// keys before their views do, and takes only one of them: Escape while the keyboard is in the panel.
 struct PanelEvents: NSViewRepresentable {
     let store: AppStore
+    var rest: KeyboardRest?
 
-    func makeNSView(context: Context) -> PanelEventView { PanelEventView(store: store) }
+    func makeNSView(context: Context) -> PanelEventView {
+        let view = PanelEventView(store: store)
+        rest?.view = view
+        return view
+    }
     func updateNSView(_ view: PanelEventView, context: Context) {}
     static func dismantleNSView(_ view: PanelEventView, coordinator: ()) { view.stopWatching() }
 }
+
+/// Where the keyboard goes when typing must do nothing.
+final class KeyboardRest { weak var view: NSView? }
 
 /// The size of the terminal area. It also holds the keyboard for a panel whose clicked part takes none.
 final class PanelEventView: NSView {
@@ -150,6 +158,8 @@ final class PanelEventView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override var acceptsFirstResponder: Bool { true }
+    /// Keys that reach it do nothing, without the system's beep.
+    override func keyDown(with event: NSEvent) {}
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func viewDidMoveToWindow() {

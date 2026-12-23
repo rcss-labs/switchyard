@@ -54,6 +54,48 @@ import FakeCoreKit
         func pressEscape() async throws { try await key("\u{1b}", code: 53) }
     }
 
+    /// What was typed on a settings page and not saved is still there after a connect and a disconnect.
+    @Test func unsavedEditsOfAnotherPageSurviveConnectAndDisconnect() async throws {
+        _ = NSApplication.shared
+        let server = FakeCoreServer(socketPath: "/tmp/sy-connector-\(getpid()).sock")
+        server.state.setConnector("jira", .notSet)
+        try server.start(); defer { server.stop() }
+        let store = AppStore(client: CoreClient(socketPath: server.socketPath), notifier: NoConnectorNotifier())
+        store.start(); defer { store.stop() }
+        for _ in 0..<100 where !store.hasLoaded { try await Task.sleep(for: .milliseconds(50)) }
+        UserDefaults.standard.set("General", forKey: "settings.pane")
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1200, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: SettingsView().environment(store))
+        window.setContentSize(NSSize(width: 1200, height: 800))
+        window.orderFrontRegardless()
+        window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        defer { window.close() }
+        func fields(_ view: NSView) -> [NSTextField] {
+            if let field = view as? NSTextField, field.isEditable { return [field] }
+            return view.subviews.flatMap(fields)
+        }
+        func settle() async throws { try await Task.sleep(for: .milliseconds(700)) }
+        try await settle()
+        let scratch = store.settings.scratchRoot
+        let field = try #require(fields(window.contentView!).first { $0.stringValue == scratch })
+        #expect(window.makeFirstResponder(field))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.selectAll(nil)
+        editor.insertText("~/not-saved-yet", replacementRange: editor.selectedRange())
+        try await settle()
+        UserDefaults.standard.set("Sources", forKey: "settings.pane")
+        try await settle()
+        _ = try await store.client.connectService(ConnectorRequest(name: "jira", token: "good", site: "acme.atlassian.net", email: "sam@acme.example", unchecked: false))
+        for _ in 0..<50 where store.settings.jiraEmail.isEmpty { try await Task.sleep(for: .milliseconds(100)) }
+        await store.disconnectConnector(.jira)
+        UserDefaults.standard.set("General", forKey: "settings.pane")
+        try await settle()
+        let shown = fields(window.contentView!).map(\.stringValue)
+        #expect(shown.contains("~/not-saved-yet"), "\(shown)")
+        #expect(store.settings.scratchRoot == scratch, "and it was not saved")
+    }
+
     private func withForm(_ service: ConnectorService, saved: (site: String, email: String) = ("", ""), _ body: (Shown) async throws -> Void) async throws {
         _ = NSApplication.shared
         let server = FakeCoreServer(socketPath: "/tmp/sy-connector-\(getpid()).sock")

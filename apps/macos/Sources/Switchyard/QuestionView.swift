@@ -10,10 +10,11 @@ struct QuestionBar: View {
 
     var body: some View {
         let open = store.questionOpen
+        let title = store.onScreenAgent.map { store.barTitle(ask, session: $0) } ?? ask.title
         Button { store.toggleQuestion() } label: {
             HStack(spacing: 8) {
                 Image(systemName: "questionmark.bubble.fill").foregroundStyle(Brand.signalOrange)
-                Text(verbatim: ask.title).fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
+                Text(verbatim: title).fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 8)
                 if let place = ask.place { Text(verbatim: place).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(Brand.askAccentText).fixedSize() }
                 HStack(spacing: 4) {
@@ -35,8 +36,8 @@ struct QuestionBar: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: open)
-        .help(ask.title)
-        .accessibilityLabel([ask.title, ask.place].compactMap { $0 }.joined(separator: ", "))
+        .help(title)
+        .accessibilityLabel([title, ask.place].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint(open ? "Hides the question" : "Shows the question and the answers")
         .accessibilityValue(open ? "Open" : "Closed")
     }

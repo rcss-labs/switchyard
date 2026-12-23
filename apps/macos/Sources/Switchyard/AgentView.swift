@@ -7,6 +7,7 @@ struct AgentView: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
     let session: Session
+    @State private var rest = KeyboardRest()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -26,7 +27,7 @@ struct AgentView: View {
             HStack(spacing: 0) {
                 DirectTerminalPane(session: session, panel: store.panel)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background { PanelEvents(store: store) }
+                    .background { PanelEvents(store: store, rest: rest) }
                     .overlay { AgentPanelOverlay(session: session) }
                     .overlay { QuestionOverlay(session: session) }
                 AgentPanelStrip()
@@ -38,11 +39,13 @@ struct AgentView: View {
             guard panel == nil, !store.questionOpen, let terminal = model.terminals.existing(session.id)?.view else { return }
             terminal.window?.makeFirstResponder(terminal)
         }
-        // The same when the dropdown is gone, unless the owner took the keyboard elsewhere.
+        // The same when the owner closed the dropdown, unless the keyboard was taken elsewhere. Closed by itself,
+        // the keyboard goes where typing does nothing.
         .onChange(of: store.questionOpen) { _, open in
             guard !open, store.panel == nil, store.questions.keyboardInDropdown, let terminal = model.terminals.existing(session.id)?.view else { return }
             store.questions.keyboardInDropdown = false
-            DispatchQueue.main.async { terminal.window?.makeFirstResponder(terminal) }
+            let target = store.questions.closedByItself == session.id ? rest.view ?? terminal : terminal
+            DispatchQueue.main.async { terminal.window?.makeFirstResponder(target) }
         }
     }
 }

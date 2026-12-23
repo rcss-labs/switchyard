@@ -15,7 +15,7 @@ struct DirectTerminalPane: View {
         let state = DirectPaneState.of(session, in: store, model: model)
         if state == .terminal {
             // The keyboard may be in an open panel.
-            if let terminal { TerminalPane(terminal: terminal, session: session, takesKeyboard: panel == nil && !store.questionOpen) } else { Color.clear }
+            if let terminal { TerminalPane(terminal: terminal, session: session, takesKeyboard: panel == nil && !store.questionOpen && store.questions.closedByItself != session.id) } else { Color.clear }
         } else {
             GeometryReader { area in
                 content(state).padding(.trailing, AgentPanel.cardInset(for: panel, available: area.size.width, filled: store.panelFilled))

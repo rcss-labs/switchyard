@@ -96,6 +96,11 @@ public final class QuestionsModel {
     }
     /// An answer of this agent is being sent or typed.
     public func isBusy(_ session: String) -> Bool { busy.contains(session) }
+    /// What went wrong with the last answer of this agent and was not read yet.
+    func failure(_ session: String) -> String? { failures[session] }
+    /// The agent whose dropdown closed without the owner doing anything: its terminal does not take the keyboard,
+    /// where the rest of a sentence could accept the next dialog.
+    public internal(set) var closedByItself: String?
 
     func began(_ session: String, _ key: String) {
         busy.insert(session)

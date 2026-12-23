@@ -444,6 +444,32 @@ extension AppStore {
         }
     }
 
+    @Test(arguments: [(-32602, "The answer was not sent"), (0, "It is not known whether the answer arrived")])
+    func aFailureNeverOpensTheDropdownAgain(code: Int, words: String) async throws {
+        var policy = fastPolicy
+        policy.requestTimeout = .milliseconds(600)
+        try await setup(policy: policy) { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            if code != 0 { t.core.answerFailure = RPCFailure(code, "the answer does not fit") }
+            t.server.delays = ["sessions.answer": .milliseconds(code != 0 ? 300 : 2000)]
+            let sending = Task { await t.store.answer(.text("use find"), session: "s1") }
+            #expect(await waitUntil { t.store.questions.isBusy("s1") })
+            t.store.closeQuestion()
+            await sending.value
+            #expect(!t.store.questionOpen)
+            let ask = try #require(t.store.ask(for: "s1"))
+            #expect(t.store.barTitle(ask, session: "s1") == words)
+            t.store.toggleQuestion()
+            guard case .failed = t.store.questions.phase("s1", "p1") else { Issue.record("the dropdown says why"); return }
+            #expect(t.store.questions.draft("s1", "p1").text == "use find")
+            #expect(t.store.barTitle(ask, session: "s1") == ask.title, "the open dropdown says it")
+            t.store.closeQuestion()
+            #expect(t.store.barTitle(ask, session: "s1") == ask.title, "it was read")
+        }
+    }
+
     @Test(arguments: [SessionState.done, .failed, nil])
     func whatWasKeptForAnAgentGoesWhenItEnds(end: SessionState?) async throws {
         try await setup { t in

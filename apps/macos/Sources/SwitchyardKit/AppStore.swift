@@ -179,13 +179,14 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion() }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
             guard panel != oldValue else { return }
             // The panel and the dropdown are not open together.
             if panel != nil { closeQuestion() }
+            questions.closedByItself = nil
             panelFilled = false
             if oldValue == .workers { workers.select(nil) }
         }
