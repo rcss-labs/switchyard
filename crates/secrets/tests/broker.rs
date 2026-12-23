@@ -38,6 +38,9 @@ impl KeychainBackend for FakeKeychain {
         }
         Ok(self.stored(service, account).map(Secret::new))
     }
+    fn exists(&self, service: &str, account: &str) -> Result<bool, KeychainError> {
+        self.get(service, account).map(|v| v.is_some())
+    }
     fn set(&self, service: &str, account: &str, value: &Secret) -> Result<(), KeychainError> {
         if let Some(m) = self.fail.lock().unwrap().clone() {
             return Err(KeychainError(m));

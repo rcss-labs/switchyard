@@ -17,8 +17,6 @@ mod stores;
 pub use aws::{aws_config_file, AwsProcessCredentials, SsoStatus};
 pub use broker::{Broker, GitHostGrant, Platform};
 pub use error::SecretsError;
-#[cfg(target_os = "macos")]
-pub use keychain::SystemKeychain;
-pub use keychain::{KeychainBackend, KeychainError, UnavailableKeychain};
+pub use keychain::{KeychainBackend, KeychainError, SystemKeychain, UnavailableKeychain};
 pub use runner::{CommandOutput, CommandRunner, CommandSpec, SystemRunner};
 pub use secret::Secret;

@@ -37,6 +37,9 @@ impl KeychainBackend for MemoryKeychain {
         let key = (service.to_string(), account.to_string());
         Ok(self.0.lock().unwrap().get(&key).cloned())
     }
+    fn exists(&self, service: &str, account: &str) -> Result<bool, KeychainError> {
+        self.get(service, account).map(|v| v.is_some())
+    }
     fn set(&self, service: &str, account: &str, value: &Secret) -> Result<(), KeychainError> {
         let key = (service.to_string(), account.to_string());
         self.0.lock().unwrap().insert(key, value.clone());

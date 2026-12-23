@@ -274,6 +274,25 @@ impl Broker {
         self.lookup(CONNECTOR_SERVICE, OP_TOKEN_ACCOUNT)
     }
 
+    /// Whether a token is stored, for showing it. On macOS this never asks the owner.
+    pub fn has_connector_token(&self, source: SourceKind) -> Result<bool, SecretsError> {
+        self.has(source_name(source))
+    }
+
+    pub fn has_op_service_account_token(&self) -> Result<bool, SecretsError> {
+        self.has(OP_TOKEN_ACCOUNT)
+    }
+
+    fn has(&self, account: &str) -> Result<bool, SecretsError> {
+        if self.primary_store() == Store::Keychain {
+            return self
+                .keychain
+                .exists(CONNECTOR_SERVICE, account)
+                .map_err(|e| keychain_unavailable(&e));
+        }
+        Ok(self.lookup(CONNECTOR_SERVICE, account)?.is_some())
+    }
+
     pub fn set_op_service_account_token(&self, token: Secret) -> Result<(), SecretsError> {
         self.store_in(
             self.primary_store(),
@@ -285,8 +304,7 @@ impl Broker {
 
     /// Stores a connector token without putting it in argv.
     ///
-    /// macOS: in-process Keychain call (see the `keychain` module); the `security` CLI is
-    /// never used because items it creates trust that tool, and `-w` leaks via argv.
+    /// macOS: the `security` tool, with the value on stdin (see the `keychain` module).
     /// Linux: `kwallet-query -w` reads the value from stdin.
     pub fn set_connector_token(
         &self,
