@@ -6,6 +6,7 @@ import org.kde.kirigami as Kirigami
 /// Branch or folder and source first; then agent, host, tokens and cost, skills, notes.
 QQC2.ScrollView {
     id: tab
+    QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
     property var agent: ({})
     signal linkRequested()
     property var notes: []
@@ -36,6 +37,13 @@ QQC2.ScrollView {
     ColumnLayout {
         width: tab.availableWidth
         spacing: Kirigami.Units.largeSpacing
+
+        ProgressList {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.largeSpacing
+            Layout.bottomMargin: 0
+            agent: tab.agent
+        }
 
         Kirigami.FormLayout {
             Layout.fillWidth: true

@@ -1,5 +1,12 @@
 #include "terminalhost.h"
 
+#include "models/attachments.h"
+
+#include <QClipboard>
+#include <QDropEvent>
+#include <QGuiApplication>
+#include <QMimeData>
+
 #include <KParts/PartLoader>
 #include <KParts/ReadOnlyPart>
 #include <kde_terminal_interface.h>
@@ -65,8 +72,37 @@ void TerminalHost::showLastScreen(const QString &agentId)
     label->show();
 }
 
+bool TerminalHost::takeFiles(QObject *watched, QEvent *event)
+{
+    const auto type = event->type();
+    const bool drag = type == QEvent::DragEnter || type == QEvent::DragMove || type == QEvent::Drop;
+    if (!drag && type != QEvent::ShortcutOverride && type != QEvent::KeyPress) return false;
+    auto *widget = qobject_cast<QWidget *>(watched);
+    const auto it = m_terminals.constFind(m_current);
+    if (!widget || !takesFiles || it == m_terminals.constEnd() || !it->page) return false;
+    if (widget != it->page && !it->page->isAncestorOf(widget)) return false;
+    if (drag) {
+        auto *drop = static_cast<QDropEvent *>(event); // DragEnter and DragMove are drop events too
+        if (!sy::carriesFiles(drop->mimeData()) || !takesFiles(m_current)) return false;
+        drop->setDropAction(Qt::CopyAction);
+        drop->accept();
+        if (type == QEvent::Drop) Q_EMIT filesGiven(m_current, drop->mimeData());
+        return true;
+    }
+    // Konsole's paste. Its Ctrl+V is a key for the program and stays one.
+    auto *key = static_cast<QKeyEvent *>(event);
+    if (key->key() != Qt::Key_V || (key->modifiers() & ~Qt::KeypadModifier) != (Qt::ControlModifier | Qt::ShiftModifier)) return false;
+    const QMimeData *data = QGuiApplication::clipboard()->mimeData();
+    if (!sy::carriesFiles(data) || !takesFiles(m_current)) return false;
+    // Accepted before the shortcut: the key then comes here as a key press.
+    if (type == QEvent::ShortcutOverride) key->accept();
+    else if (!key->isAutoRepeat()) Q_EMIT filesGiven(m_current, data);
+    return true;
+}
+
 bool TerminalHost::eventFilter(QObject *watched, QEvent *event)
 {
+    if (takeFiles(watched, event)) return true;
     // What the owner does in the terminal on screen. Text typed for them goes to the program, not through here.
     if (event->type() == QEvent::KeyPress && !m_current.isEmpty() && watched == display(m_current)) {
         const auto *key = static_cast<QKeyEvent *>(event);

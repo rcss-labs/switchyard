@@ -14,6 +14,10 @@
 #include "themeapplier.h"
 #include "client/coreclient.h"
 #include "client/links.h"
+#include "models/attachments.h"
+#include "models/progress.h"
+#include "models/teach.h"
+#include "models/ticketcheck.h"
 #include "models/inboxreader.h"
 #include "models/connectorscontroller.h"
 #include "models/questionscontroller.h"
@@ -226,6 +230,8 @@ public:
     Q_INVOKABLE QString projectColor(const QString &repoPath) const { return m_agentsFiltered.colorOf(repoPath); }
     Q_INVOKABLE void setPinned(const QString &id, bool pinned);
     /// An empty colour removes it.
+    /// False for a project whose agents run on another computer: it has no "What agents should know".
+    Q_INVOKABLE bool isLocalProject(const QString &path) const;
     Q_INVOKABLE void setProjectColor(const QString &repoPath, const QString &color);
     sy::ListFilterModel *inbox() { return &m_inboxFiltered; }
     sy::HostModel *hosts() { return &m_hosts; }
@@ -327,6 +333,14 @@ public:
     /// The owner puts these away: they may leave the list.
     /// What leaving now would lose besides the global files, in words; empty when nothing.
     Q_INVOKABLE QString unsavedWork() const;
+    Q_PROPERTY(sy::ProgressController *progress READ progress CONSTANT)
+    sy::ProgressController *progress() { return &m_progress; }
+    Q_PROPERTY(sy::AttachmentsController *attachments READ attachments CONSTANT)
+    sy::AttachmentsController *attachments() { return &m_attachments; }
+    Q_PROPERTY(sy::TeachController *teach READ teach CONSTANT)
+    sy::TeachController *teach() { return &m_teach; }
+    Q_PROPERTY(sy::TicketCheckController *ticketCheck READ ticketCheck CONSTANT)
+    sy::TicketCheckController *ticketCheck() { return &m_ticketCheck; }
     Q_INVOKABLE void putAway(const QStringList &ids) { m_putAway.unite(QSet<QString>(ids.begin(), ids.end())); }
     Q_INVOKABLE void setAgentSearch(const QString &text);
     Q_INVOKABLE QString formatTime(const QVariant &time) const;
@@ -409,8 +423,12 @@ private:
     sy::WorkspaceSuggestController m_suggest;
     sy::InboxReader m_reader;
     sy::ItemActions m_itemActions;
+    sy::TicketCheckController m_ticketCheck; // after the reader it follows
     sy::TemplatesController m_templates;
     sy::StartPlan m_startPlan;
+    sy::ProgressController m_progress;
+    sy::TeachController m_teach;
+    sy::AttachmentsController m_attachments;
     sy::PullsController m_pulls;
     sy::SearchController m_search;
     std::function<void()> m_leaveProceed, m_leaveCancelled;

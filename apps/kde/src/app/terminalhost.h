@@ -8,6 +8,9 @@
 #include <QStackedWidget>
 #include <QStringList>
 #include <QTimer>
+#include <functional>
+
+class QMimeData;
 
 #include "models/questionscontroller.h"
 
@@ -52,12 +55,16 @@ public:
     /// Whether a picture of the screen the terminal had is kept (it is shown in place of a program that ended).
     bool hasLastScreen(const QString &agentId) const { return !m_terminals.value(agentId).lastScreen.isNull(); }
     bool hasEnded(const QString &agentId) const { return m_terminals.value(agentId).exited; }
+    /// Whether files dropped or pasted on this agent's terminal are copied to it; unset: all stays Konsole's.
+    std::function<bool(const QString &agentId)> takesFiles;
 
 Q_SIGNALS:
     /// The program in the terminal ended (the agent ended, or the owner closed it).
     void terminalExited(const QString &agentId);
     /// The owner pressed Enter, `y` or a digit in the terminal on screen; never for what is typed for them.
     void ownerAnswerKey(const QString &agentId);
+    /// The owner dropped or pasted files or a picture on the terminal on screen. `data` lives for the call only.
+    void filesGiven(const QString &agentId, const QMimeData *data);
 
 private:
     struct Terminal { QWidget *page = nullptr; QPointer<KParts::ReadOnlyPart> part; // Konsole deletes the part itself when its program exits
@@ -66,6 +73,8 @@ private:
     void rememberScreen();
     void showLastScreen(const QString &agentId);
     bool eventFilter(QObject *watched, QEvent *event) override;
+    /// True when the event is a drop or paste of files that was taken.
+    bool takeFiles(QObject *watched, QEvent *event);
     QHash<QString, Terminal> m_terminals;
     QString m_current;
     quint64 m_serial = 0;

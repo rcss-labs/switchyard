@@ -1,6 +1,8 @@
 // Spike result as a test: the Konsole KPart really embeds in a QWidget app, runs a program, and keeps it
 // running while another agent's terminal is shown.
 #include <QApplication>
+#include <QClipboard>
+#include <QMimeData>
 #include <QDir>
 #include <QElapsedTimer>
 #include <QFile>
@@ -151,6 +153,57 @@ private slots:
         for (int w = 640; w <= 800; w += 40) { host.resize(w, 400 + (w - 640) / 4); QTest::qWait(150); }
         for (auto *label : host.findChildren<QLabel *>())
             if (label->isVisible()) QVERIFY2(!label->text().contains(QRegularExpression("^\\D{0,24}\\d+\\s*[x\u00d7]\\s*\\d+\\s*$")), qPrintable(label->text()));
+    }
+
+    // Files and pictures dropped or pasted on the terminal are taken for the agent; words stay the terminal's own.
+    void filesDroppedOrPastedOnTheTerminalAreTakenAndWordsAreNot()
+    {
+        TerminalHost host;
+        host.resize(800, 500);
+        host.show();
+        QCOMPARE(host.ensureTerminal("a", {"sh", "-c", "exec sleep 30"}), QString());
+        QVERIFY(QTest::qWaitFor([&] { return host.processId("a") > 0 && host.display("a"); }, 5000));
+        QStringList given;
+        bool wanted = true;
+        host.takesFiles = [&](const QString &) { return wanted; };
+        connect(&host, &TerminalHost::filesGiven, this, [&](const QString &agent, const QMimeData *data) {
+            given << agent + (data->hasImage() ? " picture" : " files");
+        });
+        auto drop = [&](const QMimeData &data) {
+            QDragEnterEvent enter(QPoint(10, 10), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(host.display("a"), &enter);
+            QDropEvent event(QPointF(10, 10), Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QCoreApplication::sendEvent(host.display("a"), &event);
+        };
+        QMimeData files;
+        files.setUrls({QUrl::fromLocalFile("/etc/hostname")});
+        drop(files);
+        QCOMPARE(given, QStringList{"a files"});
+        QMimeData words;
+        words.setText("hello");
+        drop(words);
+        QCOMPARE(given.size(), 1);
+
+        auto paste = [&] {
+            QKeyEvent override(QEvent::ShortcutOverride, Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier);
+            override.ignore();
+            QCoreApplication::sendEvent(host.display("a"), &override);
+            const bool ours = override.isAccepted();
+            QKeyEvent press(QEvent::KeyPress, Qt::Key_V, Qt::ControlModifier | Qt::ShiftModifier);
+            QCoreApplication::sendEvent(host.display("a"), &press);
+            return ours;
+        };
+        QImage picture(4, 4, QImage::Format_RGB32);
+        picture.fill(Qt::red);
+        QApplication::clipboard()->setImage(picture);
+        paste();
+        QCOMPARE(given, (QStringList{"a files", "a picture"}));
+        QApplication::clipboard()->setText("just words");
+        paste();
+        QCOMPARE(given.size(), 2);
+        wanted = false; // an older Core: everything is Konsole's
+        drop(files);
+        QCOMPARE(given.size(), 2);
     }
 
     void emptyAttachCommandIsAnError()

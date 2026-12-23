@@ -105,6 +105,7 @@ ColumnLayout {
                     spacing: Kirigami.Units.smallSpacing
                     RowLayout {
                         QQC2.Label { Layout.fillWidth: true; textFormat: Text.PlainText; text: tab.card.ref || ""; font.family: "monospace"; opacity: 0.7; elide: Text.ElideRight }
+                        ToneChip { objectName: "pullChangesChip"; visible: !!tab.card.changesRequested; text: "Changes requested"; tone: "attention" }
                         ToneChip { objectName: "pullChip"; visible: text !== ""; text: tab.card.chipText || ""; tone: tab.card.chipTone || "neutral" }
                     }
                     Kirigami.Heading { objectName: "pullTitle"; level: 3; Layout.fillWidth: true; textFormat: Text.PlainText; text: tab.card.title || ""; wrapMode: Text.Wrap }

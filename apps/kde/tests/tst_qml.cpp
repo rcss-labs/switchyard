@@ -24,6 +24,7 @@
 #include <QTextDocument>
 #include <QClipboard>
 #include <QtQuickTest/quicktest.h>
+#include <QMimeData>
 #include <QtTest>
 
 #include "app/appcontroller.h"
@@ -4334,6 +4335,29 @@ private slots:
         QCOMPARE(s.daemon.pullCalls.last().value("url").toString(), pull.value("url").toString());
     }
 
+    void aRequestForChangesHasItsOwnChipInThePullRequestPanel()
+    {
+        Harness s;
+        s.daemon.seedPulls();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.pulls()->supported());
+        s.controller.openAgent("s3", "pull");
+        QTRY_VERIFY(shown(s, "pullChip"));
+        QVERIFY(!shown(s, "pullChangesChip"));
+        QJsonObject pull = s.daemon.pulls.value("s3");
+        pull.insert("changes_requested", true); // with no comment at all
+        pull.insert("fetched_at", "2026-12-23T10:30:00Z");
+        s.daemon.pulls["s3"] = pull;
+        s.daemon.pushPull("s3");
+        QTRY_VERIFY(shown(s, "pullChangesChip"));
+        QCOMPARE(s.itemNamed("pullChangesChip")->property("text").toString(), QString("Changes requested"));
+        pull.insert("state", "merged");
+        pull.insert("fetched_at", "2026-12-23T10:31:00Z");
+        s.daemon.pulls["s3"] = pull;
+        s.daemon.pushPull("s3");
+        QTRY_VERIFY(!shown(s, "pullChangesChip"));
+    }
+
     void thePullRequestPanelFollowsAnotherOrNoneAndMarksWhatNeedsTheOwner()
     {
         Harness s;
@@ -4973,6 +4997,237 @@ private slots:
         click(s, "itemOption_31");
         QTRY_COMPARE(s.daemon.acts.size(), 1);
         QCOMPARE(s.daemon.acts[0].value("id").toString(), QString("i1"));
+    }
+
+    // ---- 0.1.12: how far each agent is ----
+
+    void aRunningAgentShowsItsStepAndItsListInThePanel()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        QVERIFY(s.waitConnected());
+        s.settle(300);
+        QTRY_VERIFY(shown(s, "progressLine_s3") && shown(s, "progressBar_s3") && shown(s, "progressTime_s3"));
+        QCOMPARE(::textOf(s, "progressTime_s3"), QString("18 min"));
+        QCOMPARE(::textOf(s, "progressCount_s3"), QString("2 of 4"));
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "stepsCard") && shown(s, "step_main_3"));
+        QCOMPARE(s.itemNamed("step_main_0")->property("plain").toString(), QString("Find where the upload breaks"));
+        s.settle(500);
+        s.shot("progress");
+        // No list: one line, no bar and no "0 of 0".
+        RunProgress run;
+        run.activity = "Runs: <b>cargo</b> test **upload**";
+        s.daemon.progressLists.remove("s3");
+        s.daemon.report("s3", run);
+        QTRY_VERIFY(!shown(s, "progressBar_s3") && !shown(s, "progressCount_s3"));
+        QCOMPARE(::textOf(s, "progressLine_s3"), run.activity);
+        QCOMPARE(s.itemNamed("progressLine_s3")->property("textFormat").toInt(), int(Qt::PlainText));
+        QTRY_VERIFY(!shown(s, "step_main_0"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theStepListSettingIsSwitchedByTheOwnerOnly()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        QVERIFY(s.waitConnected());
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QVariant("agents")));
+        QTRY_VERIFY(shown(s, "settingStepLists"));
+        QVERIFY(s.itemNamed("settingStepLists")->property("checked").toBool()); // on until switched off
+        QCOMPARE(s.server.countOf("settings.save"), 0);
+        click(s, "settingStepLists");
+        QTRY_COMPARE(s.server.countOf("settings.save"), 1);
+        QTRY_VERIFY(!s.itemNamed("settingStepLists")->property("checked").toBool());
+        RunProgress none;
+        none.activity = "Reads README.md";
+        s.daemon.report("s3", none);
+        QTRY_VERIFY(shown(s, "stepListsHint"));
+    }
+
+    void anOlderCoreShowsNoProgressAndNoSetting()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.capabilities.removeAll("progress");
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "info");
+        s.settle(500);
+        QVERIFY(!shown(s, "progressLine_s3") && !shown(s, "progressTime_s3") && !shown(s, "stepsCard"));
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QVariant("agents")));
+        s.settle(400);
+        QVERIFY(!shown(s, "settingStepLists"));
+    }
+
+    // ---- 0.1.12: is this ticket ready for an agent ----
+
+    static void openItem(Harness &s, const QString &id)
+    {
+        s.openInbox();
+        s.controller.reader()->open(id);
+        s.settle(300);
+    }
+
+    static QJsonObject readyCheck(const QString &item, const QJsonArray &missing)
+    {
+        return {{"item_id", item}, {"state", "ready"}, {"found", QJsonArray{"The repository is clear: shop-api", "Steps to repeat: **yes**"}},
+                {"missing", missing}, {"question", "Which files fail, and how large are they?"},
+                {"ask", QJsonObject{{"whom", "<b>Dana</b> Levi"}, {"action", "comment"}}}};
+    }
+
+    void anOpenedTicketShowsWhetherItIsReadyAndAsksOnTheClick()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.checks["i1"] = readyCheck("i1", QJsonArray{"Which region", "What should happen for a file over 2 GB"});
+        QVERIFY(s.waitConnected());
+        openItem(s, "i1");
+        QTRY_VERIFY(shown(s, "readyCard") && shown(s, "readyAsk"));
+        QCOMPARE(::textOf(s, "readyHeadline"), QString("2 things missing"));
+        QCOMPARE(::textOf(s, "readyWhom"), QString("Question for <b>Dana</b> Levi"));
+        QCOMPARE(::textOf(s, "readyText"), QString("Which files fail, and how large are they?"));
+        QVERIFY(s.itemNamed("inboxSend")->isEnabled());
+        s.settle(500);
+        s.shot("ready");
+        QCOMPARE(s.server.countOf("inbox.act"), 0);
+        s.itemNamed("readyText")->setProperty("text", "Which files fail?");
+        click(s, "readyAsk");
+        QTRY_VERIFY(shown(s, "readyAsked"));
+        QVERIFY(!shown(s, "readyAsk"));
+        QCOMPARE(s.daemon.acts.size(), 1);
+        QCOMPARE(s.daemon.acts[0].value("value").toString(), QString("Which files fail?"));
+        s.settle(300);
+        s.shot("ready-asked");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // ---- 0.1.12: say it once ----
+
+    void theOwnersRepeatedWordsBecomeALineOnTheClick()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        const QString repo = "/home/sam/IdeaProjects/infra";
+        s.daemon.teachViews[repo] = QJsonObject{{"project", repo}, {"state", "idle"}, {"days", 30}, {"entries", QJsonArray{
+            QJsonObject{{"id", "e1"}, {"said", "use pnpm, <b>not</b> npm"}, {"conversations", 4}, {"line", "Use pnpm for every package command."}, {"state", "open"}},
+            QJsonObject{{"id", "e2"}, {"said", "run the linter first"}, {"conversations", 2}, {"line", "Run the linter before a commit."}, {"state", "merged"}}}}};
+        QVERIFY(s.waitConnected());
+        QMetaObject::invokeMethod(s.mainView(), "openTeach", Q_ARG(QVariant, QVariant(repo)));
+        QTRY_VERIFY(shown(s, "teachAdd_0"));
+        QCOMPARE(::textOf(s, "teachTitle"), QString("What agents should know: infra"));
+        QCOMPARE(::textOf(s, "teachSaid_0"), QString("\u201cuse pnpm, <b>not</b> npm\u201d"));
+        QCOMPARE(::textOf(s, "teachState_1"), QString("Agents know it"));
+        QVERIFY(!shown(s, "teachAdd_1"));
+        s.settle(500);
+        s.shot("teach");
+        QCOMPARE(s.server.countOf("teach.add"), 0);
+        click(s, "teachEditButton_0");
+        QTRY_VERIFY(shown(s, "teachEdit_0"));
+        QCOMPARE(::textOf(s, "teachEdit_0"), QString("Use pnpm for every package command."));
+        click(s, "teachAdd_0");
+        QTRY_COMPARE(::textOf(s, "teachState_0"), QString("In pull request #7"));
+        QCOMPARE(s.daemon.teachCalls.size(), 1);
+        QVERIFY(!s.daemon.teachCalls[0].contains("line")); // not changed
+        s.settle(300);
+        s.shot("teach-added");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // ---- 0.1.12: pictures and files ----
+
+    void aNewAgentGetsTheFilesOfTheSheet()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        QVERIFY(s.waitConnected());
+        QTemporaryDir dir;
+        QImage picture(390, 844, QImage::Format_RGB32);
+        picture.fill(Qt::white);
+        QVERIFY(picture.save(dir.filePath("button.png")));
+        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, QVariant()));
+        QTRY_VERIFY(shown(s, "attachButton"));
+        s.itemNamed("promptField")->setProperty("text", "Make the button fit");
+        QGuiApplication::clipboard()->setImage(picture);
+        auto *area = qvariant_cast<QQuickItem *>(s.itemNamed("promptField")->property("area"));
+        QVERIFY(area);
+        area->forceActiveFocus();
+        QTest::keyClick(s.window->quickWidget()->quickWindow(), Qt::Key_V, Qt::ControlModifier);
+        QTRY_VERIFY(shown(s, "chip_0"));
+        QCOMPARE(::textOf(s, "chipInfo_0"), QString("390 \u00d7 844"));
+        QCOMPARE(s.itemNamed("promptField")->property("text").toString(), QString("Make the button fit"));
+        QGuiApplication::clipboard()->setText(" please");
+        area->setProperty("cursorPosition", 19);
+        QTest::keyClick(s.window->quickWidget()->quickWindow(), Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE(s.itemNamed("promptField")->property("text").toString(), QString("Make the button fit please"));
+        s.settle(500);
+        s.shot("files");
+        QCOMPARE(s.server.countOf("sessions.create"), 0);
+        click(s, "sheetButtonsAccept");
+        QTRY_COMPARE(s.server.countOf("sessions.create"), 1);
+        QJsonObject sent;
+        for (const auto &request : s.server.requests())
+            if (request.first == "sessions.create") sent = request.second;
+        QCOMPARE(sent.value("attachments").toArray().size(), 1);
+        QVERIFY(sent.value("attachments").toArray()[0].toString().endsWith(".png"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void filesOfStartSeveralGoToEveryAgent()
+    {
+        Harness s;
+        s.daemon.seedInboxSamples();
+        s.daemon.seedCare();
+        QVERIFY(s.waitConnected());
+        QTemporaryDir dir;
+        QFile log(dir.filePath("phone.log"));
+        QVERIFY(log.open(QIODevice::WriteOnly));
+        log.write("one\ntwo\n");
+        log.close();
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
+        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(QStringList{"i2", "i4"})));
+        QTRY_VERIFY(shown(s, "attachButton"));
+        QObject *files = qvariant_cast<QObject *>(s.itemNamed("attachmentChips")->property("files"));
+        QVERIFY(files);
+        QMetaObject::invokeMethod(files, "add", Q_ARG(QStringList, QStringList{log.fileName()}));
+        QTRY_VERIFY(shown(s, "chip_0"));
+        QCOMPARE(::textOf(s, "chipInfo_0"), QString("2 lines"));
+        QObject *plan = s.controller.startPlan();
+        QTRY_VERIFY(plan->property("canStart").toBool());
+        s.settle(300);
+        s.shot("files-several");
+        QMetaObject::invokeMethod(plan, "start");
+        QTRY_COMPARE(s.server.countOf("sessions.create"), 2);
+        for (const auto &request : s.server.requests())
+            if (request.first == "sessions.create") QCOMPARE(request.second.value("attachments").toArray()[0].toString(), log.fileName());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void whyNothingWasPastedIsSaidAboveTheTerminalAndGoes()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        QVERIFY(s.waitConnected());
+        struct Terminals : sy::AnswerTerminals {
+            quint64 typable(const QString &) const override { return 1; }
+            void type(const QString &, const QString &) override {}
+            QStringList screen(const QString &) const override { return {}; }
+            void showAsked(const QString &, const QString &) override {}
+        } terminals;
+        s.controller.attachments()->setTerminals(&terminals);
+        s.controller.openAgent("s3", "terminal");
+        s.daemon.attachFailure = {sy::error_code::Conflict, "Update Switchyard on <b>devbox</b>"};
+        QMimeData files;
+        files.setUrls({QUrl::fromLocalFile("/etc/hostname")});
+        s.controller.attachments()->give("s3", &files);
+        QTRY_VERIFY(shown(s, "filesDismiss"));
+        QCOMPARE(::textOf(s, "filesText"), QString("Update Switchyard on <b>devbox</b>"));
+        s.settle(400);
+        s.shot("files-problem");
+        click(s, "filesDismiss");
+        QTRY_VERIFY(!shown(s, "filesBar"));
+        s.controller.attachments()->setTerminals(nullptr);
     }
 };
 
