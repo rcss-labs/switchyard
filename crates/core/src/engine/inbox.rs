@@ -63,7 +63,11 @@ fn failure_words(name: &str, error: &IntakeError, token: &Secret) -> (PollFailur
         PollFailure::Refused => no_longer_accepted(name),
         PollFailure::Unreachable(words) => words.clone(),
         PollFailure::Query(reason) => format!("{service}: {reason}"),
-        PollFailure::Other => format!("{service}: {error}"),
+        PollFailure::Other => match error {
+            // Says which service it is itself.
+            IntakeError::RateLimited { .. } => error.to_string(),
+            _ => format!("{service}: {error}"),
+        },
     };
     (failure, safe(&words))
 }
