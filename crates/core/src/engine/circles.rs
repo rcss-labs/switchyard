@@ -29,7 +29,7 @@ const SHOWN: usize = 300;
 const MARKED: usize = 200;
 
 /// The tools after whose call a file can be another one.
-const WRITES: &[&str] = &[
+pub(super) const WRITES: &[&str] = &[
     "Bash",
     "Edit",
     "Write",

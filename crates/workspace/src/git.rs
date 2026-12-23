@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 mod watch;
+pub use watch::{ChangedFile, Changes};
 
 const EXCLUDE_LINE: &str = ".switchyard/";
 const QUICK: Duration = Duration::from_secs(60);
@@ -980,5 +981,61 @@ mod tests {
             git.folder_mark(TempDir::new().unwrap().path()).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn changed_lines_leaves_index_and_worktree_alone() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path();
+        run(repo, &["init", "-q", "-b", "main"]);
+        let lines: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        for name in ["kept", "a b \u{5e7}.txt", "old name", "gone", "data"] {
+            fs::write(repo.join(name), &lines).unwrap();
+        }
+        fs::write(repo.join("data"), [0u8, 1, 2]).unwrap();
+        run(repo, &["add", "."]);
+        run(repo, &["commit", "-q", "-m", "one"]);
+        run(repo, &["config", "diff.noprefix", "true"]);
+        run(repo, &["config", "diff.interHunkContext", "50"]);
+        run(repo, &["switch", "-q", "-c", "work"]);
+        // Committed: two places of a file whose name has a space and a Hebrew letter.
+        let edited = lines
+            .replace("line 3\n", "line three\n")
+            .replace("line 10\n", "line 10\nadded\n");
+        fs::write(repo.join("a b \u{5e7}.txt"), edited).unwrap();
+        run(repo, &["mv", "old name", "new name"]);
+        run(repo, &["commit", "-q", "-am", "two"]);
+        // Not committed.
+        fs::remove_file(repo.join("gone")).unwrap();
+        fs::write(repo.join("data"), [0u8, 3]).unwrap();
+        fs::write(repo.join("new\nfile"), "x").unwrap();
+        let all = || {
+            let read = |n: &str| fs::read(repo.join(n)).unwrap();
+            (read(".git/index"), read("kept"), read("new\nfile"))
+        };
+        let before = all();
+
+        let git = Git::default();
+        let changes = git.changed_lines(repo, "main").unwrap().unwrap();
+        assert_eq!(changes.start, run(repo, &["rev-parse", "main"]));
+        let file = |name: &str| changes.files.iter().find(|f| f.path == name).unwrap();
+        let edit = file("a b \u{5e7}.txt");
+        assert_eq!(
+            (edit.whole, &edit.ranges[..]),
+            (false, &[[3, 3], [10, 10]][..])
+        );
+        for name in ["old name", "new name", "gone", "data", "new\nfile"] {
+            assert!(file(name).whole, "{name:?}");
+        }
+        assert_eq!(changes.files.len(), 6, "{changes:?}");
+
+        let (patch, cut) = git.file_patch(repo, &changes.start, "new\nfile").unwrap();
+        assert!(patch.contains("+x") && !cut, "{patch}");
+        let (patch, _) = git
+            .file_patch(repo, &changes.start, "a b \u{5e7}.txt")
+            .unwrap();
+        assert!(patch.contains("+line three"), "{patch}");
+        assert_eq!(all(), before);
+        assert!(git.changed_between(repo, "main", "work").unwrap().len() >= 3);
     }
 }

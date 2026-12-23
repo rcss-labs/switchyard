@@ -48,6 +48,12 @@ impl Engine {
         }
         let asked = self.apply_event(&session, &event);
         self.watch_circles(&session, &event);
+        let wrote = event.payload["tool_name"]
+            .as_str()
+            .is_some_and(|tool| super::circles::WRITES.contains(&tool));
+        if wrote && event.event.starts_with("PostToolUse") {
+            self.collisions.wrote(&session.id, self.now());
+        }
         match asked {
             // Claude shows its dialog while this hook runs on: it can wait for the answer.
             Some(question) if session.agent == AgentKind::Claude => {

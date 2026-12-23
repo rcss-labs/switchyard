@@ -4,6 +4,7 @@
 mod actions;
 mod admin;
 mod circles;
+mod collisions;
 mod connectors;
 mod creds;
 mod digest;
@@ -152,6 +153,7 @@ pub struct Engine {
     /// The index of old conversations.
     search: search::Searcher,
     circles: circles::Watcher,
+    collisions: collisions::Collisions,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -176,6 +178,7 @@ impl Engine {
         let search = search::Searcher::new(&cfg.data_dir);
         let project_colors = projects::ProjectColors::load(&cfg.data_dir);
         let templates = templates::Templates::load(&cfg.data_dir);
+        let collisions = collisions::Collisions::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
@@ -213,6 +216,7 @@ impl Engine {
             usage_ingest: usage::IngestState::default(),
             updates: Default::default(),
             circles: Default::default(),
+            collisions,
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -277,6 +281,7 @@ impl Engine {
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
         tasks.push(tokio::spawn(search::index_loop(self.clone())));
+        tasks.push(tokio::spawn(collisions::collisions_loop(self.clone())));
         // A summary that the last stop cut off.
         self.summarize_waiting();
         Ok(())
@@ -400,6 +405,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_PULLS,
             switchyard_proto::CAPABILITY_SEARCH,
             switchyard_proto::CAPABILITY_CIRCLES,
+            switchyard_proto::CAPABILITY_COLLISIONS,
         ]
         .map(str::to_string)
         .to_vec()
@@ -423,6 +429,10 @@ impl Api for Engine {
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),
+            Call::CollisionsList => self.collisions_list(),
+            Call::CollisionsNotes => self.collisions_notes(),
+            Call::CollisionsDiff(p) => self.collisions_diff(&p.id).await,
+            Call::CollisionsQuiet(p) => self.collisions_quiet(&p.id, p.scope),
             Call::SessionsCircles(p) => self.sessions_circles(&p.id),
             Call::SessionsCirclesQuiet(p) => self.sessions_circles_quiet(&p.id, p.quiet),
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),

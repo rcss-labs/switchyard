@@ -152,7 +152,7 @@ impl Pulls {
         f(followed.entry(id.to_string()).or_default())
     }
 
-    fn view(&self, id: &str) -> PullView {
+    pub(super) fn view(&self, id: &str) -> PullView {
         self.with(id, |f| PullView {
             session_id: id.to_string(),
             pull: f.read.as_ref().map(|r| r.pull.clone()),
