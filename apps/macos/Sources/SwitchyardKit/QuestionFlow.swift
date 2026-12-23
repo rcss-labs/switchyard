@@ -56,7 +56,7 @@ extension AppStore {
         let terminal = questions.terminal?(id)
         questions.began(id, ask.key)
         if let question = session(id)?.question, question.id == ask.questionId, let dialog = question.dialog {
-            switch await waitForDialog(dialog, question: question.id, terminal: terminal, session: id) {
+            switch await waitForDialog(dialog, of: question.detail, question: question.id, terminal: terminal, session: id) {
             case .shown: break
             case .over:
                 questions.ended(id, ask.key, .ready)
@@ -103,14 +103,14 @@ extension AppStore {
 
     /// Waits until the CLI has its dialog on the screen: a key typed before that is lost. Over when the question
     /// ends or the owner leaves this agent meanwhile.
-    private func waitForDialog(_ text: String, question: String, terminal: (any AnswerTerminal)?, session id: String) async -> DialogWait {
+    private func waitForDialog(_ text: String, of detail: String?, question: String, terminal: (any AnswerTerminal)?, session id: String) async -> DialogWait {
         let deadline = questions.now() + questions.dialogLimit
         while true {
             guard session(id)?.question?.id == question, onScreenAgent == id else { return .over }
             guard let terminal, terminal.canType, questions.terminal?(id) === terminal else {
                 return .failed("The answer was not sent. This agent's terminal is not the one it was.")
             }
-            if DialogText.isOn(terminal.activeScreen, text: text) { return .shown }
+            if DialogText.isOn(terminal.activeScreen, text: text, detail: detail) { return .shown }
             guard questions.now() < deadline else { return .failed("The question has not appeared in the terminal yet. Nothing was sent.") }
             await questions.pause(.milliseconds(100))
         }
@@ -185,7 +185,7 @@ extension AppStore {
     public func ownerPressedAnswerKey(_ id: String) -> Task<Void, Never>? {
         guard questions.supported, let question = session(id)?.question, question.kind == .permission || question.kind == .plan else { return nil }
         if let dialog = question.dialog {
-            guard let terminal = questions.terminal?(id), DialogText.isOn(terminal.activeScreen, text: dialog) else { return nil }
+            guard let terminal = questions.terminal?(id), DialogText.isOn(terminal.activeScreen, text: dialog, detail: question.detail) else { return nil }
         }
         guard questions.reported.insert(question.id).inserted else { return nil }
         return Task { _ = try? await client.answerQuestion(id, questionId: question.id, answer: .inTerminal) }
