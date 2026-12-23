@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Update test of an installed Switchyard (the released OLD version, 0.1.2 by default) to the version of
+# Update test of an installed Switchyard (the released OLD version, 0.1.4 by default) to the version of
 # this tree, on a Mac, in a virtual machine only: tart, cloned from the CI image, started like
 # scripts/mac-runner.sh does it (no window, no sound, no clipboard, softnet, which keeps it off this Mac
 # and its network). Two scenarios, one after the other, each from a clean machine:
@@ -25,7 +25,7 @@ usage() {
 Usage: run-mac.sh [--old-version X.Y.Z] [--old-pkg FILE] [--new-pkg FILE] [--helper-old DIR] [--src DIR]
                   [--image NAME] [--name NAME] [--keep]
 
-  --old-version V  the released version to update from (default 0.1.2); fetched with gh
+  --old-version V  the released version to update from (default 0.1.4); fetched with gh
   --old-pkg FILE   the released package of V (default: gh release download)
   --new-pkg FILE   the package of this tree (default: packaging/macos/build-pkg.sh)
   --helper-old DIR the update helper of V built with a test key (switchyard-update-helper) and
@@ -47,7 +47,7 @@ USAGE
 }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../../.." && pwd)"
-oldv=0.1.2 old='' new='' helper_old='' src='' image=switchyard-ci name=sy-macup-013 keep=false
+oldv=0.1.4 old='' new='' helper_old='' src='' image=switchyard-ci name=sy-macup-013 keep=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --old-version) oldv=${2:?}; shift 2 ;;
@@ -183,12 +183,13 @@ after_checks() {   # MODE: what the owner sees after the update (snapshot ~/afte
     check "[$mode] the setting remote_control is on" 'vm "python3 ~/up/compare.py remote-control-on ~/after/settings.json"'
     check "[$mode] usage history kept (both records, same numbers)" 'vm "python3 ~/up/compare.py usage ~/before/usage.json ~/after/usage.json"'
     check "[$mode] the same six agents, the finished one still finished" '[[ "$(vm "cut -d\" \" -f1 ~/before/sessions.txt | tr \"\\n\" \" \"")" == "$(vm "cut -d\" \" -f1 ~/after/sessions.txt | tr \"\\n\" \" \"")" ]] && vm "grep -q \"^finished-claude done\" ~/after/sessions.txt"'
-    check "[$mode] agents from before the update have remote_control off" '[[ $(vm "grep -c \"rc= False\" ~/after/sessions.txt") == 6 ]]'
+    check "[$mode] agents from before the update have remote_control as it was" 'vm "f() { sed -E \"s/^([^ ]+) .*(rc= [A-Za-z]+).*/\\1 \\2/\" \$1; }; [ -n \"\$(f ~/before/sessions.txt | grep rc=)\" ] && diff <(f ~/before/sessions.txt) <(f ~/after/sessions.txt)"'
     check "[$mode] machine.status answers with docker for the owner" 'vm "python3 ~/up/compare.py docker ~/after/machine.json"'
     if [[ $mode == helper ]]; then
         check "[$mode] the agents that were live are interrupted with cause update (five, none from the finished one)" '[[ $(vm "grep -c \"cause= update\" ~/after/sessions.txt") == 5 ]] && ! vm "grep -q \"^finished-claude.*cause= update\" ~/after/sessions.txt"'
         check "[$mode] the agents in a turn (working, waiting for an answer, having run a command) were working, the idle ones not" '[[ $(vm "grep -E \"^(asking|working|idle)-claude .*was_working= True\" ~/after/sessions.txt | wc -l") -eq 3 && $(vm "grep -E \"^(idle-codex|folder-claude) .* was_working= False\" ~/after/sessions.txt | wc -l") -eq 2 ]]'
-        check "[$mode] each conversation runs again once, as a resume, without --remote-control" '[[ $(vm "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -c -e --resume") == 4 && $(vm "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -e --resume | grep -c -e --remote-control || true") == 0 && $(vm "ps -axo args | grep -E \"fake-agent.sh --resume|up/codex\" | grep -v grep | wc -l | tr -d \" \"") == 5 ]]'
+        check "[$mode] each conversation runs again once, as a resume" '[[ $(vm "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -c -e --resume") == 4 && $(vm "ps -axo args | grep -E \"fake-agent.sh --resume|up/codex\" | grep -v grep | wc -l | tr -d \" \"") == 5 ]]'
+        check "[$mode] they have --remote-control when they had it before" '[[ $(vm "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -e --resume | grep -c -e --remote-control || true") == $(vm "grep \"term= live\" ~/before/sessions.txt | grep -c \"rc= True\" || true") ]]'
         check "[$mode] the finished agent is not started" '! vm "grep -q \"^finished-claude.*term= live\" ~/resumed/sessions.txt"'
     else
         vm 'ps -axo pid,args | grep -E "fake-agent|up/codex" | grep -v grep' >"$out/installer-agents.txt" || true

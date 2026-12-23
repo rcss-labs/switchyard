@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Update test of an installed Switchyard (the released OLD version, 0.1.2 by default) to the version of
+# Update test of an installed Switchyard (the released OLD version, 0.1.4 by default) to the version of
 # this tree, in containers with systemd user services (Docker, privileged), for one desktop. It builds
 # or fetches the packages it needs, and runs two scenarios, each in its own container:
 #   apt    the released OLD .deb is installed, agents run, the new .deb goes over it with apt, then
@@ -22,7 +22,7 @@ Usage: run.sh --desktop gnome|kde [--old-version X.Y.Z] [--only apt|inapp] [--ol
               [--testkey-deb FILE] [--image IMAGE] [--name NAME] [--keep]
 
   --desktop D        gnome (Ubuntu 24.04) or kde (Ubuntu 26.04); arm64 packages
-  --old-version V    the released version to update from (default 0.1.2); fetched with gh
+  --old-version V    the released version to update from (default 0.1.4); fetched with gh
   --new-deb FILE     the package of this tree (default: built with packaging/linux/build-deb-container.sh)
   --old-deb FILE     the released package of V (default: gh release download)
   --testkey-deb FILE the package of V built with the test key (default: built from the tag v<V>)
@@ -35,7 +35,7 @@ USAGE
 }
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(cd "$here/../.." && pwd)"
-desktop='' oldv=0.1.2 only='' old='' new='' testkey='' image='' name=sy-upgrade-test keep=false
+desktop='' oldv=0.1.4 only='' old='' new='' testkey='' image='' name=sy-upgrade-test keep=false
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --desktop) desktop=${2:?}; shift 2 ;;
@@ -170,12 +170,12 @@ after_checks() {
     check "[$mode] the setting remote_control is on" 'dx python3 /opt/up/compare.py remote-control-on after/settings.json'
     check "[$mode] usage history kept (both records, same numbers)" 'dx python3 /opt/up/compare.py usage before/usage.json after/usage.json'
     check "[$mode] the same six agents, the finished one still finished" '[[ "$(dx cut -d" " -f1 before/sessions.txt | tr "\n" " ")" == "$(dx cut -d" " -f1 after/sessions.txt | tr "\n" " ")" ]] && dx grep -q "^finished-claude done" after/sessions.txt'
-    check "[$mode] agents from before the update have remote_control off" '[[ $(dx grep -c "rc= False" after/sessions.txt) == 6 ]]'
+    check "[$mode] agents from before the update have remote_control as it was" 'dx bash -c "f() { sed -E \"s/^([^ ]+) .*(rc= [A-Za-z]+).*/\\1 \\2/\" \$1; }; [ -n \"\$(f before/sessions.txt | grep rc=)\" ] && diff <(f before/sessions.txt) <(f after/sessions.txt)"'
     check "[$mode] machine.status answers with docker for the owner" 'dx python3 /opt/up/compare.py docker after/machine.json'
     if [[ $1 == inapp ]]; then
         check "[$mode] the agents that were live are interrupted with cause update (five, none from the finished one)" '[[ $(dx grep -c "cause= update" after/sessions.txt) == 5 ]] && ! dx grep -q "^finished-claude.*cause= update" after/sessions.txt'
         check "[$mode] the agents in a turn (working, waiting for an answer, having run a command) were working, the idle ones not" '[[ $(dx grep -E "^(asking|working|idle)-claude .*was_working= True" after/sessions.txt | wc -l) -eq 3 && $(dx grep -E "^(idle-codex|folder-claude) .* was_working= False" after/sessions.txt | wc -l) -eq 2 ]]'
-        check "[$mode] each conversation runs again once, as a resume, without --remote-control" '[[ $(dx bash -c "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -c -e --resume") == 4 && $(dx bash -c "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -e --resume | grep -c -e --remote-control || true") == 0 && $(dx bash -c "ps -eo args | grep -E \"fake-agent.sh --resume|opt/up/codex\" | grep -v grep | wc -l") == 5 ]]'
+        check "[$mode] each conversation runs again once, as a resume, with --remote-control when it had it before" '[[ $(dx bash -c "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -c -e --resume") == 4 && $(dx bash -c "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -e --resume | grep -c -e --remote-control || true") == $(dx bash -c "grep \"term= live\" before/sessions.txt | grep -c \"rc= True\" || true") && $(dx bash -c "ps -eo args | grep -E \"fake-agent.sh --resume|opt/up/codex\" | grep -v grep | wc -l") == 5 ]]'
         check "[$mode] the finished agent is not started" '! dx grep -q "^finished-claude.*term= live" resumed/sessions.txt'
     else
         dx bash -c 'ps -eo pid,args | grep -E "fake-agent|opt/up/codex" | grep -v grep' >"$cache/apt-agents-$desktop.txt" || true
