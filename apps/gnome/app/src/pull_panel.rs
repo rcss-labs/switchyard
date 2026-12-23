@@ -242,6 +242,9 @@ impl PullPane {
         address.set_placeholder_text(Some("Address of the pull request"));
         address.set_hexpand(true);
         follow.append(&address);
+        ctx.addresses
+            .borrow_mut()
+            .push(address.upcast_ref::<gtk::Editable>().downgrade());
         let go = button("sy-pull-follow-go", "Follow");
         follow.append(&go);
         follow.set_visible(false);
@@ -1242,6 +1245,10 @@ pub fn address_row(ctx: &Rc<Ctx>, id: &str, followed: impl Fn() + 'static) -> ad
     row.set_widget_name("sy-info-pull");
     row.set_title("Pull request: paste its address");
     row.set_show_apply_button(true);
+    let mut fields = ctx.addresses.borrow_mut();
+    fields.retain(|field| field.upgrade().is_some());
+    fields.push(row.upcast_ref::<gtk::Editable>().downgrade());
+    drop(fields);
     let (ctx, id, followed) = (ctx.clone(), id.to_string(), Rc::new(followed));
     row.connect_apply(move |row| {
         let url = row.text().trim().to_string();

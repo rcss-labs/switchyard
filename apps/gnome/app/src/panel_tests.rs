@@ -47,7 +47,7 @@ pub(crate) struct Page {
     pub(crate) view: Rc<AgentView>,
     pub(crate) terminals: Rc<Terminals>,
     window: gtk::Window,
-    ctx: Rc<crate::ctx::Ctx>,
+    pub(crate) ctx: Rc<crate::ctx::Ctx>,
     pub(crate) id: String,
     _dir: tempfile::TempDir,
 }

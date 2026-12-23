@@ -119,6 +119,9 @@ pub struct Ctx {
     pub controller: Controller,
     commands: async_channel::Sender<UiCommand>,
     pub toasts: adw::ToastOverlay,
+    /// The fields that take the address of a pull request: what is typed there is asked about
+    /// before the app goes.
+    pub addresses: std::cell::RefCell<Vec<gtk::glib::WeakRef<gtk::Editable>>>,
     /// The toasts so far, for the tests.
     #[cfg(test)]
     pub said: std::cell::RefCell<Vec<String>>,
@@ -143,6 +146,7 @@ impl Ctx {
             controller,
             commands,
             toasts,
+            addresses: Default::default(),
             #[cfg(test)]
             said: Default::default(),
             view: RefCell::new(view),

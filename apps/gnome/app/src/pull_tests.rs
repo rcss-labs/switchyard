@@ -505,6 +505,39 @@ fn another_agent_gets_nothing_of_the_one_before() {
     page.close();
 }
 
+/// An address that was typed and not followed is asked about before the app goes.
+fn a_typed_address_is_asked_about_before_quitting() {
+    let lost = |page: &Page| crate::leaving::unsaved(&page.ctx);
+    let said = ["An address of a pull request you typed is not followed."];
+    let page = page(true, |_| {});
+    open(&page);
+    assert!(lost(&page).is_empty());
+    page.click("sy-pull-follow");
+    let address = named(&page.root(), "sy-pull-address")
+        .downcast::<gtk::Entry>()
+        .unwrap();
+    address.set_text("https://github.com/acme/");
+    assert_eq!(lost(&page), said);
+    // It went with the agent.
+    let other = page._core.data().sessions[1].id.clone();
+    page.view.select(&other, None, &page.controller.snapshot());
+    pump_until_idle();
+    assert!(lost(&page).is_empty());
+    page.close();
+
+    let page = self::page(false, |data| {
+        data.sessions[0].pr_url = None;
+        data.pulls = Some(FakePulls::default());
+    });
+    page.click("sy-panel-info");
+    named(&page.root(), "sy-info-pull")
+        .downcast::<adw::EntryRow>()
+        .unwrap()
+        .set_text("https://github.com/acme/");
+    assert_eq!(lost(&page), said);
+    page.close();
+}
+
 /// An agent without an address has no pull request, whatever was read before.
 fn without_an_address_there_is_none() {
     let page = page(true, |_| {});
@@ -563,6 +596,7 @@ pub(crate) fn the_pull_request_panel() {
     what_arrives_later_leaves_an_open_field_alone();
     another_agent_gets_nothing_of_the_one_before();
     without_an_address_there_is_none();
+    a_typed_address_is_asked_about_before_quitting();
     a_log_opens_and_a_message_is_typed_only_into_an_empty_line();
     merge_ready_follow_and_stop();
     a_thousand_of_each_draw_quickly();

@@ -79,7 +79,8 @@ pub(crate) mod tests {
 
     pub(crate) fn pump_until(what: &str, mut done: impl FnMut() -> bool) {
         let context = glib::MainContext::default();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        // Long: other builds may have the computer.
+        let deadline = Instant::now() + Duration::from_secs(120);
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             while context.iteration(false) {}
