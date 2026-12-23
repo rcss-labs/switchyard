@@ -6,7 +6,7 @@ import org.kde.kirigami as Kirigami
 /// Branch or folder and source first; then agent, host, tokens and cost, skills, notes.
 QQC2.ScrollView {
     id: tab
-    contentWidth: availableWidth // nothing here scrolls sideways
+    QQC2.ScrollBar.horizontal.policy: QQC2.ScrollBar.AlwaysOff
     property var agent: ({})
     signal linkRequested()
     property var notes: []
