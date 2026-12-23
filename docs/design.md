@@ -271,7 +271,7 @@ Limits for the AI belong in the global configuration of Claude Code and Codex an
 ### 9.3 Other stores
 
 - **1Password** — a service account.
-- **macOS Keychain / KWallet** — for my own connector tokens (Jira, GitHub, Slack) and for bindings I add by hand. Accessed by the daemon; agents get those that have a binding.
+- **macOS Keychain / KWallet** — for my own connector tokens (Jira, GitHub, Slack) and for bindings I add by hand. Accessed by the daemon; agents get those that have a binding. On macOS any program of the owner can read them.
 
 ### 9.4 Remote hosts
 
@@ -396,7 +396,7 @@ Agents run with the owner's rights; Switchyard is no boundary against them. What
 | Daemon / CLI | Rust, tokio, rusqlite, serde, `git` CLI for worktrees **(call)** |
 | AWS | aws-sdk-rust (SSO, STS) |
 | 1Password | `op` CLI with service account token, or 1Password SDK |
-| Keychain / KWallet | `security-framework` crate on macOS; Secret Service / KWallet D-Bus on Linux |
+| Keychain / KWallet | The system's `security` tool on macOS, so "Always Allow" outlives an update; Secret Service / KWallet D-Bus on Linux |
 | macOS app | Swift 6, SwiftUI, libghostty, UserNotifications, LocalAuthentication |
 | KDE app | Qt 6, QML, Kirigami, KF6 (KNotifications, KStatusNotifierItem, KWallet, KParts/Konsole) |
 | GNOME app | Rust, gtk4-rs, libadwaita, VTE |

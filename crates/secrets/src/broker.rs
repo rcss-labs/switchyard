@@ -65,11 +65,14 @@ impl Platform {
     }
 }
 
-fn system_keychain() -> Arc<dyn crate::KeychainBackend> {
+fn system_keychain(runner: Arc<dyn CommandRunner>) -> Arc<dyn crate::KeychainBackend> {
     #[cfg(target_os = "macos")]
-    return Arc::new(crate::SystemKeychain::default_keychain());
+    return Arc::new(crate::SystemKeychain::new(runner));
     #[cfg(not(target_os = "macos"))]
-    return Arc::new(crate::UnavailableKeychain);
+    {
+        let _ = runner;
+        Arc::new(crate::UnavailableKeychain)
+    }
 }
 
 fn desktop_from_systemd_user_environment() -> Option<String> {
@@ -132,7 +135,8 @@ impl Broker {
     }
     /// Uses the owner's real login keychain on macOS. Only the Core binary calls this.
     pub fn with_system_keychain(self) -> Self {
-        self.with_keychain(system_keychain())
+        let keychain = system_keychain(self.runner.clone());
+        self.with_keychain(keychain)
     }
     /// A broker over the same stores that answers git only for `hosts`.
     pub fn scoped_to_git_hosts(&self, hosts: Vec<GitHostGrant>) -> Self {
