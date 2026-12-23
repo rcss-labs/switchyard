@@ -4166,6 +4166,22 @@ private slots:
         QVERIFY(closed.contains(stays));
     }
 
+
+    void newAgentFromTheJumpFieldKeepsWhatWasTyped()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QMetaObject::invokeMethod(s.mainView(), "jumpTo", Q_ARG(QVariant, QVariant(QVariantMap{{"kind", "new"}, {"id", "rotate the certificates"}})));
+        s.settle(600);
+        QCOMPARE(s.itemNamed("promptField")->property("text").toString(), QString("rotate the certificates"));
+        s.closeSheets();
+        // And what is typed while the sheet slides in.
+        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, QVariant()));
+        s.itemNamed("promptField")->setProperty("text", "typed early, while it was still sliding in");
+        s.settle(600);
+        QCOMPARE(s.itemNamed("promptField")->property("text").toString(), QString("typed early, while it was still sliding in"));
+        QTRY_VERIFY(s.server.countOf("workspace.suggest") > 0); // and it is asked about
+    }
 };
 
 int main(int argc, char **argv)
