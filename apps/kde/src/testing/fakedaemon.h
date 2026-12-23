@@ -100,6 +100,8 @@ public:
     QJsonObject noSuggestion;
     QList<QJsonObject> suggestAsked;
     QJsonObject lastCreate; // the params of the last sessions.create
+    QList<QJsonObject> creates;
+    QSet<QString> createFailures; // source item ids whose sessions.create is refused
 
     // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core
     // (tests clear it for that),
@@ -167,6 +169,20 @@ public:
     QList<QJsonObject> pins, colorCalls;  // what the app sent
     /// Folders for the demo agents, a pin and two colours, for pictures of the grouped sidebar.
     void seedProjects();
+
+    // inbox.act, inbox.people and inbox.draft_comment (docs/api.md "Changing an item"). `actDeferred` holds the answer
+    // until the test releases it; `actFailure` is {code, sentence}.
+    QList<QJsonObject> acts, peopleQueries;
+    int opens = 0;
+    bool actDeferred = false;
+    std::optional<QPair<int, QString>> actFailure;
+    QString draftedComment = QStringLiteral("The gateway ran out of ports. The alarm is on its way.");
+
+    // templates.* (docs/api.md "Templates"). A false `templatesMethod` is an older Core.
+    bool templatesMethod = true;
+    QList<QJsonObject> templates, templateSaves;
+    /// Two templates with blanks, one of them for tickets.
+    void seedTemplates();
 
     void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
 

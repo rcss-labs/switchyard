@@ -14,6 +14,7 @@ int main(int argc, char **argv)
     FakeServer server(app.arguments().at(1));
     FakeDaemon daemon(server);
     daemon.seedDemo();
+    daemon.seedTemplates();
     daemon.seedInboxSamples();
     // SY_FAKE_UPDATE=0.2.0 puts that version on offer, so the update banner and "Update Now" can be tried by hand.
     if (const auto version = qEnvironmentVariable("SY_FAKE_UPDATE"); !version.isEmpty()) {

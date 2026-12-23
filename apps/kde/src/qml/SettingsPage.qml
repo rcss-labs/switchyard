@@ -16,6 +16,7 @@ Item {
         { id: "credentials", label: "Credentials", short: "Credentials" },
         { id: "hosts", label: "Hosts", short: "Hosts" },
         { id: "finish", label: "Finish defaults", short: "Finish" },
+        { id: "templates", label: "Templates", short: "Templates" },
         { id: "obsidian", label: "Obsidian export", short: "Obsidian" }
     ]
     readonly property int index: Math.max(0, sections.findIndex(s => s.id === section))
@@ -65,6 +66,7 @@ Item {
                 CredentialsPane {}
                 HostsPane {}
                 FinishPane {}
+                TemplatesPane {}
                 ObsidianPane {}
             }
         }

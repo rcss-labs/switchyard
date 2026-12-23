@@ -187,7 +187,7 @@ Rectangle {
                 Keys.onDeletePressed: if (app.canRemove(agentId)) sidebar.askRemove([agentId])
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    enabled: app.projectsSupported || app.canRemove(row.agentId)
+                    enabled: app.projectsSupported || app.templates.supported || app.canRemove(row.agentId)
                     onTapped: rowMenu.popup()
                 }
                 QQC2.Menu {
@@ -201,6 +201,14 @@ Rectangle {
                         onTriggered: app.setPinned(row.agentId, !row.pinned)
                     }
                     ColourMenu { title: "Project colour"; path: row.repoPath; enabled: app.projectsSupported }
+                    QQC2.MenuItem {
+                        objectName: "saveAgentAsTemplate"
+                        visible: app.templates.supported
+                        height: visible ? implicitHeight : 0
+                        text: "Save as template\u2026"
+                        icon.name: "document-save-as"
+                        onTriggered: app.templates.fromSession(row.agentId)
+                    }
                     QQC2.MenuItem {
                         objectName: "removeFromList"
                         visible: app.canRemove(row.agentId)
