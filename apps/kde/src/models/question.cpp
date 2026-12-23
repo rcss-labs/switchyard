@@ -228,7 +228,12 @@ bool showsDialog(const QStringList &screen, const QString &text, const QString &
         ++lines;
     }
     if (wanted.isEmpty() || !last.contains(wanted)) return false;
-    const QString command = lettersAndDigits(detail.section(QLatin1Char('\n'), 0, 0));
+    QString command; // the first line of the detail that says something
+    for (const QString &line : detail.split(QLatin1Char('\n'))) {
+        if (line.trimmed().isEmpty()) continue;
+        command = lettersAndDigits(line);
+        break;
+    }
     if (command.isEmpty()) return true;
     bool commands = false;
     for (const QString &row : screen) {

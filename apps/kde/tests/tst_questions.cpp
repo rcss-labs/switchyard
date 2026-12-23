@@ -748,6 +748,8 @@ private slots:
         QTest::newRow("one of two") << QStringList{"  $ cat notes", "  $ ls -la"} << "ls -la" << true;
         QTest::newRow("an edit") << QStringList{"  envs/dev/eks.tf (+2 -1)"} << "/home/sam/infra/envs/dev/eks.tf" << true;
         QTest::newRow("no detail") << QStringList{"  $ rm -r build"} << "" << true;
+        QTest::newRow("a detail that begins with an empty line") << QStringList{"  $ rm -r build"} << "\nls -la" << false;
+        QTest::newRow("an edit while a command's dialog is up") << QStringList{"  $ rm -r build"} << "/home/sam/infra/eks.tf" << false;
         QTest::newRow("a command without words") << QStringList{"  $ :"} << "ls -la" << false;
     }
     void theCommandInTheDialogIsTheQuestionsOwn()
