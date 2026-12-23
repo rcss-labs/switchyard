@@ -14,14 +14,19 @@ mod fit;
 mod graph;
 mod icon_count;
 mod inbox;
+mod item_actions;
+#[cfg(test)]
+mod item_actions_tests;
 mod item_view;
 #[cfg(test)]
 mod item_view_tests;
 mod jump;
 #[cfg(test)]
 mod jump_tests;
+mod leaving;
 mod machine;
 mod markdown_view;
+mod multi_select;
 mod notify;
 #[cfg(test)]
 mod notify_tests;
@@ -49,10 +54,19 @@ mod settings;
 mod sidebar;
 #[cfg(test)]
 mod sidebar_tests;
+mod start_sheet;
+#[cfg(test)]
+mod start_tests;
 mod suggest_ui;
+mod template_editor;
+mod template_use;
+mod templates_page;
+#[cfg(test)]
+mod templates_tests;
 mod terminal;
 mod terminal_look;
 mod theme;
+mod tickets;
 mod tray;
 mod updates;
 mod usage;

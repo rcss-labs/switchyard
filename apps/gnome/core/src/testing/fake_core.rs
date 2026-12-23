@@ -222,6 +222,8 @@ pub struct FakeData {
     pub search: Option<super::FakeSearch>,
     /// How long a method takes to answer; other calls are not held up.
     pub method_delays: HashMap<String, Duration>,
+    /// Changing items and templates.
+    pub tickets: super::FakeTickets,
     /// Every request seen, in order. Parameters are kept so tests can check what was sent.
     pub requests: Vec<(String, Value)>,
     /// Methods that answer with an internal error, to exercise error states.
@@ -280,6 +282,7 @@ impl Default for FakeData {
             queued_questions: BTreeMap::new(),
             holds_prompt: false,
             wanted_on_register: vec![],
+            tickets: Default::default(),
             workers: BTreeMap::new(),
             tool_files: vec![],
             extension_warnings: Some(vec![]),
@@ -582,6 +585,27 @@ fn serve_connection(
                 continue;
             }
         }
+        let late = {
+            let mut guard = data.lock().unwrap();
+            (request.method == method::TEMPLATES_LIST)
+                .then(|| guard.tickets.late_list.take())
+                .flatten()
+        };
+        if let (Some(delay), Ok(mut late)) = (late, writer.try_clone()) {
+            let outcome = {
+                let mut guard = data.lock().unwrap();
+                guard
+                    .requests
+                    .push((request.method.clone(), request.params.clone()));
+                handle(&mut guard, &request.method, &request.params).0
+            };
+            let reply = response(request.id, outcome);
+            std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                let _ = writeln!(late, "{}", serde_json::to_string(&reply).unwrap());
+            });
+            continue;
+        }
         let delay = {
             let guard = data.lock().unwrap();
             match request.method.as_str() {
@@ -589,7 +613,11 @@ fn serve_connection(
                 method::INBOX_OPEN => request.params["id"]
                     .as_str()
                     .and_then(|id| guard.open_delays.get(id).copied()),
-                other => guard.method_delays.get(other).copied(),
+                other => guard
+                    .method_delays
+                    .get(other)
+                    .copied()
+                    .or_else(|| guard.tickets.delay(other, &request.params)),
             }
         };
         if let Some(delay) = delay.filter(|d| !d.is_zero()) {
@@ -830,7 +858,7 @@ fn slim(item: &SourceItem) -> SourceItem {
     item
 }
 
-fn inbox_changed(data: &FakeData) -> Event {
+pub(super) fn inbox_changed(data: &FakeData) -> Event {
     let unseen = data
         .inbox
         .iter()
@@ -1169,6 +1197,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         SESSIONS_CREATE => {
             let request: CreateSession = serde_json::from_value(params.clone())
                 .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            let asked = request.source_item_id.clone().unwrap_or_default();
+            if let Some(message) = data.tickets.create_failures.remove(&asked) {
+                return Err((-32000, message));
+            }
             data.next_id += 1;
             let id = format!("new-{}", data.next_id);
             let (kind, path, repo_path, branch) = match &request.workspace {
@@ -1230,6 +1262,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 usage: TokenUsage::default(),
             };
             data.sessions.push(session.clone());
+            if let Some(message) = data.tickets.create_lost.remove(&asked) {
+                return Err((-32000, message));
+            }
             events.push(Event::SessionChanged(session.clone()));
             ok(json!(session))
         }
@@ -1489,6 +1524,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 events.push(inbox_changed(data));
             }
             ok(json!({"dismissed": dismissed}))
+        }
+        n if n.starts_with("templates.") => super::fake_tickets::dispatch(data, n, params, events),
+        INBOX_ACT | INBOX_PEOPLE | INBOX_DRAFT_COMMENT => {
+            super::fake_tickets::dispatch(data, name, params, events)
         }
         SETTINGS_GET => {
             let mut answer = json!(data.settings);

@@ -278,7 +278,7 @@ ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
             QQC2.Button { text: "Open in GitHub"; icon.name: "internet-services"; onClicked: app.openWebLink(tab.card.url) }
             PrimaryButton { objectName: "pullSendAll"; visible: tab.card.canSend === true; enabled: !tab.card.busy; text: tab.card.sendLabel || ""; onClicked: app.pulls.sendMarked() }
-            QQC2.Button { objectName: "pullReady"; visible: tab.card.state === "draft"; enabled: !tab.card.busy; text: "Ready for review"; onClicked: app.pulls.ready(tab.watched) }
+            QQC2.Button { objectName: "pullReady"; visible: tab.card.state === "draft"; enabled: !tab.card.busy; text: "Ready for review"; onClicked: app.pulls.ready(tab.watched, tab.card.url) }
             QQC2.ComboBox {
                 id: method
                 objectName: "pullMethod"

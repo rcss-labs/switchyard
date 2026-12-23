@@ -169,6 +169,12 @@ pub struct AppState {
     /// `usage.history` for twice the days (at most 366): the period and the one before it, which is only
     /// compared with. Asked next to `history`, so the figures of the page do not depend on it.
     pub history_with_before: Remote<UsageHistory>,
+    /// `templates.list`.
+    pub templates: Remote<Vec<Template>>,
+    /// The last list asked for, and the changes made from here: a list asked before a change
+    /// may be the one from before it.
+    pub(crate) templates_asked: u64,
+    pub(crate) templates_changes: u64,
     /// `machine.status` for the Machine screen, asked every ten seconds while it is shown.
     pub machine: Remote<MachineStatus>,
     pub machine_period: MachinePeriod,
@@ -246,6 +252,9 @@ impl Default for AppState {
             machine: Remote::NotAsked,
             machine_period: MachinePeriod::Hour,
             tool_files: Remote::NotAsked,
+            templates: Remote::NotAsked,
+            templates_asked: 0,
+            templates_changes: 0,
             extensions_unsupported: false,
             answers_supported: false,
             load_errors: BTreeMap::new(),
@@ -338,7 +347,10 @@ impl AppState {
         if let Some(reading) = self.readings.get_mut(&item.id) {
             // An answer without sections does not throw away what was read before.
             if let Some(detail) = item.detail.clone() {
-                if !detail.sections.is_empty() || reading.detail.is_none() {
+                if !detail.sections.is_empty()
+                    || !detail.actions.is_empty()
+                    || reading.detail.is_none()
+                {
                     reading.detail = Some(detail);
                 } else if let Some(kept) = reading.detail.as_mut() {
                     kept.digest = detail.digest;
@@ -346,6 +358,27 @@ impl AppState {
             }
         }
         *slot = item;
+    }
+
+    /// The item as its source returned it after a change.
+    pub(crate) fn keep_acted(&mut self, item: SourceItem, detail_error: Option<String>) {
+        let reading = self.readings.entry(item.id.clone()).or_default();
+        // An item that was asked for before the change must not come back over it.
+        reading.asked += 1;
+        reading.opening = false;
+        reading.stale = false;
+        reading.error = detail_error;
+        reading.listed = Some(Listed::from(&item));
+        self.keep_opened(item);
+    }
+
+    /// Keeps the list in step with what Core just confirmed, without waiting for its event.
+    pub(crate) fn change_templates(&mut self, change: impl FnOnce(&mut Vec<Template>)) {
+        self.templates_changes += 1;
+        if let Some(mut list) = self.templates.loaded().cloned() {
+            change(&mut list);
+            self.templates = Remote::Loaded(Arc::new(list));
+        }
     }
 
     /// Takes what Core says the projects' colours are.
@@ -522,7 +555,9 @@ impl AppState {
             // The controller hands this to the window, which owns the terminals.
             Event::TerminalWanted { .. } => None,
             // The controller re-lists the inbox and the extensions.
-            Event::InboxChanged { .. } | Event::ExtensionsChanged {} => None,
+            Event::InboxChanged { .. }
+            | Event::ExtensionsChanged {}
+            | Event::TemplatesChanged {} => None,
             // The controller lists them again.
             Event::ProjectsChanged {} => None,
             Event::UpdateChanged(status) => {
@@ -541,8 +576,6 @@ impl AppState {
                 self.take_search_status(status);
                 None
             }
-            // Templates are 0.1.10's: not listed here yet.
-            Event::TemplatesChanged {} => None,
             Event::Notice {
                 kind,
                 title,

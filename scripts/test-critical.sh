@@ -7,14 +7,17 @@ set -euo pipefail
 
 usage() {
     cat <<'USAGE'
-Usage: scripts/test-critical.sh
+Usage: scripts/test-critical.sh [--no-run]
 
+--no-run only builds the tests, to keep them in a cache.
 A named test that no longer exists fails the run, so a rename cannot drop it silently.
 Exit codes: 0 passed, 1 failed or missing, 2 usage error
 USAGE
 }
+run=true
 case "${1:-}" in
     "") ;;
+    --no-run) run=false ;;
     -h | --help) usage; exit 0 ;;
     *) usage >&2; exit 2 ;;
 esac
@@ -22,9 +25,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Built first and one after the other; then the tests, which mostly wait, run at the same time.
 cargo test --no-run -p switchyard-store -p switchyard-secrets
-cargo test --no-run -p switchyard-core --test launch --test engine --test direct --test questions --test connectors
+cargo test --no-run -p switchyard-core --test launch --test engine --test direct --test questions --test connectors --test finish_ignored
 cargo test --no-run -p switchyard-intake --test check
 cargo test --no-run -p yard --test cli --test run --test hook
+$run || exit 0
 
 logs="$(mktemp -d)"
 trap 'rm -rf "$logs"' EXIT
@@ -53,6 +57,8 @@ start launch cargo test -p switchyard-core --test launch
 # What an agent asks, and that only the owner's click answers it.
 start questions cargo test -p switchyard-core --test questions
 start hook cargo test -p yard --test hook
+# Removing a copy takes nothing with it that exists only there.
+start finish-ignored cargo test -p switchyard-core --test finish_ignored
 
 start engine named switchyard-core engine \
     connector_tokens_are_stored_but_never_returned \

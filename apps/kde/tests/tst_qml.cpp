@@ -4317,6 +4317,23 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void readyForReviewNamesThePullRequestThatWasShown()
+    {
+        Harness s;
+        s.daemon.seedPulls();
+        QJsonObject pull = s.daemon.pulls.value("s3");
+        pull.insert("state", "draft");
+        s.daemon.pulls["s3"] = pull;
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.pulls()->supported());
+        s.controller.openAgent("s3", "pull");
+        QTRY_VERIFY(shown(s, "pullReady"));
+        s.settle(600);
+        click(s, "pullReady");
+        QTRY_COMPARE(s.daemon.pullCalls.size(), 1);
+        QCOMPARE(s.daemon.pullCalls.last().value("url").toString(), pull.value("url").toString());
+    }
+
     void thePullRequestPanelFollowsAnotherOrNoneAndMarksWhatNeedsTheOwner()
     {
         Harness s;

@@ -84,6 +84,12 @@ pub enum Op {
         branch: String,
         base: String,
     },
+    /// Removes a worktree that holds nothing to lose. An operation of its own, so that a
+    /// Runner that would not look at ignored files removes nothing.
+    RemoveCleanWorktree {
+        repo: String,
+        path: String,
+    },
     RemoveWorktree {
         repo: String,
         path: String,
@@ -403,6 +409,10 @@ impl LocalBackend {
                     .create_worktree(&p(&repo), &p(&root), &branch, &base)?
                     .to_string_lossy())
             }
+            Op::RemoveCleanWorktree { repo, path } => {
+                self.git().remove_worktree(&p(&repo), &p(&path), false)?;
+                json!({})
+            }
             Op::RemoveWorktree { repo, path, force } => {
                 self.git().remove_worktree(&p(&repo), &p(&path), force)?;
                 json!({})
@@ -664,6 +674,11 @@ impl Workspace {
         .await
     }
     pub async fn remove_worktree(&self, repo: &str, path: &str, force: bool) -> OpResult<()> {
+        if !force {
+            let (repo, path) = (repo.into(), path.into());
+            let op = Op::RemoveCleanWorktree { repo, path };
+            return self.typed::<Value>(op).await.map(|_| ());
+        }
         self.typed::<Value>(Op::RemoveWorktree {
             repo: repo.into(),
             path: path.into(),

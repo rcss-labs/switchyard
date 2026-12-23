@@ -41,6 +41,8 @@ pub struct SettingsView {
     /// The connector cards of the page shown, which follow Core without a rebuild.
     cards: RefCell<Vec<Rc<CardView>>>,
     sources_live: RefCell<Option<SourcesLive>>,
+    /// The Templates page is built once: it has its own two columns and keeps its place.
+    templates: Rc<crate::templates_page::TemplatesPage>,
 }
 
 /// What of the Sources page a connect or disconnect changes too.
@@ -163,7 +165,7 @@ impl SettingsView {
         tab_bin.set_child(Some(&tab_holder));
         let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
-            760.0,
+            850.0,
             adw::LengthUnit::Px,
         ));
         narrow.add_setter(&strip, "visible", Some(&false.to_value()));
@@ -175,6 +177,9 @@ impl SettingsView {
         stack.set_hexpand(true);
         stack.set_vexpand(true);
         root.append(&stack);
+
+        let templates = crate::templates_page::TemplatesPage::new(ctx.clone());
+        stack.add_named(&templates.root, Some("templates"));
 
         let view = Rc::new(SettingsView {
             root,
@@ -189,6 +194,7 @@ impl SettingsView {
             programs_group: RefCell::new(None),
             cards: RefCell::new(vec![]),
             sources_live: RefCell::new(None),
+            templates,
         });
         for (page, button) in view.tab_buttons.iter() {
             let (weak, page) = (Rc::downgrade(&view), *page);
@@ -252,6 +258,11 @@ impl SettingsView {
         let page = self.current.get();
         self.cards.borrow_mut().clear();
         self.sources_live.borrow_mut().take();
+        if page == SettingsPage::Templates {
+            self.templates.refresh(&state);
+            self.stack.set_visible_child_name("templates");
+            return;
+        }
         let content = match page {
             SettingsPage::General => self.general(&state),
             SettingsPage::Sources => self.sources(&state),
@@ -260,6 +271,7 @@ impl SettingsView {
             SettingsPage::Hosts => self.hosts(&state),
             SettingsPage::FinishDefaults => self.finish_defaults(&state),
             SettingsPage::Obsidian => self.obsidian(&state),
+            SettingsPage::Templates => return,
         };
         if let Some(old) = self.stack.child_by_name("page") {
             self.stack.remove(&old);
@@ -295,6 +307,9 @@ impl SettingsView {
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        if self.current.get() == SettingsPage::Templates {
+            return self.templates.refresh(state);
+        }
         if self.current.get() == SettingsPage::General {
             if let Some(group) = self.update_group.borrow().as_ref() {
                 group.refresh(state);

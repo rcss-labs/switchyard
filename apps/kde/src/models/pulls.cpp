@@ -166,8 +166,8 @@ void PullsController::take(const QJsonObject &view)
     const QString id = view.value("session_id").toString();
     if (id.isEmpty()) return;
     const QJsonObject now = view.value("pull").toObject(), old = pullOf(id);
-    // The owner stopped following it: what was still on its way does not bring it back.
-    if (const auto s = m_session(id); !now.isEmpty() && s && s->prUrl.isEmpty()) return;
+    // Stopped or replaced by now: what was still on its way does not bring it back.
+    if (const auto s = m_session(id); !now.isEmpty() && s && now.value("url").toString() != s->prUrl) return;
     // An answer that was read before what is shown does not replace it.
     if (!now.isEmpty() && now.value("url") == old.value("url") && now.value("fetched_at").toString() < old.value("fetched_at").toString()) return;
     if (m_views.value(id) == view) return;
@@ -408,8 +408,8 @@ void PullsController::request(const QString &method, const QJsonObject &params, 
     });
 }
 
-// `pulls.ready` takes no commit: it can name the agent only.
-void PullsController::ready(const QString &id) { request(QStringLiteral("pulls.ready"), {{"id", id}}, id); }
+// Core refuses when the agent's pull request is another by now than the one that was shown.
+void PullsController::ready(const QString &id, const QString &url) { request(QStringLiteral("pulls.ready"), {{"id", id}, {"url", url}}, id); }
 
 void PullsController::merge(const QString &id, const QString &method, const QString &head)
 {

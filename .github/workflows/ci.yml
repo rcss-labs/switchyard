@@ -79,8 +79,9 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace --all-targets -- -D warnings
 
+      # The pull request has passed the tests already; main only keeps the cache.
       - name: Critical tests
-        run: scripts/test-critical.sh
+        run: scripts/test-critical.sh ${{ github.event_name == 'push' && '--no-run' || '' }}
 
   # A Mac builds slowly, so here everything is only checked to compile, and what works on the
   # owner's files (git, folders) is tested.
@@ -115,7 +116,7 @@ jobs:
         run: cargo check --workspace
 
       - name: Git and folder tests
-        run: cargo test -p switchyard-workspace
+        run: cargo test -p switchyard-workspace ${{ github.event_name == 'push' && '--no-run' || '' }}
 
   kde:
     name: KDE app (container build and tests)
