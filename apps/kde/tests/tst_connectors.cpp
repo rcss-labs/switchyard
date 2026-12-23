@@ -202,7 +202,7 @@ private Q_SLOTS:
         const QUrlQuery query(slack);
         QCOMPARE(query.queryItemValue("new_app"), "1");
         QCOMPARE(query.queryItemValue("manifest_yaml", QUrl::FullyDecoded),
-                 "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - search:read\n      - todos:read\n      - reactions:read\n      - chat:write\n");
+                 "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - reactions:read\n      - channels:history\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\n      - channels:read\n      - groups:read\n      - chat:write\n");
         // Sent encoded, also after the app's own check of the link.
         QVERIFY(!slack.toString(QUrl::FullyEncoded).contains("search:read"));
     }

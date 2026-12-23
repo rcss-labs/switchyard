@@ -11,8 +11,11 @@ QQC2.ItemDelegate {
     required property string externalId
     required property string url
     required property string title
-    required property string body
-    required property string status
+    required property string preview
+    required property string typeLabel
+    required property string chipText
+    required property string chipTone
+    required property string digestState
     required property bool seen
     required property bool dismissed
     required property string sessionId
@@ -34,31 +37,67 @@ QQC2.ItemDelegate {
         }
         Kirigami.Icon {
             Layout.alignment: Qt.AlignTop
-            source: row.source === "slack" ? "chat-conversation" : row.source === "github" ? "vcs-merge-request" : "view-task"
+            source: row.source === "slack" ? "dialog-messages" : row.source === "github" ? "vcs-merge-request" : "view-task"
             implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth
         }
         ColumnLayout {
             Layout.fillWidth: true
-            spacing: 2
-            QQC2.Label { Layout.fillWidth: true; text: row.title; textFormat: Text.PlainText; elide: Text.ElideRight; font.bold: !row.seen }
+            Layout.minimumWidth: 0
+            spacing: Kirigami.Units.smallSpacing
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing
-                QQC2.Label { textFormat: Text.PlainText; text: row.externalId; font.family: "monospace"; font.pointSize: Kirigami.Theme.smallFont.pointSize; opacity: 0.8 }
-                QQC2.Label { textFormat: Text.PlainText; visible: row.status !== ""; text: row.status; font: Kirigami.Theme.smallFont; opacity: 0.8; elide: Text.ElideRight; Layout.fillWidth: true }
-                Item { visible: row.status === ""; Layout.fillWidth: true }
-                QQC2.Label { textFormat: Text.PlainText; text: app.formatTime(row.updatedAt); font: Kirigami.Theme.smallFont; opacity: 0.7 }
+                // Number, type and status; in a narrow list the chip goes to a second line instead of being cut.
+                Flow {
+                    id: what
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: Kirigami.Units.smallSpacing
+                    QQC2.Label {
+                        textFormat: Text.PlainText
+                        // A Slack message has no number worth reading.
+                        text: row.source === "slack" ? "Slack" : row.externalId
+                        font.family: row.source === "slack" ? Kirigami.Theme.defaultFont.family : "monospace"
+                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.88
+                        opacity: 0.75
+                        elide: Text.ElideMiddle
+                        width: Math.min(Math.ceil(implicitWidth), what.width)
+                        height: Math.max(implicitHeight, state.implicitHeight)
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    QQC2.Label {
+                        visible: text !== "" && row.source !== "slack"
+                        textFormat: Text.PlainText
+                        text: row.typeLabel
+                        font: Kirigami.Theme.smallFont
+                        opacity: 0.6
+                        elide: Text.ElideRight
+                        width: Math.min(Math.ceil(implicitWidth), what.width)
+                        height: Math.max(implicitHeight, state.implicitHeight)
+                        verticalAlignment: Text.AlignVCenter
+                    }
+                    ToneChip {
+                        id: state
+                        objectName: "inboxRowChip"
+                        visible: text !== ""
+                        solid: row.highlighted || row.down
+                        width: Math.min(implicitWidth, what.width)
+                        text: row.digestState === "working" ? "Summarizing\u2026" : row.digestState === "failed" ? "No summary" : row.chipText
+                        tone: row.digestState === "working" ? "info" : row.digestState === "failed" ? "bad" : row.chipTone
+                    }
+                }
+                QQC2.Label { Layout.alignment: Qt.AlignTop; textFormat: Text.PlainText; text: app.formatTime(row.updatedAt); font: Kirigami.Theme.smallFont; opacity: 0.65 }
             }
+            QQC2.Label { Layout.fillWidth: true; text: row.title; textFormat: Text.PlainText; wrapMode: Text.Wrap; maximumLineCount: 2; elide: Text.ElideRight; font.weight: row.seen ? Font.Normal : Font.Bold }
             QQC2.Label {
-                visible: row.body !== ""
+                visible: row.preview !== ""
                 Layout.fillWidth: true
-                text: row.body
+                text: row.preview
                 textFormat: Text.PlainText
-                maximumLineCount: 2
-                wrapMode: Text.Wrap
+                maximumLineCount: 1
                 elide: Text.ElideRight
                 font: Kirigami.Theme.smallFont
-                opacity: 0.8
+                opacity: 0.65
             }
         }
         // Every row has its link: the icon opens it, named by where it goes. Without a link the row says so.

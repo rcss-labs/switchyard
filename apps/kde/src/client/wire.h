@@ -85,6 +85,8 @@ struct SourceItem {
     QStringList changes;
     QString sessionId;
     QDateTime updatedAt;
+    /// `detail` as Core sent it (ItemDetail); in a list only its type, chips and summary state. Empty: none.
+    QJsonObject detail;
     static std::optional<SourceItem> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -200,8 +202,6 @@ struct Settings {
     QString jiraBaseUrl, jiraEmail;
     QString jiraJql = QStringLiteral("assignee = currentUser() AND statusCategory != Done");
     QString slackTriggerEmoji = QStringLiteral("robot_face");
-    quint64 slackMentionDays = 7; // 0..365; 0: no limit
-    bool slackMentions = true, slackSaved = true, slackReactions = true;
     QList<SourceKind> enabledSources;
     AgentKind defaultAgent = AgentKind::Claude;
     QString scratchRoot = QStringLiteral("~/switchyard/scratch");
@@ -406,6 +406,8 @@ inline constexpr auto SessionsBrief = "sessions.brief";
 inline constexpr auto SessionsDiff = "sessions.diff";
 inline constexpr auto SessionsRules = "sessions.rules";
 inline constexpr auto InboxList = "inbox.list";
+inline constexpr auto InboxOpen = "inbox.open";
+inline constexpr auto InboxDigest = "inbox.digest";
 inline constexpr auto InboxRefresh = "inbox.refresh";
 inline constexpr auto InboxMarkSeen = "inbox.mark_seen";
 inline constexpr auto InboxDismiss = "inbox.dismiss";

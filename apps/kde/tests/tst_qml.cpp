@@ -132,6 +132,28 @@ static bool shown(Harness &s, const char *name)
     return item && item->isVisible();
 }
 
+// ---- the Inbox -------------------------------------------------------------------------------------------------------
+
+/// The text of the detail that starts with `start`, once it is on screen and laid out.
+static QQuickItem *inboxText(Harness &s, const QString &start)
+{
+    for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+        if (item->objectName() == "inboxText" && item->isVisible() && item->height() > 0 && item->property("plain").toString().startsWith(start)) return item;
+    return nullptr;
+}
+
+/// Chooses an item by clicking its row, after the list is laid out.
+static void chooseItem(Harness &s, const QString &id)
+{
+    QQuickItem *row = nullptr;
+    QTRY_VERIFY([&] {
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->property("itemId").toString() == id && item->isVisible() && item->height() > 0) row = item;
+        return row != nullptr;
+    }());
+    QMetaObject::invokeMethod(row, "clicked");
+}
+
 // ---- the panel over the terminal (docs/superpowers/specs/2026-12-23-agent-side-panel-design.md) ---------
 
 static const char *const kPanels[] = {"brief", "diff", "rules", "info", "workers"};
@@ -1204,13 +1226,120 @@ private slots:
         for (auto *l : links) labels << textOf(l);
         labels.sort();
         QCOMPARE(labels, QStringList({"Open in GitHub", "Open in Jira", "Open in Slack"}));
-        bool bodyShown = false;
-        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
-            if (item->isVisible() && textOf(item).startsWith("Dev Mongo runs on a single EC2")) bodyShown = true;
-        QVERIFY(bodyShown); // the text, not only the heading, and without pressing Details
+        // The text, not only the heading, and without pressing anything.
+        QTRY_VERIFY(inboxText(s, "Dev Mongo runs on a single EC2"));
         s.shot("70-inbox-links-and-text");
         for (auto *l : links) if (textOf(l) == "Open in GitHub") QMetaObject::invokeMethod(l, "clicked");
         QCOMPARE(opener.urls, QList<QUrl>({QUrl("https://github.com/example/infra/pull/812")}));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aLongTicketStaysInThePageKeepsItsPlaceAndAppearsQuickly()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.smallestWindow();
+        chooseItem(s, "i1");
+        QTRY_VERIFY(inboxText(s, "Dev Mongo runs"));
+        auto *page = s.itemNamed("inboxScroll");
+        QVERIFY(page);
+        // Wide tables and code scroll inside themselves: nothing is wider than the page.
+        QTRY_VERIFY(s.itemNamed("inboxTable") && s.itemNamed("inboxCode"));
+        QTRY_VERIFY(s.itemNamed("inboxTable")->width() > 0);
+        for (auto *item : visualItems(page->property("contentItem").value<QQuickItem *>())) {
+            if (!item->isVisible() || (item->objectName() != "inboxTable" && item->objectName() != "inboxCode" && item->objectName() != "inboxText")) continue;
+            QVERIFY2(item->mapToItem(page, QPointF(item->width(), 0)).x() <= page->width() + 1, qPrintable(item->objectName()));
+        }
+        QVERIFY(page->property("contentWidth").toDouble() <= page->width() + 1);
+
+        // The same item read again, with one more comment: the owner stays where they read.
+        page->setProperty("contentY", 300.0);
+        QJsonObject detail = s.daemon.inbox["i1"].detail;
+        QJsonArray sections = detail.value("sections").toArray();
+        QJsonObject comments = sections.last().toObject();
+        QJsonArray list = comments.value("comments").toArray();
+        list.append(QJsonObject{{"author", "Maya Cohen"}, {"markdown", "One more thing."}});
+        comments.insert("comments", list);
+        sections.replace(sections.size() - 1, comments);
+        detail.insert("sections", sections);
+        s.daemon.inbox["i1"].detail = detail;
+        s.controller.reader()->open("i1");
+        QTRY_VERIFY(inboxText(s, "One more thing."));
+        s.settle(100);
+        QCOMPARE(page->property("contentY").toDouble(), 300.0);
+
+        // 100 KB of text is on screen within a second or two, even in the software renderer.
+        const QString paragraph = "A sentence with **bold**, `code` and [a link](https://example.com) that a person would write in a ticket.\n\n- and a list item\n\n";
+        const QString huge = paragraph.repeated(100 * 1024 / paragraph.size() + 1) + "The very end.";
+        detail.insert("sections", QJsonArray{QJsonObject{{"title", "Description"}, {"markdown", huge}}});
+        s.daemon.inbox["i4"] = s.daemon.inbox["i1"];
+        s.daemon.inbox["i4"].id = "i4";
+        s.daemon.inbox["i4"].detail = detail;
+        s.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 4);
+        QElapsedTimer timer;
+        timer.start();
+        chooseItem(s, "i4");
+        QTRY_VERIFY_WITH_TIMEOUT(inboxText(s, "A sentence with"), 3000);
+        const qint64 first = timer.elapsed();
+        QTRY_VERIFY_WITH_TIMEOUT(inboxText(s, "The very end."), 10000);
+        qInfo() << "100 KB ticket: first text after" << first << "ms, all after" << timer.elapsed() << "ms";
+        QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
+        QCOMPARE(page->property("contentY").toDouble(), 0.0); // another item starts at its top
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void everyKindOfInboxItemIsLaidOutInLightAndDark()
+    {
+        Harness s;
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        {
+            const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light"); // applied in main()
+            const auto item = [&](const QString &id, const QString &first, const QString &name) {
+                chooseItem(s, id);
+                QTRY_VERIFY2(inboxText(s, first), qPrintable(first));
+                s.settle(200);
+                s.itemNamed("inboxScroll")->setProperty("contentY", 0.0);
+                s.shot(scheme + "-" + name);
+            };
+            item("i1", "Dev Mongo runs", "jira-top");
+            s.scrollTo("inboxTable");
+            s.shot(scheme + "-jira-middle");
+            auto *scroll = s.itemNamed("inboxScroll");
+            scroll->setProperty("contentY", qMax(0.0, scroll->property("contentHeight").toDouble() - scroll->height()));
+            s.shot(scheme + "-jira-end");
+            item("i2", "The node group", "pull-request");
+            s.scrollTo("inboxTable");
+            s.shot(scheme + "-pull-request-scrolled");
+            item("i4", "The agent image build", "issue");
+            item("i3", "Find why the Jenkins", "slack-ready");
+            QMetaObject::invokeMethod(s.itemNamed("inboxSection-Original conversation"), "clicked");
+            QTRY_VERIFY(inboxText(s, "Same timeout"));
+            s.scrollTo("inboxSection-Original conversation");
+            s.shot(scheme + "-slack-ready-conversation");
+            s.controller.reader()->toggle("Original conversation");
+            item("i6", "The export to the billing", "slack-failed");
+            QVERIFY(shown(s, "inboxDigestRetry"));
+            item("i5", "The export to the billing", "slack-working");
+            QVERIFY(shown(s, "inboxSummarizing"));
+        }
+        s.smallestWindow();
+        chooseItem(s, "i1");
+        QTRY_VERIFY(inboxText(s, "Dev Mongo runs"));
+        s.shot("narrow-jira");
+        s.scrollTo("inboxTable");
+        s.shot("narrow-jira-table");
+        chooseItem(s, "i2");
+        QTRY_VERIFY(inboxText(s, "The node group"));
+        s.shot("narrow-pull-request");
+
+        // The failed summary is asked for again from its own button.
+        chooseItem(s, "i6");
+        QTRY_VERIFY(shown(s, "inboxDigestRetry"));
+        QMetaObject::invokeMethod(s.itemNamed("inboxDigestRetry"), "clicked");
+        QTRY_COMPARE(s.server.countOf("inbox.digest"), 1);
+        QTRY_VERIFY(shown(s, "inboxSummarizing"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -1483,33 +1612,15 @@ private slots:
         QCOMPARE(s.itemNamed("inboxActionError")->property("text").toString(), QString("the store is busy"));
     }
 
-    void theSlackFiltersAreShownAndSaved()
+    void slackSettingsAreTheSwitchAndTheTriggerEmojiOnly()
     {
         Harness s;
         QVERIFY(s.waitConnected());
         s.openSettings("sources");
-        auto *mentions = s.itemNamed("slackMentions");
-        auto *saved = s.itemNamed("slackSaved");
-        auto *reactions = s.itemNamed("slackReactions");
-        auto *days = s.itemNamed("slackMentionDays");
-        QVERIFY(mentions && saved && reactions && days);
-        QVERIFY(mentions->property("checked").toBool() && saved->property("checked").toBool() && reactions->property("checked").toBool());
-        QCOMPARE(days->property("value").toInt(), 7);
-        QCOMPARE(days->property("from").toInt(), 0);
-        QCOMPARE(days->property("to").toInt(), 365);
-        QVERIFY(days->isEnabled());
-        s.shot("90-settings-slack-filters");
-        days->setProperty("value", 0);
-        saved->setProperty("checked", false);
-        mentions->setProperty("checked", false);
-        QVERIFY(!days->isEnabled());
-        auto *pane = days->parentItem();
-        while (pane && pane->metaObject()->indexOfSignal("saveRequested()") < 0) pane = pane->parentItem();
-        QVERIFY(pane);
-        QMetaObject::invokeMethod(pane, "saveRequested");
-        QTRY_VERIFY(!s.daemon.settings.slackMentions);
-        QCOMPARE(s.daemon.settings.slackMentionDays, quint64(0));
-        QVERIFY(!s.daemon.settings.slackSaved && s.daemon.settings.slackReactions);
+        QVERIFY(s.itemNamed("slackTriggerEmoji"));
+        QVERIFY(!s.itemNamed("slackMentions") && !s.itemNamed("slackSaved") && !s.itemNamed("slackReactions") && !s.itemNamed("slackMentionDays"));
+        QVERIFY(s.itemNamed("slackTriggerHelp")->property("text").toString().contains("React to a message with this emoji"));
+        s.shot("90-settings-slack");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 

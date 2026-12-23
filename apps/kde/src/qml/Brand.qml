@@ -25,6 +25,14 @@ QtObject {
         return dark ? { fill: "#34261A", box: "#1F1812", text: "#FAF9F6", quiet: "#D3C2AF", accent: "#FFA14D", edge: "#5A4531" }
                     : { fill: "#FDEEDF", box: "#FFFFFF", text: "#111111", quiet: "#5A4636", accent: "#8F4300", edge: "#E8CDB0" }
     }
+    /// The colour of a chip of an inbox item by its tone; `plain` is for a neutral one.
+    function tone(dark, name, plain) {
+        if (name === "attention") return dark ? "#FFA14D" : orangeText
+        if (name === "good") return dark ? "#6FD68A" : "#1C6B30"
+        if (name === "bad") return dark ? "#FF8F85" : "#B3261E"
+        if (name === "info") return dark ? "#8FC0F5" : "#1F5A96"
+        return plain
+    }
     /// State words and shapes, readable on both backgrounds (the Mac's ConnectorPalette).
     function status(dark) {
         return dark ? { ok: "#6FD68A", problem: "#FFA14D", quiet: "#BDBDC2" } : { ok: "#1C6B30", problem: "#A23B00", quiet: "#55555A" }

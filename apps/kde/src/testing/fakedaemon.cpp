@@ -540,8 +540,15 @@ void FakeDaemon::install()
     // ---- inbox ----
     s.setHandler("inbox.list", [this](const QJsonObject &p) {
         QJsonArray out;
-        for (const auto &i : inbox)
-            if (p.value("include_dismissed").toBool() || !i.dismissed) out.append(i.toJson());
+        for (const auto &i : inbox) {
+            if (!p.value("include_dismissed").toBool() && i.dismissed) continue;
+            SourceItem slim = i;
+            QJsonObject detail;
+            for (const char *key : {"type_label", "chips", "digest"})
+                if (openMethod && i.detail.contains(QLatin1String(key))) detail.insert(QLatin1String(key), i.detail.value(QLatin1String(key)));
+            slim.detail = detail;
+            out.append(slim.toJson());
+        }
         return FakeReply::ok(out);
     });
     s.setHandler("inbox.refresh", [this](const QJsonObject &) { return FakeReply::ok(QJsonObject{{"errors", QJsonArray::fromStringList(inboxRefreshErrors)}}); });
@@ -551,10 +558,31 @@ void FakeDaemon::install()
             if (!inbox.contains(id)) return notFound("inbox item");
             if (seen) inbox[id].seen = true;
             if (dismissed) inbox[id].dismissed = true;
-            return FakeReply::ok(inbox[id].toJson());
+            SourceItem answer = inbox[id];
+            if (!openMethod) answer.detail = {};
+            return FakeReply::ok(answer.toJson());
         };
     };
     s.setHandler("inbox.mark_seen", itemMutator(true, false));
+    s.setHandler("inbox.open", [this](const QJsonObject &p) {
+        if (!openMethod) return FakeReply::error(error_code::MethodNotFound, "method not found");
+        const QString id = p.value("id").toString();
+        if (!inbox.contains(id)) return notFound("inbox item");
+        inbox[id].seen = true;
+        inbox[id].changes.clear();
+        QJsonObject answer = inbox[id].toJson();
+        if (!detailError.isEmpty()) answer.insert("detail_error", detailError);
+        return FakeReply::ok(answer);
+    });
+    s.setHandler("inbox.digest", [this](const QJsonObject &p) {
+        const QString id = p.value("id").toString();
+        if (!inbox.contains(id)) return notFound("inbox item");
+        if (inbox[id].source != SourceKind::Slack) return FakeReply::error(error_code::InvalidParams, "not a Slack item");
+        QJsonObject detail = inbox[id].detail;
+        detail.insert("digest", QJsonObject{{"state", "working"}});
+        inbox[id].detail = detail;
+        return FakeReply::ok(inbox[id].toJson());
+    });
     s.setHandler("inbox.dismiss", itemMutator(true, true));
     s.setHandler("inbox.dismiss_many", [this](const QJsonObject &p) {
         lastDismissMany.clear();
@@ -1082,12 +1110,14 @@ void FakeDaemon::seedDemo()
     };
     SourceItem jira;
     jira.id = "i1"; jira.source = SourceKind::Jira; jira.externalId = "DO-4631"; jira.url = "https://example.atlassian.net/browse/DO-4631";
-    jira.title = "Move dev Mongo to DocumentDB"; jira.body = "Dev Mongo runs on a single EC2 instance. Move it to DocumentDB in the dev account.\n\nAcceptance: terraform module, connection string in Secrets Manager.";
+    jira.title = "Move dev Mongo to DocumentDB"; jira.body = "Dev Mongo runs on a single EC2 instance. Move it to **DocumentDB** in the dev account.\n\n- terraform module\n- connection string in Secrets Manager";
     jira.status = "In Progress"; jira.changes = {"Comment from Dana", "Priority raised"}; jira.updatedAt = now.addSecs(-300);
     SourceItem pr; pr.id = "i2"; pr.source = SourceKind::Github; pr.externalId = "infra#812"; pr.url = "https://github.com/example/infra/pull/812";
-    pr.title = "Review: add EKS node group autoscaling"; pr.body = "Requested your review."; pr.status = "Review requested"; pr.updatedAt = now.addSecs(-900);
+    pr.title = "Review: add EKS node group autoscaling"; pr.body = "The node group of the dev cluster now scales between **2 and 6** nodes."; pr.status = "Review requested"; pr.updatedAt = now.addSecs(-900);
     SourceItem slack; slack.id = "i3"; slack.source = SourceKind::Slack; slack.externalId = "C01/1712"; slack.url = "https://example.slack.com/archives/C01/p1712";
-    slack.title = "#platform: can someone look at the flaky Jenkins agent image?"; slack.body = "Thread with 4 replies"; slack.status = "Mentioned"; slack.seen = true; slack.updatedAt = now.addSecs(-5000);
+    slack.title = "Find why the Jenkins agent image is flaky and fix it";
+    slack.body = "## What is asked\n\nFind why the Jenkins agent image fails about one build in five, and fix it before Thursday."; slack.status = "reacted"; slack.seen = true; slack.updatedAt = now.addSecs(-5000);
+    jira.detail = sampleDetail("i1"); pr.detail = sampleDetail("i2"); slack.detail = sampleDetail("i3");
     for (const auto &i : {jira, pr, slack}) inbox.insert(i.id, i);
 
     auto a = make("s1", "DO-4631 DocDB migration", SessionState::WaitingOnMe, AgentKind::Claude, WorkspaceKind::Worktree, "DO-4631-dev-mongo-to-docdb", 20);

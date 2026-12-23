@@ -34,6 +34,15 @@ public:
     QStringList attachArgv{"sh", "-c", "echo fake agent; exec sleep 100000"};
     QStringList lastDismissMany; // the ids of the last inbox.dismiss_many
     QStringList inboxRefreshErrors;
+    // inbox.open and inbox.digest. `openMethod` false is a Core from before them; `detailError` is a source that does
+    // not answer. inbox.list sends only the type, the chips and the summary state of `SourceItem::detail`.
+    bool openMethod = true;
+    QString detailError;
+    /// The invented layout of a demo item ("i1".."i3"), and an unfinished Slack one.
+    static QJsonObject sampleDetail(const QString &id);
+    static QJsonObject slackConversation(const QString &state, const QString &problem = {});
+    /// An issue and two more Slack messages, beside the three items of seedDemo().
+    void seedInboxSamples();
     // connectors.* (docs/api.md "Connectors"), with made-up names. What connect answers depends on words in what is sent:
     // a token with `bad` is refused, `offline` cannot be reached, `limited` lacks permissions; a site with `nosuch` does
     // not exist; a query with `===` is wrong. `connectorsMethod` false: no connectors.* at all. `connectMethod` false: an
