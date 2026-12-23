@@ -176,7 +176,11 @@ fn first_five() -> Vec<Template> {
 /// The first message of a session was filled already, so its braces, which may come from a
 /// ticket, are meant as they are. A space of no width after `{` keeps them from being blanks.
 fn without_blanks(text: &str) -> String {
-    let word = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
+    // The Mac counts combining marks as part of a name, and the standard library cannot tell them: every other
+    // character outside ASCII counts, which at worst puts the space where no blank was.
+    let word = |c: char| {
+        c.is_alphanumeric() || matches!(c, ' ' | '-' | '_') || (!c.is_ascii() && !c.is_whitespace())
+    };
     let mut out = String::new();
     let mut parts = text.split('{');
     out.push_str(parts.next().unwrap_or(""));
@@ -278,5 +282,20 @@ impl Engine {
                 .unwrap_or_default(),
             remote_control: request.and_then(|r| r.remote_control),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_blanks;
+
+    /// The Mac takes a letter followed by a combining mark as part of a blank's name too.
+    #[test]
+    fn a_decomposed_letter_is_part_of_a_blank() {
+        assert_eq!(
+            without_blanks("a {cafe\u{301}} b"),
+            "a {\u{200b}cafe\u{301}} b"
+        );
+        assert_eq!(without_blanks("{\"a\": 1} {x.y} {}"), "{\"a\": 1} {x.y} {}");
     }
 }

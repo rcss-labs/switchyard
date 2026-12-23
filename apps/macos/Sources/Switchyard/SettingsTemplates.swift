@@ -88,7 +88,7 @@ struct TemplatesPane: View {
                     Button("Revert") { templates.revert(key) }.disabled(!templates.isUnsaved(key))
                     Button("Save") { Task { await templates.save(key) } }
                         .buttonStyle(SignalButtonStyle())
-                        .disabled(!templates.isUnsaved(key) || template.name.trimmingCharacters(in: .whitespaces).isEmpty || store.connection != .connected)
+                        .disabled(!templates.isUnsaved(key) || templates.saving.contains(key) || template.name.trimmingCharacters(in: .whitespaces).isEmpty || store.connection != .connected)
                         .keyboardShortcut("s")
                 }
                 .padding(10)
