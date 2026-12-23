@@ -122,8 +122,49 @@ private func links(_ text: String, allowLinks: Bool = true) -> [String] {
     }
 }
 
+/// How many quotes and lists are inside each other at most.
+private func depth(_ blocks: [MarkdownBlock]) -> Int {
+    blocks.map { block in
+        switch block.kind {
+        case .quote(_, let inner): 1 + depth(inner)
+        case .list(let items): 1 + (items.map { depth($0.blocks) }.max() ?? 0)
+        default: 0
+        }
+    }.max() ?? 0
+}
+
+private func shownWords(_ blocks: [MarkdownBlock]) -> String { outline(blocks).joined(separator: "\n") }
+
+private let deeplyNested: [String] = {
+    let indented: [String] = (0..<400).map { (level: Int) -> String in String(repeating: "  ", count: level) + "- x" }
+    let quoted: [String] = (1...400).map { (level: Int) -> String in String(repeating: ">", count: level) + " x" }
+    var texts: [String] = [String(repeating: ">", count: 60_000) + "x"]
+    texts.append(String(repeating: "- ", count: 60_000) + "x")
+    texts.append(String(repeating: "1. ", count: 60_000) + "x")
+    texts.append(String(repeating: "> - 1. ", count: 20_000) + "x")
+    texts.append(indented.joined(separator: "\n"))
+    texts.append(quoted.joined(separator: "\n\n"))
+    return texts
+}()
+
 /// Text from GitHub, Jira and Slack can be made to hurt.
 @Suite struct HostileMarkdownTests {
+    /// 30,000 `>` on one line are 30 KB and killed the app: the Inbox opens its first item by itself.
+    @Test(arguments: deeplyNested)
+    func veryDeepNestingIsCutAndKeepsItsWords(text: String) async {
+        // Off the main thread the stack is small, and that is where a long text is read.
+        let document = await Task.detached { MarkdownDocument.parse(text) }.value
+        #expect(depth(document.blocks) <= MarkdownDocument.maxNesting)
+        #expect(shownWords(document.blocks).contains("x"))
+        #expect(document == document)
+        #expect(MarkdownDocument.preview(text).count < 2_000)
+    }
+
+    @Test func ordinaryNestingIsAsBefore() {
+        let text = (0..<8).map { String(repeating: "  ", count: $0) + "- level \($0)" }.joined(separator: "\n")
+        #expect(depth(MarkdownDocument.parse(text).blocks) == 8)
+    }
+
     /// The regular expression that dropped comments needed half a minute for this.
     @Test func manyUnclosedCommentsAreReadQuickly() {
         let text = String(repeating: "<!--", count: 35_000)

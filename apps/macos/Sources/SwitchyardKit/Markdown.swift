@@ -33,6 +33,10 @@ public struct MarkdownTable: Sendable, Equatable {
 }
 
 public struct MarkdownDocument: Sendable, Equatable {
+    /// Quotes and lists inside each other. Deeper ones stay as text in the last one: whatever walks the tree
+    /// calls itself for each level, and a line of 30,000 `>` overflowed the stack.
+    public static let maxNesting = 20
+
     public var blocks: [MarkdownBlock]
 
     public static func parse(_ text: String, keepsLineBreaks: Bool = true, allowLinks: Bool = true) -> MarkdownDocument {
@@ -61,21 +65,28 @@ public struct MarkdownDocument: Sendable, Equatable {
     public static func preview(_ text: String) -> String {
         // The start is enough for one line.
         let blocks = parse(String(text.prefix(800)), allowLinks: false).blocks
+        // Plain loops: `first` of a lazy map makes its element twice, which doubles for every level of nesting.
+        func firstWords(_ blocks: [MarkdownBlock], headings: Bool) -> String? {
+            for block in blocks {
+                if let found = words(block, headings: headings) { return found }
+            }
+            return nil
+        }
         func words(_ block: MarkdownBlock, headings: Bool) -> String? {
             let found: String?
             switch block.kind {
             case .paragraph(let t): found = String(t.characters)
             case .heading(_, let t): found = headings ? String(t.characters) : nil
             case .code(_, let code): found = code
-            case .quote(_, let inner): found = inner.lazy.compactMap { words($0, headings: headings) }.first
-            case .list(let items): found = items.lazy.flatMap(\.blocks).compactMap { words($0, headings: headings) }.first
+            case .quote(_, let inner): found = firstWords(inner, headings: headings)
+            case .list(let items): found = firstWords(items.flatMap(\.blocks), headings: headings)
             case .table(let table): found = table.header.map { String($0.characters) }.joined(separator: " ")
             case .rule: found = nil
             }
             let line = found?.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
             return line?.isEmpty == false ? line : nil
         }
-        return blocks.lazy.compactMap { words($0, headings: false) }.first ?? blocks.lazy.compactMap { words($0, headings: true) }.first ?? ""
+        return firstWords(blocks, headings: false) ?? firstWords(blocks, headings: true) ?? ""
     }
 
     /// By the first letter that has a direction, as `dir="auto"` does.
@@ -126,7 +137,18 @@ private struct MarkdownBuilder {
         for run in parsed.runs {
             var parent = root
             if let intent = run.presentationIntent {
+                var depth = 0
                 for component in intent.components.reversed() {
+                    switch component.kind {
+                    case .blockQuote, .unorderedList, .orderedList: depth += 1
+                    default: break
+                    }
+                    if depth > MarkdownDocument.maxNesting, let inner = intent.components.first {
+                        // What is deeper stays where the last level is, as a paragraph of its own.
+                        if parent.children.last?.identity != inner.identity { parent.children.append(Node(inner.identity, .paragraph)) }
+                        parent = parent.children[parent.children.count - 1]
+                        break
+                    }
                     if parent.children.last?.identity != component.identity { parent.children.append(Node(component.identity, component.kind)) }
                     parent = parent.children[parent.children.count - 1]
                 }
