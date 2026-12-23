@@ -56,6 +56,7 @@ fn session(id: &str, state: SessionState) -> Session {
         last_event_at: None,
         created_at: ts(),
         ended_at: None,
+        progress: None,
         usage: TokenUsage::default(),
     }
 }

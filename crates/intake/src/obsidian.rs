@@ -192,6 +192,7 @@ mod tests {
             last_event_at: None,
             created_at: Utc.with_ymd_and_hms(2026, 3, 4, 10, 0, 0).unwrap(),
             ended_at: None,
+            progress: None,
             usage: TokenUsage::default(),
         }
     }

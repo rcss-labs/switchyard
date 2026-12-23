@@ -127,6 +127,14 @@ pub enum Event {
     PullRequestChanged(Box<crate::pulls::PullView>),
     /// The search index moved on.
     SearchIndexChanged(crate::search::SearchStatus),
+    /// The check of an inbox item moved on.
+    TicketCheckChanged(Box<crate::ready::TicketCheck>),
+    /// The list of a project changed; clients that show it re-list with `teach.list`.
+    TeachChanged {
+        project: String,
+        /// How many entries wait for the owner.
+        open: u32,
+    },
     /// Something to show as a native notification.
     Notice {
         kind: NoticeKind,
@@ -167,6 +175,15 @@ pub enum NoticeKind {
 pub const CAPABILITY_PULLS: &str = "pulls";
 /// Core has `search.*`.
 pub const CAPABILITY_SEARCH: &str = "search";
+
+/// Core has `sessions.progress` and `Session.progress`.
+pub const CAPABILITY_PROGRESS: &str = "progress";
+/// Core has `inbox.ready`.
+pub const CAPABILITY_TICKET_CHECK: &str = "ticket_check";
+/// Core has `teach.*`.
+pub const CAPABILITY_TEACH: &str = "teach";
+/// Core takes files: `CreateSession.attachments` and `sessions.attach`.
+pub const CAPABILITY_ATTACHMENTS: &str = "attachments";
 
 pub mod method {
     pub const SYSTEM_PING: &str = "system.ping";
@@ -274,6 +291,14 @@ pub mod method {
     pub const SEARCH_CONTINUE: &str = "search.continue";
     pub const SEARCH_STATUS: &str = "search.status";
     pub const SEARCH_REBUILD: &str = "search.rebuild";
+    pub const SESSIONS_PROGRESS: &str = "sessions.progress";
+    pub const INBOX_READY: &str = "inbox.ready";
+    pub const TEACH_LIST: &str = "teach.list";
+    pub const TEACH_LOOK: &str = "teach.look";
+    pub const TEACH_ADD: &str = "teach.add";
+    pub const TEACH_REFUSE: &str = "teach.refuse";
+    pub const SESSIONS_ATTACH: &str = "sessions.attach";
+
     /// Notifications Core pushes on a run's own connection (no `id`, no answer).
     pub const RUN_RESTART: &str = "restart";
     pub const RUN_STOP: &str = "stop";
@@ -427,6 +452,9 @@ pub struct CreateSession {
     /// Absent: the setting `remote_control`. Ignored for Codex, which cannot do it for one agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_control: Option<bool>,
+    /// Files to give the agent with its first message: absolute paths on Core's computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<String>,
 }
 
 /// `inbox.act`.
@@ -438,6 +466,9 @@ pub struct InboxAct {
     /// The text, the chosen option or the person, as the action's `input` asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
+    /// The comment or reply is the question of `inbox.ready`; Core remembers that it was asked.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub asks: bool,
 }
 
 /// `inbox.people`.
@@ -546,6 +577,17 @@ mod tests {
         let settings: Settings = serde_json::from_value(old).unwrap();
         assert!(settings.suggest_workspace);
         assert_eq!(settings.poll_interval_seconds, 300);
+    }
+
+    /// The one place for this default is `Settings::default`.
+    #[test]
+    fn step_lists_is_on_at_first() {
+        let stored_before: Settings = serde_json::from_value(json!({})).unwrap();
+        assert!(stored_before.step_lists);
+        assert!(stored_before.ticket_check);
+        assert!(stored_before.teach_suggestions);
+        let off: Settings = serde_json::from_value(json!({"step_lists": false})).unwrap();
+        assert!(!off.step_lists);
     }
 
     #[test]

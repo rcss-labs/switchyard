@@ -135,6 +135,7 @@ impl Engine {
             earlier_conversations: Vec::new(),
             created_at: self.now(),
             ended_at: None,
+            progress: None,
             usage: Default::default(),
         };
         self.save_new_session(&session)?;
