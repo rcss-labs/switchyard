@@ -109,6 +109,7 @@ fn read(file: &std::path::Path) -> String {
 
 pub(crate) fn the_orange_bar_and_its_dropdown() {
     the_dropdown_lies_over_the_terminal();
+    an_own_answer_has_a_field_to_type_in();
     what_is_clicked_and_typed_reaches_core_and_the_terminal();
     nothing_is_typed_into_another_terminal();
     the_next_question_follows_an_answer();
@@ -571,5 +572,17 @@ fn a_codex_key_waits_for_its_dialog() {
     press(&terminal, gdk::Key::y);
     follow(&page, "Core to be told", || !answers(&page).is_empty());
     assert_eq!(answers(&page)[0].2, serde_json::json!({"in_terminal": {}}));
+    page.close();
+}
+
+/// Also when there is more to show than the dropdown is high.
+fn an_own_answer_has_a_field_to_type_in() {
+    let page = page("q-choices", 1200, |_| {});
+    running_terminal(&page);
+    open(&page);
+    for name in ["sy-ask-own-0", "sy-ask-own-1"] {
+        let height = page.bounds(&named(&page.root(), name)).3;
+        assert!(height >= 28, "{name} is {height} high");
+    }
     page.close();
 }

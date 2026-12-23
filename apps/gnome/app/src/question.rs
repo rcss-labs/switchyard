@@ -703,6 +703,7 @@ impl QuestionView {
         // A field as high as its lines: a scrollbar of its own would ask for more.
         scroller.set_vscrollbar_policy(gtk::PolicyType::External);
         scroller.set_propagate_natural_height(true);
+        scroller.set_min_content_height(32);
         scroller.set_max_content_height(90);
         scroller.set_child(Some(&view));
         scroller.add_css_class("sy-ask-field");
