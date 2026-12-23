@@ -231,7 +231,13 @@ fn long_content_comes_in_parts() {
     }
     assert!(more().is_empty());
     assert_eq!(count("sy-md-table"), 1);
+    // Leaving it, with everything shown, does not freeze either.
+    let leaving = Instant::now();
+    window.set_child(gtk::Widget::NONE);
     window.destroy();
+    drop((view, page, root));
+    pump_until_idle();
+    assert!(leaving.elapsed().as_secs() < 4, "{:?}", leaving.elapsed());
 }
 
 pub(crate) fn the_inbox_page() {

@@ -8,8 +8,10 @@ const SETTINGS: [(&str, &str); 2] = [("general", "General"), ("hosts", "Hosts")]
 fn state() -> AppState {
     let mut data = sample_data();
     enable_questions(&mut data);
-    let mut state = AppState::default();
-    state.inbox = data.inbox.clone();
+    let mut state = AppState {
+        inbox: data.inbox.clone(),
+        ..AppState::default()
+    };
     state.set_agents(data.sessions);
     state.answers_supported = true;
     state
@@ -84,7 +86,12 @@ fn an_empty_field_has_those_that_ask_the_last_used_and_the_usual_actions() {
     assert!(!agents.is_empty() && agents.len() <= 6);
     assert_eq!(
         titles(&found, JumpGroup::Do),
-        ["New agent", "Questions", "Refresh Inbox", "Check for updates"]
+        [
+            "New agent",
+            "Questions",
+            "Refresh Inbox",
+            "Check for updates"
+        ]
     );
     assert!(titles(&found, JumpGroup::Inbox).is_empty());
     let mut quiet = state.clone();
@@ -145,7 +152,11 @@ fn a_slack_item_is_found_without_slacks_ids() {
         .find(|i| i.source == SourceKind::Slack)
         .unwrap();
     for entry in find(&state, "slack") {
-        assert!(!entry.detail.contains(&slack.external_id), "{}", entry.detail);
+        assert!(
+            !entry.detail.contains(&slack.external_id),
+            "{}",
+            entry.detail
+        );
     }
     assert!(find(&state, &slack.external_id)
         .iter()
@@ -163,6 +174,13 @@ fn five_hundred_entries_are_filtered_without_a_delay() {
         state.agents.insert(s.id.clone(), s);
     }
     let started = std::time::Instant::now();
-    assert_eq!(titles(&find(&state, "agent numb"), JumpGroup::Agents).len(), 6);
-    assert!(started.elapsed().as_millis() < 500, "{:?}", started.elapsed());
+    assert_eq!(
+        titles(&find(&state, "agent numb"), JumpGroup::Agents).len(),
+        6
+    );
+    assert!(
+        started.elapsed().as_millis() < 500,
+        "{:?}",
+        started.elapsed()
+    );
 }

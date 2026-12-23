@@ -300,13 +300,18 @@ impl InboxView {
         self.detail.root.vadjustment()
     }
 
-    /// For screenshots: one item, its page scrolled down.
-    pub fn show_for_screen(self: &Rc<Self>, id: &str, scroll: f64) {
+    /// The owner asked for this item.
+    pub fn show_item(self: &Rc<Self>, id: &str) {
         *self.selected.borrow_mut() = Some(id.to_string());
         self.by_itself.set(false);
         self.last_signature.set(0);
         self.split.set_show_content(true);
         self.refresh(&self.ctx.controller.snapshot());
+    }
+
+    /// For screenshots: one item, its page scrolled down.
+    pub fn show_for_screen(self: &Rc<Self>, id: &str, scroll: f64) {
+        self.show_item(id);
         let view = self.clone();
         gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
             view.detail.root.vadjustment().set_value(scroll);
@@ -347,7 +352,7 @@ impl InboxView {
         dialog.present(Some(&self.root));
     }
 
-    fn check_sources(self: &Rc<Self>) {
+    pub fn check_sources(self: &Rc<Self>) {
         self.refresh_button.set_sensitive(false);
         let view = self.clone();
         self.ctx

@@ -2,11 +2,13 @@
 
 use crate::agent::AgentView;
 use crate::answering::Answering;
+use crate::answering::Outcome;
 use crate::ctx::*;
 use crate::dialogs;
 use crate::disconnected::DisconnectedView;
 use crate::extensions::ExtensionsView;
 use crate::inbox::InboxView;
+use crate::jump::Jump;
 use crate::machine::MachineView;
 use crate::notify::{Desktop, Notifications};
 use crate::questions_page::QuestionsPage;
@@ -20,6 +22,7 @@ use crate::util::*;
 use adw::prelude::*;
 use app_core::connectors::{notice_service, source_problems, Service};
 use app_core::controller::{Change, Controller};
+use app_core::jump::JumpAction;
 use app_core::panel::Panel;
 use app_core::state::Connectors;
 use app_core::state::{AppState, Connection};
@@ -47,6 +50,7 @@ pub struct MainWindow {
     inbox: Rc<InboxView>,
     questions: Rc<QuestionsPage>,
     answering: Rc<Answering>,
+    jump: Rc<Jump>,
     extensions: Rc<ExtensionsView>,
     usage: Rc<UsageView>,
     machine: Rc<MachineView>,
@@ -120,6 +124,7 @@ impl MainWindow {
         primary_menu.set_primary(true);
         primary_menu.set_tooltip_text(Some("Main menu"));
         let menu = gtk::gio::Menu::new();
+        menu.append(Some("Jump to…"), Some("app.jump"));
         menu.append(Some("Settings"), Some("app.settings"));
         menu.append(Some("About Switchyard"), Some("app.about"));
         menu.append(Some("Quit"), Some("app.quit"));
@@ -210,7 +215,19 @@ impl MainWindow {
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         outer.append(&update_banner.root);
         outer.append(&split);
-        toasts.set_child(Some(&outer));
+        // The jump field lies over everything.
+        let jumping: Rc<RefCell<std::rc::Weak<MainWindow>>> = Rc::default();
+        let owner = jumping.clone();
+        let jump = Jump::new(ctx.clone(), answering.clone(), move |action| {
+            let window = owner.borrow().upgrade();
+            if let Some(window) = window {
+                window.run_jump(action);
+            }
+        });
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&outer));
+        overlay.add_overlay(&jump.root);
+        toasts.set_child(Some(&overlay));
         window.set_content(Some(&toasts));
 
         // libadwaita applies only the last rule that matches, so the rules go from wide to narrow and each one
@@ -262,6 +279,7 @@ impl MainWindow {
             inbox,
             questions,
             answering,
+            jump,
             extensions,
             usage,
             machine,
@@ -282,6 +300,8 @@ impl MainWindow {
             terminals,
             stopping: Cell::new(false),
         });
+
+        *jumping.borrow_mut() = Rc::downgrade(&win);
 
         // Remember the window and sidebar size. Closing the window hides it (see `close_action`): the agents
         // run in the app's terminals, which keep running.
@@ -397,7 +417,7 @@ impl MainWindow {
             UiCommand::UsageMetric(metric) => self.usage.set_metric(metric),
             UiCommand::UsageSplit(split) => self.usage.set_split(split),
             UiCommand::MachinePeriod(period) => self.machine.set_period(period),
-            UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window),
+            UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window, ""),
             UiCommand::RemoveAgents(ids) => {
                 let selected = match self.selected() {
                     Selection::Agent(id) => Some(id),
@@ -444,6 +464,54 @@ impl MainWindow {
         };
         self.ctx.view.borrow_mut().selection = Some(saved);
         self.ctx.save_view();
+    }
+
+    /// Ctrl+Shift+K, and the menu.
+    pub fn jump(&self) {
+        if self.window.visible_dialog().is_none() {
+            self.window.present();
+            self.jump.open();
+        }
+    }
+
+    /// What was taken from the jump field. The keyboard is already back where it was.
+    fn run_jump(self: &Rc<Self>, action: JumpAction) {
+        match action {
+            JumpAction::Agent(id) => self.command(UiCommand::OpenAgent(id, None)),
+            JumpAction::Inbox(id) => {
+                self.select(Selection::Inbox, None);
+                self.inbox.show_item(&id);
+            }
+            JumpAction::NewAgent { task } => dialogs::new_agent(&self.ctx, &self.window, &task),
+            JumpAction::AnswerYes { session_id, key } => {
+                let ctx = self.ctx.clone();
+                self.answering.answer(
+                    &session_id,
+                    &key,
+                    switchyard_proto::Answer::Yes { mode: None },
+                    move |outcome| match outcome {
+                        Outcome::Sent => {}
+                        Outcome::Over => ctx.toast(app_core::asknotice::ALREADY_ANSWERED),
+                        Outcome::Failed(sentence) => ctx.toast(&sentence),
+                    },
+                );
+            }
+            JumpAction::Questions => self.command(UiCommand::OpenQuestions),
+            JumpAction::RefreshInbox => self.inbox.check_sources(),
+            JumpAction::CheckUpdates => crate::updates::check_now(&self.ctx, || {}),
+            JumpAction::Finish(id) => {
+                let state = self.ctx.controller.snapshot();
+                if let Some(session) = state.agents.get(&id) {
+                    dialogs::finish(&self.ctx, &self.window, session);
+                }
+            }
+            JumpAction::Settings(name) => {
+                let page = SettingsPage::ALL.iter().find(|p| p.name() == name);
+                if let Some(page) = page {
+                    self.command(UiCommand::OpenSettings(*page));
+                }
+            }
+        }
     }
 
     pub fn select(self: &Rc<Self>, selection: Selection, panel: Option<Panel>) {
@@ -565,6 +633,13 @@ impl MainWindow {
                 self.select(Selection::Questions, None);
                 if parts.next() == Some("finished") {
                     self.questions.show_finished();
+                }
+            }
+            // `jump[:words]`: the jump field, open.
+            Some("jump") => {
+                self.jump.open();
+                if let Some(words) = parts.next() {
+                    self.jump.type_words(words);
                 }
             }
             Some("usage") => self.select(Selection::Usage, None),
@@ -719,6 +794,7 @@ impl MainWindow {
         // Whatever page is on show: the answers and drafts follow the questions.
         self.answering.sync(&state);
         self.notifications.sync();
+        self.jump.refresh();
         self.disconnected.refresh(&state);
         self.sidebar.refresh(&state);
         self.update_tray(&state);

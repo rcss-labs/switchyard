@@ -33,6 +33,18 @@ impl SettingsPage {
         SettingsPage::FinishDefaults,
         SettingsPage::Obsidian,
     ];
+    /// As the jump field lists it.
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsPage::General => "General",
+            SettingsPage::Sources => "Sources",
+            SettingsPage::Agents => "Agents",
+            SettingsPage::Credentials => "Credentials",
+            SettingsPage::Hosts => "Hosts",
+            SettingsPage::FinishDefaults => "Finish defaults",
+            SettingsPage::Obsidian => "Obsidian export",
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             SettingsPage::General => "general",

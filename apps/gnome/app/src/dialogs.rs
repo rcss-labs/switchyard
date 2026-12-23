@@ -105,7 +105,7 @@ fn repo_picker(state: &AppState, entry: &adw::EntryRow) -> Option<adw::ComboRow>
     Some(combo)
 }
 
-pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
+pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
     let state = ctx.controller.snapshot();
     let settings = state.settings.clone().unwrap_or_default();
     let defaults = NewAgentForm::new(&settings);
@@ -117,6 +117,7 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
         "Optional. Empty means the agent starts at a blank terminal.",
     );
     let (prompt, prompt_frame) = text_view(80);
+    prompt.buffer().set_text(task);
     prompt_group.add(&prompt_frame);
     content.append(&prompt_group);
     let basics = group(
