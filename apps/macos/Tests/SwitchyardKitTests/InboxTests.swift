@@ -69,6 +69,42 @@ import FakeCoreKit
         #expect(store.inbox.contains { $0.id == "i6" })
     }
 
+    // MARK: The selection
+
+    /// The owner has not looked at what the app selected for them.
+    @Test func anItemTheAppSelectedIsNotSeenUntilTheOwnerChoosesIt() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.selectInboxItemIfNone()
+        let id = try #require(store.inboxSelection)
+        #expect(store.sourceItem(id)?.seen == false)
+        await store.showSelectedItem()
+        #expect(store.sourceItem(id)?.seen == false && !server.receivedMethods.contains("inbox.open"))
+        store.chooseInboxItem(id)
+        #expect(await waitUntil { store.sourceItem(id)?.seen == true && server.receivedMethods.contains("inbox.open") })
+    }
+
+    @Test func dismissingTheSelectedItemSelectsItsNeighbour() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let ids = store.shownInbox.map(\.id)
+        try #require(ids.count > 3)
+        func dismiss(_ id: String) async throws { await store.dismiss(try #require(store.sourceItem(id))) }
+        store.chooseInboxItem(ids[1])
+        try await dismiss(ids[1])
+        #expect(store.inboxSelection == ids[2], "the next one")
+        let seen = store.sourceItem(ids[2])?.seen
+        await store.showSelectedItem()
+        #expect(store.sourceItem(ids[2])?.seen == seen)
+        // Another one that is dismissed moves nothing.
+        try await dismiss(ids[0])
+        #expect(store.inboxSelection == ids[2])
+        store.chooseInboxItem(try #require(ids.last))
+        try await dismiss(try #require(ids.last))
+        #expect(store.inboxSelection == ids[ids.count - 2], "none after it: the one before")
+        for id in store.shownInbox.map(\.id) where id != store.inboxSelection { try await dismiss(id) }
+        try await dismiss(try #require(store.inboxSelection))
+        #expect(store.inboxSelection == nil)
+    }
+
     // MARK: Opening an item
 
     private func sectionTitles(_ store: AppStore, _ id: String) -> [String] {

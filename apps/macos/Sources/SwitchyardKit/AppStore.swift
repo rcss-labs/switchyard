@@ -229,7 +229,9 @@ public final class AppStore {
     public var inboxSource: SourceKind? { didSet { persist() } }
     public var inboxUnseenOnly = false { didSet { persist() } }
     /// The item whose details the Inbox shows.
-    public var inboxSelection: String?
+    public var inboxSelection: String? { didSet { if inboxSelection != inboxSelectedByApp { inboxSelectedByApp = nil } } }
+    /// The selection that the app made by itself: the owner has not looked at it, so it is not marked seen.
+    @ObservationIgnored private var inboxSelectedByApp: String?
     /// What `inbox.open` answered, by item: the list has only the short form of an item.
     private var openedDetails: [String: ItemDetail] = [:]
     public private(set) var openingItems: Set<String> = []
@@ -562,8 +564,9 @@ public final class AppStore {
     }
 
     /// The items the inbox page lists: its source and unseen filters and the search applied.
-    public var shownInbox: [SourceItem] {
-        inbox.filter { (inboxSource == nil || $0.source == inboxSource) && (!inboxUnseenOnly || !$0.seen) && matchesSearch($0) }
+    public var shownInbox: [SourceItem] { inbox.filter(isListed) }
+    private func isListed(_ item: SourceItem) -> Bool {
+        (inboxSource == nil || item.source == inboxSource) && (!inboxUnseenOnly || !item.seen) && matchesSearch(item)
     }
 
     /// "Dismiss all". The ids are taken now, so an item that arrives while the question is open is not dismissed.
@@ -931,6 +934,37 @@ public final class AppStore {
     public func closePanel() { panel = nil }
     public func toggleFill() { if panel != nil { panelFilled.toggle() } }
 
+    // MARK: The Inbox's selection
+
+    private func selectByApp(_ id: String?) {
+        inboxSelectedByApp = id
+        inboxSelection = id
+    }
+
+    public func selectInboxItemIfNone() {
+        if sourceItem(inboxSelection) == nil { selectByApp((shownInbox.first { !$0.seen } ?? shownInbox.first)?.id) }
+    }
+
+    public func ownerClickedSelection() {
+        if let id = inboxSelection, id == inboxSelectedByApp { chooseInboxItem(id) }
+    }
+
+    /// Reads the selected item whole, which marks it seen; not one that is unseen and that the app selected.
+    public func showSelectedItem() async {
+        guard let id = inboxSelection else { return }
+        if id == inboxSelectedByApp, sourceItem(id)?.seen == false { return closeItem() }
+        await openItem(id)
+    }
+
+    /// The owner picks an item, also by a click on the one that the app had selected.
+    public func chooseInboxItem(_ id: String) {
+        let untouched = id == inboxSelectedByApp
+        inboxSelectedByApp = nil
+        inboxSelection = id
+        // The selection does not change then, so nothing else reads it.
+        if untouched { Task { await openItem(id) } }
+    }
+
     /// What a click on a notification shows.
     public func openFromNotice(kind: NoticeKind, sessionId: String?, connector: String? = nil) {
         if kind == .connectorRefused {
@@ -1110,7 +1144,21 @@ public final class AppStore {
         if let updated = await run({ try await client.markSeen(item.id) }), let i = inbox.firstIndex(where: { $0.id == item.id }) { inbox[i] = updated }
     }
     public func dismiss(_ item: SourceItem) async {
-        guard let updated = await run({ try await client.dismissItem(item.id) }) else { return }
+        // The selected item leaves the list: its neighbour takes the selection, before the list changes. It is
+        // listed here even when "Unseen only" no longer would.
+        let leaves = inboxSelection == item.id && !includeDismissed
+        var neighbour: String?
+        if leaves {
+            let list = inbox.filter { $0.id == item.id || isListed($0) }
+            if let at = list.firstIndex(where: { $0.id == item.id }) {
+                neighbour = (list.dropFirst(at + 1).first ?? list.prefix(at).last)?.id
+            }
+            selectByApp(neighbour)
+        }
+        guard let updated = await run({ try await client.dismissItem(item.id) }) else {
+            if leaves, inboxSelection == neighbour { inboxSelection = item.id }
+            return
+        }
         if includeDismissed, let i = inbox.firstIndex(where: { $0.id == item.id }) { inbox[i] = updated }
         else { inbox.removeAll { $0.id == item.id } }
     }
