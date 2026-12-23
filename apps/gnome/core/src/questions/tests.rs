@@ -147,10 +147,7 @@ fn the_bar_says_what_the_agent_wants() {
     }
     use WaitingReason::*;
     assert_eq!(words(&waiting(permission())), "Wants to run a command");
-    assert_eq!(
-        words(&session(None, Some(Question))),
-        "Finished, your turn"
-    );
+    assert_eq!(words(&session(None, Some(Question))), "Finished, your turn");
     assert_eq!(
         words(&session(None, Some(Terminal))),
         "Asks something in its terminal"
@@ -191,7 +188,11 @@ fn the_dropdown_shows_what_is_asked_once() {
     s.last_message = Some("All done.".into());
     let finished = AgentAsk::of(&s).unwrap();
     assert_eq!(
-        (finished.kind, finished.text.as_deref(), finished.question_id),
+        (
+            finished.kind,
+            finished.text.as_deref(),
+            finished.question_id
+        ),
         (AskKind::Finished, Some("All done."), None)
     );
     assert_eq!(finished.key, "finished");
@@ -207,7 +208,10 @@ fn a_permission_offers_yes_no_and_another_way() {
     assert_eq!(answers(&c), [YES, Answer::No {}]);
     assert!(c.buttons[0].primary && !c.buttons[1].primary);
     assert!(c.buttons.iter().all(|b| b.enabled));
-    assert_eq!(c.field.as_ref().unwrap().placeholder, "No, do this instead…");
+    assert_eq!(
+        c.field.as_ref().unwrap().placeholder,
+        "No, do this instead…"
+    );
     assert!(!c.send.unwrap().enabled);
     let c = controls(
         &ask(permission()),
@@ -258,7 +262,11 @@ fn one_question_with_one_choice_is_sent_by_the_click() {
     d.pick("DocumentDB", 0, false);
     d.set_own("Aurora instead", 0, false);
     let chosen = |d: &AnswerDraft| d.choices(&one().questions).unwrap()["Which database?"].clone();
-    assert_eq!(chosen(&d), "Aurora instead", "an own answer takes the choice's place");
+    assert_eq!(
+        chosen(&d),
+        "Aurora instead",
+        "an own answer takes the choice's place"
+    );
     d.pick("Mongo", 0, false);
     assert_eq!(chosen(&d), "Mongo");
 }
@@ -293,7 +301,14 @@ fn with_the_terminal_elsewhere_only_what_needs_no_typing_works() {
     assert!(claude.buttons.iter().all(|b| b.enabled));
     assert!(!claude.field.unwrap().enabled && !claude.send.unwrap().enabled);
     assert!(claude.reason.is_some());
-    let codex = AnswerControls::of(&ask(permission()), AgentKind::Codex, false, false, false, &x);
+    let codex = AnswerControls::of(
+        &ask(permission()),
+        AgentKind::Codex,
+        false,
+        false,
+        false,
+        &x,
+    );
     assert!(codex.buttons.iter().all(|b| !b.enabled));
     assert!(!codex.field.unwrap().enabled && codex.reason.is_some());
     assert!(controls(&ask(one()), false, &x).choices_enabled);
@@ -374,7 +389,10 @@ fn text_is_typed_after_the_agent_is_back_at_its_prompt_and_enter_a_little_later(
     };
     assert_eq!(t.next(ms(0), busy), Act::Sleep(ms(50)));
     assert_eq!(t.next(ms(400), busy), Act::Sleep(ms(50)));
-    assert_eq!(t.next(ms(450), HERE), Act::Paste("use find\ninstead".into()));
+    assert_eq!(
+        t.next(ms(450), HERE),
+        Act::Paste("use find\ninstead".into())
+    );
     assert_eq!(t.next(ms(450), HERE), Act::Sleep(ms(120)));
     assert_eq!(t.next(ms(570), HERE), Act::Press(TerminalKey::Enter));
     assert_eq!(t.next(ms(570), HERE), Act::Done);
@@ -389,7 +407,10 @@ fn nothing_is_typed_when_the_prompt_does_not_come() {
     };
     assert_eq!(t.next(ms(100), busy), Act::Sleep(ms(50)));
     let why = failed(t.next(ms(5100), busy));
-    assert!(why.starts_with("The text was not sent. The agent did not come back"), "{why}");
+    assert!(
+        why.starts_with("The text was not sent. The agent did not come back"),
+        "{why}"
+    );
 }
 
 /// Enter in a dialog that opened meanwhile would accept it.
@@ -406,7 +427,10 @@ fn text_is_not_typed_into_another_question() {
     assert_eq!(t.next(ms(0), HERE), Act::Paste("go on".into()));
     assert_eq!(t.next(ms(0), HERE), Act::Sleep(ms(120)));
     let why = failed(t.next(ms(120), dialog));
-    assert_eq!(why, "The text was not sent: the agent asks something else now.");
+    assert_eq!(
+        why,
+        "The text was not sent: the agent asks something else now."
+    );
     let mut t = Typing::new(vec![TerminalStep::Paste("go on".into())]);
     failed(t.next(ms(0), dialog));
     // Codex's own dialog is answered with its keys.
@@ -427,7 +451,10 @@ fn nothing_is_typed_into_another_terminal() {
     assert_eq!(t.next(ms(0), HERE), Act::Paste("yes".into()));
     assert_eq!(t.next(ms(0), HERE), Act::Sleep(ms(120)));
     let why = failed(t.next(ms(120), gone));
-    assert_eq!(why, "The text was not sent. This agent's terminal is not the one it was.");
+    assert_eq!(
+        why,
+        "The text was not sent. This agent's terminal is not the one it was."
+    );
     let mut t = Typing::new(vec![TerminalStep::Key(TerminalKey::Y)]);
     assert!(failed(t.next(ms(0), gone)).starts_with("The answer was not sent"));
 }
@@ -484,7 +511,12 @@ fn an_answer_is_busy_until_it_ends_and_a_failure_outlives_its_question() {
     q.ended("s1", "p1", Phase::Sent);
     assert!(!q.is_busy("s1"));
     assert_eq!(q.phase("s1", "p1"), Phase::Sent);
-    q.report("s1", None, "The text was not sent.", &Answer::Text("use find".into()));
+    q.report(
+        "s1",
+        None,
+        "The text was not sent.",
+        &Answer::Text("use find".into()),
+    );
     assert_eq!(q.draft("s1", "finished").text, "use find", "not lost");
     assert_eq!(
         q.phase("s1", "finished"),
@@ -546,7 +578,10 @@ const SCREEN: [&str; 9] = [
 #[test]
 fn a_question_is_found_where_it_last_begins() {
     for height in 1..=3 {
-        assert_eq!(row("Should I apply it to dev now?", &SCREEN, height), Some(5));
+        assert_eq!(
+            row("Should I apply it to dev now?", &SCREEN, height),
+            Some(5)
+        );
     }
 }
 
@@ -626,7 +661,11 @@ fn a_dialog_is_seen_in_the_last_five_lines_that_say_something() {
 
 #[test]
 fn a_key_waits_for_the_dialog_fifteen_seconds() {
-    let there = Waiting { open: true, here: true, up: true };
+    let there = Waiting {
+        open: true,
+        here: true,
+        up: true,
+    };
     let not_yet = Waiting { up: false, ..there };
     // Already there, and after some seconds.
     assert_eq!(dialog_wait(Duration::ZERO, there), Wait::Go);
@@ -639,8 +678,14 @@ fn a_key_waits_for_the_dialog_fifteen_seconds() {
     );
     // The question ended, or the owner left for another agent: nothing, and nothing to say.
     for gone in [
-        Waiting { open: false, ..there },
-        Waiting { here: false, ..there },
+        Waiting {
+            open: false,
+            ..there
+        },
+        Waiting {
+            here: false,
+            ..there
+        },
     ] {
         assert_eq!(dialog_wait(ms(100), gone), Wait::Drop);
     }
@@ -671,4 +716,60 @@ fn a_question_that_ends_while_the_key_waits_is_not_followed() {
     assert_eq!(q.phase("s", &key), Phase::Waiting);
     // Nothing was sent, so this answer did not end it.
     assert!(!q.advances(&waiting(plan())));
+}
+
+fn codex(detail: Option<&str>) -> Question {
+    Question {
+        dialog: Some(DIALOG.into()),
+        detail: detail.map(str::to_string),
+        ..permission()
+    }
+}
+
+fn fits(screen: &str, detail: Option<&str>) -> bool {
+    dialog_is_up(screen, &codex(detail))
+}
+
+fn dialog_of(command: &str) -> String {
+    format!("  Would you like to run it?\n\n  $ {command}\n\n  y yes\n  Press enter to confirm or esc to cancel\n")
+}
+
+#[test]
+fn the_dialog_is_the_one_of_the_questions_command() {
+    let asked = Some("kubectl -n ci rollout restart deploy/runner");
+    assert!(!fits(&dialog_of("rm -rf build"), asked), "another command");
+    assert!(fits(
+        &dialog_of("kubectl -n ci rollout restart deploy/runner"),
+        asked
+    ));
+    // Cut short by the CLI, or wrapped: what there is of it fits.
+    assert!(fits(&dialog_of("kubectl -n ci rollout res…"), asked));
+    assert!(fits(
+        &dialog_of("kubectl -n ci rollout\n  restart deploy/runner"),
+        asked
+    ));
+    // Of a command of several lines the first is compared.
+    let script = Some("set -e\nmake all");
+    assert!(fits(&dialog_of("set -e\n  make all"), script));
+    assert!(!fits(&dialog_of("set -x"), script));
+    // An edit has no such line, and a question may name nothing.
+    let edit = "  Would you like to edit main.tf?\n  esc to cancel\n";
+    assert!(fits(edit, Some("/home/dev/main.tf")));
+    assert!(fits(&dialog_of("ls"), None));
+    // The first rule still counts.
+    assert!(!fits(
+        "  $ kubectl -n ci rollout restart deploy/runner\n> ",
+        asked
+    ));
+}
+
+#[test]
+fn a_key_under_another_questions_dialog_ends_nothing() {
+    let mut q = Questions::default();
+    let s = waiting(codex(Some("aws eks list-clusters")));
+    assert_eq!(q.answered_in_terminal(&s, &dialog_of("ls -la")), None);
+    assert_eq!(
+        q.answered_in_terminal(&s, &dialog_of("aws eks list-clusters")),
+        Some("q1".into())
+    );
 }

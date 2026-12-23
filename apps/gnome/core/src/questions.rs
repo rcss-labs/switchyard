@@ -8,8 +8,8 @@ use crate::viewmodel::{agent_kind_label, waiting_reason_label};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::time::Duration;
 use switchyard_proto::{
-    error_code, AgentKind, Answer, AskedQuestion, QuestionKind, Session, SessionState, Step,
-    WaitingReason,
+    error_code, AgentKind, Answer, AskedQuestion, Question, QuestionKind, Session, SessionState,
+    Step, WaitingReason,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -445,7 +445,9 @@ impl Typing {
                 }
                 let since = *self.waiting_since.get_or_insert(now);
                 if now.saturating_sub(since) >= PROMPT_LIMIT {
-                    return failed("was not sent. The agent did not come back to its prompt.".into());
+                    return failed(
+                        "was not sent. The agent did not come back to its prompt.".into(),
+                    );
                 }
                 return Act::Sleep(Duration::from_millis(50));
             }
@@ -525,9 +527,11 @@ pub fn refusal(error: &RpcError) -> Refusal {
         RpcError::Rpc { code, .. } if *code == error_code::QUESTION_GONE => {
             Refusal::Gone("That question was already answered. Nothing was sent.")
         }
-        RpcError::Rpc { code, .. } if *code == error_code::NO_WAITING_HOOK => Refusal::TerminalOnly(
-            "Switchyard can no longer answer this one. Answer it in the terminal.",
-        ),
+        RpcError::Rpc { code, .. } if *code == error_code::NO_WAITING_HOOK => {
+            Refusal::TerminalOnly(
+                "Switchyard can no longer answer this one. Answer it in the terminal.",
+            )
+        }
         other => Refusal::Failed(format!("The answer was not sent: {other}")),
     }
 }
@@ -652,8 +656,8 @@ impl Questions {
     /// once: it cannot see that a permission or a plan was answered there.
     pub fn answered_in_terminal(&mut self, session: &Session, screen: &str) -> Option<String> {
         let question = session.question.as_ref()?;
-        // A key before the dialog is up answers nothing.
-        if question.dialog.as_ref().is_some_and(|d| !screen_shows(screen, d)) {
+        // A key before its dialog is up answers nothing.
+        if !dialog_is_up(screen, question) {
             return None;
         }
         let unseen = matches!(question.kind, QuestionKind::Permission | QuestionKind::Plan);
@@ -738,6 +742,32 @@ pub fn screen_shows(screen: &str, needle: &str) -> bool {
         .collect();
     last.reverse();
     plain(&last.concat()).contains(&plain(needle))
+}
+
+/// The dialog that takes the answer to `question` is on the screen. Codex shows the dialogs of
+/// several commands in an order of its own, so the command in it has to be the question's too.
+pub fn dialog_is_up(screen: &str, question: &Question) -> bool {
+    let Some(dialog) = &question.dialog else {
+        return true;
+    };
+    screen_shows(screen, dialog) && command_fits(screen, question.detail.as_deref())
+}
+
+/// A `$ ` line holds the command, cut or wrapped as the CLI likes; an edit has none.
+fn command_fits(screen: &str, detail: Option<&str>) -> bool {
+    let Some(asked) = detail.and_then(|d| d.lines().next()).map(plain) else {
+        return true;
+    };
+    let mut shown = screen
+        .lines()
+        .filter_map(|l| l.trim_start().strip_prefix("$ "))
+        .map(plain)
+        .peekable();
+    shown.peek().is_none()
+        || asked.is_empty()
+        || shown.any(|shown| {
+            !shown.is_empty() && (shown.starts_with(&asked) || asked.starts_with(&shown))
+        })
 }
 
 /// How long the key of an answer waits for the agent's dialog.

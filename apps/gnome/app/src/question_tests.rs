@@ -17,7 +17,11 @@ fn page(id: &str, width: i32, edit: impl FnOnce(&mut FakeData)) -> Page {
     let page = Page::new(width, |data| {
         enable_questions(data);
         data.wanted_on_register = vec![];
-        let at = data.sessions.iter().position(|s| s.id == id).expect("a session");
+        let at = data
+            .sessions
+            .iter()
+            .position(|s| s.id == id)
+            .expect("a session");
         data.sessions.swap(0, at);
         edit(data);
     });
@@ -52,7 +56,10 @@ fn says(page: &Page, text: &str) -> bool {
 
 fn open(page: &Page) {
     page.click("sy-ask-bar");
-    assert!(mapped(page, "sy-ask-card").is_some(), "the dropdown is open");
+    assert!(
+        mapped(page, "sy-ask-card").is_some(),
+        "the dropdown is open"
+    );
 }
 
 fn text_of(page: &Page, name: &str) -> gtk::TextBuffer {
@@ -126,17 +133,30 @@ fn the_dropdown_lies_over_the_terminal() {
     };
     let before = size();
     assert!(says(&page, "Wants to <b>run</b> & more"), "plain text");
-    assert!(mapped(&page, "sy-ask-card").is_none(), "not opened by itself");
+    assert!(
+        mapped(&page, "sy-ask-card").is_none(),
+        "not opened by itself"
+    );
     open(&page);
     assert!(says(&page, "<span size='99999'>not markup</span>"));
     assert_eq!(size(), before, "the terminal keeps its size");
     let area = page.bounds(&page.terminals.root);
     let card = page.bounds(&mapped(&page, "sy-ask-card").unwrap());
-    assert_eq!((card.0, card.1, card.2), (area.0, area.1, area.2), "from the bar down");
-    assert!(card.3 <= area.3 * 60 / 100 && card.3 > area.3 / 2, "{card:?} in {area:?}");
+    assert_eq!(
+        (card.0, card.1, card.2),
+        (area.0, area.1, area.2),
+        "from the bar down"
+    );
+    assert!(
+        card.3 <= area.3 * 60 / 100 && card.3 > area.3 / 2,
+        "{card:?} in {area:?}"
+    );
     for name in ["sy-ask-answer-0", "sy-ask-field", "sy-ask-show"] {
         let at = page.bounds(&named(&page.root(), name));
-        assert!(at.1 + at.3 <= card.1 + card.3, "{name} stays in view: {at:?}");
+        assert!(
+            at.1 + at.3 <= card.1 + card.3,
+            "{name} stays in view: {at:?}"
+        );
     }
 
     // Never together with the side panel.
@@ -152,7 +172,10 @@ fn the_dropdown_lies_over_the_terminal() {
     press(&mapped(&page, "sy-ask-card").unwrap(), gdk::Key::Escape);
     pump_until_idle();
     assert!(mapped(&page, "sy-ask-card").is_none());
-    assert!(page.focus_is_in(&terminal), "typing goes to the agent again");
+    assert!(
+        page.focus_is_in(&terminal),
+        "typing goes to the agent again"
+    );
     open(&page);
     let field = text_of(&page, "sy-ask-field");
     let (from, to) = field.bounds();
@@ -183,12 +206,18 @@ fn what_is_clicked_and_typed_reaches_core_and_the_terminal() {
     follow(&page, "Core to be told", || !answers(&page).is_empty());
     assert_eq!(answers(&page).len(), 1);
     assert_eq!(answers(&page)[0].2, serde_json::json!({"in_terminal": {}}));
-    follow(&page, "the bar to go", || mapped(&page, "sy-ask-bar").is_none());
+    follow(&page, "the bar to go", || {
+        mapped(&page, "sy-ask-bar").is_none()
+    });
 
     // Asked again: a click is answered through the hook, nothing is typed.
     let ask = |id: &str| {
         let mut data = page._core.data();
-        let s = data.sessions.iter_mut().find(|s| s.id == "q-command").unwrap();
+        let s = data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == "q-command")
+            .unwrap();
         s.state = switchyard_proto::SessionState::WaitingOnMe;
         s.waiting_reason = Some(switchyard_proto::WaitingReason::Terminal);
         let mut q = first.borrow().clone().unwrap();
@@ -199,23 +228,31 @@ fn what_is_clicked_and_typed_reaches_core_and_the_terminal() {
         page._core.push_event(&event);
     };
     ask("again");
-    follow(&page, "the next question", || mapped(&page, "sy-ask-bar").is_some());
+    follow(&page, "the next question", || {
+        mapped(&page, "sy-ask-bar").is_some()
+    });
     open(&page);
     page.click("sy-ask-answer-0");
     follow(&page, "the answer", || answers(&page).len() == 2);
     assert_eq!(answers(&page)[1].1.as_deref(), Some("again"));
     assert_eq!(answers(&page)[1].2, serde_json::json!({"yes": {}}));
-    follow(&page, "the dropdown to close", || mapped(&page, "sy-ask-card").is_none());
+    follow(&page, "the dropdown to close", || {
+        mapped(&page, "sy-ask-card").is_none()
+    });
     assert_eq!(read(&file), "", "Claude is answered through its hook");
 
     // Text: typed as one paste once the agent is at its prompt, then Enter; and no key press of the
     // owner as far as Core is told.
     ask("third");
-    follow(&page, "the third question", || mapped(&page, "sy-ask-bar").is_some());
+    follow(&page, "the third question", || {
+        mapped(&page, "sy-ask-bar").is_some()
+    });
     open(&page);
     text_of(&page, "sy-ask-field").set_text("use find\ninstead");
     page.click("sy-ask-send");
-    follow(&page, "the text to be typed", || read(&file).ends_with('\r') && read(&file).contains("instead"));
+    follow(&page, "the text to be typed", || {
+        read(&file).ends_with('\r') && read(&file).contains("instead")
+    });
     assert_eq!(read(&file), "\x1b[200~use find\rinstead\x1b[201~\r");
     pump_for(&page, Duration::from_millis(200));
     assert_eq!(answers(&page).len(), 3, "{:?}", answers(&page));
@@ -245,8 +282,11 @@ fn nothing_is_typed_into_another_terminal() {
         .downcast::<gtk::Button>()
         .unwrap()
         .emit_clicked();
-    page.view.select("q-plan", None, &page.controller.snapshot());
-    follow(&page, "the answer to be typed", || read(&asked).ends_with('\r'));
+    page.view
+        .select("q-plan", None, &page.controller.snapshot());
+    follow(&page, "the answer to be typed", || {
+        read(&asked).ends_with('\r')
+    });
     assert_eq!(read(&asked), "\x1b[200~yes\x1b[201~\r");
     assert_eq!(read(&other), "");
     page.close();
@@ -260,23 +300,35 @@ fn show_in_terminal_finds_the_question() {
     );
     page.terminals
         .run_for_test("q-message", vec!["bash".into(), "-c".into(), script]);
-    pump_until("the terminal", || page.terminals.typable("q-message").is_some());
+    pump_until("the terminal", || {
+        page.terminals.typable("q-message").is_some()
+    });
     let terminal = page.terminals.typable("q-message").unwrap();
     let adjustment = terminal.vadjustment().unwrap();
-    pump_until("the output", || adjustment.upper() - adjustment.lower() >= 400.0);
+    pump_until("the output", || {
+        adjustment.upper() - adjustment.lower() >= 400.0
+    });
     pump_until_idle();
     assert!(says(&page, title));
     open(&page);
     page.click("sy-ask-show");
     assert!(mapped(&page, "sy-ask-card").is_none());
     assert!(page.focus_is_in(&terminal));
-    assert_eq!(adjustment.value() - adjustment.lower(), 200.0, "the line it begins on");
+    assert_eq!(
+        adjustment.value() - adjustment.lower(),
+        200.0,
+        "the line it begins on"
+    );
 
     // A dialog is on the last screen.
     adjustment.set_value(adjustment.lower());
     {
         let mut data = page._core.data();
-        let s = data.sessions.iter_mut().find(|s| s.id == "q-message").unwrap();
+        let s = data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == "q-message")
+            .unwrap();
         let q = s.question.as_mut().unwrap();
         q.kind = switchyard_proto::QuestionKind::Permission;
         q.id = "dialog".into();
@@ -292,7 +344,10 @@ fn show_in_terminal_finds_the_question() {
     });
     open(&page);
     page.click("sy-ask-show");
-    assert_eq!(adjustment.value(), adjustment.upper() - adjustment.page_size());
+    assert_eq!(
+        adjustment.value(),
+        adjustment.upper() - adjustment.page_size()
+    );
     page.close();
 }
 
@@ -356,7 +411,10 @@ fn the_next_question_follows_an_answer() {
     // The second click of a double click, and a Return that is still held, answer nothing.
     assert_eq!(answers(&page).len(), 1);
     pump_for(&page, Duration::from_millis(600));
-    assert!(key_down(&card, gdk::Key::Return), "held since before: swallowed");
+    assert!(
+        key_down(&card, gdk::Key::Return),
+        "held since before: swallowed"
+    );
     key_up(&card, gdk::Key::Return);
     assert!(!key_down(&card, gdk::Key::Return), "a new press works");
     key_up(&card, gdk::Key::Return);
@@ -380,7 +438,9 @@ fn the_next_question_follows_an_answer() {
     });
     assert!(page.focus_is_in(&terminal));
     ask_again(&page, permission("later", 1));
-    follow(&page, "the later question", || mapped(&page, "sy-ask-bar").is_some());
+    follow(&page, "the later question", || {
+        mapped(&page, "sy-ask-bar").is_some()
+    });
     assert!(mapped(&page, "sy-ask-card").is_none());
 
     // A question that goes without an answer from here closes it, next one waiting or not.
@@ -460,7 +520,7 @@ fn codex_asking(id: &str, dir: &std::path::Path) -> (Page, vte::Terminal) {
         data.sessions[0].question.as_mut().unwrap().dialog = Some("esc to cancel".into());
     });
     let script = format!(
-        "stty raw -echo; printf 'Esc to cancel\\r\\n1\\r\\n2\\r\\n3\\r\\n4\\r\\n5\\r\\n'; : > '{0}/ready'; (while [ ! -e '{0}/dialog' ]; do sleep 0.05; done; printf 'Run it? (esc to\\r\\ncancel)\\r\\n') & exec cat > '{0}/typed'",
+        "stty raw -echo; printf 'Esc to cancel\\r\\n1\\r\\n2\\r\\n3\\r\\n4\\r\\n5\\r\\n'; : > '{0}/ready'; (while [ ! -e '{0}/other' ] && [ ! -e '{0}/dialog' ]; do sleep 0.05; done; [ -e '{0}/other' ] && printf '$ rm -rf build\\r\\nesc to cancel\\r\\n'; while [ ! -e '{0}/dialog' ]; do sleep 0.05; done; printf '\\033[2J\\033[H$ aws docdb create-db-cluster --db-cluster\\r\\nRun it? (esc to\\r\\ncancel)\\r\\n') & exec cat > '{0}/typed'",
         dir.display()
     );
     page.terminals
@@ -482,6 +542,13 @@ fn a_codex_key_waits_for_its_dialog() {
     pump_for(&page, Duration::from_millis(800));
     assert!(answers(&page).is_empty(), "{:?}", answers(&page));
     assert!(says(&page, "Sending…"));
+    assert_eq!(read(&typed), "");
+    // Another question's dialog first: not this answer's, and no key of the owner counts there.
+    std::fs::write(dir.path().join("other"), "").unwrap();
+    pump_for(&page, Duration::from_millis(500));
+    press(&terminal, gdk::Key::y);
+    pump_for(&page, Duration::from_millis(300));
+    assert!(answers(&page).is_empty(), "{:?}", answers(&page));
     assert_eq!(read(&typed), "");
     std::fs::write(dir.path().join("dialog"), "").unwrap();
     follow(&page, "the key", || read(&typed) == "y");

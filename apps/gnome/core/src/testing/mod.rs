@@ -15,6 +15,6 @@ pub use insight_sample::{
     sample_docker, sample_machine, sample_tool_files, sample_usage_history, usage_history_ending,
     FakeToolFile,
 };
+pub use questions_sample::enable_questions;
 pub use sample::{sample_data, sample_suggestion};
 pub use workers_sample::{sample_worker_detail, sample_workers};
-pub use questions_sample::enable_questions;

@@ -772,11 +772,13 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
         }
         TERMINALS_REGISTER => {
-            events.extend(data.wanted_on_register.iter().map(|id| {
-                Event::TerminalWanted {
-                    session_id: id.clone(),
-                }
-            }));
+            events.extend(
+                data.wanted_on_register
+                    .iter()
+                    .map(|id| Event::TerminalWanted {
+                        session_id: id.clone(),
+                    }),
+            );
             ok(json!({}))
         }
         RUNS_STARTED | RUNS_EXITED => ok(json!({})),

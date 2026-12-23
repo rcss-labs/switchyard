@@ -13,7 +13,7 @@ use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use switchyard_proto::{method, Answer, Session, Step};
+use switchyard_proto::{method, Answer, Question, Session, Step};
 use vte::prelude::*;
 
 /// The dropdown is at most this part of the terminal area; then it scrolls.
@@ -753,10 +753,7 @@ impl QuestionView {
     /// A choice takes the place of an own answer.
     fn clear_own(&self, question: usize) {
         let Some(card) = self.card() else { return };
-        let draft = self
-            .questions
-            .borrow()
-            .draft(&card.session, &card.ask.key);
+        let draft = self.questions.borrow().draft(&card.session, &card.ask.key);
         if let Some(view) = card.own.get(question) {
             if !draft.own.contains_key(&question) && view.buffer().char_count() > 0 {
                 view.buffer().set_text("");
@@ -805,10 +802,7 @@ impl QuestionView {
             button.set_visible(controls.send.is_some() && !controls.sends_on_pick);
             button.set_sensitive(controls.send.as_ref().is_some_and(|s| s.enabled));
         }
-        let draft = self
-            .questions
-            .borrow()
-            .draft(&card.session, &card.ask.key);
+        let draft = self.questions.borrow().draft(&card.session, &card.ask.key);
         for (q, label, button, mark) in &card.options {
             let picked = draft.picked.get(q).is_some_and(|p| p.contains(label));
             let multi = card.ask.questions[*q].multi;
@@ -866,20 +860,18 @@ impl QuestionView {
             self.drop.grab_focus();
         }
         // Codex takes no key before its dialog is up, and a lost one leaves it waiting.
-        match session.question.and_then(|q| q.dialog) {
-            Some(dialog) => {
-                self.questions
-                    .borrow_mut()
-                    .wait(&sending.id, &sending.key);
+        match session.question.filter(|q| q.dialog.is_some()) {
+            Some(question) => {
+                self.questions.borrow_mut().wait(&sending.id, &sending.key);
                 self.update_card();
-                self.await_dialog(sending, dialog, Instant::now());
+                self.await_dialog(sending, question, Instant::now());
             }
             None => self.send(sending),
         }
     }
 
-    /// Sends once `dialog` is on the agent's screen, or not at all.
-    fn await_dialog(self: &Rc<Self>, sending: Sending, dialog: String, started: Instant) {
+    /// Sends once the question's dialog is on the agent's screen, or not at all.
+    fn await_dialog(self: &Rc<Self>, sending: Sending, question: Question, started: Instant) {
         let now = self.session(&sending.id).and_then(|s| AgentAsk::of(&s));
         let terminal = self.terminals.typable(&sending.id);
         let seen = Waiting {
@@ -887,7 +879,7 @@ impl QuestionView {
             here: self.agent.borrow().as_deref() == Some(sending.id.as_str())
                 && self.area.is_mapped()
                 && terminal == sending.terminal,
-            up: terminal.is_some_and(|t| screen_shows(&screen_of(&t), &dialog)),
+            up: terminal.is_some_and(|t| dialog_is_up(&screen_of(&t), &question)),
         };
         match dialog_wait(started.elapsed(), seen) {
             Wait::Go => self.send(sending),
@@ -895,7 +887,7 @@ impl QuestionView {
                 let weak = Rc::downgrade(self);
                 glib::timeout_add_local_once(long, move || {
                     if let Some(this) = weak.upgrade() {
-                        this.await_dialog(sending, dialog, started);
+                        this.await_dialog(sending, question, started);
                     }
                 });
             }
@@ -967,9 +959,7 @@ impl QuestionView {
             questions.report(&sending.id, keeps, sentence, &sending.answer);
         }
         let on_screen = self.bar.is_mapped() || self.area.is_mapped();
-        if now.is_some()
-            && on_screen
-            && self.agent.borrow().as_deref() == Some(sending.id.as_str())
+        if now.is_some() && on_screen && self.agent.borrow().as_deref() == Some(sending.id.as_str())
         {
             self.refresh();
             self.open();
@@ -1051,7 +1041,11 @@ impl QuestionView {
             .typable(id)
             .map(|t| screen_of(&t))
             .unwrap_or_default();
-        let Some(question) = self.questions.borrow_mut().answered_in_terminal(&session, &screen) else {
+        let Some(question) = self
+            .questions
+            .borrow_mut()
+            .answered_in_terminal(&session, &screen)
+        else {
             return;
         };
         let params = json!({"id": id, "question_id": question, "answer": Answer::InTerminal {}});
@@ -1109,10 +1103,15 @@ fn text_of_rows(terminal: &vte::Terminal, first: i64, end: i64) -> String {
 fn row_of(terminal: &vte::Terminal, adjustment: &gtk::Adjustment, needle: &str) -> Option<f64> {
     let first = adjustment.lower() as i64;
     let rows = (adjustment.upper() - adjustment.lower()) as usize;
-    find_row(needle, rows, adjustment.page_size() as usize, |from, count| {
-        let from = first + from as i64;
-        text_of_rows(terminal, from, from + count as i64)
-    })
+    find_row(
+        needle,
+        rows,
+        adjustment.page_size() as usize,
+        |from, count| {
+            let from = first + from as i64;
+            text_of_rows(terminal, from, from + count as i64)
+        },
+    )
     .map(|row| (first + row as i64) as f64)
 }
 

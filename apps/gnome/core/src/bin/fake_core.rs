@@ -2,7 +2,8 @@
 //! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--empty]
 
 use app_core::testing::{
-    enable_questions, sample_data, sample_suggestion, FakeCore, FakeData, FakeDocker, FakeSuggest, Insight,
+    enable_questions, sample_data, sample_suggestion, FakeCore, FakeData, FakeDocker, FakeSuggest,
+    Insight,
 };
 use std::path::PathBuf;
 use switchyard_proto::{
