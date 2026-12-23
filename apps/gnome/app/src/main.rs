@@ -20,6 +20,8 @@ mod item_view_tests;
 mod machine;
 mod markdown_view;
 mod notify;
+#[cfg(test)]
+mod notify_tests;
 mod panel;
 #[cfg(test)]
 mod panel_tests;
@@ -213,6 +215,18 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
     );
 
     // Notification clicks.
+    app.add_action(&win.answer_action());
+    let open = gio::SimpleAction::new("ask-agent", Some(glib::VariantTy::STRING));
+    let weak = w.clone();
+    open.connect_activate(move |_, parameter| {
+        let Some(id) = parameter.and_then(|p| p.get::<String>()) else {
+            return;
+        };
+        if let Some(win) = weak.upgrade() {
+            win.command(UiCommand::AskAgent(id));
+        }
+    });
+    app.add_action(&open);
     let open = gio::SimpleAction::new("open-connector", Some(glib::VariantTy::STRING));
     let weak = w.clone();
     open.connect_activate(move |_, parameter| {

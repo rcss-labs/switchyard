@@ -8,6 +8,7 @@ use crate::disconnected::DisconnectedView;
 use crate::extensions::ExtensionsView;
 use crate::inbox::InboxView;
 use crate::machine::MachineView;
+use crate::notify::{Desktop, Notifications};
 use crate::questions_page::QuestionsPage;
 use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
@@ -55,7 +56,7 @@ pub struct MainWindow {
     disconnected: Rc<DisconnectedView>,
     selection: RefCell<Selection>,
     tray: RefCell<Option<TrayHandle>>,
-    notice_counter: Cell<u64>,
+    notifications: Rc<Notifications>,
     /// The number that the icon in the dock shows.
     icon_count: Cell<usize>,
     update_banner: Rc<UpdateBanner>,
@@ -242,6 +243,11 @@ impl MainWindow {
             window.add_breakpoint(rule);
         }
 
+        let notifications = Notifications::new(
+            Rc::new(Desktop(app.clone().upcast())),
+            ctx.clone(),
+            answering.clone(),
+        );
         let win = Rc::new(MainWindow {
             window,
             app: app.clone(),
@@ -265,7 +271,7 @@ impl MainWindow {
             disconnected,
             selection: RefCell::new(Selection::Inbox),
             tray: RefCell::new(None),
-            notice_counter: Cell::new(0),
+            notifications,
             icon_count: Cell::new(0),
             update_banner,
             relaunching: Cell::new(false),
@@ -712,6 +718,7 @@ impl MainWindow {
         let state = self.ctx.controller.snapshot();
         // Whatever page is on show: the answers and drafts follow the questions.
         self.answering.sync();
+        self.notifications.sync();
         self.disconnected.refresh(&state);
         self.sidebar.refresh(&state);
         self.update_tray(&state);
@@ -831,7 +838,6 @@ impl MainWindow {
         if looking {
             return;
         }
-        self.notice_counter.set(self.notice_counter.get() + 1);
         let connector = (notice.kind == switchyard_proto::NoticeKind::ConnectorRefused)
             .then(|| {
                 let state = self.ctx.controller.snapshot();
@@ -844,7 +850,12 @@ impl MainWindow {
                 notice_service(notice, &problems)
             })
             .flatten();
-        crate::notify::show(&self.app, notice, connector, self.notice_counter.get());
+        self.notifications.show(notice, connector);
+    }
+
+    /// The action of the buttons of a question's notification.
+    pub fn answer_action(&self) -> gtk::gio::SimpleAction {
+        self.notifications.action()
     }
 
     pub fn attach_tray(self: &Rc<Self>, handle: TrayHandle) {
@@ -894,7 +905,10 @@ impl MainWindow {
     /// Quits the app, after asking about unsaved edits of a global file. The quit action, Ctrl+Shift+Q,
     /// the tray and the restart after an update all come through here or through the window's close.
     pub fn quit_app(self: &Rc<Self>) {
-        self.when_quit_allowed(None, QuitReason::Quit, |win| win.app.quit());
+        self.when_quit_allowed(None, QuitReason::Quit, |win| {
+            win.notifications.withdraw_questions();
+            win.app.quit()
+        });
     }
 
     /// The app has no window to keep it alive: hold it, so the terminals and their agents run on.

@@ -318,7 +318,7 @@ impl Controller {
                     self.register_terminals();
                 }
                 if let Some(notice) = notice {
-                    self.emit(Change::Notice(notice));
+                    self.pass_on(notice);
                 }
                 if reload_inbox {
                     self.load_inbox();
@@ -1170,6 +1170,33 @@ impl Controller {
                 done(result)
             },
         );
+    }
+
+    /// A notice may come before the change of the session it is about. Its answers are offered
+    /// for the question it names, so the session is asked for first.
+    fn pass_on(&self, notice: Notice) {
+        let stale = notice.kind == NoticeKind::WaitingOnYou
+            && notice.session_id.as_ref().is_some_and(|id| {
+                self.snapshot().agents.get(id).is_none_or(|s| {
+                    s.state != SessionState::WaitingOnMe
+                        || notice.question_id.as_ref().is_some_and(|wanted| {
+                            s.question.as_ref().is_none_or(|q| &q.id != wanted)
+                        })
+                })
+            });
+        let Some(id) = notice.session_id.clone().filter(|_| stale) else {
+            return self.emit(Change::Notice(notice));
+        };
+        let this = self.clone();
+        self.request::<Session>(method::SESSIONS_GET, json!({"id": id}), move |result| {
+            if let Ok(session) = result {
+                this.update(|s| {
+                    s.agents.insert(session.id.clone(), session);
+                });
+                this.emit(Change::State);
+            }
+            this.emit(Change::Notice(notice));
+        });
     }
 
     // ----- calls -----

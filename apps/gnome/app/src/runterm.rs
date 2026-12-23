@@ -293,6 +293,7 @@ echo THE-LAST-LINE
         crate::item_view_tests::the_inbox_page();
         crate::sidebar_tests::the_sidebar();
         crate::questions_page_tests::the_questions_page();
+        crate::notify_tests::the_notifications_of_questions();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

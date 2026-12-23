@@ -200,6 +200,8 @@ pub struct Notice {
     pub session_id: Option<String>,
     /// Of `connector_refused`, when Core says which.
     pub connector: Option<String>,
+    /// Of `waiting_on_you`, when a question is open.
+    pub question_id: Option<String>,
 }
 
 impl Default for AppState {
@@ -467,14 +469,14 @@ impl AppState {
                 body,
                 session_id,
                 connector,
-                // Not answered from the notification yet.
-                question_id: _,
+                question_id,
             } => Some(Notice {
                 kind,
                 title,
                 body,
                 session_id,
                 connector,
+                question_id,
             }),
         }
     }
