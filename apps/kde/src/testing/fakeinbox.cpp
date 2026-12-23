@@ -133,6 +133,15 @@ QJsonObject FakeDaemon::sampleDetail(const QString &id)
     return {};
 }
 
+void FakeDaemon::seedTemplates()
+{
+    templates = {QJsonObject{{"id", "t1"}, {"name", "Fix a ticket"}, {"color", "blue"}, {"agent", "claude"}, {"workspace", "worktree"},
+                             {"repo_path", "/home/sam/IdeaProjects/infra"}, {"base_branch", "main"}, {"branch_pattern", "fix/{ticket}-{title}"},
+                             {"first_prompt", "Fix {ticket}: {title}\n\n{description}\n\nStart in {area}. Write a test that fails first."}},
+                 QJsonObject{{"id", "t2"}, {"name", "Explain this repository"}, {"color", "purple"}, {"workspace", "worktree"},
+                             {"first_prompt", "Explain how this repository is built and where to start reading."}}};
+}
+
 void FakeDaemon::seedInboxSamples()
 {
     const QDateTime now = QDateTime::currentDateTimeUtc();

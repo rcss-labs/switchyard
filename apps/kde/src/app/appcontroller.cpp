@@ -42,7 +42,8 @@ AppController::AppController(QObject *parent)
       m_toolFiles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_reader([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_inbox),
-      m_itemActions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_reader)
+      m_itemActions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_reader),
+      m_templates([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
 {
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
@@ -101,7 +102,7 @@ AppController::AppController(QObject *parent)
         Q_EMIT connectionStateChanged();
         Q_EMIT updateChanged(); // the banner is only for a connected Core
     });
-    connect(&m_client, &CoreClient::ready, this, [this] { m_reader.reset(); });
+    connect(&m_client, &CoreClient::ready, this, [this] { m_reader.reset(); m_templates.reload(); });
     connect(&m_client, &CoreClient::ready, this, &AppController::onReady);
     connect(&m_client, &CoreClient::eventReceived, this, &AppController::onEvent);
 }
@@ -450,6 +451,10 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
             finish.words = agent.words;
         }
     }
+    for (const auto &value : m_templates.list()) {
+        const QVariantMap t = value.toMap();
+        add("Do", "template", t.value("key").toString(), "New agent: " + t.value("name").toString()).words = QStringLiteral("template");
+    }
     for (const SourceItem &i : m_inbox.all()) {
         if (i.dismissed) continue;
         JumpEntry &item = add("Inbox", "item", i.id, i.title);
@@ -522,6 +527,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::InboxChanged:
         refreshInbox();
+        break;
+    case Event::Type::TemplatesChanged:
+        m_templates.reload();
         break;
     case Event::Type::ProjectsChanged:
         loadProjects();

@@ -1547,6 +1547,61 @@ private slots:
         QCOMPARE(env.daemon.acts.size(), 3);
     }
 
+    void templateEditsStayUntilSavedAndADeletedOneComesBackInItsPlace()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        auto ids = [&] { QStringList out; for (const auto &r : t->rows()) out << r.toMap().value("key").toString(); return out; };
+
+        t->edit("t1", "name", "Fix a bug");
+        t->edit("t1", "base_branch", "");
+        QVERIFY(t->isUnsaved("t1"));
+        QVERIFY(!t->get("t1").contains("base_branch"));
+        t->reload(); // as after templates_changed: the draft stays
+        QTest::qWait(100);
+        QCOMPARE(t->get("t1").value("name").toString(), QString("Fix a bug"));
+        const QString added = t->add({});
+        t->save(added); // no name: Core refuses, and it stays to be written
+        QTRY_VERIFY(!t->problem().isEmpty());
+        QVERIFY(t->isUnsaved(added));
+        t->edit(added, "name", "New one");
+        t->save(added);
+        QTRY_COMPARE(t->list().size(), 3);
+        QVERIFY(!t->isUnsaved(t->selection()));
+
+        t->remove("t1");
+        QTRY_COMPARE(t->list().size(), 2);
+        QCOMPARE(t->deletedName(), QString("Fix a ticket"));
+        t->undoDelete();
+        QTRY_COMPARE(ids().value(0), QString("t1"));
+        t->move(0, 1);
+        QTRY_COMPARE(env.daemon.templates.value(1).value("id").toString(), QString("t1"));
+
+        // Import adds what is not there and changes nothing that is.
+        const QString file = env.dir.filePath("templates.json");
+        t->exportFile(QUrl::fromLocalFile(file));
+        env.daemon.templates[0].insert("name", "Changed here");
+        t->reload();
+        QTRY_COMPARE(t->list().value(0).toMap().value("name").toString(), QString("Changed here"));
+        const int before = int(t->list().size());
+        t->importFile(QUrl::fromLocalFile(file));
+        QTRY_COMPARE(t->list().size(), before + 1);
+        QCOMPARE(t->list().value(0).toMap().value("name").toString(), QString("Changed here"));
+        QTRY_VERIFY(t->report().startsWith("1 template added"));
+    }
+
+    void anOlderCoreOffersNoTemplates()
+    {
+        Env env;
+        env.daemon.templatesMethod = false;
+        QVERIFY(env.connected());
+        QTest::qWait(100);
+        QVERIFY(!env.controller.templates()->supported());
+    }
+
     void noInternalSlackIdIsShownForAnItemOrItsAgent()
     {
         Env env;

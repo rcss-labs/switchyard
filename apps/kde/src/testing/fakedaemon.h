@@ -176,6 +176,12 @@ public:
     std::optional<QPair<int, QString>> actFailure;
     QString draftedComment = QStringLiteral("The gateway ran out of ports. The alarm is on its way.");
 
+    // templates.* (docs/api.md "Templates"). A false `templatesMethod` is an older Core.
+    bool templatesMethod = true;
+    QList<QJsonObject> templates, templateSaves;
+    /// Two templates with blanks, one of them for tickets.
+    void seedTemplates();
+
     void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
 
     /// Change a session and push `session_changed`.

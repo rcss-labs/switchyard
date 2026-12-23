@@ -643,6 +643,48 @@ void FakeDaemon::install()
         return FakeReply::ok(out);
     });
     s.setHandler("inbox.draft_comment", [this](const QJsonObject &) { return FakeReply::ok(QJsonObject{{"text", draftedComment}}); });
+    auto older = [] { return FakeReply::error(error_code::MethodNotFound, "method not found"); };
+    auto allTemplates = [this] {
+        QJsonArray out;
+        for (const auto &t : std::as_const(templates)) out << t;
+        return FakeReply::ok(out);
+    };
+    auto templatesChanged = [this] { m_server.pushEvent({{"type", "templates_changed"}, {"data", QJsonObject{}}}); };
+    s.setHandler("templates.list", [=, this](const QJsonObject &) { return templatesMethod ? allTemplates() : older(); });
+    s.setHandler("templates.save", [=, this](const QJsonObject &p) {
+        if (!templatesMethod) return older();
+        QJsonObject t = p.value("template").toObject();
+        templateSaves << t;
+        if (t.value("name").toString().trimmed().isEmpty()) return FakeReply::error(error_code::InvalidParams, "a template needs a name");
+        if (t.value("id").toString().isEmpty()) t.insert("id", QString("t%1").arg(++m_nextId));
+        auto found = std::find_if(templates.begin(), templates.end(), [&](const QJsonObject &o) { return o.value("id") == t.value("id"); });
+        if (found != templates.end()) *found = t;
+        else templates << t;
+        templatesChanged();
+        return FakeReply::ok(t);
+    });
+    s.setHandler("templates.delete", [=, this](const QJsonObject &p) {
+        templates.removeIf([&](const QJsonObject &o) { return o.value("id") == p.value("id"); });
+        templatesChanged();
+        return FakeReply::ok();
+    });
+    s.setHandler("templates.sort", [=, this](const QJsonObject &p) {
+        QList<QJsonObject> sorted;
+        for (const auto &id : p.value("ids").toArray())
+            for (const auto &t : std::as_const(templates))
+                if (t.value("id") == id) sorted << t;
+        for (const auto &t : std::as_const(templates))
+            if (!sorted.contains(t)) sorted << t;
+        templates = sorted;
+        templatesChanged();
+        return allTemplates();
+    });
+    s.setHandler("templates.from_session", [this](const QJsonObject &p) {
+        return withSession(p, [](Session &x) {
+            return FakeReply::ok(QJsonObject{{"id", ""}, {"name", x.name}, {"color", "grey"}, {"agent", toWire(x.agent)},
+                                             {"workspace", "worktree"}, {"repo_path", x.repoPath}, {"first_prompt", "Look into the image."}});
+        });
+    });
     s.setHandler("inbox.digest", [this](const QJsonObject &p) {
         const QString id = p.value("id").toString();
         if (!inbox.contains(id)) return notFound("inbox item");

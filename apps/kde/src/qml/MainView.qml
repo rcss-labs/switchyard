@@ -135,6 +135,7 @@ Item {
         if (entry.kind === "agent") openAgentPage(entry.id)
         else if (entry.kind === "item") { openInbox(); inboxPage.reveal(entry.id) }
         else if (entry.kind === "new") { newAgent(null); if (entry.id) agentSheet.task = entry.id }
+        else if (entry.kind === "template") { newAgent(null); Qt.callLater(() => agentSheet.useTemplate(entry.id)) }
         else if (entry.kind === "yes") app.answerYes(entry.id)
         else if (entry.kind === "questions") openQuestions()
         else if (entry.kind === "refresh") app.refreshInbox()
@@ -143,8 +144,12 @@ Item {
         else if (entry.kind === "finish") { openAgentPage(entry.id); Qt.callLater(() => agentPage.finish()) }
     }
 
+    TemplateDialog { id: templateDialog }
+    Connections { target: app.templates; function onProposed(values) { templateDialog.propose(values) } }
+
     AgentSheet {
         id: agentSheet
+        onSaveAsTemplate: (values) => templateDialog.propose(values)
         onCreated: (id) => app.section = "inbox"
     }
     LinkTicketDialog { id: linkDialog; agent: app.selectedAgent }

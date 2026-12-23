@@ -4049,6 +4049,57 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+
+    // ---- templates (0.1.10, section 12) ----
+
+    void aTemplateFillsTheFormAndStartWaitsForItsBlanks()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        // From a ticket: its values are filled by themselves.
+        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, s.controller.inboxItem("i1")));
+        QTRY_VERIFY(shown(s, "templateCard_t1"));
+        s.settle(700); // the sheet slides in
+        click(s, "templateCard_t1");
+        QTRY_VERIFY(shown(s, "blank_area"));
+        QVERIFY(!s.itemNamed("blank_ticket"));
+        auto accept = [&] { return s.itemNamed("sheetButtons")->property("acceptEnabled").toBool(); };
+        QVERIFY(!accept());
+        s.itemNamed("blank_area")->setProperty("text", "modules/network {title}");
+        QTRY_VERIFY(accept());
+        auto *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet");
+        QVERIFY(sheet);
+        const QVariantMap request = [&] { QVariant out; QMetaObject::invokeMethod(sheet, "request", Q_RETURN_ARG(QVariant, out)); return out.toMap(); }();
+        QCOMPARE(request.value("branch").toString(), QString("fix/DO-4631-move-dev-mongo-to-documentdb"));
+        QVERIFY(request.value("firstPrompt").toString().startsWith("Fix DO-4631: Move dev Mongo to DocumentDB"));
+        QVERIFY(request.value("firstPrompt").toString().contains("Start in modules/network {title}."));
+        QCOMPARE(request.value("sourceItemId").toString(), QString("i1"));
+        QCOMPARE(request.value("repoPath").toString(), QString("/home/sam/IdeaProjects/infra"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anUnsavedTemplateEditSurvivesLeavingSettings()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, "templates"));
+        QTRY_VERIFY(shown(s, "templateRow_t1"));
+        click(s, "templateRow_t1");
+        QTRY_COMPARE(s.itemNamed("templateName")->property("text").toString(), QString("Fix a ticket"));
+        s.itemNamed("templateName")->setProperty("text", "Fix it");
+        s.openInbox();
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, "templates"));
+        QTRY_COMPARE(s.itemNamed("templateName")->property("text").toString(), QString("Fix it"));
+        QTRY_VERIFY(shown(s, "templateSave") && s.itemNamed("templateSave")->isEnabled());
+        click(s, "templateSave");
+        QTRY_COMPARE(s.daemon.templates.value(0).value("name").toString(), QString("Fix it"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
 };
 
 int main(int argc, char **argv)
