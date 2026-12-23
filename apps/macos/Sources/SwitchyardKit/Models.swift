@@ -158,6 +158,13 @@ public struct TokenUsage: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+public extension SourceItem {
+    /// The ticket or pull request number. A Slack message has only ids that nobody reads.
+    var number: String? { source == .slack ? nil : externalId }
+
+    func numberedTitle(separator: String) -> String { number.map { $0 + separator + title } ?? title }
+}
+
 public struct SourceItem: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
     public var source: SourceKind

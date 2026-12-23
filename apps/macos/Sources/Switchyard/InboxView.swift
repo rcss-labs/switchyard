@@ -207,7 +207,7 @@ struct SendToAgentSheet: View {
                 Text("Brief preview").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("\(item.externalId): \(item.title)").font(.headline)
+                        Text(verbatim: item.numberedTitle(separator: ": ")).font(.headline)
                         if item.body.isEmpty { Text("No description.").font(.callout) } else { MarkdownView(text: item.body).font(.callout) }
                         Text(item.url).font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
@@ -233,7 +233,7 @@ struct SendToAgentSheet: View {
     }
 
     private func prefill() {
-        branch = BranchNaming.suggest(externalId: item.externalId, title: item.title)
+        branch = BranchNaming.suggest(for: item)
         agent = store.settings.defaultAgent
         if let r = store.repos.first { repoPath = r.path }
     }
@@ -263,7 +263,7 @@ struct SendToAgentSheet: View {
         working = true
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
         suggester?.close()
-        let request = CreateSession(name: "\(item.externalId) \(item.title)",
+        let request = CreateSession(name: item.numberedTitle(separator: " "),
                                     workspace: .worktree(repoPath: repoPath, branch: branch, baseBranch: baseBranch.isEmpty ? nil : baseBranch),
                                     sourceItemId: item.id, agent: agent, host: host,
                                     remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))

@@ -13,10 +13,12 @@ public enum BranchNaming {
         var name = key
         for w in words {
             if name.count + 1 + w.count > maxLength { break }
-            name += "-" + w
+            name += name.isEmpty ? w : "-" + w
         }
         return name
     }
+
+    public static func suggest(for item: SourceItem) -> String { suggest(externalId: item.number ?? "", title: item.title) }
 
     public static func scratch(date: String, n: Int) -> String { "scratch/\(date)-\(n)" }
 }
