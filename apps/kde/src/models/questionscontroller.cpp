@@ -291,6 +291,7 @@ void QuestionsController::answerAgent(const QJsonObject &answer, const QString &
     if (s && s->question && !s->question->dialog.isEmpty()) {
         // Codex takes no key before its dialog is there, and the answer must not be taken for given.
         typing->dialog = s->question->dialog;
+        typing->command = s->question->detail;
         typing->dialogDeadline = m_clock() + kDialogLimit;
         m_phases.insert({id, a->key}, {QStringLiteral("waiting"), {}});
         m_waits.insert(id, typing);
@@ -305,7 +306,7 @@ void QuestionsController::awaitDialog(std::shared_ptr<Typing> typing)
 {
     const QString &id = typing->id, &key = typing->key;
     if (m_waits.value(id) != typing) return; // given up
-    if (m_terminals && showsDialog(m_terminals->screen(id), typing->dialog)) {
+    if (m_terminals && showsDialog(m_terminals->screen(id), typing->dialog, typing->command)) {
         m_waits.remove(id);
         m_phases.insert({id, key}, {QStringLiteral("sending"), {}});
         refresh();
@@ -440,7 +441,7 @@ void QuestionsController::ownerAnsweredInTerminal(const QString &id)
     if (!m_supported || !s || !s->question) return;
     const Question &q = *s->question;
     // Codex's dialog is not up yet: that key answered nothing.
-    if (!q.dialog.isEmpty() && !(m_terminals && showsDialog(m_terminals->screen(id), q.dialog))) return;
+    if (!q.dialog.isEmpty() && !(m_terminals && showsDialog(m_terminals->screen(id), q.dialog, q.detail))) return;
     if ((q.kind != QLatin1String("permission") && q.kind != QLatin1String("plan")) || m_reported.contains(q.id)) return;
     m_reported.insert(q.id);
     m_rpc(kAnswer, {{"id", id}, {"question_id", q.id}, {"answer", answer::inTerminal()}}, [](const RpcResult &) {});

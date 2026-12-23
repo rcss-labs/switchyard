@@ -217,7 +217,7 @@ AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool can
     return controls;
 }
 
-bool showsDialog(const QStringList &screen, const QString &text)
+bool showsDialog(const QStringList &screen, const QString &text, const QString &detail)
 {
     const QString wanted = lettersAndDigits(text);
     QString last;
@@ -227,7 +227,20 @@ bool showsDialog(const QStringList &screen, const QString &text)
         last.prepend(lettersAndDigits(*row));
         ++lines;
     }
-    return !wanted.isEmpty() && last.contains(wanted);
+    if (wanted.isEmpty() || !last.contains(wanted)) return false;
+    const QString command = lettersAndDigits(detail.section(QLatin1Char('\n'), 0, 0));
+    if (command.isEmpty()) return true;
+    bool commands = false;
+    for (const QString &row : screen) {
+        const QString line = row.trimmed();
+        if (!line.startsWith(QLatin1String("$ "))) continue;
+        commands = true;
+        // Over the length of the shorter one: the dialog may cut or wrap a long command.
+        const QString shown = lettersAndDigits(line.mid(2));
+        const qsizetype length = std::min(shown.size(), command.size());
+        if (length > 0 && shown.left(length) == command.left(length)) return true;
+    }
+    return !commands;
 }
 
 std::optional<int> findRow(const QString &needle, const QStringList &rows)

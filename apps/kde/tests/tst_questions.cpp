@@ -729,6 +729,75 @@ private slots:
         QVERIFY(!showsDialog(codexDialog, ""));
     }
 
+    static QStringList dialogOf(const QStringList &command)
+    {
+        return QStringList{"  Would you like to run the following command?", ""} + command + QStringList{"", "  Press enter to confirm or esc to cancel"};
+    }
+
+    void theCommandInTheDialogIsTheQuestionsOwn_data()
+    {
+        QTest::addColumn<QStringList>("command");
+        QTest::addColumn<QString>("detail");
+        QTest::addColumn<bool>("fits");
+        QTest::newRow("its own") << QStringList{"  $ ls -la"} << "ls -la" << true;
+        QTest::newRow("another") << QStringList{"  $ rm -r build"} << "ls -la" << false;
+        QTest::newRow("cut") << QStringList{"  $ aws s3 sync ./build/site s3://acme-st\u2026"} << "aws s3 sync ./build/site s3://acme-static.example.com --delete" << true;
+        QTest::newRow("wrapped") << QStringList{"  $ aws s3 sync ./build/site s3://acme-", "    static.example.com --delete"} << "aws s3 sync ./build/site s3://acme-static.example.com --delete" << true;
+        QTest::newRow("several lines") << QStringList{"  $ set -e", "    make clean", "    make"} << "set -e\nmake clean\nmake" << true;
+        QTest::newRow("several lines of another") << QStringList{"  $ set -x", "    make"} << "set -e\nmake" << false;
+        QTest::newRow("one of two") << QStringList{"  $ cat notes", "  $ ls -la"} << "ls -la" << true;
+        QTest::newRow("an edit") << QStringList{"  envs/dev/eks.tf (+2 -1)"} << "/home/sam/infra/envs/dev/eks.tf" << true;
+        QTest::newRow("no detail") << QStringList{"  $ rm -r build"} << "" << true;
+        QTest::newRow("a command without words") << QStringList{"  $ :"} << "ls -la" << false;
+    }
+    void theCommandInTheDialogIsTheQuestionsOwn()
+    {
+        QFETCH(QStringList, command);
+        QFETCH(QString, detail);
+        QFETCH(bool, fits);
+        QCOMPARE(showsDialog(dialogOf(command), "esc to cancel", detail), fits);
+    }
+
+    void anotherCommandsDialogIsNotAnswered()
+    {
+        Setup t;
+        qint64 now = 1000;
+        t.c.setClock([&] { return now; });
+        t.terminals.screens["s2"] = dialogOf({"  $ rm -r build"});
+        askCodex(t);
+        t.c.clickButton(0);
+        QTest::qWait(150);
+        QVERIFY(t.core.answers.isEmpty());
+        now += 15000;
+        QTRY_VERIFY(!t.c.busy("s2"));
+        QVERIFY(t.core.answers.isEmpty() && t.terminals.typed.isEmpty());
+        QCOMPARE(t.c.phaseSentence("s2", "p1"), QString("The question has not appeared in the terminal yet. Nothing was sent."));
+    }
+
+    void theRightDialogFollowsAfterAMoment()
+    {
+        Setup t;
+        t.terminals.screens["s2"] = dialogOf({"  $ rm -r build"});
+        askCodex(t);
+        t.c.clickButton(0);
+        QTest::qWait(150);
+        QVERIFY(t.core.answers.isEmpty());
+        t.terminals.screens["s2"] = codexDialog;
+        QTRY_COMPARE(t.core.answers.size(), 1);
+    }
+
+    void theOwnersKeyInAnotherQuestionsDialogEndsNothing()
+    {
+        Setup t;
+        t.terminals.screens["s2"] = dialogOf({"  $ rm -r build"});
+        askCodex(t);
+        t.c.ownerAnsweredInTerminal("s2");
+        QVERIFY(t.core.answers.isEmpty());
+        t.terminals.screens["s2"] = codexDialog;
+        t.c.ownerAnsweredInTerminal("s2");
+        QCOMPARE(t.core.answers.size(), 1);
+    }
+
     void aDialogThatIsThereIsAnsweredAtOnce()
     {
         Setup t;

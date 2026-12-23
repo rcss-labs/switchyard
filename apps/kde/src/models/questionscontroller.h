@@ -120,7 +120,7 @@ private:
         quint64 terminal = 0;
         int next = 0;
         bool pasted = false, waited = false;
-        QString dialog; // to be seen on the screen before anything is sent
+        QString dialog, command; // to be seen on the screen before anything is sent
         qint64 deadline = 0, dialogDeadline = 0;
     };
     void setOpen(bool open);

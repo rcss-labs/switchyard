@@ -91,8 +91,9 @@ struct AnswerControls {
 };
 
 /// Whether `text` is in the last five lines of a screen that are not empty, joined over line ends; only letters and
-/// digits count, in any case.
-bool showsDialog(const QStringList &screen, const QString &text);
+/// digits count, in any case. Codex may ask for several commands at once and shows their dialogs in its own order, so
+/// where the screen has a command line ("$ ..."), one of them must be the start of `detail`, or `detail` of it.
+bool showsDialog(const QStringList &screen, const QString &text, const QString &detail = {});
 
 /// The row of a terminal where `needle` begins, the last time it shows. A CLI wraps and indents what it prints and
 /// draws Markdown its own way, so only letters and digits are compared.
