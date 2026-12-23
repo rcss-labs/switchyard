@@ -131,7 +131,7 @@ impl GithubSource {
                 .await?;
             failing = runs.iter().any(|runs| {
                 let mut runs = runs["check_runs"].as_array().into_iter().flatten();
-                runs.any(|run| matches!(run["conclusion"].as_str(), Some("failure" | "timed_out")))
+                runs.any(run_failed)
             });
             if !failing {
                 // Legacy commit statuses (external CI) are not check runs.
@@ -524,6 +524,13 @@ fn decision(reviews: &[Value]) -> Option<ItemChip> {
     }
 }
 
+/// Whether a check run counts as failed, for the poll and for the read alike.
+fn run_failed(run: &Value) -> bool {
+    run["conclusion"]
+        .as_str()
+        .is_some_and(|c| !matches!(c, "success" | "neutral" | "skipped" | "stale"))
+}
+
 /// The failed checks, then the running ones; those that passed are only counted. Also says
 /// whether one failed.
 fn checks_section(runs: &[Value], statuses: &[Value], denied: bool) -> (Option<ItemSection>, bool) {
@@ -533,10 +540,12 @@ fn checks_section(runs: &[Value], statuses: &[Value], denied: bool) -> (Option<I
         Passed,
     }
     let runs = runs.iter().map(|run| {
-        let state = match run["conclusion"].as_str() {
-            _ if run["status"] != "completed" => State::Running,
-            Some("success" | "neutral" | "skipped") => State::Passed,
-            _ => State::Failed,
+        let state = if run["status"] != "completed" {
+            State::Running
+        } else if run_failed(run) {
+            State::Failed
+        } else {
+            State::Passed
         };
         let url = run["details_url"].as_str().or(run["html_url"].as_str());
         (state, text_of(&run["name"]), url)
@@ -635,8 +644,9 @@ fn talk_section(
     })
 }
 
+/// `.../pull/12`; a repository may be named `pull` too.
 fn is_pull_url(url: &str) -> bool {
-    url.contains("/pull/")
+    url.rsplit('/').nth(1) == Some("pull")
 }
 
 fn reference(item: &SourceItem) -> Result<(String, u64), IntakeError> {
@@ -1214,5 +1224,53 @@ mod tests {
         item.external_id = "o/../admin#5".into();
         assert!(src.comment(&item, "x").await.is_err());
         assert!(fake.requests().is_empty());
+    }
+
+    #[test]
+    fn a_repository_named_pull_does_not_make_its_issues_pull_requests() {
+        let mut listed = issue("o/pull", 3, "t", json!({}));
+        listed["html_url"] = json!("https://github.com/o/pull/issues/3");
+        let item = item_from_issue(&listed, "o/pull", 3, "assigned");
+        assert_eq!(item.detail.unwrap().type_label, "Issue");
+    }
+
+    #[tokio::test]
+    async fn poll_and_read_agree_on_which_checks_fail() {
+        for (conclusion, failing) in [
+            ("cancelled", true),
+            ("action_required", true),
+            ("startup_failure", true),
+            ("timed_out", true),
+            ("neutral", false),
+            ("stale", false),
+        ] {
+            let handler = move |req: &HttpRequest| {
+                if req.url.contains("/commits/abc123/check-runs") {
+                    HttpResponse::json(
+                        200,
+                        &json!({"check_runs": [run("x", "completed", Some(conclusion))]}),
+                    )
+                } else if req.url.ends_with("/pulls/10") {
+                    HttpResponse::json(200, &json!({"head": {"sha": "abc123"}}))
+                } else {
+                    router(req)
+                }
+            };
+            let items = source(Arc::new(FakeHttp::new(handler)))
+                .poll()
+                .await
+                .unwrap();
+            let listed = items
+                .iter()
+                .any(|i| i.external_id == "o/r#10" && i.status == "checks failing");
+            assert_eq!(listed, failing, "poll: {conclusion}");
+            let detail = read("assigned", handler).await.unwrap().detail.unwrap();
+            let chip = ("Checks failing", Tone::Bad);
+            assert_eq!(
+                chips(&detail).contains(&chip),
+                failing,
+                "read: {conclusion}"
+            );
+        }
     }
 }

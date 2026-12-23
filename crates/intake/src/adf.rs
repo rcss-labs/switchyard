@@ -1,6 +1,8 @@
 //! Atlassian Document Format to Markdown.
 
-use crate::markdown::{code_block, code_span, escape, escape_line_starts, link, quote};
+use crate::markdown::{
+    code_block, code_span, destination, escape, escape_line_starts, link, quote, ZERO_WIDTH,
+};
 use chrono::DateTime;
 use serde_json::Value;
 
@@ -40,6 +42,31 @@ fn is_inline(node: &Value) -> bool {
 
 /// The content of a node: runs of inline nodes are one paragraph each, blocks stand apart.
 fn blocks(nodes: &[Value], between: &str) -> String {
+    let parts: Vec<String> = parts(nodes).into_iter().map(|(_, part)| part).collect();
+    parts.join(between)
+}
+
+fn is_list(node: &Value) -> bool {
+    matches!(
+        kind(node),
+        "bulletList" | "orderedList" | "taskList" | "decisionList"
+    )
+}
+
+/// The blocks of a list item: paragraphs stand apart, a list follows its text directly.
+fn item_text(nodes: &[Value]) -> String {
+    let mut out = String::new();
+    for (list, part) in parts(nodes) {
+        if !out.is_empty() {
+            out.push_str(if list { "\n" } else { "\n\n" });
+        }
+        out.push_str(&part);
+    }
+    out
+}
+
+/// Each block of `nodes` that says something, and whether it is a list.
+fn parts(nodes: &[Value]) -> Vec<(bool, String)> {
     let mut parts = Vec::new();
     for run in nodes.chunk_by(|a, b| is_inline(a) && is_inline(b)) {
         let part = if is_inline(&run[0]) {
@@ -48,10 +75,10 @@ fn blocks(nodes: &[Value], between: &str) -> String {
             block(&run[0])
         };
         if !part.is_empty() {
-            parts.push(part);
+            parts.push((is_list(&run[0]), part));
         }
     }
-    parts.join(between)
+    parts
 }
 
 fn paragraph(nodes: &[Value]) -> String {
@@ -119,7 +146,7 @@ fn list(node: &Value, first: Option<u64>) -> String {
     let mut indent = 2;
     for item in children(node) {
         // A task list holds its sublists next to its items.
-        if matches!(kind(item), "taskList" | "bulletList" | "orderedList") {
+        if is_list(item) {
             lines.push(indented(&block(item), indent, indent));
             continue;
         }
@@ -136,7 +163,7 @@ fn list(node: &Value, first: Option<u64>) -> String {
             ("taskItem" | "blockTaskItem", _) => "[ ] ",
             _ => "",
         };
-        let text = blocks(children(item), "\n");
+        let text = item_text(children(item));
         lines.push(format!("{marker}{task}{}", indented(&text, 0, indent)));
     }
     lines.join("\n")
@@ -204,7 +231,7 @@ fn card(node: &Value) -> String {
         let name = node["attrs"]["data"]["name"].as_str().unwrap_or("");
         return escape(name);
     }
-    link(url, url)
+    link(&escape(url), url)
 }
 
 fn media(node: &Value) -> String {
@@ -250,54 +277,74 @@ fn marks(node: &Value) -> (Vec<Mark>, bool) {
 #[derive(Default)]
 struct Inline {
     out: String,
-    open: Vec<(Mark, &'static str)>,
+    /// The open marks, their signs and where the signs were written.
+    open: Vec<(Mark, &'static str, usize)>,
     /// White space that waits until it is known which marks end before it.
     space: String,
 }
 
+/// Punctuation next to an emphasis sign can keep Markdown from seeing it.
+fn is_punctuation(c: char) -> bool {
+    !c.is_alphanumeric() && !c.is_whitespace() && c != ZERO_WIDTH
+}
+
 impl Inline {
-    fn close_to(&mut self, keep: usize) {
+    /// `next` is what will follow the closing signs.
+    fn close_to(&mut self, keep: usize, next: Option<char>) {
+        let before_word = next.is_some_and(char::is_alphanumeric);
         while self.open.len() > keep {
-            match self.open.pop() {
-                Some((Mark::Link(url), _)) => {
-                    let url = url
-                        .replace('(', "%28")
-                        .replace(')', "%29")
-                        .replace(' ', "%20");
-                    self.out.push_str(&format!("]({url})"));
-                }
-                Some((_, delimiter)) => self.out.push_str(delimiter),
-                None => {}
+            let Some((mark, mut sign, at)) = self.open.pop() else {
+                break;
+            };
+            if let Mark::Link(url) = mark {
+                self.out.push_str(&format!("]({})", destination(&url)));
+                continue;
             }
+            if before_word && self.out.ends_with(is_punctuation) {
+                self.out.push(ZERO_WIDTH);
+            }
+            // `_` means nothing inside a word.
+            if sign == "_" && (before_word || self.out[..at].ends_with(char::is_alphanumeric)) {
+                self.out.replace_range(at..at + 1, "*");
+                sign = "*";
+            }
+            self.out.push_str(sign);
         }
     }
 
-    /// Ends the marks that are not wanted, writes the waiting space and starts the new ones.
-    fn switch_to(&mut self, wanted: &[Mark], lead: &str) {
+    /// Ends the marks that are not wanted, writes the waiting space and starts the new ones
+    /// before a text that begins with `first`.
+    fn switch_to(&mut self, wanted: &[Mark], lead: &str, first: Option<char>) {
         let same = self
             .open
             .iter()
             .zip(wanted)
-            .take_while(|((open, _), want)| open == *want)
+            .take_while(|((open, ..), want)| open == *want)
             .count();
-        self.close_to(same);
+        let next = self.space.chars().chain(lead.chars()).next().or(first);
+        self.close_to(same, next);
         self.out.push_str(&std::mem::take(&mut self.space));
         self.out.push_str(lead);
+        let after_word = self.out.ends_with(char::is_alphanumeric);
+        let mut emphasis = false;
         for mark in &wanted[same..] {
-            let delimiter = match mark {
+            let sign = match mark {
                 Mark::Link(_) => "[",
                 Mark::Strong => "**",
-                Mark::Em if self.out.ends_with(char::is_alphanumeric) => "*",
                 Mark::Em => "_",
                 Mark::Strike => "~~",
             };
-            self.out.push_str(delimiter);
-            self.open.push((mark.clone(), delimiter));
+            emphasis |= !matches!(mark, Mark::Link(_));
+            self.open.push((mark.clone(), sign, self.out.len()));
+            self.out.push_str(sign);
+        }
+        if emphasis && after_word && first.is_some_and(is_punctuation) {
+            self.out.push(ZERO_WIDTH);
         }
     }
 
     fn atom(&mut self, text: &str) {
-        self.switch_to(&[], "");
+        self.switch_to(&[], "", text.chars().next());
         self.out.push_str(text);
     }
 }
@@ -315,20 +362,19 @@ fn inline(nodes: &[Value]) -> String {
                 }
                 let start = text.len() - text.trim_start().len();
                 let (wanted, code) = marks(node);
-                line.switch_to(&wanted, &text[..start]);
-                if code {
-                    line.out.push_str(&code_span(core));
-                } else {
-                    line.out.push_str(&escape(core));
-                }
+                let written = if code { code_span(core) } else { escape(core) };
+                // An escaped sign is punctuation to Markdown as well.
+                let first = if code { Some('`') } else { core.chars().next() };
+                line.switch_to(&wanted, &text[..start], first);
+                line.out.push_str(&written);
                 line.space = text[start + core.len()..].to_string();
             }
             "hardBreak" => line.atom("  \n"),
             "mention" => line.atom(&escape(attr(node, "text"))),
-            "emoji" => line.atom(match attr(node, "text") {
+            "emoji" => line.atom(&escape(match attr(node, "text") {
                 "" => attr(node, "shortName"),
                 text => text,
-            }),
+            })),
             "date" => {
                 let day = attr(node, "timestamp")
                     .parse()
@@ -350,7 +396,7 @@ fn inline(nodes: &[Value]) -> String {
             )),
         }
     }
-    line.close_to(0);
+    line.close_to(0, None);
     line.out.push_str(&line.space);
     line.out
 }
@@ -531,5 +577,50 @@ mod tests {
                 {"type": "layoutColumn", "content": [paragraph(&[text("right")])]}]},
         ]));
         assert_eq!(md, "kept\n\nalso\n\nleft\n\nright");
+    }
+
+    #[test]
+    fn emoji_and_link_addresses_cannot_break_out() {
+        let md = doc(json!([paragraph(&[
+            json!({"type": "emoji", "attrs": {"text": "<img>[x]"}}),
+            text(" "),
+            json!({"type": "text", "text": "here", "marks": [
+                {"type": "link", "attrs": {"href": "https://a.test/>\n<b>"}}]}),
+            text(" "),
+            json!({"type": "inlineCard", "attrs": {"url": "https://a.test/](x)"}}),
+        ])]));
+        assert_eq!(
+            md,
+            "\\<img>\\[x\\] [here](https://a.test/%3E%0A%3Cb%3E) \
+             [https://a.test/\\](x)](https://a.test/]%28x%29)"
+        );
+    }
+
+    #[test]
+    fn emphasis_next_to_a_word_still_renders() {
+        let one = |content: &[Value]| doc(json!([paragraph(content)]));
+        assert_eq!(
+            one(&[marked("un", &["em"]), text("believable")]),
+            "*un*believable"
+        );
+        assert_eq!(one(&[text("un"), marked("even", &["em"])]), "un*even*");
+        // A zero width space keeps the sign between punctuation and a letter working.
+        assert_eq!(
+            one(&[marked("Note:", &["strong"]), text("text")]),
+            "**Note:\u{200b}**text"
+        );
+        assert_eq!(
+            one(&[text("see"), marked("(1)", &["strong"])]),
+            "see**\u{200b}(1)**"
+        );
+    }
+
+    #[test]
+    fn paragraphs_of_one_list_item_stay_apart() {
+        let md = doc(json!([{"type": "bulletList", "content": [
+            item(&[paragraph(&[text("one")]), paragraph(&[text("two")])]),
+            item(&[paragraph(&[text("three")])]),
+        ]}]));
+        assert_eq!(md, "- one\n\n  two\n- three");
     }
 }

@@ -230,6 +230,16 @@ pub async fn send_checked(
                 retry_after,
             });
         }
+        if response.status == 403 && is_rate_limit(&response) {
+            let retry_after = response
+                .header("retry-after")
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .map_or(Duration::from_secs(60), Duration::from_secs);
+            return Err(IntakeError::RateLimited {
+                service,
+                retry_after,
+            });
+        }
         return Err(match reason(&response) {
             Some(reason) => IntakeError::Refused {
                 service,
@@ -242,6 +252,15 @@ pub async fn send_checked(
             },
         });
     }
+}
+
+/// GitHub refuses too many requests with 403 as well as with 429.
+fn is_rate_limit(response: &HttpResponse) -> bool {
+    response.header("retry-after").is_some()
+        || response.header("x-ratelimit-remaining") == Some("0")
+        || String::from_utf8_lossy(&response.body)
+            .to_ascii_lowercase()
+            .contains("rate limit")
 }
 
 const LONGEST_REASON: usize = 300;
@@ -344,6 +363,36 @@ mod tests {
             .unwrap_err();
         assert!(matches!(err, IntakeError::RateLimited { .. }));
         assert_eq!(fake.requests().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_403_for_too_many_requests_is_no_missing_permission() {
+        let by_header = HttpResponse::json(403, &serde_json::json!({}))
+            .with_header("x-ratelimit-remaining", "0");
+        let by_words = HttpResponse::json(
+            403,
+            &serde_json::json!({"message": "You have exceeded a secondary rate limit."}),
+        );
+        for (answer, limited) in [
+            (by_header, true),
+            (by_words, true),
+            (
+                HttpResponse::json(403, &serde_json::json!({}))
+                    .with_header("x-ratelimit-remaining", "4999"),
+                false,
+            ),
+        ] {
+            let fake = FakeHttp::new(move |_| answer.clone());
+            let request = HttpRequest::get("https://x.test/");
+            let error = send_checked(&fake, "test", request, &RetryPolicy::default())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                matches!(error, IntakeError::RateLimited { .. }),
+                limited,
+                "{error}"
+            );
+        }
     }
 
     #[test]

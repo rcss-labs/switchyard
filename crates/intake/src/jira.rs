@@ -79,11 +79,22 @@ impl Source for JiraSource {
         let url = format!("{}/rest/api/3/search/jql", self.base_url);
         let mut items = Vec::new();
         let mut page_token: Option<String> = None;
+        // Without it a poll would drop the sprint that a whole read has shown.
+        let sprint_field = self.sprint_field().await;
+        let mut wanted = vec![
+            "summary",
+            "description",
+            "status",
+            "updated",
+            "issuetype",
+            "priority",
+            "labels",
+        ];
+        wanted.extend(sprint_field.as_deref());
         for _ in 0..MAX_PAGES {
             let mut body = json!({
                 "jql": self.jql,
-                "fields": ["summary", "description", "status", "updated", "issuetype", "priority",
-                    "labels"],
+                "fields": wanted,
                 "maxResults": PAGE_SIZE,
             });
             if let Some(token) = &page_token {
@@ -97,7 +108,12 @@ impl Source for JiraSource {
                 .map_err(about_the_query)?;
             let page = response.parse_json(SERVICE)?;
             for issue in page["issues"].as_array().into_iter().flatten() {
-                items.push(self.parse_issue(issue)?);
+                let mut item = self.parse_issue(issue)?;
+                if let (Some(field), Some(detail)) = (&sprint_field, &mut item.detail) {
+                    let fields = &issue["fields"];
+                    detail.chips = chips(fields, active_sprint(&fields[field]));
+                }
+                items.push(item);
             }
             let next = page["nextPageToken"].as_str().map(str::to_string);
             let is_last = page["isLast"].as_bool().unwrap_or(next.is_none());
@@ -197,9 +213,7 @@ impl JiraSource {
             .into_iter()
             .flatten()
             .filter(|(id, _)| custom_of(id) == SPRINT)
-            .flat_map(|(_, value)| value.as_array().into_iter().flatten())
-            .find(|sprint| sprint["state"] == "active")
-            .and_then(|sprint| sprint["name"].as_str());
+            .find_map(|(_, value)| active_sprint(value));
 
         let name = |value: &Value, field: &str| value[field].as_str().unwrap_or("").to_string();
         let names = |value: &Value| {
@@ -302,7 +316,7 @@ impl JiraSource {
                 }),
                 url: file["content"]
                     .as_str()
-                    .filter(|url| url.starts_with(&format!("{}/", self.base_url)))
+                    .filter(|url| is_below(url, &self.base_url))
                     .map(str::to_string),
             })
             .collect();
@@ -379,6 +393,21 @@ impl JiraSource {
         })
     }
 
+    /// The custom field a site keeps its sprints in; `None` when that cannot be told, which the
+    /// search then does without.
+    async fn sprint_field(&self) -> Option<String> {
+        let request = HttpRequest::get(format!("{}/rest/api/3/field", self.base_url))
+            .header("Authorization", self.auth_header())
+            .header("Accept", "application/json");
+        let response = self.client.send(request).await.ok()?;
+        let fields = response.parse_json(SERVICE).ok()?;
+        let field = fields
+            .as_array()?
+            .iter()
+            .find(|f| f["schema"]["custom"] == SPRINT)?;
+        field["id"].as_str().map(str::to_string)
+    }
+
     /// Jira answers a search with a wrong login as one that found nothing.
     async fn check_login(&self) -> Result<(), IntakeError> {
         let request = HttpRequest::get(format!("{}/rest/api/3/myself", self.base_url))
@@ -450,6 +479,17 @@ fn is_issue_key(key: &str) -> bool {
         && number.chars().all(|c| c.is_ascii_digit())
 }
 
+fn active_sprint(sprints: &Value) -> Option<&str> {
+    let mut all = sprints.as_array().into_iter().flatten();
+    all.find(|sprint| sprint["state"] == "active")?["name"].as_str()
+}
+
+/// Whether `url` is on the site of `base`, in whatever case the two are written.
+fn is_below(url: &str, base: &str) -> bool {
+    url.split_at_checked(base.len())
+        .is_some_and(|(start, rest)| start.eq_ignore_ascii_case(base) && rest.starts_with('/'))
+}
+
 fn type_label(fields: &Value) -> String {
     fields["issuetype"]["name"]
         .as_str()
@@ -494,7 +534,8 @@ fn links_section(title: &str, count: String, links: Vec<ItemLink>) -> Option<Ite
 fn size(bytes: u64) -> String {
     match bytes {
         0..1_000 => format!("{bytes} B"),
-        1_000..1_000_000 => format!("{:.0} KB", bytes as f64 / 1e3),
+        // Above this the kilobytes would round to 1000.
+        1_000..999_500 => format!("{:.0} KB", bytes as f64 / 1e3),
         _ => format!("{:.1} MB", bytes as f64 / 1e6),
     }
 }
@@ -555,6 +596,9 @@ mod tests {
     #[tokio::test]
     async fn poll_uses_enhanced_search_and_follows_next_page_token() {
         let fake = Arc::new(FakeHttp::new(|req| {
+            if req.url.ends_with("/rest/api/3/field") {
+                return HttpResponse::json(200, &json!([]));
+            }
             let body = req.body_json().unwrap();
             if body.get("nextPageToken").is_none() {
                 HttpResponse::json(
@@ -579,7 +623,8 @@ mod tests {
             items[0].updated_at.to_rfc3339(),
             "2024-05-01T08:00:00+00:00"
         );
-        let requests = fake.requests();
+        let mut requests = fake.requests();
+        requests.retain(|r| !r.url.ends_with("/rest/api/3/field"));
         assert!(requests[0].url.ends_with("/rest/api/3/search/jql"));
         assert_eq!(
             requests[0].body_json().unwrap()["jql"],
@@ -594,7 +639,7 @@ mod tests {
             HttpResponse::json(200, &json!({"issues": [], "isLast": true}))
         }));
         source(fake.clone()).poll().await.unwrap();
-        let request = &fake.requests()[0];
+        let request = &fake.requests()[1];
         assert!(!request.url.contains("tok-secret"));
         assert!(!String::from_utf8_lossy(request.body.as_ref().unwrap()).contains("tok-secret"));
         let auth = request.header_value("authorization").unwrap();
@@ -614,15 +659,17 @@ mod tests {
             )
         }));
         let items = source(fake.clone()).poll().await.unwrap();
-        assert_eq!(fake.requests().len(), 2);
+        assert_eq!(searches(&fake), 2);
         assert_eq!(items.len(), 2);
     }
 
     #[tokio::test]
     async fn poll_retries_on_429() {
         let first = std::sync::atomic::AtomicBool::new(true);
-        let fake = Arc::new(FakeHttp::new(move |_| {
-            if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        let fake = Arc::new(FakeHttp::new(move |req| {
+            if req.url.ends_with("/search/jql")
+                && first.swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
                 HttpResponse::json(429, &json!({})).with_header("Retry-After", "0")
             } else {
                 HttpResponse::json(
@@ -632,7 +679,15 @@ mod tests {
             }
         }));
         assert_eq!(source(fake.clone()).poll().await.unwrap().len(), 1);
-        assert_eq!(fake.requests().len(), 2);
+        assert_eq!(searches(&fake), 2);
+    }
+
+    fn searches(fake: &FakeHttp) -> usize {
+        let requests = fake.requests();
+        requests
+            .iter()
+            .filter(|r| r.url.ends_with("/search/jql"))
+            .count()
     }
 
     #[tokio::test]
@@ -958,7 +1013,7 @@ mod tests {
             HttpResponse::json(200, &json!({"issues": [one], "isLast": true}))
         }));
         let item = source(fake.clone()).poll().await.unwrap().remove(0);
-        let asked = fake.requests()[0].body_json().unwrap()["fields"].to_string();
+        let asked = fake.requests()[1].body_json().unwrap()["fields"].to_string();
         assert!(
             asked.contains("issuetype") && asked.contains("priority"),
             "{asked}"
@@ -976,5 +1031,50 @@ mod tests {
     fn rejects_non_https_base_url() {
         let fake = Arc::new(FakeHttp::new(|_| HttpResponse::json(200, &json!({}))));
         assert!(JiraSource::new(fake, "http://x", "a", Token::new("t"), "j").is_err());
+    }
+
+    #[tokio::test]
+    async fn a_poll_knows_the_sprint_as_the_whole_read_does() {
+        let mut one = issue("DO-1", "one");
+        one["fields"]["customfield_10020"] = json!([{"name": "Sprint 2", "state": "active"}]);
+        let fake = Arc::new(FakeHttp::new(move |req| {
+            if req.url.ends_with("/rest/api/3/field") {
+                HttpResponse::json(
+                    200,
+                    &json!([{"id": "summary", "schema": {"type": "string"}},
+                        {"id": "customfield_10020",
+                         "schema": {"custom": "com.pyxis.greenhopper.jira:gh-sprint"}}]),
+                )
+            } else {
+                let fields = req.body_json().unwrap()["fields"].to_string();
+                assert!(fields.contains("customfield_10020"), "{fields}");
+                HttpResponse::json(200, &json!({"issues": [one], "isLast": true}))
+            }
+        }));
+        let item = source(fake).poll().await.unwrap().remove(0);
+        let chips = item.detail.unwrap().chips;
+        assert_eq!(
+            chips.iter().map(chip).collect::<Vec<_>>(),
+            [("In Progress", Tone::Neutral), ("Sprint 2", Tone::Neutral)]
+        );
+    }
+
+    #[tokio::test]
+    async fn an_attachment_of_the_site_in_other_letters_keeps_its_link() {
+        let mut one = issue("DO-7", "t");
+        one["fields"]["attachment"] = json!([
+            {"filename": "a", "size": 999_999,
+             "content": "https://Example.Atlassian.net/rest/api/3/attachment/content/1"},
+            {"filename": "b", "size": 999_000,
+             "content": "https://example.atlassian.net.evil.test/x"}]);
+        let (item, _) = read(one).await;
+        let files = &item.detail.unwrap().sections[1].links;
+        assert!(files[0].url.is_some());
+        assert!(files[1].url.is_none());
+        let sizes: Vec<_> = files
+            .iter()
+            .map(|f| f.chip.as_ref().unwrap().text.as_str())
+            .collect();
+        assert_eq!(sizes, ["1.0 MB", "999 KB"]);
     }
 }

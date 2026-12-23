@@ -36,6 +36,9 @@ impl HttpClient for Jira {
             return ok(json!({"count": 1}));
         }
         // A test with a paused clock reaches the poll.
+        if request.url.ends_with("/field") {
+            return ok(json!([]));
+        }
         if request.url.ends_with("/search/jql") {
             return ok(json!({"issues": [], "isLast": true}));
         }
