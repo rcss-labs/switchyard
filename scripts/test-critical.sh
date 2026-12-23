@@ -22,8 +22,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Built first and one after the other; then the tests, which mostly wait, run at the same time.
 cargo test --no-run -p switchyard-store -p switchyard-secrets
-cargo test --no-run -p switchyard-core --test launch --test engine --test direct
-cargo test --no-run -p yard --test cli --test run
+cargo test --no-run -p switchyard-core --test launch --test engine --test direct --test questions
+cargo test --no-run -p yard --test cli --test run --test hook
 
 logs="$(mktemp -d)"
 trap 'rm -rf "$logs"' EXIT
@@ -49,6 +49,9 @@ named() {
 # The database, the secrets, and what an agent is started with.
 start store-and-secrets cargo test -p switchyard-store -p switchyard-secrets
 start launch cargo test -p switchyard-core --test launch
+# What an agent asks, and that only the owner's click answers it.
+start questions cargo test -p switchyard-core --test questions
+start hook cargo test -p yard --test hook
 
 start engine named switchyard-core engine \
     connector_tokens_are_stored_but_never_returned \
@@ -71,6 +74,7 @@ start direct named switchyard-core direct \
 
 start cli named yard cli \
     hook_event_never_fails_the_agent \
+    a_waiting_hook_prints_nothing_unless_it_is_given_an_answer \
     creds_aws_failures_leave_stdout_empty_and_stderr_free_of_secrets \
     connector_set_reads_the_token_from_stdin_and_never_from_argv
 

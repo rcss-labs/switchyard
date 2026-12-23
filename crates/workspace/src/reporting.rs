@@ -1,5 +1,7 @@
 //! The hooks with which an agent tells Core what it is doing. They run `yard hook event`, which
-//! prints nothing: a hook here never answers, holds or stops anything.
+//! prints nothing unless the owner answered a question: then Claude's `PermissionRequest` hook
+//! gives that answer. Nothing here decides anything by itself. While that hook waits, Claude shows
+//! its dialog as always.
 //!
 //! Checked with Claude Code 2.1.357 and Codex 0.163.0.
 
@@ -7,6 +9,8 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 const TIMEOUT_SECONDS: u64 = 30;
+/// Claude's permission hook waits for the owner.
+const ANSWER_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
 /// The most that Codex gives its `SessionEnd` and `Interrupt` hooks; it warns about more.
 const CODEX_END_TIMEOUT_SECONDS: u64 = 3;
 
@@ -19,6 +23,7 @@ const CLAUDE_EVENTS: &[(&str, bool)] = &[
     ("UserPromptSubmit", false),
     ("PostToolUse", true),
     ("PostToolUseFailure", true),
+    ("PermissionRequest", true),
     ("Notification", false),
     ("Stop", false),
     ("StopFailure", false),
@@ -42,11 +47,15 @@ const CODEX_EVENTS: &[(&str, &str, bool)] = &[
 pub fn claude_settings(yard: &str, session_id: &str) -> Value {
     let mut hooks = serde_json::Map::new();
     for (event, per_tool) in CLAUDE_EVENTS {
+        let timeout = match *event {
+            "PermissionRequest" => ANSWER_TIMEOUT_SECONDS,
+            _ => TIMEOUT_SECONDS,
+        };
         let mut entry = json!({"hooks": [{
             "type": "command",
             "command": yard,
             "args": ["hook", "event", "--agent", "claude", "--session", session_id],
-            "timeout": TIMEOUT_SECONDS,
+            "timeout": timeout,
         }]});
         if *per_tool {
             entry["matcher"] = json!("*");
@@ -163,5 +172,9 @@ mod tests {
                     "args": ["hook", "event", "--agent", "claude", "--session", "s-1"]}]}])
         );
         assert_eq!(settings["hooks"]["PostToolUse"][0]["matcher"], "*");
+        // It waits for the owner's click, a day if need be.
+        let asks = &settings["hooks"]["PermissionRequest"][0];
+        assert_eq!(asks["matcher"], "*");
+        assert_eq!(asks["hooks"][0]["timeout"], 86400);
     }
 }

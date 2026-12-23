@@ -84,6 +84,7 @@ async fn claude_gets_its_session_and_reporting_hooks_and_nothing_else() {
         [
             "Interrupt",
             "Notification",
+            "PermissionRequest",
             "PostToolUse",
             "PostToolUseFailure",
             "SessionEnd",

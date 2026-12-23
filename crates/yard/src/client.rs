@@ -42,7 +42,11 @@ const REQUEST_ID: u64 = 1;
 fn read_line_limited(reader: &mut impl BufRead, max: usize) -> Result<Option<Vec<u8>>, CallError> {
     let mut line = Vec::new();
     loop {
-        let buf = reader.fill_buf().map_err(io_error)?;
+        let buf = match reader.fill_buf() {
+            // A hook that is told to end still has its answer to read.
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => other.map_err(io_error)?,
+        };
         if buf.is_empty() {
             return Ok(None);
         }
