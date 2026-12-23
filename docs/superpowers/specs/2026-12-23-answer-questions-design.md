@@ -107,6 +107,10 @@ that ended plus one: "1 of 3", then "2 of 3".
 
 **Before a key is typed (Codex).** With `question.dialog` the app first waits until the last five lines of the screen that are not empty hold
 that text, compared by letters and digits only, in any case, joined over line ends. Only then it calls `sessions.answer`.
+- Codex can ask for several commands at once; it shows one dialog after the other, in the order in which the hooks end, which need not be
+  Core's (tested with 0.163.0). Its dialog has the command in a line that starts with `$ `. So when the screen has such lines, at least one must also fit the
+  question's `detail`: what follows `$ ` and the first line of `detail` are compared by letters and digits, over the length of the shorter one. If none fits, it is the
+  dialog of another question: go on waiting. Without such a line (an edit) or without `detail` only the first rule counts. The same goes for `in_terminal`.
 - While it waits the dropdown shows that it is sending. The question stays open in Core, so the bar stays too.
 - After 15 s without it nothing is sent, and the dropdown says: "The question has not appeared in the terminal yet. Nothing was sent." The typed text is kept.
 - If the question ends meanwhile, or the owner leaves for another agent, nothing is sent.
