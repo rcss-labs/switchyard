@@ -342,6 +342,24 @@ import FakeCoreKit
         }
     }
 
+    @Test func cmdKIsNotTheTerminalsAndEscapeGivesTheKeyboardBack() async throws {
+        try await withTerminal { shown in
+            shown.window.makeFirstResponder(shown.terminal)
+            let commandK = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: shown.window.windowNumber, context: nil, characters: "k",
+                                                        charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40))
+            // Left to the menu, whose entry opens the field.
+            #expect(!shown.window.performKeyEquivalent(with: commandK))
+            shown.store.jumpShown = true
+            try await shown.settle()
+            #expect((shown.window.firstResponder as? NSTextView)?.isFieldEditor == true)
+            try await shown.key("z", code: 6)
+            #expect((shown.window.firstResponder as? NSTextView)?.string == "z")
+            try await shown.key("\u{1b}", code: 53)
+            #expect(!shown.store.jumpShown && shown.window.firstResponder === shown.terminal)
+        }
+    }
+
     @Test func theOwnersAnswerInTheTerminalIsTold() async throws {
         try await withTerminal { shown in
             shown.window.makeFirstResponder(shown.terminal)

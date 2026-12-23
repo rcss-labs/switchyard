@@ -141,6 +141,20 @@ struct SwitchyardApp: App {
                 Button("New Agent") { model.store.showNewAgent = true }
                     .keyboardShortcut("n")
             }
+            CommandGroup(after: .sidebar) {
+                Button("Jump to…") {
+                    NSApp.activate()
+                    openWindow(id: "main")
+                    model.store.jumpShown.toggle()
+                }
+                .keyboardShortcut("k")
+                .disabled(!model.store.hasLoaded)
+                Button("Questions") {
+                    NSApp.activate()
+                    openWindow(id: "main")
+                    model.store.route = .questions
+                }
+            }
         }
 
         MenuBarExtra(isInserted: .constant(!BackgroundRun.isOn)) {

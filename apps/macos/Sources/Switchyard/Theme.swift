@@ -166,3 +166,8 @@ extension View {
     /// The thin bar of the project's colour, at the left of its agents.
     func projectBar(_ session: Session) -> some View { self }
 }
+
+extension Session {
+    /// The dot that says its state: orange asks, teal only finished.
+    var dotColor: Color { state == .waitingOnMe ? AskPalette.of(self).accent : state.color }
+}

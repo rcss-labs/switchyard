@@ -187,7 +187,7 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() } }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() } }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
@@ -211,6 +211,15 @@ public final class AppStore {
     public var finishedTurnsShown = false
     public var searchText = ""
     public var showNewAgent = false
+    /// What the New agent sheet starts with, when it was opened with a task.
+    public var newAgentTask = ""
+    /// The Cmd-K field is open.
+    public var jumpShown = false
+    /// The inbox item to select, and the agent whose Finish sheet to open; taken by the screen that does it.
+    public var inboxTarget: String?
+    public var finishRequested: String?
+    /// The agents looked at, the last first.
+    public private(set) var recentAgents: [String] = [] { didSet { persist() } }
     public var includeDismissed = false { didSet { persist() } }
     public var inboxSource: SourceKind? { didSet { persist() } }
     public var inboxUnseenOnly = false { didSet { persist() } }
@@ -250,6 +259,11 @@ public final class AppStore {
     public private(set) var queuedTerminals: Set<String> = []
     @ObservationIgnored private var starter = TerminalStartPlanner()
     @ObservationIgnored private var starterTimer: Task<Void, Never>?
+
+    private func used(_ id: String) {
+        guard recentAgents.first != id else { return }
+        recentAgents = Array(([id] + recentAgents.filter { $0 != id }).prefix(12))
+    }
 
     /// The agent the owner is looking at.
     public var onScreenAgent: String? { if case .agent(let id) = route { return id }; return nil }
@@ -411,6 +425,7 @@ public final class AppStore {
         f.text = s.extensionText
         extensionFilter = f
         sidebarWidth = s.sidebarWidth
+        recentAgents = s.recentAgents ?? []
         usage.days = s.usageDays ?? usage.days
         usage.metric = s.usageMetric.flatMap(UsageMetric.init(rawValue:)) ?? usage.metric
         usage.grouping = s.usageGrouping.flatMap(UsageGrouping.init(rawValue:)) ?? usage.grouping
@@ -433,6 +448,7 @@ public final class AppStore {
         s.extensionScope = extensionFilter.scope?.rawValue
         s.extensionText = extensionFilter.text
         s.sidebarWidth = sidebarWidth
+        s.recentAgents = recentAgents
         s.usageDays = usage.days
         s.usageMetric = usage.metric.rawValue
         s.usageGrouping = usage.grouping.rawValue

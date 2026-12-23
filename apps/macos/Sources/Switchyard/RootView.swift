@@ -28,6 +28,7 @@ struct RootView: View {
                 NewAgentToolbarButton()
             }
         }
+        .overlay { JumpOverlay() }
         .background(WindowFrameAutosave())
         .sheet(isPresented: $store.showNewAgent) { NewAgentSheet() }
         .overlay(alignment: .bottomTrailing) { ToastView() }

@@ -190,7 +190,7 @@ private struct QuestionKeys: NSViewRepresentable {
         }
 
         private func take(_ event: NSEvent) -> Bool {
-            guard let window, event.window === window, window.attachedSheet == nil, let store else { return false }
+            guard let window, event.window === window, window.attachedSheet == nil, let store, !store.jumpShown else { return false }
             if window.firstResponder is NSText {
                 // Escape leaves the field, and the letters answer again.
                 if event.keyCode == 53 { window.makeFirstResponder(self); return true }

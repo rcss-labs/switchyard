@@ -183,6 +183,8 @@ final class PanelEventView: NSView {
     private func sees(_ event: NSEvent) -> Bool {
         guard let window, event.window === window else { clickedInPanel = false; return false }
         note(event)
+        // The Cmd-K field is over everything and has its own keys.
+        if store.jumpShown { return false }
         if event.type == .keyUp || event.type == .flagsChanged { return false }
         if store.questionOpen { return seesWithDropdown(event, in: window) }
         guard let panel = store.panel else { clickedInPanel = false; return false }

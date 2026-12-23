@@ -179,7 +179,8 @@ func freshDefaults() -> UserDefaults {
         #expect(store.route == .agent("gone"))
         store.start(); defer { store.stop() }
         #expect(await waitUntil { store.hasLoaded })
-        #expect(store.route == .agent("s1"))  // first waiting on me
+        #expect(store.route == store.openQuestions.first.map { .agent($0.session.id) })  // one that asks
+        #expect(store.openQuestions.first?.session.isFinishedTurn == false)
     }
 
     @Test func missingAgentWithNoneWaitingFallsBackToInbox() async throws {
