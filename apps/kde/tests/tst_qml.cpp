@@ -32,6 +32,7 @@
 #include "app/themeapplier.h"
 #include "client/links.h"
 #include "testing/fakedaemon.h"
+#include "models/itemactions.h"
 
 using namespace sy;
 
@@ -4322,6 +4323,105 @@ private slots:
         QVERIFY(closed.contains(stays));
     }
 
+
+    // ---- the chosen item (the 1.5 s reading together with the actions of 0.1.10) ----
+
+    static QQuickItem *inboxPageOf(Harness &s)
+    {
+        QQuickItem *item = s.itemNamed("inboxList");
+        while (item && item->metaObject()->indexOfProperty("unseenOnly") < 0) item = item->parentItem();
+        return item;
+    }
+    static QString chosenOf(Harness &s) { return s.itemNamed("inboxList")->property("chosenId").toString(); }
+    static QString listed(Harness &s, int row) { return s.controller.inbox()->get(row).value("itemId").toString(); }
+    static void chooseRow(Harness &s, const QString &id)
+    {
+        chooseItem(s, id);
+        QTRY_COMPARE(chosenOf(s), id);
+        QTRY_VERIFY(!s.controller.reader()->loading());
+    }
+    static void changedElsewhere(Harness &s) { s.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}}); }
+
+    void withUnseenOnlyReadingTheChosenItemDoesNotMoveOnThroughTheList()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        inboxPageOf(s)->setProperty("unseenOnly", true);
+        s.settle(200);
+        const QString first = chosenOf(s);
+        QVERIFY(!first.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(s.controller.inboxItem(first).value("seen").toBool(), 4000);
+        s.settle(2500);
+        QCOMPARE(chosenOf(s), first);
+        QCOMPARE(s.server.countOf("inbox.open"), 1);
+        // Left by the owner, it goes from the list like any seen item.
+        const QString other = listed(s, 0) == first ? listed(s, 1) : listed(s, 0);
+        chooseRow(s, other);
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 1);
+        QCOMPARE(chosenOf(s), other);
+    }
+
+    void whenTheChosenItemGoesItsNeighbourIsChosen()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 3);
+        const QString middle = listed(s, 1), last = listed(s, 2), first = listed(s, 0);
+        chooseRow(s, middle);
+        s.daemon.inbox[middle].dismissed = true;
+        changedElsewhere(s);
+        QTRY_COMPARE(chosenOf(s), last);
+        // The last one has its neighbour above.
+        s.daemon.inbox[last].dismissed = true;
+        changedElsewhere(s);
+        QTRY_COMPARE(chosenOf(s), first);
+    }
+
+    void anItemWithAHalfWrittenCommentStaysChosen()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseRow(s, "i1");
+        QTRY_VERIFY(shown(s, "itemText"));
+        s.itemNamed("itemText")->setProperty("text", "half a sen");
+        s.daemon.inbox["i1"].dismissed = true; // by another app
+        changedElsewhere(s);
+        s.settle(500);
+        QCOMPARE(chosenOf(s), QString("i1"));
+        QCOMPARE(s.itemNamed("itemText")->property("text").toString(), QString("half a sen"));
+    }
+
+    void dismissingItHereMovesOnAlsoWithACommentWritten()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseRow(s, "i1");
+        QTRY_VERIFY(shown(s, "itemText") && shown(s, "inboxDismiss"));
+        s.itemNamed("itemText")->setProperty("text", "not needed after all");
+        click(s, "inboxDismiss");
+        QTRY_VERIFY(chosenOf(s) != "i1" && !chosenOf(s).isEmpty());
+        QCOMPARE(s.controller.itemActions()->draft("i1"), QString("not needed after all")); // kept with its item
+    }
+
+    void anItemThatChangedWhileSeveralWerePickedComesBackWithItsActions()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseRow(s, "i1");
+        QTRY_VERIFY(shown(s, "itemText"));
+        inboxPageOf(s)->setProperty("picked", QStringList{"i1", "i2"});
+        QTRY_VERIFY(!shown(s, "itemText"));
+        s.daemon.inbox["i1"].title = "Move dev Mongo, now with a date";
+        changedElsewhere(s);
+        QTRY_COMPARE(s.controller.inboxItem("i1").value("title").toString(), QString("Move dev Mongo, now with a date"));
+        inboxPageOf(s)->setProperty("picked", QStringList{});
+        QTRY_VERIFY(shown(s, "itemText") && shown(s, "itemAction_status"));
+    }
 };
 
 int main(int argc, char **argv)

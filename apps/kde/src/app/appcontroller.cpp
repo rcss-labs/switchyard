@@ -99,6 +99,11 @@ AppController::AppController(QObject *parent)
     m_inboxFiltered.setSourceModel(&m_inbox);
     m_inboxFiltered.setSearchRoles({"title", "externalId", "status"});
     m_inboxFiltered.setFilters({{"dismissed", false}});
+    m_inboxFiltered.setExempt([this](const QString &id, const QString &role) {
+        if (id != m_heldItem) return false;
+        if (role == QLatin1String("seen")) return true;
+        return role == QLatin1String("dismissed") && !m_putAway.contains(id) && !m_itemActions.draft(id).trimmed().isEmpty();
+    });
 
     m_appVersion = QCoreApplication::applicationVersion();
     m_executablePath = installedExecutablePath(QCoreApplication::applicationFilePath());
@@ -835,8 +840,19 @@ QVariantMap AppController::inboxItem(const QString &id) const
             {"changes", i->changes}, {"updatedAt", i->updatedAt}};
 }
 
+void AppController::holdInboxItem(const QString &id)
+{
+    if (id == m_heldItem) return;
+    const bool before = !m_heldItem.isEmpty();
+    m_heldItem = id;
+    m_putAway.remove(id);
+    // Later: this is called while the list tells of a change of its rows.
+    if (before) QMetaObject::invokeMethod(&m_inboxFiltered, &ListFilterModel::refilter, Qt::QueuedConnection);
+}
+
 void AppController::setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed)
 {
+    m_heldItem.clear(); // what the owner filters out goes
     QVariantMap f;
     if (!showDismissed) f.insert("dismissed", false);
     if (!source.isEmpty()) f.insert("source", source);

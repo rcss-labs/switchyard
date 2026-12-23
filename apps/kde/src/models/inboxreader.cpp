@@ -274,6 +274,9 @@ void InboxReader::setOnScreen(bool onScreen)
 {
     if (onScreen == m_onScreen) return;
     m_onScreen = onScreen;
+    // A change that came while nobody looked dropped what was read: without it there are no actions and no comment.
+    const auto item = m_inbox->find(m_id);
+    if (onScreen && item && item->seen && !m_read.contains(m_id) && !m_loading.contains(m_id) && !m_errors.contains(m_id)) read(m_id);
     startDwell();
 }
 

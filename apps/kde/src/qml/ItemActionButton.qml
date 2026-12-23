@@ -17,7 +17,10 @@ QQC2.Button {
     onClicked: {
         if (doing.input === "choice") choices.popup(button, 0, button.height)
         else if (doing.input === "person") people.open()
-        else app.itemActions.act(item.id, doing.id)
+        else {
+            if (doing.id === "done") app.putAway([item.id]) // it puts the item away
+            app.itemActions.act(item.id, doing.id)
+        }
     }
 
     QQC2.Menu {
