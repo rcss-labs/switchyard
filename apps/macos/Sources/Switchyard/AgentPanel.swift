@@ -51,8 +51,8 @@ struct AgentPanelOverlay: View {
         GeometryReader { area in
             ZStack(alignment: .trailing) {
                 if let panel = store.panel {
-                    PanelCard(session: session, panel: panel)
-                        .frame(width: AgentPanel.width(for: panel, available: area.size.width))
+                    PanelCard(session: session, panel: panel, available: area.size.width)
+                        .frame(width: AgentPanel.width(for: panel, available: area.size.width, filled: store.panelFilled))
                         .transition(.move(edge: .trailing))
                 }
             }
@@ -60,6 +60,7 @@ struct AgentPanelOverlay: View {
             // Sliding in, it comes out from behind the strip, and its shadow stays off the rows above.
             .clipped()
             .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: store.panel)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: store.panelFilled)
         }
     }
 }
@@ -69,12 +70,26 @@ private struct PanelCard: View {
     @Environment(\.colorScheme) private var colorScheme
     let session: Session
     let panel: AgentPanel
+    /// The width of the terminal area.
+    let available: CGFloat
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(panel.title).font(.headline).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 8)
+                // Only where there is something left to fill.
+                if panel == .workers, available > AgentPanel.width(for: panel, available: available) {
+                    let title = store.panelFilled ? "Back to the side" : "Fill the terminal area"
+                    Button { store.toggleFill() } label: {
+                        Image(systemName: store.panelFilled ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                            .font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                            .frame(width: 24, height: 24).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(title)
+                    .accessibilityLabel(title)
+                }
                 Button { store.closePanel() } label: {
                     Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
                         .frame(width: 24, height: 24).contentShape(Rectangle())
@@ -103,6 +118,7 @@ private struct PanelCard: View {
         case .diff: DiffTab(session: session)
         case .rules: RulesTab(session: session)
         case .info: InfoTab(session: session)
+        case .workers: WorkersTab(session: session)
         }
     }
 }
@@ -158,7 +174,7 @@ final class PanelEventView: NSView {
         guard let window, event.window === window, let panel = store.panel else { clickedInPanel = false; return false }
         if event.type == .leftMouseDown {
             let point = convert(event.locationInWindow, from: nil)
-            clickedInPanel = bounds.contains(point) && point.x >= bounds.maxX - AgentPanel.width(for: panel, available: bounds.width)
+            clickedInPanel = bounds.contains(point) && point.x >= bounds.maxX - AgentPanel.width(for: panel, available: bounds.width, filled: store.panelFilled)
             if clickedInPanel {
                 // Text and fields take the keyboard themselves; elsewhere in the panel it would stay in the terminal.
                 DispatchQueue.main.async { [weak self] in
@@ -179,7 +195,8 @@ final class PanelEventView: NSView {
         // Escape in the terminal is the agent's.
         guard event.keyCode == 53, event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
               clickedInPanel, window.attachedSheet == nil, !(window.firstResponder is GhosttyTerminalView) else { return false }
-        store.closePanel()
+        // The details of a box close first.
+        if panel == .workers, store.workers.selected != nil { store.workers.select(nil) } else { store.closePanel() }
         return true
     }
 }

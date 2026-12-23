@@ -37,6 +37,17 @@ enum Snapshotter {
                 Step(name: "agent-rules") { store.open(agent: "s1", panel: .rules) },
                 Step(name: "agent-info") { store.open(agent: "s1", panel: .info) },
                 Step(name: "agent-brief") { store.open(agent: "s1", panel: .brief) },
+                // The workers of one agent: five boxes and more, a box's details, filled, alone, many, folded, not understood.
+                Step(name: "agent-workers") { store.open(agent: "s1", panel: .workers) },
+                Step(name: "agent-workers-details") { store.workers.select("a1") },
+                Step(name: "agent-workers-filled") { store.workers.select(nil); store.toggleFill() },
+                Step(name: "agent-workers-alone") { store.open(agent: "s4", panel: .workers) },
+                Step(name: "agent-workers-many") { store.open(agent: "s3", panel: .workers) },
+                Step(name: "agent-workers-many-details") { store.workers.select("w3") },
+                Step(name: "agent-workers-many-filled") { store.workers.select(nil); store.toggleFill() },
+                Step(name: "agent-workers-folded") { store.open(agent: "s5", panel: .workers) },
+                Step(name: "agent-workers-thousand") { store.open(agent: "s15", panel: .workers) },
+                Step(name: "agent-workers-unsupported") { store.open(agent: "s2", panel: .workers) },
                 Step(name: "scratch-terminal") { store.open(agent: "s4") },
                 Step(name: "failed-agent") { store.open(agent: "s7") },
                 // An agent without a terminal: the card stays usable beside an open panel.
@@ -185,11 +196,19 @@ enum Snapshotter {
         func size() -> String { "frame \(view.convert(view.bounds, to: nil)), \(view.grid.columns)x\(view.grid.rows) characters" }
         let closed = size()
         var out = "closed: \(closed)\n"
-        for panel in AgentPanel.allCases.map(Optional.some) + [nil] {
-            if let panel { store.open(agent: "s1", panel: panel) } else { store.closePanel() }
+        func check(_ name: String) async {
             try? await Task.sleep(for: .milliseconds(700))
-            out += "\(size() == closed ? "PASS" : "FAIL") \(panel?.rawValue ?? "closed again"): \(size())\n"
+            out += "\(size() == closed ? "PASS" : "FAIL") \(name): \(size())\n"
         }
+        for panel in AgentPanel.allCases {
+            store.open(agent: "s1", panel: panel)
+            await check(panel.rawValue)
+        }
+        store.open(agent: "s1", panel: .workers)
+        store.toggleFill()
+        await check("workers filled")
+        store.closePanel()
+        await check("closed again")
         try? out.write(toFile: "\(dir)/panel-check.txt", atomically: true, encoding: .utf8)
     }
 

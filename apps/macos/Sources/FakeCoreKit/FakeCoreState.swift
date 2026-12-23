@@ -23,6 +23,10 @@ public final class FakeCoreState: @unchecked Sendable {
     public var extensionsEnabled = true
     /// false: `sessions.remove` answers "method not found", as an older Core does.
     public var removeEnabled = true
+    /// false: `sessions.workers` answers "method not found", as an older Core does.
+    public var workersEnabled = true
+    /// The times of the made-up workers count from here, so that an answer asked again is the same.
+    private let workersEpoch = Date()
     /// Agents whose process is still alive: `sessions.remove` keeps them.
     public var liveAgentIds: Set<String> = []
     /// false: workspace.suggest answers "method not found", as an older Core does.
@@ -314,6 +318,15 @@ public final class FakeCoreState: @unchecked Sendable {
             // Like the real Core: a scratch folder diffs against git's empty tree, a repo against its base branch.
             let scratch = (try? find(try str("id")))?.workspaceKind == .scratch
             return ["base": scratch ? "4b825dc642cb6eb9a060e54bf8d69288fbee4904" : "main", "patch": .string(Self.samplePatch)]
+        case "sessions.workers", "sessions.worker":
+            guard workersEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
+            let s = try find(try str("id"))
+            let answer = WorkersSampleData.answer(session: s.id, state: s.state, started: s.createdAt, now: workersEpoch)
+            if method == "sessions.workers" { return try enc(answer) }
+            let wanted = try str("worker")
+            // Like Core: a worker that is not there has no task and no steps.
+            guard let worker = answer.workers.first(where: { $0.id == wanted }) else { return try enc(WorkerDetail(task: nil, steps: [])) }
+            return try enc(WorkersSampleData.detail(worker: worker, now: workersEpoch))
         case "sessions.rules":
             let s = try find(try str("id"))
             return try enc([
