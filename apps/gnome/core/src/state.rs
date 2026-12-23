@@ -191,6 +191,10 @@ pub struct AppState {
     pub project_colors: BTreeMap<String, ProjectColor>,
     /// What Core said last about the pull request of each agent (`pulls.*`).
     pub pulls: BTreeMap<String, PullView>,
+    /// Counts the changes that did not come as the answer to a question, so that an answer asked
+    /// before one is dropped.
+    pub(crate) pull_versions: BTreeMap<String, u64>,
+    pub(crate) search_version: u64,
     /// How the search index is doing, once Core has said.
     pub search_status: Option<SearchStatus>,
 }
@@ -247,6 +251,8 @@ impl Default for AppState {
             projects_supported: false,
             project_colors: BTreeMap::new(),
             pulls: BTreeMap::new(),
+            pull_versions: BTreeMap::new(),
+            search_version: 0,
             search_status: None,
         }
     }
@@ -424,7 +430,27 @@ impl AppState {
     }
 
     /// An answer of `pulls.*` or the event: kept unless what is shown was read later.
+    /// What an event or a change made here says.
     pub fn take_pull(&mut self, view: PullView) {
+        *self
+            .pull_versions
+            .entry(view.session_id.clone())
+            .or_default() += 1;
+        self.put_pull(view);
+    }
+
+    pub fn pull_version(&self, id: &str) -> u64 {
+        self.pull_versions.get(id).copied().unwrap_or_default()
+    }
+
+    /// The answer of a `pulls.get` that was sent at version `asked`.
+    pub fn take_pull_answer(&mut self, view: PullView, asked: u64) {
+        if self.pull_version(&view.session_id) == asked {
+            self.put_pull(view);
+        }
+    }
+
+    fn put_pull(&mut self, view: PullView) {
         if crate::pulls::replaces(self.pulls.get(&view.session_id), &view) {
             self.pulls.insert(view.session_id.clone(), view);
         }
@@ -432,12 +458,26 @@ impl AppState {
 
     /// Only `search.status` lists the projects; the others keep the ones that are known.
     pub fn take_search_status(&mut self, mut status: SearchStatus) {
+        self.search_version += 1;
         if status.projects.is_empty() {
             if let Some(before) = &mut self.search_status {
                 status.projects = std::mem::take(&mut before.projects);
             }
         }
         self.search_status = Some(status);
+    }
+
+    pub fn search_version(&self) -> u64 {
+        self.search_version
+    }
+
+    /// The answer of a `search.status` that was sent at version `asked`: when the index has said
+    /// more since, only its projects count.
+    pub fn take_search_answer(&mut self, status: SearchStatus, asked: u64) {
+        match &mut self.search_status {
+            Some(shown) if asked != self.search_version => shown.projects = status.projects,
+            _ => self.take_search_status(status),
+        }
     }
 
     /// Applies a pushed event. Returns a notification when the event deserves one.

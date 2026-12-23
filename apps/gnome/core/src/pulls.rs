@@ -25,11 +25,7 @@ pub fn supported(state: &AppState) -> bool {
 /// Whether the strip of this agent has "Pull request".
 pub fn offered(state: &AppState, session: &Session) -> bool {
     // What Core says now counts: "Stop following" answers with none.
-    supported(state)
-        && match state.pulls.get(&session.id) {
-            Some(view) if view.pull.is_some() => true,
-            _ => session.pr_url.is_some(),
-        }
+    supported(state) && session.pr_url.is_some()
 }
 
 /// False for an answer that was read before what is shown.
@@ -73,6 +69,23 @@ pub fn needs_owner(pull: &PullRequest) -> bool {
     .any(|kind| still_so(kind, pull))
 }
 
+/// Whether the strip is marked. Before the pull request was read here, the agent says what Core
+/// last saw.
+pub fn waits(session: &Session, view: Option<&PullView>) -> bool {
+    match view.and_then(|v| v.pull.as_ref()) {
+        Some(pull) => needs_owner(pull),
+        None => session.pull_needs_you,
+    }
+}
+
+/// A single line of outside text: a label of megabytes would freeze the app.
+pub fn cut(text: &str, most: usize) -> std::borrow::Cow<'_, str> {
+    match text.char_indices().nth(most) {
+        Some((at, _)) => format!("{}…", &text[..at]).into(),
+        None => text.into(),
+    }
+}
+
 /// What a notification of this kind says is still so.
 pub fn still_so(kind: NoticeKind, pull: &PullRequest) -> bool {
     let open = matches!(pull.state, PullState::Open | PullState::Draft);
@@ -80,7 +93,9 @@ pub fn still_so(kind: NoticeKind, pull: &PullRequest) -> bool {
         NoticeKind::PullRequestChecks => {
             open && pull.checks.iter().any(|c| c.state == CheckState::Failed)
         }
-        NoticeKind::PullRequestReview => open && !pull.threads.is_empty(),
+        NoticeKind::PullRequestReview => {
+            open && (!pull.threads.is_empty() || pull.changes_requested)
+        }
         NoticeKind::PullRequestReady => {
             pull.state == PullState::Open && pull.merge_state == Some(MergeState::Ready)
         }
@@ -96,6 +111,8 @@ pub fn chip(pull: &PullRequest) -> Option<(String, &'static str)> {
         PullState::Merged => chip("Merged", "good"),
         PullState::Closed => chip("Closed", "neutral"),
         PullState::Draft => chip("Draft", "neutral"),
+        // Said before what GitHub says of merging: it is what the owner has to do.
+        PullState::Open if pull.changes_requested => chip("Changes requested", "attention"),
         PullState::Open => match pull.merge_state? {
             MergeState::Ready => chip("Ready to merge", "good"),
             MergeState::Conflicts => chip("Conflicts", "bad"),
@@ -311,8 +328,9 @@ mod tests {
         assert!(offered(&state, &s));
         s.pr_url = None;
         assert!(!offered(&state, &s));
+        // Core keeps the address with the agent: what was read before does not count without it.
         state.pulls.insert(s.id.clone(), sample_pull(&s.id, false));
-        assert!(offered(&state, &s));
+        assert!(!offered(&state, &s));
     }
 
     #[test]
@@ -486,5 +504,49 @@ mod tests {
         panels.logs.insert("k".into(), Log::Failed("no".into()));
         panels.open.remove("k");
         assert!(panels.toggle_log("k"), "a failed read is tried again");
+    }
+
+    #[test]
+    fn changes_asked_for_are_said_and_waited_for() {
+        let mut pull = sample_pull("a", false).pull.unwrap();
+        pull.merge_state = Some(MergeState::Blocked);
+        assert!(!needs_owner(&pull));
+        pull.changes_requested = true;
+        assert!(needs_owner(&pull) && still_so(NoticeKind::PullRequestReview, &pull));
+        assert_eq!(chip(&pull).unwrap().0, "Changes requested");
+    }
+
+    #[test]
+    fn before_it_is_read_here_the_agent_says_whether_it_waits() {
+        let mut s = session(SessionState::Running, None);
+        assert!(!waits(&s, None));
+        s.pull_needs_you = true;
+        assert!(waits(&s, None));
+        let mut quiet = sample_pull("a", false);
+        quiet.pull.as_mut().unwrap().merge_state = Some(MergeState::Blocked);
+        assert!(!waits(&s, Some(&quiet)), "what was read here is newer");
+    }
+
+    #[test]
+    fn an_answer_older_than_a_change_is_dropped() {
+        let mut state = AppState::default();
+        let asked = state.pull_version("a");
+        let mut none = sample_pull("a", true);
+        none.pull = None;
+        state.take_pull(none);
+        state.take_pull_answer(sample_pull("a", true), asked);
+        assert!(
+            state.pulls["a"].pull.is_none(),
+            "stopped since it was asked"
+        );
+        let asked = state.pull_version("a");
+        state.take_pull_answer(sample_pull("a", true), asked);
+        assert!(state.pulls["a"].pull.is_some());
+    }
+
+    #[test]
+    fn a_single_line_from_outside_is_cut() {
+        assert_eq!(cut("short", 10), "short");
+        assert_eq!(cut(&"é".repeat(5000), 10), format!("{}…", "é".repeat(10)));
     }
 }

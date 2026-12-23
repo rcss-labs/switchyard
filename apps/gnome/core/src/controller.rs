@@ -1230,6 +1230,15 @@ impl Controller {
             .or_else(|| params.get("id"))
             .and_then(Value::as_str)
             .map(str::to_string);
+        // What was known when the question left, to drop an answer that a change has overtaken.
+        let asked = {
+            let state = self.inner.state.lock().unwrap();
+            match method {
+                method::PULLS_GET => key.as_deref().map_or(0, |id| state.pull_version(id)),
+                method::SEARCH_STATUS => state.search_version(),
+                _ => 0,
+            }
+        };
         let limit = match method {
             method::SESSIONS_ANSWER => Some(*self.inner.answer_timeout.lock().unwrap()),
             // Sent to GitHub once: without an answer the owner is told to look, not left waiting.
@@ -1240,7 +1249,7 @@ impl Controller {
         };
         let done = move |result: RpcResult<Value>| {
             if let Ok(value) = &result {
-                this.apply_result(&method_name, key.as_deref(), value);
+                this.apply_result(&method_name, key.as_deref(), asked, value);
                 // The sources in the settings decide what Core lists.
                 if method_name == method::SETTINGS_SAVE {
                     this.load_inbox();
@@ -1257,7 +1266,7 @@ impl Controller {
     }
 
     /// Keeps the local lists in step with what Core just confirmed, without waiting for an event.
-    fn apply_result(&self, method_name: &str, key: Option<&str>, value: &Value) {
+    fn apply_result(&self, method_name: &str, key: Option<&str>, asked: u64, value: &Value) {
         use method::*;
         let decode = |v: &Value| v.clone();
         self.update(|s| match method_name {
@@ -1267,12 +1276,22 @@ impl Controller {
                     s.agents.insert(session.id.clone(), session);
                 }
             }
-            PULLS_GET | PULLS_SET_URL | PULLS_READY | PULLS_MERGE => {
+            PULLS_GET => {
+                if let Ok(view) = serde_json::from_value::<PullView>(decode(value)) {
+                    s.take_pull_answer(view, asked);
+                }
+            }
+            PULLS_SET_URL | PULLS_READY | PULLS_MERGE => {
                 if let Ok(view) = serde_json::from_value::<PullView>(decode(value)) {
                     s.take_pull(view);
                 }
             }
-            SEARCH_STATUS | SEARCH_REBUILD => {
+            SEARCH_STATUS => {
+                if let Ok(status) = serde_json::from_value::<SearchStatus>(decode(value)) {
+                    s.take_search_answer(status, asked);
+                }
+            }
+            SEARCH_REBUILD => {
                 if let Ok(status) = serde_json::from_value::<SearchStatus>(decode(value)) {
                     s.take_search_status(status);
                 }

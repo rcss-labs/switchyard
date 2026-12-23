@@ -510,6 +510,11 @@ impl MainWindow {
             }
             JumpAction::Questions => self.command(UiCommand::OpenQuestions),
             JumpAction::RefreshInbox => self.inbox.check_sources(),
+            JumpAction::SearchOldWork => {
+                // The list, not a conversation that was left open.
+                self.search.back();
+                self.command(UiCommand::OpenSearch);
+            }
             JumpAction::CheckUpdates => crate::updates::check_now(&self.ctx, || {}),
             JumpAction::Finish(id) => {
                 let state = self.ctx.controller.snapshot();

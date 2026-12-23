@@ -298,7 +298,6 @@ fn merge_ready_follow_and_stop() {
             .as_ref()
             .is_some_and(|p| p.url.ends_with("/pull/7"))
     });
-    set_session(&page, |s| s.pr_url = None);
     page.click("sy-pull-stop");
     until(&page, "it to be forgotten", || {
         !named(&page.root(), "sy-panel-pull").is_visible() && !page.card().is_mapped()
@@ -323,11 +322,19 @@ fn a_thousand_of_each_draw_quickly() {
         let id = data.sessions[0].id.clone();
         let view = data.pulls.as_mut().unwrap().views.get_mut(&id).unwrap();
         let pull = view.pull.as_mut().unwrap();
-        let (check, thread) = (pull.checks[0].clone(), pull.threads[0].clone());
+        let check = pull.checks[0].clone();
+        let thread = ReviewThread {
+            comments: pull.threads[0].comments.clone(),
+            ..pull.threads[0].clone()
+        };
+        // And names without end, and one comment thread that is very long.
+        pull.title = format!("Send large files in parts {}", "t".repeat(200_000));
+        pull.threads[0].comments = vec![pull.threads[0].comments[0].clone(); 500];
+        let many = pull.threads[0].clone();
         pull.checks = (0..1000)
             .map(|n| PullCheck {
                 id: format!("c{n}"),
-                name: format!("Check {n}"),
+                name: format!("Check {n} {}", "n".repeat(if n < 3 { 200_000 } else { 0 })),
                 text: "It **failed**".into(),
                 ..check.clone()
             })
@@ -339,6 +346,7 @@ fn a_thousand_of_each_draw_quickly() {
                 ..thread.clone()
             })
             .collect();
+        pull.threads[0].comments = many.comments;
     });
     until(&page, "the strip", || {
         named(&page.root(), "sy-panel-pull").is_visible()
@@ -356,6 +364,13 @@ fn a_thousand_of_each_draw_quickly() {
     })
     .len();
     assert!(rows > 0 && rows < 400, "rows are made on demand: {rows}");
+    let longest = texts(&page).iter().map(|t| t.len()).max().unwrap();
+    assert!(longest < 2_000, "single lines are cut: {longest}");
+    let comments = texts(&page)
+        .iter()
+        .filter(|t| t.starts_with("dana-levi"))
+        .count();
+    assert!(comments <= 40, "a long thread comes in parts: {comments}");
     page.close();
 }
 
@@ -369,6 +384,126 @@ impl Sink for Desktop {
     fn withdraw(&self, id: &str) {
         self.0.borrow_mut().retain(|(at, _)| at != id);
     }
+}
+
+/// What comes later takes nothing away from what is being typed, and a pull request that waits is
+/// marked before it was ever read here.
+fn what_arrives_later_leaves_an_open_field_alone() {
+    let page = page(true, |data| {
+        data.sessions[0].pr_url = None;
+        data.sessions[0].pull_needs_you = true;
+        data.pulls = Some(FakePulls::default());
+    });
+    page.click("sy-panel-info");
+    let field = || {
+        named(&page.root(), "sy-info-pull")
+            .downcast::<adw::EntryRow>()
+            .unwrap()
+    };
+    field().set_text("https://github.com/acme/shop");
+    set_session(&page, |s| s.usage.input_tokens += 1000);
+    pump_for(&page, Duration::from_millis(100));
+    assert_eq!(field().text(), "https://github.com/acme/shop");
+    field().set_text("");
+    set_session(&page, |s| {
+        s.pr_url = Some("https://github.com/acme/shop-api/pull/415".into());
+    });
+    until(&page, "the mark from the agent", || {
+        named(&page.root(), "sy-panel-pull").has_css_class("sy-needs-you")
+    });
+    assert_eq!(asked(&page, method::PULLS_GET), 0);
+    // None is known yet: the address field is open, and stays with what is in it.
+    page.click("sy-panel-pull");
+    until(&page, "the field", || {
+        says(&page, "No pull request is known")
+    });
+    let address = named(&page.root(), "sy-pull-address")
+        .downcast::<gtk::Entry>()
+        .unwrap();
+    address.set_text("https://github.com/acme/");
+    page._core
+        .push_event(&Event::PullRequestChanged(Box::new(sample_pull(
+            &page.id, true,
+        ))));
+    until(&page, "the pull request", || {
+        says(&page, "Send large files in parts")
+    });
+    assert!(address.is_mapped() && address.text() == "https://github.com/acme/");
+    page.close();
+}
+
+/// What belongs to one agent does not act on the next one: nothing is asked for the newly shown
+/// agent while the panel of the one before slides away, and a late answer moves nobody.
+fn another_agent_gets_nothing_of_the_one_before() {
+    let page = page(true, |data| {
+        let s = &mut data.sessions[1];
+        s.pr_url = Some("https://github.com/acme/shop-api/pull/7".into());
+        let other = s.id.clone();
+        let views = &mut data.pulls.as_mut().unwrap().views;
+        views.insert(other.clone(), sample_pull(&other, true));
+    });
+    let other = page._core.data().sessions[1].id.clone();
+    let select = |id: &str| {
+        page.view.select(id, None, &page.controller.snapshot());
+        pump_until_idle();
+    };
+    open(&page);
+    named(&page.root(), "sy-pull-follow")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    let settings = gtk::Settings::default().unwrap();
+    settings.set_gtk_enable_animations(true);
+    select(&other);
+    pump_for(&page, Duration::from_millis(500));
+    settings.set_gtk_enable_animations(false);
+    let asked_for = page._core.last_params(method::PULLS_GET).unwrap()["id"].clone();
+    assert_eq!(asked_for, page.id.as_str());
+    page.click("sy-panel-pull");
+    until(&page, "the other panel", || page.card().is_mapped());
+    assert!(
+        !there(&page, "sy-pull-address"),
+        "the field was opened for the other one"
+    );
+    page.close();
+
+    // The address is pasted, and the owner goes elsewhere before Core answers.
+    let page = self::page(false, |data| {
+        data.sessions[0].pr_url = None;
+        data.pulls = Some(FakePulls::default());
+        data.method_delays
+            .insert(method::PULLS_SET_URL.into(), Duration::from_millis(400));
+    });
+    let other = page._core.data().sessions[1].id.clone();
+    page.click("sy-panel-info");
+    let field = named(&page.root(), "sy-info-pull")
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    field.set_text("https://github.com/acme/shop-api/pull/9");
+    field.emit_by_name::<()>("apply", &[]);
+    page.view.select(&other, None, &page.controller.snapshot());
+    pump_until("the answer to be said", || {
+        page.view.refresh(&page.controller.snapshot());
+        page.said()
+            .iter()
+            .any(|t| t.starts_with("Following the pull request of "))
+    });
+    assert!(
+        !page.card().is_mapped(),
+        "no panel opened over another agent"
+    );
+    page.close();
+}
+
+/// An agent without an address has no pull request, whatever was read before.
+fn without_an_address_there_is_none() {
+    let page = page(true, |_| {});
+    open(&page);
+    set_session(&page, |s| s.pr_url = None);
+    until(&page, "the icon to go", || {
+        !named(&page.root(), "sy-panel-pull").is_visible()
+    });
+    page.close();
 }
 
 fn notifications_stay_until_opened_or_out_of_date() {
@@ -415,6 +550,9 @@ pub(crate) fn the_pull_request_panel() {
     assert_eq!(Panel::PullRequest.title(), "Pull request");
     notifications_stay_until_opened_or_out_of_date();
     it_is_asked_only_while_shown();
+    what_arrives_later_leaves_an_open_field_alone();
+    another_agent_gets_nothing_of_the_one_before();
+    without_an_address_there_is_none();
     a_log_opens_and_a_message_is_typed_only_into_an_empty_line();
     merge_ready_follow_and_stop();
     a_thousand_of_each_draw_quickly();

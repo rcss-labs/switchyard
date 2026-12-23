@@ -14,6 +14,7 @@ struct Rig {
     core: app_core::testing::FakeCore,
     controller: app_core::controller::Controller,
     page: Rc<SearchPage>,
+    ctx: Rc<crate::ctx::Ctx>,
     window: gtk::Window,
     _dir: tempfile::TempDir,
 }
@@ -24,7 +25,7 @@ fn rig(edit: impl FnOnce(&mut FakeData)) -> Rig {
         data.search = Some(FakeSearch::sample());
         edit(data);
     });
-    let page = SearchPage::new(ctx);
+    let page = SearchPage::new(ctx.clone());
     page.set_pause(Duration::from_millis(60));
     let window = gtk::Window::new();
     window.set_default_size(900, 650);
@@ -35,6 +36,7 @@ fn rig(edit: impl FnOnce(&mut FakeData)) -> Rig {
         core,
         controller,
         page,
+        ctx,
         window,
         _dir: dir,
     }
@@ -242,6 +244,26 @@ fn continues_or_says_why_not() {
     rig.close();
 }
 
+fn a_late_continue_moves_nobody() {
+    let rig = rig(|data| {
+        data.method_delays
+            .insert(method::SEARCH_CONTINUE.into(), Duration::from_millis(400));
+    });
+    rig.type_words("multipart");
+    rig.until("the hits", || rig.there("sy-search-continue-claude:aa1"));
+    rig.click("sy-search-continue-claude:aa1");
+    // To another page.
+    rig.page.root.set_visible(false);
+    rig.until("the answer to be said", || {
+        rig.ctx
+            .said
+            .borrow()
+            .iter()
+            .any(|t| t.ends_with("was continued."))
+    });
+    rig.close();
+}
+
 fn deleting_the_index_asks_and_searches_again_once() {
     let rig = rig(|_| {});
     rig.type_words("multipart");
@@ -307,5 +329,6 @@ pub(crate) fn search_old_work() {
     a_long_conversation_is_read_at_its_matches();
     results_keep_their_place_and_hebrew_reads_from_the_right();
     continues_or_says_why_not();
+    a_late_continue_moves_nobody();
     deleting_the_index_asks_and_searches_again_once();
 }

@@ -47,6 +47,7 @@ pub(crate) struct Page {
     pub(crate) view: Rc<AgentView>,
     pub(crate) terminals: Rc<Terminals>,
     window: gtk::Window,
+    ctx: Rc<crate::ctx::Ctx>,
     pub(crate) id: String,
     _dir: tempfile::TempDir,
 }
@@ -57,7 +58,7 @@ impl Page {
         let (core, controller, ctx, id) = rig_with_agent(dir.path(), edit);
         let terminals = Terminals::new(ctx.clone());
         let answering = crate::answering::Answering::new(ctx.clone(), terminals.clone());
-        let view = AgentView::new(ctx, answering);
+        let view = AgentView::new(ctx.clone(), answering);
         let window = gtk::Window::new();
         window.set_default_size(width, 700);
         window.set_child(Some(&view.root));
@@ -72,9 +73,15 @@ impl Page {
             view,
             terminals,
             window,
+            ctx,
             id,
             _dir: dir,
         }
+    }
+
+    /// The toasts so far.
+    pub(crate) fn said(&self) -> Vec<String> {
+        self.ctx.said.borrow().clone()
     }
 
     pub(crate) fn root(&self) -> gtk::Widget {

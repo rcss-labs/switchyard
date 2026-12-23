@@ -45,6 +45,7 @@ pub enum JumpAction {
     Questions,
     RefreshInbox,
     CheckUpdates,
+    SearchOldWork,
     Finish(String),
     /// The name of a settings page.
     Settings(String),
@@ -141,6 +142,9 @@ pub fn results(
                 );
             }
         }
+    }
+    if crate::search::supported(&state.capabilities) {
+        act("search", "Search old work", JumpAction::SearchOldWork);
     }
     act("updates", "Check for updates", JumpAction::CheckUpdates);
 

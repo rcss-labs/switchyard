@@ -99,6 +99,8 @@ pub struct Search {
     /// The index is being filled for the first time, or again after "Delete the index".
     filling: bool,
     status_seen: bool,
+    /// The agents that conversations were continued in here; an answer asked before knows none.
+    continued: std::collections::HashMap<String, String>,
 }
 
 impl Search {
@@ -108,6 +110,8 @@ impl Search {
         // What is still on its way is for other words.
         self.searching = false;
         self.problem = None;
+        // A conversation that is still on its way must not open over what is typed now.
+        self.opened += 1;
         if self.words.trim().is_empty() {
             self.results = None;
             return None;
@@ -150,6 +154,11 @@ impl Search {
                         .collect();
                     hits.extend(new);
                     found.hits = hits;
+                }
+                for hit in &mut found.hits {
+                    if let Some(session) = self.continued.get(&hit.key) {
+                        hit.session_id.get_or_insert_with(|| session.clone());
+                    }
                 }
                 self.results = Some(found);
                 self.results_for = ticket;
@@ -202,6 +211,10 @@ impl Search {
         self.chosen = at;
         self.shown = at;
         self.page += 1;
+        let mut view = view;
+        if let Some(session) = self.continued.get(&view.key) {
+            view.session_id.get_or_insert_with(|| session.clone());
+        }
         self.conversation = Some(view);
         Some(to)
     }
@@ -312,6 +325,7 @@ impl Search {
 
     /// An agent goes on with the conversation now.
     pub fn continued(&mut self, key: &str, session: &str) {
+        self.continued.insert(key.into(), session.into());
         for hit in self.results.iter_mut().flat_map(|r| &mut r.hits) {
             if hit.key == key {
                 hit.session_id = Some(session.into());
@@ -438,6 +452,47 @@ pub fn row_of(rows: &[Row], n: u32) -> Option<usize> {
     rows.iter()
         .position(|r| of(r) && marked(r))
         .or_else(|| rows.iter().position(of))
+}
+
+/// A line of at most `max` characters, with its first searched word in it.
+pub fn one_line(spans: &[TextSpan], max: usize) -> Vec<TextSpan> {
+    let chars = |s: &TextSpan| s.text.chars().count();
+    let found: usize = spans.iter().take_while(|s| !s.mark).map(chars).sum();
+    // Some words before it stay.
+    let has_mark = spans.iter().any(|s| s.mark);
+    let mut skip = if has_mark && found > max / 2 {
+        found - max / 4
+    } else {
+        0
+    };
+    let mut head = skip > 0;
+    let mut left = max;
+    let mut line: Vec<TextSpan> = vec![];
+    for span in spans {
+        let length = chars(span);
+        if skip >= length {
+            skip -= length;
+            continue;
+        }
+        let mut text: String = span.text.chars().skip(skip).take(left).collect();
+        let cut = length - skip > left;
+        left -= text.chars().count();
+        skip = 0;
+        if std::mem::take(&mut head) {
+            text.insert(0, '…');
+        }
+        if cut {
+            text.push('…');
+        }
+        line.push(TextSpan {
+            text,
+            mark: span.mark,
+        });
+        if cut || left == 0 {
+            break;
+        }
+    }
+    line
 }
 
 /// Pango markup of outside text with the searched words marked.
@@ -714,5 +769,75 @@ mod tests {
         assert!(marked.starts_with("&lt;b&gt;&amp; <span"), "{marked}");
         assert!(marked.contains("<b>&lt;i&gt;</b></span>"), "{marked}");
         assert!(!marked.contains('\0'));
+    }
+
+    #[test]
+    fn typing_on_drops_a_conversation_that_is_still_read() {
+        let mut search = Search::default();
+        let ticket = search.open();
+        search.words = "more".into();
+        search.changed();
+        assert_eq!(search.read(ticket, view(0, 3, &[1]), 1), None);
+        assert!(search.conversation().is_none());
+    }
+
+    #[test]
+    fn an_older_answer_does_not_forget_the_agent_that_has_it_now() {
+        let (mut search, ticket) = typed("a");
+        search.start(ticket);
+        search.continued("1", "agent-7");
+        search.answered(ticket, 0, Ok(found(&["1"], false)));
+        assert_eq!(
+            search.results().unwrap().hits[0].session_id.as_deref(),
+            Some("agent-7")
+        );
+        let ticket = search.open();
+        search.read(
+            ticket,
+            ConversationView {
+                key: "1".into(),
+                ..view(0, 3, &[1])
+            },
+            1,
+        );
+        assert_eq!(
+            search.conversation().unwrap().session_id.as_deref(),
+            Some("agent-7")
+        );
+    }
+
+    #[test]
+    fn a_very_long_line_of_a_hit_is_cut_around_the_word() {
+        let spans = [
+            span(&"x".repeat(100_000), false),
+            span("needle", true),
+            span(&"y".repeat(100_000), false),
+        ];
+        let line = one_line(&spans, 400);
+        let text: String = line.iter().map(|s| s.text.as_str()).collect();
+        assert!(
+            text.chars().count() <= 402 && text.starts_with('…'),
+            "{}",
+            text.len()
+        );
+        assert!(line.iter().any(|s| s.mark && s.text == "needle"));
+    }
+
+    #[test]
+    fn a_status_answer_older_than_an_event_keeps_only_its_projects() {
+        let mut state = crate::state::AppState::default();
+        let asked = state.search_version();
+        state.apply_event(switchyard_proto::Event::SearchIndexChanged(
+            SearchStatus::default(),
+        ));
+        let old = SearchStatus {
+            indexing: true,
+            projects: vec!["shop".into()],
+            ..SearchStatus::default()
+        };
+        state.take_search_answer(old, asked);
+        let shown = state.search_status.unwrap();
+        assert!(!shown.indexing);
+        assert_eq!(shown.projects, ["shop"]);
     }
 }

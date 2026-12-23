@@ -36,7 +36,7 @@ impl FakePulls {
         &mut self,
         method_name: &str,
         params: &Value,
-        sessions: &[Session],
+        sessions: &mut [Session],
         events: &mut Vec<Event>,
     ) -> Result<Value, (i64, String)> {
         if let Some(failure) = self.failure.take() {
@@ -97,6 +97,13 @@ impl FakePulls {
                 _ => return conflict("the pull request has another commit now"),
             },
             _ => return Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
+        }
+        // Core keeps the address with the agent.
+        if method_name == method::PULLS_SET_URL {
+            if let Some(session) = sessions.iter_mut().find(|s| s.id == id) {
+                session.pr_url = view.pull.as_ref().map(|p| p.url.clone());
+                events.push(Event::SessionChanged(session.clone()));
+            }
         }
         if method_name != method::PULLS_GET {
             if let Some(pull) = &mut view.pull {

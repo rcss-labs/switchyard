@@ -6,6 +6,7 @@ use crate::ctx::{Ctx, UiCommand};
 use crate::util::*;
 use adw::prelude::*;
 use app_core::markdown::is_rtl;
+use app_core::pulls::cut;
 use app_core::search::{self, Period, Row, Search, Step};
 use app_core::state::AppState;
 use app_core::viewmodel::agent_kind_label;
@@ -70,6 +71,7 @@ fn button(name: &str, label: &str) -> gtk::Button {
 
 /// Text from outside, wrapped, from the side its own letters start.
 fn text(value: &str, css: &[&str]) -> gtk::Label {
+    let value = &cut(value, 1_200);
     let label = label(value);
     label.set_wrap(true);
     label.set_wrap_mode(pango::WrapMode::WordChar);
@@ -632,7 +634,7 @@ impl SearchPage {
     fn card(self: &Rc<Self>, hit: &SearchHit) -> gtk::Box {
         let card = gtk::Box::new(gtk::Orientation::Vertical, 6);
         card.add_css_class("sy-hit");
-        card.append(&text(&hit.title, &["heading"]));
+        card.append(&text(&cut(&hit.title, 300), &["heading"]));
         card.append(&text(
             &format!(
                 "{} · {} · {}",
@@ -643,7 +645,7 @@ impl SearchPage {
             &["dim-label", "caption"],
         ));
         for line in &hit.lines {
-            let label = marked(line, &[]);
+            let label = marked(&search::one_line(line, 400), &[]);
             label.set_lines(2);
             label.set_ellipsize(pango::EllipsizeMode::End);
             card.append(&label);
@@ -740,6 +742,7 @@ impl SearchPage {
         self.draw();
         let weak = Rc::downgrade(self);
         let key = key.to_string();
+        let asked_at = self.spot();
         self.ctx.call::<Session>(
             method::SEARCH_CONTINUE,
             json!({"key": key, "folder": folder}),
@@ -749,7 +752,13 @@ impl SearchPage {
                 match answer {
                     Ok(session) => {
                         this.model.borrow_mut().continued(&key, &session.id);
-                        this.ctx.command(UiCommand::OpenAgent(session.id, None));
+                        // The owner may be elsewhere by now: they are told, not taken there.
+                        if this.root.is_mapped() && this.spot() == asked_at {
+                            this.ctx.command(UiCommand::OpenAgent(session.id, None));
+                        } else {
+                            this.ctx
+                                .toast(&format!("{} was continued.", cut(&session.name, 100)));
+                        }
                     }
                     Err(e) => {
                         *this.refused.borrow_mut() = Some(why(&e));
@@ -759,6 +768,12 @@ impl SearchPage {
                 this.draw();
             },
         );
+    }
+
+    /// The list, or the conversation that is read.
+    fn spot(&self) -> (Option<glib::GString>, Option<String>) {
+        let reading = self.model.borrow().conversation().map(|v| v.key.clone());
+        (self.root.visible_child_name(), reading)
     }
 
     /// An agent may have the conversation by now: what is shown is read again.
@@ -820,7 +835,7 @@ impl SearchPage {
         );
     }
 
-    fn back(self: &Rc<Self>) {
+    pub fn back(self: &Rc<Self>) {
         self.model.borrow_mut().close();
         self.refused.borrow_mut().take();
         self.root.set_visible_child_name("list");
@@ -963,7 +978,8 @@ impl SearchPage {
             &view.folder,
         );
         self.head.append(&top);
-        self.head.append(&text(&view.title, &["title-4"]));
+        self.head
+            .append(&text(&cut(&view.title, 300), &["title-4"]));
         let folder = dim_label(&format!(
             "{} · {}",
             agent_kind_label(view.agent),

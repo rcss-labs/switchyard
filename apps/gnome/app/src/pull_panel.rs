@@ -96,6 +96,8 @@ pub struct PullPane {
     epoch: Cell<u64>,
     generation: Cell<u64>,
     interval: Cell<Duration>,
+    /// The panel is the open one. A panel that slides away is still on screen, but not open.
+    open: Cell<bool>,
     confirmation: RefCell<Option<adw::AlertDialog>>,
     on_close: RefCell<Option<Box<dyn Fn()>>>,
 }
@@ -107,8 +109,14 @@ fn button(name: &str, label: &str) -> gtk::Button {
     button
 }
 
+/// Names and headings are cut at this many characters.
+const LINE: usize = 300;
+/// Comments of one thread that are shown at once.
+const COMMENTS: usize = 20;
+
 /// Text from outside, wrapped and selectable, from the side its own letters start.
 fn text(value: &str, css: &[&str]) -> gtk::Label {
+    let value = &pulls::cut(value, LINE * 4);
     let label = label(value);
     label.set_wrap(true);
     label.set_wrap_mode(pango::WrapMode::WordChar);
@@ -137,7 +145,19 @@ fn warning(value: &str) -> gtk::Box {
 
 /// Markdown of outside text whose links are only words.
 fn without_links(markdown: &str) -> gtk::Box {
-    fn strip(widget: &gtk::Widget) {
+    fn strip(widget: &gtk::Widget, root: &gtk::Box) {
+        // A later part of a long text is added by its button, after the button's own handler.
+        if let Some(more) = widget
+            .downcast_ref::<gtk::Button>()
+            .filter(|b| b.widget_name() == "sy-md-more")
+        {
+            let root = root.downgrade();
+            more.connect_clicked(move |_| {
+                if let Some(root) = root.upgrade() {
+                    strip(root.upcast_ref(), &root);
+                }
+            });
+        }
         if let Some(label) = widget.downcast_ref::<gtk::Label>() {
             if label.uses_markup() {
                 label.set_markup(&pulls::without_links(&label.label()));
@@ -145,12 +165,12 @@ fn without_links(markdown: &str) -> gtk::Box {
         }
         let mut child = widget.first_child();
         while let Some(widget) = child {
-            strip(&widget);
+            strip(&widget, root);
             child = widget.next_sibling();
         }
     }
     let view = crate::markdown_view::view(markdown);
-    strip(view.upcast_ref());
+    strip(view.upcast_ref(), &view);
     view
 }
 
@@ -246,6 +266,7 @@ impl PullPane {
             epoch: Cell::new(0),
             generation: Cell::new(0),
             interval: Cell::new(INTERVAL),
+            open: Cell::new(false),
             confirmation: RefCell::default(),
             on_close: RefCell::default(),
         });
@@ -302,7 +323,7 @@ impl PullPane {
         // On screen is when Core is asked: a closed panel or another page is not.
         let weak = Rc::downgrade(&this);
         this.root.connect_map(move |_| {
-            if let Some(this) = weak.upgrade() {
+            if let Some(this) = weak.upgrade().filter(|p| p.open.get()) {
                 this.watch();
             }
         });
@@ -313,6 +334,17 @@ impl PullPane {
             }
         });
         this
+    }
+
+    pub fn set_open(self: &Rc<Self>, open: bool) {
+        if self.open.replace(open) == open {
+            return;
+        }
+        if !open {
+            self.generation.set(self.generation.get() + 1);
+        } else if self.root.is_mapped() {
+            self.watch();
+        }
     }
 
     /// What closes the panel of the agent page.
@@ -357,7 +389,7 @@ impl PullPane {
         self.follow.set_visible(false);
         self.address.set_text("");
         self.render();
-        if self.root.is_mapped() {
+        if self.open.get() && self.root.is_mapped() {
             self.watch();
         }
     }
@@ -412,7 +444,11 @@ impl PullPane {
         let Some(id) = self.id() else { return };
         let controller = &self.ctx.controller;
         let session = controller.agent(&id);
-        let view = controller.pull_view(&id);
+        let addressed = session.as_ref().is_some_and(|s| s.pr_url.is_some());
+        let view = controller.pull_view(&id).map(|mut view| {
+            view.pull = view.pull.filter(|_| addressed);
+            view
+        });
         self.settle(&id, session.as_ref());
 
         let mut rows = vec![];
@@ -553,11 +589,12 @@ impl PullPane {
             None => self.follow.set_visible(true),
             Some(pull) => {
                 // It was shown because there was nothing; now there is.
-                if self
-                    .footer
-                    .borrow()
-                    .as_ref()
-                    .is_some_and(|f| f.pull.is_none())
+                if self.address.text().is_empty()
+                    && self
+                        .footer
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|f| f.pull.is_none())
                 {
                     self.follow.set_visible(false);
                 }
@@ -1020,8 +1057,11 @@ impl PullPane {
                     top.append(&chip(words, &format!("sy-tone-{tone}")));
                 }
                 holder.append(&top);
-                holder.append(&text(title, &["title-4"]));
-                holder.append(&text(branches, &["dim-label", "sy-mono", "caption"]));
+                holder.append(&text(&pulls::cut(title, LINE), &["title-4"]));
+                holder.append(&text(
+                    &pulls::cut(branches, LINE),
+                    &["dim-label", "sy-mono", "caption"],
+                ));
             }
             Row::Warning(why) => holder.append(&warning(why)),
             Row::Section(title, count) => {
@@ -1063,7 +1103,7 @@ impl PullPane {
                 }
             },
             Row::Path(path) => {
-                let name = text(path, &["sy-mono", "caption-heading"]);
+                let name = text(&pulls::cut(path, LINE), &["sy-mono", "caption-heading"]);
                 name.set_margin_top(4);
                 holder.append(&name);
             }
@@ -1075,7 +1115,10 @@ impl PullPane {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let failed = check.state == CheckState::Failed;
         if failed {
-            row.append(&self.mark(&check.id, &format!("Select {}", check.name)));
+            row.append(&self.mark(
+                &check.id,
+                &format!("Select {}", pulls::cut(&check.name, LINE)),
+            ));
         }
         let (icon, css) = match check.state {
             CheckState::Failed => ("dialog-error-symbolic", "error"),
@@ -1087,7 +1130,7 @@ impl PullPane {
         let icon = gtk::Image::from_icon_name(icon);
         icon.add_css_class(css);
         row.append(&icon);
-        let name = label(&check.name);
+        let name = label(&pulls::cut(&check.name, LINE));
         name.set_ellipsize(pango::EllipsizeMode::End);
         if failed {
             name.add_css_class("heading");
@@ -1131,7 +1174,7 @@ impl PullPane {
         let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         top.append(&self.mark(
             &thread.id,
-            &format!("Select the comment on {}", thread.path),
+            &format!("Select the comment on {}", pulls::cut(&thread.path, LINE)),
         ));
         let at = match thread.line {
             Some(line) => format!("Line {line}"),
@@ -1152,21 +1195,36 @@ impl PullPane {
             top.append(&open);
         }
         card.append(&top);
-        for comment in &thread.comments {
-            let by = match comment.at {
-                Some(at) => format!(
-                    "{} · {}",
-                    comment.author,
-                    app_core::viewmodel::relative_time(at, Utc::now())
-                ),
-                None => comment.author.clone(),
-            };
-            card.append(&text(&by, &["dim-label", "caption"]));
-            card.append(&without_links(&comment.body));
-        }
+        let comments = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        let (all, holder_of) = (thread.comments.clone(), comments.downgrade());
+        crate::markdown_view::in_parts(&comments, all.len(), move |from| {
+            let end = all.len().min(from + COMMENTS);
+            if let Some(holder) = holder_of.upgrade() {
+                for comment in &all[from..end] {
+                    crate::markdown_view::append_part(&holder, &comment_view(comment));
+                }
+            }
+            end
+        });
+        card.append(&comments);
         card.append(&self.send_one(None, Some(&thread.id), busy));
         holder.append(&card);
     }
+}
+
+fn comment_view(comment: &ReviewComment) -> gtk::Box {
+    let view = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    let author = pulls::cut(&comment.author, LINE);
+    let by = match comment.at {
+        Some(at) => format!(
+            "{author} · {}",
+            app_core::viewmodel::relative_time(at, Utc::now())
+        ),
+        None => author.into_owned(),
+    };
+    view.append(&text(&by, &["dim-label", "caption"]));
+    view.append(&without_links(&comment.body));
+    view
 }
 
 /// What did not work, for the panel. A write without an answer may still have happened.

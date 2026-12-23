@@ -1813,7 +1813,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(json!({}))
         }
         n if n.starts_with("pulls.") => match &mut data.pulls {
-            Some(pulls) => pulls.answer(n, params, &data.sessions, events),
+            Some(pulls) => pulls.answer(n, params, &mut data.sessions, events),
             None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
         },
         n if n.starts_with("search.") => match &mut data.search {

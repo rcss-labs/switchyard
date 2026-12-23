@@ -68,6 +68,8 @@ pub struct AgentView {
     panels: Rc<PanelHost>,
     workers: Rc<WorkersPane>,
     pull: Rc<PullPane>,
+    /// The address field of the Info panel, while it has one.
+    pull_address: RefCell<Option<adw::EntryRow>>,
     question: Rc<QuestionView>,
     /// The line under the header, which the orange bar takes the place of.
     divider: gtk::Separator,
@@ -180,6 +182,7 @@ impl AgentView {
             panels,
             workers,
             pull,
+            pull_address: RefCell::default(),
             question,
             divider,
             brief,
@@ -271,6 +274,7 @@ impl AgentView {
             // Whatever was open belonged to the agent before.
             self.panels.set_open(None);
             self.pull.set_agent(id);
+            self.pull_address.borrow_mut().take();
         }
         self.panels.set_open(panel);
         self.refresh(state);
@@ -318,7 +322,13 @@ impl AgentView {
                 self.load_panel(panel);
             }
         }
-        if usage_sig != self.info_sig.get() {
+        // Drawn again only when nothing is half typed there: the field would be lost.
+        let typing = self
+            .pull_address
+            .borrow()
+            .as_ref()
+            .is_some_and(|row| !row.text().is_empty());
+        if usage_sig != self.info_sig.get() && !typing {
             self.info_sig.set(usage_sig);
             self.rebuild_info(state, &session);
         }
@@ -328,11 +338,7 @@ impl AgentView {
     /// The strip has "Pull request" once one is known, marked while it waits for the owner.
     fn refresh_pull(&self, state: &AppState, session: &Session) {
         let offered = pulls::offered(state, session);
-        let waits = state
-            .pulls
-            .get(&session.id)
-            .and_then(|v| v.pull.as_ref())
-            .is_some_and(pulls::needs_owner);
+        let waits = pulls::waits(session, state.pulls.get(&session.id));
         self.panels.set_offered(Panel::PullRequest, offered);
         self.panels.set_marked(Panel::PullRequest, offered && waits);
         if self.panels.open() == Some(Panel::PullRequest) {
@@ -359,6 +365,7 @@ impl AgentView {
             self.question.close(false);
         }
         self.cover();
+        self.pull.set_open(panel == Some(Panel::PullRequest));
         if panel == Some(Panel::PullRequest) {
             if let Some(id) = self.current.borrow().clone() {
                 self.ctx.command(UiCommand::PullShown(id));
@@ -798,6 +805,7 @@ impl AgentView {
 
     fn rebuild_info(self: &Rc<Self>, state: &AppState, session: &Session) {
         clear_box(&self.info);
+        self.pull_address.borrow_mut().take();
         // Where the work is and what it is for come first.
         let place = group("", "");
         let facts = group("Agent", "");
@@ -826,16 +834,23 @@ impl AgentView {
         place.add(&self.source_row(state, session));
         if pulls::supported(state) && !pulls::offered(state, session) {
             let weak = Rc::downgrade(self);
-            place.add(&crate::pull_panel::address_row(
-                &self.ctx,
-                &session.id,
-                move || {
-                    if let Some(view) = weak.upgrade() {
-                        view.refresh(&view.ctx.controller.snapshot());
-                        view.panels.set_open(Some(Panel::PullRequest));
-                    }
-                },
-            ));
+            let (id, title) = (session.id.clone(), agent_title(session, state));
+            let row = crate::pull_panel::address_row(&self.ctx, &session.id, move || {
+                let Some(view) = weak.upgrade() else { return };
+                // The owner may be elsewhere by now: they are told, not taken there.
+                let here = view.current.borrow().as_deref() == Some(id.as_str())
+                    && view.panels.open() == Some(Panel::Info)
+                    && view.root.is_mapped();
+                if here {
+                    view.refresh(&view.ctx.controller.snapshot());
+                    view.panels.set_open(Some(Panel::PullRequest));
+                } else {
+                    view.ctx
+                        .toast(&format!("Following the pull request of {title}."));
+                }
+            });
+            place.add(&row);
+            *self.pull_address.borrow_mut() = Some(row);
         }
         self.info.append(&place);
 
