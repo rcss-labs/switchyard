@@ -26,6 +26,7 @@ jobs:
       kde: ${{ steps.look.outputs.kde }}
       gnome: ${{ steps.look.outputs.gnome }}
       macos: ${{ steps.look.outputs.macos }}
+      library: ${{ steps.library.outputs.cache-hit }}
     steps:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -37,6 +38,15 @@ jobs:
       - name: Look at the changed files
         id: look
         run: scripts/ci-changes.sh "$GITHUB_EVENT_NAME" >>"$GITHUB_OUTPUT"
+
+      - name: Look for the Mac app's terminal library
+        id: library
+        if: steps.look.outputs.macos == 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: apps/macos/.ghostty
+          key: ghostty-${{ hashFiles('apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch') }}
+          lookup-only: true
 
   rust-linux:
     name: Rust (ubuntu-26.04)
@@ -181,10 +191,11 @@ jobs:
           # Without this the build tools are installed again: the step above only looks them up.
           cache-from: type=gha,scope=gnome-toolchain
 
+  # Only when the library has to be built: the Mac app would wait half a minute for nothing.
   terminal:
     name: Mac terminal
     needs: changes
-    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' }}
+    if: ${{ !cancelled() && needs.changes.outputs.macos != 'false' && needs.changes.outputs.library != 'true' }}
     uses: ./.github/workflows/terminal.yml
 
   # The update of an installed copy is tested in full.yml; the name is the one main asks for.
