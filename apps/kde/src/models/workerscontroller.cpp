@@ -57,9 +57,11 @@ void WorkerBoxModel::setRows(const QList<Row> &rows)
             emit dataChanged(index(i), index(i));
             continue;
         }
-        if (present.contains(rows[i].id)) {
-            int from = i + 1;
-            while (m_rows[from].id != rows[i].id) ++from;
+        // Ids come from logs and may repeat (a worker named like a fold box), so the search ends with the list.
+        int from = i + 1;
+        if (present.contains(rows[i].id))
+            while (from < m_rows.size() && m_rows[from].id != rows[i].id) ++from;
+        if (present.contains(rows[i].id) && from < m_rows.size()) {
             beginMoveRows({}, from, from, {}, i);
             m_rows.move(from, i);
             endMoveRows();
@@ -70,6 +72,12 @@ void WorkerBoxModel::setRows(const QList<Row> &rows)
         m_rows.insert(i, rows[i]);
         present.insert(rows[i].id);
         endInsertRows();
+    }
+    // What is left over once every row is in its place, which only a repeated id can cause.
+    if (m_rows.size() > rows.size()) {
+        beginRemoveRows({}, int(rows.size()), int(m_rows.size()) - 1);
+        m_rows.resize(rows.size());
+        endRemoveRows();
     }
 }
 

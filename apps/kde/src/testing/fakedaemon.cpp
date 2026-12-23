@@ -359,6 +359,10 @@ void FakeDaemon::install()
                                 "Ran the tests: 2 failed", "Fixed the failing tests", "Ran the tests again"};
         for (int i = 0; i < texts.size(); ++i)
             steps << QJsonObject{{"at", formatTime(now.addSecs(-20 * (texts.size() - i)))}, {"text", texts[i]}};
+        if (workerSteps > 0) {
+            steps = {};
+            for (int i = 1; i <= workerSteps; ++i) steps << QJsonObject{{"at", "2026-12-23T10:00:00Z"}, {"text", QString("Step %1").arg(i)}};
+        }
         return FakeReply::ok(QJsonObject{{"task", workerTask(worker)}, {"steps", steps}});
     });
     s.setHandler("sessions.rules", [this](const QJsonObject &) { return FakeReply::ok(toArray(rules)); });

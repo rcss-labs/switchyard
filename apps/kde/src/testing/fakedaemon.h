@@ -123,6 +123,8 @@ public:
     QMap<QString, QJsonArray> workers;
     /// The task sessions.worker answers for a worker of the demo.
     QString workerTask(const QString &worker) const;
+    /// Above 0: that many numbered steps instead of the demo ones.
+    int workerSteps = 0;
     void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
 
     /// Change a session and push `session_changed`.

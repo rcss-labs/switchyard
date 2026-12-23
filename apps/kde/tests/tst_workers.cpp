@@ -5,6 +5,10 @@
 #include <QSignalSpy>
 #include <QtTest>
 
+#include <atomic>
+#include <memory>
+#include <thread>
+
 #include "models/workerscontroller.h"
 #include "models/workerslayout.h"
 
@@ -242,6 +246,29 @@ private slots:
         QCOMPARE(count, many.size()); // every worker is a box or counted in one
     }
 
+    /// A chain that runs into a loop: only the one that was asked about moves to the main agent, so the loop behind it
+    /// is still broken in its own turn and nobody is lost.
+    void aTailIntoALoopLosesNobody()
+    {
+        const auto layout = layoutWorkers({mainWorker(), sub("tail", "x"), sub("x", "y"), sub("y", "x")});
+        QCOMPARE(layout.boxes.size(), 4);
+        QCOMPARE(layout.lines.size(), 3);
+    }
+
+    void aTailIntoALoopOfFinishedOnesFoldsAndEnds()
+    {
+        QList<Worker> many{mainWorker(), done("tail", "x"), done("x", "y"), done("y", "x")};
+        for (int i = 1; i <= 30; ++i) many << done(QString("w%1").arg(i));
+        // A layout that never ends would hang the window: it is given two seconds, on a thread of its own.
+        struct Result { std::atomic<bool> ready{false}; WorkersLayout layout; };
+        auto result = std::make_shared<Result>();
+        std::thread([result, many] { result->layout = layoutWorkers(many); result->ready = true; }).detach();
+        QTRY_VERIFY_WITH_TIMEOUT(result->ready.load(), 2000);
+        int count = 0;
+        for (const auto &b : result->layout.boxes) count += b.fold ? b.count : 1;
+        QCOMPARE(count, many.size());
+    }
+
     void aThousandWorkersLeaveAReadablePicture()
     {
         const auto workers = thousand();
@@ -450,6 +477,24 @@ private slots:
         WorkersController c(core.rpc());
         c.watch("s1");
         QCOMPARE(c.boxes()->rowCount(), 2);
+    }
+
+    /// Ids come from logs: one may be the same as the id of a "+N finished" box.
+    void aWorkerNamedLikeAFoldBoxDoesNoHarm()
+    {
+        StubCore core;
+        QJsonArray all{json("main", "running"), json("finished:main", "running")};
+        for (int i = 1; i <= 30; ++i) all << json(QString("w%1").arg(i), "done");
+        core.answer["workers"] = all;
+        WorkersController c(core.rpc());
+        c.watch("s1");
+        QCOMPARE(c.boxes()->rowCount(), c.layout().boxes.size());
+        core.answer["workers"] = QJsonArray{json("main", "running"), json("finished:main", "running")};
+        c.refresh();
+        QCOMPARE(c.boxes()->rowCount(), 2);
+        core.answer["workers"] = all;
+        c.refresh();
+        QCOMPARE(c.boxes()->rowCount(), c.layout().boxes.size());
     }
 
     void aSelectedBoxTellsItsTaskAndSteps()
