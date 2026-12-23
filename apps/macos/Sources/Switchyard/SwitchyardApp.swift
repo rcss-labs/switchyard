@@ -18,7 +18,7 @@ final class AppModel {
     /// The orange bar types into these terminals, and hears from them that the owner answered there.
     private func connectAnswers() {
         store.questions.terminal = { [terminals] id in terminals.existing(id) }
-        terminals.onAnswerKey = { [store] id in Task { await store.ownerAnsweredInTerminal(id) } }
+        terminals.onAnswerKey = { [store] id in store.ownerPressedAnswerKey(id) }
     }
 
     init() {

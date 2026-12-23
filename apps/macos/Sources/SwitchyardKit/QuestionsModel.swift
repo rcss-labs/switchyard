@@ -5,6 +5,8 @@ import Observation
 @MainActor public protocol AnswerTerminal: AnyObject {
     /// It runs here and takes input.
     var canType: Bool { get }
+    /// What the program shows now, wherever the owner has scrolled.
+    var activeScreen: String { get }
     func press(_ key: TerminalKey)
     func paste(_ text: String)
 }
@@ -29,6 +31,35 @@ public final class QuestionsModel {
     @ObservationIgnored public var enterDelay: Duration = .milliseconds(120)
 
     public init() {}
+
+    /// How long an answer waits for a dialog that is not on the screen yet, and the clock that says so.
+    @ObservationIgnored public var dialogLimit: TimeInterval = 15
+    @ObservationIgnored public var now: @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    @ObservationIgnored public var pause: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+
+    /// A mouse button or key that is down, as the window saw it.
+    public struct Press: Equatable, Sendable {
+        public var began: TimeInterval
+        public var isRepeat: Bool
+        public init(began: TimeInterval, isRepeat: Bool) { self.began = began; self.isRepeat = isRepeat }
+    }
+    @ObservationIgnored public var held: Press?
+    /// The question each agent's click in the dropdown is for, until it ends.
+    @ObservationIgnored var answering: [String: String] = [:]
+    /// The question a dropdown moved on to, and when.
+    @ObservationIgnored private var movedTo: [String: (key: String, at: TimeInterval)] = [:]
+    static let settleTime: TimeInterval = 0.5
+
+    func moved(_ session: String, to key: String) { movedTo[session] = (key, ProcessInfo.processInfo.systemUptime) }
+    func stayedPut(_ session: String) { movedTo[session] = nil }
+
+    /// Whether a click or key may answer this question now. The one a dropdown moved on to takes nothing for
+    /// half a second, and nothing that was already pressed: a double click or a held Return meant the old one.
+    public func accepts(_ session: String, _ key: String, now: TimeInterval = ProcessInfo.processInfo.systemUptime) -> Bool {
+        guard let moved = movedTo[session], moved.key == key else { return true }
+        if let held, held.isRepeat || held.began < moved.at { return false }
+        return now - moved.at >= Self.settleTime
+    }
 
     /// Kept for the window's event handling.
     @ObservationIgnored public var dropdownHeight: CGFloat = 0

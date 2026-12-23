@@ -58,13 +58,15 @@ public struct Question: Codable, Sendable, Equatable, Hashable {
     public var position: Int
     public var count: Int
     public var askedAt: Date?
+    /// The terminal takes the answer only once this text is on its screen.
+    public var dialog: String?
 
     public init(id: String, kind: QuestionKind, title: String, text: String, detail: String? = nil, yesNo: Bool = false,
-                questions: [ChoiceQuestion] = [], from: String? = nil, position: Int = 1, count: Int = 1, askedAt: Date? = nil) {
+                questions: [ChoiceQuestion] = [], from: String? = nil, position: Int = 1, count: Int = 1, askedAt: Date? = nil, dialog: String? = nil) {
         self.id = id; self.kind = kind; self.title = title; self.text = text; self.detail = detail; self.yesNo = yesNo
-        self.questions = questions; self.from = from; self.position = position; self.count = count; self.askedAt = askedAt
+        self.questions = questions; self.from = from; self.position = position; self.count = count; self.askedAt = askedAt; self.dialog = dialog
     }
-    enum CodingKeys: String, CodingKey { case id, kind, title, text, detail, yesNo = "yes_no", questions, from, position, count, askedAt = "asked_at" }
+    enum CodingKeys: String, CodingKey { case id, kind, title, text, detail, yesNo = "yes_no", questions, from, position, count, askedAt = "asked_at", dialog }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -78,6 +80,7 @@ public struct Question: Codable, Sendable, Equatable, Hashable {
         position = try c.decodeIfPresent(Int.self, forKey: .position) ?? 1
         count = try c.decodeIfPresent(Int.self, forKey: .count) ?? 1
         askedAt = try c.decodeIfPresent(Date.self, forKey: .askedAt)
+        dialog = try c.decodeIfPresent(String.self, forKey: .dialog)
     }
 }
 

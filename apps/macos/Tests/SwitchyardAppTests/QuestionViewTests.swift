@@ -166,6 +166,41 @@ import FakeCoreKit
         }
     }
 
+    @Test func theNextQuestionIgnoresAHeldReturnAndAQuickPress() async throws {
+        try await withTerminal { shown in
+            var first = permission, second = permission
+            first.count = 2; second.id = "p2"; second.count = 2; second.position = 2
+            shown.server.state.ask("s1", first, then: [second])
+            #expect(await waitUntil { shown.store.session("s1")?.question?.count == 2 })
+            shown.store.toggleQuestion()
+            try await shown.settle()
+            await shown.store.answer(.yes(auto: false), session: "s1")
+            #expect(await waitUntil { shown.store.session("s1")?.question?.id == "p2" })
+            var draft = AnswerDraft(); draft.text = "for the second"
+            shown.store.questions.setDraft(draft, "s1", "p2")
+            try await Task.sleep(for: .milliseconds(100))
+            func commandReturn(repeated: Bool) throws {
+                func event() throws -> NSEvent {
+                    try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                  windowNumber: shown.window.windowNumber, context: nil, characters: "\r",
+                                                  charactersIgnoringModifiers: "\r", isARepeat: repeated, keyCode: 36))
+                }
+                // The monitors see it, then the button.
+                NSApp.sendEvent(try event())
+                _ = shown.window.performKeyEquivalent(with: try event())
+            }
+            try commandReturn(repeated: false)
+            try await shown.settle()
+            #expect(shown.server.state.answers.count == 1, "too soon")
+            try commandReturn(repeated: true)
+            try await shown.settle()
+            #expect(shown.server.state.answers.count == 1, "a key that is held")
+            try commandReturn(repeated: false)
+            #expect(await waitUntil { shown.server.state.answers.count == 2 })
+            #expect(shown.server.state.answers.last?.question == "p2")
+        }
+    }
+
     @Test func theOwnersAnswerInTheTerminalIsTold() async throws {
         try await withTerminal { shown in
             shown.window.makeFirstResponder(shown.terminal)

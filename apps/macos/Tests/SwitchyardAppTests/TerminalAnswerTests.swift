@@ -115,4 +115,17 @@ import SwitchyardKit
         #expect(!terminal.view.scroll(toTextBeginning: "Which region do you want?"))
         #expect(terminal.view.screenText.contains("finished"), "what is not found leaves the bottom")
     }
+
+    /// A dialog is at the bottom of what the program shows, also while the owner reads further up.
+    @Test func theActiveScreenIsTheSameWhereverTheOwnerHasScrolled() async throws {
+        let (terminal, window) = try terminal("""
+        i=0; while [ $i -lt 200 ]; do echo "line $i"; i=$((i+1)); done
+        echo "esc to cancel"; sleep 30
+        """)
+        defer { terminal.terminate(); window.contentView = nil }
+        #expect(try await shows("esc to cancel", terminal))
+        #expect(terminal.view.scroll(toTextBeginning: "line 10 line 11"))
+        #expect(!terminal.view.screenText.contains("esc to cancel"))
+        #expect(DialogText.isOn(terminal.activeScreen, text: "esc to cancel"), "\(terminal.activeScreen.suffix(200))")
+    }
 }
