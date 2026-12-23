@@ -140,6 +140,7 @@ struct StartAgentsSheet: View {
         }
         .padding(18)
         .frame(width: 940)
+        .countsAsUnsaved(plan.hasTyped ? "The agents you set up are not started." : nil)
         .takesFiles(store.attachmentsSupported && !plan.done ? plan.files : nil)
         .task { await plan.suggest() }
         .onDisappear { plan.close() }

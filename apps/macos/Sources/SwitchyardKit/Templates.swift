@@ -145,6 +145,9 @@ public struct TemplateFill: Sendable, Equatable {
         ticket.merging(values.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { own, _ in own }
     }
 
+    /// The owner wrote into a blank.
+    public var hasTyped: Bool { values.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
+
     public var isComplete: Bool { blanks.allSatisfy { filled[$0] != nil } }
     public var message: String { Blanks.fill(template.firstPrompt, filled) }
 
@@ -466,6 +469,7 @@ public final class TemplatesModel {
 public struct BranchField: Equatable, Sendable {
     private var typed: String?
     public init() {}
+    public var isTyped: Bool { typed != nil }
     public func shown(_ auto: String) -> String { typed ?? auto }
     public mutating func set(_ new: String, auto: String) { typed = new == auto ? nil : new }
 }

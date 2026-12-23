@@ -149,6 +149,15 @@ public final class StartPlan: Identifiable {
         return fill(line.item)?.isComplete ?? true
     }
 
+    /// Something was typed or attached for agents that are not started yet.
+    public var hasTyped: Bool {
+        if done { return false }
+        return !files.chips.isEmpty || (needsFolder && !folder.isEmpty)
+            || values.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            // The field may hand back what it shows without anybody having typed.
+            || lines.contains { line in branches[line.id].map { $0 != fill(line.item)?.branch ?? BranchNaming.suggest(for: line.item) } == true }
+    }
+
     public var startCount: Int { open.count }
     public var canStart: Bool { !open.isEmpty && open.allSatisfy(isReady) && starting.isEmpty }
     public var done: Bool {
