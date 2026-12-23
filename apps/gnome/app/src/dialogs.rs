@@ -9,6 +9,7 @@ use app_core::forms::*;
 use app_core::markdown::graduate_destination;
 use app_core::state::AppState;
 use app_core::suggest::SuggestionField;
+use app_core::viewmodel::item_name;
 use app_core::viewmodel::*;
 use serde_json::{json, Value};
 use std::rc::Rc;
@@ -104,7 +105,7 @@ fn repo_picker(state: &AppState, entry: &adw::EntryRow) -> Option<adw::ComboRow>
     Some(combo)
 }
 
-pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
+pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
     let state = ctx.controller.snapshot();
     let settings = state.settings.clone().unwrap_or_default();
     let defaults = NewAgentForm::new(&settings);
@@ -116,6 +117,7 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
         "Optional. Empty means the agent starts at a blank terminal.",
     );
     let (prompt, prompt_frame) = text_view(80);
+    prompt.buffer().set_text(task);
     prompt_group.add(&prompt_frame);
     content.append(&prompt_group);
     let basics = group(
@@ -300,15 +302,7 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     let hosts = host_names(&state);
 
     let content = pref_page_box();
-    let target = group(
-        "",
-        &format!(
-            "{} {}: {}",
-            source_kind_label(item.source),
-            item.external_id,
-            item.title
-        ),
-    );
+    let target = group("", &format!("{}: {}", item_name(&item), item.title));
     let name = entry_row("Agent name", &form0.name);
     let repo = entry_row("Repository path", &form0.repo_path);
     add_folder_button(&repo, parent);
@@ -646,7 +640,9 @@ pub fn remove_agents(
                 Err(e) => ctx2.report(&e),
                 Ok(result) => {
                     if let Some(open) = selected.filter(|id| result.removed.contains(id)) {
-                        ctx2.command(match next_after_removal(&before, &open, &result.removed) {
+                        let grouping = ctx2.view.borrow().grouping();
+                        let next = next_after_removal(&before, grouping, &open, &result.removed);
+                        ctx2.command(match next {
                             Some(next) => UiCommand::OpenAgent(next, None),
                             None => UiCommand::OpenInbox,
                         });
@@ -688,14 +684,7 @@ pub fn link_ticket(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Sessio
     }
     let names: Vec<String> = items
         .iter()
-        .map(|i| {
-            format!(
-                "{} {}: {}",
-                source_kind_label(i.source),
-                i.external_id,
-                i.title
-            )
-        })
+        .map(|i| format!("{}: {}", item_name(i), i.title))
         .collect();
     let dialog = alert(
         "Link to ticket",

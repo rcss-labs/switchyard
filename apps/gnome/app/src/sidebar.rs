@@ -4,16 +4,24 @@ use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::theme::state_css;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::grouping::{
+    color_name, project_path, sections, Grouping, Section, SectionKind, COLORS,
+};
 use app_core::questions::finished_turn;
+use app_core::questions::screen::open_questions;
 use app_core::state::AppState;
+use app_core::viewmodel::agent_title;
 use app_core::viewmodel::*;
-use gtk::glib;
+use gtk::{gio, glib};
+use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use switchyard_proto::{method, ProjectColor, Session};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
     Inbox,
+    Questions,
     Agent(String),
     Extensions,
     Usage,
@@ -34,6 +42,7 @@ pub struct Sidebar {
 fn row_name(selection: &Selection) -> String {
     match selection {
         Selection::Inbox => "inbox".into(),
+        Selection::Questions => "questions".into(),
         Selection::Agent(id) => format!("agent:{id}"),
         Selection::Extensions => "extensions".into(),
         Selection::Usage => "usage".into(),
@@ -122,6 +131,42 @@ impl Sidebar {
             selection: RefCell::new(Selection::Inbox),
         });
 
+        let grouping = gio::SimpleAction::new_stateful(
+            "grouping",
+            Some(glib::VariantTy::STRING),
+            &sidebar.ctx.view.borrow().grouping().name().to_variant(),
+        );
+        let weak = Rc::downgrade(&sidebar);
+        grouping.connect_activate(move |action, parameter| {
+            let chosen = parameter.and_then(|p| p.get::<String>());
+            let (Some(s), Some(chosen)) = (weak.upgrade(), chosen) else {
+                return;
+            };
+            action.set_state(&chosen.to_variant());
+            s.ctx.view.borrow_mut().agent_grouping = Some(chosen);
+            s.ctx.save_view();
+            s.ctx.command(UiCommand::Refresh);
+        });
+        let actions = gio::SimpleActionGroup::new();
+        actions.add_action(&grouping);
+        sidebar.root.insert_action_group("sidebar", Some(&actions));
+        // The menu key opens the menu of the row that has the keyboard, as a right click does.
+        let menu_keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(&sidebar);
+        menu_keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let asked = key == gtk::gdk::Key::Menu
+                || (key == gtk::gdk::Key::F10
+                    && modifiers.contains(gtk::gdk::ModifierType::SHIFT_MASK));
+            let row = weak
+                .upgrade()
+                .and_then(|s| s.list.focus_child())
+                .filter(|_| asked);
+            match row.and_then(|row| row.activate_action("row.menu", None).ok()) {
+                Some(()) => glib::Propagation::Stop,
+                None => glib::Propagation::Proceed,
+            }
+        });
+        sidebar.list.add_controller(menu_keys);
         let weak = Rc::downgrade(&sidebar);
         sidebar.list.connect_row_activated(move |_, row| {
             if let Some(s) = weak.upgrade() {
@@ -167,6 +212,7 @@ impl Sidebar {
     fn activated(&self, name: &str) {
         let command = match name {
             "inbox" => UiCommand::OpenInbox,
+            "questions" => UiCommand::OpenQuestions,
             "extensions" => UiCommand::OpenExtensions,
             "usage" => UiCommand::OpenUsage,
             "machine" => UiCommand::OpenMachine,
@@ -223,33 +269,46 @@ impl Sidebar {
 
     pub fn refresh(&self, state: &AppState) {
         let search = self.search_text();
-        let groups = sidebar_groups(state, &search);
+        let grouping = self.ctx.view.borrow().grouping();
+        let groups = sections(state, &search, grouping);
+        let questions = open_questions(state).len();
+        // Shown while something is open, and while it is the page on show.
+        let listed = questions > 0 || *self.selection.borrow() == Selection::Questions;
+        // What names the agents of Slack items.
+        let titles: Vec<String> = groups
+            .iter()
+            .flat_map(|section| &section.agents)
+            .map(|agent| agent_title(agent, state))
+            .collect();
         let sig = signature(&(
+            (questions, listed, &titles),
             &groups,
             state.inbox_unseen(),
             &search,
             state.loaded_once,
             state.remove_supported,
+            (state.projects_supported, &state.project_colors, grouping),
         ));
         if sig == self.last_signature.get() {
             return;
         }
         self.last_signature.set(sig);
         clear_list(&self.list);
+        if listed {
+            self.list.append(&nav_row(
+                "questions",
+                "dialog-question-symbolic",
+                "Questions",
+                questions,
+            ));
+        }
         self.list.append(&nav_row(
             "inbox",
             "mail-unread-symbolic",
             "Inbox",
             state.inbox_unseen(),
         ));
-
-        let heading = label("AI Agents");
-        heading.add_css_class("sy-group-header");
-        let heading_row = gtk::ListBoxRow::new();
-        heading_row.set_child(Some(&heading));
-        heading_row.set_selectable(false);
-        heading_row.set_activatable(false);
-        self.list.append(&heading_row);
+        self.list.append(&agents_heading());
 
         if groups.is_empty() {
             let text = if search.is_empty() {
@@ -260,90 +319,311 @@ impl Sidebar {
             let empty = dim_label(text);
             empty.set_margin_start(12);
             empty.set_margin_top(4);
-            let row = gtk::ListBoxRow::new();
-            row.set_child(Some(&empty));
-            row.set_selectable(false);
-            row.set_activatable(false);
-            self.list.append(&row);
+            self.list.append(&fixed_row(&empty));
         }
-        for (group, agents) in &groups {
-            let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-            let text = label(&format!(
-                "{} ({})",
-                group.label(),
-                group_count(state, *group)
-            ));
-            text.add_css_class("sy-group-header");
-            if let Some(class) = header_class(*group, agents) {
-                text.add_css_class(class);
-            }
-            header.append(&text);
-            let header_row = gtk::ListBoxRow::new();
-            header_row.set_child(Some(&header));
-            header_row.set_selectable(false);
-            header_row.set_activatable(false);
-            if *group == Group::Done && state.remove_supported != Some(false) {
-                attach_menu(
-                    &self.ctx,
-                    &header_row,
-                    "Remove all finished",
-                    finished_agent_ids(state, &search),
-                );
-            }
+        for section in &groups {
+            let header_row = self.header_row(state, &search, section);
             self.list.append(&header_row);
-            for agent in agents {
-                let row = agent_row(agent);
-                if can_remove(state, agent) {
-                    attach_menu(&self.ctx, &row, "Remove from list", vec![agent.id.clone()]);
-                }
+            for &agent in &section.agents {
+                let color = state.project_colors.get(project_path(agent)).copied();
+                let row = agent_row(agent, &agent_title(agent, state), color);
+                attach_menu(&self.ctx, &row, agent_menu(state, agent, color));
                 self.list.append(&row);
             }
         }
         self.apply_selection();
     }
+
+    fn header_row(&self, state: &AppState, search: &str, section: &Section) -> gtk::ListBoxRow {
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        header.add_css_class("sy-group-header");
+        if let Some(class) = header_class(&section.kind, &section.agents) {
+            header.add_css_class(class);
+        }
+        let mut menu = Menu::default();
+        if let SectionKind::Project(path) = &section.kind {
+            let color = state.project_colors.get(path).copied();
+            if let Some(color) = color {
+                let swatch = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+                swatch.add_css_class("sy-swatch");
+                swatch.add_css_class(&format!("sy-project-{}", color_name(color)));
+                swatch.set_valign(gtk::Align::Center);
+                header.append(&swatch);
+            }
+            if state.projects_supported {
+                menu.colors = Some((path.clone(), color));
+            }
+            header.set_tooltip_text(Some(path).filter(|p| !p.is_empty()).map(String::as_str));
+        }
+        let title = label(&section.title);
+        title.set_widget_name("sy-group");
+        title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
+        header.append(&title);
+        header.append(&label(&format!("({})", section.agents.len())));
+        if section.kind == SectionKind::State(Group::Done) && state.remove_supported != Some(false)
+        {
+            menu.remove = Some(("Remove all finished", finished_agent_ids(state, search)));
+        }
+        let row = fixed_row(&header);
+        attach_menu(&self.ctx, &row, menu);
+        row
+    }
+}
+
+/// A row that is neither selected nor activated.
+fn fixed_row(child: &impl IsA<gtk::Widget>) -> gtk::ListBoxRow {
+    let row = gtk::ListBoxRow::new();
+    row.set_child(Some(child));
+    row.set_selectable(false);
+    row.set_activatable(false);
+    row
+}
+
+/// "AI Agents", with the choice of how to group them.
+fn agents_heading() -> gtk::ListBoxRow {
+    let line = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    let heading = label("AI Agents");
+    heading.add_css_class("sy-group-header");
+    heading.set_hexpand(true);
+    line.append(&heading);
+    let choices = gio::Menu::new();
+    for grouping in Grouping::ALL {
+        choices.append(
+            Some(grouping.label()),
+            Some(&format!("sidebar.grouping::{}", grouping.name())),
+        );
+    }
+    let menu = gio::Menu::new();
+    menu.append_section(Some("Group agents by"), &choices);
+    let button = gtk::MenuButton::new();
+    button.set_widget_name("sy-grouping");
+    button.set_icon_name("view-sort-descending-symbolic");
+    button.set_menu_model(Some(&menu));
+    button.set_tooltip_text(Some("Group agents by"));
+    button.add_css_class("flat");
+    button.set_valign(gtk::Align::End);
+    button.set_margin_end(4);
+    line.append(&button);
+    fixed_row(&line)
 }
 
 /// The colour of a group's header: not orange when nobody under it asks anything.
-fn header_class(group: Group, agents: &[&switchyard_proto::Session]) -> Option<&'static str> {
-    match group {
-        Group::WaitingOnMe if agents.iter().all(|s| finished_turn(s)) => Some("finished"),
-        Group::WaitingOnMe => Some("waiting"),
-        Group::Failed => Some("failed"),
+fn header_class(kind: &SectionKind, agents: &[&Session]) -> Option<&'static str> {
+    match kind {
+        SectionKind::State(Group::WaitingOnMe) if agents.iter().all(|s| finished_turn(s)) => {
+            Some("finished")
+        }
+        SectionKind::State(Group::WaitingOnMe) => Some("waiting"),
+        SectionKind::State(Group::Failed) => Some("failed"),
         _ => None,
     }
 }
 
-/// A right click on the row offers one action, which asks before it does anything.
-fn attach_menu(ctx: &Rc<Ctx>, row: &gtk::ListBoxRow, text: &str, ids: Vec<String>) {
+/// What a right click on a row offers.
+#[derive(Default)]
+struct Menu {
+    /// The agent, and whether it is pinned.
+    pin: Option<(String, bool)>,
+    /// The project whose colour is chosen, and the one it has.
+    colors: Option<(String, Option<ProjectColor>)>,
+    remove: Option<(&'static str, Vec<String>)>,
+}
+
+impl Menu {
+    fn is_empty(&self) -> bool {
+        self.pin.is_none() && self.colors.is_none() && self.remove.is_none()
+    }
+}
+
+fn agent_menu(state: &AppState, agent: &Session, color: Option<ProjectColor>) -> Menu {
+    Menu {
+        pin: state
+            .projects_supported
+            .then(|| (agent.id.clone(), agent.pinned)),
+        colors: state
+            .projects_supported
+            .then(|| (project_path(agent).to_string(), color)),
+        remove: can_remove(state, agent).then(|| ("Remove from list", vec![agent.id.clone()])),
+    }
+}
+
+fn menu_button(name: &str, text: &str) -> gtk::Button {
+    let button = gtk::Button::new();
+    let words = label(text);
+    button.set_child(Some(&words));
+    button.set_widget_name(name);
+    button.add_css_class("flat");
+    button
+}
+
+/// Sends a change to Core; the list follows what it answers.
+fn tell(ctx: &Rc<Ctx>, method: &'static str, params: Value) {
+    let report = ctx.clone();
+    ctx.call::<Value>(method, params, move |result| report.handle(result, |_| {}));
+}
+
+/// The eight colours and none, as round swatches; the chosen one is marked.
+fn swatches(
+    ctx: &Rc<Ctx>,
+    popover: &gtk::Popover,
+    path: &str,
+    chosen: Option<ProjectColor>,
+) -> gtk::Grid {
+    let grid = gtk::Grid::new();
+    grid.set_column_spacing(2);
+    grid.set_row_spacing(2);
+    let choices = std::iter::once((None, "none"))
+        .chain(COLORS.iter().map(|(color, name, ..)| (Some(*color), *name)));
+    for (at, (color, name)) in choices.enumerate() {
+        let swatch = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        swatch.add_css_class("sy-swatch");
+        swatch.add_css_class("sy-swatch-large");
+        swatch.add_css_class(&format!("sy-project-{name}"));
+        swatch.set_halign(gtk::Align::Center);
+        swatch.set_valign(gtk::Align::Center);
+        let button = gtk::Button::new();
+        button.set_widget_name(&format!("sy-color-{name}"));
+        button.set_child(Some(&swatch));
+        button.add_css_class("flat");
+        button.add_css_class("sy-swatch-button");
+        if color == chosen {
+            button.add_css_class("chosen");
+        }
+        let words = capitalized(name);
+        button.set_tooltip_text(Some(&words));
+        button.update_property(&[gtk::accessible::Property::Label(&words)]);
+        let (ctx, menu, path) = (ctx.clone(), popover.downgrade(), path.to_string());
+        button.connect_clicked(move |_| {
+            if let Some(menu) = menu.upgrade() {
+                menu.popdown();
+            }
+            let color = (name != "none").then_some(name);
+            tell(
+                &ctx,
+                method::PROJECTS_SET_COLOR,
+                json!({"path": path, "color": color}),
+            );
+        });
+        grid.attach(&button, at as i32 % 5, at as i32 / 5, 1, 1);
+    }
+    grid
+}
+
+fn capitalized(word: &str) -> String {
+    let mut letters = word.chars();
+    letters
+        .next()
+        .map(|first| first.to_uppercase().chain(letters).collect())
+        .unwrap_or_default()
+}
+
+fn menu_popover(ctx: &Rc<Ctx>, menu: &Menu) -> gtk::Popover {
     let popover = gtk::Popover::new();
     popover.set_has_arrow(false);
     popover.set_halign(gtk::Align::Start);
-    let button = gtk::Button::with_label(text);
-    button.add_css_class("flat");
-    popover.set_child(Some(&button));
-    popover.set_parent(row);
-    let (menu, ctx) = (popover.clone(), ctx.clone());
-    button.connect_clicked(move |_| {
-        menu.popdown();
-        ctx.command(UiCommand::RemoveAgents(ids.clone()));
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    if let Some((id, pinned)) = &menu.pin {
+        let button = menu_button("sy-pin", if *pinned { "Unpin" } else { "Pin" });
+        let (ctx, weak, id, pinned) = (ctx.clone(), popover.downgrade(), id.clone(), *pinned);
+        button.connect_clicked(move |_| {
+            if let Some(popover) = weak.upgrade() {
+                popover.popdown();
+            }
+            tell(
+                &ctx,
+                method::SESSIONS_PIN,
+                json!({"id": id, "pinned": !pinned}),
+            );
+        });
+        column.append(&button);
+    }
+    if let Some((path, chosen)) = &menu.colors {
+        let heading = dim_label("Project colour");
+        heading.add_css_class("caption");
+        heading.set_margin_start(6);
+        column.append(&heading);
+        column.append(&swatches(ctx, &popover, path, *chosen));
+    }
+    if let Some((text, ids)) = &menu.remove {
+        if column.first_child().is_some() {
+            column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        let button = menu_button("sy-remove", text);
+        let (ctx, weak, ids) = (ctx.clone(), popover.downgrade(), ids.clone());
+        button.connect_clicked(move |_| {
+            if let Some(popover) = weak.upgrade() {
+                popover.popdown();
+            }
+            ctx.command(UiCommand::RemoveAgents(ids.clone()));
+        });
+        column.append(&button);
+    }
+    popover.set_child(Some(&column));
+    popover
+}
+
+/// A right click on the row, or the menu key, offers what can be done with it. The menu is made
+/// when it is asked for.
+fn attach_menu(ctx: &Rc<Ctx>, row: &gtk::ListBoxRow, menu: Menu) {
+    if menu.is_empty() {
+        return;
+    }
+    let (ctx, menu) = (ctx.clone(), Rc::new(menu));
+    let open = Rc::new(move |row: &gtk::ListBoxRow, x: f64, y: f64| {
+        let popover = menu_popover(&ctx, &menu);
+        popover.set_parent(row);
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        // Freed once it is closed, and with its row.
+        popover.connect_closed(|popover| {
+            let popover = popover.clone();
+            glib::idle_add_local_once(move || {
+                if popover.parent().is_some() {
+                    popover.unparent();
+                }
+            });
+        });
+        let weak = popover.downgrade();
+        row.connect_destroy(move |_| {
+            if let Some(popover) = weak.upgrade().filter(|p| p.parent().is_some()) {
+                popover.unparent();
+            }
+        });
+        popover.popup();
     });
     let click = gtk::GestureClick::new();
     click.set_button(gtk::gdk::BUTTON_SECONDARY);
-    let menu = popover.clone();
+    let (weak, show) = (row.downgrade(), open.clone());
     click.connect_pressed(move |_, _, x, y| {
-        menu.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        menu.popup();
+        if let Some(row) = weak.upgrade() {
+            show(&row, x, y);
+        }
     });
     row.add_controller(click);
-    row.connect_destroy(move |_| popover.unparent());
+    let action = gio::SimpleAction::new("menu", None);
+    let weak = row.downgrade();
+    action.connect_activate(move |_, _| {
+        if let Some(row) = weak.upgrade() {
+            open(&row, 12.0, 12.0);
+        }
+    });
+    let actions = gio::SimpleActionGroup::new();
+    actions.add_action(&action);
+    row.insert_action_group("row", Some(&actions));
 }
 
-fn agent_row(agent: &switchyard_proto::Session) -> gtk::ListBoxRow {
+fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::ListBoxRow {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     line.set_margin_top(6);
     line.set_margin_bottom(6);
-    line.set_margin_start(6);
     line.set_margin_end(6);
+    // Its place is kept without a colour, so that the dots stand in one column.
+    let bar = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    bar.add_css_class("sy-project-bar");
+    if let Some(color) = color {
+        bar.add_css_class(&format!("sy-project-{}", color_name(color)));
+    }
+    bar.set_margin_end(-4);
+    line.append(&bar);
     let dot = gtk::Box::new(gtk::Orientation::Vertical, 0);
     dot.add_css_class("sy-dot");
     dot.add_css_class(state_css(agent));
@@ -352,7 +632,7 @@ fn agent_row(agent: &switchyard_proto::Session) -> gtk::ListBoxRow {
 
     let text = gtk::Box::new(gtk::Orientation::Vertical, 1);
     text.set_hexpand(true);
-    let title = label(&agent.name);
+    let title = label(name);
     title.set_ellipsize(gtk::pango::EllipsizeMode::End);
     text.append(&title);
     let detail = match agent.state {
@@ -382,18 +662,17 @@ fn agent_row(agent: &switchyard_proto::Session) -> gtk::ListBoxRow {
     row.set_widget_name(&format!("agent:{}", agent.id));
     row.update_property(&[gtk::accessible::Property::Label(&format!(
         "{}, {}, {}",
-        agent.name,
+        name,
         agent_kind_label(agent.agent),
         state_label(agent.state)
     ))]);
-    let _ = glib::Priority::DEFAULT;
     row
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use switchyard_proto::{Session, SessionState, WaitingReason};
+    use switchyard_proto::{SessionState, WaitingReason};
 
     #[test]
     fn a_header_over_finished_turns_only_is_not_orange() {
@@ -406,7 +685,8 @@ mod tests {
         };
         let done: Session = session(WaitingReason::Question);
         let asks = session(WaitingReason::Terminal);
-        let class = |agents: &[&Session]| header_class(Group::WaitingOnMe, agents);
+        let class =
+            |agents: &[&Session]| header_class(&SectionKind::State(Group::WaitingOnMe), agents);
         assert_eq!(class(&[&done, &done]), Some("finished"));
         assert_eq!(class(&[&asks, &done]), Some("waiting"));
     }
