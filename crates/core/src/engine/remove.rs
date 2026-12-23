@@ -143,6 +143,9 @@ impl Engine {
         self.forget_watch(id);
         self.forget_run(id);
 
+        if let (Some(ws), switchyard_proto::WorkspaceKind::Folder) = (ws, session.workspace_kind) {
+            self.take_back_attachments(session, ws).await;
+        }
         if let (Some(ws), true) = (ws, session.host != LOCAL_HOST) {
             if let Err(e) = ws.forget_session(id).await {
                 tracing::warn!(session = %id, "files left on {}: {}", session.host, e.0);
@@ -153,6 +156,10 @@ impl Engine {
         if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             let _ = std::fs::remove_dir_all(self.cfg.data_dir.join("sessions").join(id));
             self.progress.forget(id);
+            self.drop_staged(id);
+            let attached = self.cfg.data_dir.join("attachments");
+            let _ = std::fs::remove_file(attached.join(format!("{id}.json")));
+            self.attaching.lock().unwrap().remove(id);
         }
     }
 }

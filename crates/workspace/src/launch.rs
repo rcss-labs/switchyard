@@ -21,6 +21,8 @@ pub struct LaunchSpec {
     pub remote_control: bool,
     /// Ask the tool to keep a list of steps: Claude Code by its environment, Codex by `-c`.
     pub step_lists: bool,
+    /// Codex only: pictures that go with the first message (`--image`).
+    pub images: Vec<String>,
     pub first_prompt: Option<String>,
     /// The `yard` that the agent's hooks report to Core with.
     pub yard: String,
@@ -43,6 +45,7 @@ impl LaunchSpec {
             name: "Untitled agent".into(),
             remote_control: false,
             step_lists: false,
+            images: Vec::new(),
             first_prompt: None,
             yard: "yard".into(),
             claude_settings_path: None,
@@ -114,6 +117,8 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
             if spec.step_lists {
                 argv.extend(["-c".into(), "tools.update_plan.enabled=true".into()]);
             }
+            // Joined with `=`: the option takes several values.
+            argv.extend(spec.images.iter().map(|i| format!("--image={i}")));
             if let Some(id) = &spec.resume {
                 argv.extend(["resume".into(), id.clone()]);
             }

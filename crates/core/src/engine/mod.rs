@@ -3,6 +3,7 @@
 
 mod actions;
 mod admin;
+mod attach;
 mod connectors;
 mod creds;
 mod digest;
@@ -151,6 +152,8 @@ pub struct Engine {
     digests: digest::Digests,
     checks: ready::Checks,
     teach: teach::Teach,
+    /// One copy of attached files at a time for an agent.
+    attaching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// What is known of the agents' pull requests.
     pulls: pulls::Pulls,
     /// The index of old conversations.
@@ -188,6 +191,7 @@ impl Engine {
             digests,
             checks,
             teach,
+            attaching: Mutex::default(),
             pulls,
             search,
             workers: Arc::default(),
@@ -411,6 +415,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_PROGRESS,
             switchyard_proto::CAPABILITY_TICKET_CHECK,
             switchyard_proto::CAPABILITY_TEACH,
+            switchyard_proto::CAPABILITY_ATTACHMENTS,
         ]
         .map(str::to_string)
         .to_vec()
@@ -484,6 +489,7 @@ impl Api for Engine {
             Call::TeachLook(p) => self.teach_look(p.project),
             Call::TeachAdd(p) => self.teach_add(p).await,
             Call::TeachRefuse(p) => self.teach_refuse(p),
+            Call::SessionsAttach(p) => self.sessions_attach(p).await,
             Call::InboxOpen(p) => self.inbox_open(&p.id).await,
             Call::InboxAct(p) => self.inbox_act(p).await,
             Call::InboxPeople(p) => self.inbox_people(p).await,

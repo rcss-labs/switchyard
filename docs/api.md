@@ -371,6 +371,7 @@ AttachedFile  {name, path, bytes, kind}        kind: image, text, other
 - `sessions.attach` copies them for a running agent. Type `type` into its terminal: one paste of the quoted paths, without Return.
 - Copies are in `.switchyard/attachments/` of the agent's folder, which git does not see.
 - At most 20 files for one message, 25 MB a file, 200 MB for one agent.
+- The files are read while the call runs, so the app may remove its own at once. A retry of a failed start uses Core's own copy of them. Codex: a comma in a picture's name becomes `_`.
 - Errors: -32602 with `data` `{path, reason}` (not a file, a link out of its folder, too large, too many); -32005 the session is over or has no folder yet, or the Runner of its host is too old ("Update Switchyard on HOST": ask the owner whether to start without the files); -32012 its computer is not connected. A start whose copy fails runs no agent and leaves no copies.
 
 ## Suggested repository
