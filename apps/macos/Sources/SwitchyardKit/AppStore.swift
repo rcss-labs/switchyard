@@ -805,7 +805,7 @@ public final class AppStore {
     }
 
     public func reloadInbox() async {
-        if let iv = try? await client.listInbox(includeDismissed: includeDismissed) { inbox = iv; readAgainIfChanged() }
+        if let iv = try? await client.listInbox(includeDismissed: includeDismissed) { inbox = iv; followSummaries(); readAgainIfChanged() }
     }
 
     func apply(_ event: Event) {
@@ -1020,6 +1020,14 @@ public final class AppStore {
         openingItems.remove(item.id)
         guard !item.seen else { return }
         if let updated = await run({ try await client.markSeen(item.id) }), let i = inbox.firstIndex(where: { $0.id == item.id }) { inbox[i] = updated }
+    }
+
+    /// The list knows where a summary stands. What was read of an item earlier must not say otherwise.
+    private func followSummaries() {
+        for item in inbox {
+            guard let digest = item.detail?.digest, openedDetails[item.id] != nil else { continue }
+            openedDetails[item.id]?.digest = digest
+        }
     }
 
     /// The item on screen is read again when the list says that it changed, for example when its summary is ready.

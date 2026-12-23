@@ -160,6 +160,19 @@ import FakeCoreKit
         #expect(store.shownItem("i12")?.title == "Renew the staging certificate before Monday")
     }
 
+    @Test func aSummaryThatArrivesAfterTheOwnerLeftIsNotStillShownAsRunning() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath(), state: .sample(moreCases: true))
+        try server.start()
+        let store = makeStore(server: server)
+        store.start(); defer { server.stop(); store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        await store.openItem("i12")
+        store.closeItem()
+        server.state.editInboxItem("i12") { $0.detail?.digest = Digest(.ready) }
+        #expect(await waitUntil { store.sourceItem("i12")?.detail?.digest?.state == .ready })
+        #expect(store.shownItem("i12")?.detail?.digest?.state == .ready)
+    }
+
     @Test func anItemThatChangesWhileItIsOpenIsReadAgainAndOtherListReloadsDoNotAsk() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
         await store.openItem("i6")
