@@ -1,13 +1,12 @@
 #!/usr/bin/env bash
 # A stand-in for `claude` used by scripts/e2e.sh. It takes the same arguments Core passes to
-# Claude (--settings <file>, -- <prompt>), asks the real `yard hook check` about every command
-# it is told to run. When the answer is "ask" it runs `yard hook permission`, which waits for the
-# owner's answer, as Claude does while its own dialog is open.
+# Claude (--settings <file>, -- <prompt>) and reports to Core with the real `yard hook event`, as
+# Claude does.
 #
 # Input lines (typed into its terminal):
-#   run <command>   gate <command> through the PreToolUse hook, then "run" it
+#   run <command>   "run" it and report that (PostToolUse)
+#   ask <question>  ask something in this terminal, as Claude's permission question (Notification)
 #   work            report a turn that has started (UserPromptSubmit), so the agent shows as working
-#   probe           try main-only methods through $SWITCHYARD_SOCKET; prints the outcome
 #   exit            quit with status 0
 set -euo pipefail
 if [[ -n "${FAKE_AGENT_LOG:-}" ]]; then trap 'echo "$(date +%T) pid $$ exit $? args: $*" >>"$FAKE_AGENT_LOG"' EXIT; fi
@@ -16,38 +15,32 @@ settings=""
 prompt=""
 conv=""
 resumed=""
-name=""
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --settings) settings="$2"; shift 2 ;;
     --session-id) conv="$2"; shift 2 ;;
     --resume) conv="$2"; resumed=1; shift 2 ;;
-    -n|--name) name="$2"; shift 2 ;;
     --) prompt="${2:-}"; shift 2 || shift ;;
     *) shift ;;
   esac
 done
 
-# The hook command exactly as Claude Code would run it.
-hook_command="$(python3 -c '
-import json, sys
-import shlex
-h = json.load(open(sys.argv[1]))["hooks"]["PreToolUse"][0]["hooks"][0]
+# report <event> [<field> <value>]...: the hook of that event, exactly as Claude Code would run it.
+report() {
+  local event="$1" command payload
+  shift
+  command="$(python3 -c '
+import json, shlex, sys
+h = json.load(open(sys.argv[1]))["hooks"][sys.argv[2]][0]["hooks"][0]
 print(shlex.join([h["command"]] + h.get("args", [])))
-' "$settings")"
-event_command="$(python3 -c '
+' "$settings" "$event")"
+  payload="$(python3 -c '
 import json, sys
-import shlex
-h = json.load(open(sys.argv[1]))["hooks"]["Stop"][0]["hooks"][0]
-print(shlex.join([h["command"]] + h.get("args", [])))
-' "$settings")"
-
-permission_command="$(python3 -c '
-import json, sys
-import shlex
-h = json.load(open(sys.argv[1]))["hooks"]["PermissionRequest"][0]["hooks"][0]
-print(shlex.join([h["command"]] + h.get("args", [])))
-' "$settings")"
+print(json.dumps({"session_id": "agent-own-id", "hook_event_name": sys.argv[1], "cwd": ".",
+                  **dict(zip(sys.argv[2::2], sys.argv[3::2]))}))
+' "$event" "$@")"
+  printf '%s' "$payload" | bash -c "$command"
+}
 
 # Like Claude, leave a transcript once there is a conversation.
 if [[ -n "$conv" ]]; then
@@ -56,66 +49,21 @@ fi
 echo "fake agent ready${resumed:+ (resumed $conv)}"
 
 [[ -n "$prompt" ]] && echo "prompt: $prompt"
-if [[ "$prompt" == *"Plan first"* ]]; then
-  payload="$(python3 -c 'import json; print(json.dumps({"hook_event_name": "Stop", "last_assistant_message": "# Plan\n1. do the thing"}))')"
-  printf '%s' "$payload" | bash -c "$event_command"
-  echo "plan sent"
-fi
-
-pretool_json() {
-  python3 -c '
-import json, sys
-print(json.dumps({"session_id": "agent-own-id", "hook_event_name": sys.argv[2], "cwd": ".",
-                  "tool_name": "Bash", "tool_input": {"command": sys.argv[1]}}))
-' "$1" "${2:-PreToolUse}"
-}
 
 while IFS= read -r line; do
   case "$line" in
     "run "*)
-      command="${line#run }"
-      decision="$(pretool_json "$command" | bash -c "$hook_command" | python3 -c '
-import json, sys
-print(json.load(sys.stdin)["hookSpecificOutput"]["permissionDecision"])')"
-      if [[ "$decision" == "ask" ]]; then
-        echo "asking: $command"
-        decision="$(pretool_json "$command" PermissionRequest | bash -c "$permission_command" | python3 -c '
-import json, sys
-text = sys.stdin.read().strip()
-print(json.loads(text)["hookSpecificOutput"]["decision"]["behavior"] if text else "unanswered")')"
-      fi
-      echo "decision: $decision for: $command"
-      if [[ "$decision" == "allow" ]]; then
-        echo "ran: $command"
-        printf '{"hook_event_name":"PostToolUse","tool_name":"Bash","tool_input":{"command":%s}}' \
-          "$(python3 -c 'import json,sys; print(json.dumps(sys.argv[1]))' "$command")" \
-          | bash -c "$event_command" || true
-      fi
+      echo "ran: ${line#run }"
+      report PostToolUse tool_name Bash || true
+      ;;
+    "ask "*)
+      report Notification notification_type permission_prompt message "${line#ask }" || true
+      echo "asked: ${line#ask }"
       ;;
     work)
       # A turn starts: the agent is working until it is stopped.
-      printf '{"hook_event_name":"UserPromptSubmit","session_id":"agent-own-id"}' | bash -c "$event_command" || true
+      report UserPromptSubmit || true
       echo "working"
-      ;;
-    probe)
-      python3 - <<'PY'
-import json, os, socket
-def call(method, params):
-    s = socket.socket(socket.AF_UNIX); s.settimeout(10); s.connect(os.environ["SWITCHYARD_SOCKET"])
-    s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}) + "\n").encode())
-    buf = b""
-    while not buf.endswith(b"\n"):
-        chunk = s.recv(65536)
-        if not chunk: break
-        buf += chunk
-    return json.loads(buf)
-own = os.environ["SWITCHYARD_SESSION_ID"]
-tries = [("admin.unlock", None), ("sessions.list", None), ("approvals.decide", {"id": "x", "decision": "once", "answered_from": "app"}),
-         ("hook.check", {"session_id": "someone-else", "tool_name": "Read", "tool_input": {}})]
-refused = all("error" in call(m, p) for m, p in tries)
-own_ok = call("hook.check", {"session_id": own, "tool_name": "Read", "tool_input": {"file_path": "x"}}).get("result", {}).get("mode")
-print("probe: all refused" if refused else "probe: NOT REFUSED", "own hook:", own_ok)
-PY
       ;;
     exit) exit 0 ;;
   esac

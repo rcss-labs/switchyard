@@ -118,9 +118,6 @@ class Rpc:
                 return v.get("result")
             self.events.append(v)
 
-    def admin(self):
-        return self.call("admin.unlock")["admin_token"]
-
     def close(self):
         try:
             self.s.close()
@@ -252,8 +249,7 @@ def link_host(rpc, name="box", runner_env=""):
                        input=digest, capture_output=True, text=True, timeout=30)
     assert r.returncode == 0, r.stderr
     restart_runner(runner_env)
-    tok = rpc.admin()
-    rpc.call("hosts.add", {"name": name, "ssh_target": SSH_TARGET, "link_key": key, "admin_token": tok})
+    rpc.call("hosts.add", {"name": name, "ssh_target": SSH_TARGET, "link_key": key})
     return wait_until(lambda: [h for h in rpc.call("hosts.list") if h["name"] == name and h["status"] == "connected"], 40)
 
 

@@ -15,11 +15,10 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use switchyard_proto::{
-    method, AdoptRun, ApprovalDecision, ClaimRun, ExitCause, Interruption, InterruptionCause,
-    Launch, LaunchKind, NoticeKind, RegisterTerminal, RunExit, RunExited, RunStarted, StopAll,
-    StopAllResult, StopPlan, StopReason, TerminalStatus, WaitingReason, LOCAL_HOST,
+    method, AdoptRun, ClaimRun, ExitCause, Interruption, InterruptionCause, Launch, LaunchKind,
+    NoticeKind, RegisterTerminal, RunExit, RunExited, RunStarted, StopAll, StopAllResult, StopPlan,
+    StopReason, TerminalStatus, WaitingReason, LOCAL_HOST,
 };
-use switchyard_runner::caller::{speaks_for, RunProcesses};
 
 /// How long Core waits for a run to end after asking `yard run` to stop it. Its own sequence
 /// takes at most 8 s.
@@ -40,6 +39,9 @@ const ASLEEP_AFTER_DAYS: i64 = 3;
 const TRY_AGAIN: Duration = Duration::from_secs(5);
 /// While `yard run` and its CLI both live, a lost connection is waited for this long.
 const LOST_BUT_ALIVE: Duration = Duration::from_secs(60);
+/// Counts changes to what an agent is started with that a newer Switchyard cannot serve any more.
+/// Hooks of version 0 ask `yard` for a decision, and its refusal to answer would stop every call.
+const RUN_VERSION: u32 = 1;
 /// How often the loop looks when nothing changes (only to notice that time has passed).
 const TICK: Duration = Duration::from_secs(1);
 
@@ -52,21 +54,6 @@ pub(crate) enum StopCause {
     TakeOver,
     /// `runs.stop_all`.
     All(StopReason),
-}
-
-/// What Core knows about a session's CLI process.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RunLiveness {
-    /// Nothing runs and nothing is offered.
-    None,
-    /// A launch waits for a terminal to claim it.
-    Offered,
-    /// Claimed, but the CLI's process has not been reported yet.
-    Starting,
-    /// The CLI runs since `since`; `heard` once any hook of this run has called.
-    Live { since: Instant, heard: bool },
-    /// The connection to its `yard run` is gone; it may still be adopted.
-    Lost,
 }
 
 /// What a new launch is built with.
@@ -106,6 +93,9 @@ struct Run {
 /// The part of a run that a restarted Core needs to know it again.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct RunRecord {
+    /// [`RUN_VERSION`] of the Core that built the launch.
+    #[serde(default)]
+    version: u32,
     run_id: String,
     generation: u64,
     #[serde(default)]
@@ -244,62 +234,21 @@ impl RunTable {
 /// Did a turn begin (or go on), or end? `None` for events that say nothing about it.
 fn turn_after(event: &str) -> Option<bool> {
     match event {
-        "UserPromptSubmit" | "PreToolUse" | "PostToolUse" | "PostToolUseFailure"
-        | "PermissionRequest" => Some(true),
+        "UserPromptSubmit" | "PostToolUse" | "PostToolUseFailure" | "PermissionRequest" => {
+            Some(true)
+        }
         "Stop" | "Interrupt" | "StopFailure" => Some(false),
         _ => None,
     }
 }
 
 pub(super) fn is_live(state: SessionState) -> bool {
-    matches!(
-        state,
-        SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
-    )
-}
-
-/// The environment every agent starts with, whatever Core's own holds: no `AWS_*`, no personal
-/// tokens, nothing of a parent agent. `yard run` adds the terminal's variables.
-fn base_env(home: &std::path::Path) -> BTreeMap<String, String> {
-    let mut env: BTreeMap<String, String> = [
-        "USER",
-        "LOGNAME",
-        "SHELL",
-        "LANG",
-        "LC_ALL",
-        "LC_CTYPE",
-        "TMPDIR",
-        "XDG_RUNTIME_DIR",
-    ]
-    .iter()
-    .filter_map(|k| Some((k.to_string(), std::env::var(k).ok()?)))
-    .collect();
-    env.insert("HOME".into(), home.to_string_lossy().into_owned());
-    env
+    matches!(state, SessionState::Running | SessionState::WaitingOnMe)
 }
 
 impl Engine {
     fn runs(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.runs.inner.lock().unwrap()
-    }
-
-    pub(crate) fn run_liveness(&self, id: &str) -> RunLiveness {
-        let inner = self.runs();
-        let Some(slot) = inner.slots.get(id) else {
-            return RunLiveness::None;
-        };
-        match (&slot.run, &slot.offer) {
-            (Some(run), _) if run.conn.is_none() => RunLiveness::Lost,
-            (Some(run), _) => match run.started {
-                Some(since) => RunLiveness::Live {
-                    since,
-                    heard: run.heard,
-                },
-                None => RunLiveness::Starting,
-            },
-            (None, Some(_)) => RunLiveness::Offered,
-            (None, None) => RunLiveness::None,
-        }
     }
 
     /// The CLI of every local run, for the machine screen.
@@ -316,40 +265,12 @@ impl Engine {
             .collect()
     }
 
-    /// Counts the launches that were built for this session.
-    pub(crate) fn launch_number(&self, id: &str) -> u64 {
-        self.runs().slots.get(id).map_or(0, |s| s.generation)
-    }
-
-    /// Has the running CLI been told to stop for the next launch, which waits already?
-    pub(crate) fn run_is_restarting(&self, id: &str) -> bool {
-        let inner = self.runs();
-        let run = inner.slots.get(id).and_then(|s| s.run.as_ref());
-        run.is_some_and(|r| r.restarting)
-    }
-
     /// Is the agent between two turns? Unknown counts as no.
     pub(crate) fn turn_is_over(&self, id: &str) -> bool {
         self.runs().slots.get(id).and_then(|s| s.turn_open) == Some(false)
     }
 
-    /// May the owner be looking at (or typing into) this agent's terminal? A terminal that is not
-    /// a client's cannot be asked, so it counts.
-    pub(crate) fn may_be_on_screen(&self, id: &str) -> bool {
-        let inner = self.runs();
-        let elsewhere = inner
-            .slots
-            .get(id)
-            .and_then(|s| s.run.as_ref())
-            .is_some_and(|r| !r.record.hosted);
-        elsewhere
-            || inner
-                .clients
-                .iter()
-                .any(|c| c.on_screen.as_deref() == Some(id))
-    }
-
-    /// Every hook call of an agent goes through here (`hook.check` as `PreToolUse`): it is how
+    /// Every hook call of an agent goes through here: it is how
     /// Core knows whether a turn was cut off when the run ends.
     pub(crate) fn note_hook_event(&self, id: &str, event: &str) {
         let mut save = None;
@@ -493,7 +414,7 @@ impl Engine {
             env: own,
             cwd,
         } = built;
-        let mut env = own;
+        let mut env = own.clone();
         if session.host == LOCAL_HOST {
             if !cwd.is_dir() {
                 return Err(format!("{} is not an existing directory", cwd.display()));
@@ -501,7 +422,7 @@ impl Engine {
             let name = argv.first().cloned().unwrap_or_default();
             let programs = self.cfg.programs.clone();
             // The owner's shell may have to be asked where the program is.
-            let (program, path) = tokio::task::spawn_blocking(move || {
+            let (program, whole) = tokio::task::spawn_blocking(move || {
                 let program = if name.contains('/') {
                     if !std::path::Path::new(&name).is_file() {
                         return Err(format!(
@@ -517,26 +438,14 @@ impl Engine {
                         )
                     })?
                 };
-                let path = programs.path_for(&program);
-                Ok::<_, String>((program, path))
+                let env = programs.environment_for(&program, own);
+                Ok::<_, String>((program, env))
             })
             .await
             .map_err(|e| e.to_string())??;
             argv[0] = program.to_string_lossy().into_owned();
-            env.entry("PATH".into()).or_insert(path);
-            for (k, v) in base_env(&self.cfg.home) {
-                env.entry(k).or_insert(v);
-            }
-        } else {
-            // The Runner adds PATH and finds the program.
-            let home = self
-                .workspace(&session.host)
-                .map_err(|e| e.message)?
-                .home()
-                .await
-                .map_err(|e| e.0)?;
-            env.entry("HOME".into()).or_insert(home);
-        }
+            env = whole;
+        } // else the Runner there adds the owner's environment and finds the program
         let restart = {
             let mut inner = self.runs();
             let slot = inner.slot(&session.id);
@@ -595,63 +504,6 @@ impl Engine {
         self.runs().slots.get(id).and_then(|s| s.prompt.clone())
     }
 
-    // ---- who is calling ----
-
-    /// Is `pid` an agent, or was it started by one? A process that cannot be looked up counts.
-    pub(crate) fn peer_is_agent(&self, pid: u32) -> bool {
-        let Some(chain) = procs::ancestry(pid) else {
-            return true;
-        };
-        let runs: Vec<(Option<ProcId>, Option<ProcId>)> = self
-            .runs()
-            .slots
-            .values()
-            .filter_map(|s| s.run.as_ref())
-            .map(|r| (r.record.process, r.record.yard))
-            .collect();
-        let is_there = |p: Option<ProcId>, chain: &[u32]| {
-            p.is_some_and(|p| chain.contains(&p.pid) && p.alive())
-        };
-        runs.iter().any(|(cli, yard)| {
-            // `yard run` itself may call; everything it started may not, also before it has said
-            // which process its CLI is (and on Linux whatever the CLI orphaned).
-            is_there(*cli, &chain) || is_there(*yard, &chain[1..])
-        }) || chain
-            .iter()
-            // A process the agent detached from itself still has the agent's environment. The
-            // agent of another Core of this user is one too.
-            .any(|p| procs::environment_value(*p, "SWITCHYARD_SESSION_ID").is_some())
-    }
-
-    /// Does `pid` belong to the agent of `session`? See [`speaks_for`].
-    pub(crate) fn peer_speaks_for(&self, pid: u32, session: &str) -> bool {
-        let Some(chain) = procs::ancestry(pid) else {
-            return false;
-        };
-        let known: Vec<(String, [Option<ProcId>; 2])> = self
-            .runs()
-            .slots
-            .iter()
-            .filter_map(|(id, s)| Some((id, s.run.as_ref()?)))
-            .map(|(id, r)| (id.clone(), [r.record.process, r.record.yard]))
-            .collect();
-        let runs: Vec<RunProcesses> = known
-            .into_iter()
-            .map(|(session, of)| RunProcesses {
-                session,
-                pids: of
-                    .into_iter()
-                    .flatten()
-                    .filter(|p| chain.contains(&p.pid) && p.alive())
-                    .map(|p| p.pid)
-                    .collect(),
-            })
-            .collect();
-        speaks_for(session, &chain, &runs, |pid| {
-            procs::environment_value(pid, "SWITCHYARD_SESSION_ID")
-        })
-    }
-
     // ---- the methods ----
 
     pub(crate) async fn runs_call(&self, conn: &Conn, call: Call) -> ApiResult {
@@ -678,10 +530,6 @@ impl Engine {
             SessionState::Done | SessionState::Review => {
                 "nothing to start: the agent is finished".to_string()
             }
-            SessionState::Failed if s.needs_project_consent => format!(
-                "nothing to start: the repository's own settings need your consent first. {}",
-                s.failure_reason.as_deref().unwrap_or_default()
-            ),
             SessionState::Failed => format!(
                 "nothing to start: the agent failed ({}). Retry it first",
                 s.failure_reason.as_deref().unwrap_or("no reason recorded")
@@ -821,6 +669,7 @@ impl Engine {
                             let gone = conn.is_gone();
                             slot.run = Some(Run {
                                 record: RunRecord {
+                                    version: RUN_VERSION,
                                     run_id: offer.launch.run_id.clone(),
                                     generation: offer.launch.generation,
                                     client_id: p.client_id.clone(),
@@ -858,7 +707,7 @@ impl Engine {
     }
 
     /// Builds the launch a claim asks for when none waits (an agent that sleeps, one that was
-    /// stopped to be taken over), or one that has waited too long to be trusted.
+    /// stopped to be taken over), or one that has waited too long.
     async fn build_for_claim(
         &self,
         id: &str,
@@ -1121,11 +970,6 @@ impl Engine {
         }
         self.slot_changed(id);
         // `stop_run` waits for the sweep itself; a waiting launch is swept for when it is claimed.
-        if !offered {
-            // Whoever waited for an answer is gone.
-            self.resolve_pending(id, ApprovalDecision::Deny);
-            self.forget_asked(id);
-        }
         if !offered && stop != Some(StopCause::Ended) {
             let (engine, id) = (self.arc(), id.to_string());
             tokio::spawn(async move { engine.sweep_leftovers(&id, None).await });
@@ -1154,8 +998,8 @@ impl Engine {
             }
         }
         let session = id.to_string();
-        // Its own socket too: another Core of this user may know the same session.
-        let socket = self.agent_socket_path(id);
+        // Its socket too: another Core of this user may know the same session.
+        let socket = self.cfg.socket_path.clone();
         let sweep = self.cfg.sweep;
         let Ok(ended) = tokio::task::spawn_blocking(move || sweep(&session, &socket)).await else {
             return false;
@@ -1199,13 +1043,7 @@ impl Engine {
     fn is_working(session: &Session, turn: Option<bool>) -> bool {
         turn.unwrap_or_else(|| {
             // No event is known: the stored state follows the events.
-            session.agent_started
-                && match session.state {
-                    SessionState::WaitingOnMe => {
-                        session.waiting_reason == Some(WaitingReason::Approval)
-                    }
-                    _ => true,
-                }
+            session.agent_started && session.state != SessionState::WaitingOnMe
         })
     }
 
@@ -1221,19 +1059,13 @@ impl Engine {
             let turn = self.runs().slots.get(id).and_then(|s| s.turn_open);
             Self::is_working(&session, turn)
         };
-        // Its prompts went with it.
-        self.resolve_pending(id, ApprovalDecision::Deny);
-        let gated = self.plan_gated(&session);
         let _ = self.update_session(id, |s| {
             s.interruption = Some(Interruption {
                 cause,
                 was_working,
                 at: self.now(),
             });
-            let has_plan = s.waiting_reason == Some(WaitingReason::PlanReady);
-            if was_working && !has_plan && is_live(s.state) {
-                // The gate is partly known from the state that changes here.
-                s.plan_first |= gated;
+            if was_working && is_live(s.state) {
                 s.state = SessionState::WaitingOnMe;
                 s.waiting_reason = Some(WaitingReason::Interrupted);
             }
@@ -1256,7 +1088,7 @@ impl Engine {
             let slot = inner.slot(&p.session_id);
             // The Core before this one had offered a newer launch, which went with it.
             let newer = slot.offer.is_none() && slot.generation > p.generation;
-            let lost = newer.then(|| slot.prompt.clone());
+            let lost = newer.then(|| slot.prompt.clone()).flatten();
             let run = slot
                 .run
                 .as_mut()
@@ -1264,6 +1096,13 @@ impl Engine {
                 .ok_or_else(|| conflict("Core does not know this run"))?;
             if run.ending {
                 return Err(conflict("this run is being ended"));
+            }
+            if run.record.version != RUN_VERSION {
+                // `yard run` ends it, and it comes back with its conversation.
+                run.stop = Some(StopCause::All(StopReason::Update));
+                return Err(conflict(
+                    "an earlier version of Switchyard started this agent; it is started again",
+                ));
             }
             if !process.alive() {
                 return Err(conflict("the agent's process is gone"));
@@ -1293,32 +1132,14 @@ impl Engine {
             conn.notify(method::RUN_RESTART, json!({"generation": p.generation}));
         } else {
             let (engine, id) = (self.arc(), p.session_id);
-            tokio::spawn(async move { engine.finish_restart(&id, lost).await });
+            tokio::spawn(async move {
+                // Core stopped between building a launch and its start: the message in it goes on.
+                if let Some(prompt) = lost {
+                    engine.restart_run(&id, Some(prompt)).await;
+                }
+            });
         }
         empty()
-    }
-
-    /// Core stopped between a decision and the restart that carries it out: an opened folder is
-    /// not in the running agent's sandbox, or the launch was built (`lost`, with its message) and
-    /// never started. Done now that the agent is known again.
-    async fn finish_restart(&self, id: &str, lost: Option<Option<String>>) {
-        let Ok(session) = self.session(id) else {
-            return;
-        };
-        let usable = self.usable_folders(&session).await.folders;
-        let lacks_folder = usable.iter().any(|f| {
-            let known = &session.folders_in_agent;
-            lost.is_some() || !known.contains(&f.to_string_lossy().into_owned())
-        });
-        let prompt = match lost.flatten() {
-            Some(prompt) => prompt,
-            None if lacks_folder => format!(
-                "A folder that was opened for this session is now open for writing. {}",
-                super::approvals::RETRY
-            ),
-            None => return,
-        };
-        self.restart_run(id, Some(prompt)).await;
     }
 
     /// A Runner says that a CLI still runs on its host (its link or it was gone). Yes only for
@@ -1326,13 +1147,21 @@ impl Engine {
     /// else is refused, the Runner stops. The run stays with the `yard run` of this side: what
     /// the host says about processes means nothing here.
     pub(crate) fn runs_adopt_on_host(&self, p: AdoptRun) -> ApiResult {
-        let known = self.runs().slots.get(&p.session_id).is_some_and(|slot| {
-            slot.run.as_ref().is_some_and(|r| {
+        let mut inner = self.runs();
+        let run = inner.slots.get_mut(&p.session_id).and_then(|slot| {
+            slot.run.as_mut().filter(|r| {
                 r.record.run_id == p.run_id
                     && r.record.generation == p.generation
                     && !r.ending
                     && r.stop.is_none()
             })
+        });
+        let known = run.is_some_and(|run| {
+            let current = run.record.version == RUN_VERSION;
+            if !current {
+                run.stop = Some(StopCause::All(StopReason::Update));
+            }
+            current
         });
         match known {
             true => empty(),
@@ -1523,12 +1352,11 @@ impl Engine {
                 "the agent could not be started again; it is still interrupted".into()
             })));
         }
-        let active = self.active_state(&self.session(id)?);
         to_value(&self.update_session(id, |s| {
             if s.waiting_reason != Some(WaitingReason::Interrupted) {
                 return false;
             }
-            s.state = active;
+            s.state = SessionState::Running;
             s.waiting_reason = None;
             true
         })?)
@@ -1549,12 +1377,7 @@ impl Engine {
         let Ok(session) = self.session(id) else {
             return false;
         };
-        // Whatever the restart is for, it is the moment to close hosts that were open for one
-        // call; the ones an approval just opened stay.
-        self.keeping_once.lock().unwrap().insert(id.to_string());
-        self.close_spent_hosts_now(&session).await;
         let outcome = self.resume_with(id, false, prompt).await;
-        self.keeping_once.lock().unwrap().remove(id);
         let Err(e) = outcome else {
             return true;
         };
@@ -1720,8 +1543,7 @@ impl Engine {
     // ---- after a Core start ----
 
     /// Reads the stored run of a session into its slot. Every session is loaded this way before
-    /// any of them is picked up (`recover_run`): while an agent socket stands open, a process of
-    /// a run Core has not read yet would be known by nothing but the mark in its environment.
+    /// any of them is picked up (`recover_run`).
     pub(crate) fn load_run(&self, session: &Session) {
         let id = session.id.as_str();
         let record = self.load_record(id).unwrap_or_default();
@@ -1752,12 +1574,6 @@ impl Engine {
         let from_tmux = !session.tmux_target.is_empty();
         let had_run = self.runs().slots.get(id).is_some_and(|s| s.run.is_some());
         if had_run {
-            // The agent goes on using its socket while its run is adopted.
-            if session.host == LOCAL_HOST {
-                if let Err(e) = self.open_agent_socket(id) {
-                    tracing::warn!(session = id, "agent socket not recreated: {e}");
-                }
-            }
             return;
         }
         if session.terminal != TerminalStatus::None && session.terminal != TerminalStatus::Wanted {
@@ -1790,21 +1606,12 @@ impl Engine {
              it ({why}). End it there, then press Continue."
         );
         self.runs().slot(&session.id).held = Some(why.clone());
-        // The gate is partly known from the state that changes here.
-        let gated = self.plan_gated(session);
-        let _ = self.update_session(&session.id, |s| {
-            s.plan_first |= gated;
+        let _ = self.update_session_asking(&session.id, Some(why.clone()), |s| {
             s.state = SessionState::WaitingOnMe;
             s.waiting_reason = Some(WaitingReason::Interrupted);
             s.failure_reason = Some(why.clone());
             true
         });
-        self.notice(
-            NoticeKind::AgentFailed,
-            session,
-            "the agent was not continued",
-            &why,
-        );
     }
 
     // ---- the loop ----

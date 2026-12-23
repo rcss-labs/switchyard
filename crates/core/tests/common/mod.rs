@@ -12,7 +12,6 @@ use std::time::Duration;
 use switchyard_core::api::{Api, Scope};
 use switchyard_core::bus::EventBus;
 use switchyard_core::call::Call;
-use switchyard_core::dispatch::Conn;
 use switchyard_core::server::{Server, ServerConfig, ShutdownHandle};
 use switchyard_proto::RpcError;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -34,15 +33,12 @@ impl Api for FakeApi {
             .push((scope.clone(), call.method().into()));
         match call {
             Call::SessionsList => Ok(json!([])),
-            Call::HookCheck(_) => {
-                Ok(json!({"mode": "allow", "capability": "workspace_files", "reason": "ok"}))
-            }
             Call::SessionsGet(p) if p.id == "slow" => {
                 tokio::time::sleep(Duration::from_millis(400)).await;
                 Ok(json!({"slow": true}))
             }
             Call::SessionsGet(p) => Ok(json!({"id": p.id})),
-            Call::PoliciesDelete(_) => Ok(json!({})),
+            Call::HookEvent(_) | Call::ReposList => Ok(json!({})),
             other => Err(RpcError {
                 code: switchyard_proto::error_code::INTERNAL,
                 message: format!("fake: {}", other.method()),
@@ -51,12 +47,6 @@ impl Api for FakeApi {
     }
     async fn session_host(&self, id: &str) -> Option<String> {
         self.hosts.lock().unwrap().get(id).cloned()
-    }
-    async fn is_agent(&self, _conn: &Conn) -> bool {
-        false
-    }
-    async fn speaks_for(&self, _conn: &Conn, _session_id: &str) -> bool {
-        false
     }
 }
 
@@ -106,65 +96,13 @@ pub fn start_with(tweak: impl FnOnce(&mut ServerConfig)) -> Harness {
 /// limit costs a fast machine nothing, and a slow one (GitHub's Intel Macs) needs it.
 pub const PATIENCE: Duration = Duration::from_secs(40);
 
-/// Not a test: stands between a test and an agent's socket, as a process of that agent (its mark
-/// is in a readable environment; macOS hides the one of its own programs).
-#[test]
-#[ignore = "started by Client::connect_as"]
-fn relay() {
-    let (Ok(from), Ok(to)) = (std::env::var("RELAY_FROM"), std::env::var("RELAY_TO")) else {
-        return;
-    };
-    let mut test = std::os::unix::net::UnixStream::connect(from).unwrap();
-    let mut core = std::os::unix::net::UnixStream::connect(to).unwrap();
-    let (mut up, mut down) = (test.try_clone().unwrap(), core.try_clone().unwrap());
-    std::thread::spawn(move || {
-        let _ = std::io::copy(&mut down, &mut up);
-        std::process::exit(0);
-    });
-    let _ = std::io::copy(&mut test, &mut core);
-    std::process::exit(0);
-}
-
 pub struct Client {
     reader: BufReader<tokio::net::unix::OwnedReadHalf>,
     writer: tokio::net::unix::OwnedWriteHalf,
     partial: Vec<u8>,
-    /// Ends when the connection does.
-    relay: Option<std::process::Child>,
-}
-
-impl Drop for Client {
-    fn drop(&mut self) {
-        if let Some(mut relay) = self.relay.take() {
-            let _ = relay.kill();
-            let _ = relay.wait();
-        }
-    }
 }
 
 impl Client {
-    /// Connects through a process that carries the mark of `session`.
-    pub async fn connect_as(session: &str, path: &std::path::Path) -> Client {
-        let dir = private_tempdir();
-        let own = dir.path().join("relay.sock");
-        let listener = tokio::net::UnixListener::bind(&own).unwrap();
-        let relay = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "common::relay"])
-            .env("SWITCHYARD_SESSION_ID", session)
-            .env("RELAY_FROM", &own)
-            .env("RELAY_TO", path)
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .spawn()
-            .unwrap();
-        let (stream, _) = tokio::time::timeout(PATIENCE, listener.accept())
-            .await
-            .expect("the relay did not start")
-            .unwrap();
-        let mut client = Self::on(stream);
-        client.relay = Some(relay);
-        client
-    }
     pub async fn connect(path: &std::path::Path) -> Client {
         Self::on(UnixStream::connect(path).await.unwrap())
     }
@@ -174,7 +112,6 @@ impl Client {
             reader: BufReader::new(r),
             writer: w,
             partial: Vec::new(),
-            relay: None,
         }
     }
     pub async fn send_raw(&mut self, line: &str) {

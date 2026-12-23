@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Seeds a running old Core (0.1.2): settings, a finished, an idle, a working and an approval-waiting
-# agent (claude stand-in), an idle codex stand-in, an agent with an extra folder, one decided
-# approval, and usage transcripts. The agents run in the terminals of client.py, like in an app.
+# Seeds a running old Core (0.1.2): settings, a finished, an idle, a working and an asking agent
+# (claude stand-in), an idle codex stand-in, an agent with an extra folder (the old version had
+# them), and usage transcripts. The agents run in the terminals of client.py, like in an app.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 R="python3 $here/rpc.py"
@@ -28,20 +28,19 @@ mkdir -p ~/extra-folder
 FIN=$(new --name finished-claude --agent claude)
 IDLE=$(new --name idle-claude --agent claude)
 WORK=$(new --name working-claude --agent claude)
-APPR=$(new --name approval-claude --agent claude)
+ASK=$(new --name asking-claude --agent claude)
 CDX=$(new --name idle-codex --agent codex)
 EXTRA=$($R sessions.create '{"name":"folder-claude","workspace":{"kind":"scratch"},"agent":"claude","plan_first":false,"extra_folders":["'"$HOME"'/extra-folder"]}' | j 'x["id"]')
-for s in $FIN $IDLE $WORK $APPR $CDX $EXTRA; do waitstate $s running; done
-for s in $FIN $IDLE $WORK $APPR $EXTRA; do ready $s "fake agent ready"; done
+for s in $FIN $IDLE $WORK $ASK $CDX $EXTRA; do waitstate $s running; done
+for s in $FIN $IDLE $WORK $ASK $EXTRA; do ready $s "fake agent ready"; done
 ready $CDX "fake codex ready"
 $R sessions.finish "{\"id\":\"$FIN\",\"steps\":{\"open_draft_pr\":false,\"comment_back\":false,\"export_to_obsidian\":false,\"remove_worktree\":false}}" >/dev/null
-# one approval that the owner answered, one that is still open
-send $IDLE "run curl https://decided.example/x"
-for _ in $(seq 1 50); do [[ "$($R approvals.list "{\"session_id\":\"$IDLE\",\"pending_only\":true}" | j 'len(x)')" == 1 ]] && break; sleep 0.3; done
-AP=$($R approvals.list "{\"session_id\":\"$IDLE\",\"pending_only\":true}" | j 'x[0]["id"]')
-$R --admin approvals.decide "{\"id\":\"$AP\",\"decision\":\"once\",\"answered_from\":\"app\"}" >/dev/null
+# an agent that ran something, one that works, one that asks something in its terminal
+send $IDLE "run ls"
 send $WORK work
-send $APPR "run curl https://upgrade.example/x"
+send $ASK work
+send $ASK "ask May I run make?"
+waitstate $ASK waiting_on_me
 waitstate $WORK running || true
 sleep 3
 # a usage record for two conversations
@@ -59,7 +58,7 @@ cat >$HOME/ids.env <<IDS
 FIN=$FIN
 IDLE=$IDLE
 WORK=$WORK
-APPR=$APPR
+ASK=$ASK
 CDX=$CDX
 EXTRA=$EXTRA
 IDS

@@ -1,5 +1,5 @@
-//! Questions about single processes: who started them, when, and whether an agent is among their
-//! ancestors. Used to decide who may claim a run and what may be signalled.
+//! Questions about single processes: who started them and when. Used to tell what may be
+//! signalled.
 
 use super::machine::process;
 use std::time::Duration;
@@ -113,70 +113,6 @@ pub(crate) fn ancestry(pid: u32) -> Option<Vec<u32>> {
     Some(chain)
 }
 
-/// The value of `name` in the environment `pid` was started with. Best effort: a process can be
-/// started with a cleared environment, and macOS hides it for its own programs.
-pub(crate) fn environment_value(pid: u32, name: &str) -> Option<String> {
-    let block = environment(pid)?;
-    block.split(|b| *b == 0).find_map(|entry| {
-        let text = std::str::from_utf8(entry).ok()?;
-        let value = text.strip_prefix(name)?.strip_prefix('=')?;
-        Some(value.to_string())
-    })
-}
-
-#[cfg(target_os = "linux")]
-fn environment(pid: u32) -> Option<Vec<u8>> {
-    std::fs::read(format!("/proc/{pid}/environ")).ok()
-}
-
-/// `KERN_PROCARGS2`: argc, the program's path, padding, the arguments, the environment, each
-/// ended by a NUL. The arguments are skipped by their count, so an argument that looks like a
-/// variable is not taken for one.
-#[cfg(target_os = "macos")]
-fn environment(pid: u32) -> Option<Vec<u8>> {
-    let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid as i32];
-    let mut size = 0usize;
-    // SAFETY: asks for the size only.
-    let sized = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            3,
-            std::ptr::null_mut(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if sized != 0 || size < 4 {
-        return None;
-    }
-    let mut buf = vec![0u8; size];
-    // SAFETY: `buf` is `size` bytes.
-    let read = unsafe {
-        libc::sysctl(
-            mib.as_mut_ptr(),
-            3,
-            buf.as_mut_ptr().cast(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    if read != 0 {
-        return None;
-    }
-    buf.truncate(size);
-    let argc = i32::from_ne_bytes(buf.get(..4)?.try_into().ok()?).max(0) as usize;
-    let rest = &buf[4..];
-    let path_end = rest.iter().position(|b| *b == 0)?;
-    let args_start = path_end + rest[path_end..].iter().position(|b| *b != 0)?;
-    let mut at = args_start;
-    for _ in 0..argc {
-        at += rest[at..].iter().position(|b| *b == 0)? + 1;
-    }
-    Some(rest[at..].to_vec())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,35 +176,5 @@ mod tests {
         assert!(real.end(Duration::from_secs(5)).await);
         child.wait().unwrap();
         assert!(!real.alive());
-    }
-
-    #[test]
-    fn a_variable_is_read_from_the_environment_and_not_from_the_arguments() {
-        // This test's own program is not one of the system's, so macOS shows its environment.
-        let exe = std::env::current_exe().unwrap();
-        let sleeper = |marker: Option<&str>| {
-            let mut c = Command::new(&exe);
-            c.args(["--exact", "engine::procs::tests::sleeper", "--ignored"])
-                .args(["--skip", "PROBE_MARKER=argument"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null());
-            if let Some(m) = marker {
-                c.env("PROBE_MARKER", m);
-            }
-            Tree(c.spawn().unwrap())
-        };
-        let (with, without) = (sleeper(Some("value")), sleeper(None));
-        std::thread::sleep(Duration::from_millis(300));
-        assert_eq!(
-            environment_value(with.0.id(), "PROBE_MARKER").as_deref(),
-            Some("value")
-        );
-        assert_eq!(environment_value(without.0.id(), "PROBE_MARKER"), None);
-    }
-
-    #[test]
-    #[ignore = "a helper that the test above starts as a process"]
-    fn sleeper() {
-        std::thread::sleep(Duration::from_secs(20));
     }
 }

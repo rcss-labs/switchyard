@@ -1,16 +1,15 @@
-//! Turns request lines into responses: parsing, scoping, admin checks, typed dispatch.
+//! Turns request lines into responses: parsing, scoping, typed dispatch.
 
-use crate::admin::AdminTokens;
 use crate::api::{Api, Scope};
 use crate::bus::{EventBus, Line};
-use crate::call::{Call, OPEN_TO_AGENTS};
+use crate::call::Call;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use switchyard_proto::{error_code, Ping, Request, Response, RpcError};
+use switchyard_runner::is_link_method;
 use switchyard_runner::peer::{Handler, INVALID_REQUEST};
-use switchyard_runner::{is_link_method, AGENT_METHODS};
 use tokio::sync::{mpsc, watch};
 
 /// A connection as calls see it: where to push lines, and who is at the other end.
@@ -48,7 +47,6 @@ pub enum Parsed {
 pub struct Dispatcher {
     api: Arc<dyn Api>,
     bus: EventBus,
-    admin: AdminTokens,
     version: String,
 }
 
@@ -95,13 +93,8 @@ pub fn parse_request(bytes: &[u8]) -> Parsed {
 }
 
 impl Dispatcher {
-    pub fn new(api: Arc<dyn Api>, bus: EventBus, admin: AdminTokens, version: String) -> Self {
-        Self {
-            api,
-            bus,
-            admin,
-            version,
-        }
+    pub fn new(api: Arc<dyn Api>, bus: EventBus, version: String) -> Self {
+        Self { api, bus, version }
     }
 
     pub fn api(&self) -> &dyn Api {
@@ -126,47 +119,12 @@ impl Dispatcher {
         method: &str,
         params: Value,
     ) -> Result<Value, RpcError> {
-        // Scope first, before params are even parsed, so a remote caller learns nothing about
-        // methods it may not use.
-        let served = match scope {
-            Scope::Local => true,
-            Scope::Host(_) => is_link_method(method),
-            Scope::Session(_) => AGENT_METHODS.contains(&method),
-        };
-        if !served {
+        // The protocol of a host's link is the reports, credentials and runs of its sessions.
+        if matches!(scope, Scope::Host(_)) && !is_link_method(method) {
             return Err(rpc(
-                error_code::POLICY_DENIED,
-                format!("{method} is not available to an agent"),
+                error_code::METHOD_NOT_FOUND,
+                format!("unknown method {method}"),
             ));
-        }
-        // Who asks comes before what is asked: every agent runs as the owner's user, so neither
-        // the socket's mode nor its name says who that is.
-        match scope {
-            Scope::Local if !OPEN_TO_AGENTS.contains(&method) => {
-                let agent = match conn {
-                    Some(conn) => self.api.is_agent(conn).await,
-                    None => true,
-                };
-                if agent {
-                    return Err(rpc(
-                        error_code::POLICY_DENIED,
-                        format!("an agent cannot use {method}; only the owner can"),
-                    ));
-                }
-            }
-            Scope::Session(own) => {
-                let its_own = match conn {
-                    Some(conn) => self.api.speaks_for(conn, own).await,
-                    None => false,
-                };
-                if !its_own {
-                    return Err(rpc(
-                        error_code::POLICY_DENIED,
-                        "this socket serves only the agent it belongs to",
-                    ));
-                }
-            }
-            _ => {}
         }
         let call = Call::parse(method, &params)?;
         call.validate()?;
@@ -179,35 +137,11 @@ impl Dispatcher {
             }
         }
 
-        if let Scope::Session(own) = scope {
-            // Same error whether the session is missing or someone else's.
-            if call.session_id() != Some(own.as_str()) {
-                return Err(rpc(error_code::NOT_FOUND, "session not found"));
-            }
-        }
-
-        if call.requires_admin() {
-            let token = match &call {
-                Call::ApprovalsDecide(d) => d.admin_token.as_deref(),
-                _ => params.get("admin_token").and_then(Value::as_str),
-            };
-            if !token.is_some_and(|t| self.admin.verify(t)) {
-                return Err(rpc(
-                    error_code::ADMIN_REQUIRED,
-                    "admin token required; run admin.unlock",
-                ));
-            }
-        }
-
         match call {
             Call::SystemPing => Ok(json!(Ping {
                 version: self.version.clone(),
                 capabilities: self.api.capabilities(),
             })),
-            Call::AdminUnlock => {
-                let (token, expires_at) = self.admin.issue();
-                Ok(json!({"admin_token": token, "expires_at": expires_at}))
-            }
             Call::EventsSubscribe => {
                 let conn = conn.ok_or_else(|| {
                     rpc(
@@ -224,15 +158,6 @@ impl Dispatcher {
                     rpc(error_code::INVALID_PARAMS, "this call needs a connection")
                 })?;
                 self.api.connection_call(conn, other).await
-            }
-            Call::MachineStatus(p) => {
-                let agent = match (scope, conn) {
-                    (Scope::Local, Some(conn)) => self.api.is_agent(conn).await,
-                    _ => true,
-                };
-                self.api
-                    .call_for(scope, Call::MachineStatus(p), agent)
-                    .await
             }
             other => self.api.call(scope, other).await,
         }

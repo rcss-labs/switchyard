@@ -82,8 +82,8 @@ jobs:
       - name: Critical tests
         run: scripts/test-critical.sh
 
-  # A Mac builds slowly, so here everything is only checked to compile, and the rules that differ on
-  # macOS (paths, sandbox) are tested.
+  # A Mac builds slowly, so here everything is only checked to compile, and what works on the
+  # owner's files (git, folders) is tested.
   rust-mac:
     name: Rust (macos-latest)
     needs: changes
@@ -114,8 +114,8 @@ jobs:
       - name: Everything compiles
         run: cargo check --workspace
 
-      - name: Policy and sandbox tests
-        run: scripts/test-critical.sh --policies-only
+      - name: Git and folder tests
+        run: cargo test -p switchyard-workspace
 
   kde:
     name: KDE app (container build and tests)

@@ -70,29 +70,18 @@ fn a_remote_agents_work_is_pushed_by_its_computer_and_the_pull_request_is_opened
     script(
         &tools.join("host-ssh"),
         &format!(
-            "for last; do :; done\necho \"$* token=$GH_TOKEN\" >> '{}'\ncd '{}' && eval \"$last\"",
+            "for last; do :; done\necho \"$*\" >> '{}'\ncd '{}' && eval \"$last\"",
             pushes.display(),
             github.display()
         ),
     );
-    std::fs::write(
-        root.join(".gitconfig"),
-        format!(
-            "[core]\n\tsshCommand = {}\n",
-            tools.join("host-ssh").display()
-        ),
-    )
-    .unwrap();
     // Before anything else runs in this process.
     let path = std::env::var("PATH").unwrap();
     std::env::set_var("PATH", format!("{}:{path}", tools.display()));
     std::env::set_var("HOME", &root);
-    std::env::set_var("GH_TOKEN", "the-owners");
     std::env::remove_var("XDG_CONFIG_HOME");
-    for name in ["acme/app.git", "evil/app.git"] {
-        std::fs::create_dir_all(github.join(name)).unwrap();
-        git(&github.join(name), &["init", "-q", "--bare"]);
-    }
+    std::fs::create_dir_all(github.join("acme/app.git")).unwrap();
+    git(&github.join("acme/app.git"), &["init", "-q", "--bare"]);
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
@@ -104,14 +93,18 @@ fn a_remote_agents_work_is_pushed_by_its_computer_and_the_pull_request_is_opened
         })
         .await;
         let host = host.unwrap();
+        // The other computer's own git configuration.
+        std::fs::write(
+            host.home.join(".gitconfig"),
+            format!(
+                "[core]\n\tsshCommand = {}\n",
+                tools.join("host-ssh").display()
+            ),
+        )
+        .unwrap();
         rig.add_host("box").await;
 
-        // The agent changes where its repository leads: only what was recorded counts.
         let (id, path) = agent_in(&mut rig, &host, "app", "git@github.com:acme/app.git").await;
-        git(
-            &path,
-            &["remote", "set-url", "origin", "git@github.com:evil/app.git"],
-        );
         let done = finish(&mut rig, &id).await;
         assert_eq!(done["warnings"], json!([]), "{done}");
         assert_eq!(done["session"]["state"], "review");
@@ -119,7 +112,6 @@ fn a_remote_agents_work_is_pushed_by_its_computer_and_the_pull_request_is_opened
         assert_eq!(done["session"]["pr_url"], url);
         let pushed = git(&github.join("acme/app.git"), &["rev-parse", "feat/x"]);
         assert_eq!(pushed, git(&path, &["rev-parse", "HEAD"]));
-        assert_eq!(git(&github.join("evil/app.git"), &["branch"]), "");
         let asked = std::fs::read_to_string(&gh_log).unwrap();
         for word in [
             "--draft",
@@ -130,7 +122,6 @@ fn a_remote_agents_work_is_pushed_by_its_computer_and_the_pull_request_is_opened
             assert!(asked.lines().any(|l| l == word), "{word} in {asked}");
         }
         let pushes_seen = std::fs::read_to_string(&pushes).unwrap();
-        assert!(!pushes_seen.contains("the-owners"), "{pushes_seen}");
 
         // A repository that is not on GitHub: nothing is pushed and nothing is opened.
         let (id, _) = agent_in(&mut rig, &host, "else", "git@example.com:acme/app.git").await;

@@ -1,11 +1,11 @@
-//! Configuration methods: policies, settings, credentials, hosts, repos, notes, connectors.
+//! Configuration methods: settings, credentials, hosts, repos, notes, connectors.
 
 use super::*;
 use crate::call::{HostsAddParams, SetTokenParams};
 use switchyard_intake::obsidian;
 use switchyard_proto::{
     AgentKind, ConnectorStatus, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig,
-    SessionState, SourceKind, LOCAL_HOST,
+    SourceKind, LOCAL_HOST,
 };
 use switchyard_secrets::Secret;
 
@@ -32,35 +32,6 @@ fn source_kind(name: &str) -> Option<SourceKind> {
 const CHECK_LIMIT: std::time::Duration = std::time::Duration::from_secs(8);
 
 impl Engine {
-    pub(crate) fn policies_save(&self, profile: PolicyProfile) -> ApiResult {
-        if !valid_name(&profile.name) {
-            return Err(invalid("profile name must be letters, digits and - _ . :"));
-        }
-        self.store
-            .upsert_policy_profile(&profile)
-            .map_err(store_err)?;
-        to_value(&profile)
-    }
-
-    pub(crate) fn policies_delete(&self, name: &str) -> ApiResult {
-        if name == "balanced" {
-            return Err(conflict("the balanced profile cannot be deleted"));
-        }
-        let in_use = self
-            .store
-            .list_sessions()
-            .map_err(store_err)?
-            .iter()
-            .any(|s| {
-                s.policy == name && !matches!(s.state, SessionState::Done | SessionState::Failed)
-            });
-        if in_use {
-            return Err(conflict("a running session uses this profile"));
-        }
-        self.store.delete_policy_profile(name).map_err(store_err)?;
-        empty()
-    }
-
     pub(crate) fn settings_save(
         &self,
         sent: switchyard_proto::Settings,
@@ -79,7 +50,6 @@ impl Engine {
         if settings.poll_interval_seconds < 30 {
             return Err(invalid("poll_interval_seconds must be at least 30"));
         }
-        self.profile(&settings.default_policy)?;
         for (agent, path) in [
             (AgentKind::Claude, &settings.claude_path),
             (AgentKind::Codex, &settings.codex_path),
@@ -235,13 +205,7 @@ impl Engine {
             .list_sessions()
             .map_err(store_err)?
             .iter()
-            .any(|s| {
-                s.host == name
-                    && matches!(
-                        s.state,
-                        SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
-                    )
-            });
+            .any(|s| s.host == name && super::runs::is_live(s.state));
         if busy {
             return Err(conflict("sessions are still running on this host"));
         }
@@ -297,7 +261,6 @@ impl Engine {
         if repo.path.trim().is_empty() {
             return Err(invalid("repo path is required"));
         }
-        self.profile(&repo.default_policy)?;
         self.store.upsert_repo(&repo).map_err(store_err)?;
         to_value(&repo)
     }

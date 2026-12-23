@@ -22,7 +22,7 @@ TimeoutStopSec=20
 # No sandboxing options here. In a user's own service manager ProtectSystem and the
 # like need a user namespace, which Ubuntu's AppArmor refuses, so Core would not start;
 # LockPersonality and other filters switch NoNewPrivileges on, which breaks sudo and
-# the update's password prompt for everything Core starts. Agents have their own sandbox.
+# the update's password prompt for everything Core starts.
 
 [Install]
 WantedBy=default.target

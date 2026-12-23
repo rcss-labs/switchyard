@@ -9,7 +9,7 @@
 #              package over the new one (what is lost)
 #   helper     the same, but the new package goes through the update helper of OLD, built from its
 #              tag with a test key, after runs.stop_all as the app's "Update now" does it
-# Settings, usage history, agents, extra folders and approvals are seeded before and read after.
+# Settings, usage history and agents are seeded before and read after.
 # Then packaging/release/test-update.sh (only with --src), the installer scripts, the removal.
 #
 # What differs from a real Mac: Gatekeeper is off in the image, claude and codex are stand-ins, the
@@ -183,18 +183,11 @@ after_checks() {   # MODE: what the owner sees after the update (snapshot ~/afte
     check "[$mode] the setting remote_control is on" 'vm "python3 ~/up/compare.py remote-control-on ~/after/settings.json"'
     check "[$mode] usage history kept (both records, same numbers)" 'vm "python3 ~/up/compare.py usage ~/before/usage.json ~/after/usage.json"'
     check "[$mode] the same six agents, the finished one still finished" '[[ "$(vm "cut -d\" \" -f1 ~/before/sessions.txt | tr \"\\n\" \" \"")" == "$(vm "cut -d\" \" -f1 ~/after/sessions.txt | tr \"\\n\" \" \"")" ]] && vm "grep -q \"^finished-claude done\" ~/after/sessions.txt"'
-    check "[$mode] the extra folder of an agent is kept" 'vm "grep -q \"^folder-claude .* extra= .*/extra-folder\" ~/after/sessions.txt"'
-    check "[$mode] approvals kept: the decided one as it was" '[[ "$(vm "grep decided.example ~/after/approvals.txt")" == "$(vm "grep decided.example ~/before/approvals.txt")" && -n "$(vm "grep \"decision= once\" ~/after/approvals.txt")" ]]'
-    if [[ $mode == installer ]]; then
-        check "[$mode] approvals kept: the open one is still open (its agent was not stopped)" '[[ "$(vm "grep upgrade.example ~/after/approvals.txt")" == "$(vm "grep upgrade.example ~/before/approvals.txt")" ]]'
-    else
-        check "[$mode] approvals: the open one is closed as denied by the stop (its agent was ended, as documented)" 'vm "grep -q \"decision= deny .*upgrade.example\" ~/after/approvals.txt"'
-    fi
     check "[$mode] agents from before the update have remote_control off" '[[ $(vm "grep -c \"rc= False\" ~/after/sessions.txt") == 6 ]]'
     check "[$mode] machine.status answers with docker for the owner" 'vm "python3 ~/up/compare.py docker ~/after/machine.json"'
     if [[ $mode == helper ]]; then
         check "[$mode] the agents that were live are interrupted with cause update (five, none from the finished one)" '[[ $(vm "grep -c \"cause= update\" ~/after/sessions.txt") == 5 ]] && ! vm "grep -q \"^finished-claude.*cause= update\" ~/after/sessions.txt"'
-        check "[$mode] the agents in a turn (working, waiting for an answer, running an allowed command) were working, the idle ones not" '[[ $(vm "grep -E \"^(approval|working|idle)-claude .*was_working= True\" ~/after/sessions.txt | wc -l") -eq 3 && $(vm "grep -E \"^(idle-codex|folder-claude) .* was_working= False\" ~/after/sessions.txt | wc -l") -eq 2 ]]'
+        check "[$mode] the agents in a turn (working, waiting for an answer, having run a command) were working, the idle ones not" '[[ $(vm "grep -E \"^(asking|working|idle)-claude .*was_working= True\" ~/after/sessions.txt | wc -l") -eq 3 && $(vm "grep -E \"^(idle-codex|folder-claude) .* was_working= False\" ~/after/sessions.txt | wc -l") -eq 2 ]]'
         check "[$mode] each conversation runs again once, as a resume, without --remote-control" '[[ $(vm "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -c -e --resume") == 4 && $(vm "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -e --resume | grep -c -e --remote-control || true") == 0 && $(vm "ps -axo args | grep -E \"fake-agent.sh --resume|up/codex\" | grep -v grep | wc -l | tr -d \" \"") == 5 ]]'
         check "[$mode] the finished agent is not started" '! vm "grep -q \"^finished-claude.*term= live\" ~/resumed/sessions.txt"'
     else
@@ -204,7 +197,7 @@ after_checks() {   # MODE: what the owner sees after the update (snapshot ~/afte
     fi
 }
 new_agents() {
-    vm 'yard new --json --scratch --no-plan-first --name new-claude --agent claude >/dev/null; yard new --json --scratch --no-plan-first --name new-codex --agent codex >/dev/null'
+    vm 'yard new --json --scratch --name new-claude --agent claude >/dev/null; yard new --json --scratch --name new-codex --agent codex >/dev/null'
     sleep 8
     vm 'cd ~ && bash ~/up/snap.sh ~/new'
     check "[new] a new Claude agent starts with --remote-control and says so" '[[ $(vm "grep \"^new-claude\" ~/new/sessions.txt | grep -c \"rc= True\"") == 1 && $(vm "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -e --session-id | grep -c -e --remote-control | tr -d \" \"") == 1 ]]'
@@ -236,8 +229,8 @@ wait_core "$oldv" || echo "     Core $oldv did not answer after going back"
 sleep 12
 vm 'cd ~ && bash ~/up/snap.sh ~/back'
 check "[back] the old version starts again and answers as $oldv" '[[ "$(core_version)" == "$oldv" ]]'
-echo "     info: after going back to $oldv, sessions: $(vm 'wc -l < ~/back/sessions.txt') (were $(vm 'wc -l < ~/new/sessions.txt')); usage records: $(vm 'grep -c input_tokens ~/back/usage.json'); approvals: $(vm 'wc -l < ~/back/approvals.txt')"
-check "[back] it reads its data: the agents and settings are there" '[[ $(vm "grep -c -E \"^(finished|idle|working|approval|folder)-\" ~/back/sessions.txt") -ge 5 ]] && vm "grep -q 77 ~/back/settings.json"'
+echo "     info: after going back to $oldv, sessions: $(vm 'wc -l < ~/back/sessions.txt') (were $(vm 'wc -l < ~/new/sessions.txt')); usage records: $(vm 'grep -c input_tokens ~/back/usage.json')"
+check "[back] it reads its data: the agents and settings are there" '[[ $(vm "grep -c -E \"^(finished|idle|working|asking|folder)-\" ~/back/sessions.txt") -ge 5 ]] && vm "grep -q 77 ~/back/settings.json"'
 diff <(vm 'python3 ~/up/compare.py keys ~/new/settings.json') <(vm 'python3 ~/up/compare.py keys ~/back/settings.json') | sed 's/^/     lost setting: /' || true
 diff <(vm 'cut -d" " -f1 ~/new/sessions.txt') <(vm 'cut -d" " -f1 ~/back/sessions.txt') | sed 's/^/     agents: /' || true
 

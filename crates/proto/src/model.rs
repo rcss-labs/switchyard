@@ -30,8 +30,9 @@ wire_enum!(WorkspaceKind {
 });
 wire_enum!(SessionState {
     Preparing,
-    Planning,
     WaitingOnMe,
+    /// `planning` is how version 0.1.4 and older stored an agent that made its plan first.
+    #[serde(alias = "planning")]
     Running,
     Review,
     Done,
@@ -40,10 +41,16 @@ wire_enum!(SessionState {
 wire_enum!(
     /// Why a session is in `WaitingOnMe`.
     ///
-    /// `Terminal`: the CLI is asking something Core cannot see (its trust dialog, a login, an
-    /// update notice, the sandbox's network prompt); the owner answers it in the terminal.
+    /// `Terminal`: the CLI is asking something in its terminal (a permission, its trust dialog, a
+    /// login, an update notice); the owner answers it there.
     /// `Interrupted`: the agent was stopped in the middle of a turn and waits for Continue.
-    WaitingReason { PlanReady, Approval, Question, CredentialsUnavailable, Terminal, Interrupted }
+    WaitingReason {
+        /// The other names are reasons that version 0.1.4 and older stored.
+        #[serde(alias = "plan_ready", alias = "approval", alias = "credentials_unavailable")]
+        Question,
+        Terminal,
+        Interrupted
+    }
 );
 wire_enum!(
     /// What is running the agent's CLI (docs/direct-terminal.md, section 2).
@@ -105,76 +112,6 @@ wire_enum!(
     StopReason { AppQuit, Update }
 );
 
-wire_enum!(
-    /// The answer of `hook.permission`.
-    PermissionAnswer {
-        Allow,
-        Deny,
-        /// Nobody decided in time (or there is nothing to decide): leave it to the CLI's own dialog.
-        Undecided
-    }
-);
-
-wire_enum!(RuleMode { Allow, Ask, Block });
-wire_enum!(
-    /// One variant per row of the capability table in design section 8.1.
-    Capability {
-        WorkspaceFiles,
-        LocalCommands,
-        FilesOutsideWorkspace,
-        GitPushOwnBranch,
-        OpenDraftPr,
-        MarkPrReady,
-        PushProtectedOrMerge,
-        AwsRead,
-        AwsWriteNonprod,
-        AwsWriteProd,
-        TerraformPlan,
-        TerraformApply,
-        UseCredentialHelpers,
-        ReadRawSecrets,
-        WriteBackComments,
-        NetworkOutsideAllowlist,
-        InstallSystemPackages,
-        // Not a row of the design table: attempts to disable or bypass the guardrails
-        // (control surface, hook settings, terminal multiplexers, services, nested agents
-        // without their sandbox). Block and never approvable.
-        TamperWithGuardrails,
-    }
-);
-impl Capability {
-    /// The readable name the apps show (and the agent sees in a hook's reason).
-    pub fn label(self) -> &'static str {
-        match self {
-            Capability::WorkspaceFiles => "Workspace files",
-            Capability::LocalCommands => "Local commands",
-            Capability::FilesOutsideWorkspace => "Files outside workspace",
-            Capability::GitPushOwnBranch => "Git push, own branch",
-            Capability::OpenDraftPr => "Open draft PR",
-            Capability::MarkPrReady => "Mark PR ready",
-            Capability::PushProtectedOrMerge => "Push protected branch / merge",
-            Capability::AwsRead => "AWS read",
-            Capability::AwsWriteNonprod => "AWS write, non-prod",
-            Capability::AwsWriteProd => "AWS write, prod",
-            Capability::TerraformPlan => "Terraform plan",
-            Capability::TerraformApply => "Terraform apply",
-            Capability::UseCredentialHelpers => "Use credential helpers",
-            Capability::ReadRawSecrets => "Read raw secrets",
-            Capability::WriteBackComments => "Write back comments",
-            Capability::NetworkOutsideAllowlist => "Network outside allowlist",
-            Capability::InstallSystemPackages => "Install system packages",
-            Capability::TamperWithGuardrails => "Tamper with guardrails",
-        }
-    }
-}
-
-wire_enum!(ApprovalDecision {
-    Once,
-    Session,
-    Always,
-    Deny
-});
-wire_enum!(AnsweredFrom { App, Terminal });
 wire_enum!(CredentialKind {
     AwsRole,
     OnePassword,
@@ -182,10 +119,6 @@ wire_enum!(CredentialKind {
     Kwallet,
     SecretService,
     Env
-});
-wire_enum!(CredentialVisibility {
-    HelperOnly,
-    EnvVisible
 });
 wire_enum!(
     /// `NeedsUpdate`: the Runner there is too old for this Core; nothing is sent to it.
@@ -262,9 +195,6 @@ pub struct Session {
     #[serde(default)]
     pub graduated_to: Option<String>,
     pub tmux_target: String,
-    pub policy: String,
-    #[serde(default)]
-    pub overrides: BTreeMap<Capability, RuleMode>,
     pub state: SessionState,
     #[serde(default)]
     pub waiting_reason: Option<WaitingReason>,
@@ -277,45 +207,21 @@ pub struct Session {
     /// session id; Codex: captured from its first hook payload.
     #[serde(default)]
     pub conversation_id: Option<String>,
-    /// What the sandbox of this agent on this platform does not cover, in the owner's words.
+    /// Codex: the conversations this session had before `conversation_id`, whose usage counts too.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub known_gaps: Vec<String>,
+    pub earlier_conversations: Vec<String>,
     /// The agent has produced a hook event: there is a conversation that must not be silently
     /// replaced by a fresh one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_started: bool,
-    /// The session was started plan-first: nothing may be written until the owner approves the plan.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub plan_first: bool,
     /// Claude is started with its Remote Control on, also when it is resumed. Off for sessions
     /// stored before this field existed: the owner was never asked about those.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub remote_control: bool,
-    /// Set only by `sessions.approve_plan`. A plan-first session without it is under the gate in
-    /// every state (approval, question, failed, retried, resumed, rebooted); sessions stored before
-    /// this field existed count as not approved.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub plan_approved: bool,
-    /// The session failed because the repository has its own Claude hooks and the owner has not
-    /// accepted them (or they changed since). `outside_policy` lists them; retry with
-    /// `trust_project_hooks` or `isolate_project`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub needs_project_consent: bool,
-    /// The exact hook definitions the owner accepted; consent ends when they change.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub consented_hooks: Option<String>,
-    /// Things in the repository that run outside the policy: its Claude hooks and MCP servers.
+    /// Names of other running agents that had this session's folder when it was created. Said once,
+    /// to the owner; nothing is refused.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub outside_policy: Vec<String>,
-    /// Project files that cannot be shown to the owner (symlink, too large, not parseable, too many
-    /// rules), with the reason. While this is not empty `needs_project_consent` is true but trust
-    /// is never offered: only running without the project's settings (`isolate_project`) or
-    /// discarding the session.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unreviewable_files: Vec<String>,
-    /// The repository uses Git LFS: files come as pointer files, because no filter runs.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub uses_lfs: bool,
+    pub other_agents: Vec<String>,
     /// Who runs the agent's CLI right now. Absent (`none`) for an old Core.
     #[serde(default, skip_serializing_if = "TerminalStatus::is_none")]
     pub terminal: TerminalStatus,
@@ -329,24 +235,6 @@ pub struct Session {
     /// When the last hook event of the agent arrived.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_event_at: Option<DateTime<Utc>>,
-    /// Folders the owner opened for this session, as resolved paths: writes there count as
-    /// inside the workspace. Kept across resume and reboot, gone with the session. Local
-    /// sessions only.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub extra_folders: Vec<String>,
-    /// For each opened folder, the git directory outside it that belonged to it when it was opened
-    /// (a linked worktree's or a submodule's; empty text: none). A different answer at a later
-    /// launch opens nothing outside the folder.
-    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub extra_folder_git: std::collections::BTreeMap<String, String>,
-    /// Names of other running agents that had this session's folder or an opened folder when the
-    /// session was created. Said once, to the owner; nothing is refused.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub other_agents: Vec<String>,
-    /// The opened folders the running agent was started with: its sandbox holds exactly these.
-    /// A folder in `extra_folders` that is not here yet needs a restart of the agent.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub folders_in_agent: Vec<String>,
     pub created_at: DateTime<Utc>,
     #[serde(default)]
     pub ended_at: Option<DateTime<Utc>>,
@@ -434,120 +322,13 @@ pub struct RunExit {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct CapabilityRule {
-    pub mode: RuleMode,
-    /// When false, neither an approval nor an override may loosen this rule.
-    pub approvable: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct PolicyProfile {
-    pub name: String,
-    pub rules: BTreeMap<Capability, CapabilityRule>,
-    #[serde(default)]
-    pub network_allowlist: Vec<String>,
-    #[serde(default)]
-    pub protected_branches: Vec<String>,
-    /// AWS profile names treated as production.
-    #[serde(default)]
-    pub prod_aws_profiles: Vec<String>,
-    /// Names of the credential bindings granted by this profile.
-    #[serde(default)]
-    pub credential_bindings: Vec<String>,
-    /// MCP tools the owner has cleared: exact names (`mcp__server__tool`) or a server prefix
-    /// ending in `*` (`mcp__server__*`). Every other MCP tool asks.
-    #[serde(default)]
-    pub mcp_allowlist: Vec<String>,
-    /// AWS regions the sandbox may reach (`eu-west-1`). With credential bindings but no region,
-    /// only the global AWS endpoints (STS, IAM) are opened.
-    #[serde(default)]
-    pub aws_regions: Vec<String>,
-}
-
-/// One gated part of a compound command: what it needs and the exact detail.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GatedPart {
-    pub capability: Capability,
-    pub detail: String,
-    /// The host this part would open (network parts), as data from the policy decision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct Approval {
-    pub id: String,
-    pub session_id: String,
-    pub capability: Capability,
-    pub detail: String,
-    pub requested_at: DateTime<Utc>,
-    #[serde(default)]
-    pub decision: Option<ApprovalDecision>,
-    #[serde(default)]
-    pub answered_from: Option<AnsweredFrom>,
-    #[serde(default)]
-    pub note: Option<String>,
-    #[serde(default)]
-    pub decided_at: Option<DateTime<Utc>>,
-    /// Other gated parts of the same compound command, so the card can list all of them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub also: Vec<GatedPart>,
-    /// The host approving this would open in the agent's sandbox, from the policy decision.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
-    /// What approving really opens, in words for the owner (network approvals).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub warning: Option<String>,
-    /// The folder `approvals.decide` could open for the rest of the session (`open_folder`), set
-    /// by Core from the policy decision when the only thing asked is writing outside the
-    /// workspace of a local session, and never for a place that may not be opened.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub folder: Option<ApprovalFolder>,
-}
-
-/// The folder an approval could open.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ApprovalFolder {
-    /// The real path, links followed: exactly what is opened.
-    pub path: String,
-    /// The last part of the path, for display: hidden and direction-changing characters are
-    /// written out. "home folder" for the owner's home, "whole computer" for `/`.
-    pub name: String,
-    /// `path` for display, written out like `name`.
-    #[serde(default)]
-    pub shown_path: String,
-    /// What opening it means, in plain words for the owner.
-    #[serde(default)]
-    pub access: String,
-    /// What a special folder is (logins, start files, programs, the home folder), in one
-    /// sentence. Information, not a limit.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub about: Option<String>,
-    pub is_repo: bool,
-    /// The repository has uncommitted changes.
-    pub dirty: bool,
-    /// Names of other running agents that work in this folder or have it open. Only said, never
-    /// a reason to refuse.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub other_agents: Vec<String>,
-    /// One file cannot be allowed, because something else than the hook would still refuse the
-    /// write: the answers are to open the folder (`session` with `open_folder`) or to deny.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub only_whole_folder: bool,
-    /// The agent shows no dialog and no hook waits: the question stays open when the turn ends.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub no_dialog: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CredentialBinding {
     pub name: String,
     pub kind: CredentialKind,
     /// Role ARN, `op://` reference or keychain item name. Never a secret value.
     pub reference: String,
     pub ttl_seconds: u32,
-    pub visibility: CredentialVisibility,
-    /// Environment variable name for `EnvVisible` bindings.
+    /// The environment variable that holds the value in every agent.
     #[serde(default)]
     pub env_var: Option<String>,
     /// SSO profile used as the source identity for `AwsRole` bindings.
@@ -596,7 +377,6 @@ pub struct RepoConfig {
     pub path: String,
     pub default_base_branch: String,
     pub default_agent: AgentKind,
-    pub default_policy: String,
     pub worktree_root: String,
 }
 
@@ -633,7 +413,7 @@ pub struct Extension {
     /// Id of the plugin that provides this skill.
     #[serde(default)]
     pub plugin_id: Option<String>,
-    /// Parts that run code outside the agent's sandbox: `hooks`, `mcp_servers`, ...
+    /// Parts that run code: `hooks`, `mcp_servers`, ...
     #[serde(default)]
     pub runs_code: Vec<String>,
 }
@@ -660,7 +440,7 @@ pub struct AvailablePlugin {
     #[serde(default)]
     pub version: Option<String>,
     pub installed: bool,
-    /// Parts that run code outside the sandbox. `None` means it can't be told before install;
+    /// Parts that run code. `None` means it can't be told before install;
     /// an empty list means the plugin's files were checked locally and nothing runs code;
     /// otherwise the parts found or declared.
     #[serde(default)]
@@ -727,15 +507,10 @@ pub struct Settings {
     pub slack_trigger_emoji: String,
     pub enabled_sources: Vec<SourceKind>,
     pub default_agent: AgentKind,
-    pub default_policy: String,
-    pub plan_first_sourced: bool,
-    pub plan_first_blank: bool,
     pub scratch_root: String,
     pub graduate_root: String,
     pub finish_defaults: FinishSteps,
     pub obsidian_export_dir: String,
-    /// Run agents inside their CLI's OS sandbox, which allows only the per-session socket.
-    pub sandbox_agents: bool,
     /// Look for new releases in the background. "Check now" works either way.
     pub check_for_updates: bool,
     /// Full path of `claude` on this computer (`~/` allowed). Empty: found automatically.
@@ -760,14 +535,10 @@ impl Default for Settings {
             slack_trigger_emoji: "robot_face".into(),
             enabled_sources: Vec::new(),
             default_agent: AgentKind::Claude,
-            default_policy: "balanced".into(),
-            plan_first_sourced: true,
-            plan_first_blank: false,
             scratch_root: "~/switchyard/scratch".into(),
             graduate_root: "~/IdeaProjects".into(),
             finish_defaults: FinishSteps::default(),
             obsidian_export_dir: String::new(),
-            sandbox_agents: true,
             check_for_updates: true,
             claude_path: String::new(),
             codex_path: String::new(),
@@ -927,7 +698,7 @@ mod direct_terminal_tests {
     fn old_session_json_without_new_fields_parses() {
         let old = json!({
             "id": "s1", "name": "n", "agent": "claude", "host": "local",
-            "workspace_kind": "scratch", "path": "/p", "tmux_target": "t", "policy": "balanced",
+            "workspace_kind": "scratch", "path": "/p", "tmux_target": "t",
             "state": "running", "created_at": "2026-03-04T10:00:00Z"
         });
         let s: Session = serde_json::from_value(old).unwrap();
@@ -947,7 +718,7 @@ mod direct_terminal_tests {
         let mut s: Session = serde_json::from_value(json!({
             "id": "s1", "name": "n", "agent": "codex", "host": "local",
             "workspace_kind": "scratch", "path": "/p", "tmux_target": "",
-            "policy": "balanced", "state": "waiting_on_me", "waiting_reason": "interrupted",
+            "state": "waiting_on_me", "waiting_reason": "interrupted",
             "created_at": "2026-03-04T10:00:00Z",
             "terminal": "elsewhere",
             "interruption": {"cause": "core_lost", "was_working": true, "at": "2026-03-04T10:05:00Z"},

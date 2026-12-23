@@ -39,8 +39,6 @@ pub struct UsageSession {
     pub ended_at: Option<DateTime<Utc>>,
     pub worked_seconds: Option<u64>,
     pub waited_seconds: Option<u64>,
-    pub approvals_allowed: u32,
-    pub approvals_denied: u32,
     pub pull_request: bool,
 }
 
@@ -104,7 +102,7 @@ pub struct MachineStatus {
     pub history: Vec<MachinePoint>,
     pub sessions: Vec<MachineSession>,
     pub today: Option<MachineDay>,
-    /// None from an older Core, for an agent, and until Docker was looked at for the first time.
+    /// None from an older Core and until Docker was looked at for the first time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub docker: Option<DockerStatus>,
 }

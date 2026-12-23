@@ -22,7 +22,7 @@ const CORE_B: &str = "core-bbbbbbbbbbbbbbbb";
 
 /// A Core that speaks the protocol by hand, so a test decides when it pings and when it leaves.
 async fn raw_core(dir: &Path, core_id: &str) -> Peer {
-    try_raw_core(dir, core_id, 2).await.unwrap()
+    try_raw_core(dir, core_id, 3).await.unwrap()
 }
 
 async fn try_raw_core(dir: &Path, core_id: &str, protocol: u32) -> Result<Peer, RpcError> {
@@ -54,15 +54,7 @@ impl Handler for FakeCore {
             .unwrap()
             .push((method.into(), params.clone()));
         match method {
-            "hook.check" => Ok(json!({"mode": "allow"})),
-            "creds.git" => {
-                tokio::time::sleep(Duration::from_millis(900)).await;
-                Ok(json!({}))
-            }
-            "hook.permission" => {
-                tokio::time::sleep(Duration::from_millis(900)).await;
-                Ok(json!({"answer": "allow"}))
-            }
+            "hook.event" => Ok(json!({"heard": true})),
             "runs.started" => Ok(json!({})),
             "runs.exited" => {
                 self.log.lock().unwrap().push(format!(
@@ -115,8 +107,6 @@ fn start_runner_with(tweak: impl FnOnce(&mut RunnerConfig)) -> Fixture {
         .unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut config = RunnerConfig::in_dir(dir.path());
-    // These tests may themselves run inside an agent, which carries the session marker.
-    config.check_marker = false;
     tweak(&mut config);
     let runner = Runner::bind(config, Arc::new(EchoExecutor)).unwrap();
     let (stop, rx) = watch::channel(false);
@@ -183,11 +173,11 @@ async fn agent_hook_calls_are_relayed_to_core() {
         }),
     );
     connected(&mut link).await;
-    let verdict = agent_call(f.dir.path(), "hook.check", json!({"session_id": "s1"}))
+    let answer = agent_call(f.dir.path(), "hook.event", json!({"session_id": "s1"}))
         .await
         .unwrap();
-    assert_eq!(verdict, json!({"mode": "allow"}));
-    assert_eq!(f.core.seen.lock().unwrap()[0].0, "hook.check");
+    assert_eq!(answer, json!({"heard": true}));
+    assert_eq!(f.core.seen.lock().unwrap()[0].0, "hook.event");
     // Core's own errors pass through unchanged.
     let err = agent_call(f.dir.path(), "creds.aws", json!({}))
         .await
@@ -196,7 +186,7 @@ async fn agent_hook_calls_are_relayed_to_core() {
 }
 
 #[tokio::test]
-async fn runner_refuses_methods_outside_the_agent_allowlist() {
+async fn the_agents_socket_has_no_other_methods() {
     let f = start_runner();
     let mut link = link_to(
         &f,
@@ -205,11 +195,11 @@ async fn runner_refuses_methods_outside_the_agent_allowlist() {
         }),
     );
     connected(&mut link).await;
-    for method in ["sessions.list", "admin.unlock", "hosts.add", "runner.exec"] {
+    for method in ["sessions.list", "hook.check", "hosts.add", "runner.exec"] {
         let err = agent_call(f.dir.path(), method, json!({}))
             .await
             .unwrap_err();
-        assert_eq!(err.code, error_code::POLICY_DENIED, "{method}");
+        assert_eq!(err.code, error_code::METHOD_NOT_FOUND, "{method}");
     }
     assert!(
         f.core.seen.lock().unwrap().is_empty(),
@@ -218,9 +208,9 @@ async fn runner_refuses_methods_outside_the_agent_allowlist() {
 }
 
 #[tokio::test]
-async fn agent_calls_fail_closed_when_core_is_not_connected() {
+async fn an_agents_call_fails_when_core_is_not_connected() {
     let f = start_runner();
-    let err = agent_call(f.dir.path(), "hook.check", json!({}))
+    let err = agent_call(f.dir.path(), "hook.event", json!({}))
         .await
         .unwrap_err();
     assert_eq!(err.code, error_code::INTERNAL);
@@ -315,10 +305,10 @@ async fn link_works_through_an_ssh_child_process_running_the_real_bridge() {
     assert!(logged.contains("sam@build-box"));
     assert!(!logged.contains("StrictHostKeyChecking=no"));
     // And a remote agent call travels back up the same channel.
-    let v = agent_call(f.dir.path(), "hook.check", json!({}))
+    let v = agent_call(f.dir.path(), "hook.event", json!({}))
         .await
         .unwrap();
-    assert_eq!(v["mode"], "allow");
+    assert_eq!(v["heard"], true);
 }
 
 #[tokio::test]
@@ -343,163 +333,6 @@ async fn ssh_failure_is_a_disconnect_not_a_hang() {
         LinkStatus::Disconnected { .. } | LinkStatus::Connecting
     ));
     assert!(link.call("runner.ping", Value::Null, T).await.is_err());
-}
-
-#[tokio::test]
-async fn each_session_has_its_own_agent_socket_and_cannot_speak_for_another() {
-    use switchyard_runner::agents::AgentSockets;
-    let dir = tempfile::Builder::new()
-        .prefix("sr")
-        .tempdir_in("/tmp")
-        .unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let mut config = RunnerConfig::in_dir(dir.path());
-    config.check_marker = false;
-    let sockets = AgentSockets::new(
-        dir.path().to_path_buf(),
-        config.expected_uid,
-        Duration::from_secs(5),
-    );
-    let runner = Runner::bind_with(config, Arc::new(EchoExecutor), sockets.clone()).unwrap();
-    let (_stop, rx) = watch::channel(false);
-    tokio::spawn(runner.run(rx));
-    let core = Arc::new(FakeCore {
-        seen: Mutex::new(vec![]),
-        adopt_answer: Mutex::new(None),
-        log: Arc::new(Mutex::new(vec![])),
-    });
-    let mut link = supervise(
-        Arc::new(UnixConnector {
-            path: dir.path().join("control.sock"),
-        }),
-        core.clone(),
-        timings(),
-        Arc::new(|_| {}),
-    );
-    connected(&mut link).await;
-
-    let one = sockets.open("session-one").unwrap();
-    let two = sockets.open("session-two").unwrap();
-    assert_ne!(one, two);
-    let call = |socket: std::path::PathBuf, session: &'static str| async move {
-        let stream = UnixStream::connect(socket).await.unwrap();
-        let (r, w) = stream.into_split();
-        let peer = Peer::start(r, w, Arc::new(switchyard_runner::peer::NoIncoming), None);
-        peer.call("hook.check", json!({"session_id": session}), T)
-            .await
-    };
-    assert_eq!(
-        call(one.clone(), "session-one").await.unwrap(),
-        json!({"mode": "allow"})
-    );
-    // Another session's id on this socket never reaches Core.
-    let refused = call(one.clone(), "session-two").await.unwrap_err();
-    assert_eq!(refused.code, error_code::NOT_FOUND);
-    let refused = call(two.clone(), "session-one").await.unwrap_err();
-    assert_eq!(refused.code, error_code::NOT_FOUND);
-    assert_eq!(
-        core.seen.lock().unwrap().len(),
-        1,
-        "only the first call travelled up"
-    );
-
-    sockets.close("session-one");
-    assert!(
-        UnixStream::connect(&one).await.is_err(),
-        "closed with the session"
-    );
-    assert!(UnixStream::connect(&two).await.is_ok());
-}
-
-#[tokio::test]
-async fn an_agent_may_wait_for_the_owner_longer_than_for_other_answers() {
-    use switchyard_runner::agents::AgentSockets;
-    let dir = tempfile::Builder::new()
-        .prefix("sr")
-        .tempdir_in("/tmp")
-        .unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let mut config = RunnerConfig::in_dir(dir.path());
-    config.upstream_timeout = Duration::from_millis(200);
-    config.check_marker = false;
-    let sockets = AgentSockets::new(
-        dir.path().to_path_buf(),
-        config.expected_uid,
-        config.upstream_timeout,
-    );
-    let shared = config.agent_socket.clone();
-    let runner = Runner::bind_with(config, Arc::new(EchoExecutor), sockets.clone()).unwrap();
-    let (_stop, rx) = watch::channel(false);
-    tokio::spawn(runner.run(rx));
-    let core = Arc::new(FakeCore {
-        seen: Mutex::new(vec![]),
-        adopt_answer: Mutex::new(None),
-        log: Arc::new(Mutex::new(vec![])),
-    });
-    let mut link = supervise(
-        Arc::new(UnixConnector {
-            path: dir.path().join("control.sock"),
-        }),
-        core,
-        timings(),
-        Arc::new(|_| {}),
-    );
-    connected(&mut link).await;
-    for socket in [sockets.open("s1").unwrap(), shared] {
-        let stream = UnixStream::connect(&socket).await.unwrap();
-        let (r, w) = stream.into_split();
-        let peer = Peer::start(r, w, Arc::new(switchyard_runner::peer::NoIncoming), None);
-        let answer = peer
-            .call(
-                "hook.permission",
-                json!({"session_id": "s1", "wait_seconds": 5}),
-                T,
-            )
-            .await;
-        assert_eq!(answer.unwrap(), json!({"answer": "allow"}), "{socket:?}");
-    }
-
-    // One agent that asks without end holds up only itself.
-    let busy = sockets.open("busy").unwrap();
-    let mut asked = tokio::task::JoinSet::new();
-    let mut peers = Vec::new();
-    for method in [
-        "creds.git",
-        "creds.git",
-        "hook.permission",
-        "hook.permission",
-    ] {
-        let (r, w) = UnixStream::connect(&busy).await.unwrap().into_split();
-        let peer = Peer::start(r, w, Arc::new(switchyard_runner::peer::NoIncoming), None);
-        for _ in 0..30 {
-            let peer = peer.clone();
-            let params = json!({"session_id": "busy", "wait_seconds": 5});
-            asked.spawn(async move { peer.call(method, params, T).await });
-        }
-        peers.push(peer);
-    }
-    tokio::time::sleep(Duration::from_millis(200)).await;
-    let (r, w) = UnixStream::connect(sockets.path_for("s1"))
-        .await
-        .unwrap()
-        .into_split();
-    let other = Peer::start(r, w, Arc::new(switchyard_runner::peer::NoIncoming), None);
-    let quick = Duration::from_millis(400);
-    let answer = other
-        .call("hook.check", json!({"session_id": "s1"}), quick)
-        .await;
-    assert_eq!(answer.unwrap(), json!({"mode": "allow"}));
-    // What it cannot ask any more is refused in words for the owner.
-    let refused = peers[3]
-        .call("hook.permission", json!({"session_id": "busy"}), quick)
-        .await
-        .unwrap_err();
-    assert!(
-        refused.message.contains("Answer them in Switchyard"),
-        "{}",
-        refused.message
-    );
-    asked.shutdown().await;
 }
 
 #[tokio::test]
@@ -1187,12 +1020,9 @@ async fn a_reconnect_sweeps_what_belongs_to_no_live_run() {
 }
 
 #[tokio::test]
-async fn agent_cannot_reach_run_sock() {
+async fn each_socket_serves_only_its_own_methods() {
     let f = start_runner_with(fast());
-    let link = linked(&f, CORE_A).await;
-    offer(&link, "s1", "r1", 1).await.unwrap();
-
-    // The agent sockets never serve runs, whatever they are asked.
+    let _link = linked(&f, CORE_A).await;
     for method in [
         "runs.claim",
         "runs.started",
@@ -1203,29 +1033,14 @@ async fn agent_cannot_reach_run_sock() {
         let err = agent_call(f.dir.path(), method, json!({"session_id": "s1"}))
             .await
             .unwrap_err();
-        assert_eq!(err.code, error_code::POLICY_DENIED, "{method}");
+        assert_eq!(err.code, error_code::METHOD_NOT_FOUND, "{method}");
     }
     // run.sock serves nothing but the four run methods.
     let mut run = FakeRun::connect(f.dir.path()).await;
-    for method in ["hook.check", "runner.exec", "sessions.list"] {
+    for method in ["hook.event", "runner.exec", "sessions.list"] {
         let err = run.call(method, json!({})).await.unwrap_err();
-        assert_eq!(err.code, error_code::POLICY_DENIED, "{method}");
+        assert_eq!(err.code, error_code::METHOD_NOT_FOUND, "{method}");
     }
-    // A process under a registered run's CLI (here: the test process is that CLI) is an agent.
-    let mut legit = FakeRun::connect(f.dir.path()).await;
-    offer(&link, "s2", "r2", 1).await.unwrap();
-    legit.claim("s2").await.unwrap();
-    legit.started("r2", std::process::id()).await.unwrap();
-    let mut agent = FakeRun::connect(f.dir.path()).await;
-    let err = agent.claim("s1").await.unwrap_err();
-    assert_eq!(err.code, error_code::POLICY_DENIED, "{}", err.message);
-    let err = agent
-        .call("runs.adopt", json!({"session_id": "s9", "run_id": "x", "generation": 1, "pid": 1, "pgid": 1, "process_start_time": 1}))
-        .await
-        .unwrap_err();
-    assert_eq!(err.code, error_code::POLICY_DENIED);
-    // The refused claim left the offer where it was.
-    assert_eq!(seen(&f, "runs.adopt").len(), 0);
 }
 
 #[tokio::test]
@@ -1242,7 +1057,7 @@ async fn only_the_core_of_the_host_can_offer_or_exec() {
         ("runner.ping", json!({})),
     ] {
         let err = peer.call(method, params, T).await.unwrap_err();
-        assert_eq!(err.code, error_code::POLICY_DENIED, "{method} before hello");
+        assert_eq!(err.code, error_code::CONFLICT, "{method} before hello");
     }
 }
 
@@ -1334,7 +1149,7 @@ async fn a_second_core_cannot_take_a_host_that_is_in_use() {
     offer(&a, "s2", "r2", 1).await.unwrap();
 
     // Core B is turned away, and nothing of A's is touched.
-    let err = try_raw_core(f.dir.path(), CORE_B, 2)
+    let err = try_raw_core(f.dir.path(), CORE_B, 3)
         .await
         .map(|_| ())
         .unwrap_err();
@@ -1690,126 +1505,6 @@ async fn the_real_yard_run_host_is_stopped_when_the_link_is_gone_for_good() {
     assert_eq!(seen(&f, "runs.exited")[0]["cause"], "connection");
 }
 
-/// The claim of another session's launch by a process an agent started: here the "agent" is the
-/// real `yard run --host s2` started by the fake CLI of session s1, so it is a real grandchild of
-/// the registered run's CLI.
-#[tokio::test]
-async fn a_real_grandchild_of_a_run_cli_cannot_claim_a_launch() {
-    let f = start_runner_with(|c| {
-        fast()(c);
-    });
-    let kit = HostKit::new();
-    let link = linked(&f, CORE_A).await;
-    let result = kit.tools.path().join("grandchild-result");
-    let cli = kit.cli(
-        "fake-claude",
-        &format!(
-            "SWITCHYARD_RUNNER_DIR='{}' '{}' run --host s2\necho \"code=$?\" > '{}'\nexit 0",
-            f.dir.path().display(),
-            kit.tools.path().join("yard").display(),
-            result.display()
-        ),
-    );
-    let mut first = launch_json("r1", 1, "x");
-    first["argv"] = json!([cli]);
-    offer_with(&link, "s1", first, 1).await.unwrap();
-    offer(&link, "s2", "r2", 1).await.unwrap();
-
-    let term = kit.host_terminal(f.dir.path(), "s1");
-    wait_for("the CLI to have tried", || result.exists()).await;
-    let outcome = std::fs::read_to_string(&result).unwrap();
-    assert_ne!(
-        outcome.trim(),
-        "code=0",
-        "the grandchild must not get a launch"
-    );
-    assert!(
-        term.text().contains("agent cannot start or adopt"),
-        "{}",
-        term.text()
-    );
-    // The launch of s2 was not taken: its rightful claimer still gets it.
-    let mut legit = FakeRun::connect(f.dir.path()).await;
-    wait_for("s1 to be reported ended", || {
-        !seen(&f, "runs.exited").is_empty()
-    })
-    .await;
-    assert_eq!(legit.claim("s2").await.unwrap()["run_id"], "r2");
-}
-
-/// The CLI works before its start is reported: what it starts in between is an agent too.
-#[tokio::test]
-async fn what_a_run_starts_before_its_start_report_cannot_claim_a_launch() {
-    let f = start_runner_with(|c| c.timings = patient());
-    let kit = HostKit::new();
-    let link = linked(&f, CORE_A).await;
-    offer(&link, "s1", "r1", 1).await.unwrap();
-    offer(&link, "s2", "r2", 1).await.unwrap();
-    // This process is the `yard run` of s1 and has not said which process its CLI is.
-    let mut run = FakeRun::connect(f.dir.path()).await;
-    run.claim("s1").await.unwrap();
-    let mut below = kit.host_terminal(f.dir.path(), "s2");
-    assert_ne!(exit_code(&mut below).await, Some(0));
-    let said = below.text();
-    assert!(said.contains("agent cannot start or adopt"), "{said}");
-    // The `yard run` itself is no agent.
-    let mut own = FakeRun::connect(f.dir.path()).await;
-    assert_eq!(own.claim("s2").await.unwrap()["run_id"], "r2");
-}
-
-/// Also after a Runner restart, for a run that is held until Core confirms it.
-#[tokio::test]
-async fn what_a_run_that_is_only_held_starts_cannot_claim() {
-    use std::os::unix::process::CommandExt;
-    let mut runner = Restartable::start(patient());
-    runner.crash().await;
-    runner.start_again();
-    let kit = HostKit::new();
-    let mut run = FakeRun::connect(runner.f.dir.path()).await;
-    // A CLI that is not above the caller, so that only the `yard run` can tell.
-    let mut cli = std::process::Command::new("/bin/sleep")
-        .arg("60")
-        .process_group(0)
-        .spawn()
-        .unwrap();
-    run.call(
-        "runs.adopt",
-        json!({"session_id": "s1", "run_id": "r1", "generation": 1, "pid": cli.id(),
-               "pgid": cli.id(), "process_start_time": 1_000_000}),
-    )
-    .await
-    .unwrap();
-    let mut below = kit.host_terminal(runner.f.dir.path(), "s2");
-    assert_ne!(exit_code(&mut below).await, Some(0));
-    let said = below.text();
-    cli.kill().unwrap();
-    cli.wait().unwrap();
-    assert!(said.contains("agent cannot start or adopt"), "{said}");
-}
-
-/// And before it is held: the new Runner knows it from its first moment.
-#[tokio::test]
-async fn what_a_run_starts_cannot_claim_right_after_a_runner_restart() {
-    let mut runner = Restartable::start(patient());
-    let kit = HostKit::new();
-    let link = linked(&runner.f, CORE_A).await;
-    offer(&link, "s1", "r1", 1).await.unwrap();
-    let mut run = FakeRun::connect(runner.f.dir.path()).await;
-    run.claim("s1").await.unwrap();
-    drop(link);
-    runner.crash().await;
-    runner.start_again();
-    let link = linked(&runner.f, CORE_A).await;
-    offer(&link, "s2", "r2", 1).await.unwrap();
-    // The `yard run` of s1 (this process) has not come back yet.
-    let mut below = kit.host_terminal(runner.f.dir.path(), "s2");
-    assert_ne!(exit_code(&mut below).await, Some(0));
-    let said = below.text();
-    assert!(said.contains("agent cannot start or adopt"), "{said}");
-    let mut own = FakeRun::connect(runner.f.dir.path()).await;
-    assert_eq!(own.claim("s2").await.unwrap()["run_id"], "r2");
-}
-
 /// A Runner that can be ended like its process, with every connection it holds.
 struct Restartable {
     f: Fixture,
@@ -1843,7 +1538,6 @@ impl Restartable {
 
     fn start_again(&mut self) {
         let mut config = RunnerConfig::in_dir(self.f.dir.path());
-        config.check_marker = false;
         config.timings = self.timings.clone();
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1996,7 +1690,7 @@ async fn a_runner_restart_does_not_stop_the_agent() {
     assert_eq!(adopt["run_id"], "r1");
     assert_eq!(adopt["pid"], seen(&runner.f, "runs.started")[0]["pid"]);
     // Its socket is back at the same path, or every hook would be refused from now on.
-    assert!(runner.f.dir.path().join("agents/s1.sock").exists());
+    assert!(runner.f.dir.path().join("agent.sock").exists());
     assert!(term.child.try_wait().unwrap().is_none(), "{}", term.text());
     // The Runner holds the run again: a newer launch stops it first.
     offer(&link, "s1", "r2", 2).await.unwrap();
@@ -2076,10 +1770,8 @@ async fn after_an_update_an_agent_is_stopped_when_core_is_too_old_for_the_runner
 async fn the_agent_of_a_killed_yard_run_is_gone_before_its_successor_is_handed_out() {
     let f = start_runner_with(|c| {
         c.timings = patient();
-        let agents = c.control_socket.parent().unwrap().join("agents");
-        // As it is once an agent's socket was opened. Without it nothing is known to be an agent's.
-        std::fs::create_dir(&agents).unwrap();
-        c.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper::new(agents));
+        let dir = c.control_socket.parent().unwrap().to_path_buf();
+        c.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper::new(dir));
     });
     let kit = HostKit::new();
     let link = linked(&f, CORE_A).await;
@@ -2090,7 +1782,7 @@ async fn the_agent_of_a_killed_yard_run_is_gone_before_its_successor_is_handed_o
     let stubborn = kit.cli("fake-codex", "trap '' HUP TERM\nexec sleep 60");
     launch["argv"] = json!([stubborn]);
     launch["env"]["SWITCHYARD_SESSION_ID"] = json!(id);
-    launch["env"]["SWITCHYARD_SOCKET"] = json!(f.dir.path().join("agents/s1.sock"));
+    launch["env"]["SWITCHYARD_SOCKET"] = json!(f.dir.path().join("agent.sock"));
     offer_with(&link, id, launch, 1).await.unwrap();
     let mut term = kit.host_terminal(f.dir.path(), id);
     wait_for("the start report", || !seen(&f, "runs.started").is_empty()).await;
@@ -2104,79 +1796,4 @@ async fn the_agent_of_a_killed_yard_run_is_gone_before_its_successor_is_handed_o
     assert_eq!(next.claim(id).await.unwrap()["run_id"], "r2");
     let state = std::fs::read_to_string(format!("/proc/{old}/stat"));
     assert!(!alive(old), "{state:?}");
-}
-
-/// On Linux a sandbox lets an agent connect to every socket it can see. The name of the socket and
-/// of the session say nothing about who asks.
-#[tokio::test]
-async fn an_agent_on_a_host_cannot_speak_for_another_one() {
-    use switchyard_runner::agents::AgentSockets;
-    let dir = tempfile::Builder::new()
-        .prefix("sr")
-        .tempdir_in("/tmp")
-        .unwrap();
-    std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
-    let mut config = RunnerConfig::in_dir(dir.path());
-    config.check_marker = false;
-    config.timings = patient();
-    let (uid, limit) = (config.expected_uid, config.upstream_timeout);
-    let sockets = AgentSockets::new(dir.path().to_path_buf(), uid, limit);
-    let own = sockets.open("s1").unwrap();
-    let shared = config.agent_socket.clone();
-    let runner = Runner::bind_with(config, Arc::new(EchoExecutor), sockets).unwrap();
-    let (stop, stopped) = watch::channel(false);
-    tokio::spawn(runner.run(stopped));
-    let f = Fixture {
-        dir,
-        stop,
-        core: Arc::new(FakeCore {
-            seen: Mutex::new(vec![]),
-            adopt_answer: Mutex::new(None),
-            log: Arc::new(Mutex::new(vec![])),
-        }),
-    };
-    let kit = HostKit::new();
-    let link = linked(&f, CORE_A).await;
-    let script = kit.tools.path().join("ask.py");
-    std::fs::write(
-        &script,
-        r#"
-import socket, sys
-for path in sys.argv[1:]:
-    s = socket.socket(socket.AF_UNIX)
-    s.settimeout(10)
-    s.connect(path)
-    s.sendall(b'{"jsonrpc":"2.0","id":1,"method":"hook.check","params":{"session_id":"s1"}}\n')
-    print(s.makefile().readline().strip(), flush=True)
-"#,
-    )
-    .unwrap();
-    let mut answers = Vec::new();
-    let mut terminals = Vec::new();
-    for session in ["s1", "s2"] {
-        let said = kit.tools.path().join(session);
-        let mut launch = launch_json(session, 1, "x");
-        launch["argv"] = json!([kit.cli(
-            &format!("cli-{session}"),
-            &format!(
-                "python3 '{}' '{}' '{}' > '{3}.tmp' 2>&1\nmv '{3}.tmp' '{3}'\nexec sleep 60",
-                script.display(),
-                own.display(),
-                shared.display(),
-                said.display(),
-            ),
-        )]);
-        offer_with(&link, session, launch, 1).await.unwrap();
-        terminals.push(kit.host_terminal(f.dir.path(), session));
-        wait_for("the CLI to have asked", || said.exists()).await;
-        answers.push(std::fs::read_to_string(&said).unwrap());
-    }
-    assert_eq!(answers[0].matches("\"allow\"").count(), 2, "{answers:?}");
-    let denied = error_code::POLICY_DENIED.to_string();
-    assert_eq!(answers[1].matches(&denied).count(), 2, "{answers:?}");
-    assert_eq!(
-        seen(&f, "hook.check").len(),
-        2,
-        "nothing of it reaches Core"
-    );
 }

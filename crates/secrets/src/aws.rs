@@ -280,8 +280,8 @@ fn shell_quote(value: &str) -> Result<String, SecretsError> {
     }
 }
 
-/// Builds the per-agent `AWS_CONFIG_FILE`. Only AWS role bindings are included and
-/// the source SSO profile is never mentioned, so personal profiles stay unreachable.
+/// The profiles that a session's `AWS_CONFIG_FILE` has besides the owner's own: one for each AWS
+/// role, whose short-lived credentials `yard` gets from Core.
 /// Assumes `yard creds aws --session <id> --binding <name>`.
 pub fn aws_config_file(
     bindings: &[CredentialBinding],

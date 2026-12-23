@@ -10,24 +10,13 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use switchyard_proto::{error_code, method, RpcError};
+use switchyard_proto::{error_code, RpcError};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader};
 use tokio::sync::{mpsc, oneshot, watch, Semaphore};
-use tokio::task::AbortHandle;
 
 pub const INVALID_REQUEST: i64 = -32600;
 const MAX_IN_FLIGHT: usize = 32;
 const OUTBOUND_QUEUE: usize = 256;
-/// Calls that wait for the owner, counted apart so that they never hold up the others.
-const MAX_WAITING: usize = 1024;
-/// Notification `{"id": <request>}`: nobody waits for that answer any more.
-const CANCEL: &str = "rpc.cancel";
-
-/// Is this a call that waits for the owner? It ends when its caller goes away, or an answer could
-/// be used up for nobody.
-pub fn waits_for_owner(name: &str) -> bool {
-    name == method::HOOK_PERMISSION
-}
 
 #[async_trait]
 pub trait Handler: Send + Sync + 'static {
@@ -56,47 +45,21 @@ pub fn rpc_error(code: i64, message: impl Into<String>) -> RpcError {
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>>>;
 
-/// The calls being served here that wait for the owner.
-struct Waiting {
-    permits: Arc<Semaphore>,
-    open: Mutex<HashMap<u64, AbortHandle>>,
-}
-
-impl Waiting {
-    fn end(&self, id: u64) {
-        if let Some(task) = self.open.lock().unwrap().remove(&id) {
-            task.abort();
-        }
-    }
-
-    fn end_all(&self) {
-        for (_, task) in self.open.lock().unwrap().drain() {
-            task.abort();
-        }
-    }
-}
-
-/// A call without its answer. When the caller stops waiting, the other side is told.
+/// A call without its answer; when the caller stops waiting, the answer is dropped.
 struct Unanswered<'a> {
-    inner: &'a Inner,
+    pending: &'a Pending,
     id: u64,
-    waits: bool,
 }
 
 impl Drop for Unanswered<'_> {
     fn drop(&mut self) {
-        let open = self.inner.pending.lock().unwrap().remove(&self.id);
-        if open.is_some() && self.waits {
-            let line = json!({"jsonrpc": "2.0", "method": CANCEL, "params": {"id": self.id}});
-            let _ = self.inner.out.try_send(wire::encode(&line));
-        }
+        self.pending.lock().unwrap().remove(&self.id);
     }
 }
 
 struct Inner {
     out: mpsc::Sender<String>,
     pending: Pending,
-    waiting: Arc<Waiting>,
     next_id: AtomicU64,
     closed: watch::Receiver<bool>,
     tasks: Vec<tokio::task::JoinHandle<()>>,
@@ -108,7 +71,6 @@ impl Drop for Inner {
         for task in &self.tasks {
             task.abort();
         }
-        self.waiting.end_all();
     }
 }
 
@@ -181,11 +143,6 @@ impl Peer {
         let closed_tx = Arc::new(closed_tx);
         let pending: Pending = Arc::new(Mutex::new(HashMap::new()));
 
-        let waiting = Arc::new(Waiting {
-            permits: Arc::new(Semaphore::new(MAX_WAITING)),
-            open: Mutex::default(),
-        });
-
         let writer_closed = closed_tx.clone();
         let writer_task = tokio::spawn(async move {
             let mut writer = writer;
@@ -199,7 +156,6 @@ impl Peer {
 
         let reader_pending = pending.clone();
         let reader_out = out_tx.clone();
-        let reader_waiting = waiting.clone();
         let reader_task = tokio::spawn(async move {
             // Wait until the peer exists: a handler may look it up through its `WeakPeer`.
             let _ = ready.await;
@@ -214,15 +170,7 @@ impl Peer {
                                 .await;
                             continue;
                         };
-                        route(
-                            value,
-                            &reader_pending,
-                            &reader_out,
-                            &handler,
-                            &permits,
-                            &reader_waiting,
-                        )
-                        .await;
+                        route(value, &reader_pending, &reader_out, &handler, &permits).await;
                     }
                     Ok(Line::TooLong) => {
                         let _ = reader_out
@@ -234,14 +182,12 @@ impl Peer {
                 }
             }
             fail_all(&reader_pending, "link closed");
-            reader_waiting.end_all();
             let _ = closed_tx.send(true);
         });
 
         Inner {
             out: out_tx,
             pending,
-            waiting,
             next_id: AtomicU64::new(1),
             closed: closed_rx,
             tasks: vec![writer_task, reader_task],
@@ -296,9 +242,8 @@ impl Peer {
         let (tx, rx) = oneshot::channel();
         self.inner.pending.lock().unwrap().insert(id, tx);
         let _unanswered = Unanswered {
-            inner: &self.inner,
+            pending: &self.inner.pending,
             id,
-            waits: waits_for_owner(method),
         };
         let line =
             wire::encode(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
@@ -334,19 +279,12 @@ async fn route(
     out: &mpsc::Sender<String>,
     handler: &Arc<dyn Handler>,
     permits: &Arc<Semaphore>,
-    waiting: &Arc<Waiting>,
 ) {
     if value.get("method").is_some() {
         let id = value.get("id").and_then(Value::as_u64);
         let method = value.get("method").and_then(Value::as_str);
         let (Some(id), Some(method)) = (id, method) else {
-            if let (None, Some(CANCEL)) = (value.get("id"), method) {
-                if let Some(id) = value["params"]["id"].as_u64() {
-                    waiting.end(id);
-                }
-                return;
-            }
-            // Other notifications and malformed ids are ignored; only requests with u64 ids are
+            // Notifications and malformed ids are ignored; only requests with u64 ids are
             // served.
             if value.get("id").is_some() {
                 let _ = out
@@ -357,43 +295,19 @@ async fn route(
         };
         let method = method.to_owned();
         let params = value.get("params").cloned().unwrap_or(Value::Null);
-        let waits = waits_for_owner(&method);
-        let permit = if waits {
-            let taken = waiting.open.lock().unwrap().contains_key(&id);
-            let free = waiting.permits.clone().try_acquire_owned().ok();
-            let Some(permit) = free.filter(|_| !taken) else {
-                let line = error_line(Some(id), error_code::INTERNAL, "too many approvals are waiting on this computer. Answer some of them in Switchyard, then let the agent make this call again");
-                let _ = out.send(line).await;
-                return;
-            };
-            permit
-        } else {
-            let Ok(permit) = permits.clone().acquire_owned().await else {
-                return;
-            };
-            permit
+        let Ok(permit) = permits.clone().acquire_owned().await else {
+            return;
         };
         let handler = handler.clone();
         let out = out.clone();
-        let mine = waits.then(|| waiting.clone());
-        let serve = async move {
+        tokio::spawn(async move {
             let line = match handler.handle(&method, params).await {
                 Ok(result) => wire::encode(&json!({"jsonrpc": "2.0", "id": id, "result": result})),
                 Err(e) => error_line(Some(id), e.code, &e.message),
             };
-            if let Some(waiting) = mine {
-                waiting.open.lock().unwrap().remove(&id);
-            }
             let _ = out.send(line).await;
             drop(permit);
-        };
-        if waits {
-            // Held over the start, so that a quick answer does not look for its entry too early.
-            let mut open = waiting.open.lock().unwrap();
-            open.insert(id, tokio::spawn(serve).abort_handle());
-        } else {
-            tokio::spawn(serve);
-        }
+        });
     } else if let Some(id) = value.get("id").and_then(Value::as_u64) {
         let outcome = if let Some(err) = value.get("error") {
             Err(serde_json::from_value::<RpcError>(err.clone())
@@ -475,83 +389,5 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.message.contains("timed out"));
-    }
-
-    /// Answers `hook.permission` never, and knows how many of them still wait.
-    #[derive(Default)]
-    struct Owner(Arc<AtomicU64>);
-
-    struct Waiting(Arc<AtomicU64>);
-    impl Drop for Waiting {
-        fn drop(&mut self) {
-            self.0.fetch_sub(1, Ordering::SeqCst);
-        }
-    }
-
-    #[async_trait]
-    impl Handler for Owner {
-        async fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
-            if method == "hook.permission" {
-                self.0.fetch_add(1, Ordering::SeqCst);
-                let _waiting = Waiting(self.0.clone());
-                std::future::pending::<()>().await;
-            }
-            Ok(params)
-        }
-    }
-
-    async fn count_is(count: &AtomicU64, want: u64) {
-        for _ in 0..200 {
-            if count.load(Ordering::SeqCst) == want {
-                return;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        panic!("{} wait, not {want}", count.load(Ordering::SeqCst));
-    }
-
-    #[tokio::test]
-    async fn a_question_nobody_waits_for_any_more_is_taken_back() {
-        let (a, b) = duplex(1 << 16);
-        let count = Arc::new(AtomicU64::new(0));
-        let (ar, aw) = tokio::io::split(a);
-        let (br, bw) = tokio::io::split(b);
-        let hook = Peer::start(ar, aw, Arc::new(NoIncoming), None);
-        let _owner = Peer::start(br, bw, Arc::new(Owner(count.clone())), None);
-        let ask = |limit: Duration| {
-            let hook = hook.clone();
-            tokio::spawn(async move { hook.call("hook.permission", Value::Null, limit).await })
-        };
-        let long = Duration::from_secs(60);
-        // More than the ordinary calls that may run at once, and those still go through.
-        let asked: Vec<_> = (0..40).map(|_| ask(long)).collect();
-        count_is(&count, 40).await;
-        let t = Duration::from_secs(2);
-        assert_eq!(hook.call("echo", json!(1), t).await.unwrap(), json!(1));
-
-        asked[0].abort();
-        count_is(&count, 39).await;
-        let late = ask(Duration::from_millis(100)).await.unwrap();
-        assert!(late.is_err());
-        count_is(&count, 39).await;
-
-        drop(asked);
-        drop(hook);
-    }
-
-    #[tokio::test]
-    async fn questions_end_with_the_connection_they_came_on() {
-        let (a, b) = duplex(1 << 16);
-        let count = Arc::new(AtomicU64::new(0));
-        let (br, bw) = tokio::io::split(b);
-        let _owner = Peer::start(br, bw, Arc::new(Owner(count.clone())), None);
-        let mut hook = a;
-        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "hook.permission", "params": {}});
-        wire::write_line(&mut hook, &wire::encode(&line))
-            .await
-            .unwrap();
-        count_is(&count, 1).await;
-        drop(hook);
-        count_is(&count, 0).await;
     }
 }

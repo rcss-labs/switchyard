@@ -1,6 +1,5 @@
 use chrono::{NaiveDate, TimeZone, Utc};
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use switchyard_proto::*;
 use switchyard_store::{Store, StoreError};
 
@@ -39,52 +38,22 @@ fn session(id: &str, state: SessionState) -> Session {
         base_branch: None,
         graduated_to: None,
         tmux_target: "t".into(),
-        policy: "balanced".into(),
-        overrides: BTreeMap::from([(Capability::AwsRead, RuleMode::Block)]),
         state,
-        waiting_reason: Some(WaitingReason::PlanReady),
+        waiting_reason: Some(WaitingReason::Question),
         pr_url: None,
         failure_reason: None,
         conversation_id: None,
-        known_gaps: Vec::new(),
         agent_started: false,
-        needs_project_consent: false,
-        plan_first: false,
         remote_control: false,
-        plan_approved: false,
-        consented_hooks: None,
-        outside_policy: Vec::new(),
-        unreviewable_files: Vec::new(),
-        uses_lfs: false,
+        other_agents: Vec::new(),
+        earlier_conversations: Vec::new(),
         terminal: Default::default(),
         interruption: None,
         last_message: None,
         last_event_at: None,
-        extra_folders: Vec::new(),
-        extra_folder_git: Default::default(),
-        folders_in_agent: Vec::new(),
-        other_agents: Vec::new(),
         created_at: ts(),
         ended_at: None,
         usage: TokenUsage::default(),
-    }
-}
-
-fn approval(id: &str) -> Approval {
-    Approval {
-        host: None,
-        id: id.into(),
-        session_id: "s1".into(),
-        capability: Capability::TerraformApply,
-        detail: "terraform apply".into(),
-        requested_at: ts(),
-        decision: None,
-        answered_from: None,
-        note: None,
-        decided_at: None,
-        also: vec![],
-        warning: None,
-        folder: None,
     }
 }
 
@@ -191,7 +160,6 @@ fn other_entities_roundtrip() {
         path: "/r".into(),
         default_base_branch: "main".into(),
         default_agent: AgentKind::Claude,
-        default_policy: "balanced".into(),
         worktree_root: "/w".into(),
     };
     store.upsert_repo(&repo).unwrap();
@@ -202,32 +170,12 @@ fn other_entities_roundtrip() {
         kind: CredentialKind::AwsRole,
         reference: "arn:aws:iam::1:role/x".into(),
         ttl_seconds: 900,
-        visibility: CredentialVisibility::HelperOnly,
         env_var: None,
         aws_source_profile: Some("admin".into()),
         aws_region: Some("eu-west-1".into()),
     };
     store.upsert_credential(&cred).unwrap();
     assert_eq!(store.list_credentials().unwrap(), vec![cred]);
-
-    let profile = PolicyProfile {
-        name: "custom".into(),
-        rules: BTreeMap::from([(
-            Capability::AwsRead,
-            CapabilityRule {
-                mode: RuleMode::Allow,
-                approvable: true,
-            },
-        )]),
-        network_allowlist: vec![],
-        protected_branches: vec!["main".into()],
-        prod_aws_profiles: vec![],
-        credential_bindings: vec![],
-        mcp_allowlist: vec![],
-        aws_regions: vec![],
-    };
-    store.upsert_policy_profile(&profile).unwrap();
-    assert_eq!(store.get_policy_profile("custom").unwrap(), Some(profile));
 
     let n1 = Note {
         id: "n1".into(),
@@ -311,69 +259,6 @@ fn source_item_session_link_survives_upsert() {
     assert_eq!(stored.session_id.as_deref(), Some("s1"));
     store.delete_source_item("item-A-1").unwrap();
     assert!(store.list_source_items().unwrap().is_empty());
-}
-
-#[test]
-fn decide_approval_second_decision_conflicts() {
-    let store = Store::open_in_memory().unwrap();
-    store.upsert_approval(&approval("a1")).unwrap();
-    assert_eq!(store.list_pending_approvals().unwrap().len(), 1);
-    let decided = store
-        .decide_approval(
-            "a1",
-            ApprovalDecision::Once,
-            AnsweredFrom::App,
-            Some("ok"),
-            ts(),
-        )
-        .unwrap();
-    assert_eq!(decided.decision, Some(ApprovalDecision::Once));
-    assert_eq!(decided.answered_from, Some(AnsweredFrom::App));
-    assert_eq!(decided.note.as_deref(), Some("ok"));
-    assert!(store.list_pending_approvals().unwrap().is_empty());
-    let second = store.decide_approval(
-        "a1",
-        ApprovalDecision::Deny,
-        AnsweredFrom::Terminal,
-        None,
-        ts(),
-    );
-    assert!(matches!(second, Err(StoreError::Conflict(_))));
-    assert_eq!(
-        store.get_approval("a1").unwrap().unwrap().decision,
-        Some(ApprovalDecision::Once)
-    );
-    let missing =
-        store.decide_approval("zz", ApprovalDecision::Once, AnsweredFrom::App, None, ts());
-    assert!(matches!(missing, Err(StoreError::NotFound(_))));
-}
-
-#[test]
-fn decide_approval_has_exactly_one_winner_across_threads() {
-    let store = Arc::new(Store::open_in_memory().unwrap());
-    store.upsert_approval(&approval("a1")).unwrap();
-    let handles: Vec<_> = (0..8)
-        .map(|_| {
-            let store = store.clone();
-            std::thread::spawn(move || {
-                store
-                    .decide_approval(
-                        "a1",
-                        ApprovalDecision::Session,
-                        AnsweredFrom::App,
-                        None,
-                        ts(),
-                    )
-                    .is_ok()
-            })
-        })
-        .collect();
-    let winners = handles
-        .into_iter()
-        .map(|h| h.join().unwrap())
-        .filter(|ok| *ok)
-        .count();
-    assert_eq!(winners, 1);
 }
 
 #[test]
@@ -865,56 +750,6 @@ fn a_discarded_session_keeps_usage_and_only_name_agent_and_repository() {
 }
 
 #[test]
-fn approvals_are_counted_inside_the_period_by_decision() {
-    let store = Store::open_in_memory().unwrap();
-    store
-        .upsert_session(&session("s1", SessionState::Running))
-        .unwrap();
-    store.set_usage_total("s1", day(2), &usage(1)).unwrap();
-    for (id, decision, when) in [
-        ("a1", ApprovalDecision::Once, at(2, 9, 0)),
-        ("a2", ApprovalDecision::Session, at(2, 9, 5)),
-        ("a3", ApprovalDecision::Deny, at(2, 9, 10)),
-        ("a4", ApprovalDecision::Once, at(5, 9, 0)),
-    ] {
-        let mut a = approval(id);
-        a.requested_at = when;
-        store.upsert_approval(&a).unwrap();
-        store
-            .decide_approval(id, decision, AnsweredFrom::App, None, when)
-            .unwrap();
-    }
-    // Pending ones are not counted.
-    let mut pending = approval("a5");
-    pending.requested_at = at(2, 10, 0);
-    store.upsert_approval(&pending).unwrap();
-    let s = &history(&store, day(2), day(2), at(6, 0, 0)).sessions[0];
-    assert_eq!((s.approvals_allowed, s.approvals_denied), (2, 1));
-}
-
-#[test]
-fn an_approval_counts_on_the_day_it_was_decided_not_the_day_it_was_asked() {
-    let store = Store::open_in_memory().unwrap();
-    store
-        .upsert_session(&session("s1", SessionState::Running))
-        .unwrap();
-    store.set_usage_total("s1", day(2), &usage(1)).unwrap();
-    for (id, asked, decided) in [
-        ("late", at(1, 23, 0), at(2, 0, 30)),
-        ("early", at(2, 23, 0), at(3, 0, 30)),
-    ] {
-        let mut a = approval(id);
-        a.requested_at = asked;
-        store.upsert_approval(&a).unwrap();
-        store
-            .decide_approval(id, ApprovalDecision::Once, AnsweredFrom::App, None, decided)
-            .unwrap();
-    }
-    let s = &history(&store, day(2), day(2), at(6, 0, 0)).sessions[0];
-    assert_eq!((s.approvals_allowed, s.approvals_denied), (1, 0));
-}
-
-#[test]
 fn pull_request_is_true_once_the_session_recorded_one_and_stays_after_discarding() {
     let store = Store::open_in_memory().unwrap();
     let mut s = session("s1", SessionState::Running);
@@ -958,8 +793,6 @@ fn the_history_json_has_the_shape_of_the_contract() {
         "ended_at",
         "worked_seconds",
         "waited_seconds",
-        "approvals_allowed",
-        "approvals_denied",
         "pull_request",
     ] {
         assert!(s.get(key).is_some(), "{key} missing in {s}");
@@ -1031,7 +864,7 @@ fn rewrite(
 ) {
     let conn = rusqlite::Connection::open(path).unwrap();
     let column = match table {
-        "sessions" | "settings" | "approvals" | "notes" | "source_items" => "id",
+        "sessions" | "settings" | "notes" | "source_items" => "id",
         "repos" => "path",
         _ => "name",
     };
@@ -1109,7 +942,7 @@ fn a_session_with_a_value_of_a_later_version_is_skipped_and_kept() {
 }
 
 #[test]
-fn settings_and_profiles_of_a_later_version_are_never_replaced() {
+fn settings_and_hosts_of_a_later_version_are_never_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("s.db");
     {
@@ -1168,9 +1001,53 @@ fn fields_of_a_later_version_survive_a_change_by_this_one() {
     assert_eq!(store.get_session("a").unwrap().unwrap(), read);
 }
 
+/// Version 0.1.4 stored agents that planned first or waited for an approval, with much that this
+/// version does not know.
+#[test]
+fn sessions_of_the_version_with_plans_and_approvals_load() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("s.db");
+    Store::open(&path)
+        .unwrap()
+        .upsert_session(&session("a", SessionState::Running))
+        .unwrap();
+    for (state, reason, now) in [
+        ("planning", None, (SessionState::Running, None)),
+        (
+            "waiting_on_me",
+            Some("plan_ready"),
+            (SessionState::WaitingOnMe, Some(WaitingReason::Question)),
+        ),
+        (
+            "waiting_on_me",
+            Some("approval"),
+            (SessionState::WaitingOnMe, Some(WaitingReason::Question)),
+        ),
+        (
+            "waiting_on_me",
+            Some("credentials_unavailable"),
+            (SessionState::WaitingOnMe, Some(WaitingReason::Question)),
+        ),
+    ] {
+        rewrite(&path, "sessions", "a", |d| {
+            d["state"] = state.into();
+            d["waiting_reason"] = reason.into();
+            d["policy"] = "balanced".into();
+            d["plan_first"] = true.into();
+        });
+        let store = Store::open(&path).unwrap();
+        let read = store.get_session("a").unwrap().unwrap();
+        assert_eq!((read.state, read.waiting_reason), now);
+        // What is not used any more stays in the database.
+        store.upsert_session(&read).unwrap();
+        assert!(stored(&store, "sessions").contains("balanced"));
+    }
+}
+
 /// What a later version added to a stored document is carried over by field name. A field that
 /// is read under an old name (`serde(alias)`) would then be written twice, and the document could
-/// not be read any more. A field gets a new name only together with a migration.
+/// not be read any more. A field gets a new name only together with a migration. (A value of an
+/// enum may have old names.)
 #[test]
 fn no_stored_type_reads_a_field_under_another_name() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -1179,11 +1056,16 @@ fn no_stored_type_reads_a_field_under_another_name() {
             let path = entry.path();
             if path.extension().is_some_and(|e| e == "rs") {
                 let text = std::fs::read_to_string(&path).unwrap();
-                assert!(
-                    !text.contains("serde(alias") && !text.contains("alias = \""),
-                    "{} uses a serde alias",
-                    path.display()
-                );
+                let mut lines = text.lines();
+                while let Some(line) = lines.next() {
+                    let named = lines.clone().next().unwrap_or("").trim_start();
+                    assert!(
+                        !line.contains("alias = \"")
+                            || named.starts_with(|c: char| c.is_ascii_uppercase()),
+                        "{} uses a serde alias for a field: {named}",
+                        path.display()
+                    );
+                }
             }
         }
     }

@@ -22,13 +22,15 @@ for a in "$@"; do
   prev="$a"
 done
 if [ -n "$conv" ] && [ ! -f "$dir/no-conversation" ]; then
-  if [ -n "$CODEX_HOME" ]; then
-    mkdir -p "$CODEX_HOME/sessions/2026/01/02"
-    echo '{}' > "$CODEX_HOME/sessions/2026/01/02/rollout-2026-01-02T03-04-05-$conv.jsonl"
-  else
+  case "$*" in
+  *"hook event --agent codex"*)
+    sessions="${CODEX_HOME:-$HOME/.codex}/sessions/2026/01/02"
+    mkdir -p "$sessions"
+    echo '{}' > "$sessions/rollout-2026-01-02T03-04-05-$conv.jsonl" ;;
+  *)
     mkdir -p "$HOME/.claude/projects/fake"
-    echo '{}' > "$HOME/.claude/projects/fake/$conv.jsonl"
-  fi
+    echo '{}' > "$HOME/.claude/projects/fake/$conv.jsonl" ;;
+  esac
 fi
 touch "$dir/ready"
 i=0

@@ -1,43 +1,150 @@
-//! `creds.aws` and `creds.git`. Every call re-checks that the session is live, the binding is
-//! granted by its policy and `use_credential_helpers` is allowed.
+//! The credentials the owner stored in Switchyard. Every session has all of them, besides what the
+//! owner's own terminal has: secrets with a variable name in its environment, AWS roles as extra
+//! profiles, and `git:<host>` secrets through a git credential helper for that host. The last two
+//! are read when they are used: `creds.aws` and `creds.git`.
 
-use super::sessions::git_host_of;
 use super::*;
 use crate::call::{CredsAwsParams, CredsGitParams};
-use switchyard_proto::{CredentialKind, NoticeKind, SessionState, WaitingReason};
+use std::collections::BTreeMap;
+use std::path::Path;
+use switchyard_proto::{CredentialBinding, CredentialKind, NoticeKind};
+use switchyard_runner::ops::AwsProfile;
 use switchyard_secrets::{GitHostGrant, SecretsError};
 
+/// `git:<host>` bindings answer git for that host.
+fn git_host_of(binding: &CredentialBinding) -> Option<&str> {
+    let host = binding.name.strip_prefix("git:")?;
+    (binding.kind != CredentialKind::AwsRole && !host.is_empty()).then_some(host)
+}
+
+fn valid_env_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
 impl Engine {
-    /// Session, profile and the bindings its policy grants, or the error to return.
-    fn credential_context(&self, session_id: &str) -> Result<(Session, PolicyProfile), RpcError> {
+    /// What a session's environment gets from the stored credentials. One that cannot be had is
+    /// left out, and the owner is told its name and why.
+    pub(crate) async fn credentials_env(
+        &self,
+        session: &Session,
+        ws: &Workspace,
+        yard: &str,
+        private: &str,
+    ) -> BTreeMap<String, String> {
+        let mut env = BTreeMap::new();
+        let bindings = self.store.list_credentials().unwrap_or_default();
+
+        let mut reading = Vec::new();
+        for binding in &bindings {
+            let Some(var) = binding.env_var.as_deref().filter(|v| !v.is_empty()) else {
+                continue;
+            };
+            if binding.kind == CredentialKind::AwsRole {
+                continue;
+            }
+            if !valid_env_name(var) {
+                self.credential_unavailable(
+                    session,
+                    &binding.name,
+                    "Its environment variable has no valid name.",
+                );
+                continue;
+            }
+            let (broker, wanted) = (self.broker.clone(), binding.clone());
+            let read = super::blocking(self.cfg.secret_timeout, move || broker.resolve(&wanted));
+            reading.push((binding, var, tokio::spawn(read)));
+        }
+        for (binding, var, read) in reading {
+            let failed = match read.await {
+                Ok(Ok(Ok(secret))) => {
+                    env.insert(var.to_string(), secret.expose().to_string());
+                    continue;
+                }
+                Ok(Ok(Err(e))) => e.to_string(),
+                Ok(Err(e)) => e.to_string(),
+                Err(e) => e.to_string(),
+            };
+            self.credential_unavailable(session, &binding.name, &failed);
+        }
+
+        let mut profiles = Vec::new();
+        for role in bindings
+            .iter()
+            .filter(|b| b.kind == CredentialKind::AwsRole)
+        {
+            let text = switchyard_secrets::aws_config_file(
+                std::slice::from_ref(role),
+                Path::new(yard),
+                &session.id,
+            );
+            match text {
+                Ok(text) => profiles.push(AwsProfile {
+                    name: role.name.clone(),
+                    text,
+                }),
+                Err(e) => self.credential_unavailable(session, &role.name, &e.to_string()),
+            }
+        }
+        if !profiles.is_empty() {
+            let names: Vec<String> = profiles.iter().map(|p| p.name.clone()).collect();
+            let path = format!("{private}/aws-config");
+            match ws.write_aws_config(&path, profiles).await {
+                Ok(left_out) => {
+                    for name in &left_out {
+                        self.credential_unavailable(
+                            session,
+                            name,
+                            "Your own AWS configuration has a profile of this name, which is used.",
+                        );
+                    }
+                    if left_out.len() < names.len() {
+                        env.insert("AWS_CONFIG_FILE".into(), path);
+                    }
+                }
+                Err(e) => {
+                    for name in &names {
+                        self.credential_unavailable(session, name, &e.0);
+                    }
+                }
+            }
+        }
+
+        let hosts: Vec<&str> = bindings.iter().filter_map(git_host_of).collect();
+        if !hosts.is_empty() {
+            let quoted = format!("'{}'", yard.replace('\'', "'\\''"));
+            // Numbered after the owner's own ones where the agent starts.
+            env.insert("GIT_CONFIG_COUNT".into(), hosts.len().to_string());
+            for (at, host) in hosts.iter().enumerate() {
+                env.insert(
+                    format!("GIT_CONFIG_KEY_{at}"),
+                    format!("credential.https://{host}.helper"),
+                );
+                env.insert(
+                    format!("GIT_CONFIG_VALUE_{at}"),
+                    format!("!{quoted} creds git"),
+                );
+            }
+        }
+        env
+    }
+
+    fn running_session(&self, session_id: &str) -> Result<Session, RpcError> {
         let session = self.session(session_id)?;
-        if !matches!(
-            session.state,
-            SessionState::Planning | SessionState::Running | SessionState::WaitingOnMe
-        ) {
+        if !super::runs::is_live(session.state) {
             return Err(rpc(
                 error_code::CREDENTIALS_UNAVAILABLE,
                 "session is not running",
             ));
         }
-        let profile = self.profile(&session.policy)?;
-        if !self.helpers_allowed(&session, &profile) {
-            return Err(rpc(
-                error_code::POLICY_DENIED,
-                "credential helpers are not allowed for this session",
-            ));
-        }
-        Ok((session, profile))
+        Ok(session)
     }
 
-    pub(crate) async fn creds_aws(&self, _scope: &Scope, p: CredsAwsParams) -> ApiResult {
-        let (session, profile) = self.credential_context(&p.session_id)?;
-        if !profile.credential_bindings.contains(&p.binding) {
-            return Err(rpc(
-                error_code::POLICY_DENIED,
-                "binding is not granted by this session's policy",
-            ));
-        }
+    pub(crate) async fn creds_aws(&self, p: CredsAwsParams) -> ApiResult {
+        let session = self.running_session(&p.session_id)?;
         let binding = self
             .store
             .get_credential(&p.binding)
@@ -56,29 +163,28 @@ impl Engine {
         .map_err(internal)?;
         match result {
             Ok(creds) => {
-                self.credentials_ok(&session);
+                self.credential_works(&session, &p.binding);
                 serde_json::from_str(&creds.to_process_json()).map_err(internal)
             }
-            Err(e) => Err(self.credentials_failed(&session, e)),
+            Err(e) => Err(self.credential_failed(&session, &p.binding, e)),
         }
     }
 
     pub(crate) async fn creds_git(&self, p: CredsGitParams) -> ApiResult {
-        let (session, profile) = self.credential_context(&p.session_id)?;
-        let grants: Vec<GitHostGrant> = profile
-            .credential_bindings
-            .iter()
-            .filter_map(|name| {
-                let host = git_host_of(name)?;
-                let binding = self.store.get_credential(name).ok().flatten()?;
-                (binding.kind != CredentialKind::AwsRole).then(|| GitHostGrant {
-                    host: host.to_string(),
+        let session = self.running_session(&p.session_id)?;
+        let bindings = self.store.list_credentials().map_err(store_err)?;
+        let grants: Vec<GitHostGrant> = bindings
+            .into_iter()
+            .filter_map(|binding| {
+                Some(GitHostGrant {
+                    host: git_host_of(&binding)?.to_string(),
                     username: "x-access-token".into(),
                     binding,
                 })
             })
             .collect();
-        // Only this session's grants may answer, so the broker is built per call.
+        let asked = p.input.lines().find_map(|l| l.strip_prefix("host="));
+        let name = format!("git:{}", asked.unwrap_or_default().trim());
         let broker = self.broker.scoped_to_git_hosts(grants);
         let (operation, input) = (p.operation, p.input);
         let result = super::blocking(self.cfg.secret_timeout, move || {
@@ -87,44 +193,39 @@ impl Engine {
         .await
         .map_err(internal)?;
         match result {
-            Ok(output) => Ok(json!({"output": output})),
-            Err(e) => Err(self.credentials_failed(&session, e)),
-        }
-    }
-
-    fn credentials_ok(&self, session: &Session) {
-        if session.state == SessionState::WaitingOnMe
-            && session.waiting_reason == Some(WaitingReason::CredentialsUnavailable)
-        {
-            let resumed = self.active_state(session);
-            let _ = self.update_session(&session.id, |s| {
-                s.state = resumed;
-                s.waiting_reason = None;
-                true
-            });
-        }
-    }
-
-    /// Messages from the secrets crate never contain secret values, so they may be returned.
-    fn credentials_failed(&self, session: &Session, error: SecretsError) -> RpcError {
-        if matches!(error, SecretsError::SsoExpired) {
-            if let Ok(s) = self.update_session(&session.id, |s| {
-                if s.state == SessionState::Running {
-                    s.state = SessionState::WaitingOnMe;
-                    s.waiting_reason = Some(WaitingReason::CredentialsUnavailable);
-                    true
-                } else {
-                    false
-                }
-            }) {
-                self.notice(
-                    NoticeKind::SsoLoginNeeded,
-                    &s,
-                    "AWS login needed",
-                    "Run `aws sso login` to continue.",
-                );
+            Ok(output) => {
+                self.credential_works(&session, &name);
+                Ok(json!({"output": output}))
             }
+            Err(e) => Err(self.credential_failed(&session, &name, e)),
+        }
+    }
+
+    fn credential_works(&self, session: &Session, name: &str) {
+        let key = (session.id.clone(), name.to_string());
+        self.told_credentials.lock().unwrap().remove(&key);
+    }
+
+    /// Messages from the secrets crate never contain secret values, so they may be shown.
+    fn credential_failed(&self, session: &Session, name: &str, error: SecretsError) -> RpcError {
+        let key = (session.id.clone(), name.to_string());
+        // An agent may try again and again: said once, until it works.
+        if self.told_credentials.lock().unwrap().insert(key) {
+            let why = match &error {
+                SecretsError::SsoExpired => "Run `aws sso login` to continue.".to_string(),
+                other => other.to_string(),
+            };
+            self.credential_unavailable(session, name, &why);
         }
         rpc(error_code::CREDENTIALS_UNAVAILABLE, error.to_string())
+    }
+
+    fn credential_unavailable(&self, session: &Session, name: &str, why: &str) {
+        self.bus.publish(&Event::Notice {
+            kind: NoticeKind::CredentialUnavailable,
+            title: format!("The credential {name} is not available"),
+            body: why.to_string(),
+            session_id: Some(session.id.clone()),
+        });
     }
 }

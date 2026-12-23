@@ -7,7 +7,7 @@
 #          the old .deb goes back over it (what is lost)
 #   inapp  OLD built from its tag with a test key and a local release server is updated through its own
 #          "Update now" (updates.install with stop_agents), the way the app does it
-# Settings, usage history, agents, extra folders and approvals are seeded before and read after.
+# Settings, usage history and agents are seeded before and read after.
 # The agents run in the terminals of a stand-in for the app (container/client.py), claude and codex are
 # stand-ins (container/claude, scripts/fake-agent.sh). Differences from a real machine: no login
 # session, the user manager runs because of linger, polkit answers YES by a rule.
@@ -146,7 +146,7 @@ scenario() {
     after_checks "$mode"
     if [[ $mode == apt ]]; then
         # a new agent, then back to the released package
-        dx bash -c 'yard new --json --scratch --no-plan-first --name new-claude --agent claude >/dev/null; yard new --json --scratch --no-plan-first --name new-codex --agent codex >/dev/null'
+        dx bash -c 'yard new --json --scratch --name new-claude --agent claude >/dev/null; yard new --json --scratch --name new-codex --agent codex >/dev/null'
         sleep 8
         dx bash /opt/up/snap.sh /home/tester/new
         new_checks
@@ -155,7 +155,7 @@ scenario() {
         dx bash /opt/up/snap.sh /home/tester/back
         back_checks
     else
-        dx bash -c 'yard new --json --scratch --no-plan-first --name new-claude --agent claude >/dev/null; yard new --json --scratch --no-plan-first --name new-codex --agent codex >/dev/null'
+        dx bash -c 'yard new --json --scratch --name new-claude --agent claude >/dev/null; yard new --json --scratch --name new-codex --agent codex >/dev/null'
         sleep 8
         dx bash /opt/up/snap.sh /home/tester/new
         new_checks
@@ -170,18 +170,11 @@ after_checks() {
     check "[$mode] the setting remote_control is on" 'dx python3 /opt/up/compare.py remote-control-on after/settings.json'
     check "[$mode] usage history kept (both records, same numbers)" 'dx python3 /opt/up/compare.py usage before/usage.json after/usage.json'
     check "[$mode] the same six agents, the finished one still finished" '[[ "$(dx cut -d" " -f1 before/sessions.txt | tr "\n" " ")" == "$(dx cut -d" " -f1 after/sessions.txt | tr "\n" " ")" ]] && dx grep -q "^finished-claude done" after/sessions.txt'
-    check "[$mode] the extra folder of an agent is kept" 'dx grep -q "^folder-claude .* extra= /home/tester/extra-folder" after/sessions.txt'
-    check "[$mode] approvals kept: the decided one as it was" '[[ "$(dx grep decided.example after/approvals.txt)" == "$(dx grep decided.example before/approvals.txt)" && -n "$(dx grep "decision= once" after/approvals.txt)" ]]'
-    if [[ $mode == apt ]]; then
-        check "[$mode] approvals kept: the open one is still open (its agent was not stopped)" '[[ "$(dx grep upgrade.example after/approvals.txt)" == "$(dx grep upgrade.example before/approvals.txt)" ]]'
-    else
-        check "[$mode] approvals: the open one is closed as denied by the stop (its agent was ended, as documented)" 'dx grep -q "decision= deny .*upgrade.example" after/approvals.txt'
-    fi
     check "[$mode] agents from before the update have remote_control off" '[[ $(dx grep -c "rc= False" after/sessions.txt) == 6 ]]'
     check "[$mode] machine.status answers with docker for the owner" 'dx python3 /opt/up/compare.py docker after/machine.json'
     if [[ $1 == inapp ]]; then
         check "[$mode] the agents that were live are interrupted with cause update (five, none from the finished one)" '[[ $(dx grep -c "cause= update" after/sessions.txt) == 5 ]] && ! dx grep -q "^finished-claude.*cause= update" after/sessions.txt'
-        check "[$mode] the agents in a turn (working, waiting for an answer, running an allowed command) were working, the idle ones not" '[[ $(dx grep -E "^(approval|working|idle)-claude .*was_working= True" after/sessions.txt | wc -l) -eq 3 && $(dx grep -E "^(idle-codex|folder-claude) .* was_working= False" after/sessions.txt | wc -l) -eq 2 ]]'
+        check "[$mode] the agents in a turn (working, waiting for an answer, having run a command) were working, the idle ones not" '[[ $(dx grep -E "^(asking|working|idle)-claude .*was_working= True" after/sessions.txt | wc -l) -eq 3 && $(dx grep -E "^(idle-codex|folder-claude) .* was_working= False" after/sessions.txt | wc -l) -eq 2 ]]'
         check "[$mode] each conversation runs again once, as a resume, without --remote-control" '[[ $(dx bash -c "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -c -e --resume") == 4 && $(dx bash -c "tail -n +\$((\$(cat ~/starts-mark)+1)) ~/claude-starts.log | grep -e --resume | grep -c -e --remote-control || true") == 0 && $(dx bash -c "ps -eo args | grep -E \"fake-agent.sh --resume|opt/up/codex\" | grep -v grep | wc -l") == 5 ]]'
         check "[$mode] the finished agent is not started" '! dx grep -q "^finished-claude.*term= live" resumed/sessions.txt'
     else
@@ -196,8 +189,8 @@ new_checks() {
 }
 back_checks() {
     check "[back] the old version starts again and answers as $oldv" "dx grep -q '\"$oldv\"' back/ping.json"
-    echo "     info: after going back to $oldv, sessions: $(dx bash -c 'wc -l < back/sessions.txt') (were $(dx bash -c 'wc -l < new/sessions.txt')); usage records: $(dx grep -c input_tokens back/usage.json); approvals: $(dx bash -c 'wc -l < back/approvals.txt')"
-    check "[back] it reads its data: the six agents and settings are there" '[[ $(dx grep -c -E "^(finished|idle|working|approval|folder)-" back/sessions.txt) -ge 5 ]] && dx grep -q 77 back/settings.json'
+    echo "     info: after going back to $oldv, sessions: $(dx bash -c 'wc -l < back/sessions.txt') (were $(dx bash -c 'wc -l < new/sessions.txt')); usage records: $(dx grep -c input_tokens back/usage.json)"
+    check "[back] it reads its data: the six agents and settings are there" '[[ $(dx grep -c -E "^(finished|idle|working|asking|folder)-" back/sessions.txt) -ge 5 ]] && dx grep -q 77 back/settings.json'
     diff <(dx python3 /opt/up/compare.py keys new/settings.json) <(dx python3 /opt/up/compare.py keys back/settings.json) | sed 's/^/     lost setting: /' || true
     diff <(dx cut -d' ' -f1 new/sessions.txt) <(dx cut -d' ' -f1 back/sessions.txt) | sed 's/^/     agents: /' || true
 }

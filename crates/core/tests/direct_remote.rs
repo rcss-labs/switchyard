@@ -3,25 +3,20 @@
 mod common;
 
 use common::direct::{
-    created_for, id_of, rig_with, until, with_secret, RemoteHost, Rig, DOING, MARKER_SECRET,
+    created_for, id_of, rig_with, with_secret, RemoteHost, Rig, DOING, MARKER_SECRET,
 };
 use common::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
-use switchyard_policies::SandboxPlatform;
 use switchyard_proto::error_code;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 
 async fn remote() -> (Rig, RemoteHost) {
-    remote_on(SandboxPlatform::Linux).await
-}
-
-async fn remote_on(platform: SandboxPlatform) -> (Rig, RemoteHost) {
     let mut host = None;
     let mut rig = rig_with(|c| {
         let root = c.home.parent().unwrap().to_path_buf();
         c.ssh_binary = RemoteHost::ssh(&root);
-        host = Some(RemoteHost::start_on(&root, "/usr/bin/false", platform));
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
         with_secret(c);
     })
     .await;
@@ -57,7 +52,7 @@ async fn ok(c: &mut Client, method: &str, params: Value) -> Value {
 /// An agent on the other computer, started as both sides of `yard run` would.
 async fn running(rig: &mut Rig, host: &RemoteHost) -> Running {
     let s = rig
-        .scratch(json!({"host": "box", "first_prompt": "x", "policy": "with-secret"}))
+        .scratch(json!({"host": "box", "first_prompt": "x"}))
         .await;
     started(rig, host, &id_of(&s)).await
 }
@@ -115,8 +110,8 @@ async fn a_remote_agent_gets_the_environment_of_its_own_computer() {
     assert_eq!(env["MARKER_TOKEN"], MARKER_SECRET);
     assert_eq!(env["SWITCHYARD_SESSION_ID"], run.id);
     assert!(env["PATH"].as_str().unwrap().contains("/usr/bin"));
-    let here = rig.cfg.data_dir.parent().unwrap().join("agents");
-    assert!(!env.to_string().contains(&here.display().to_string()));
+    let socket = host.run_dir.join("agent.sock").display().to_string();
+    assert_eq!(env["SWITCHYARD_SOCKET"], socket, "{env}");
 }
 
 #[tokio::test]
@@ -464,7 +459,6 @@ async fn after_an_update_from_tmux(remains: Option<&str>) -> (Rig, RemoteHost, S
     rig.stop_core().await;
     drop(run);
     host.stop_runner().await;
-    host.sockets.take().unwrap().close(&id);
     std::fs::remove_file(rig.cfg.data_dir.join(format!("runs/{id}.json"))).unwrap();
     let store = rig.store();
     let mut old = store.get_session(&id).unwrap().unwrap();
@@ -517,122 +511,6 @@ async fn an_agent_of_a_host_whose_old_one_was_ended_comes_back_by_itself() {
     assert!(run.launch["argv"].to_string().contains("--resume"));
 }
 
-// ---- the facts of the agent's own computer ----
-
-/// What Core wrote for the newest launch, as the CLI on the other computer reads it.
-fn written(host: &RemoteHost, id: &str, name: &str) -> String {
-    let dir = host.home.join(".local/share/switchyard/sessions");
-    let path = dir.join(id).join(".switchyard").join(name);
-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
-}
-
-fn codex_profile(host: &RemoteHost, id: &str) -> String {
-    let dir = host.home.join(".local/share/switchyard/sessions");
-    let files = std::fs::read_dir(dir.join(id).join(".switchyard")).unwrap();
-    let mut names = files.flatten().map(|e| e.file_name());
-    let name = names.find(|n| n.to_string_lossy().ends_with(".config.toml"));
-    written(host, id, name.unwrap().to_str().unwrap())
-}
-
-#[tokio::test]
-async fn a_remote_agents_sandbox_is_made_from_the_facts_of_its_own_computer() {
-    let (mut rig, host) = remote().await;
-    // a dotfiles repository there: Core's own computer has no such link
-    let dotfiles = host.home.join("dotfiles");
-    std::fs::create_dir_all(&dotfiles).unwrap();
-    std::fs::write(dotfiles.join("rules.md"), "x").unwrap();
-    std::fs::create_dir_all(host.home.join(".claude")).unwrap();
-    std::os::unix::fs::symlink(
-        dotfiles.join("rules.md"),
-        host.home.join(".claude/CLAUDE.md"),
-    )
-    .unwrap();
-    let rules = std::fs::canonicalize(dotfiles.join("rules.md")).unwrap();
-    let there = host.home.join(".local/share/switchyard");
-    let here = rig.cfg.data_dir.display().to_string();
-
-    for agent in ["claude", "codex"] {
-        let s = rig
-            .scratch(json!({"host": "box", "agent": agent, "first_prompt": "x"}))
-            .await;
-        let id = id_of(&s);
-        let text = match agent {
-            "claude" => written(&host, &id, "claude-settings.json"),
-            _ => codex_profile(&host, &id),
-        };
-        for place in [&there, &host.run_dir.join("control.sock"), &rules] {
-            // Codex on Linux is given the real path of the same place.
-            let real = std::fs::canonicalize(place).unwrap();
-            let listed = [place, &real].map(|p| text.contains(&format!("\"{}\"", p.display())));
-            assert!(listed.contains(&true), "{agent}: {place:?} in {text}");
-        }
-        assert!(!text.contains(&here), "{agent}: {here} in {text}");
-
-        // the hook knows the link as well
-        let command = format!("echo x >> {}", rules.display());
-        let verdict = rig.bash(&id, &command).await;
-        assert_eq!(verdict["mode"], "block", "{agent}: {verdict}");
-    }
-}
-
-/// Core on a Mac with a Linux host, and the other way round: whichever system runs this test, one
-/// of the two hosts has the other one.
-#[tokio::test]
-async fn a_remote_agents_sandbox_is_the_one_of_its_own_system() {
-    for platform in [SandboxPlatform::Linux, SandboxPlatform::MacOs] {
-        let linux = platform == SandboxPlatform::Linux;
-        let (mut rig, host) = remote_on(platform).await;
-        let id = id_of(
-            &rig.scratch(json!({"host": "box", "first_prompt": "x"}))
-                .await,
-        );
-        let text = written(&host, &id, "claude-settings.json");
-        let settings: Value = serde_json::from_str(&text).unwrap();
-        let network = &settings["sandbox"]["network"];
-        assert_eq!(
-            network["allowAllUnixSockets"], linux,
-            "{platform:?}: {network}"
-        );
-        assert_eq!(text.contains("/run/user/*/bus"), linux, "{platform:?}");
-        assert_eq!(
-            text.contains("\"/Library/Keychains\""),
-            !linux,
-            "{platform:?}"
-        );
-        let gaps = rig.session(&id).await["known_gaps"].clone();
-        let expected =
-            switchyard_policies::known_gaps(switchyard_proto::AgentKind::Claude, platform);
-        for gap in expected {
-            assert!(
-                gaps.to_string().contains(&json!(gap).to_string()),
-                "{platform:?}: {gaps}"
-            );
-        }
-
-        let request = json!({"host": "box", "agent": "codex", "first_prompt": "x"});
-        let id = id_of(&rig.scratch(request).await);
-        let text = codex_profile(&host, &id);
-        assert_eq!(
-            text.contains("/run/dbus/system_bus_socket"),
-            linux,
-            "{platform:?}: {text}"
-        );
-    }
-}
-
-#[tokio::test]
-async fn a_call_is_blocked_when_the_agents_computer_cannot_look_at_it() {
-    let (mut rig, mut host) = remote().await;
-    let run = running(&mut rig, &host).await;
-    assert_eq!(rig.bash(&run.id, "ls").await["mode"], "allow");
-    host.stop_runner().await;
-    rig.wait_host_down("box").await;
-    let verdict = rig.bash(&run.id, "ls").await;
-    assert_eq!(verdict["mode"], "block", "{verdict}");
-    let reason = verdict["reason"].as_str().unwrap();
-    assert!(reason.contains("could not be checked"), "{reason}");
-}
-
 // ---- what is recorded and kept on the agent's computer ----
 
 fn private_folder(host: &RemoteHost, id: &str) -> std::path::PathBuf {
@@ -660,18 +538,6 @@ fn repo_there(host: &RemoteHost, name: &str) -> std::path::PathBuf {
     std::fs::canonicalize(repo).unwrap()
 }
 
-/// What an agent can do in its folder: from now on it is a complete checkout of `other`, not just a
-/// broken pointer.
-fn point_at(folder: &std::path::Path, other: &std::path::Path) {
-    let made = other.with_extension("checkout");
-    git(other, &["worktree", "add", "-q", made.to_str().unwrap()]);
-    let entry = std::fs::read_to_string(made.join(".git")).unwrap();
-    std::fs::write(folder.join(".git"), &entry).unwrap();
-    let entry = std::path::Path::new(entry.trim().strip_prefix("gitdir: ").unwrap());
-    let back = format!("{}/.git\n", folder.display());
-    std::fs::write(entry.join("gitdir"), back).unwrap();
-}
-
 const NO_STEPS: &str = r#"{"open_draft_pr": false, "comment_back": false,
                            "export_to_obsidian": false, "remove_worktree": false}"#;
 
@@ -682,7 +548,7 @@ async fn finish(rig: &mut Rig, id: &str) {
 }
 
 #[tokio::test]
-async fn a_remote_worktree_can_commit_and_its_diff_is_read_from_the_recorded_repository() {
+async fn a_remote_worktree_can_commit_and_its_diff_is_shown() {
     let (mut rig, host) = remote().await;
     let repo = repo_there(&host, "app");
     let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/x"});
@@ -692,139 +558,12 @@ async fn a_remote_worktree_can_commit_and_its_diff_is_read_from_the_recorded_rep
     let id = id_of(&s);
     let path = std::path::PathBuf::from(s["path"].as_str().unwrap());
 
-    let settings: Value =
-        serde_json::from_str(&written(&host, &id, "claude-settings.json")).unwrap();
-    let writable = settings["sandbox"]["filesystem"]["allowWrite"].to_string();
-    let objects = repo.join(".git/objects").display().to_string();
-    assert!(writable.contains(&objects), "{objects} in {writable}");
-    let hooks = repo.join(".git/hooks").display().to_string();
-    assert!(!writable.contains(&hooks), "{writable}");
-    let gaps = s["known_gaps"].to_string();
-    for said_before in ["protected less", "not fully protected", "does not lead to"] {
-        assert!(!gaps.contains(said_before), "{gaps}");
-    }
-
     std::fs::write(path.join("a.txt"), "changed\n").unwrap();
     let diff = rig.ok("sessions.diff", json!({"id": id})).await;
     assert!(diff["patch"].as_str().unwrap().contains("+changed"));
-
-    let other = repo_there(&host, "secret");
-    point_at(&path, &other);
-    let r = rig.client.call(2, "sessions.diff", json!({"id": id})).await;
-    assert!(r.get("error").is_some(), "{r}");
-    assert!(!r.to_string().contains("secret\\n"), "{r}");
-}
-
-#[tokio::test]
-async fn an_agent_that_points_its_folder_at_another_repository_does_not_get_that_one() {
-    let (mut rig, host) = remote().await;
-    let repo = repo_there(&host, "app");
-    let other = repo_there(&host, "other");
-    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/x"});
-    let ask = json!({"host": "box", "first_prompt": "x"});
-    let s = rig.create(workspace, ask).await;
-    let id = id_of(&s);
-    let run = started(&rig, &host, &id).await;
-    rig.make_it(&id, "working").await;
-    let conversations = host.home.join(".claude/projects/fake");
-    std::fs::create_dir_all(&conversations).unwrap();
-    std::fs::write(conversations.join(format!("{id}.jsonl")), "{}\n").unwrap();
-
-    let path = std::path::PathBuf::from(s["path"].as_str().unwrap());
-    point_at(&path, &other);
-
-    drop(run);
-    let over = |s: &Value| s.get("interruption").is_some();
-    rig.wait_for(&id, "over", over).await;
-    let _run = started(&rig, &host, &id).await;
-    let settings: Value =
-        serde_json::from_str(&written(&host, &id, "claude-settings.json")).unwrap();
-    let writable = settings["sandbox"]["filesystem"]["allowWrite"].to_string();
-    let closed = other.join(".git").display().to_string();
-    assert!(!writable.contains(&closed), "{closed} in {writable}");
-    let gaps = rig.session(&id).await["known_gaps"].to_string();
-    assert!(gaps.contains("does not lead to the repository"), "{gaps}");
-}
-
-/// Claude asks about some files even where the owner opened the folder. Whether a call writes only
-/// there is what the agent's computer says.
-#[tokio::test]
-async fn claudes_own_prompt_on_a_host_is_answered_at_once_only_for_folders_opened_there() {
-    let (mut rig, mut host) = remote().await;
-    repo_there(&host, "second");
-    repo_there(&host, "third");
-    let ask = json!({"host": "box", "first_prompt": "x", "extra_folders": ["~/second"]});
-    let id = id_of(&rig.scratch(ask).await);
-    let run = started(&rig, &host, &id).await;
-    rig.make_it(&id, "working").await;
-    let socket = run.launch["env"]["SWITCHYARD_SOCKET"].as_str().unwrap();
-    let mut agent = Client::connect(std::path::Path::new(socket)).await;
-    let path = rig.session(&id).await["path"].as_str().unwrap().to_string();
-    // Whole paths: the Runner of this test runs in the process of the test, whose `~` is not the host's.
-    let home = std::fs::canonicalize(&host.home).unwrap();
-    let there = |file: &str| format!("touch {}", home.join(file).display());
-    for (command, mode, answer) in [
-        (there("second/.vscode/tasks.json"), "allow", "allow"),
-        ("touch .vscode/tasks.json".into(), "allow", "undecided"),
-        (there("third/a.txt"), "ask", "undecided"),
-    ] {
-        let call = json!({"session_id": id, "tool_name": "Bash", "cwd": path,
-            "tool_input": {"command": command}, "wait_seconds": 1});
-        let mut check = call.clone();
-        check.as_object_mut().unwrap().remove("wait_seconds");
-        let checked = ok(&mut agent, "hook.check", check).await;
-        assert_eq!(checked["mode"], mode, "{command}: {checked}");
-        let told = ok(&mut agent, "hook.permission", call).await;
-        assert_eq!(told["answer"], answer, "{command}: {told}");
-    }
-
-    let command = there("second/.vscode/late.json");
-    let check = json!({"session_id": id, "tool_name": "Bash", "cwd": path,
-        "tool_input": {"command": command}});
-    let mut call = check.clone();
-    call["wait_seconds"] = json!(1);
-
-    // The folder is looked at again when Claude asks: it leads elsewhere by then.
-    let allowed = ok(&mut agent, "hook.check", check.clone()).await;
-    assert_eq!(allowed["mode"], "allow", "{allowed}");
-    std::fs::rename(home.join("second"), home.join("moved")).unwrap();
-    std::os::unix::fs::symlink(home.join("third"), home.join("second")).unwrap();
-    let told = ok(&mut agent, "hook.permission", call).await;
-    assert_eq!(told["answer"], "undecided", "{told}");
-
-    // A computer that cannot be asked gives no yes.
-    host.stop_runner().await;
-    rig.wait_host_down("box").await;
-    let blocked = rig.ok("hook.check", check).await;
-    assert_eq!(blocked["mode"], "block", "{blocked}");
-}
-
-#[tokio::test]
-async fn a_repository_on_a_host_gets_its_layout_back_when_nobody_works_there() {
-    let (mut rig, host) = remote().await;
-    let repo = repo_there(&host, "app");
-    let commondir = repo.join(".git/commondir"); // how the sandbox of a Linux host holds it
-    let mut ids = Vec::new();
-    for _ in 0..2 {
-        let workspace = json!({"kind": "folder", "path": repo});
-        let ask = json!({"host": "box", "first_prompt": "x"});
-        ids.push(id_of(&rig.create(workspace, ask).await));
-    }
-    assert!(commondir.exists(), "made for the agents");
-    finish(&mut rig, &ids[0]).await;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    assert!(commondir.exists(), "the other one still works there");
-
-    // Core stops before the host heard that the second one is over.
-    rig.stop_core().await;
-    let store = rig.store();
-    let mut s = store.get_session(&ids[1]).unwrap().unwrap();
-    s.state = switchyard_proto::SessionState::Failed;
-    store.upsert_session(&s).unwrap();
-    drop(store);
-    rig.start_core().await;
-    rig.wait_host("box", "connected").await;
-    until("the layout is given back", || !commondir.exists()).await;
+    git(&path, &["commit", "-q", "-a", "-m", "two"]);
+    let diff = rig.ok("sessions.diff", json!({"id": id})).await;
+    assert!(diff["patch"].as_str().unwrap().contains("+changed"));
 }
 
 #[tokio::test]
@@ -857,7 +596,7 @@ async fn a_codex_conversation_missing_on_the_host_is_not_resumed_blindly() {
     for event in ["UserPromptSubmit", "Stop"] {
         rig.event(&id, event, json!({"session_id": "conv-9"})).await;
     }
-    let day = private_folder(&host, &id).join(".switchyard/sessions/2026/01/02");
+    let day = host.home.join(".codex/sessions/2026/01/02");
     std::fs::create_dir_all(&day).unwrap();
     let file = day.join("rollout-2026-01-02T03-04-05-conv-9.jsonl");
     std::fs::write(&file, "{}\n").unwrap();
@@ -893,11 +632,10 @@ fn key_of(rig: &Rig) -> String {
 async fn adding_the_same_host_again_updates_it_with_the_new_key() {
     let (mut rig, _host) = remote().await;
     let new_key = "ab".repeat(32);
-    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
     let host = rig
         .ok(
             "hosts.add",
-            json!({"name": "box", "ssh_target": "u@box", "link_key": new_key, "admin_token": token}),
+            json!({"name": "box", "ssh_target": "u@box", "link_key": new_key}),
         )
         .await;
     assert_eq!(host["name"], "box", "{host}");
@@ -915,12 +653,8 @@ async fn adding_the_same_host_again_updates_it_with_the_new_key() {
 async fn adding_the_same_host_again_without_a_key_changes_nothing() {
     let (mut rig, _host) = remote().await;
     let before = key_of(&rig);
-    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
-    rig.ok(
-        "hosts.add",
-        json!({"name": "box", "ssh_target": "u@box", "admin_token": token}),
-    )
-    .await;
+    rig.ok("hosts.add", json!({"name": "box", "ssh_target": "u@box"}))
+        .await;
     assert_eq!(key_of(&rig), before);
     rig.wait_host("box", "connected").await;
 }
@@ -928,20 +662,18 @@ async fn adding_the_same_host_again_without_a_key_changes_nothing() {
 #[tokio::test]
 async fn a_name_that_belongs_to_another_target_is_refused_and_keeps_its_key() {
     let (mut rig, _host) = remote().await;
-    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
     let own = "ef".repeat(32);
     rig.ok(
         "hosts.add",
-        json!({"name": "box", "ssh_target": "u@box", "link_key": own, "admin_token": token}),
+        json!({"name": "box", "ssh_target": "u@box", "link_key": own}),
     )
     .await;
     let before = key_of(&rig);
     assert_eq!(before.trim(), own);
-    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
     let (code, message) = rig
         .err(
             "hosts.add",
-            json!({"name": "box", "ssh_target": "me@other", "link_key": "cd".repeat(32), "admin_token": token}),
+            json!({"name": "box", "ssh_target": "me@other", "link_key": "cd".repeat(32)}),
         )
         .await;
     assert_eq!(code, error_code::CONFLICT);
@@ -953,8 +685,7 @@ async fn a_name_that_belongs_to_another_target_is_refused_and_keeps_its_key() {
 }
 
 async fn set_program(rig: &mut Rig, fields: Value) -> Value {
-    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
-    let mut params = json!({"name": "box", "ssh_target": "u@box", "admin_token": token});
+    let mut params = json!({"name": "box", "ssh_target": "u@box"});
     for (key, value) in fields.as_object().unwrap() {
         params[key] = value.clone();
     }
@@ -1070,8 +801,7 @@ async fn a_lost_host_is_removed_with_its_agents_only_while_it_is_not_connected()
             .await,
     );
     rig.make_it(&id, "working").await;
-    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
-    let remove = |drop: bool| json!({"name": "box", "admin_token": token, "drop_agents": drop});
+    let remove = |drop: bool| json!({"name": "box", "drop_agents": drop});
 
     // Connected: the agents are not dropped from under a computer that still has them.
     let r = rig.client.call(2, "hosts.remove", remove(true)).await;

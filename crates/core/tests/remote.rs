@@ -1,5 +1,4 @@
-//! Remote host scoping: a Runner link may only make hook and credential calls for its own
-//! host's sessions.
+//! The link to a host: it carries the reports and credential calls of that host's sessions.
 
 mod common;
 use common::*;
@@ -38,21 +37,14 @@ fn timings() -> LinkTimings {
 async fn setup() -> Remote {
     let h = start();
     let runner_dir = private_tempdir();
-    let mut config = RunnerConfig::in_dir(runner_dir.path());
-    config.check_marker = false; // the calls come from this test, not from an agent
+    let config = RunnerConfig::in_dir(runner_dir.path());
     let runner = Runner::bind(config, Arc::new(NotIntegrated)).unwrap();
     let (stop, rx) = watch::channel(false);
     tokio::spawn(runner.run(rx));
     let dispatcher = {
         // A second dispatcher over the same fake api and bus; scope is what matters here.
-        use switchyard_core::admin::AdminTokens;
         use switchyard_core::dispatch::Dispatcher;
-        Arc::new(Dispatcher::new(
-            h.api.clone(),
-            h.bus.clone(),
-            AdminTokens::system(Duration::from_secs(300)),
-            "test".into(),
-        ))
+        Arc::new(Dispatcher::new(h.api.clone(), h.bus.clone(), "test".into()))
     };
     let links = HostLinks::new(dispatcher, timings(), SshOptions::default());
     links
@@ -114,20 +106,19 @@ async fn from_remote_agent(
 }
 
 fn hook(session: &str) -> Value {
-    json!({"session_id": session, "tool_name": "Bash", "tool_input": {"command": "ls"}})
+    json!({"session_id": session, "event": "Stop"})
 }
 
 #[tokio::test]
-async fn a_remote_host_can_check_hooks_for_its_own_sessions() {
+async fn a_remote_host_reports_for_its_own_sessions() {
     let r = setup().await;
-    let v = from_remote_agent(&r, "hook.check", hook("s-box"))
+    from_remote_agent(&r, "hook.event", hook("s-box"))
         .await
         .unwrap();
-    assert_eq!(v["mode"], "allow");
     let calls = r.h.api.calls.lock().unwrap();
     assert_eq!(
         calls.last().unwrap(),
-        &(Scope::Host("box".into()), "hook.check".to_string())
+        &(Scope::Host("box".into()), "hook.event".to_string())
     );
 }
 
@@ -136,11 +127,7 @@ async fn a_remote_host_cannot_touch_other_hosts_or_unknown_sessions() {
     let r = setup().await;
     for session in ["s-other", "s-local", "s-missing"] {
         for (method, params) in [
-            ("hook.check", hook(session)),
-            (
-                "hook.event",
-                json!({"session_id": session, "event": "Stop"}),
-            ),
+            ("hook.event", hook(session)),
             ("creds.aws", json!({"session_id": session, "binding": "b"})),
             (
                 "creds.git",
@@ -155,8 +142,8 @@ async fn a_remote_host_cannot_touch_other_hosts_or_unknown_sessions() {
 }
 
 #[tokio::test]
-async fn core_refuses_other_methods_even_if_the_runner_did_not() {
-    // Bypass the Runner's own allowlist by calling Core's scoped dispatcher directly.
+async fn a_link_has_no_other_methods() {
+    // Core's side of the link, without the Runner's.
     let r = setup().await;
     use switchyard_core::dispatch::ScopedHandler;
     use switchyard_runner::peer::Handler;
@@ -164,17 +151,14 @@ async fn core_refuses_other_methods_even_if_the_runner_did_not() {
         dispatcher: Arc::new(switchyard_core::dispatch::Dispatcher::new(
             r.h.api.clone(),
             r.h.bus.clone(),
-            switchyard_core::admin::AdminTokens::system(Duration::from_secs(300)),
             "t".into(),
         )),
         scope: Scope::Host("box".into()),
     };
     for method in [
         "sessions.list",
-        "admin.unlock",
         "events.subscribe",
         "hosts.add",
-        "approvals.decide",
         "system.ping",
         "tool_files.list",
         "tool_files.read",
@@ -182,7 +166,7 @@ async fn core_refuses_other_methods_even_if_the_runner_did_not() {
         "workspace.suggest",
     ] {
         let err = handler.handle(method, json!({})).await.unwrap_err();
-        assert_eq!(err.code, error_code::POLICY_DENIED, "{method}");
+        assert_eq!(err.code, error_code::METHOD_NOT_FOUND, "{method}");
     }
 }
 
@@ -214,7 +198,7 @@ async fn core_can_run_operations_on_the_host_and_sees_disconnects() {
     let hello = format!(
         "{}\n",
         json!({"jsonrpc": "2.0", "id": 1, "method": "runner.hello",
-               "params": {"protocol": 2, "core_id": switchyard_runner::link::process_core_id()}})
+               "params": {"protocol": 3, "core_id": switchyard_runner::link::process_core_id()}})
     );
     tokio::io::AsyncWriteExt::write_all(&mut usurper, hello.as_bytes())
         .await
@@ -241,14 +225,10 @@ async fn removing_a_host_stops_its_link() {
     assert!(r.links.remove("box"));
     assert!(!r.links.remove("box"));
     assert!(r.links.hosts().is_empty());
-    let err = from_remote_agent(&r, "hook.check", hook("s-box"))
+    let err = from_remote_agent(&r, "hook.event", hook("s-box"))
         .await
         .unwrap_err();
-    assert_eq!(
-        err.code,
-        error_code::INTERNAL,
-        "fails closed once Core is gone"
-    );
+    assert_eq!(err.code, error_code::INTERNAL, "Core is gone");
 }
 
 #[tokio::test]

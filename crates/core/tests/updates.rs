@@ -130,7 +130,6 @@ async fn rig(helper: &str, tweak: impl FnOnce(&mut CoreConfig)) -> Rig {
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
         secret_timeout: Duration::from_secs(1),
-        once_retry_ttl: Duration::from_secs(1),
         monitor_interval: Duration::from_secs(3600),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,
@@ -357,15 +356,10 @@ async fn background_checks_announce_a_version_once_and_can_be_turned_off() {
     }
     assert_eq!(notices, 1);
 
-    let token = rig.ok("admin.unlock", Value::Null).await["admin_token"].clone();
     let mut settings = rig.ok("settings.get", Value::Null).await;
     assert_eq!(settings["check_for_updates"], true);
     settings["check_for_updates"] = json!(false);
-    rig.ok(
-        "settings.save",
-        json!({"settings": settings, "admin_token": token}),
-    )
-    .await;
+    rig.ok("settings.save", json!({"settings": settings})).await;
     tokio::time::sleep(Duration::from_millis(200)).await;
     publish(&rig.files, "0.3.0", PACKAGE);
     tokio::time::sleep(Duration::from_millis(400)).await;

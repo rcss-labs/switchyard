@@ -2,8 +2,7 @@
 # End-to-end check with the real binaries and real git, and a fake agent in real terminals.
 #
 # Scenario (docs/plan.md, acceptance item 2):
-#   scratch session -> gated call -> approve -> finish -> discard
-#   plan-first session -> plan captured -> approve the plan
+#   scratch session -> a call -> a question in its terminal -> finish -> discard
 #   worktree session -> diff -> finish
 #   restart Core under a live session; kill both and bring every agent back
 #
@@ -24,6 +23,8 @@ case "${1:-}" in
 esac
 
 repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+# A python that is just ending must not write its cache into the folder that is being removed.
+export PYTHONDONTWRITEBYTECODE=1
 export PATH="/opt/homebrew/opt/rustup/bin:$PATH"
 if [[ $build -eq 1 ]]; then
   (cd "$repo_root" && cargo build -q -p switchyard-core -p yard)
@@ -173,57 +174,27 @@ step "start core"
 start_core
 
 step "scratch: create"
-sid="$(new_session --scratch --name e2e-scratch --no-plan-first)"
+sid="$(new_session --scratch --name e2e-scratch)"
 open_terminal "$sid"
 wait_screen "$sid" "fake agent ready"
 scratch_path="$(field "$(rpc sessions.get "{\"id\":\"$sid\"}")" 'x["path"]')"
 [[ -d "$scratch_path/.git" ]] || fail "scratch is not a git repository"
 
-step "scratch: an allowed call runs without asking"
+step "scratch: a call runs, and a question in the terminal makes the session wait for the owner"
 type_line "$sid" "run ls"
 wait_screen "$sid" "ran: ls"
-
-step "scratch: the agent's own socket refuses everything but its own hooks"
-type_line "$sid" "probe"
-wait_screen "$sid" "probe: all refused own hook: allow"
-
-step "scratch: a gated call asks, is approved from yard, and runs"
-type_line "$sid" "run curl https://e2e.example/x"
-approval=""
-for _ in $(seq 1 50); do
-  pending="$(rpc approvals.list "{\"session_id\":\"$sid\",\"pending_only\":true}")"
-  approval="$(field "$pending" 'x[0]["id"] if x else ""')"
-  [[ -n "$approval" ]] && break
-  sleep 0.1
-done
-[[ -n "$approval" ]] || fail "no pending approval was recorded"
-"$yard_bin" approve "$approval" >/dev/null
-# Approving a network host opens it through a restart in the same terminal, with the conversation
-# and the message to retry the call.
-wait_screen "$sid" "(resumed $sid)"
-wait_screen "$sid" "Retry the same call"
-type_line "$sid" "run curl https://e2e.example/x"
-wait_screen "$sid" "ran: curl https://e2e.example/x"
-all="$(rpc approvals.list "{\"session_id\":\"$sid\"}")"
-[[ "$(field "$all" 'x[0]["decision"]')" == "once" ]] || fail "approval was not recorded as once"
+wait_state "$sid" running
+type_line "$sid" "ask May I run make?"
+wait_state "$sid" waiting_on_me
+[[ "$(field "$(rpc sessions.get "{\"id\":\"$sid\"}")" 'x["waiting_reason"]')" == "terminal" ]] || fail "the question in the terminal is not the reason"
+type_line "$sid" "run make"
+wait_state "$sid" running
 
 step "scratch: finish and discard"
 rpc sessions.finish "{\"id\":\"$sid\",\"steps\":{\"open_draft_pr\":false,\"comment_back\":false,\"export_to_obsidian\":false,\"remove_worktree\":false}}" >/dev/null
 [[ "$(field "$(rpc sessions.get "{\"id\":\"$sid\"}")" 'x["state"]')" == "done" ]] || fail "finish did not end the session"
 rpc sessions.discard "{\"id\":\"$sid\"}" >/dev/null
 [[ ! -e "$scratch_path" ]] || fail "discard left the scratch folder"
-
-step "plan first: plan is captured and approved"
-pid="$(new_session --scratch --name e2e-plan --plan-first --prompt "add a feature")"
-open_terminal "$pid"
-wait_state "$pid" waiting_on_me
-wait_screen "$pid" "plan sent"
-plan="$(rpc sessions.plan "{\"id\":\"$pid\"}")"
-[[ "$(field "$plan" '"do the thing" in (x["markdown"] or "")')" == "True" ]] || fail "plan was not captured: $plan"
-rpc sessions.approve_plan "{\"id\":\"$pid\"}" >/dev/null
-wait_state "$pid" running
-wait_screen "$pid" "plan is approved"
-rpc sessions.discard "{\"id\":\"$pid\"}" >/dev/null
 
 step "worktree: create, diff, finish"
 repo="$work/repo"
@@ -232,7 +203,7 @@ git -C "$repo" init -q
 echo base >"$repo/a.txt"
 git -C "$repo" add .
 git -C "$repo" commit -q -m init
-wid="$(new_session --repo "$repo" --branch e2e/feature --name e2e-worktree --no-plan-first)"
+wid="$(new_session --repo "$repo" --branch e2e/feature --name e2e-worktree)"
 open_terminal "$wid"
 wait_screen "$wid" "fake agent ready"
 wt_path="$(field "$(rpc sessions.get "{\"id\":\"$wid\"}")" 'x["path"]')"
@@ -243,7 +214,7 @@ rpc sessions.finish "{\"id\":\"$wid\",\"steps\":{\"open_draft_pr\":false,\"comme
 [[ "$(field "$(rpc sessions.get "{\"id\":\"$wid\"}")" 'x["state"]')" == "done" ]] || fail "worktree finish did not end the session"
 
 step "restart: a live agent goes on without Core and is adopted"
-rid="$(new_session --scratch --name e2e-restart --no-plan-first)"
+rid="$(new_session --scratch --name e2e-restart)"
 open_terminal "$rid"
 wait_screen "$rid" "fake agent ready"
 kill "$core_pid"; wait "$core_pid" 2>/dev/null || true
@@ -257,10 +228,13 @@ argv="$(rpc sessions.attach_command "{\"id\":\"$rid\"}")"
 [[ "$(field "$argv" 'x["argv"][0].startswith("/")')" == "True" ]] || fail "attach command does not use an absolute path"
 
 step "reboot: Core and every terminal die, every agent comes back with its conversation"
-pid="$(new_session --scratch --name e2e-reboot-plan --prompt "do it" --plan-first)"
+pid="$(new_session --scratch --name e2e-reboot-asking --prompt "do it")"
 open_terminal "$pid"
+wait_screen "$pid" "prompt: do it"
+type_line "$pid" "work"
+wait_screen "$pid" "working"
+type_line "$pid" "ask Which one?"
 wait_state "$pid" waiting_on_me
-wait_screen "$pid" "plan sent"
 kill -9 "$core_pid"; wait "$core_pid" 2>/dev/null || true
 close_terminals
 rm -f "$work/term/$rid.out" "$work/term/$pid.out"
@@ -275,9 +249,9 @@ for id in "$rid" "$pid"; do
 done
 wait_screen "$rid" "(resumed $rid)"
 wait_screen "$pid" "(resumed $pid)"
-plan_session="$(rpc sessions.get "{\"id\":\"$pid\"}")"
-[[ "$(field "$plan_session" 'x["waiting_reason"]')" == "plan_ready" ]] || fail "the plan is no longer waiting after a reboot"
-if grep -qF "plan sent" "$work/term/$pid.out"; then fail "a resumed agent repeated its first prompt"; fi
+asking="$(rpc sessions.get "{\"id\":\"$pid\"}")"
+[[ "$(field "$asking" 'x["waiting_reason"]')" == "interrupted" ]] || fail "the agent that was cut off does not say so: $asking"
+if grep -qF "prompt: do it" "$work/term/$pid.out"; then fail "a resumed agent repeated its first prompt"; fi
 [[ "$(field "$(rpc sessions.get "{\"id\":\"$sid\"}")" 'x["state"]')" == "done" ]] || fail "a finished agent came back"
 type_line "$rid" "run ls"
 wait_screen "$rid" "ran: ls"

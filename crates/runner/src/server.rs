@@ -1,18 +1,16 @@
 //! The Runner daemon: a control socket for Core (reached through `bridge` over SSH) and an
 //! agent socket for `yard` on this host. It stores nothing; it executes operations for Core
-//! and relays a fixed set of calls from local agents up the current Core link.
+//! and relays the calls of local agents up the current Core link.
 
 use crate::peer::{rpc_error, Handler, Peer, WeakPeer};
 use crate::programs::ProgramFinder;
 use crate::runs::{Hub, NoSweeper, RunTimings, Sweeper};
-use crate::secure_socket::{
-    bind_secure, current_uid, peer_pid, peer_uid_matches, BindError, SocketGuard,
-};
+use crate::secure_socket::{bind_secure, current_uid, peer_uid_matches, BindError, SocketGuard};
 use crate::AGENT_METHODS;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_proto::{error_code, RpcError};
 use tokio::net::UnixListener;
@@ -58,9 +56,6 @@ pub struct RunnerConfig {
     pub sweeper: Arc<dyn Sweeper>,
     /// Looks up the agent programs a launch names.
     pub programs: Option<Arc<ProgramFinder>>,
-    /// Refuse `run.sock` callers that carry `SWITCHYARD_SESSION_ID`. Off only in tests that
-    /// run inside an agent.
-    pub check_marker: bool,
     pub version: String,
     /// Why agents that an earlier version ran in tmux may still work here. Told to Core, which
     /// then does not start their sessions by itself.
@@ -80,7 +75,6 @@ impl RunnerConfig {
             timings: RunTimings::default(),
             sweeper: Arc::new(NoSweeper),
             programs: None,
-            check_marker: true,
             version: env!("CARGO_PKG_VERSION").into(),
             old_agents: None,
             upstream_timeout: Duration::from_secs(30),
@@ -104,7 +98,8 @@ pub fn default_dir() -> PathBuf {
     home.join(".local/state/switchyard-runner")
 }
 
-use crate::agents::{answer_limit, refuse_strangers, AgentSockets, Controller};
+/// The current Core link, shared by the control socket and the agent socket.
+pub type Controller = Arc<Mutex<Option<Peer>>>;
 
 /// One control connection. Nothing is served before `runner.hello` has made it the Core of this
 /// host.
@@ -130,7 +125,7 @@ impl Handler for ControlConn {
         }
         if !self.hub.controller_calls(self.conn) {
             return Err(rpc_error(
-                error_code::POLICY_DENIED,
+                error_code::CONFLICT,
                 "say runner.hello first, and only the Core of this host may call",
             ));
         }
@@ -159,7 +154,6 @@ struct RunConn {
     hub: Arc<Hub>,
     conn: u64,
     me: WeakPeer,
-    peer_pid: Option<u32>,
 }
 
 #[async_trait]
@@ -168,24 +162,17 @@ impl Handler for RunConn {
         use switchyard_proto::method;
         match method {
             method::RUNS_CLAIM => {
-                let launch = self
-                    .hub
-                    .claim(self.conn, self.me.clone(), self.peer_pid, params)
-                    .await?;
+                let launch = self.hub.claim(self.conn, self.me.clone(), params).await?;
                 // The only place a launch leaves the Runner: the answer on this 0600 socket.
                 serde_json::to_value(launch)
                     .map_err(|_| rpc_error(error_code::INTERNAL, "launch could not be encoded"))
             }
             method::RUNS_STARTED => self.hub.started(self.conn, params).await,
             method::RUNS_EXITED => self.hub.exited(self.conn, params).await,
-            method::RUNS_ADOPT => {
-                self.hub
-                    .adopt(self.conn, self.me.clone(), self.peer_pid, params)
-                    .await
-            }
+            method::RUNS_ADOPT => self.hub.adopt(self.conn, self.me.clone(), params).await,
             other => Err(rpc_error(
-                error_code::POLICY_DENIED,
-                format!("{other} is not served on run.sock"),
+                error_code::METHOD_NOT_FOUND,
+                format!("unknown method {other}"),
             )),
         }
     }
@@ -239,8 +226,6 @@ fn supervise_conn(
 
 /// One connection on `agent.sock`, which answers for every session of this host.
 struct AgentHandler {
-    sockets: Arc<AgentSockets>,
-    peer_pid: Option<u32>,
     controller: Controller,
     timeout: Duration,
 }
@@ -250,23 +235,13 @@ impl Handler for AgentHandler {
     async fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
         if !AGENT_METHODS.contains(&method) {
             return Err(rpc_error(
-                error_code::POLICY_DENIED,
-                format!("{method} is not available on a remote host"),
+                error_code::METHOD_NOT_FOUND,
+                format!("unknown method {method}"),
             ));
         }
-        let session = params.get("session_id").and_then(Value::as_str);
-        refuse_strangers(
-            &self.sockets.hub(),
-            self.peer_pid,
-            session.unwrap_or_default(),
-        )
-        .await?;
         let peer = self.controller.lock().unwrap().clone();
         match peer {
-            Some(peer) if !peer.is_closed() => {
-                let limit = answer_limit(method, &params, self.timeout);
-                peer.call(method, params, limit).await
-            }
+            Some(peer) if !peer.is_closed() => peer.call(method, params, self.timeout).await,
             _ => Err(rpc_error(
                 error_code::INTERNAL,
                 "Core is unreachable from this host",
@@ -282,38 +257,21 @@ pub struct Runner {
     hub: Arc<Hub>,
     _guards: (SocketGuard, SocketGuard, SocketGuard),
     controller: Controller,
-    sockets: Arc<AgentSockets>,
     executor: Arc<dyn Executor>,
     config: RunnerConfig,
 }
 
 impl Runner {
     pub fn bind(config: RunnerConfig, executor: Arc<dyn Executor>) -> Result<Runner, BindError> {
-        let dir = config
-            .control_socket
-            .parent()
-            .map(|p| p.to_path_buf())
-            .unwrap_or_default();
-        let sockets = AgentSockets::new(dir, config.expected_uid, config.upstream_timeout);
-        Self::bind_with(config, executor, sockets)
-    }
-
-    /// Like `bind`, with the per-session sockets also given to the executor (so Core can open
-    /// and close them through operations).
-    pub fn bind_with(
-        config: RunnerConfig,
-        executor: Arc<dyn Executor>,
-        sockets: Arc<AgentSockets>,
-    ) -> Result<Runner, BindError> {
         let (control, g1) = bind_secure(&config.control_socket)?;
         let (agent, g2) = bind_secure(&config.agent_socket)?;
         let (run, g3) = bind_secure(&config.run_socket)?;
+        let controller = Controller::default();
         let hub = Hub::new(
-            sockets.clone(),
+            controller.clone(),
             config.sweeper.clone(),
             config.programs.clone(),
             config.timings.clone(),
-            config.check_marker,
         );
         Ok(Runner {
             agent,
@@ -321,8 +279,7 @@ impl Runner {
             run,
             hub,
             _guards: (g1, g2, g3),
-            controller: sockets.controller(),
-            sockets,
+            controller,
             executor,
             config,
         })
@@ -365,12 +322,11 @@ impl Runner {
                 accepted = self.run.accept() => {
                     let Ok((stream, _)) = accepted else { continue };
                     if !peer_uid_matches(&stream, uid) { continue }
-                    let peer_pid = peer_pid(&stream);
                     let (r, w) = stream.into_split();
                     let conn = hub.new_conn();
                     let conn_hub = hub.clone();
                     let peer = Peer::start_cyclic(r, w, move |me| {
-                        Arc::new(RunConn { hub: conn_hub, conn, me, peer_pid })
+                        Arc::new(RunConn { hub: conn_hub, conn, me })
                     }, None);
                     let (keep_hub, close_hub) = (hub.clone(), hub.clone());
                     supervise_conn(
@@ -384,8 +340,6 @@ impl Runner {
                     let Ok((stream, _)) = accepted else { continue };
                     if !peer_uid_matches(&stream, uid) { continue }
                     let handler = Arc::new(AgentHandler {
-                        sockets: self.sockets.clone(),
-                        peer_pid: peer_pid(&stream),
                         controller: self.controller.clone(),
                         timeout: self.config.upstream_timeout,
                     });

@@ -22,9 +22,9 @@ pub struct CoreConfig {
     /// run before the agent counts as interrupted.
     pub adopt_window: Duration,
     /// A launch that waited longer than this for a terminal is built again when it is claimed: the
-    /// repository's hooks, the policy and the credentials may have changed since.
+    /// credentials may have changed since.
     pub offer_fresh: Duration,
-    /// Ends what the earlier runs of a session left behind, given the session and its agent
+    /// Ends what the earlier runs of a session left behind, given the session and Core's
     /// socket. Another one only in tests: no process there outlives SIGKILL.
     pub sweep: Sweep,
     pub home: PathBuf,
@@ -39,12 +39,10 @@ pub struct CoreConfig {
     /// Finds the agent CLIs and the `PATH` agents get.
     pub programs: std::sync::Arc<switchyard_runner::programs::ProgramFinder>,
     pub user: String,
-    /// Private directory (0700, outside `data_dir`) holding the per-session agent sockets.
+    /// Where earlier versions had a socket for each agent, which their agents are known by.
     pub agent_socket_dir: PathBuf,
     /// How long a keychain, 1Password or credential-helper call may take.
     pub secret_timeout: std::time::Duration,
-    /// How long an approved-once Codex call may wait for its single retry.
-    pub once_retry_ttl: Duration,
     pub monitor_interval: Duration,
     pub usage_interval: Duration,
     /// How often `machine.status` samples the computer; `None` turns sampling off (tests).
@@ -138,7 +136,6 @@ impl CoreConfig {
             user,
             agent_socket_dir: agent_socket_dir(),
             secret_timeout: std::time::Duration::from_secs(20),
-            once_retry_ttl: Duration::from_secs(600),
             monitor_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),
             machine_interval: Some(Duration::from_secs(10)),
@@ -166,7 +163,7 @@ impl CoreConfig {
 /// because unix socket paths are limited to about 104 bytes.
 /// `sun_path` holds 104 bytes on macOS and 108 on Linux, the closing NUL included.
 const SOCKET_PATH_MAX: usize = 103;
-/// `/`, 16 characters and `.sock` (`Engine::agent_socket_path`).
+/// `/`, 16 characters and `.sock` (`Engine::old_agent_socket_path`).
 const SOCKET_NAME_LEN: usize = 22;
 
 fn agent_socket_dir() -> PathBuf {

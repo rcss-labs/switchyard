@@ -14,7 +14,6 @@ use switchyard_core::app::{self, CoreHandle};
 use switchyard_core::config::CoreConfig;
 use switchyard_core::engine::updates::UpdateConfig;
 use switchyard_intake::{FakeHttp, HttpResponse};
-use switchyard_policies::SandboxPlatform;
 use switchyard_proto::Launch;
 use switchyard_secrets::{Broker, CommandOutput, CommandRunner, CommandSpec, Platform, Secret};
 use switchyard_store::Store;
@@ -22,23 +21,19 @@ use tokio::sync::mpsc;
 
 const POLLS: u32 = 400;
 
-/// The value of the secret in the binding of `with_secret`.
+/// The value of the secret that `with_secret` stores.
 pub const MARKER_SECRET: &str = "marker-secret-5a1f";
 
-/// Seeds a policy "with-secret" whose agents get `MARKER_SECRET` as `$MARKER_TOKEN`.
+/// Stores a credential, so that agents get `MARKER_SECRET` as `$MARKER_TOKEN`.
 pub fn with_secret(cfg: &CoreConfig) {
     std::env::set_var("SWY_DIRECT_MARKER", MARKER_SECRET);
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
     let store = Store::open(cfg.data_dir.join("switchyard.db")).unwrap();
     let binding = json!({"name": "marker", "kind": "env", "reference": "SWY_DIRECT_MARKER",
-        "ttl_seconds": 900, "visibility": "env_visible", "env_var": "MARKER_TOKEN"});
+        "ttl_seconds": 900, "env_var": "MARKER_TOKEN"});
     store
         .upsert_credential(&serde_json::from_value(binding).unwrap())
         .unwrap();
-    let mut policy = switchyard_policies::balanced_profile();
-    policy.name = "with-secret".into();
-    policy.credential_bindings = vec!["marker".into()];
-    store.upsert_policy_profile(&policy).unwrap();
 }
 
 struct NoCommands;
@@ -120,7 +115,6 @@ pub fn config(root: &Path) -> CoreConfig {
         user: "tester".into(),
         agent_socket_dir: root.join("agents"),
         secret_timeout: Duration::from_millis(800),
-        once_retry_ttl: Duration::from_secs(60),
         monitor_interval: Duration::from_millis(150),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,
@@ -257,14 +251,6 @@ impl Rig {
         self.ok(
             "hook.event",
             json!({"session_id": id, "event": event, "payload": payload}),
-        )
-        .await
-    }
-
-    pub async fn bash(&mut self, id: &str, command: &str) -> Value {
-        self.ok(
-            "hook.check",
-            json!({"session_id": id, "tool_name": "Bash", "tool_input": {"command": command}}),
         )
         .await
     }
@@ -658,11 +644,7 @@ impl Drop for App {
 pub struct RemoteHost {
     pub home: PathBuf,
     pub run_dir: PathBuf,
-    /// The system that computer has, whatever the one here is.
-    pub platform: SandboxPlatform,
     stop: Option<tokio::sync::watch::Sender<bool>>,
-    /// The sockets of its agents. They outlive a stopped Runner here, as it is no process.
-    pub sockets: Option<Arc<switchyard_runner::agents::AgentSockets>>,
     /// Why agents of an earlier version may still work there, for the next `start_runner`.
     pub old_agents: Option<String>,
 }
@@ -717,17 +699,11 @@ impl RemoteHost {
     }
 
     pub fn start(root: &Path, yard: &str) -> RemoteHost {
-        Self::start_on(root, yard, SandboxPlatform::Linux)
-    }
-
-    pub fn start_on(root: &Path, yard: &str, platform: SandboxPlatform) -> RemoteHost {
         use std::os::unix::fs::PermissionsExt;
         let mut host = RemoteHost {
             home: root.join("box"),
             run_dir: root.join("boxrun"),
-            platform,
             stop: None,
-            sockets: None,
             old_agents: None,
         };
         for dir in [&host.home, &host.run_dir] {
@@ -746,15 +722,12 @@ impl RemoteHost {
     }
 
     pub fn start_runner(&mut self) {
-        use switchyard_runner::agents::AgentSockets;
         use switchyard_runner::ops::{LocalBackend, OpExecutor};
         use switchyard_runner::server::{Runner, RunnerConfig};
         let mut config = RunnerConfig::in_dir(&self.run_dir);
-        // These tests may themselves run inside an agent, which carries the session's mark.
-        config.check_marker = false;
         config.old_agents = self.old_agents.clone();
         config.sweeper = Arc::new(SessionSweeper(switchyard_runner::runs::MarkerSweeper::new(
-            self.run_dir.join("agents"),
+            self.run_dir.clone(),
         )));
         let programs = Arc::new(switchyard_runner::programs::ProgramFinder::new(
             &self.home,
@@ -762,22 +735,13 @@ impl RemoteHost {
             "/usr/bin:/bin".into(),
         ));
         config.programs = Some(programs.clone());
-        let sockets = AgentSockets::new(
-            self.run_dir.clone(),
-            config.expected_uid,
-            config.upstream_timeout,
-        );
-        self.sockets = Some(sockets.clone());
-        let facts = switchyard_runner::host::runner_facts(&self.home, &self.run_dir)
-            .with_platform(self.platform);
         let backend = LocalBackend::new(self.home.clone())
-            .with_facts(facts)
+            .with_data_dir(self.home.join(".local/share/switchyard"))
             .with_programs(programs)
             .with_agent_socket(config.agent_socket.clone())
-            .with_agent_sockets(sockets.clone())
             .with_yard("/usr/bin/true".into());
         let executor = Arc::new(OpExecutor(Arc::new(backend)));
-        let runner = Runner::bind_with(config, executor, sockets).unwrap();
+        let runner = Runner::bind(config, executor).unwrap();
         let (stop, stopped) = tokio::sync::watch::channel(false);
         tokio::spawn(runner.run(stopped));
         self.stop = Some(stop);
@@ -806,12 +770,8 @@ impl RemoteHost {
 
 impl Rig {
     pub async fn add_host(&mut self, name: &str) {
-        let token = self.ok("admin.unlock", Value::Null).await["admin_token"].clone();
-        self.ok(
-            "hosts.add",
-            json!({"name": name, "ssh_target": "u@box", "admin_token": token}),
-        )
-        .await;
+        self.ok("hosts.add", json!({"name": name, "ssh_target": "u@box"}))
+            .await;
         self.wait_host(name, "connected").await;
     }
 
@@ -848,7 +808,7 @@ impl Rig {
 // ---- what becomes of an agent whose run was cut off ----
 
 /// What an agent can be doing when something ends its run.
-pub const DOING: [&str; 5] = ["idle", "working", "question", "plan", "unused"];
+pub const DOING: [&str; 4] = ["idle", "working", "question", "unused"];
 
 impl Rig {
     /// Brings a started agent (`created_for`) to one of `DOING`.
@@ -863,15 +823,11 @@ impl Rig {
             "idle" => {
                 self.event(id, "Stop", json!({})).await;
             }
-            "plan" => {
-                self.event(id, "Stop", json!({"last_assistant_message": "# Plan"}))
-                    .await;
-            }
             "question" => {
-                self.ok(
-                    "hook.check",
-                    json!({"session_id": id, "tool_name": "AskUserQuestion",
-                           "tool_input": {"questions": [{"question": "Which one?"}]}}),
+                self.event(
+                    id,
+                    "Notification",
+                    json!({"notification_type": "permission_prompt", "message": "Which one?"}),
                 )
                 .await;
             }
@@ -879,8 +835,8 @@ impl Rig {
         }
         let s = self.session(id).await;
         let expected = match doing {
-            "idle" | "question" => ("waiting_on_me", json!("question")),
-            "plan" => ("waiting_on_me", json!("plan_ready")),
+            "idle" => ("waiting_on_me", json!("question")),
+            "question" => ("waiting_on_me", json!("terminal")),
             _ => ("running", Value::Null),
         };
         assert_eq!(
@@ -896,7 +852,6 @@ impl Rig {
         let note = format!("{cause}, {doing}, back: {back}: {s}");
         let (state, reason) = match doing {
             "working" | "question" => ("waiting_on_me", json!("interrupted")),
-            "plan" => ("waiting_on_me", json!("plan_ready")),
             _ => ("waiting_on_me", json!("question")),
         };
         assert_eq!(s["state"], state, "{note}");
@@ -919,7 +874,6 @@ impl Rig {
 pub fn created_for(doing: &str) -> Value {
     match doing {
         "unused" => json!({"name": doing}),
-        "plan" => json!({"name": doing, "first_prompt": "x", "plan_first": true}),
         _ => json!({"name": doing, "first_prompt": "x"}),
     }
 }
