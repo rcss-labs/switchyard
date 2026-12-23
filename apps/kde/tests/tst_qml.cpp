@@ -2763,7 +2763,9 @@ private slots:
         QCOMPARE(s.daemon.settings.jiraBaseUrl, "https://newer.atlassian.net");
         QCOMPARE(s.daemon.settings.jiraEmail, "other@acme.example");
         const auto sent = s.server.requests().last().second.value("settings").toObject();
-        QVERIFY2(!sent.contains("jira_base_url") && !sent.contains("jira_email"), qPrintable(sent.keys().join(' ')));
+        // Sent whole (an older Core stores what it gets), with what was stored a moment ago.
+        QCOMPARE(sent.value("jira_base_url").toString(), "https://newer.atlassian.net");
+        QCOMPARE(sent.value("jira_email").toString(), "other@acme.example");
     }
 
     void theInboxSaysWhatIsWrongWithASourceAndGoesToItsCard()

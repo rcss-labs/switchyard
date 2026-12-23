@@ -692,6 +692,26 @@ private slots:
         QVERIFY(!controller.loadErrors().contains("connectors"));
     }
 
+    /// Core 0.1.2 stored what `settings.save` sent as the whole of the settings.
+    void savingKeepsTheOtherSettingsOfACoreThatStoresThemWhole()
+    {
+        QTemporaryDir dir;
+        FakeServer server(dir.filePath("core.sock"));
+        FakeDaemon daemon(server);
+        daemon.connectMethod = false;
+        daemon.seedDemo();
+        daemon.settings.jiraEmail = "sam@acme.example";
+        daemon.settings.pollIntervalSeconds = 600;
+        QVERIFY(server.listen());
+        AppController controller;
+        controller.connectToCore(server.socketPath());
+        QVERIFY(QTest::qWaitFor([&] { return controller.settings().value("jira_email").toString() == "sam@acme.example"; }, 4000));
+        controller.saveSettings({{"jira_jql", "project = DO"}}, {});
+        QVERIFY(QTest::qWaitFor([&] { return daemon.settings.jiraJql == "project = DO"; }));
+        QCOMPARE(daemon.settings.jiraEmail, QString("sam@acme.example"));
+        QCOMPARE(daemon.settings.pollIntervalSeconds, 600u);
+    }
+
     void unpricedModelsAreReportedInsteadOfAZeroCost()
     {
         Env env;

@@ -82,6 +82,9 @@ void QuestionsController::sessionChanged(const Session &session)
     m_keys.insert(session.id, key);
     if (changedQuestion) {
         stopWaiting(session.id);
+        // Should Core ask it again under the same id, nothing that was said about it before counts.
+        m_reported.remove(before);
+        if (m_busy.contains(session.id)) m_withdrawn.insert(session.id);
         // Answered from the dropdown, and the next question is there with it: it takes the old one's place.
         const QString was = m_phases.value({session.id, before}).name; // empty for one that still waited
         const bool follows = (was == QLatin1String("sending") || was == QLatin1String("sent")) && a && !a->questionId.isEmpty();
@@ -288,6 +291,7 @@ void QuestionsController::showInTerminal()
 void QuestionsController::began(const QString &id, const QString &key)
 {
     m_busy.insert(id);
+    m_withdrawn.remove(id);
     m_failures.remove(id);
     m_phases.insert({id, key}, {QStringLiteral("sending"), {}});
     refresh();
@@ -482,7 +486,7 @@ void QuestionsController::typed(std::shared_ptr<Typing> typing, const QString &p
     m_drafts.remove({typing->id, typing->key});
     // A finished turn has no question that would go away.
     const auto a = ask(typing->id);
-    const bool over = typing->questionId.isEmpty() || !a || a->key != typing->key;
+    const bool over = m_withdrawn.remove(typing->id) || typing->questionId.isEmpty() || !a || a->key != typing->key;
     ended(typing->id, typing->key, {over ? ready : QStringLiteral("sent"), {}});
 }
 

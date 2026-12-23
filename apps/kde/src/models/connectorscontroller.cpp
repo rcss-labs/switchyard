@@ -306,9 +306,9 @@ void ConnectorsController::connectOnOlderCore(const QJsonObject &params, const R
             QJsonArray sources = wanted.value("enabled_sources").toArray();
             if (connectors::isSource(name) && !sources.contains(name)) sources.append(name);
             wanted.insert("enabled_sources", sources);
-            const QJsonObject changed = connectors::changes(wanted, stored);
-            if (changed.isEmpty()) listed();
-            else step(method::SettingsSave, {{"settings", changed}}, [listed](const QJsonValue &) { listed(); });
+            // The whole object: such a Core may store what it is sent as all of the settings.
+            if (wanted == stored) listed();
+            else step(method::SettingsSave, {{"settings", wanted}}, [listed](const QJsonValue &) { listed(); });
         });
     };
     if (token.isEmpty()) settings();

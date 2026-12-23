@@ -155,7 +155,7 @@ private:
     QVariantMap m_card;
     QHash<Place, AnswerDraft> m_drafts;
     QHash<Place, Phase> m_phases;
-    QSet<QString> m_busy, m_reported;
+    QSet<QString> m_busy, m_reported, m_withdrawn; // withdrawn: the question went while its answer was on the way
     QHash<QString, QString> m_failures, m_keys;
     QHash<QString, std::shared_ptr<Typing>> m_waits; // answers that wait for their dialog, by agent
 };

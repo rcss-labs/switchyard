@@ -238,6 +238,18 @@ private slots:
         QCOMPARE(notice->noticeKind, NoticeKind::UpdateAvailable);
     }
 
+    /// A newer Core's question costs that question's buttons, never the list of agents.
+    void anUnknownQuestionKindKeepsTheSession()
+    {
+        const auto s = Session::fromJson(QJsonDocument::fromJson(R"({"id":"s","name":"n","state":"waiting_on_me","waiting_reason":"terminal",
+            "question":{"id":"q","kind":"rank_them","title":"Wants a ranking","text":"Rank","questions":{"new":"shape"},"yes_no":"maybe","position":"x"}})").object());
+        QVERIFY(s);
+        QCOMPARE(s->name, QString("n"));
+        QVERIFY(s->question);
+        QCOMPARE(s->question->kind, QString("rank_them"));
+        QVERIFY(s->question->questions.isEmpty());
+    }
+
     void connectorEventsAndNoticesAreRead()
     {
         const auto changed = Event::fromJson(obj(R"({"type":"connectors_changed","data":{}})"));

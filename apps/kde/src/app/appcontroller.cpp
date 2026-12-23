@@ -206,14 +206,15 @@ void AppController::saveSettings(const QVariantMap &patch, const QJSValue &callb
     callRpc(QLatin1String(method::SettingsGet), {}, [this, base, wanted, report](const RpcResult &stored) mutable {
         if (!stored.ok) { report(false, stored.errorMessage); return; }
         const QJsonObject fresh = stored.result.toObject();
-        const QJsonObject changed = sy::connectors::changes(sy::connectors::rebased(wanted, base, fresh), fresh);
-        if (changed.isEmpty()) {
+        // The whole object with the changes on top: an older Core may store what it is sent as all of the settings.
+        const QJsonObject merged = sy::connectors::rebased(wanted, base, fresh);
+        if (merged == fresh) {
             m_settings = Settings::fromJson(fresh);
             Q_EMIT settingsChanged();
             report(true, {});
             return;
         }
-        callRpc(QLatin1String(method::SettingsSave), {{"settings", changed}}, [report](const RpcResult &r) mutable { report(r.ok, r.errorMessage); });
+        callRpc(QLatin1String(method::SettingsSave), {{"settings", merged}}, [report](const RpcResult &r) mutable { report(r.ok, r.errorMessage); });
     });
 }
 
