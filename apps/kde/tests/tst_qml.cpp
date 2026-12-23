@@ -11,6 +11,8 @@
 #include <QDirIterator>
 #include <QRegularExpression>
 #include <QFile>
+#include <KNotification>
+#include <KNotificationReplyAction>
 #include <KStatusNotifierItem>
 #include <QIcon>
 #include <QLayout>
@@ -3776,6 +3778,240 @@ private slots:
         }
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
+    // ---- groups, pins and colours (docs/superpowers/specs/2026-12-23-answer-and-find-design.md, section 6) ----
+
+    void theSidebarGroupsByProjectAndShowsPinsAndColours()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.seedProjects();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "group_Pinned"));
+        QTRY_VERIFY(shown(s, "projectBar_s1"));
+        QVERIFY(shown(s, "group_Waiting on me"));
+        s.controller.setGroupBy("project");
+        QTRY_VERIFY(shown(s, "group_shop-api"));
+        QVERIFY(shown(s, "group_infra"));
+        QVERIFY(!shown(s, "group_Waiting on me"));
+        s.shot("sidebar-by-project");
+        click(s, "row_s3");
+        s.settle();
+        s.controller.setPinned("s3", true);
+        QTRY_COMPARE(s.controller.agents()->get(1).value("agentId").toString(), QString("s3"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+
+    // ---- the Questions page (docs/superpowers/specs/2026-12-23-answer-and-find-design.md, section 1) ----
+
+    static void openQuestions(Harness &s)
+    {
+        QMetaObject::invokeMethod(s.mainView(), "openQuestions");
+        QTRY_VERIFY(shown(s, "questionsPage"));
+        QTRY_VERIFY(s.itemNamed("questionsPage")->property("armed").toBool());
+    }
+    static void key(Harness &s, Qt::Key k, bool repeat = false)
+    {
+        QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier, QKeySequence(k).toString().toLower(), repeat);
+        QApplication::sendEvent(s.window->quickWidget(), &press);
+        s.settle(50);
+    }
+
+    void theQuestionsPageAnswersByKeyAndAHeldKeyNeverAnswersTheNext()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        QTRY_COMPARE(s.controller.questions()->count(), 0);
+        QVERIFY(!shown(s, "questionsRow"));
+        s.daemon.seedQuestions();
+        // Terminals run in this app for the two that are answered.
+        s.daemon.wantTerminal("q-command");
+        s.daemon.wantTerminal("q-edit");
+        for (const auto &session : std::as_const(s.daemon.sessions)) s.daemon.pushSession(session);
+        QTRY_VERIFY(s.window->terminalHost()->typable("q-command") != 0 && s.window->terminalHost()->typable("q-edit") != 0);
+        // The oldest first: ages of the demo grow with each agent.
+        for (const char *id : {"q-choice", "q-choices", "q-plan", "q-message", "q-long", "q-many", "q-failed", "q-elsewhere", "s2"})
+            s.daemon.setState(id, SessionState::Running);
+        QTRY_COMPARE(s.controller.questions()->count(), 2);
+        QTRY_VERIFY(shown(s, "questionsRow"));
+        openQuestions(s);
+        QCOMPARE(s.controller.questions()->current().value("agentId").toString(), QString("q-edit"));
+        QTRY_VERIFY(shown(s, "page_questionDetail"));
+        key(s, Qt::Key_Y);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        QTRY_COMPARE(s.controller.questions()->current().value("agentId").toString(), QString("q-command"));
+        // At once, and held: nothing is sent.
+        key(s, Qt::Key_Y);
+        key(s, Qt::Key_Y, true);
+        s.settle(600);
+        key(s, Qt::Key_Y, true);
+        QCOMPARE(s.daemon.answers.size(), 1);
+        key(s, Qt::Key_N);
+        QTRY_COMPARE(s.daemon.answers.size(), 2);
+        QVERIFY(s.daemon.answers[1].value("answer").toObject().contains("no"));
+        QTRY_VERIFY(shown(s, "noQuestions"));
+        // Finished turns: closed at first, and not counted.
+        QVERIFY(shown(s, "finishedToggle"));
+        QVERIFY(!shown(s, "finishedField_q-finished"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aQuestionThatEndsWhileItsAnswerIsTypedLeavesTheKeysOff()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_COMPARE(s.controller.questions()->count(), 1);
+        openQuestions(s);
+        key(s, Qt::Key_T);
+        QQuickItem *field = s.itemNamed("page_field");
+        QVERIFY(field->hasActiveFocus());
+        field->setProperty("text", "wait, ");
+        s.daemon.ask("s3", commandQuestion("p2", "rm -r build"));
+        QTRY_COMPARE(s.controller.questions()->card().value("detail").toString(), QString("rm -r build"));
+        s.settle(600);
+        QCOMPARE(field->property("text").toString(), QString()); // the next question has its own
+        key(s, Qt::Key_Y);
+        QVERIFY(s.daemon.answers.isEmpty());
+        key(s, Qt::Key_Escape);
+        key(s, Qt::Key_Y);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("p2"));
+    }
+
+    /// Codex takes no key before its dialog shows: it is read from a terminal that is not on screen.
+    void theQuestionsPageTypesIntoATerminalThatIsNotShown()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        s.daemon.attachArgv = {"sh", "-c", QString("printf '  Would you like to run the following command?\\n\\n  $ ls -la\\n\\n  Press enter to confirm or esc to cancel\\n'; stty raw -echo; exec dd bs=1 count=1 of=%1").arg(typed)};
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        Session codex = s.daemon.sessions.value("s3");
+        codex.agent = AgentKind::Codex;
+        s.daemon.pushSession(codex);
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        Question q = commandQuestion();
+        q.dialog = "esc to cancel";
+        q.dialogCommand = "ls -la";
+        s.daemon.ask("s3", q);
+        QTRY_COMPARE(s.controller.questions()->count(), 1);
+        openQuestions(s);
+        QVERIFY(!s.window->terminalHost()->isVisible());
+        key(s, Qt::Key_Y);
+        s.settle(500);
+        QTRY_COMPARE_WITH_TIMEOUT(fileContent(typed), QByteArray("y"), 8000);
+    }
+
+
+    // ---- the jump field (section 5) ----
+
+    void ctrlShiftKJumpsFromTheTerminalAndEscapeGivesTheKeyboardBack()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("echo KEEP; stty raw -echo; exec dd bs=1 count=1 of=%1").arg(typed));
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        QVERIFY(terminal);
+        terminal->setFocus();
+        QTest::keyClick(terminal, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        auto *jump = s.window->quickWidget()->rootObject()->findChild<QObject *>("jumpField");
+        QVERIFY(jump);
+        QTRY_VERIFY(jump->property("opened").toBool());
+        QVERIFY2(s.window->terminalHost()->rows("s3").join('\n').contains("KEEP"), "Konsole cleared itself");
+        QQuickItem *field = s.itemNamed("jumpText");
+        QTRY_VERIFY(field->hasActiveFocus());
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!jump->property("opened").toBool());
+        QTRY_VERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_A);
+        QTRY_COMPARE(fileContent(typed), QByteArray("a"));
+
+        // Return takes the first entry that is not "New agent"; that one only when nothing else matches.
+        auto chosen = [&] {
+            QQuickItem *list = s.itemNamed("jumpList");
+            auto *item = qvariant_cast<QQuickItem *>(list->property("currentItem"));
+            if (!item) return QString();
+            const auto entry = item->property("modelData").toMap();
+            return entry.value("kind").toString();
+        };
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(field->hasActiveFocus());
+        field->setProperty("text", "refresh");
+        QTRY_COMPARE(chosen(), QString("refresh"));
+        field->setProperty("text", "qqzz");
+        QTRY_COMPARE(chosen(), QString("new"));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!jump->property("opened").toBool());
+
+        // Typed words and Return open what is first.
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(field->hasActiveFocus());
+        field->setProperty("text", "docdb migr");
+        QTRY_VERIFY(shown(s, "jump_agent_s1"));
+        QVERIFY2(shown(s, "jumpGroup_Agents") && shown(s, "jumpGroup_Do"), "the groups are not named");
+        s.shot("jump-search");
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        QTRY_COMPARE(s.controller.selectedAgentId(), QString("s1"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+
+    // ---- answering from the notification (section 2) ----
+
+    void aNotificationAnswersOnlyTheQuestionItShowedAndGoesWhenItEnds()
+    {
+        QList<KNotification *> closed; // kept alive: a button can be pressed while its notification goes
+        Harness s;
+        s.window->setNotificationSender([](KNotification *) {}, [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        auto ask = [&](const Question &q) {
+            const int before = s.window->shownNotifications();
+            s.daemon.ask("s3", q);
+            s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", q.title, "s3", q.id);
+            QTRY_COMPARE(s.window->shownNotifications(), before + 1);
+        };
+        ask(commandQuestion());
+        const auto first = s.window->noticeButtons("s3");
+        QCOMPARE(first.size(), 2);
+        QCOMPARE(first[0]->label(), QString("Yes"));
+        QVERIFY(s.window->noticeReply("s3"));
+        KNotification *stays = s.window->lastNotification();
+        s.settle(5600);
+        QVERIFY2(!closed.contains(stays), "a notification with a question went after five seconds");
+
+        // Another question takes its place: the old one is withdrawn, and its button sends nothing.
+        s.daemon.ask("s3", commandQuestion("p2", "rm -r build"));
+        QTRY_VERIFY(closed.contains(stays));
+        const int before = s.window->shownNotifications();
+        QVERIFY(first[0]);
+        emit first[0]->activated();
+        QCOMPARE(s.window->shownNotifications(), before + 1);
+        QCOMPARE(s.window->lastNotification()->text(), QString("That question is already answered."));
+        QVERIFY(s.daemon.answers.isEmpty());
+
+        ask(commandQuestion("p3", "make"));
+        emit s.window->noticeButtons("s3").value(0)->activated();
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("p3"));
+
+        ask(messageQuestion());
+        QVERIFY(s.window->noticeButtons("s3").isEmpty());
+        emit s.window->noticeReply("s3")->replied("not today");
+        QTRY_COMPARE(s.daemon.answers.size(), 2);
+        QCOMPARE(s.daemon.answers[1].value("answer").toObject().value("text").toString(), QString("not today"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
 };
 
 int main(int argc, char **argv)

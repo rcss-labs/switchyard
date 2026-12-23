@@ -1466,6 +1466,76 @@ private slots:
         QCOMPARE(AppController::installedExecutablePath("/usr/bin/switchyard (deleted)"), QString("/usr/bin/switchyard"));
         QCOMPARE(AppController::installedExecutablePath("/usr/bin/switchyard"), QString("/usr/bin/switchyard"));
     }
+    void pinsAndProjectColoursComeFromCoreAndAnOlderCoreOffersNeither()
+    {
+        {
+            Env env;
+            QVERIFY(env.connected());
+            QTRY_VERIFY(env.controller.projectsSupported());
+            env.controller.setPinned("s3", true);
+            QTRY_VERIFY(env.controller.agentModel()->find("s3")->pinned);
+            env.controller.setProjectColor("/w/infra", "blue");
+            QTRY_COMPARE(env.controller.projectColor("/w/infra"), QString("blue"));
+            env.controller.setProjectColor("/w/infra", {});
+            QTRY_COMPARE(env.controller.projectColor("/w/infra"), QString());
+            QVERIFY(env.daemon.colorCalls.last().value("color").isNull());
+            // Another app's change.
+            env.daemon.projectColors.insert("", "grey");
+            env.server.pushEvent({{"type", "projects_changed"}, {"data", QJsonObject()}});
+            QTRY_COMPARE(env.controller.projectColor(""), QString("grey"));
+        }
+        Env old;
+        old.daemon.projectsMethod = false;
+        QVERIFY(old.connected());
+        QTest::qWait(150);
+        QVERIFY(!old.controller.projectsSupported());
+        QVERIFY(old.controller.loadErrors().isEmpty());
+    }
+
+
+    void noInternalSlackIdIsShownForAnItemOrItsAgent()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.session("s3").has_value());
+        env.controller.callRpc("sessions.link_source", {{"id", "s3"}, {"source_item_id", "i3"}}, [](const RpcResult &) {});
+        QTRY_COMPARE(env.controller.session("s3")->sourceItemId, QString("i3"));
+        QString shown;
+        for (const auto &e : env.controller.jump("jenkins", {}))
+            shown += e.toMap().value("title").toString() + ' ' + e.toMap().value("note").toString() + '\n';
+        // The list carries no channel (docs/api.md), so the source says what it is.
+        QVERIFY2(shown.contains("Slack"), qPrintable(shown));
+        QVERIFY2(!shown.contains("C01/1712"), qPrintable(shown));
+    }
+
+    void theJumpFieldsYesGoesOnlyToTheQuestionItShowed()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.detail = "ls"; q.yesNo = true;
+        env.daemon.ask("s3", q);
+        QTRY_VERIFY(env.controller.session("s3")->question);
+        auto yes = [&] {
+            for (const auto &e : env.controller.jump("answer jenkins", {}))
+                if (e.toMap().value("kind") == "yes") return e.toMap();
+            return QVariantMap();
+        };
+        QTRY_VERIFY(!env.controller.question()->ask("s3")->key.isEmpty());
+        env.controller.question()->probe();
+        const QVariantMap shown = yes();
+        // No terminal here, but Claude takes a yes through its hook.
+        QCOMPARE(shown.value("detail").toString(), QString("ls"));
+        q.id = "p2"; q.detail = "rm -r build";
+        env.daemon.ask("s3", q);
+        QTRY_COMPARE(env.controller.session("s3")->question->id, QString("p2"));
+        env.controller.answerYes(shown.value("id").toString());
+        QTest::qWait(200);
+        QVERIFY(env.daemon.answers.isEmpty());
+        env.controller.answerYes(yes().value("id").toString());
+        QTRY_COMPARE(env.daemon.answers.size(), 1);
+    }
+
 };
 
 QTEST_MAIN(TstController)

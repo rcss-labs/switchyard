@@ -7,6 +7,8 @@ import org.kde.kirigami as Kirigami
 /// "New agent" (blank, design 12.4 screen 2a) and, when `sourceItem` is set, "Send to agent" (screen 2).
 SyDialog {
     id: sheet
+    /// The task, as the jump field fills it in.
+    property alias task: prompt.text
     property var sourceItem: null
     readonly property bool sourced: sourceItem !== null && sourceItem !== undefined
     property bool busy: false
@@ -20,6 +22,8 @@ SyDialog {
 
     function slug(text) { return (text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) }
     function suggestedBranch() {
+        // A Slack item's number is an internal id: its title alone names the branch.
+        if (sourced && sheet.sourceItem.source === "slack") return slug(sheet.sourceItem.title) || "slack"
         if (sourced) return sheet.sourceItem.externalId.replace(/[^A-Za-z0-9._-]+/g, "-") + "-" + slug(sheet.sourceItem.title)
         const d = new Date()
         return "scratch/" + d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2) + "-1"

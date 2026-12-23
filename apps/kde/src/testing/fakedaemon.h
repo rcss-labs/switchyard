@@ -135,7 +135,7 @@ public:
     void offerUpdate(const QString &version, const QString &notes = "- Faster start\n- Fixes", const QString &url = "https://github.com/rcss-labs/switchyard/releases/tag/v");
     void pushUpdate();                   // push update_changed with `update`
     void finishInstall(bool success);    // the end of the installing phase
-    void pushNotice(const QString &kind, const QString &title, const QString &body);
+    void pushNotice(const QString &kind, const QString &title, const QString &body, const QString &sessionId = {}, const QString &questionId = {});
 
     // sessions.workers and sessions.worker (docs/api.md "Workers"). An agent without an entry has `main` alone.
     // A false `workersMethod` answers "method not found" (an older Core).
@@ -160,6 +160,13 @@ public:
     void finishTurn(const QString &id, const QString &saying);
     /// One agent for each thing the orange dropdown can show, the Mac demo's cases (ids "q-...").
     void seedQuestions();
+
+    // sessions.pin and projects.* (docs/api.md "Pins and project colours"). A false `projectsMethod` is an older Core.
+    bool projectsMethod = true;
+    QMap<QString, QString> projectColors; // repo path ("" is Scratch) -> colour
+    QList<QJsonObject> pins, colorCalls;  // what the app sent
+    /// Folders for the demo agents, a pin and two colours, for pictures of the grouped sidebar.
+    void seedProjects();
 
     void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
 

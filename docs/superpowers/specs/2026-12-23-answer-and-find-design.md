@@ -9,7 +9,7 @@ Chosen by the owner on 2026-12-23 for 0.1.9 from the page "Switchyard: 20 ideas"
 - An entry "Questions" with a count in the sidebar, above the Inbox, shown while something is open. It lists every open question of every agent, oldest first; the first is open with the content of today's dropdown, the others are one line each: agent, project, how long ago, what it asks.
 - Keys: Y yes, N no, a digit for a choice, T or Tab into the text field, Down or S to skip (goes to the end, nothing is sent), Return opens a line. In a text field the letters are text. After an answer the next question opens; its keys work only after it was drawn, so a key held down never answers the next one.
 - Finished turns are a second, closed group "Finished, your turn" below, in teal, with the field for the next message. They are not in the count.
-- An agent that only its own terminal can answer (terminal elsewhere, -32010, `waiting_reason: terminal`) has "Open agent" in place of the buttons.
+- An agent that only its own terminal can answer (a typed answer or Codex with the terminal elsewhere, -32010, `waiting_reason: terminal`) has "Open agent" in place of the buttons.
 - The answer path, its errors and the Codex rules are those of the dropdown (`2026-12-23-answer-questions-design.md`): one shared model, not a copy. An app types into any agent whose terminal it runs, shown or not.
 - Nothing open: "Nobody asks you anything."
 
@@ -20,7 +20,7 @@ Chosen by the owner on 2026-12-23 for 0.1.9 from the page "Switchyard: 20 ideas"
 - An answer goes only to the question that the notification showed. When that one is not open any more nothing is sent; the notification is replaced by "That question is already answered."; a failure says so and opens the agent on a click.
 - A notification with a question stays until the question ends, then the app withdraws it. All others go after about five seconds, as today.
 - GNOME and KDE: at most three buttons, no text field unless the desktop offers one (KDE `x-kde-reply` when the server reports it).
-- An app that does not run the agent's terminal offers only "Open".
+- An app that does not run the agent's terminal offers what Claude's waiting hook can take (yes, no, a choice); for typed answers and Codex only "Open".
 
 ## 5. Jump anywhere
 
