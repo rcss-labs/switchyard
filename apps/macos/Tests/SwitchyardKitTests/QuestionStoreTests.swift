@@ -408,6 +408,42 @@ extension AppStore {
         }
     }
 
+    /// Core takes an answer back when its hook is gone, and publishes the question again.
+    @Test func aQuestionPublishedAgainAfterItsAnswerCanBeAnsweredAgain() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            t.core.answersNotHandedOut = true
+            await t.store.answer(.yes(auto: false), session: "s1")
+            #expect(t.store.questions.phase("s1", "p1") == .sent)
+            t.core.ask("s1", permission)
+            #expect(await waitUntil { t.store.questions.phase("s1", "p1") == .ready })
+            await t.store.answer(.yes(auto: false), session: "s1")
+            #expect(t.answers.count == 2)
+        }
+    }
+
+    @Test func aQuestionThatLeftAndCameBackWhileItsAnswerWasSentCanBeAnsweredAgain() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            t.core.answersNotHandedOut = true
+            t.server.delays = ["sessions.answer": .milliseconds(300)]
+            var draft = AnswerDraft(); draft.text = "kept"
+            t.store.questions.setDraft(draft, "s1", "p1")
+            let sending = Task { await t.store.answer(.yes(auto: false), session: "s1") }
+            #expect(await waitUntil { t.store.questions.isBusy("s1") })
+            let index = try #require(t.store.sessions.firstIndex { $0.id == "s1" })
+            t.store.sessions[index].question = nil
+            t.store.sessions[index].question = permission
+            await sending.value
+            #expect(t.store.questions.phase("s1", "p1") == .ready)
+            #expect(t.store.questions.draft("s1", "p1").text == "kept")
+        }
+    }
+
     @Test(arguments: [SessionState.done, .failed, nil])
     func whatWasKeptForAnAgentGoesWhenItEnds(end: SessionState?) async throws {
         try await setup { t in

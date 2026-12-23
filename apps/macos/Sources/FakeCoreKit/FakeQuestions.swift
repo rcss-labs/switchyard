@@ -53,6 +53,7 @@ extension FakeCoreState {
         case "no": steps = codex ? [["key": "escape"]] : []
         default: steps = []
         }
+        if answersNotHandedOut { return ["type": .array(steps)] }
         let next = lock.withLock { queuedQuestions[id]?.isEmpty == false ? queuedQuestions[id]?.removeFirst() : nil }
         if let next {
             ask(id, next, then: lock.withLock { queuedQuestions[id] ?? [] })

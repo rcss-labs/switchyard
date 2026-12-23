@@ -69,6 +69,8 @@ public final class QuestionsModel {
     private var drafts: [Place: AnswerDraft] = [:]
     private var phases: [Place: AnswerPhase] = [:]
     private var busy: Set<String> = []
+    /// Agents whose question changed since their last click was taken.
+    @ObservationIgnored private var changedSinceClick: Set<String> = []
     /// What could not be delivered. It can outlive its question, which Core forgets when it takes the answer.
     private var failures: [String: String] = [:]
     /// Drops what was kept for the agents that are not in `live`: they ended.
@@ -98,7 +100,13 @@ public final class QuestionsModel {
     func began(_ session: String, _ key: String) {
         busy.insert(session)
         failures[session] = nil
+        changedSinceClick.remove(session)
         phases[Place(session: session, key: key)] = .sending
+    }
+    func hasChanged(_ session: String) -> Bool { changedSinceClick.contains(session) }
+    /// Core has this question again after its answer: the hook that was to take it was gone.
+    func published(_ session: String, _ key: String) {
+        if phases[Place(session: session, key: key)] == .sent { phases[Place(session: session, key: key)] = nil }
     }
     func ended(_ session: String, _ key: String, _ phase: AnswerPhase) {
         busy.remove(session)
@@ -108,5 +116,8 @@ public final class QuestionsModel {
     /// The owner has seen it.
     func seen(_ session: String) { failures[session] = nil }
     /// The agent asks something else now: what was sent or refused belongs to the old question.
-    func changed(_ session: String) { phases = phases.filter { $0.key.session != session || $0.value == .sending } }
+    func changed(_ session: String) {
+        changedSinceClick.insert(session)
+        phases = phases.filter { $0.key.session != session || $0.value == .sending }
+    }
 }

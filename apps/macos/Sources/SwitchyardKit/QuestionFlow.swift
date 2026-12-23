@@ -99,9 +99,11 @@ extension AppStore {
             questions.ended(id, ask.key, .ready)
             report(problem, session: id, asked: ask.key, unsent: answer)
         } else {
-            questions.setDraft(AnswerDraft(), id, ask.key)
+            // Gone and back under the same id: Core could not hand the answer out, and it can be given again.
+            let changed = questions.hasChanged(id), there = self.ask(for: id)?.key == ask.key
+            if !(changed && there) { questions.setDraft(AnswerDraft(), id, ask.key) }
             // A finished turn has no question that would go away.
-            questions.ended(id, ask.key, ask.questionId == nil || self.ask(for: id)?.key != ask.key ? .ready : .sent)
+            questions.ended(id, ask.key, ask.questionId == nil || changed || !there ? .ready : .sent)
         }
     }
 

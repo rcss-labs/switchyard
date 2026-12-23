@@ -789,6 +789,7 @@ public final class AppStore {
     func apply(_ event: Event) {
         switch event {
         case .sessionChanged(let s):
+            if let question = s.question { questions.published(s.id, question.id) }
             upsert(s)
             if directTerminal { starter.sawEvent(s, now: Date()); pumpTerminalStarts() }
         case .terminalWanted(let id):

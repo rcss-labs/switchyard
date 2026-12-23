@@ -278,7 +278,7 @@ private struct QuestionCard: View {
     }
 
     /// Return sends, as in the terminal, and Shift-Return makes a new line. Command-Return sends by the Send button.
-    private func returned(_ press: KeyPress) -> KeyPress.Result {
+    private func returned(_ press: KeyPress, in text: String) -> KeyPress.Result {
         let editor = windowBox.window?.firstResponder as? NSTextView
         // While an input method composes, Return is its own.
         if editor?.hasMarkedText() == true { return .ignored }
@@ -289,8 +289,8 @@ private struct QuestionCard: View {
             return .handled
         }
         guard modifiers.isEmpty else { return .ignored }
-        // A held key sends once, and nothing to send adds no line.
-        if press.phase == .down, let button = controls.send, button.enabled { send(button.answer) }
+        // A held key sends once, and an empty field sends nothing and gets no line.
+        if press.phase == .down, !plainAnswer(text).isEmpty, let button = controls.send, button.enabled { send(button.answer) }
         return .handled
     }
 
@@ -300,7 +300,7 @@ private struct QuestionCard: View {
             .lineLimit(1...4)
             .font(.callout)
             .focused($focus, equals: spot)
-            .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: [.down, .repeat], action: returned)
+            .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: [.down, .repeat]) { returned($0, in: text.wrappedValue) }
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 6).fill(Brand.askBox))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(focus == spot ? Brand.signalOrange : Brand.askEdge, lineWidth: focus == spot ? 2 : 1))

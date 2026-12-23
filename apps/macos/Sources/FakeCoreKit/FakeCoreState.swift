@@ -34,6 +34,8 @@ public final class FakeCoreState: @unchecked Sendable {
     public var answerFailure: RPCFailure?
     /// The agent does not come back to its prompt by itself after being told no.
     public var holdsPrompt = false
+    /// The hook that was to take an answer is gone before it got it: the question stays, under the same id.
+    public var answersNotHandedOut = false
     var queuedQuestions: [String: [Question]] = [:]
     /// Agents whose answers Core cannot deliver.
     var failingAnswers: Set<String> = []

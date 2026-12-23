@@ -214,6 +214,27 @@ import FakeCoreKit
         }
     }
 
+    @Test func returnInAnEmptyOwnAnswerSendsNothingEvenWhenEveryQuestionHasOne() async throws {
+        try await withTerminal { shown in
+            let region = ChoiceQuestion(question: "Which region?", header: "", options: [.init(label: "eu-west-1")])
+            let name = ChoiceQuestion(question: "Which name?", header: "", options: [.init(label: "dev")])
+            try await shown.open(Question(id: "c3", kind: .choice, title: region.question, text: region.question, questions: [region, name]))
+            var draft = AnswerDraft()
+            draft.pick("eu-west-1", question: 0, multi: false)
+            draft.pick("dev", question: 1, multi: false)
+            shown.store.questions.setDraft(draft, "s1", "c3")
+            try await shown.settle()
+            var fields: [NSTextField] = []
+            func walk(_ view: NSView) { if let f = view as? NSTextField, f.isEditable { fields.append(f) }; view.subviews.forEach(walk) }
+            walk(shown.window.contentView!)
+            shown.window.makeFirstResponder(try #require(fields.first))
+            try await shown.settle()
+            #expect(shown.window.firstResponder is NSTextView)
+            try await shown.key("\r", code: 36)
+            #expect(shown.server.state.answers.isEmpty && shown.store.questionOpen, "\(shown.server.state.answers)")
+        }
+    }
+
     @Test func tabReachesTheButtonsAndSpacePressesThem() async throws {
         try await withTerminal { shown in
             try await shown.open(permission)
