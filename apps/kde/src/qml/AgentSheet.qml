@@ -17,6 +17,74 @@ SyDialog {
     /// An older Core has no such setting, and then there is no switch.
     readonly property bool remoteAvailable: app.settings.remote_control !== undefined
     signal created(string id)
+    /// "Save as template" of what the form says.
+    signal saveAsTemplate(var values)
+    objectName: "agentSheet"
+    /// The chosen template, empty for none; what the owner typed into its blanks.
+    property string templateKey: ""
+    property var blankValues: ({})
+    readonly property var template: templateKey === "" || app.templates.revision < 0 ? ({}) : app.templates.get(templateKey)
+    readonly property var use: templateKey === "" ? ({}) : app.templates.use(template, sourced ? sourceItem : {}, blankValues)
+
+    /// A template's computer stays a choice when it is gone: the start then fails, and never runs here instead.
+    readonly property var hostChoices: app.hostNames.concat(template.host && app.hostNames.indexOf(template.host) < 0 ? [template.host] : [])
+    /// Fills the form from a template; "" empties it again.
+    function useTemplate(key) {
+        templateKey = key
+        blankValues = ({})
+        app.suggest.ownerChose()
+        const t = key === "" ? {} : app.templates.get(key)
+        name.text = sourced ? sourceItem.title : (t.name || "")
+        workspace.current = sourced ? "worktree" : (t.workspace || "worktree")
+        branch.text = ""
+        base.text = ""
+        folder.text = t.workspace === "folder" ? (t.repo_path || "") : ""
+        if (t.repo_path && t.workspace !== "folder") {
+            const index = repo.find(t.repo_path)
+            if (index >= 0) repo.currentIndex = index
+            else repo.editText = t.repo_path
+        }
+        applyRepoDefaults()
+        if (t.base_branch) base.text = t.base_branch
+        agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(t.agent || app.settings.default_agent || "claude"))
+        hostBox.currentIndex = Math.max(0, hostChoices.indexOf(t.host || "local"))
+        remoteOn = t.remote_control !== undefined ? t.remote_control : app.settings.remote_control !== false
+    }
+    /// What the form says, as app.createAgent takes it.
+    function request() {
+        const kind = sheet.sourced ? "worktree" : workspace.current
+        const request = {
+            name: name.text.trim() !== "" ? name.text.trim() : (sheet.sourced ? sheet.sourceItem.title : "Untitled agent"),
+            workspace: kind,
+            agent: agentBox.currentIndex === 1 ? "codex" : "claude",
+            host: hostBox.currentText
+        }
+        if (kind === "worktree") {
+            request.repoPath = repo.editText.trim()
+            request.branch = branch.text.trim() !== "" ? branch.text.trim() : branch.placeholderText
+            request.baseBranch = base.text.trim()
+        }
+        if (kind === "folder") request.folderPath = folder.text.trim()
+        if (sheet.remoteAvailable && sheet.agentName === "claude") request.remoteControl = remoteSwitch.checked
+        if (sheet.sourced) request.sourceItemId = sheet.sourceItem.id
+        if (sheet.templateKey !== "") request.firstPrompt = sheet.use.message
+        else if (!sheet.sourced) request.firstPrompt = prompt.text
+        return request
+    }
+    /// The form as a template to look at and save.
+    function asTemplate() {
+        const t = Object.assign({}, template, {
+            name: name.text.trim() || template.name || "",
+            workspace: workspace.current,
+            agent: agentName,
+            host: hostBox.currentText === "local" ? "" : hostBox.currentText,
+            repo_path: workspace.current === "folder" ? folder.text.trim() : workspace.current === "worktree" ? repo.editText.trim() : "",
+            base_branch: workspace.current === "worktree" ? base.text.trim() : "",
+            first_prompt: templateKey !== "" ? template.first_prompt : prompt.text
+        })
+        for (const field of ["host", "repo_path", "base_branch"]) if (t[field] === "") delete t[field]
+        return t
+    }
     title: sourced ? "Send to agent" : "New agent"
     preferredWidth: Kirigami.Units.gridUnit * 40
 
@@ -46,11 +114,12 @@ SyDialog {
         applyRepoDefaults()
     }
     Connections { target: app.suggest; function onRepositorySuggested(path) { sheet.fillRepository(path) } }
-    Connections { target: prompt.area; function onTextChanged() { if (sheet.opened && !sheet.sourced) app.suggest.textEdited(prompt.text, sheet.agentName) } }
+    Connections { target: prompt.area; function onTextChanged() { if (sheet.opened && !sheet.sourced && sheet.templateKey === "") app.suggest.textEdited(prompt.text, sheet.agentName) } }
     Connections { target: repo.contentItem; function onTextEdited() { app.suggest.ownerChose() } }
     onClosed: app.suggest.reset()
     onOpened: {
         app.suggest.reset()
+        templateKey = ""; blankValues = ({})
         busy = false; error.text = ""
         name.text = sourced ? sourceItem.title : ""
         branch.text = ""
@@ -73,6 +142,66 @@ SyDialog {
     ColumnLayout {
         spacing: Kirigami.Units.largeSpacing
 
+        TemplateCards {
+            Layout.fillWidth: true
+            visible: app.templates.supported && app.templates.list.length > 0
+            chosen: sheet.templateKey
+            onPicked: (key) => sheet.useTemplate(key)
+        }
+        // One field for every blank that the ticket did not fill, then the message as it will be sent.
+        ColumnLayout {
+            visible: sheet.templateKey !== ""
+            Layout.fillWidth: true
+            spacing: Kirigami.Units.smallSpacing
+            Repeater {
+                // By name only, so that typing does not rebuild the fields.
+                model: (sheet.use.blanks || []).join("\n").split("\n").filter(b => b !== "")
+                ColumnLayout {
+                    id: blank
+                    required property string modelData
+                    Layout.fillWidth: true
+                    spacing: 2
+                    QQC2.Label { textFormat: Text.PlainText; text: blank.modelData; font.bold: true }
+                    QQC2.TextField {
+                        objectName: "blank_" + blank.modelData
+                        Layout.fillWidth: true
+                        placeholderText: app.plainText("{" + blank.modelData + "}")
+                        Accessible.name: blank.modelData
+                        onTextChanged: {
+                            const next = Object.assign({}, sheet.blankValues)
+                            next[blank.modelData] = text
+                            sheet.blankValues = next
+                        }
+                    }
+                }
+            }
+            QQC2.Label { visible: preview.visible; text: "First message"; font.bold: true }
+            Rectangle {
+                id: preview
+                visible: (sheet.template.first_prompt || "") !== ""
+                Layout.fillWidth: true
+                implicitHeight: Math.min(message.implicitHeight + Kirigami.Units.largeSpacing * 2, Kirigami.Units.gridUnit * 10)
+                radius: Kirigami.Units.cornerRadius
+                color: Qt.alpha(Kirigami.Theme.textColor, 0.045)
+                Flickable {
+                    anchors.fill: parent
+                    anchors.margins: Kirigami.Units.largeSpacing
+                    contentHeight: message.implicitHeight
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    Text {
+                        id: message
+                        objectName: "templateMessagePreview"
+                        width: parent.width
+                        textFormat: Text.RichText // made of escaped text by app.templates
+                        wrapMode: Text.Wrap
+                        color: Kirigami.Theme.textColor
+                        text: sheet.use.html || ""
+                    }
+                }
+            }
+        }
+
         Kirigami.FormLayout {
             Layout.fillWidth: true
 
@@ -87,7 +216,7 @@ SyDialog {
             TextBlock {
                 id: prompt
                 objectName: "promptField"
-                visible: !sheet.sourced
+                visible: !sheet.sourced && sheet.templateKey === ""
                 Kirigami.FormData.label: "What should it do?"
                 Layout.fillWidth: true
                 rows: 5
@@ -143,7 +272,7 @@ SyDialog {
                 Kirigami.FormData.label: "Branch:"
                 Layout.fillWidth: true
                 font.family: "monospace"
-                placeholderText: sheet.suggestedBranch()
+                placeholderText: sheet.use.branch || sheet.suggestedBranch()
             }
             QQC2.TextField {
                 id: base
@@ -177,7 +306,7 @@ SyDialog {
             }
 
             QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
-            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: app.hostNames; onCurrentTextChanged: if (sheet.opened) app.suggest.setHost(currentText) }
+            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: sheet.hostChoices; onCurrentTextChanged: if (sheet.opened) app.suggest.setHost(currentText) }
 
             ColumnLayout {
                 objectName: "remoteControl"
@@ -211,6 +340,14 @@ SyDialog {
         }
 
 
+        QQC2.Button {
+            objectName: "saveAsTemplate"
+            visible: app.templates.supported
+            text: "Save as template\u2026"
+            icon.name: "document-save-as"
+            flat: true
+            onClicked: sheet.saveAsTemplate(sheet.asTemplate())
+        }
         Kirigami.InlineMessage { id: error; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
     }
 
@@ -221,25 +358,11 @@ SyDialog {
         busy: sheet.busy
         acceptEnabled: (workspace.current !== "worktree" || repo.editText.trim() !== "")
                        && (workspace.current !== "folder" || folder.text.trim() !== "")
+                       && (sheet.templateKey === "" || sheet.use.complete === true)
         onRejected: sheet.close()
         onAccepted: {
-            const kind = sheet.sourced ? "worktree" : workspace.current
-            const request = {
-                name: name.text.trim() !== "" ? name.text.trim() : (sheet.sourced ? sheet.sourceItem.title : "Untitled agent"),
-                workspace: kind,
-                agent: agentBox.currentIndex === 1 ? "codex" : "claude",
-                host: hostBox.currentText
-            }
-            if (kind === "worktree") {
-                request.repoPath = repo.editText.trim()
-                request.branch = branch.text.trim() !== "" ? branch.text.trim() : branch.placeholderText
-                request.baseBranch = base.text.trim()
-            }
-            if (kind === "folder") request.folderPath = folder.text.trim()
-            if (sheet.remoteAvailable && sheet.agentName === "claude") request.remoteControl = remoteSwitch.checked
+            const request = sheet.request()
             app.suggest.ownerChose() // the request is what is on screen; a late answer must not change it
-            if (sheet.sourced) request.sourceItemId = sheet.sourceItem.id
-            else request.firstPrompt = prompt.text
             sheet.busy = true
             app.createAgent(request, function(ok, r, m) {
                 sheet.busy = false

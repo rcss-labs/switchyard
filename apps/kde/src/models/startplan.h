@@ -1,0 +1,105 @@
+// Several tickets sent to agents together (docs/superpowers/specs/2026-12-23-tickets-and-templates-design.md,
+// section 11): one line each, one template for all, each with its own result.
+#pragma once
+
+#include <QHash>
+#include <QObject>
+#include <QSet>
+#include <QStringList>
+#include <QVariantList>
+#include <functional>
+#include <optional>
+
+#include "models/insightcontrollers.h" // RpcFunction
+#include "client/wire.h"
+
+namespace sy {
+
+class TemplatesController;
+
+/// The branch an agent of an item gets when nobody names one.
+QString defaultBranch(const QString &source, const QString &externalId, const QString &title);
+
+class StartPlan : public QObject {
+    Q_OBJECT
+    /// {id, ticket, title, agentName, included, looking, repo, agent, host, branch, status, error}; status is
+    /// "waiting", "starting", "started" or "failed".
+    Q_PROPERTY(QVariantList lines READ lines NOTIFY changed)
+    /// The blanks that no ticket fills, typed once for all lines.
+    Q_PROPERTY(QStringList blanks READ blanks NOTIFY changed)
+    Q_PROPERTY(QString templateKey READ templateKey NOTIFY changed)
+    Q_PROPERTY(bool needsRepo READ needsRepo NOTIFY changed)
+    Q_PROPERTY(int startCount READ startCount NOTIFY changed)
+    Q_PROPERTY(bool canStart READ canStart NOTIFY changed)
+    Q_PROPERTY(bool done READ done NOTIFY changed)
+public:
+    struct World {
+        std::function<std::optional<SourceItem>(const QString &)> item;
+        std::function<std::optional<Session>(const QString &)> session;
+        std::function<QList<RepoConfig>()> repos;
+        std::function<Settings()> settings;
+    };
+    StartPlan(RpcFunction rpc, World world, TemplatesController *templates, QObject *parent = nullptr);
+
+    QVariantList lines() const;
+    QStringList blanks() const;
+    QString templateKey() const { return m_template; }
+    bool needsRepo() const;
+    int startCount() const { return int(open().size()); }
+    bool canStart() const;
+    bool done() const;
+
+    /// A new plan for these items; what was asked for another one no longer counts.
+    Q_INVOKABLE void begin(const QStringList &items);
+    /// The sheet closed: nothing more is asked.
+    Q_INVOKABLE void end();
+    Q_INVOKABLE void useTemplate(const QString &key);
+    Q_INVOKABLE void setValue(const QString &blank, const QString &text);
+    Q_INVOKABLE void setRepo(const QString &item, const QString &path);
+    Q_INVOKABLE void setAgent(const QString &item, const QString &agent);
+    Q_INVOKABLE void setHost(const QString &item, const QString &host);
+    Q_INVOKABLE void setBranch(const QString &item, const QString &branch);
+    Q_INVOKABLE void setIncluded(const QString &item, bool on);
+    /// Starts every line that is not started yet, all at once.
+    Q_INVOKABLE void start();
+    Q_INVOKABLE void retry(const QString &item);
+    /// The sessions changed.
+    void refresh() { emit changed(); }
+
+signals:
+    void changed();
+
+private:
+    struct Line {
+        SourceItem item;
+        bool included = true, looking = false;
+        QString agentName, sessionId, error;
+    };
+    Line *line(const QString &id);
+    const Line *line(const QString &id) const;
+    QString repoOf(const Line &line) const;
+    QString agentOf(const Line &line) const;
+    QString hostOf(const Line &line) const;
+    QString branchOf(const Line &line) const;
+    QVariantMap useOf(const Line &line) const;
+    QString statusOf(const Line &line) const;
+    QString errorOf(const Line &line) const;
+    QStringList open() const;
+    bool ready(const Line &line) const;
+    void ask();
+    void launch(const QStringList &ids);
+    QVariantMap theTemplate() const;
+
+    RpcFunction m_rpc;
+    World m_world;
+    TemplatesController *m_templates;
+    QList<Line> m_lines;
+    QString m_template;
+    QVariantMap m_values;
+    QHash<QString, QString> m_repos, m_suggested, m_agents, m_hosts, m_branches;
+    QStringList m_toAsk;
+    QSet<QString> m_starting;
+    int m_asking = 0, m_plan = 0;
+};
+
+} // namespace sy

@@ -4,6 +4,7 @@
 #include <QTextDocument>
 #include <QtTest>
 
+#include "models/itemactions.h"
 #include "app/appcontroller.h"
 #include "app/viewstate.h"
 #include "client/links.h"
@@ -1492,6 +1493,180 @@ private slots:
         QVERIFY(old.controller.loadErrors().isEmpty());
     }
 
+
+    void aChangeIsSentOnceAndWhatWasTypedSurvives()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QJsonObject detail = env.daemon.inbox["i1"].detail;
+        QJsonArray actions = detail.value("actions").toArray();
+        actions << QJsonObject{{"id", "log"}, {"label", "Log time"}, {"input", "duration"}}
+                << QJsonObject{{"id", "watch"}, {"label", "Watch & follow"}, {"input", "none"}};
+        detail.insert("actions", actions);
+        env.daemon.inbox["i1"].detail = detail;
+        InboxReader *reader = env.controller.reader();
+        ItemActions *items = env.controller.itemActions();
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 0);
+        reader->open("i1");
+        QTRY_VERIFY(!reader->item().value("actions").toList().isEmpty());
+        QStringList offered;
+        for (const auto &a : reader->item().value("actions").toList()) offered << a.toMap().value("id").toString() + ':' + a.toMap().value("label").toString();
+        // An input this app does not know is left out; "&" from outside makes no shortcut.
+        QCOMPARE(offered, QStringList({"status:Status", "assign:Assign", "comment:Comment", "watch:Watch \uFF06 follow"}));
+
+        items->setDraft("i1", "Found it: the gateway & the limit");
+        env.daemon.actDeferred = true;
+        items->act("i1", "comment");
+        items->act("i1", "comment"); // the second click of a double click
+        QTRY_COMPARE(env.daemon.acts.size(), 1);
+        QCOMPARE(env.daemon.acts[0].value("value").toString(), QString("Found it: the gateway & the limit"));
+        QCOMPARE(items->busy("i1"), QString("comment"));
+        reader->open("i2");
+        QCOMPARE(items->draft("i2"), QString());
+        reader->open("i1");
+        const int opens = env.daemon.opens;
+        QVERIFY(env.server.release("inbox.act", FakeReply::error(-32012, "Jira did not answer. Look at the ticket before you try again.")));
+        QTRY_COMPARE(items->error("i1"), QString("Jira did not answer. Look at the ticket before you try again."));
+        QCOMPARE(items->draft("i1"), QString("Found it: the gateway & the limit"));
+        QCOMPARE(items->busy("i1"), QString());
+        QTRY_VERIFY(env.daemon.opens > opens); // read again, never sent again
+        QCOMPARE(env.daemon.acts.size(), 1);
+
+        env.daemon.actDeferred = false;
+        items->act("i1", "comment");
+        QTRY_COMPARE(items->draft("i1"), QString());
+        QCOMPARE(items->error("i1"), QString());
+        items->act("i1", "status", "31");
+        QTRY_COMPARE(reader->item().value("status").toString(), QString("In Review"));
+        QCOMPARE(env.daemon.acts.last().value("value").toString(), QString("31"));
+
+        // A draft never takes the place of what was typed.
+        items->setDraft("i1", "Mine.");
+        items->draftComment("i1");
+        QTRY_COMPARE(items->draft("i1"), "Mine.\n\n" + env.daemon.draftedComment);
+        QCOMPARE(env.daemon.acts.size(), 3);
+    }
+
+    void templateEditsStayUntilSavedAndADeletedOneComesBackInItsPlace()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        auto ids = [&] { QStringList out; for (const auto &r : t->rows()) out << r.toMap().value("key").toString(); return out; };
+
+        t->edit("t1", "name", "Fix a bug");
+        t->edit("t1", "base_branch", "");
+        QVERIFY(t->isUnsaved("t1"));
+        QVERIFY(!t->get("t1").contains("base_branch"));
+        t->reload(); // as after templates_changed: the draft stays
+        QTest::qWait(100);
+        QCOMPARE(t->get("t1").value("name").toString(), QString("Fix a bug"));
+        const QString added = t->add({});
+        t->save(added); // no name: Core refuses, and it stays to be written
+        QTRY_VERIFY(!t->problem().isEmpty());
+        QVERIFY(t->isUnsaved(added));
+        t->edit(added, "name", "New one");
+        t->save(added);
+        QTRY_COMPARE(t->list().size(), 3);
+        QVERIFY(!t->isUnsaved(t->selection()));
+
+        t->remove("t1");
+        QTRY_COMPARE(t->list().size(), 2);
+        QCOMPARE(t->deletedName(), QString("Fix a ticket"));
+        t->undoDelete();
+        QTRY_COMPARE(ids().value(0), QString("t1"));
+        t->move(0, 1);
+        QTRY_COMPARE(env.daemon.templates.value(1).value("id").toString(), QString("t1"));
+
+        // Import adds what is not there and changes nothing that is.
+        const QString file = env.dir.filePath("templates.json");
+        t->exportFile(QUrl::fromLocalFile(file));
+        env.daemon.templates[0].insert("name", "Changed here");
+        t->reload();
+        QTRY_COMPARE(t->list().value(0).toMap().value("name").toString(), QString("Changed here"));
+        const int before = int(t->list().size());
+        t->importFile(QUrl::fromLocalFile(file));
+        QTRY_COMPARE(t->list().size(), before + 1);
+        QCOMPARE(t->list().value(0).toMap().value("name").toString(), QString("Changed here"));
+        QTRY_VERIFY(t->report().startsWith("1 template added"));
+    }
+
+    void anOlderCoreOffersNoTemplates()
+    {
+        Env env;
+        env.daemon.templatesMethod = false;
+        QVERIFY(env.connected());
+        QTest::qWait(100);
+        QVERIFY(!env.controller.templates()->supported());
+    }
+
+    void severalTicketsStartTogetherAndOneThatFailsStaysWithItsReason()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        env.daemon.suggestDeferred = true;
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        StartPlan *plan = env.controller.startPlan();
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        // i1 has an agent already: shown, and left out.
+        plan->begin({"i1", "i2", "i3", "i4"});
+        auto field = [&](const char *id, const char *name) {
+            for (const auto &l : plan->lines())
+                if (l.toMap().value("id") == id) return l.toMap().value(name);
+            return QVariant();
+        };
+        QCOMPARE(plan->lines().size(), 4);
+        QCOMPARE(field("i1", "included").toBool(), false);
+        QCOMPARE(field("i1", "agentName").toString(), QString("DO-4631 DocDB migration"));
+        // Two suggestions at a time.
+        QTRY_COMPARE(env.daemon.suggestAsked.size(), 2);
+        plan->setRepo("i2", "/home/sam/IdeaProjects/infra");
+        QVERIFY(env.server.release("workspace.suggest", FakeReply::ok(QJsonObject{{"primary", QJsonObject{{"path", "/elsewhere"}, {"name", "x"}}},
+                                                                                    {"confidence", "high"}, {"method", "link"}})));
+        QTest::qWait(100);
+        QCOMPARE(field("i2", "repo").toString(), QString("/home/sam/IdeaProjects/infra")); // chosen by hand stays
+        QCOMPARE(field("i3", "branch").toString(), QString("find-why-the-jenkins-agent-image-is-flak")); // no Slack id
+        plan->setRepo("i3", "/home/sam/IdeaProjects/infra");
+        plan->setRepo("i4", "/home/sam/IdeaProjects/infra");
+        QVERIFY(plan->canStart());
+        QCOMPARE(plan->startCount(), 3);
+        env.daemon.createFailures = {"i3"};
+        const QString shownBefore = env.controller.selectedAgentId();
+        plan->start();
+        plan->start(); // a double click
+        QTRY_COMPARE(env.daemon.creates.size(), 3);
+        QTRY_COMPARE(field("i3", "status").toString(), QString("failed"));
+        QCOMPARE(field("i3", "error").toString(), QString("the branch is checked out somewhere else"));
+        QTRY_COMPARE(field("i2", "status").toString(), QString("started"));
+        QCOMPARE(env.controller.selectedAgentId(), shownBefore); // the owner stays on the sheet
+        QVERIFY(!plan->done());
+        env.daemon.createFailures.clear();
+        plan->retry("i3");
+        QTRY_COMPARE(field("i3", "status").toString(), QString("started"));
+        QCOMPARE(env.daemon.creates.size(), 4);
+        QVERIFY(plan->done());
+
+        // One template for all, with its blank typed once and each ticket's own words.
+        plan->begin({"i2", "i4"});
+        QCOMPARE(field("i2", "included").toBool(), false); // has an agent now
+        plan->setIncluded("i2", true);
+        plan->setIncluded("i4", true);
+        plan->useTemplate("t1");
+        QCOMPARE(plan->blanks(), QStringList{"area"});
+        QVERIFY(!plan->canStart());
+        plan->setValue("area", "modules");
+        QVERIFY(plan->canStart());
+        env.daemon.creates.clear();
+        plan->start();
+        QTRY_COMPARE(env.daemon.creates.size(), 2);
+        QVERIFY(env.daemon.creates[0].value("first_prompt").toString().startsWith("Fix infra#812: Review: add EKS node group autoscaling"));
+        QCOMPARE(env.daemon.creates[0].value("workspace").toObject().value("branch").toString(), QString("fix/infra-812-review-add-eks-node-group-autoscaling"));
+    }
 
     void noInternalSlackIdIsShownForAnItemOrItsAgent()
     {

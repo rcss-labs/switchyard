@@ -12,7 +12,7 @@ QQC2.Popup {
     property bool took: false
     readonly property var settingsPages: [
         { id: "general", label: "General" }, { id: "sources", label: "Sources" }, { id: "agents", label: "Agents" },
-        { id: "credentials", label: "Credentials" }, { id: "hosts", label: "Hosts" }, { id: "finish", label: "Finish defaults" },
+        { id: "credentials", label: "Credentials" }, { id: "hosts", label: "Hosts" }, { id: "finish", label: "Finish defaults" }, { id: "templates", label: "Templates" },
         { id: "obsidian", label: "Obsidian export" }]
 
     function update() {

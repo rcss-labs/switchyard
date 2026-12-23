@@ -4,6 +4,7 @@
 #include <QElapsedTimer>
 
 #include "models/jump.h"
+#include "models/templates.h"
 #include "models/listmodels.h"
 
 using namespace sy;
@@ -253,6 +254,28 @@ private slots:
         timer.start();
         QCOMPARE(jumpMatches(many, "agent").size(), 6);
         QVERIFY(timer.elapsed() < 100);
+    }
+
+
+    void blanksAreTheTemplatesOwnAndFilledInOnePass()
+    {
+        const QString text = "Fix {ticket} in {area}: {title}. Keep {x:y}, {} and {{ticket}}.\n\u05ea\u05e7\u05df \u05d0\u05ea {\u05d0\u05d6\u05d5\u05e8}";
+        QCOMPARE(blanksIn(text), QStringList({"ticket", "area", "title", QString("\u05d0\u05d6\u05d5\u05e8")}));
+        const QString filled = fillBlanks(text, {{"ticket", "DO-1"}, {"title", "Use {area} here"}});
+        // Braces that came with a value stay as they are; a blank without a value too.
+        QCOMPARE(filled, QString("Fix DO-1 in {area}: Use {area} here. Keep {x:y}, {} and {DO-1}.\n\u05ea\u05e7\u05df \u05d0\u05ea {\u05d0\u05d6\u05d5\u05e8}"));
+
+        const QVariantMap item{{"source", "jira"}, {"externalId", "DO-1"}, {"title", "NAT: ports & limits!"}, {"url", "https://x/browse/DO-1"}, {"body", "Text {ticket}"}};
+        const QVariantMap values = itemValues(item);
+        QCOMPARE(values.value("description").toString(), QString("Text {ticket}"));
+        QVERIFY(!values.contains("pull request"));
+        QCOMPARE(branchFrom("fix/{ticket}-{title}", values), QString("fix/DO-1-nat-ports-limits"));
+        QCOMPARE(branchFrom("fix/{nothing}", values), QString("fix"));
+        QCOMPARE(branchFrom("{nothing}", values), QString());
+        // A Slack message's number is internal: it fills nothing.
+        QVERIFY(!itemValues({{"source", "slack"}, {"externalId", "C1/2"}, {"title", "t"}}).contains("ticket"));
+        QCOMPARE(itemValues({{"source", "github"}, {"externalId", "a#1"}, {"url", "https://github.com/a/b/pull/1"}}).value("pull request").toString(),
+                 QString("https://github.com/a/b/pull/1"));
     }
 
 };

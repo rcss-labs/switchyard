@@ -1,0 +1,168 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+/// "Start N agents": a line per ticket, one template for all, each line with its own result (app.startPlan).
+SyDialog {
+    id: sheet
+    objectName: "startSheet"
+    readonly property var plan: app.startPlan
+    title: plan.done ? "Started" : plan.startCount === 1 ? "Start 1 agent" : "Start " + plan.startCount + " agents"
+    preferredWidth: Kirigami.Units.gridUnit * 46
+    function start(items) { plan.begin(items); template.currentIndex = 0; open() }
+    onClosed: plan.end()
+    // Kirigami.Dialog binds the scrolled height to itself, so content that is filled after start stays at no height.
+    preferredHeight: body.implicitHeight + (header ? header.height : 0) + (footer ? footer.height : 0) + topPadding + bottomPadding
+    Binding {
+        target: sheet.contentItem.contentItem
+        property: "contentHeight"
+        value: body.implicitHeight + sheet.contentItem.topPadding + sheet.contentItem.bottomPadding
+    }
+
+    ColumnLayout {
+        id: body
+        spacing: Kirigami.Units.largeSpacing
+        RowLayout {
+            visible: app.templates.supported && app.templates.list.length > 0
+            QQC2.Label { text: "Template:" }
+            QQC2.ComboBox {
+                id: template
+                objectName: "startTemplate"
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 18
+                textRole: "name"
+                valueRole: "key"
+                model: [{ key: "", name: "None" }].concat(app.templates.list)
+                onActivated: sheet.plan.useTemplate(currentValue)
+            }
+        }
+        Repeater {
+            // By name only, so that typing does not rebuild the fields.
+            model: sheet.plan.blanks.join("\n").split("\n").filter(b => b !== "")
+            RowLayout {
+                id: blank
+                required property string modelData
+                QQC2.Label { textFormat: Text.PlainText; text: blank.modelData + ":" }
+                QQC2.TextField {
+                    objectName: "startBlank_" + blank.modelData
+                    Layout.fillWidth: true
+                    Accessible.name: blank.modelData
+                    onTextChanged: sheet.plan.setValue(blank.modelData, text)
+                }
+            }
+        }
+        Repeater {
+            // By count, so that a line keeps its fields while it changes.
+            model: sheet.plan.lines.length
+            Rectangle {
+                id: card
+                required property int index
+                readonly property var line: sheet.plan.lines[index] || ({})
+                readonly property bool fixed: line.status === "starting" || line.status === "started"
+                objectName: "startLine_" + line.id
+                Layout.fillWidth: true
+                implicitHeight: column.implicitHeight + Kirigami.Units.largeSpacing * 2
+                radius: Kirigami.Units.cornerRadius
+                color: Qt.alpha(Kirigami.Theme.textColor, 0.045)
+
+                function show(field, text) { if (field.text !== text) field.text = text }
+                function fill() {
+                    if (!line.id) return
+                    if (repo.editText !== line.repo) repo.editText = line.repo
+                    if (!branch.activeFocus) { show(branch, line.branch); branch.cursorPosition = 0 } // the start of a long name, not its end
+                    agent.currentIndex = line.agent === "codex" ? 1 : 0
+                    host.currentIndex = Math.max(0, host.model.indexOf(line.host))
+                }
+                onLineChanged: fill()
+                Component.onCompleted: fill()
+
+                ColumnLayout {
+                    id: column
+                    x: Kirigami.Units.largeSpacing
+                    y: Kirigami.Units.largeSpacing
+                    width: parent.width - Kirigami.Units.largeSpacing * 2
+                    spacing: Kirigami.Units.smallSpacing
+                    RowLayout {
+                        Layout.fillWidth: true
+                        QQC2.CheckBox {
+                            objectName: "startInclude_" + card.line.id
+                            checked: card.line.included === true
+                            enabled: !card.fixed
+                            Accessible.name: "Start " + card.line.title
+                            onToggled: sheet.plan.setIncluded(card.line.id, checked)
+                        }
+                        QQC2.Label { textFormat: Text.PlainText; text: card.line.ticket || ""; font.family: "monospace"; opacity: 0.7 }
+                        QQC2.Label { Layout.fillWidth: true; textFormat: Text.PlainText; text: card.line.title || ""; font.bold: true; elide: Text.ElideRight }
+                        QQC2.Label {
+                            objectName: "startStatus_" + card.line.id
+                            textFormat: Text.PlainText
+                            text: card.line.status === "starting" ? "Starting\u2026" : card.line.status === "started" ? "Started"
+                                : card.line.status === "failed" ? "Failed" : card.line.looking ? "Finding the repository\u2026" : ""
+                            color: card.line.status === "started" ? Kirigami.Theme.positiveTextColor
+                                 : card.line.status === "failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
+                        }
+                    }
+                    QQC2.Label {
+                        visible: (card.line.agentName || "") !== "" && !card.line.included
+                        Layout.fillWidth: true
+                        wrapMode: Text.Wrap
+                        textFormat: Text.PlainText
+                        opacity: 0.7
+                        text: "\u201c" + card.line.agentName + "\u201d already works on this one."
+                    }
+                    RowLayout {
+                        visible: card.line.included === true
+                        enabled: !card.fixed
+                        Layout.fillWidth: true
+                        spacing: Kirigami.Units.smallSpacing
+                        QQC2.ComboBox {
+                            id: repo
+                            objectName: "startRepo_" + card.line.id
+                            visible: sheet.plan.needsRepo
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: Kirigami.Units.gridUnit * 14
+                            editable: true
+                            model: app.repos.map(r => r.path)
+                            Accessible.name: "Repository"
+                            onActivated: sheet.plan.setRepo(card.line.id, currentText)
+                            Connections { target: repo.contentItem; function onTextEdited() { sheet.plan.setRepo(card.line.id, repo.editText) } }
+                        }
+                        QQC2.TextField {
+                            id: branch
+                            objectName: "startBranch_" + card.line.id
+                            visible: sheet.plan.needsRepo
+                            Layout.fillWidth: true
+                            Layout.preferredWidth: Kirigami.Units.gridUnit * 12
+                            font.family: "monospace"
+                            Accessible.name: "Branch"
+                            onTextEdited: sheet.plan.setBranch(card.line.id, text)
+                        }
+                        QQC2.ComboBox { id: agent; model: ["Claude Code", "Codex"]; Accessible.name: "Agent"; onActivated: sheet.plan.setAgent(card.line.id, currentIndex === 1 ? "codex" : "claude") }
+                        QQC2.ComboBox { id: host; model: app.hostNames.concat(card.line.host && app.hostNames.indexOf(card.line.host) < 0 ? [card.line.host] : []); visible: count > 1; onModelChanged: card.fill(); Accessible.name: "Computer"; onActivated: sheet.plan.setHost(card.line.id, currentText) }
+                    }
+                    RowLayout {
+                        visible: card.line.status === "failed"
+                        Layout.fillWidth: true
+                        QQC2.Label {
+                            objectName: "startError_" + card.line.id
+                            Layout.fillWidth: true
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            text: card.line.error || ""
+                            color: Kirigami.Theme.negativeTextColor
+                        }
+                        QQC2.Button { objectName: "startRetry_" + card.line.id; text: "Try again"; icon.name: "view-refresh"; onClicked: sheet.plan.retry(card.line.id) }
+                    }
+                }
+            }
+        }
+    }
+
+    footer: DialogButtons {
+        objectName: "startButtons"
+        acceptText: sheet.plan.done ? "Close" : sheet.title
+        acceptEnabled: sheet.plan.done || sheet.plan.canStart
+        onRejected: sheet.close()
+        onAccepted: sheet.plan.done ? sheet.close() : sheet.plan.start()
+    }
+}

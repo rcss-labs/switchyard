@@ -1,0 +1,325 @@
+#include "models/startplan.h"
+
+#include <QRegularExpression>
+#include <algorithm>
+
+#include "models/listmodels.h"
+#include "models/templates.h"
+
+namespace sy {
+
+namespace {
+constexpr int kAsking = 2; // as many suggestions at a time as Core allows
+QString slug(const QString &text)
+{
+    static const QRegularExpression other(QStringLiteral("[^a-z0-9]+")), ends(QStringLiteral("^-+|-+$"));
+    return text.toLower().replace(other, QStringLiteral("-")).remove(ends).left(40);
+}
+} // namespace
+
+QString defaultBranch(const QString &source, const QString &externalId, const QString &title)
+{
+    // A Slack item's number is an internal id: its title alone names the branch.
+    if (source == "slack") return slug(title).isEmpty() ? QStringLiteral("slack") : slug(title);
+    static const QRegularExpression other(QStringLiteral("[^A-Za-z0-9._-]+"));
+    return QString(externalId).replace(other, QStringLiteral("-")) + '-' + slug(title);
+}
+
+StartPlan::StartPlan(RpcFunction rpc, World world, TemplatesController *templates, QObject *parent)
+    : QObject(parent), m_rpc(std::move(rpc)), m_world(std::move(world)), m_templates(templates) {}
+
+StartPlan::Line *StartPlan::line(const QString &id)
+{
+    for (Line &l : m_lines)
+        if (l.item.id == id) return &l;
+    return nullptr;
+}
+
+const StartPlan::Line *StartPlan::line(const QString &id) const { return const_cast<StartPlan *>(this)->line(id); }
+
+QVariantMap StartPlan::theTemplate() const { return m_template.isEmpty() ? QVariantMap() : m_templates->get(m_template); }
+
+bool StartPlan::needsRepo() const { return theTemplate().value("workspace", "worktree").toString() == "worktree"; }
+
+QString StartPlan::repoOf(const Line &l) const
+{
+    const QString id = l.item.id;
+    if (m_repos.contains(id)) return m_repos.value(id);
+    if (const QString path = theTemplate().value("repo_path").toString(); needsRepo() && !path.isEmpty()) return path;
+    if (m_suggested.contains(id)) return m_suggested.value(id);
+    const auto saved = m_world.repos();
+    return saved.size() == 1 ? saved.first().path : QString();
+}
+
+QString StartPlan::agentOf(const Line &l) const
+{
+    if (m_agents.contains(l.item.id)) return m_agents.value(l.item.id);
+    if (const QString agent = theTemplate().value("agent").toString(); !agent.isEmpty()) return agent;
+    const QString repo = repoOf(l);
+    for (const RepoConfig &r : m_world.repos())
+        if (r.path == repo) return toWire(r.defaultAgent);
+    return toWire(m_world.settings().defaultAgent);
+}
+
+QString StartPlan::hostOf(const Line &l) const
+{
+    if (m_hosts.contains(l.item.id)) return m_hosts.value(l.item.id);
+    const QString host = theTemplate().value("host").toString();
+    return host.isEmpty() ? QStringLiteral("local") : host;
+}
+
+QVariantMap StartPlan::useOf(const Line &l) const
+{
+    const QVariantMap item{{"source", toWire(l.item.source)}, {"externalId", l.item.externalId}, {"title", l.item.title},
+                           {"url", l.item.url}, {"body", l.item.body}};
+    return m_templates->use(theTemplate(), item, m_values);
+}
+
+QString StartPlan::branchOf(const Line &l) const
+{
+    if (m_branches.contains(l.item.id)) return m_branches.value(l.item.id);
+    if (!m_template.isEmpty())
+        if (const QString branch = useOf(l).value("branch").toString(); !branch.isEmpty()) return branch;
+    return defaultBranch(toWire(l.item.source), l.item.externalId, l.item.title);
+}
+
+QString StartPlan::errorOf(const Line &l) const
+{
+    if (!l.error.isEmpty()) return l.error;
+    if (l.sessionId.isEmpty()) return {};
+    const auto s = m_world.session(l.sessionId);
+    if (!s || s->state != SessionState::Failed) return {};
+    return s->failureReason.isEmpty() ? QStringLiteral("The agent could not be set up.") : s->failureReason;
+}
+
+QString StartPlan::statusOf(const Line &l) const
+{
+    if (m_starting.contains(l.item.id)) return QStringLiteral("starting");
+    if (!errorOf(l).isEmpty()) return QStringLiteral("failed");
+    return l.sessionId.isEmpty() ? QStringLiteral("waiting") : QStringLiteral("started");
+}
+
+QVariantList StartPlan::lines() const
+{
+    QVariantList out;
+    for (const Line &l : m_lines)
+        out << QVariantMap{{"id", l.item.id}, {"ticket", readableId(l.item)}, {"title", l.item.title}, {"agentName", l.agentName},
+                           {"included", l.included}, {"looking", l.looking}, {"repo", repoOf(l)}, {"agent", agentOf(l)},
+                           {"host", hostOf(l)}, {"branch", branchOf(l)}, {"status", statusOf(l)}, {"error", errorOf(l)}};
+    return out;
+}
+
+QStringList StartPlan::blanks() const
+{
+    QStringList out;
+    if (m_template.isEmpty()) return out;
+    for (const Line &l : m_lines) {
+        if (!l.included) continue;
+        for (const QString &name : useOf(l).value("blanks").toStringList())
+            if (!out.contains(name)) out << name;
+    }
+    return out;
+}
+
+QStringList StartPlan::open() const
+{
+    QStringList out;
+    for (const Line &l : m_lines) {
+        const QString status = statusOf(l);
+        if (l.included && (status == "waiting" || status == "failed")) out << l.item.id;
+    }
+    return out;
+}
+
+bool StartPlan::ready(const Line &l) const
+{
+    // One that was set up and failed is retried as it was.
+    if (!l.sessionId.isEmpty()) return true;
+    if (needsRepo() && (repoOf(l).trimmed().isEmpty() || branchOf(l).trimmed().isEmpty())) return false;
+    return m_template.isEmpty() || useOf(l).value("complete").toBool();
+}
+
+bool StartPlan::canStart() const
+{
+    const QStringList ids = open();
+    return !ids.isEmpty() && m_starting.isEmpty() && std::all_of(ids.begin(), ids.end(), [this](const QString &id) { return ready(*line(id)); });
+}
+
+bool StartPlan::done() const
+{
+    bool any = false;
+    for (const Line &l : m_lines) {
+        if (!l.included) continue;
+        if (statusOf(l) != "started") return false;
+        any = true;
+    }
+    return any;
+}
+
+void StartPlan::begin(const QStringList &items)
+{
+    ++m_plan;
+    m_lines.clear();
+    m_template.clear();
+    m_values.clear();
+    m_repos.clear(); m_suggested.clear(); m_agents.clear(); m_hosts.clear(); m_branches.clear();
+    m_toAsk.clear();
+    m_starting.clear();
+    m_asking = 0;
+    for (const QString &id : items) {
+        const auto item = m_world.item(id);
+        if (!item) continue;
+        Line l;
+        l.item = *item;
+        if (const auto s = item->sessionId.isEmpty() ? std::nullopt : m_world.session(item->sessionId)) {
+            l.agentName = s->name;
+            l.included = false;
+        }
+        m_lines << l;
+        if (l.included) m_toAsk << id;
+    }
+    ask();
+    emit changed();
+}
+
+void StartPlan::end()
+{
+    m_toAsk.clear();
+    for (Line &l : m_lines) l.looking = false;
+    emit changed();
+}
+
+void StartPlan::ask()
+{
+    while (m_asking < kAsking && !m_toAsk.isEmpty()) {
+        const QString id = m_toAsk.takeFirst();
+        Line *l = line(id);
+        if (!l || m_repos.contains(id) || !needsRepo() || !theTemplate().value("repo_path").toString().isEmpty() || hostOf(*l) != "local") continue;
+        l->looking = true;
+        ++m_asking;
+        m_rpc(QStringLiteral("workspace.suggest"), {{"source_item_id", id}, {"agent", agentOf(*l)}}, [this, id, plan = m_plan](const RpcResult &r) {
+            if (plan != m_plan) return;
+            --m_asking;
+            if (Line *l = line(id)) l->looking = false;
+            if (r.ok && !m_repos.contains(id)) {
+                const auto answer = WorkspaceSuggestion::fromJson(r.result.toObject());
+                const bool sure = answer.confidence == SuggestConfidence::High || answer.confidence == SuggestConfidence::Medium;
+                if (answer.primary && sure && answer.problem.isEmpty()) m_suggested.insert(id, answer.primary->path);
+            }
+            ask();
+            emit changed();
+        });
+    }
+}
+
+void StartPlan::useTemplate(const QString &key)
+{
+    m_template = key;
+    const QVariantMap t = theTemplate();
+    // The template is for all lines: what it names replaces what was chosen line by line.
+    if (!t.value("repo_path").toString().isEmpty()) m_repos.clear();
+    if (!t.value("agent").toString().isEmpty()) m_agents.clear();
+    if (!t.value("host").toString().isEmpty()) m_hosts.clear();
+    emit changed();
+}
+
+void StartPlan::setValue(const QString &blank, const QString &text)
+{
+    if (m_values.value(blank).toString() == text) return;
+    m_values.insert(blank, text);
+    emit changed();
+}
+
+void StartPlan::setRepo(const QString &item, const QString &path)
+{
+    Line *l = line(item);
+    // The same path as shown is a choice too: a late suggestion must not replace it.
+    if (!l || (m_repos.contains(item) && m_repos.value(item) == path)) return;
+    m_repos.insert(item, path);
+    l->error.clear();
+    emit changed();
+}
+
+void StartPlan::setAgent(const QString &item, const QString &agent) { m_agents.insert(item, agent); emit changed(); }
+void StartPlan::setHost(const QString &item, const QString &host) { m_hosts.insert(item, host); emit changed(); }
+
+void StartPlan::setBranch(const QString &item, const QString &branch)
+{
+    Line *l = line(item);
+    if (!l || branchOf(*l) == branch) return;
+    m_branches.insert(item, branch);
+    l->error.clear();
+    emit changed();
+}
+
+void StartPlan::setIncluded(const QString &item, bool on)
+{
+    Line *l = line(item);
+    if (!l || l->included == on) return;
+    l->included = on;
+    if (on && !m_suggested.contains(item)) {
+        m_toAsk << item;
+        ask();
+    }
+    emit changed();
+}
+
+void StartPlan::start()
+{
+    // A second click finds them starting and sends nothing.
+    if (canStart()) launch(open());
+}
+
+void StartPlan::retry(const QString &item)
+{
+    const Line *l = line(item);
+    if (l && open().contains(item) && ready(*l)) launch({item});
+}
+
+void StartPlan::launch(const QStringList &ids)
+{
+    for (const QString &id : ids) {
+        Line *l = line(id);
+        // A late suggestion must not change a line that was sent.
+        if (!m_repos.contains(id)) m_repos.insert(id, repoOf(*l));
+        const QString method = l->sessionId.isEmpty() ? QString::fromLatin1(method::SessionsCreate) : QString::fromLatin1(method::SessionsRetry);
+        QJsonObject params{{"id", l->sessionId}};
+        if (l->sessionId.isEmpty()) {
+            const QVariantMap t = theTemplate();
+            const QString repo = repoOf(*l), workspace = t.value("workspace", "worktree").toString();
+            CreateSessionRequest request;
+            request.name = l->item.title;
+            request.workspace = fromWire<WorkspaceKind>(workspace).value_or(WorkspaceKind::Worktree);
+            if (request.workspace == WorkspaceKind::Worktree) {
+                request.repoPath = repo.trimmed();
+                request.branch = branchOf(*l).trimmed();
+                request.baseBranch = t.value("base_branch").toString();
+                for (const RepoConfig &r : m_world.repos())
+                    if (request.baseBranch.isEmpty() && r.path == repo) request.baseBranch = r.defaultBaseBranch;
+            } else if (request.workspace == WorkspaceKind::Folder) {
+                request.folderPath = t.value("repo_path", repo).toString();
+            }
+            request.sourceItemId = id;
+            request.agent = agentOf(*l);
+            request.host = hostOf(*l);
+            if (!m_template.isEmpty()) request.firstPrompt = useOf(*l).value("message").toString();
+            const auto &remote = m_world.settings().remoteControl;
+            if (request.agent == "claude" && remote) request.remoteControl = t.value("remote_control", *remote).toBool();
+            params = request.toJson();
+        }
+        l->error.clear();
+        m_starting.insert(id);
+        m_rpc(method, params, [this, id, plan = m_plan](const RpcResult &r) {
+            if (plan != m_plan) return;
+            m_starting.remove(id);
+            if (Line *l = line(id)) {
+                if (r.ok) l->sessionId = r.result.toObject().value("id").toString();
+                else l->error = r.sent ? QStringLiteral("Not sure whether it started. Look at the agents before you try again.") : r.errorMessage;
+            }
+            emit changed();
+        });
+    }
+    emit changed();
+}
+
+} // namespace sy

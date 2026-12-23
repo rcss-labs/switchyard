@@ -4012,6 +4012,162 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+
+    // ---- changing an item from the Inbox (0.1.10, section 9) ----
+
+    void aCommentStaysWithItsItemAndIsSentByOneClick()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        // As a choice in the list, so that the list does not take the item away again.
+        auto choose = [&](const QString &id) {
+            QMetaObject::invokeMethod(s.mainView(), "jumpTo", Q_ARG(QVariant, QVariant(QVariantMap{{"kind", "item"}, {"id", id}})));
+        };
+        choose("i1");
+        QQuickItem *text = s.itemNamed("itemText");
+        QTRY_VERIFY(shown(s, "itemText") && shown(s, "itemAction_status") && shown(s, "itemAction_assign"));
+        text->setProperty("text", "Found it.");
+        choose("i2");
+        QTRY_VERIFY(shown(s, "itemAction_approve"));
+        QCOMPARE(text->property("text").toString(), QString());
+        choose("i1");
+        QTRY_COMPARE(text->property("text").toString(), QString("Found it."));
+        s.daemon.actDeferred = true;
+        QTRY_VERIFY(shown(s, "itemAction_comment"));
+        click(s, "itemAction_comment");
+        QTRY_VERIFY(shown(s, "itemSaving"));
+        QVERIFY(!s.itemNamed("itemAction_comment")->isEnabled());
+        QTRY_COMPARE(s.daemon.acts.size(), 1);
+        QVERIFY(s.server.release("inbox.act", FakeReply::error(-32011, "Jira refuses: you may not comment here.")));
+        QTRY_VERIFY(shown(s, "itemActionError"));
+        QCOMPARE(text->property("text").toString(), QString("Found it."));
+        // A blocked one is shown with why.
+        choose("i3");
+        QTRY_VERIFY(shown(s, "itemBlocked"));
+        QVERIFY(!s.itemNamed("itemAction_reply")->isEnabled());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+
+    // ---- templates (0.1.10, section 12) ----
+
+    void aTemplateFillsTheFormAndStartWaitsForItsBlanks()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        s.daemon.templates[1].insert("host", "gone-box"); // a computer that is not there any more
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        // From a ticket: its values are filled by themselves.
+        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, s.controller.inboxItem("i1")));
+        QTRY_VERIFY(shown(s, "templateCard_t1"));
+        s.settle(700); // the sheet slides in
+        click(s, "templateCard_t1");
+        QTRY_VERIFY(shown(s, "blank_area"));
+        QVERIFY(!s.itemNamed("blank_ticket"));
+        auto accept = [&] { return s.itemNamed("sheetButtons")->property("acceptEnabled").toBool(); };
+        QVERIFY(!accept());
+        s.itemNamed("blank_area")->setProperty("text", "modules/network {title}");
+        QTRY_VERIFY(accept());
+        auto *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet");
+        QVERIFY(sheet);
+        const QVariantMap request = [&] { QVariant out; QMetaObject::invokeMethod(sheet, "request", Q_RETURN_ARG(QVariant, out)); return out.toMap(); }();
+        QCOMPARE(request.value("branch").toString(), QString("fix/DO-4631-move-dev-mongo-to-documentdb"));
+        QVERIFY(request.value("firstPrompt").toString().startsWith("Fix DO-4631: Move dev Mongo to DocumentDB"));
+        QVERIFY(request.value("firstPrompt").toString().contains("Start in modules/network {title}."));
+        QCOMPARE(request.value("sourceItemId").toString(), QString("i1"));
+        QCOMPARE(request.value("repoPath").toString(), QString("/home/sam/IdeaProjects/infra"));
+        // A template keeps naming its computer, so that the start fails instead of running here.
+        click(s, "templateCard_t2");
+        QVariant gone;
+        QMetaObject::invokeMethod(sheet, "request", Q_RETURN_ARG(QVariant, gone));
+        QCOMPARE(gone.toMap().value("host").toString(), QString("gone-box"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anAgentIsSavedAsATemplateAfterALookAtIt()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        s.controller.templates()->fromSession("s1");
+        auto *dialog = s.window->quickWidget()->rootObject()->findChild<QObject *>("templateDialog");
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        s.settle(700);
+        QVERIFY(dialog->property("height").toReal() > 500); // every field, not only the title and the buttons
+        s.shot("save-as-template");
+        QCOMPARE(s.daemon.templates.size(), 2); // nothing is saved by looking
+        click(s, "templateDialogButtonsAccept");
+        QTRY_COMPARE(s.daemon.templates.size(), 3);
+        QTRY_VERIFY(!dialog->property("opened").toBool());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anUnsavedTemplateEditSurvivesLeavingSettings()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, "templates"));
+        QTRY_VERIFY(shown(s, "templateRow_t1"));
+        click(s, "templateRow_t1");
+        QTRY_COMPARE(s.itemNamed("templateName")->property("text").toString(), QString("Fix a ticket"));
+        s.itemNamed("templateName")->setProperty("text", "Fix it");
+        s.openInbox();
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, "templates"));
+        QTRY_COMPARE(s.itemNamed("templateName")->property("text").toString(), QString("Fix it"));
+        QTRY_VERIFY(shown(s, "templateSave") && s.itemNamed("templateSave")->isEnabled());
+        click(s, "templateSave");
+        QTRY_COMPARE(s.daemon.templates.value(0).value("name").toString(), QString("Fix it"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+
+    // ---- several tickets at once (0.1.10, section 11) ----
+
+    void pickedTicketsStartFromOneSheetAndOneThatFailsSaysWhy()
+    {
+        Harness s;
+        s.daemon.createFailures = {"i3"};
+        s.daemon.seedDemo();
+        s.daemon.seedProjects();
+        s.daemon.seedTemplates();
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "inboxRow_i2") && shown(s, "inboxRow_i3"));
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+        auto ctrlClick = [&](const char *row) {
+            QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::ControlModifier, sceneRect(s.itemNamed(row)).center());
+            s.settle(300);
+        };
+        ctrlClick("inboxRow_i2");
+        ctrlClick("inboxRow_i3");
+        QTRY_VERIFY(shown(s, "inboxSelected"));
+        // Space takes a row out and puts it back.
+        s.itemNamed("inboxRow_i3")->forceActiveFocus();
+        const int picked = s.itemNamed("inboxSelectedCount")->property("text").toString().section(' ', 0, 0).toInt();
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Space);
+        QTRY_COMPARE(s.itemNamed("inboxSelectedCount")->property("text").toString(), QString("%1 selected").arg(picked - 1));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Space);
+        QTRY_COMPARE(s.itemNamed("inboxSelectedCount")->property("text").toString(), QString("%1 selected").arg(picked));
+        click(s, "startSeveral");
+        s.settle(700); // the sheet slides in
+        QTRY_VERIFY(shown(s, "startLine_i2") && shown(s, "startLine_i3"));
+        // The lines are inside the sheet, not drawn over what is behind it.
+        QTRY_VERIFY(s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet")->property("height").toReal() > 250);
+        QTRY_VERIFY(s.itemNamed("startButtons")->property("acceptEnabled").toBool());
+        click(s, "startButtonsAccept");
+        QTRY_VERIFY(shown(s, "startError_i3"));
+        QCOMPARE(s.itemNamed("startError_i3")->property("text").toString(), QString("the branch is checked out somewhere else"));
+        QTRY_COMPARE(s.itemNamed("startStatus_i2")->property("text").toString(), QString("Started"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
 };
 
 int main(int argc, char **argv)
