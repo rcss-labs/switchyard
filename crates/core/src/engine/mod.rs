@@ -16,6 +16,7 @@ mod limits;
 mod machine;
 mod monitor;
 mod oldtmux;
+mod own_file;
 mod procs;
 mod programs;
 mod progress;

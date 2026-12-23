@@ -577,3 +577,20 @@ async fn a_limit_with_no_known_reset_is_said_again_another_day() {
     let said = notices(&mut said, "limit_reached", 2).await;
     assert_eq!(said.len(), 2, "{said:?}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_removed_agent_is_forgotten_and_the_file_is_the_owners_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = rig().await;
+    let (id, _app, yard, _) = stopped(&mut rig).await;
+    let file = rig.cfg.data_dir.join("limits.json");
+    let kept = || std::fs::read_to_string(&file).unwrap();
+    assert!(kept().contains(&id));
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    yard.close_terminal();
+    yard.ended().await;
+    rig.ok("sessions.discard", json!({"id": id})).await;
+    rig.ok("sessions.remove", json!({"ids": [id]})).await;
+    assert!(!kept().contains(&id), "{}", kept());
+}

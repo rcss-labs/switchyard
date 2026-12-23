@@ -70,10 +70,7 @@ pub(super) struct Collisions {
 impl Collisions {
     pub(super) fn load(data_dir: &Path) -> Self {
         let file = data_dir.join("collisions.json");
-        let kept = std::fs::read(&file)
-            .ok()
-            .and_then(|text| serde_json::from_slice(&text).ok())
-            .unwrap_or_default();
+        let kept = super::own_file::read(&file);
         Self {
             file,
             state: Mutex::default(),
@@ -89,9 +86,24 @@ impl Collisions {
     }
 
     fn save(&self, kept: &Kept) -> std::io::Result<()> {
-        let new = self.file.with_extension("json.new");
-        std::fs::write(&new, serde_json::to_vec(kept)?)?;
-        std::fs::rename(&new, &self.file)
+        super::own_file::write(&self.file, &serde_json::to_vec(kept)?)
+    }
+
+    /// An agent that was removed.
+    pub(super) fn forget(&self, id: &str) {
+        self.state.lock().unwrap().agents.remove(id);
+        let mut kept = self.kept.lock().unwrap();
+        let before = kept.clone();
+        kept.pairs.retain(|_, agents| {
+            agents.remove(id);
+            !agents.is_empty()
+        });
+        kept.told.retain(|told| !told.contains(id));
+        if *kept != before {
+            if let Err(e) = self.save(&kept) {
+                tracing::warn!("collisions.json not saved: {e}");
+            }
+        }
     }
 
     fn count(&self, session: &str) -> u32 {
@@ -119,10 +131,20 @@ fn generated(path: &str) -> bool {
     GENERATED.contains(&name) || name.ends_with(".lock") || name.ends_with(".snap")
 }
 
+/// The replaced lines of the start as git merges them: where lines were only added after line n,
+/// nothing is replaced, `[n + 1, n]`.
+fn hunks(file: &ChangedFile) -> impl Iterator<Item = [u32; 2]> + '_ {
+    file.ranges
+        .iter()
+        .map(|range| match file.inserted.contains(&range[0]) {
+            true if range[0] == range[1] => [range[0] + 1, range[1]],
+            _ => *range,
+        })
+}
+
 /// Git cannot merge changes that overlap or touch.
-fn touch(a: &[[u32; 2]], b: &[[u32; 2]]) -> bool {
-    a.iter()
-        .any(|x| b.iter().any(|y| x[0] <= y[1] + 1 && y[0] <= x[1] + 1))
+fn touch(a: &ChangedFile, b: &ChangedFile) -> bool {
+    hunks(a).any(|x| hunks(b).any(|y| x[0] <= y[1] + 1 && y[0] <= x[1] + 1))
 }
 
 fn compare(
@@ -141,7 +163,7 @@ fn compare(
             return CollisionLines::Unknown;
         }
     }
-    match touch(&a.1.ranges, &b.1.ranges) {
+    match touch(a.1, b.1) {
         true => CollisionLines::Collide,
         false => CollisionLines::Apart,
     }
@@ -331,8 +353,11 @@ impl Engine {
                     agent.changes = None;
                     agent.note = Some("too much is changed to compare".into());
                 }
-                // What was read before stays.
-                Err(e) => agent.note = Some(e.0),
+                // What was read before stays, and it is read again.
+                Err(e) => {
+                    agent.note = Some(e.0);
+                    agent.wrote_at = agent.wrote_at.or(wrote);
+                }
             }
         }
         let starts: BTreeMap<String, String> = {

@@ -1,7 +1,7 @@
 //! The limits of the plan, as Codex writes them into its logs on this computer. Only figures
 //! leave the computer, never what was said.
 
-use crate::usage::{collect_rollouts, find_transcript, rollouts_of};
+use crate::usage::{collect_rollouts, find_transcript, is_of, rollouts_of};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
@@ -59,12 +59,13 @@ pub fn read(codex_home: &Path, agents: &[(String, String)]) -> LimitsRead {
     let mut read = LimitsRead::default();
     let mut logs: Vec<PathBuf> = Vec::new();
     collect_rollouts(&codex_home.join("sessions"), 0, &mut logs);
+    // The newest first; the tree is walked once, however many agents there are.
     logs.sort_by_cached_key(|path| std::cmp::Reverse(written(path)));
+    let all = logs.clone();
     logs.truncate(NEWEST);
     for (session, conversation) in agents {
-        let mut own = rollouts_of(codex_home, conversation);
-        own.sort_by_cached_key(|path| written(path));
-        let Some(last) = own.pop() else { continue };
+        let own = all.iter().find(|log| is_of(log, conversation));
+        let Some(last) = own.cloned() else { continue };
         if let Some(at) = tail(&last).as_deref().and_then(codex_stopped_for_limit) {
             read.stopped.push((session.clone(), at));
         }

@@ -21,6 +21,9 @@ pub struct ChangedFile {
     pub path: String,
     /// Lines of the start, `[from, to]`. Lines added between two are those of the one before.
     pub ranges: Vec<[u32; 2]>,
+    /// Those of `ranges` after which lines were only added: nothing of them is replaced.
+    #[serde(default)]
+    pub inserted: Vec<u32>,
     /// New, deleted, renamed or binary.
     pub whole: bool,
 }
@@ -41,12 +44,12 @@ const PLAIN: [&str; 4] = [
 ];
 
 /// `@@ -a,b +c,d @@`: the lines of the start.
-fn replaced(header: &[u8]) -> Option<[u32; 2]> {
+fn replaced(header: &[u8]) -> Option<([u32; 2], bool)> {
     let old = header.strip_prefix(b"@@ -")?.split(|b| *b == b' ').next()?;
     let mut numbers = std::str::from_utf8(old).ok()?.split(',');
     let from: u32 = numbers.next()?.parse().ok()?;
     let count: u32 = numbers.next().map_or(Ok(1), str::parse).ok()?;
-    Some([from, from + count.saturating_sub(1)])
+    Some(([from, from + count.saturating_sub(1)], count == 0))
 }
 
 /// The output of `diff --raw -z -p`.
@@ -70,6 +73,7 @@ fn changed_files(out: &[u8]) -> Vec<ChangedFile> {
             files.push(ChangedFile {
                 path: text(path),
                 ranges: Vec::new(),
+                inserted: Vec::new(),
                 whole: renamed || matches!(status, Some(b'A' | b'D' | b'T')),
             });
         }
@@ -94,8 +98,11 @@ fn changed_files(out: &[u8]) -> Vec<ChangedFile> {
         for file in &mut files.0 {
             if line.starts_with(b"Binary files ") {
                 file.whole = true;
-            } else if let Some(range) = replaced(line) {
+            } else if let Some((range, only_added)) = replaced(line) {
                 file.ranges.push(range);
+                if only_added {
+                    file.inserted.push(range[0]);
+                }
             }
         }
     }
@@ -181,6 +188,7 @@ impl Git {
         files.extend(new.map(|e| ChangedFile {
             path: String::from_utf8_lossy(e.path).into_owned(),
             ranges: Vec::new(),
+            inserted: Vec::new(),
             whole: true,
         }));
         Ok((files.len() <= MAX_CHANGED_PATHS).then_some(Changes { start, files }))

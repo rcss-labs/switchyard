@@ -237,3 +237,76 @@ async fn quiet_for_a_pair_and_for_a_file() {
     let gone = json!({"id": "nothing", "scope": "undo"});
     assert_eq!(rig.err("collisions.quiet", gone).await.0, -32001);
 }
+
+/// A look that fails is made again, though the agent writes nothing more.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_look_is_made_again() {
+    let mut rig = rig().await;
+    let repo = repo(&rig);
+    let (a, a_tree) = agent(&mut rig, &repo, "one").await;
+    let (b, b_tree) = agent(&mut rig, &repo, "two").await;
+    for tree in [&a_tree, &b_tree] {
+        change(tree, "code.rs", 5);
+    }
+    // The base is not there for this look.
+    git(&repo, &["branch", "-m", "main", "away"]);
+    edited(&mut rig, &[&a, &b]).await;
+    for _ in 0..200 {
+        let notes = rig.ok("collisions.notes", Value::Null).await;
+        if notes.as_array().unwrap().len() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    git(&repo, &["branch", "-m", "away", "main"]);
+    later(&rig, 3);
+    cards(&mut rig, "a card", count(1)).await;
+}
+
+/// Git merges lines added after one line with a change of the line before it, not of the next.
+#[tokio::test(flavor = "multi_thread")]
+async fn added_lines_next_to_a_change_merge_as_git_merges_them() {
+    let mut rig = rig().await;
+    let repo = repo(&rig);
+    let (a, a_tree) = agent(&mut rig, &repo, "one").await;
+    let (b, b_tree) = agent(&mut rig, &repo, "two").await;
+    let code = a_tree.join("code.rs");
+    let text = std::fs::read_to_string(&code).unwrap();
+    std::fs::write(&code, text.replace("line 5\n", "line 5\nadded\n")).unwrap();
+    change(&b_tree, "code.rs", 4);
+    edited(&mut rig, &[&a, &b]).await;
+    let found = cards(&mut rig, "a card", count(1)).await;
+    assert_eq!(found[0]["lines"], "apart", "{found}");
+
+    change(&b_tree, "code.rs", 6);
+    edited(&mut rig, &[&b]).await;
+    cards(&mut rig, "colliding", |c| c[0]["lines"] == "collide").await;
+}
+
+/// A file that cannot be understood may hold the owner's choices: it is kept beside the new one.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_broken_file_is_not_written_over() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = rig().await;
+    let repo = repo(&rig);
+    let file = rig.cfg.data_dir.join("collisions.json");
+    rig.stop_core().await;
+    std::fs::write(&file, "{\"files\": [\"half").unwrap();
+    rig.start_core().await;
+    let (a, a_tree) = agent(&mut rig, &repo, "one").await;
+    let (b, b_tree) = agent(&mut rig, &repo, "two").await;
+    for tree in [&a_tree, &b_tree] {
+        change(tree, "code.rs", 5);
+    }
+    edited(&mut rig, &[&a, &b]).await;
+    let found = cards(&mut rig, "a card", count(1)).await;
+    let params = json!({"id": found[0]["id"], "scope": "file"});
+    rig.ok("collisions.quiet", params).await;
+    let aside = rig.cfg.data_dir.join("collisions.json.broken");
+    assert_eq!(
+        std::fs::read_to_string(aside).unwrap(),
+        "{\"files\": [\"half"
+    );
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}

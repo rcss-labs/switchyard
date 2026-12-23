@@ -1,0 +1,44 @@
+//! Core's own small files: written whole, for the owner alone, and never lost to a bad read.
+
+use std::io::{ErrorKind, Write};
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::{Path, PathBuf};
+
+fn beside(file: &Path, ending: &str) -> PathBuf {
+    let mut name = file.as_os_str().to_owned();
+    name.push(ending);
+    name.into()
+}
+
+/// What the file says. One that cannot be understood is moved aside, so that the next write does
+/// not go over what it held.
+pub(super) fn read<T: Default + serde::de::DeserializeOwned>(file: &Path) -> T {
+    let problem = match std::fs::read(file) {
+        Ok(text) => match serde_json::from_slice(&text) {
+            Ok(kept) => return kept,
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == ErrorKind::NotFound => return T::default(),
+        Err(e) => e.to_string(),
+    };
+    let aside = beside(file, ".broken");
+    tracing::warn!("{} is moved aside: {problem}", file.display());
+    if let Err(e) = std::fs::rename(file, &aside) {
+        tracing::warn!("{} is not moved: {e}", file.display());
+    }
+    T::default()
+}
+
+/// The whole file or none of it: a temporary name, then a rename.
+pub(super) fn write(file: &Path, text: &[u8]) -> std::io::Result<()> {
+    let new = beside(file, ".new");
+    let _ = std::fs::remove_file(&new);
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&new)?;
+    out.write_all(text)?;
+    out.sync_all()?;
+    std::fs::rename(&new, file)
+}

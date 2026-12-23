@@ -243,15 +243,29 @@ pub(super) struct LimitsWatch {
 impl LimitsWatch {
     pub(super) fn load(data_dir: &Path) -> Self {
         let file = data_dir.join("limits.json");
-        let state = std::fs::read(&file)
-            .ok()
-            .and_then(|text| serde_json::from_slice(&text).ok())
-            .unwrap_or_default();
+        let state = super::own_file::read(&file);
         Self {
             file,
             state: Mutex::new(state),
             passing: Mutex::default(),
         }
+    }
+
+    /// An agent that was removed.
+    pub(super) fn forget(&self, id: &str) {
+        {
+            let mut passing = self.passing.lock().unwrap();
+            passing.submitted.remove(id);
+            passing.sure.remove(id);
+            passing.passed.remove(id);
+            passing.resuming.remove(id);
+            passing.asked.retain(|_, asked| asked.session != id);
+        }
+        self.change(|state| {
+            state.stops.remove(id);
+            state.continued.remove(id);
+            state.seen.remove(id);
+        });
     }
 
     /// Changes what is kept, writes it, and has the apps told.
@@ -268,10 +282,7 @@ impl LimitsWatch {
         let mut passing = self.passing.lock().unwrap();
         // An agent's status line often says what is known already.
         if passing.saved != text {
-            let new = self.file.with_extension("json.new");
-            let saved =
-                std::fs::write(&new, &text).and_then(|()| std::fs::rename(&new, &self.file));
-            if let Err(e) = saved {
+            if let Err(e) = super::own_file::write(&self.file, &text) {
                 tracing::warn!("limits.json not saved: {e}");
             }
             passing.saved = text;
