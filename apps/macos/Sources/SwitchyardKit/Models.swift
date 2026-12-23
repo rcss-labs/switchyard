@@ -171,18 +171,21 @@ public struct SourceItem: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var changes: [String] = []
     public var sessionId: String?
     public var updatedAt: Date
+    /// The item laid out as at its source; nil until Core read it whole.
+    public var detail: ItemDetail?
 
     public init(id: String, source: SourceKind, externalId: String, url: String, title: String, body: String,
                 status: String, seen: Bool = false, dismissed: Bool = false, changes: [String] = [],
-                sessionId: String? = nil, updatedAt: Date = Date()) {
+                sessionId: String? = nil, updatedAt: Date = Date(), detail: ItemDetail? = nil) {
         self.id = id; self.source = source; self.externalId = externalId; self.url = url; self.title = title
         self.body = body; self.status = status; self.seen = seen; self.dismissed = dismissed
         self.changes = changes; self.sessionId = sessionId; self.updatedAt = updatedAt
+        self.detail = detail
     }
 
     enum CodingKeys: String, CodingKey {
         case id, source, externalId = "external_id", url, title, body, status, seen, dismissed
-        case changes, sessionId = "session_id", updatedAt = "updated_at"
+        case changes, sessionId = "session_id", updatedAt = "updated_at", detail
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -198,6 +201,8 @@ public struct SourceItem: Codable, Sendable, Equatable, Hashable, Identifiable {
         changes = try c.decodeIfPresent([String].self, forKey: .changes) ?? []
         sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        // A layout this app cannot read does not take the item out of the list.
+        detail = (try? c.decodeIfPresent(ItemDetail.self, forKey: .detail)) ?? nil
     }
 }
 
@@ -486,16 +491,6 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var jiraEmail = ""
     public var jiraJql = "assignee = currentUser() AND statusCategory != Done"
     public var slackTriggerEmoji = "robot_face"
-    /// 0 means no limit.
-    public var slackMentionDays: UInt32 = 7
-    public var slackMentions = true
-    public var slackSaved = true
-    public var slackReactions = true
-    /// The number field's text: digits only, never above 365.
-    public var slackMentionDaysText: String {
-        get { String(slackMentionDays) }
-        set { slackMentionDays = min(UInt32(newValue.filter { $0.isASCII && $0.isNumber }.prefix(9)) ?? 0, 365) }
-    }
     public var enabledSources: [SourceKind] = []
     public var defaultAgent: AgentKind = .claude
     public var scratchRoot = "~/switchyard/scratch"
@@ -515,7 +510,6 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
         case jiraJql = "jira_jql", slackTriggerEmoji = "slack_trigger_emoji", enabledSources = "enabled_sources"
-        case slackMentionDays = "slack_mention_days", slackMentions = "slack_mentions", slackSaved = "slack_saved", slackReactions = "slack_reactions"
         case defaultAgent = "default_agent"
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
         case obsidianExportDir = "obsidian_export_dir", checkForUpdates = "check_for_updates"
@@ -530,10 +524,6 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         jiraEmail = try c.decodeIfPresent(String.self, forKey: .jiraEmail) ?? def.jiraEmail
         jiraJql = try c.decodeIfPresent(String.self, forKey: .jiraJql) ?? def.jiraJql
         slackTriggerEmoji = try c.decodeIfPresent(String.self, forKey: .slackTriggerEmoji) ?? def.slackTriggerEmoji
-        slackMentionDays = try c.decodeIfPresent(UInt32.self, forKey: .slackMentionDays) ?? def.slackMentionDays
-        slackMentions = try c.decodeIfPresent(Bool.self, forKey: .slackMentions) ?? def.slackMentions
-        slackSaved = try c.decodeIfPresent(Bool.self, forKey: .slackSaved) ?? def.slackSaved
-        slackReactions = try c.decodeIfPresent(Bool.self, forKey: .slackReactions) ?? def.slackReactions
         enabledSources = try c.decodeIfPresent([SourceKind].self, forKey: .enabledSources) ?? def.enabledSources
         defaultAgent = try c.decodeIfPresent(AgentKind.self, forKey: .defaultAgent) ?? def.defaultAgent
         scratchRoot = try c.decodeIfPresent(String.self, forKey: .scratchRoot) ?? def.scratchRoot

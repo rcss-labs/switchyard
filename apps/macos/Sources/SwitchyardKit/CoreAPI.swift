@@ -167,6 +167,10 @@ extension CoreClient {
     }
     public func refreshInbox() async throws -> [String] { (try await call("inbox.refresh") as InboxRefreshResult).errors }
     public func markSeen(_ id: String) async throws -> SourceItem { try await call("inbox.mark_seen", params: idParams(id)) }
+    /// Marks it seen and reads it whole from its source. A Core without the method answers "method not found".
+    public func openItem(_ id: String) async throws -> OpenedItem { try await call("inbox.open", params: idParams(id)) }
+    /// Slack: reads the conversation again and has it summarized again. Answers at once.
+    public func digestItem(_ id: String) async throws -> SourceItem { try await call("inbox.digest", params: idParams(id)) }
     public func dismissItem(_ id: String) async throws -> SourceItem { try await call("inbox.dismiss", params: idParams(id)) }
     /// How many of them were not dismissed before. Unknown ids are skipped by Core.
     public func dismissItems(_ ids: [String]) async throws -> Int {

@@ -12,6 +12,12 @@ public final class FakeCoreState: @unchecked Sendable {
     public private(set) var dismissManyRequests: [[String]] = []
     /// When set, `inbox.dismiss_many` fails with this message.
     public var dismissManyFailure: String?
+    /// False: like a Core up to 0.1.8, which has neither `inbox.open` nor `inbox.digest`.
+    public var openSupported = true
+    /// When set for an item, `inbox.open` answers the stored item with this `detail_error`.
+    public var openProblems: [String: String] = [:]
+    /// How long the fake summary of a conversation takes.
+    public var digestDelay: Duration = .milliseconds(300)
     public private(set) var credentials: [CredentialBinding]
     public private(set) var savedSecrets: [String?] = []
     public var credentialFailure: String?
@@ -360,10 +366,20 @@ public final class FakeCoreState: @unchecked Sendable {
         case "inbox.list":
             var includeDismissed = false
             if case .bool(true)? = params["include_dismissed"] { includeDismissed = true }
-            return try enc(lock.withLock { inbox }.filter { includeDismissed || !$0.dismissed })
+            return try enc(lock.withLock { inbox }.filter { includeDismissed || !$0.dismissed }.map(listed))
+        case "inbox.open":
+            guard openSupported else { throw RPCFailure(-32601, "method not found: \(method)") }
+            let id = try str("id")
+            var item = try enc(try mutateItem(id) { $0.seen = true; $0.changes = [] })
+            if let problem = openProblems[id], case .object(var fields) = item {
+                fields["detail_error"] = .string(problem)
+                item = .object(fields)
+            }
+            return item
+        case "inbox.digest": return try enc(try summarizeAgain(try str("id")))
         case "inbox.refresh": return ["errors": []]
-        case "inbox.mark_seen": return try enc(try mutateItem(try str("id")) { $0.seen = true; $0.changes = [] })
-        case "inbox.dismiss": return try enc(try mutateItem(try str("id")) { $0.dismissed = true })
+        case "inbox.mark_seen": return try enc(listed(try mutateItem(try str("id")) { $0.seen = true; $0.changes = [] }))
+        case "inbox.dismiss": return try enc(listed(try mutateItem(try str("id")) { $0.dismissed = true }))
         case "inbox.dismiss_many":
             guard case .array(let values)? = params["ids"] else { throw RPCFailure(-32602, "ids is required") }
             return ["dismissed": .number(Double(try dismissMany(values.compactMap(\.stringValue))))]
@@ -375,7 +391,6 @@ public final class FakeCoreState: @unchecked Sendable {
             guard case .object(let stored) = try enc(old) else { throw RPCFailure(-32603, "settings") }
             let merged = JSONValue.object(connectEnabled ? stored.merging(sent) { $1 } : sent)
             let s = try CoreJSON.decoder.decode(CoreSettings.self, from: try CoreJSON.encoder.encode(merged))
-            guard s.slackMentionDays <= 365 else { throw RPCFailure(-32602, "slack_mention_days must be 0 to 365") }
             try checkProgramPath(.claude, s.claudePath, was: old.claudePath)
             try checkProgramPath(.codex, s.codexPath, was: old.codexPath)
             lock.withLock { settings = s; savedSettingsKeys.append(Array(sent.keys)) }
@@ -565,6 +580,11 @@ public final class FakeCoreState: @unchecked Sendable {
         emit?(.notice(kind: .waitingOnYou, title: session.name, body: text, sessionId: id))
     }
 
+    /// A change at the source, as a poll would bring it.
+    public func editInboxItem(_ id: String, _ change: (inout SourceItem) -> Void) {
+        _ = try? mutateItem(id, change)
+    }
+
     public func addInboxItem(_ item: SourceItem) {
         let unseen: UInt32 = lock.withLock {
             inbox.append(item)
@@ -583,6 +603,26 @@ public final class FakeCoreState: @unchecked Sendable {
         }
         if !ids.isEmpty { emit?(.inboxChanged(unseen: unseen)) }
         return count
+    }
+
+    /// The short form of an item: of its layout only what a row shows. A Core that cannot open sends none.
+    private func listed(_ item: SourceItem) -> SourceItem {
+        var short = item
+        short.detail = openSupported ? item.detail.map { ItemDetail(typeLabel: $0.typeLabel, chips: $0.chips, digest: $0.digest) } : nil
+        return short
+    }
+
+    private func summarizeAgain(_ id: String) throws -> SourceItem {
+        guard openSupported else { throw RPCFailure(-32601, "method not found: inbox.digest") }
+        guard lock.withLock({ inbox.first { $0.id == id }?.source == .slack }) else { throw RPCFailure(-32602, "only a Slack item is summarized") }
+        let working = try mutateItem(id) { $0.detail?.digest = Digest(.working) }
+        let delay = digestDelay
+        Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            let done = InboxSamples.slack(.ready, now: Date())
+            _ = try? self?.mutateItem(id) { $0.title = done.title; $0.body = done.body; $0.detail = done.detail }
+        }
+        return working
     }
 
     private func mutateItem(_ id: String, _ change: (inout SourceItem) -> Void) throws -> SourceItem {

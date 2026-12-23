@@ -13,30 +13,12 @@ import FakeCoreKit
         return (server, store)
     }
 
-    @Test func settingsFromAnOlderCoreShowEverySlackTypeForSevenDays() throws {
-        let s = try CoreJSON.decoder.decode(CoreSettings.self, from: Data("{}".utf8))
-        #expect(s.slackMentionDays == 7 && s.slackMentions && s.slackSaved && s.slackReactions)
-    }
-
-    @Test func theSlackSettingsGoToCoreAndBack() throws {
-        var s = CoreSettings()
-        s.slackMentionDays = 0; s.slackMentions = false; s.slackSaved = false; s.slackReactions = false
-        let json = try JSONValue(encoding: s)
-        #expect(json["slack_mention_days"] != nil && json["slack_mentions"] == .bool(false))
-        #expect(json["slack_saved"] == .bool(false) && json["slack_reactions"] == .bool(false))
-        #expect(try CoreJSON.decoder.decode(CoreSettings.self, from: CoreJSON.encoder.encode(s)) == s)
-    }
-
-    @Test func theDaysFieldTakesOnlyZeroTo365() {
-        var s = CoreSettings()
-        s.slackMentionDaysText = "30"
-        #expect(s.slackMentionDays == 30 && s.slackMentionDaysText == "30")
-        s.slackMentionDaysText = "4000"
-        #expect(s.slackMentionDays == 365)
-        s.slackMentionDaysText = "-12 days"
-        #expect(s.slackMentionDays == 12)
-        s.slackMentionDaysText = ""
-        #expect(s.slackMentionDays == 0)
+    @Test func theFourSlackSettingsOfAnOlderCoreAreNotSentBack() throws {
+        let old = Data(#"{"slack_trigger_emoji":"eyes","slack_mention_days":3,"slack_mentions":false,"slack_saved":true,"slack_reactions":true}"#.utf8)
+        let settings = try CoreJSON.decoder.decode(CoreSettings.self, from: old)
+        #expect(settings.slackTriggerEmoji == "eyes")
+        let sent = try JSONValue(encoding: settings)
+        for key in ["slack_mention_days", "slack_mentions", "slack_saved", "slack_reactions"] { #expect(sent[key] == nil, "\(key)") }
     }
 
     @Test func theShownItemsFollowTheSourceUnseenAndSearchFilters() async throws {
@@ -85,5 +67,111 @@ import FakeCoreKit
         await store.dismissAll(["i6"])
         #expect(store.toast != nil)
         #expect(store.inbox.contains { $0.id == "i6" })
+    }
+
+    // MARK: Opening an item
+
+    private func sectionTitles(_ store: AppStore, _ id: String) -> [String] {
+        store.shownItem(id)?.detail?.sections.map(\.title) ?? []
+    }
+
+    @Test func openingReadsTheWholeItemAndAListReloadKeepsIt() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        #expect(store.shownItem("i6")?.detail?.typeLabel == "Task")
+        #expect(sectionTitles(store, "i6") == [])
+        await store.openItem("i6")
+        #expect(sectionTitles(store, "i6").first == "Description")
+        #expect(store.shownItem("i6")?.seen == true)
+        // Opening marks it seen and Core forgets what had changed; the owner still reads it.
+        #expect(store.openedChanges["i6"] == ["status: Backlog to To Do"])
+        await store.reloadInbox()
+        #expect(sectionTitles(store, "i6").first == "Description")
+        #expect(store.openingItems.isEmpty)
+        // Looked at once more, after another item: there is nothing new any more.
+        await store.openItem("i7")
+        await store.openItem("i6")
+        #expect(store.openedChanges["i6"] == nil)
+    }
+
+    @Test func whatIsThereIsShownWhileTheSourceIsAskedAndALateAnswerStaysWithItsItem() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.delays = ["inbox.open": .milliseconds(400)]
+        store.inboxSelection = "i6"
+        let first = Task { await store.openItem("i6") }
+        #expect(await waitUntil { store.openingItems.contains("i6") })
+        #expect(store.shownItem("i6")?.title == "Add alarm for NAT gateway port exhaustion")
+        #expect(store.shownItem("i6")?.seen == true)
+        server.delays = [:]
+        store.inboxSelection = "i7"
+        await store.openItem("i7")
+        await first.value
+        #expect(store.shownItem(store.inboxSelection)?.id == "i7")
+        #expect(sectionTitles(store, "i7").first == "Checks")
+        #expect(sectionTitles(store, "i6").first == "Description")
+    }
+
+    @Test func aSourceThatDoesNotAnswerIsSaidAndCanBeTriedAgain() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.openProblems["i6"] = "Jira did not answer in 15 seconds."
+        await store.openItem("i6")
+        #expect(store.openErrors["i6"] == "Jira did not answer in 15 seconds.")
+        #expect(sectionTitles(store, "i6").first == "Description")
+        server.state.openProblems = [:]
+        await store.openItem("i6")
+        #expect(store.openErrors["i6"] == nil)
+        #expect(store.toast == nil)
+    }
+
+    @Test func aCoreThatCannotOpenItemsOnlyMarksThemSeen() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        server.state.openSupported = false
+        try server.start()
+        let store = makeStore(server: server)
+        store.start(); defer { server.stop(); store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        await store.openItem("i6")
+        #expect(server.receivedMethods.contains("inbox.mark_seen"))
+        #expect(store.shownItem("i6")?.seen == true)
+        #expect(store.openErrors.isEmpty && store.toast == nil)
+    }
+
+    /// An item dismissed while its source was still being asked stays dismissed.
+    @Test func aLateAnswerDoesNotBringADismissedItemBack() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.delays = ["inbox.open": .milliseconds(300)]
+        let opening = Task { await store.openItem("i6") }
+        #expect(await waitUntil { store.openingItems.contains("i6") })
+        await store.dismiss(try #require(store.sourceItem("i6")))
+        await opening.value
+        #expect(store.sourceItem("i6") == nil)
+    }
+
+    @Test func aSummaryTriedAgainIsReadWhenItIsReady() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath(), state: .sample(moreCases: true))
+        try server.start()
+        let store = makeStore(server: server)
+        store.start(); defer { server.stop(); store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        await store.openItem("i12")
+        #expect(store.shownItem("i12")?.detail?.digest?.state == .failed)
+        await store.retrySummary("i12")
+        #expect(store.shownItem("i12")?.detail?.digest?.state == .working)
+        #expect(await waitUntil { sectionTitles(store, "i12").first == "What is asked" })
+        #expect(store.shownItem("i12")?.title == "Renew the staging certificate before Monday")
+    }
+
+    @Test func anItemThatChangesWhileItIsOpenIsReadAgainAndOtherListReloadsDoNotAsk() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        await store.openItem("i6")
+        func opens() -> Int { server.receivedMethods.filter { $0 == "inbox.open" }.count }
+        await store.reloadInbox()
+        await store.reloadInbox()
+        #expect(opens() == 1)
+        server.state.editInboxItem("i6") { $0.title = "Add alarms for every NAT gateway"; $0.updatedAt = Date() }
+        #expect(await waitUntil { opens() == 2 })
+        store.closeItem()
+        server.state.editInboxItem("i6") { $0.title = "Changed again" }
+        #expect(await waitUntil { store.sourceItem("i6")?.title == "Changed again" })
+        #expect(opens() == 2)
     }
 }

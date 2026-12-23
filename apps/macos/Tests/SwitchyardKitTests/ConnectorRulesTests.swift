@@ -51,6 +51,8 @@ struct ConnectorRulesTests {
         (ConnectorService.github, ["repo"], "Connected as sam, but it may not read your private repositories (repo)."),
         (.slack, ["search:read", "todos:read", "reactions:read"],
          "Connected as sam, but it may not read your mentions (search:read), your saved items (todos:read) and your reactions (reactions:read)."),
+        (.slack, ["channels:history", "groups:history", "im:history", "mpim:history", "users:read"],
+         "Connected as sam, but it may not read messages in public channels (channels:history), messages in private channels (groups:history), direct messages (im:history), group messages (mpim:history) and people's names (users:read)."),
         (.slack, ["channels:later"], "Connected as sam, but it may not read channels:later."),
     ])
     func missingPermissionsInPlainWords(service: ConnectorService, missing: [String], words: String) {
@@ -271,9 +273,9 @@ struct ConnectorRulesTests {
         #expect(slack.host == "api.slack.com" && slack.path == "/apps")
         #expect(slack.queryItems?.first { $0.name == "new_app" }?.value == "1")
         let manifest = try #require(slack.queryItems?.first { $0.name == "manifest_yaml" }?.value)
-        #expect(manifest == "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - search:read\n      - todos:read\n      - reactions:read\n      - chat:write\n")
+        #expect(manifest == "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - reactions:read\n      - channels:history\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\n      - channels:read\n      - groups:read\n      - chat:write\n")
         // Sent encoded: a bare colon, line break or space would not arrive as written.
-        #expect(!ConnectorService.slack.tokenPage.absoluteString.contains("search:read"))
+        #expect(!ConnectorService.slack.tokenPage.absoluteString.contains("reactions:read"))
     }
 
     // MARK: Inbox

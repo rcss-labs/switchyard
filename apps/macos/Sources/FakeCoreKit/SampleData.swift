@@ -53,7 +53,7 @@ extension FakeCoreState {
                         state: .running, createdAt: ago(18), otherAgents: ["DO-4702 Rotate Jenkins agent certificates"]),
             ]
         }
-        let inbox = [
+        var inbox = [
             SourceItem(id: "i1", source: .jira, externalId: "DO-4631", url: "https://acme.atlassian.net/browse/DO-4631", title: "Move dev Mongo to DocumentDB", body: "Dev uses a self-hosted Mongo on EC2. Replace it with DocumentDB.\n\nAcceptance: dev reads from DocumentDB; prod untouched.", status: "In Progress", seen: true, sessionId: "s1", updatedAt: ago(90)),
             SourceItem(id: "i2", source: .jira, externalId: "DO-4702", url: "https://acme.atlassian.net/browse/DO-4702", title: "Rotate Jenkins agent certificates", body: "Agent images embed the CA bundle. Rebuild with the new certificates.", status: "In Progress", seen: true, sessionId: "s2", updatedAt: ago(40)),
             SourceItem(id: "i4", source: .jira, externalId: "DO-4580", url: "https://acme.atlassian.net/browse/DO-4580", title: "Tag untagged EBS volumes", body: "Cost allocation needs owner tags.", status: "In Review", seen: true, sessionId: "s5", updatedAt: ago(500)),
@@ -64,6 +64,27 @@ extension FakeCoreState {
             SourceItem(id: "i8", source: .slack, externalId: "C04/1734.221", url: "https://acme.slack.com/archives/C04/p1734221", title: "Can someone look at the staging cert expiry?", body: "Marked with :robot_face: by you in #platform.", status: "Saved", updatedAt: ago(120)),
             SourceItem(id: "i9", source: .jira, externalId: "DO-4300", url: "https://acme.atlassian.net/browse/DO-4300", title: "Old: remove unused IAM users", body: "Cleanup.", status: "To Do", seen: true, dismissed: true, updatedAt: ago(3000)),
         ]
+        let ticket = InboxSamples.jira(now: now), request = InboxSamples.pullRequest(now: now), summary = InboxSamples.slack(.ready, now: now)
+        func lay(_ id: String, _ body: String, _ detail: ItemDetail) {
+            guard let i = inbox.firstIndex(where: { $0.id == id }) else { return }
+            inbox[i].body = body
+            inbox[i].detail = detail
+        }
+        lay("i6", ticket.body, ticket.detail)
+        lay("i7", request.body, request.detail)
+        lay("i8", summary.body, summary.detail)
+        if let i = inbox.firstIndex(where: { $0.id == "i8" }) { inbox[i].title = summary.title }
+        if moreCases {
+            let bug = InboxSamples.issue(now: now), working = InboxSamples.slack(.working, now: now), failed = InboxSamples.slack(.failed, now: now)
+            inbox += [
+                SourceItem(id: "i10", source: .github, externalId: "acme/infra#228", url: "https://github.com/acme/infra/issues/228",
+                           title: "Poller gives up after the first rate limit", body: bug.body, status: "Open", updatedAt: ago(180), detail: bug.detail),
+                SourceItem(id: "i11", source: .slack, externalId: "C07/1734.902", url: "https://acme.slack.com/archives/C07/p1734902",
+                           title: working.title, body: working.body, status: "Saved", updatedAt: ago(4), detail: working.detail),
+                SourceItem(id: "i12", source: .slack, externalId: "C07/1734.511", url: "https://acme.slack.com/archives/C07/p1734511",
+                           title: failed.title, body: failed.body, status: "Saved", updatedAt: ago(70), detail: failed.detail),
+            ]
+        }
         let hosts = [
             AgentHost(name: localHostName, sshTarget: "", daemonVersion: "0.1.0", status: .connected),
             AgentHost(name: "buildbox", sshTarget: "ci@buildbox.internal", daemonVersion: "0.1.0", status: .connected, claudePath: "", codexPath: ""),
@@ -82,6 +103,7 @@ extension FakeCoreState {
         settings.remoteControl = true
         let state = FakeCoreState(sessions: sessions, inbox: inbox,
                                   credentials: creds, hosts: hosts, repos: repos, settings: settings)
+        if moreCases { state.openProblems["i4"] = "Jira did not answer in 15 seconds." }
         state.connectorsEnabled = connectors
         state.extensionsEnabled = extensions
         func skill(_ id: String, _ agent: AgentKind, _ scope: ExtensionScope, _ name: String, _ desc: String, plugin: String? = nil, toggle: Bool = true, remove: Bool = true, path: String? = nil) -> Extension {
