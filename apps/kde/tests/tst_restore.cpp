@@ -37,7 +37,7 @@ class TstRestore : public QObject {
 private slots:
     void init() { QFile::remove(ini()); }
 
-    void theOpenAgentAndItsTabComeBack()
+    void theOpenAgentComesBackAtItsTerminal()
     {
         FakeServer server(sock());
         FakeDaemon daemon(server);
@@ -47,16 +47,12 @@ private slots:
             Run first(ini(), sock());
             QVERIFY(first.loaded());
             first.controller.openAgent("s3", "diff");
-            first.controller.openAgent("s1", "rules");
-            first.controller.openAgent("s3", "diff");
             first.settle();
         }
         Run second(ini(), sock());
         QVERIFY(second.loaded());
         QCOMPARE(second.controller.selectedAgentId(), QString("s3"));
-        QCOMPARE(second.controller.tabFor("s3"), QString("diff"));
-        QCOMPARE(second.controller.tabFor("s1"), QString("rules")); // each agent keeps its own tab
-        QCOMPARE(second.controller.tabFor("s2"), QString("terminal"));
+        QCOMPARE(second.controller.panel(), QString()); // the open panel is not saved
     }
 
     void aGoneAgentFallsBackToTheFirstOneWaitingOnMe()
@@ -148,34 +144,6 @@ private slots:
         controller.setViewState(&view);
         MainWindow window(&controller);
         QCOMPARE(window.size(), QSize(701, 555));
-    }
-
-    void closingTheWindowKeepsTheOpenTab()
-    {
-        // Found against the real Core: switching tabs on an open page saved the previous tab, because the tab bar's change handler
-        // read a binding that had not updated yet.
-        FakeServer server(sock());
-        FakeDaemon daemon(server);
-        daemon.seedDemo();
-        QVERIFY(server.listen());
-        {
-                    ViewState view(ini());
-            AppController controller;
-                controller.setViewState(&view);
-            controller.client()->setReconnectDelays(20, 100);
-            MainWindow window(&controller);
-            window.resize(1200, 800);
-            window.show();
-            controller.connectToCore(sock());
-            QVERIFY(QTest::qWaitFor([&] { return controller.connectionState() == "connected" && controller.agentCount() > 0; }, 4000));
-            controller.openAgent("s3", "terminal");
-            QTest::qWait(500);
-            controller.openAgent("s3", "diff"); // switching tabs on an open page, as clicking "View plan" or a tab does
-            QTest::qWait(500);
-            QCOMPARE(controller.tabFor("s3"), QString("diff"));
-        } // the window and its pages are torn down here
-        ViewState view(ini());
-        QCOMPARE(view.tabFor("s3"), QString("diff"));
     }
 
     void closingToTheTrayEndsNoAgentAndTheAppEndingEndsOnlyItsTerminals()

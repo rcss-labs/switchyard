@@ -30,8 +30,14 @@ public:
     QString mode() const;
     bool ready() const;
 
-    /// Called by TerminalSlot: where the terminal should be (window coordinates) and whether it may show.
-    void setSlot(const QRect &rect, bool visible);
+    /// Called by TerminalSlot: where the terminal should be (window coordinates), whether it may show, and how much of it,
+    /// from the right, a panel covers.
+    void setSlot(const QRect &rect, bool visible, int covered);
+    /// Gives the keyboard to the agent on screen, when its terminal is there.
+    Q_INVOKABLE void focusTerminal();
+    /// A native tooltip left of a point of the screen: the terminal widget lies over what QML would draw there.
+    Q_INVOKABLE void showToolTip(const QString &text, qreal x, qreal y);
+    Q_INVOKABLE void hideToolTip();
     Q_INVOKABLE void retry();
     Q_INVOKABLE void reattach();
     /// "Bring it here": takes the agent's run from the other window (`yard run --take-over`) into a terminal here.
@@ -39,7 +45,7 @@ public:
 
 Q_SIGNALS:
     void statusChanged();
-    void slotChanged(const QRect &rect, bool visible);
+    void slotChanged(const QRect &rect, bool visible, int covered);
 
 private:
     void sync();
@@ -50,6 +56,7 @@ private:
     TerminalHost *m_host;
     QRect m_rect;
     bool m_visible = false;
+    int m_covered = 0;
     QSet<QString> m_attaching;
     QString m_error;
     QSet<QString> m_exited;

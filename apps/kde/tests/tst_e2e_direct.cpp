@@ -190,8 +190,9 @@ private slots:
         AppRun again(ini, socket);
         QVERIFY(again.connected());
         QVERIFY2(again.waitFor([&] { return again.controller.selectedAgentId() == id; }, 10000), qPrintable("selected: " + again.controller.selectedAgentId()));
-        QCOMPARE(again.controller.tabFor(id), QString("diff"));
-        QVERIFY2(again.waitFor([&] { return again.sceneShows("e2e-change.txt"); }, 10000), "the Diff tab did not come back");
+        QCOMPARE(again.controller.panel(), QString()); // every agent starts at its terminal
+        again.controller.togglePanel("diff");
+        QVERIFY2(again.waitFor([&] { return again.sceneShows("e2e-change.txt"); }, 10000), "the Diff panel does not show the change");
         QVERIFY2(again.waitFor([&] { return again.window->terminalHost()->hasTerminal(id); }, 30000), "the agent did not come back by itself");
 
         // A session that cannot be prepared ends failed, and the app shows Core's whole reason.

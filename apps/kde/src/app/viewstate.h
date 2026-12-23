@@ -19,9 +19,6 @@ public:
     QString selectedAgent() const;           // empty when a page (inbox, settings, skills) was open
     void setSelectedAgent(const QString &id);
 
-    QString tabFor(const QString &agentId) const;
-    void setTab(const QString &agentId, const QString &tab);
-    void forgetAgent(const QString &agentId);
 
     QVariantMap inboxFilter() const;         // source, unseenOnly, showDismissed
     void setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed);
