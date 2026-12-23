@@ -169,7 +169,7 @@ extension AppStore {
     }
 
     /// nil when every step was typed, otherwise the sentence that says why not.
-    private func type(_ steps: [TerminalStep], into terminal: (any AnswerTerminal)?, session id: String) async -> String? {
+    func type(_ steps: [TerminalStep], into terminal: (any AnswerTerminal)?, session id: String) async -> String? {
         let what = steps.contains { if case .paste = $0 { true } else { false } } ? "The text" : "The answer"
         /// The session and its terminal are still those of the click.
         func stillThere() -> Bool {

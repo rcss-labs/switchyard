@@ -159,6 +159,12 @@ public actor CoreClient {
         return try await rawCall(method, params: params)
     }
 
+    /// For what Core may hold longer than usual.
+    public func call<R: Decodable & Sendable>(_ method: String, params: JSONValue?, timeout: Duration) async throws -> R {
+        guard ready else { throw CoreError.notConnected }
+        return try await rawCall(method, params: params, timeout: timeout)
+    }
+
     public func call(_ method: String, params: JSONValue? = nil) async throws {
         let _: Empty = try await call(method, params: params)
     }
@@ -216,12 +222,12 @@ public actor CoreClient {
     private struct Peek: Decodable { let id: UInt64?; let method: String? }
     private struct EventEnvelope: Decodable { let params: Event }
 
-    private func rawCall<R: Decodable & Sendable>(_ method: String, params: JSONValue?) async throws -> R {
+    private func rawCall<R: Decodable & Sendable>(_ method: String, params: JSONValue?, timeout longer: Duration? = nil) async throws -> R {
         guard let conn = connection else { throw CoreError.notConnected }
         let id = nextId
         nextId += 1
         let frame = try CoreJSON.encoder.encode(RequestEnvelope(id: id, method: method, params: params))
-        let timeout = policy.requestTimeout
+        let timeout = longer ?? policy.requestTimeout
         let timer = Task { [weak self] in
             try await Task.sleep(for: timeout)
             await self?.fail(id: id, CoreError.timeout)

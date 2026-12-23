@@ -143,6 +143,26 @@ extension CoreClient {
     public func pinSession(_ id: String, _ pinned: Bool) async throws -> Session {
         try await call("sessions.pin", params: idParams(id, ["pinned": .bool(pinned)]))
     }
+    public func pull(_ id: String, refresh: Bool) async throws -> PullView {
+        try await call("pulls.get", params: idParams(id, refresh ? ["refresh": .bool(true)] : [:]))
+    }
+    public func setPullURL(_ id: String, _ url: String?) async throws -> PullView {
+        try await call("pulls.set_url", params: idParams(id, url.map { ["url": .string($0)] } ?? [:]))
+    }
+    public func checkLog(_ id: String, check: String) async throws -> CheckLog { try await call("pulls.log", params: idParams(id, ["check_id": .string(check)])) }
+    public func sendPull(_ id: String, checks: [String], threads: [String], all: Bool) async throws -> PullSend {
+        var p: [String: JSONValue] = [:]
+        if all { p["all"] = .bool(true) }
+        if !checks.isEmpty { p["checks"] = .array(checks.map(JSONValue.string)) }
+        if !threads.isEmpty { p["threads"] = .array(threads.map(JSONValue.string)) }
+        return try await call("pulls.send", params: idParams(id, p))
+    }
+    // Core holds these up to 60 s for GitHub.
+    public func readyPull(_ id: String) async throws -> PullView { try await call("pulls.ready", params: idParams(id), timeout: .seconds(75)) }
+    public func mergePull(_ id: String, method: MergeMethod, headSha: String) async throws -> PullView {
+        try await call("pulls.merge", params: idParams(id, ["method": .string(method.rawValue), "head_sha": .string(headSha)]), timeout: .seconds(75))
+    }
+
     public func listSessions() async throws -> [Session] { try await lossyList("sessions.list") }
     public func getSession(_ id: String) async throws -> Session { try await call("sessions.get", params: idParams(id)) }
     public func createSession(_ request: CreateSession) async throws -> Session {

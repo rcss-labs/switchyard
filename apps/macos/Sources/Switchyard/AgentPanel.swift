@@ -4,10 +4,12 @@ import SwitchyardKit
 /// The thin strip on the right of the terminal: one icon for each panel.
 struct AgentPanelStrip: View {
     static let width: CGFloat = 40
+    @Environment(AppStore.self) private var store
+    let session: Session
 
     var body: some View {
         VStack(spacing: 6) {
-            ForEach(AgentPanel.allCases) { PanelIcon(panel: $0) }
+            ForEach(AgentPanel.allCases.filter { $0 != .pull || store.hasPull(session) }) { PanelIcon(panel: $0) }
             Spacer(minLength: 0)
         }
         .padding(.vertical, 8)
@@ -119,6 +121,7 @@ private struct PanelCard: View {
         case .rules: RulesTab(session: session)
         case .info: InfoTab(session: session)
         case .workers: WorkersTab(session: session)
+        case .pull: PullTab(session: session)
         }
     }
 }

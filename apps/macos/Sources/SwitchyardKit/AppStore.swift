@@ -70,9 +70,9 @@ public enum ToolsSection: String, CaseIterable, Identifiable, Sendable {
 
 /// What can be opened in a panel over an agent's terminal.
 public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
-    case brief, diff, rules, info, workers
+    case brief, diff, rules, info, workers, pull
     public var id: String { rawValue }
-    public var title: String { rawValue.capitalized }
+    public var title: String { self == .pull ? "Pull request" : rawValue.capitalized }
     /// The SF Symbol of its icon in the strip.
     public var symbol: String {
         switch self {
@@ -81,12 +81,13 @@ public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
         case .rules: return "list.bullet.rectangle"
         case .info: return "info.circle"
         case .workers: return "point.3.connected.trianglepath.dotted"
+        case .pull: return "arrow.triangle.pull"
         }
     }
 
     /// 440 points, 720 for a diff or the workers, and never more than the terminal area it covers. Filled, all of it.
     public static func width(for panel: AgentPanel, available: CGFloat, filled: Bool = false) -> CGFloat {
-        max(0, filled ? available : min(panel == .diff || panel == .workers ? 720 : 440, available))
+        max(0, filled ? available : min(panel == .diff || panel == .workers ? 720 : panel == .pull ? 560 : 440, available))
     }
 
     /// How far a card on the terminal area moves aside for the open panel. It stays put when what would be left
@@ -203,6 +204,7 @@ public final class AppStore {
     public private(set) var panelFilled = false
     public let workers: WorkersModel
     public let questions = QuestionsModel()
+    public let pulls = PullsModel()
     /// The question notifications that are out, by agent.
     @ObservationIgnored var askNotices: [String: AskNotice] = [:]
     /// The dropdown of the orange bar is open, for the agent on screen.
@@ -299,6 +301,7 @@ public final class AppStore {
             return
         }
         directTerminal = caps.contains(Capabilities.directTerminal)
+        pulls.supported = caps.contains(Capabilities.pulls)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -882,6 +885,7 @@ public final class AppStore {
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
         case .projectsChanged: Task { await reloadProjects() }
+        case .pullRequestChanged(let view): pulls.take(view)
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
@@ -936,6 +940,9 @@ public final class AppStore {
         if kind == .connectorRefused {
             focusedConnector = connector.flatMap(ConnectorService.init(rawValue:)) ?? sourceProblems.first?.service
             route = .settings
+        }
+        else if let sessionId, [.pullRequestChecks, .pullRequestReview, .pullRequestReady, .pullRequestMerged].contains(kind) {
+            open(agent: sessionId, panel: .pull)
         }
         else if let sessionId {
             open(agent: sessionId)

@@ -47,6 +47,8 @@ public final class FakeCoreState: @unchecked Sendable {
     var failingAnswers: Set<String> = []
     /// false: `sessions.workers` answers "method not found", as an older Core does.
     public var workersEnabled = true
+    /// `pulls.*`, offered when its `enabled` is set.
+    public let pulls = FakePulls()
     /// false: pins and project colours answer "method not found", as an older Core does.
     public var projectsEnabled = true
     private var projectColors: [String: ProjectColor] = [:]
@@ -291,8 +293,19 @@ public final class FakeCoreState: @unchecked Sendable {
         }
 
         switch method {
+        case _ where method.hasPrefix("pulls."):
+            guard pulls.enabled else { throw RPCFailure(-32601, "unknown method \(method)") }
+            let id = try str("id")
+            if method == "pulls.set_url" {
+                let url = params["url"]?.stringValue
+                if let url, !url.hasPrefix("https://github.com/") || !url.contains("/pull/") { throw RPCFailure(-32602, "not the address of a GitHub pull request") }
+                _ = try mutate(id) { $0.prUrl = url }
+            }
+            return try pulls.handle(method: method, id: id, params: params) { [weak self] view in self?.emit?(.pullRequestChanged(view)) }
         case "system.ping":
-            return lock.withLock { directTerminalEnabled } ? ["version": "0.1.0-fake", "capabilities": [.string(Capabilities.directTerminal)]] : ["version": "0.1.0-fake"]
+            var capabilities: [JSONValue] = lock.withLock { directTerminalEnabled } ? [.string(Capabilities.directTerminal)] : []
+            if pulls.enabled { capabilities.append(.string(Capabilities.pulls)) }
+            return capabilities.isEmpty ? ["version": "0.1.0-fake"] : ["version": "0.1.0-fake", "capabilities": .array(capabilities)]
         case "terminals.register":
             guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: terminals.register") }
             lock.withLock { registeredClients.append(params["client_id"]?.stringValue ?? "") }
