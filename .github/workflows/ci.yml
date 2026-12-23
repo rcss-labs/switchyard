@@ -36,17 +36,7 @@ jobs:
       # On a pull request HEAD is its merge into main, so the first parent is main.
       - name: Look at the changed files
         id: look
-        run: |
-          set -euo pipefail
-          files="$(git diff --name-only HEAD^1 HEAD)"
-          echo "$files"
-          touched() { if grep -qE "^(\.github/workflows/ci\.yml$|$2)" <<<"$files"; then echo "$1=true"; else echo "$1=false"; fi; }
-          {
-            touched rust 'crates/|Cargo\.|scripts/test-critical\.sh$'
-            touched kde 'apps/kde/|branding/'
-            touched gnome 'apps/gnome/|branding/|crates/|Cargo\.'
-            touched macos 'apps/macos/|branding/|\.github/workflows/terminal\.yml$'
-          } >>"$GITHUB_OUTPUT"
+        run: scripts/ci-changes.sh "$GITHUB_EVENT_NAME" >>"$GITHUB_OUTPUT"
 
   rust-linux:
     name: Rust (ubuntu-26.04)
@@ -145,7 +135,14 @@ jobs:
 
       # A failing test fails this step. Only the result counts, so no image is written.
       - name: Build and run the critical tests
-        run: docker buildx build --output type=cacheonly --file apps/kde/Dockerfile.build --target critical .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/kde/Dockerfile.build
+          target: critical
+          outputs: type=cacheonly
+          # Without this the build tools are installed again: the step above only looks them up.
+          cache-from: type=gha,scope=kde-toolchain
 
   gnome:
     name: GNOME app (container build and tests)
@@ -175,7 +172,14 @@ jobs:
 
       # A failing test fails this step. Only the result counts, so no image is written.
       - name: Build and run the critical tests
-        run: docker buildx build --output type=cacheonly --file apps/gnome/Dockerfile.build --target critical .
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: apps/gnome/Dockerfile.build
+          target: critical
+          outputs: type=cacheonly
+          # Without this the build tools are installed again: the step above only looks them up.
+          cache-from: type=gha,scope=gnome-toolchain
 
   terminal:
     name: Mac terminal
@@ -207,25 +211,9 @@ jobs:
           key: ghostty-${{ hashFiles('apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch') }}
           fail-on-cache-miss: true
 
-      # Saved below, by main only: the upload takes longer than the build, and pull requests start
-      # from main's anyway.
-      - name: Cache the Mac app's build
-        id: swift
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/macos/.build
-          key: swift-${{ runner.arch }}-${{ hashFiles('apps/macos/Package.*', 'apps/macos/scripts/build-ghostty.sh', 'apps/macos/scripts/ghostty/*.patch', 'apps/macos/**/*.swift') }}
-          restore-keys: swift-${{ runner.arch }}-
-
+      # No cache of the build: Swift compiles everything again after a new check-out.
       - name: Build the Mac app and run its critical tests
         run: apps/macos/scripts/test.sh --critical
-
-      - name: Keep the Mac app's build
-        if: github.ref == 'refs/heads/main' && steps.swift.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: apps/macos/.build
-          key: ${{ steps.swift.outputs.cache-primary-key }}
 
   # Moved to full.yml by the owner's decision. main's protection still asks for these two names; as
   # skipped jobs they count as passed. Remove them together with the entries there.

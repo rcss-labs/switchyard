@@ -1,6 +1,10 @@
 // swift-tools-version: 6.0
 import PackageDescription
 
+// test.sh --critical: linking the app a second time, for the tests in its own process, takes longer
+// than all critical tests together.
+let kitTestsOnly = Context.environment["SWITCHYARD_KIT_TESTS_ONLY"] == "1"
+
 let package = Package(
     name: "Switchyard",
     platforms: [.macOS(.v15)],
@@ -21,7 +25,8 @@ let package = Package(
             dependencies: ["SwitchyardKit", "GhosttyKit"],
             linkerSettings: [.linkedLibrary("c++"), .linkedFramework("Carbon"), .linkedFramework("Metal"), .linkedFramework("QuartzCore")]
         ),
-        .testTarget(name: "SwitchyardAppTests", dependencies: ["Switchyard", "SwitchyardKit", "FakeCoreKit"]),
         .testTarget(name: "SwitchyardKitTests", dependencies: ["SwitchyardKit", "FakeCoreKit"]),
-    ]
+    ] + (kitTestsOnly ? [] : [
+        .testTarget(name: "SwitchyardAppTests", dependencies: ["Switchyard", "SwitchyardKit", "FakeCoreKit"]),
+    ])
 )

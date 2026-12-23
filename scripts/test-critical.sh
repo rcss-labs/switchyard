@@ -27,28 +27,37 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 cargo test -p switchyard-policies
 if $policies_only; then exit 0; fi
 
-# The database, the secrets, and the folders that the owner opens.
-cargo test -p switchyard-store -p switchyard-secrets
-cargo test -p switchyard-core --test folders
+# Built first and one after the other; then the tests, which mostly wait, run at the same time.
+cargo test --no-run -p switchyard-store -p switchyard-secrets
+cargo test --no-run -p switchyard-core --test folders --test engine --test direct
+cargo test --no-run -p yard --test cli --test run
+
+logs="$(mktemp -d)"
+trap 'rm -rf "$logs"' EXIT
+names=() pids=()
+start() {
+    local name=$1
+    shift
+    "$@" >"$logs/$name" 2>&1 &
+    names+=("$name") pids+=("$!")
+}
 
 # named PACKAGE TEST_FILE NAME...: exactly these tests of a slow file.
 named() {
-    local package=$1 file=$2 out
+    local package=$1 file=$2 out="$logs/$2.out"
     shift 2
-    out="$(mktemp)"
-    if ! cargo test -p "$package" --test "$file" -- --exact "$@" | tee "$out"; then
-        rm -f "$out"
-        return 1
-    fi
+    cargo test -p "$package" --test "$file" -- --exact "$@" | tee "$out" || return 1
     if ! grep -q "^test result: ok. $# passed" "$out"; then
         echo "test-critical.sh: $file did not run all $# named tests; was one renamed?" >&2
-        rm -f "$out"
         return 1
     fi
-    rm -f "$out"
 }
 
-named switchyard-core engine \
+# The database, the secrets, and the folders that the owner opens.
+start store-and-secrets cargo test -p switchyard-store -p switchyard-secrets
+start folders cargo test -p switchyard-core --test folders
+
+start engine named switchyard-core engine \
     claude_is_launched_with_the_policy_arguments_and_repository_hooks_need_consent \
     the_plan_gate_stays_closed_until_the_plan_is_approved \
     codex_plans_with_a_read_only_profile_until_the_plan_is_approved \
@@ -73,7 +82,7 @@ named switchyard-core engine \
     restart_resumes_lost_agents_and_fails_interrupted_preparations \
     a_lost_conversation_is_never_silently_replaced_by_a_fresh_agent
 
-named switchyard-core direct \
+start direct named switchyard-core direct \
     second_claim_conflicts_and_take_over_stops_the_first \
     claim_is_not_served_on_agent_sockets \
     claim_from_a_process_under_an_agent_is_refused \
@@ -92,7 +101,7 @@ named switchyard-core direct \
     finishing_stops_the_agent_first_and_one_that_does_not_stop_keeps_its_folder \
     an_agent_that_ends_by_itself_is_done_or_failed
 
-named yard cli \
+start cli named yard cli \
     hook_check_maps_each_verdict_and_sends_the_right_request \
     hook_check_denies_bad_stdin_without_calling_core \
     hook_check_denies_garbage_from_core \
@@ -107,10 +116,18 @@ named yard cli \
     creds_aws_failures_leave_stdout_empty_and_stderr_free_of_secrets \
     connector_set_reads_the_token_from_stdin_and_never_from_argv
 
-named yard run \
+start run named yard run \
     closing_the_pty_stops_child_and_reports_terminal_closed \
     child_that_ignores_term_is_killed_after_the_limit \
     child_gets_only_core_env_plus_terminal_vars \
     core_going_away_keeps_child_and_adopts_again \
     nothing_secret_in_argv_or_stderr \
     orphan_left_by_child_is_killed
+
+failed=0
+for i in "${!pids[@]}"; do
+    if wait "${pids[i]}"; then result=passed; else result=FAILED failed=1; fi
+    echo "== ${names[i]}: $result"
+    if [[ $result == passed ]]; then grep '^test result' "${logs}/${names[i]}"; else cat "${logs}/${names[i]}"; fi
+done
+exit "$failed"
