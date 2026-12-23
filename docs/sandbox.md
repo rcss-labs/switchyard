@@ -387,6 +387,8 @@ unreviewable: run without the project's settings, or discard.
 
 ## Folders the owner opened for a session
 
+**`/` opens everything.** When the owner opens the whole computer ("Allow all folders" in the new agent forms sends it), the generated files carry no path denial at all, and the hook refuses no path: not in the workspace, and not in Switchyard's own data. Such an agent can approve its own requests. The exceptions below are for every other folder.
+
 `SandboxPaths::with_opened_folders` takes the folders of `Session.extra_folders` (not `extra_dirs`, which are folders to protect). An opened folder is writable with everything in it. The lists above that protect places (logins, `~/.claude`, `~/.codex`, link targets, the owner's other folders) leave out what lies in an opened folder; the session's own workspace and Switchyard's own places (`with_own_places`, from `Engine::own_places`) stay closed also there. Core builds the list at every launch and resume from folders that still resolve to themselves.
 
 **An agent can change git hooks and git settings in an opened folder, and your own git then runs them, outside any sandbox.** Core's own git calls do not: they use the hardened view.

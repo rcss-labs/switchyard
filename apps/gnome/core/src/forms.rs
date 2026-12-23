@@ -27,6 +27,8 @@ pub struct NewAgentForm {
     pub remote_control: Option<bool>,
     /// Ticked repositories and added folders, as on screen; `to_request` cleans them.
     pub extra_folders: Vec<String>,
+    /// Every folder of the agent's computer is open to it for this session.
+    pub all_folders: bool,
 }
 
 impl NewAgentForm {
@@ -45,6 +47,7 @@ impl NewAgentForm {
             plan_first: settings.plan_first_blank,
             remote_control: Some(settings.remote_control),
             extra_folders: vec![],
+            all_folders: false,
         }
     }
 
@@ -104,7 +107,7 @@ impl NewAgentForm {
             overrides: Default::default(),
             isolate_project: None,
             trust_project_hooks: None,
-            extra_folders: clean_extra_folders(&self.extra_folders, main),
+            extra_folders: folders_to_send(self.all_folders, &self.extra_folders, main),
         })
     }
 }
@@ -121,7 +124,13 @@ pub struct SendToAgentForm {
     /// What the switch says; None when Core has no such setting, so nothing is sent.
     pub remote_control: Option<bool>,
     pub extra_folders: Vec<String>,
+    /// Every folder of the agent's computer is open to it for this session.
+    pub all_folders: bool,
 }
+
+pub const ALL_FOLDERS: &str = "Allow all folders";
+/// Under the switch: what it opens.
+pub const ALL_FOLDERS_NOTE: &str = "No questions about folders: the agent reads and changes everything on that computer, your logins and keys and Switchyard's own data included. It could approve its own requests.";
 
 pub const REMOTE_CONTROL: &str = "Remote control";
 /// Under the switch for Claude Code: what it does, and what it costs in privacy.
@@ -164,6 +173,7 @@ impl SendToAgentForm {
             host: LOCAL_HOST.into(),
             remote_control: Some(settings.remote_control),
             extra_folders: vec![],
+            all_folders: false,
         }
     }
 
@@ -196,8 +206,18 @@ impl SendToAgentForm {
             overrides: Default::default(),
             isolate_project: None,
             trust_project_hooks: None,
-            extra_folders: clean_extra_folders(&self.extra_folders, &self.repo_path),
+            extra_folders: folders_to_send(self.all_folders, &self.extra_folders, &self.repo_path),
         })
+    }
+}
+
+/// What goes into `extra_folders`. The root folder holds every other one, so nothing else is sent
+/// with it.
+fn folders_to_send(all: bool, chosen: &[String], main: &str) -> Vec<String> {
+    if all {
+        vec!["/".into()]
+    } else {
+        clean_extra_folders(chosen, main)
     }
 }
 
@@ -494,6 +514,22 @@ mod tests {
             request.extra_folders,
             vec!["/home/u/code/infra", "/srv/shared"]
         );
+    }
+
+    #[test]
+    fn allowing_all_folders_is_off_at_first_and_sends_only_the_root_folder() {
+        let mut f = form();
+        f.workspace = WorkspaceChoice::EmptyScratch;
+        f.extra_folders = vec!["/home/u/code/infra".into()];
+        assert!(!f.all_folders);
+        f.all_folders = true;
+        assert_eq!(f.to_request().unwrap().extra_folders, vec!["/"]);
+        let item = crate::testing::sample_data().inbox.remove(0);
+        let mut send = SendToAgentForm::new(&item, &Settings::default(), &[]);
+        send.repo_path = "/home/u/code/app".into();
+        assert!(!send.all_folders);
+        send.all_folders = true;
+        assert_eq!(send.to_request().unwrap().extra_folders, vec!["/"]);
     }
 
     #[test]

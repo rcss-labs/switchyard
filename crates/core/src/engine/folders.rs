@@ -134,7 +134,11 @@ impl Engine {
                 visible(&found.git)
             ));
         }
-        if found.holds_own {
+        if path == "/" {
+            access.push_str(
+                " Switchyard's own data is open too, so the agent could approve its own requests.",
+            );
+        } else if found.holds_own {
             access.push_str(" Switchyard's own data and sockets in it stay closed.");
         }
         let other_agents = self

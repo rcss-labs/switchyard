@@ -19,6 +19,12 @@ pub fn is_own_place(path: &Path, own: &[PathBuf]) -> bool {
     }
 }
 
+/// The owner opened `/`: no path is closed to the session, its own workspace and Switchyard's own
+/// places included.
+pub fn is_whole_computer(opened: &[PathBuf]) -> bool {
+    opened.iter().any(|folder| folder == Path::new("/"))
+}
+
 /// `stored` is a folder as it was approved, `real` where it leads now (`canonicalize`). True when
 /// that is still the same place: the same text, or another spelling of it on a disk that ignores
 /// letter case, but never through a link.

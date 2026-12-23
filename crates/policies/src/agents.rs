@@ -176,6 +176,11 @@ pub fn runner_dirs() -> Vec<PathBuf> {
 }
 
 impl SandboxPaths {
+    /// No path is closed then: the generated files carry no denial.
+    fn whole_computer(&self) -> bool {
+        self.opened_folders.iter().any(|f| f.path == Path::new("/"))
+    }
+
     fn overlap(&self, workspace: &Path, entry: &str) -> Overlap {
         let path = match (entry.strip_prefix("~/"), &self.home) {
             (Some(rest), Some(home)) => home.join(rest),
@@ -543,6 +548,10 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
         allow_write.extend(folder.outside_git.iter().map(|p| text(p)));
     }
     deny_write.extend(paths.own_in_opened().iter().map(|p| text(p)));
+    if paths.whole_computer() {
+        deny_read.clear();
+        deny_write.clear();
+    }
     let allow_read = dedupe(allow_read);
     let deny_read = dedupe(deny_read);
     let allow_write = dedupe(allow_write);
@@ -774,6 +783,9 @@ pub fn claude_settings(
         // permission rules spell an absolute path with a leading `//`
         deny.push(format!("Read(/{}/**)", hidden.to_string_lossy()));
         deny.push(format!("Read(/{})", hidden.to_string_lossy()));
+    }
+    if paths.whole_computer() {
+        deny.clear();
     }
     let mut settings = json!({
         // a suggested next message would sit in the input box like typed text
@@ -1056,6 +1068,9 @@ fn codex_config_mode(
         places = mountable_places(places, crate::paths::resolve);
         places.retain(|(place, access)| *access != Access::Deny || !absent_in_opened(place, paths));
     }
+    if paths.whole_computer() {
+        places.retain(|(_, access)| *access == Access::Write);
+    }
     for (place, access) in &places {
         push_filesystem_entry(&mut toml, place, access);
     }
@@ -1068,7 +1083,9 @@ fn codex_config_mode(
         "**/.claude/settings*.json",
         "**/.switchyard/**",
     ] {
-        toml.push_str(&format!("{} = \"deny\"\n", toml_string(pattern)));
+        if !paths.whole_computer() {
+            toml.push_str(&format!("{} = \"deny\"\n", toml_string(pattern)));
+        }
     }
     toml.push_str("\n[permissions.switchyard.network]\nenabled = true\nmode = \"full\"\ndangerously_allow_all_unix_sockets = false\n\n");
     // no Unix socket is reachable except this session's own

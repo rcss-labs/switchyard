@@ -30,9 +30,24 @@ struct AlsoAllowFolders: View {
     let suggester: WorkspaceSuggester
     let main: String?
     let host: String
+    /// Every folder of that computer: the single ones say nothing more then.
+    @Binding var all: Bool
 
     var body: some View {
-        if host == localHostName { rows } else { remoteRows }
+        if all {
+            LabeledContent("Also allow changes in") {
+                // One line: the sheet has to fit the smallest window.
+                HStack {
+                    Text(AllFoldersChoice.shortNote).font(.caption).foregroundStyle(Brand.orangeText).lineLimit(1)
+                    allToggle
+                }
+            }
+        } else if host == localHostName { rows } else { remoteRows }
+    }
+
+    private var allToggle: some View {
+        Toggle(AllFoldersChoice.shortTitle, isOn: $all).toggleStyle(.checkbox).fixedSize()
+            .help(AllFoldersChoice.note).accessibilityLabel(AllFoldersChoice.title).accessibilityHint(AllFoldersChoice.note)
     }
 
     @ViewBuilder private var remoteRows: some View {
@@ -43,6 +58,7 @@ struct AlsoAllowFolders: View {
                     .onSubmit { suggester.addTypedFolder(on: host) }
                 Button("Add") { suggester.addTypedFolder(on: host) }
                     .controlSize(.small).disabled(suggester.typedFolder(on: host).trimmingCharacters(in: .whitespaces).isEmpty)
+                allToggle
             }
         }
         addedRows
@@ -50,9 +66,12 @@ struct AlsoAllowFolders: View {
 
     @ViewBuilder private var rows: some View {
         LabeledContent("Also allow changes in") {
-            Button("Add folder…") {
-                if let p = pickFolder(message: "Choose another folder the agent may change") { suggester.addFolder(p) }
-            }.controlSize(.small)
+            HStack {
+                Button("Add folder…") {
+                    if let p = pickFolder(message: "Choose another folder the agent may change") { suggester.addFolder(p) }
+                }.controlSize(.small)
+                allToggle
+            }
         }
         ForEach(suggester.alsoOptions(main: main), id: \.path) { option in
             Toggle(isOn: Binding(get: { suggester.isTicked(option) }, set: { suggester.setTicked(option, $0) })) {

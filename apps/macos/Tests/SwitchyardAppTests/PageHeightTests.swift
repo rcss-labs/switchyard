@@ -79,8 +79,10 @@ import FakeCoreKit
 
     @Test func theNewAgentSheetFitsTheSmallestWindow() async throws {
         try await withModel { model in
-            let sheet = NSHostingView(rootView: NewAgentSheet().environment(model.store).environment(model))
-            #expect(sheet.fittingSize.height <= Self.smallest.height, "the sheet is \(sheet.fittingSize.height) high")
+            for allFolders in [false, true] {
+                let sheet = NSHostingView(rootView: NewAgentSheet(allFolders: allFolders).environment(model.store).environment(model))
+                #expect(sheet.fittingSize.height <= Self.smallest.height, "all folders \(allFolders): the sheet is \(sheet.fittingSize.height) high")
+            }
         }
     }
 

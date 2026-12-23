@@ -33,6 +33,16 @@ fn policy_names(state: &AppState) -> Vec<String> {
 /// The switch "Remote control" under the agent's choices, or None for a Core that has no such setting. It
 /// starts as that setting says. For Codex it is off and cannot be used, and says why; going back to Claude
 /// Code brings back what was chosen.
+/// The switch that opens every folder. The list of single folders says nothing more while it is on.
+fn all_folders_row(suggest: &SuggestUi) -> adw::SwitchRow {
+    let row = adw::SwitchRow::new();
+    row.set_title(ALL_FOLDERS);
+    row.set_subtitle(ALL_FOLDERS_NOTE);
+    let also = suggest.also_group.clone();
+    row.connect_active_notify(move |r| also.set_sensitive(!r.is_active()));
+    row
+}
+
 fn remote_control_row(state: &AppState, agent: &adw::ComboRow) -> Option<adw::SwitchRow> {
     if !state.remote_control_known {
         return None;
@@ -199,6 +209,8 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     setup.add(&agent);
     setup.add(&policy);
     setup.add(&host);
+    let all_folders = all_folders_row(&suggest);
+    setup.add(&all_folders);
     let remote_control = remote_control_row(&state, &agent);
     // Next to the other switch, where it can be seen without scrolling.
     if let Some(row) = &remote_control {
@@ -292,6 +304,7 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
                 remote_control: remote_control.as_ref().map(|row| row.is_active()),
                 // What is ticked on screen, not what a suggestion may still be about to say.
                 extra_folders: suggest.chosen_folders(),
+                all_folders: all_folders.is_active(),
             };
             let request = match form.to_request() {
                 Ok(r) => r,
@@ -379,6 +392,8 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     setup.add(&agent);
     setup.add(&policy);
     setup.add(&host);
+    let all_folders = all_folders_row(&suggest);
+    setup.add(&all_folders);
     let remote_control = remote_control_row(&state, &agent);
     if let Some(row) = &remote_control {
         setup.add(row);
@@ -447,6 +462,7 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
                 .unwrap_or_else(|| LOCAL_HOST.into()),
             remote_control: remote_control.as_ref().map(|row| row.is_active()),
             extra_folders: suggest.chosen_folders(),
+            all_folders: all_folders.is_active(),
         };
         let request = match form.to_request() {
             Ok(r) => r,

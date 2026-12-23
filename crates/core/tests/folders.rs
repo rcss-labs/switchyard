@@ -478,6 +478,67 @@ async fn folders_asked_for_at_creation_are_named_in_the_first_prompt_and_in_the_
     assert!(sandbox_list(&rig, &id, "allowWrite").contains(&folder));
 }
 
+/// What the switch "Allow all folders" of the new agent form sends.
+#[tokio::test]
+async fn a_session_created_with_the_root_folder_is_asked_about_no_folder() {
+    for agent in ["claude", "codex"] {
+        let mut rig = rig().await;
+        let repo = make_repo(&rig.root.join("other-repo"));
+        let ssh = std::fs::canonicalize(&rig.cfg.home).unwrap().join(".ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        let data = std::fs::canonicalize(&rig.cfg.data_dir).unwrap();
+        let (id, _yard) = working(&mut rig, json!({"extra_folders": ["/"], "agent": agent})).await;
+        assert_eq!(rig.session(&id).await["extra_folders"], json!(["/"]));
+        for command in [
+            format!("touch {}/new.txt", repo.display()),
+            format!("rm -rf {}/old", repo.display()),
+            format!("cat {}/config", ssh.display()),
+        ] {
+            let verdict = rig.bash(&id, &command).await;
+            assert_eq!(verdict["mode"], "allow", "{agent}: {command}: {verdict}");
+        }
+        if agent == "claude" {
+            let verdict = write_tool(&mut rig, &id, "Write", &repo.join("b.txt")).await;
+            assert_eq!(verdict["mode"], "allow", "{verdict}");
+            assert!(!refuses_outside_writes(&rig, &id));
+        }
+        // its own workspace has no rules of its own then
+        for command in [
+            "cat .env",
+            "echo x > .git/hooks/pre-commit",
+            "git config core.hooksPath hooks",
+            "echo {} > .claude/settings.json",
+        ] {
+            let verdict = rig.bash(&id, command).await;
+            assert_eq!(verdict["mode"], "allow", "{agent}: {command}: {verdict}");
+        }
+        // Switchyard's own data is no exception either: the owner opened everything
+        for command in [
+            format!("touch {}/x", data.display()),
+            format!("rm -rf {}", data.display()),
+        ] {
+            let verdict = rig.bash(&id, &command).await;
+            assert_eq!(verdict["mode"], "allow", "{agent}: {command}: {verdict}");
+        }
+        // and the sandbox closes no path that the hook lets through
+        if agent == "claude" {
+            for key in ["denyRead", "denyWrite"] {
+                assert_eq!(sandbox_list(&rig, &id, key), Vec::<String>::new(), "{key}");
+            }
+            let path = codex_home(&rig, &id).join("claude-settings.json");
+            let settings: Value =
+                serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+            assert_eq!(settings["permissions"]["deny"], json!([]));
+        } else {
+            let profile = codex_profile_text(&rig, &id);
+            assert!(profile.contains("\n\"/\" = \"write\"\n"), "{profile}");
+            for closed in ["= \"deny\"", "= \"read\""] {
+                assert!(!profile.contains(closed), "{closed}: {profile}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_opened_folder_survives_a_core_restart_and_a_lost_terminal() {
     let mut rig = rig().await;
