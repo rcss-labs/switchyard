@@ -37,6 +37,7 @@ public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
 public enum Route: Hashable, Sendable {
     case questions
     case inbox
+    case search
     case agent(String)
     case usage
     case machine
@@ -48,6 +49,7 @@ public enum Route: Hashable, Sendable {
         switch self {
         case .questions: return "questions"
         case .inbox: return "inbox"
+        case .search: return "search"
         case .agent(let id): return "agent:\(id)"
         case .usage: return "usage"
         case .machine: return "machine"
@@ -58,7 +60,7 @@ public enum Route: Hashable, Sendable {
     }
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
-        else { self = [Route.questions, .usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
+        else { self = [Route.questions, .search, .usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
     }
 }
 
@@ -205,6 +207,7 @@ public final class AppStore {
     public let workers: WorkersModel
     public let questions = QuestionsModel()
     public let pulls = PullsModel()
+    public let search = SearchModel()
     /// The question notifications that are out, by agent.
     @ObservationIgnored var askNotices: [String: AskNotice] = [:]
     /// The dropdown of the orange bar is open, for the agent on screen.
@@ -302,6 +305,7 @@ public final class AppStore {
         }
         directTerminal = caps.contains(Capabilities.directTerminal)
         pulls.supported = caps.contains(Capabilities.pulls)
+        search.supported = caps.contains(Capabilities.search)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -886,6 +890,7 @@ public final class AppStore {
         case .extensionsChanged: Task { await reloadExtensions() }
         case .projectsChanged: Task { await reloadProjects() }
         case .pullRequestChanged(let view): pulls.take(view)
+        case .searchIndexChanged(let status): searchIndexChanged(status)
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }

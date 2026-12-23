@@ -10,7 +10,7 @@ public enum JumpAction: Equatable, Sendable {
     case newAgent(task: String)
     /// `key`: of the question that was listed, so that Yes never goes to another.
     case answerYes(session: String, key: String)
-    case questions, refreshInbox, checkUpdates
+    case questions, refreshInbox, checkUpdates, searchOldWork
     case finish(String)
     case settings(pane: String)
 }
@@ -118,6 +118,7 @@ extension AppStore {
             }
         }
         if !asking.isEmpty || !typed.isEmpty { act("questions", "Questions", .questions) }
+        if search.supported { act("search", "Search old work", .searchOldWork) }
         act("refresh", "Refresh Inbox", .refreshInbox)
         if !typed.isEmpty {
             for session in sessions where session.state != .done && session.workspaceKind != .scratch {
@@ -169,6 +170,7 @@ extension AppStore {
             showNewAgent = true
         case .answerYes(let id, let key): Task { await answer(.yes(auto: false), session: id, question: key) }
         case .questions: route = .questions
+        case .searchOldWork: search.close(); route = .search
         case .refreshInbox: Task { let errors = await refreshInbox(); if !errors.isEmpty { showToast(errors.joined(separator: "\n"), isError: true) } }
         case .checkUpdates: Task { await checkForUpdates() }
         case .finish(let id):

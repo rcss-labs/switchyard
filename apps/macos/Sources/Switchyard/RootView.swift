@@ -143,6 +143,7 @@ struct DetailView: View {
             case .machine: MachineView()
             case .extensions: ExtensionsView()
             case .hosts: HostsView()
+            case .search: SearchView()
             case .settings: SettingsView()
             }
         }
@@ -250,6 +251,9 @@ struct SidebarView: View {
             Label("Inbox", systemImage: "tray.full")
                 .badge(store.unseenCount)
                 .tag(Route.inbox)
+            if store.search.supported {
+                Label("Search old work", systemImage: "clock.arrow.circlepath").tag(Route.search)
+            }
 
             Section {
                 if store.sessions.isEmpty {

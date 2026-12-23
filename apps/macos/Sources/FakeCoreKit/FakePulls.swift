@@ -10,8 +10,6 @@ public final class FakePulls: @unchecked Sendable {
     public private(set) var calls: [(method: String, id: String, params: JSONValue)] = []
     /// What the next `pulls.*` call fails with.
     public var failure: RPCFailure?
-    /// How long `pulls.log` takes.
-    public var logDelay: TimeInterval = 0
 
     public func count(_ method: String) -> Int { lock.withLock { calls.filter { $0.method == method }.count } }
 

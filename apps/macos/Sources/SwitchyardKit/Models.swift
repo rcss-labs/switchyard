@@ -700,6 +700,7 @@ public enum Event: Codable, Sendable, Equatable {
     case sessionChanged(Session)
     case projectsChanged
     case pullRequestChanged(PullView)
+    case searchIndexChanged(SearchStatus)
     case sessionRemoved(id: String)
     case inboxChanged(unseen: UInt32)
     case hostChanged(AgentHost)
@@ -732,6 +733,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "host_changed": self = .hostChanged(try c.decode(AgentHost.self, forKey: .data))
         case "extensions_changed": self = .extensionsChanged
         case "projects_changed": self = .projectsChanged
+        case "search_index_changed": self = .searchIndexChanged(try c.decode(SearchStatus.self, forKey: .data))
         case "pull_request_changed": self = .pullRequestChanged(try c.decode(PullView.self, forKey: .data))
         case "connectors_changed": self = .connectorsChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
@@ -751,6 +753,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .sessionRemoved(let id): try c.encode("session_removed", forKey: .type); try c.encode(RemovedData(id: id), forKey: .data)
         case .inboxChanged(let n): try c.encode("inbox_changed", forKey: .type); try c.encode(InboxData(unseen: n), forKey: .data)
         case .hostChanged(let h): try c.encode("host_changed", forKey: .type); try c.encode(h, forKey: .data)
+        case .searchIndexChanged(let v): try c.encode("search_index_changed", forKey: .type); try c.encode(v, forKey: .data)
         case .pullRequestChanged(let v): try c.encode("pull_request_changed", forKey: .type); try c.encode(v, forKey: .data)
         case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
