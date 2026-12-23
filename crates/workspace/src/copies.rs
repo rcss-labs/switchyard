@@ -1,0 +1,955 @@
+//! Old copies of the code: what in a worktree or scratch folder exists only there, whether its
+//! branch is merged, removing one that holds nothing of its own, and bringing it back. Looking
+//! changes nothing, not even an index. What cannot be told counts as a reason to keep.
+
+use crate::git::ignored::NAMES;
+use crate::git::{discard_scratch, Git, LONG, QUICK};
+use crate::Result;
+use serde::{Deserialize, Serialize};
+use std::fs;
+use std::path::{Path, PathBuf};
+use switchyard_proto::{CopyKind, MergedState, Reason, ReasonKind};
+
+/// The longest name that is said.
+const TEXT: usize = 200;
+
+/// One copy, and what Core knows about it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CopyAsk {
+    pub kind: CopyKind,
+    /// The repository the worktree belongs to; for a scratch folder, the folder itself.
+    pub repo: String,
+    pub path: String,
+    /// The worktree root or scratch root that Switchyard made it in.
+    pub root: String,
+    #[serde(default)]
+    pub base: Option<String>,
+    /// The head of the merged pull request of its branch, when Core follows one.
+    #[serde(default)]
+    pub pr_head: Option<String>,
+    /// Names the owner counts as build output in this project.
+    #[serde(default)]
+    pub build_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CopyFacts {
+    pub branch: Option<String>,
+    pub head: Option<String>,
+    pub merged: MergedState,
+    pub merged_at: Option<chrono::DateTime<chrono::Utc>>,
+    /// Why it is kept; empty when nothing exists only here.
+    pub only_here: Vec<Reason>,
+}
+
+impl CopyFacts {
+    /// Merged or empty, with nothing that exists only here.
+    pub fn removable(&self) -> bool {
+        self.only_here.is_empty() && matches!(self.merged, MergedState::Merged | MergedState::Empty)
+    }
+}
+
+/// What was removed, for "Bring back".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Removed {
+    pub branch: Option<String>,
+    pub head: Option<String>,
+}
+
+/// A reason in words.
+pub fn reason_words(reason: &Reason) -> String {
+    let count = reason.count.unwrap_or(0);
+    let many = |one: &str, more: &str| match count {
+        1 => format!("1 {one}"),
+        n => format!("{n} {more}"),
+    };
+    match reason.kind {
+        ReasonKind::Agent => "an agent is working here".into(),
+        ReasonKind::Changed => many("file changed", "files changed"),
+        ReasonKind::Untracked => many("new file", "new files"),
+        ReasonKind::Ignored => format!(
+            "{}: {}",
+            many("file git ignores", "files git ignores"),
+            reason.names.join(", ")
+        ),
+        ReasonKind::Commits => many("commit only here", "commits only here"),
+        ReasonKind::NoBranch => "commits on no branch".into(),
+        ReasonKind::InProgress => {
+            let what = reason.names.first().map_or("rebase", String::as_str);
+            format!("a {what} is not finished")
+        }
+        ReasonKind::Locked => "locked by you".into(),
+        ReasonKind::Submodules => "has submodules".into(),
+        ReasonKind::Scratch => "everything here exists only here".into(),
+        ReasonKind::Unreadable => "could not be checked".into(),
+    }
+}
+
+fn reason(kind: ReasonKind) -> Reason {
+    Reason {
+        kind,
+        count: None,
+        names: Vec::new(),
+    }
+}
+
+fn counted(kind: ReasonKind, count: u32, names: &[String]) -> Reason {
+    let cut = |name: &String| name.chars().take(TEXT).collect();
+    Reason {
+        kind,
+        count: Some(count),
+        names: names.iter().take(NAMES).map(cut).collect(),
+    }
+}
+
+fn unreadable() -> CopyFacts {
+    CopyFacts {
+        branch: None,
+        head: None,
+        merged: MergedState::Unknown,
+        merged_at: None,
+        only_here: vec![reason(ReasonKind::Unreadable)],
+    }
+}
+
+/// Whether `path` is a folder below `root`, reached without a link below the root.
+fn own_place(root: &Path, path: &Path) -> bool {
+    let (Ok(top), Ok(real)) = (fs::canonicalize(root), fs::canonicalize(path)) else {
+        return false;
+    };
+    if real == top || !real.starts_with(&top) {
+        return false;
+    }
+    for at in path.ancestors() {
+        if fs::canonicalize(at).is_ok_and(|at| at == top) {
+            return true;
+        }
+        if !fs::symlink_metadata(at).is_ok_and(|m| m.is_dir()) {
+            return false;
+        }
+    }
+    false
+}
+
+/// A worktree as `git worktree list` names it.
+struct Listed {
+    path: PathBuf,
+    branch: Option<String>,
+    locked: bool,
+}
+
+impl Git {
+    /// The linked worktrees of a repository; the checkout itself is not one.
+    fn linked(&self, repo: &Path) -> Result<Vec<Listed>> {
+        let args = ["worktree", "list", "--porcelain", "-z"];
+        let out = self.output(repo, &args, &[], QUICK)?;
+        let text = String::from_utf8_lossy(out.stdout()?);
+        let mut all: Vec<Listed> = Vec::new();
+        for field in text.split('\0') {
+            if let Some(path) = field.strip_prefix("worktree ") {
+                all.push(Listed {
+                    path: path.into(),
+                    branch: None,
+                    locked: false,
+                });
+            } else if let Some(last) = all.last_mut() {
+                if let Some(branch) = field.strip_prefix("branch refs/heads/") {
+                    last.branch = Some(branch.to_string());
+                } else if field == "locked" || field.starts_with("locked ") {
+                    last.locked = true;
+                }
+            }
+        }
+        if !all.is_empty() {
+            all.remove(0);
+        }
+        Ok(all)
+    }
+
+    /// The worktrees of `repo` that stand directly under `root`.
+    pub fn copies_under(&self, repo: &Path, root: &Path) -> Vec<String> {
+        let top = fs::canonicalize(root).ok();
+        self.linked(repo)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|w| {
+                let parent = w.path.parent().and_then(|p| fs::canonicalize(p).ok());
+                parent.is_some() && parent == top && own_place(root, &w.path)
+            })
+            .map(|w| w.path.to_string_lossy().into_owned())
+            .collect()
+    }
+
+    /// `None` when this is not a copy: nothing there, outside the root or reached through a
+    /// link, or a folder that git does not name as a worktree.
+    pub fn copy_facts(&self, ask: &CopyAsk) -> Option<CopyFacts> {
+        let path = Path::new(&ask.path);
+        match fs::symlink_metadata(path) {
+            Ok(meta) if meta.is_dir() => {}
+            Ok(_) => return None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(_) => return Some(unreadable()),
+        }
+        if !own_place(Path::new(&ask.root), path) {
+            return None;
+        }
+        match ask.kind {
+            CopyKind::Scratch => self.scratch_facts(path),
+            CopyKind::Worktree => self.worktree_facts(ask, path),
+        }
+    }
+
+    fn scratch_facts(&self, path: &Path) -> Option<CopyFacts> {
+        if !fs::symlink_metadata(path.join(".git")).is_ok_and(|m| m.is_dir()) {
+            return None;
+        }
+        let looked = || -> Result<bool> {
+            // Commits of any branch, of the stash, and those only the reflog still has.
+            let commits = self.run(path, &["rev-list", "--all", "--reflog", "--max-count=1"])?;
+            let staged = self.listing(path, &["ls-files", "-s", "-z"])?;
+            let mut files = false;
+            for entry in fs::read_dir(path)? {
+                let name = entry?.file_name();
+                files |= name != ".git" && name != ".switchyard";
+            }
+            Ok(!commits.is_empty() || !staged.is_empty() || files)
+        };
+        Some(match looked() {
+            Err(_) => unreadable(),
+            Ok(anything) => CopyFacts {
+                branch: None,
+                head: None,
+                merged: match anything {
+                    true => MergedState::Unknown,
+                    false => MergedState::Empty,
+                },
+                merged_at: None,
+                only_here: anything
+                    .then(|| reason(ReasonKind::Scratch))
+                    .into_iter()
+                    .collect(),
+            },
+        })
+    }
+
+    fn worktree_facts(&self, ask: &CopyAsk, path: &Path) -> Option<CopyFacts> {
+        let repo = Path::new(&ask.repo);
+        // Without its repository nothing can be said; only a worktree has a `.git` file.
+        let lost = || path.join(".git").is_file().then(unreadable);
+        if !repo.is_dir() {
+            return lost();
+        }
+        let real = fs::canonicalize(path).ok()?;
+        let Ok(linked) = self.linked(repo) else {
+            return lost();
+        };
+        let listed = linked
+            .into_iter()
+            .find(|w| fs::canonicalize(&w.path).is_ok_and(|p| p == real))?;
+        Some(
+            self.look_at(ask, path, &listed)
+                .unwrap_or_else(|_| unreadable()),
+        )
+    }
+
+    fn look_at(&self, ask: &CopyAsk, path: &Path, listed: &Listed) -> Result<CopyFacts> {
+        let head = self.run(path, &["rev-parse", "--verify", "HEAD"])?;
+        let mut only_here = self.changes(path)?;
+        let ignored = self.ignored_work(path, &ask.build_names)?;
+        if ignored.files > 0 {
+            only_here.push(counted(ReasonKind::Ignored, ignored.files, &ignored.names));
+        }
+
+        let repo = Path::new(&ask.repo);
+        let pr_head = ask
+            .pr_head
+            .as_deref()
+            .filter(|sha| self.commit_of(path, sha).is_some());
+        let base = ask
+            .base
+            .clone()
+            .or_else(|| self.base_of(repo).map(|b| b.name));
+        let local = base
+            .as_ref()
+            .map(|b| format!("refs/heads/{b}"))
+            .filter(|rev| self.commit_of(path, rev).is_some());
+        let remote = base
+            .as_ref()
+            .map(|b| format!("refs/remotes/origin/{b}"))
+            .filter(|rev| self.commit_of(path, rev).is_some());
+
+        let mut count = vec!["rev-list", "--count", "HEAD", "--not"];
+        if !self.run(path, &["remote"])?.is_empty() {
+            count.push("--remotes");
+        } else {
+            // With no remote there is nowhere else: what the base branch has stays in the
+            // repository.
+            count.extend(local.as_deref());
+        }
+        count.extend(pr_head);
+        let commits: u32 = self.run(path, &count)?.parse().unwrap_or(u32::MAX);
+        if commits > 0 {
+            only_here.push(counted(ReasonKind::Commits, commits, &[]));
+        }
+
+        let detached = self
+            .output(path, &["symbolic-ref", "-q", "HEAD"], &[1], QUICK)?
+            .code
+            != 0;
+        if detached {
+            let refs = [
+                "for-each-ref",
+                "--contains",
+                "HEAD",
+                "--count=1",
+                "refs/heads",
+                "refs/remotes",
+            ];
+            if self.run(path, &refs)?.is_empty() {
+                only_here.push(reason(ReasonKind::NoBranch));
+            }
+        }
+
+        let git_dir = PathBuf::from(self.run(path, &["rev-parse", "--absolute-git-dir"])?);
+        let open = [
+            ("rebase-merge", "rebase"),
+            ("rebase-apply", "rebase"),
+            ("MERGE_HEAD", "merge"),
+            ("CHERRY_PICK_HEAD", "cherry-pick"),
+            ("REVERT_HEAD", "revert"),
+            ("BISECT_LOG", "bisect"),
+        ];
+        for (file, what) in open {
+            if git_dir.join(file).try_exists()? {
+                let mut found = reason(ReasonKind::InProgress);
+                found.names = vec![what.to_string()];
+                only_here.push(found);
+                break;
+            }
+        }
+        if listed.locked {
+            only_here.push(reason(ReasonKind::Locked));
+        }
+        let gitlinks = self.listing(path, &["ls-files", "-s", "-z"])?;
+        if path.join(".gitmodules").try_exists()?
+            || gitlinks.iter().any(|l| l.starts_with("160000 "))
+        {
+            only_here.push(reason(ReasonKind::Submodules));
+        }
+
+        let contained = |rev: &str| -> Result<bool> {
+            let args = ["merge-base", "--is-ancestor", "HEAD", rev];
+            Ok(self.output(path, &args, &[1], QUICK)?.code == 0)
+        };
+        // Whether the branch ever got a commit of its own, as its log tells it.
+        let untouched = match &listed.branch {
+            Some(branch) => {
+                let of = format!("refs/heads/{branch}");
+                let log = self.run(path, &["log", "-g", "--format=%gs", &of, "--"])?;
+                !log.is_empty() && log.lines().all(|l| l.starts_with("branch: "))
+            }
+            None => false,
+        };
+        let by_request = ask.pr_head.as_deref() == Some(head.as_str());
+        let on_remote_base = match &remote {
+            Some(rev) => contained(rev)?,
+            None => false,
+        };
+        let merged = if by_request {
+            MergedState::Merged
+        } else if untouched
+            && (on_remote_base || local.as_deref().map(contained).transpose()? == Some(true))
+        {
+            MergedState::Empty
+        } else if on_remote_base {
+            MergedState::Merged
+        } else if base.is_some() {
+            MergedState::NotMerged
+        } else {
+            MergedState::Unknown
+        };
+        let merged_at = match &remote {
+            Some(rev) if merged == MergedState::Merged && on_remote_base => {
+                let range = format!("HEAD..{rev}");
+                let args = [
+                    "log",
+                    "--ancestry-path",
+                    "--reverse",
+                    "--format=%cI",
+                    &range,
+                ];
+                let mut when = self.run(path, &args)?;
+                if when.is_empty() {
+                    when = self.run(path, &["log", "-1", "--format=%cI", "HEAD"])?;
+                }
+                when.lines().next().and_then(|line| line.parse().ok())
+            }
+            _ => None,
+        };
+        Ok(CopyFacts {
+            branch: listed.branch.clone(),
+            head: Some(head),
+            merged,
+            merged_at,
+            only_here,
+        })
+    }
+
+    /// Changed and new files, those that `git status` was told to pass over included. No index
+    /// is written.
+    fn changes(&self, path: &Path) -> Result<Vec<Reason>> {
+        let args = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ];
+        let (mut changed, mut new) = (Vec::new(), Vec::new());
+        let mut entries = self.listing(path, &args)?.into_iter();
+        while let Some(entry) = entries.next() {
+            // Where the name starts differs with the kind of the entry.
+            let fields = match entry.chars().next() {
+                Some('?') => {
+                    new.extend(entry.get(2..).map(str::to_string));
+                    continue;
+                }
+                Some('1') => 9,
+                Some('2') => {
+                    // The name it had follows.
+                    entries.next();
+                    10
+                }
+                Some('u') => 11,
+                _ => continue,
+            };
+            changed.extend(entry.splitn(fields, ' ').last().map(str::to_string));
+        }
+        changed.extend(self.hidden_changes(path)?.names);
+        let found = |kind, names: Vec<String>| {
+            let count = u32::try_from(names.len()).unwrap_or(u32::MAX);
+            (count > 0).then(|| counted(kind, count, &names))
+        };
+        Ok(found(ReasonKind::Changed, changed)
+            .into_iter()
+            .chain(found(ReasonKind::Untracked, new))
+            .collect())
+    }
+
+    /// Removes the copy if it still is removable; else says why it stays. Nothing is forced
+    /// and the branch stays.
+    pub fn remove_copy(&self, ask: &CopyAsk) -> std::result::Result<Removed, String> {
+        let facts = self
+            .copy_facts(ask)
+            .ok_or("there is no copy of Switchyard's there")?;
+        if !facts.removable() {
+            let why: Vec<String> = facts.only_here.iter().map(reason_words).collect();
+            return Err(match why.is_empty() {
+                true => "not known to be merged".into(),
+                false => why.join(", "),
+            });
+        }
+        let path = Path::new(&ask.path);
+        match ask.kind {
+            CopyKind::Scratch => {
+                discard_scratch(Path::new(&ask.root), path).map_err(|e| e.to_string())?
+            }
+            CopyKind::Worktree => {
+                // The build output first: cut off, the copy is still a whole worktree.
+                self.delete_build_output(path, &ask.build_names)
+                    .and_then(|()| {
+                        self.remove_clean_worktree(Path::new(&ask.repo), path, &ask.build_names)
+                    })
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(Removed {
+            branch: facts.branch,
+            head: facts.head,
+        })
+    }
+
+    /// Makes a removed worktree again at its path, on its branch.
+    pub fn restore_copy(
+        &self,
+        ask: &CopyAsk,
+        branch: Option<&str>,
+        head: &str,
+    ) -> std::result::Result<(), String> {
+        let (repo, root, path) = (
+            Path::new(&ask.repo),
+            Path::new(&ask.root),
+            Path::new(&ask.path),
+        );
+        if fs::symlink_metadata(path).is_ok() {
+            return Err(format!("its place is taken: {}", ask.path));
+        }
+        match branch {
+            Some(branch) if self.branch_tip(repo, branch).is_none() => {
+                return Err(format!("the branch {branch} is gone"));
+            }
+            None if self.commit_of(repo, head).is_none() => {
+                return Err("its commit is gone".into());
+            }
+            _ => {}
+        }
+        let parent = path.parent().ok_or("it has no folder to stand in")?;
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        let inside = fs::canonicalize(root)
+            .and_then(|top| fs::canonicalize(parent).map(|parent| parent.starts_with(&top)));
+        if !inside.is_ok_and(|inside| inside) {
+            return Err("its place is not under the worktree root".into());
+        }
+        let mut args = vec!["worktree", "add", "--quiet"];
+        match branch {
+            Some(branch) => args.extend(["--", &ask.path, branch]),
+            None => args.extend(["--detach", "--", &ask.path, head]),
+        }
+        self.output(repo, &args, &[], LONG)
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+    use tempfile::TempDir;
+
+    fn run(dir: &Path, args: &[&str]) -> String {
+        let out = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["-c", "protocol.file.allow=always"])
+            .args(args)
+            .current_dir(dir)
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {said}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+
+    fn put(dir: &Path, file: &str, text: &str) {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn commit(dir: &Path, file: &str, text: &str) {
+        put(dir, file, text);
+        run(dir, &["add", "--force", "--", file]);
+        run(dir, &["commit", "-q", "-m", file]);
+    }
+
+    /// A repository with a remote, and a root for worktrees.
+    struct World {
+        _tmp: TempDir,
+        dir: PathBuf,
+        repo: PathBuf,
+        root: PathBuf,
+    }
+
+    fn world() -> World {
+        let tmp = TempDir::new().unwrap();
+        let dir = fs::canonicalize(tmp.path()).unwrap();
+        run(&dir, &["init", "-q", "--bare", "-b", "main", "remote.git"]);
+        let repo = dir.join("repo");
+        fs::create_dir(&repo).unwrap();
+        run(&repo, &["init", "-q", "-b", "main"]);
+        commit(
+            &repo,
+            ".gitignore",
+            ".env\n*.sqlite\ntarget/\nnode_modules/\n.idea/\n",
+        );
+        commit(&repo, "a.txt", "one\n");
+        let remote = dir.join("remote.git");
+        run(
+            &repo,
+            &["remote", "add", "origin", remote.to_str().unwrap()],
+        );
+        run(&repo, &["push", "-q", "origin", "main"]);
+        let root = dir.join("worktrees");
+        World {
+            _tmp: tmp,
+            dir,
+            repo,
+            root,
+        }
+    }
+
+    impl World {
+        fn copy(&self, branch: &str) -> (PathBuf, CopyAsk) {
+            let path = self.root.join(branch);
+            fs::create_dir_all(&self.root).unwrap();
+            let shown = path.to_str().unwrap();
+            run(
+                &self.repo,
+                &["worktree", "add", "-q", "-b", branch, shown, "main"],
+            );
+            (path.clone(), self.ask(&path))
+        }
+
+        fn ask(&self, path: &Path) -> CopyAsk {
+            CopyAsk {
+                kind: CopyKind::Worktree,
+                repo: self.repo.to_string_lossy().into_owned(),
+                path: path.to_string_lossy().into_owned(),
+                root: self.root.to_string_lossy().into_owned(),
+                base: Some("main".into()),
+                pr_head: None,
+                build_names: Vec::new(),
+            }
+        }
+
+        /// A commit on the copy's branch that is then merged into `main` on the remote.
+        fn merged(&self, path: &Path, branch: &str) {
+            commit(path, "b.txt", branch);
+            run(
+                &self.repo,
+                &["merge", "-q", "--no-ff", "-m", "merge", branch],
+            );
+            run(&self.repo, &["push", "-q", "origin", "main"]);
+        }
+    }
+
+    fn facts(ask: &CopyAsk) -> CopyFacts {
+        Git::default().copy_facts(ask).expect("a copy")
+    }
+
+    fn reasons(ask: &CopyAsk) -> Vec<(ReasonKind, Option<u32>, Vec<String>)> {
+        let found = facts(ask).only_here;
+        found
+            .into_iter()
+            .map(|r| (r.kind, r.count, r.names))
+            .collect()
+    }
+
+    fn kinds(ask: &CopyAsk) -> Vec<ReasonKind> {
+        facts(ask).only_here.iter().map(|r| r.kind).collect()
+    }
+
+    fn said(kind: ReasonKind, names: &[&str]) -> (ReasonKind, Option<u32>, Vec<String>) {
+        let names: Vec<String> = names.iter().map(|n| n.to_string()).collect();
+        (kind, Some(names.len() as u32), names)
+    }
+
+    fn remove(ask: &CopyAsk) -> std::result::Result<Removed, String> {
+        Git::default().remove_copy(ask)
+    }
+
+    #[test]
+    fn an_ignored_env_file_keeps_the_copy() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        put(&path, ".env", "SECRET=1");
+        put(&path, "local.sqlite", "rows");
+        assert_eq!(
+            reasons(&ask),
+            [said(ReasonKind::Ignored, &[".env", "local.sqlite"])]
+        );
+        let why = remove(&ask).unwrap_err();
+        assert!(why.contains(".env"), "{why}");
+        assert!(path.join(".env").exists() && path.join("a.txt").exists());
+    }
+
+    #[test]
+    fn ignored_build_folders_do_not() {
+        let w = world();
+        let (path, mut ask) = w.copy("feat");
+        put(&path, "target/debug/x", "built");
+        put(&path, "web/node_modules/p/index.js", "x");
+        put(&path, ".idea/workspace.xml", "x");
+        assert_eq!(kinds(&ask), [ReasonKind::Ignored]);
+        // The owner counts it as build output for this project.
+        ask.build_names = vec![".idea".into()];
+        assert_eq!(kinds(&ask), []);
+        assert_eq!(facts(&ask).merged, MergedState::Empty);
+        let gone = remove(&ask).unwrap();
+        assert_eq!(gone.branch.as_deref(), Some("feat"));
+        assert!(!path.exists());
+        // The branch stays, and nothing is left registered.
+        assert!(!run(&w.repo, &["branch", "--list", "feat"]).is_empty());
+        assert!(!run(&w.repo, &["worktree", "list"]).contains("feat"));
+    }
+
+    #[test]
+    fn a_tracked_build_folder_is_work() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        commit(&path, "build/script.sh", "one");
+        run(&path, &["push", "-q", "origin", "feat"]);
+        assert_eq!(kinds(&ask), []);
+        put(&path, "build/script.sh", "two");
+        put(&path, "build/new.sh", "new");
+        assert_eq!(
+            reasons(&ask),
+            [
+                said(ReasonKind::Changed, &["build/script.sh"]),
+                said(ReasonKind::Untracked, &["build/new.sh"])
+            ]
+        );
+        assert!(remove(&ask).is_err());
+        assert_eq!(
+            fs::read_to_string(path.join("build/script.sh")).unwrap(),
+            "two"
+        );
+    }
+
+    #[test]
+    fn commits_on_no_remote_are_counted() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        commit(&path, "b.txt", "1");
+        commit(&path, "c.txt", "2");
+        assert_eq!(reasons(&ask), [(ReasonKind::Commits, Some(2), Vec::new())]);
+        assert_eq!(facts(&ask).merged, MergedState::NotMerged);
+        run(&path, &["push", "-q", "origin", "feat"]);
+        // On a remote, but not merged: nothing exists only here, and it still stays.
+        assert_eq!(kinds(&ask), []);
+        assert!(!facts(&ask).removable());
+        let why = remove(&ask).unwrap_err();
+        assert!(why.contains("not known to be merged"), "{why}");
+        run(&w.repo, &["merge", "-q", "--no-ff", "-m", "merge", "feat"]);
+        run(&w.repo, &["push", "-q", "origin", "main"]);
+        let now = facts(&ask);
+        assert_eq!(now.merged, MergedState::Merged);
+        assert!(now.merged_at.is_some() && now.removable());
+    }
+
+    #[test]
+    fn a_squash_merge_is_merged_only_at_its_head_commit() {
+        let w = world();
+        let (path, mut ask) = w.copy("feat");
+        commit(&path, "b.txt", "1");
+        ask.pr_head = Some(run(&path, &["rev-parse", "HEAD"]));
+        // Squashed on the remote: its own commit is on no remote, and yet it is merged.
+        let now = facts(&ask);
+        assert_eq!(
+            (now.merged, now.only_here.len()),
+            (MergedState::Merged, 0),
+            "{now:?}"
+        );
+        commit(&path, "c.txt", "made here afterwards");
+        let now = facts(&ask);
+        assert_eq!(now.merged, MergedState::NotMerged);
+        assert_eq!(reasons(&ask), [(ReasonKind::Commits, Some(1), Vec::new())]);
+        assert!(remove(&ask).is_err() && path.exists());
+    }
+
+    #[test]
+    fn a_detached_head_with_own_commits_is_kept() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        run(&path, &["checkout", "-q", "--detach"]);
+        commit(&path, "b.txt", "1");
+        assert_eq!(kinds(&ask), [ReasonKind::Commits, ReasonKind::NoBranch]);
+        assert!(remove(&ask).is_err() && path.exists());
+        // Detached at a commit that a branch has: nothing to lose.
+        run(&path, &["checkout", "-q", "--detach", "main"]);
+        assert_eq!(kinds(&ask), []);
+    }
+
+    #[test]
+    fn an_open_rebase_is_kept() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        commit(&path, "a.txt", "mine\n");
+        commit(&w.repo, "a.txt", "theirs\n");
+        run(&w.repo, &["push", "-q", "origin", "main"]);
+        let stopped = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(["rebase", "main"])
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        assert!(!stopped.status.success());
+        assert!(
+            kinds(&ask).contains(&ReasonKind::InProgress),
+            "{:?}",
+            kinds(&ask)
+        );
+        assert!(remove(&ask).is_err() && path.exists());
+        // A bisect leaves a clean tree and is unfinished all the same.
+        let (path, ask) = w.copy("other");
+        run(&path, &["bisect", "start"]);
+        assert_eq!(kinds(&ask), [ReasonKind::InProgress]);
+    }
+
+    #[test]
+    fn a_folder_that_git_does_not_name_is_not_a_copy() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        let plain = w.root.join("notes");
+        fs::create_dir_all(&plain).unwrap();
+        assert_eq!(Git::default().copy_facts(&w.ask(&plain)), None);
+        // Nor the checkout itself, nor anything outside the root.
+        let mut own = w.ask(&w.repo);
+        own.root = w.dir.to_string_lossy().into_owned();
+        assert_eq!(Git::default().copy_facts(&own), None);
+        let mut outside = ask.clone();
+        outside.root = w.dir.join("elsewhere").to_string_lossy().into_owned();
+        assert_eq!(Git::default().copy_facts(&outside), None);
+        assert!(remove(&w.ask(&plain)).is_err() && plain.exists());
+        assert_eq!(
+            Git::default().copies_under(&w.repo, &w.root),
+            [path.to_string_lossy().into_owned()]
+        );
+    }
+
+    #[test]
+    fn a_link_out_of_the_root_is_not_followed() {
+        let w = world();
+        let (path, _) = w.copy("feat");
+        // The worktree is moved away and a link stands in its place.
+        let away = w.dir.join("away");
+        fs::rename(&path, &away).unwrap();
+        std::os::unix::fs::symlink(&away, &path).unwrap();
+        assert_eq!(Git::default().copy_facts(&w.ask(&path)), None);
+        assert!(remove(&w.ask(&path)).is_err());
+        assert!(away.join("a.txt").exists());
+        // A link inside a copy is removed as a link; what it points to stays.
+        let (path, ask) = w.copy("linked");
+        let home = w.dir.join("home");
+        put(&home, "keep.txt", "mine");
+        std::os::unix::fs::symlink(&home, path.join("node_modules")).unwrap();
+        fs::write(w.repo.join(".git/info/exclude"), "node_modules\n").unwrap();
+        remove(&ask).unwrap();
+        assert!(home.join("keep.txt").exists() && !path.exists());
+    }
+
+    #[test]
+    fn odd_paths_are_taken_as_they_are() {
+        let w = world();
+        for branch in ["with space", "עברית", "two\nlines"] {
+            let path = w.root.join(branch);
+            fs::create_dir_all(&w.root).unwrap();
+            let shown = path.to_str().unwrap();
+            run(
+                &w.repo,
+                &["worktree", "add", "-q", "--detach", shown, "main"],
+            );
+            assert_eq!(kinds(&w.ask(&path)), [], "{branch:?}");
+            remove(&w.ask(&path)).unwrap();
+            assert!(!path.exists(), "{branch:?}");
+        }
+    }
+
+    #[test]
+    fn a_locked_worktree_and_one_with_submodules_are_kept() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        run(&w.repo, &["worktree", "lock", path.to_str().unwrap()]);
+        assert_eq!(kinds(&ask), [ReasonKind::Locked]);
+        let (path, ask) = w.copy("sub");
+        let remote = w.dir.join("remote.git");
+        run(
+            &path,
+            &["submodule", "add", "-q", remote.to_str().unwrap(), "lib"],
+        );
+        run(&path, &["commit", "-q", "-m", "sub"]);
+        run(&path, &["push", "-q", "origin", "sub"]);
+        assert_eq!(kinds(&ask), [ReasonKind::Submodules]);
+        assert!(remove(&ask).is_err() && path.exists());
+    }
+
+    #[test]
+    fn what_cannot_be_read_stays() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        fs::rename(&w.repo, w.dir.join("moved")).unwrap();
+        assert_eq!(kinds(&ask), [ReasonKind::Unreadable]);
+        assert!(remove(&ask).is_err() && path.join("a.txt").exists());
+    }
+
+    /// Every index of the repository and of its worktrees.
+    fn indexes(repo: &Path) -> Vec<Vec<u8>> {
+        let mut found = vec![fs::read(repo.join(".git/index")).unwrap()];
+        if let Ok(entries) = fs::read_dir(repo.join(".git/worktrees")) {
+            let mut paths: Vec<PathBuf> = entries.map(|e| e.unwrap().path()).collect();
+            paths.sort();
+            found.extend(paths.iter().map(|p| fs::read(p.join("index")).unwrap()));
+        }
+        found
+    }
+
+    #[test]
+    fn facts_leave_every_index_byte_for_byte() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        // Touched files make git want to write the index anew.
+        let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+        for dir in [&path, &w.repo] {
+            let file = fs::File::options()
+                .write(true)
+                .open(dir.join("a.txt"))
+                .unwrap();
+            file.set_modified(later).unwrap();
+        }
+        put(&path, "new.txt", "new");
+        let before = indexes(&w.repo);
+        assert_eq!(kinds(&ask), [ReasonKind::Untracked]);
+        Git::default().copies_under(&w.repo, &w.root);
+        assert_eq!(indexes(&w.repo), before);
+    }
+
+    #[test]
+    fn a_scratch_folder_is_empty_or_kept() {
+        let tmp = TempDir::new().unwrap();
+        let root = fs::canonicalize(tmp.path()).unwrap().join("scratch");
+        let git = Git::default();
+        let ask = |path: &Path| CopyAsk {
+            kind: CopyKind::Scratch,
+            repo: path.to_string_lossy().into_owned(),
+            path: path.to_string_lossy().into_owned(),
+            root: root.to_string_lossy().into_owned(),
+            base: None,
+            pr_head: None,
+            build_names: Vec::new(),
+        };
+        let empty = git.init_scratch(&root, "empty").unwrap();
+        put(&empty, ".switchyard/brief.md", "x");
+        assert_eq!(facts(&ask(&empty)).merged, MergedState::Empty);
+        remove(&ask(&empty)).unwrap();
+        assert!(!empty.exists());
+        // One stash and no files.
+        let stashed = git.init_scratch(&root, "stashed").unwrap();
+        commit(&stashed, "a", "1");
+        put(&stashed, "a", "2");
+        run(&stashed, &["stash", "-q"]);
+        run(&stashed, &["rm", "-q", "a"]);
+        run(&stashed, &["commit", "-q", "-m", "gone"]);
+        assert_eq!(kinds(&ask(&stashed)), [ReasonKind::Scratch]);
+        let file = git.init_scratch(&root, "file").unwrap();
+        put(&file, "notes.txt", "x");
+        assert_eq!(kinds(&ask(&file)), [ReasonKind::Scratch]);
+        assert!(remove(&ask(&file)).is_err() && file.join("notes.txt").exists());
+        // A folder under the root that is no repository of its own is none of ours.
+        fs::create_dir_all(root.join("plain")).unwrap();
+        assert_eq!(git.copy_facts(&ask(&root.join("plain"))), None);
+    }
+
+    #[test]
+    fn a_removed_worktree_is_brought_back() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        w.merged(&path, "feat");
+        let gone = remove(&ask).unwrap();
+        let head = gone.head.unwrap();
+        let back = |ask: &CopyAsk| Git::default().restore_copy(ask, Some("feat"), &head);
+        // Something else stands there now.
+        put(&path, "mine.txt", "x");
+        let why = back(&ask).unwrap_err();
+        assert!(why.contains("taken"), "{why}");
+        fs::remove_dir_all(&path).unwrap();
+        back(&ask).unwrap();
+        assert_eq!(fs::read_to_string(path.join("b.txt")).unwrap(), "feat");
+        assert_eq!(run(&path, &["branch", "--show-current"]), "feat");
+        remove(&ask).unwrap();
+        run(&w.repo, &["branch", "-q", "-D", "feat"]);
+        let why = back(&ask).unwrap_err();
+        assert!(why.contains("branch feat is gone"), "{why}");
+        assert!(!path.exists());
+    }
+}
