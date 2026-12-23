@@ -76,6 +76,7 @@ ColumnLayout {
     Kirigami.Separator { Layout.fillWidth: true }
     QQC2.ScrollView {
         id: scroll
+        objectName: "workerDetailsScroll"
         Layout.fillWidth: true
         Layout.fillHeight: true
         contentWidth: availableWidth

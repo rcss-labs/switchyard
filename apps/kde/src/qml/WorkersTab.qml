@@ -227,7 +227,7 @@ ColumnLayout {
                                 }
                             }
                         }
-                        QQC2.ToolTip.text: title
+                        QQC2.ToolTip.text: app.plainText(title)
                         QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
                         QQC2.ToolTip.visible: !fold && diagram.hovered === boxId && !pointer.pressed
                     }

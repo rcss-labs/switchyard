@@ -41,8 +41,13 @@ QHash<QString, QString> parentsOf(const QList<const Worker *> &all, const QStrin
             path << at;
             at = parents.value(at, main);
         }
-        if (!rooted.contains(at)) parents[w->id] = main; // a loop: this one hangs under the main agent
-        for (const auto &id : path) rooted.insert(id);
+        if (rooted.contains(at)) {
+            for (const auto &id : path) rooted.insert(id);
+        } else {
+            // A loop: this one hangs under the main agent. The others it walked past are looked at in their own turn.
+            parents[w->id] = main;
+            rooted.insert(w->id);
+        }
     }
     return parents;
 }

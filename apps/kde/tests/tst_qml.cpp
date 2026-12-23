@@ -1,5 +1,7 @@
 // Loads every QML file and drives the whole window against the fake Core. Any QML warning (missing property,
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
+#include <QQmlContext>
+#include <QQmlExpression>
 #include <QAccessible>
 #include <QApplication>
 #include <csignal>
@@ -2512,6 +2514,48 @@ private slots:
             }
         }
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aWorkersTitleIsNeverReadAsRichTextByItsTooltip()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        const QString title = "<b>bold</b> &amp; more";
+        QJsonArray all = s.daemon.workers.value("s3");
+        QJsonObject main = all.at(0).toObject();
+        main["title"] = title;
+        all[0] = main;
+        s.daemon.workers["s3"] = all;
+        s.controller.openAgent("s3", "workers");
+        QTRY_COMPARE(workerBoxes(s).size(), 6);
+        // Read from the box itself: a tooltip reads "<b>" as markup unless the text is made safe.
+        auto *box = s.itemNamed("workerBox-main");
+        QQmlExpression tip(qmlContext(box), box, "QQC2.ToolTip.text");
+        QCOMPARE(tip.evaluate().toString(), AppController::plainText(title));
+    }
+
+    void newStepsDoNotScrollTheOpenDetailsAway()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.workerSteps = 40;
+        s.controller.openAgent("s3", "workers");
+        QTRY_COMPARE(workerBoxes(s).size(), 6);
+        s.settle(400);
+        click(s, "workerBox-main");
+        QTRY_VERIFY(visibleText(s).contains("Step 40"));
+        s.settle(400);
+        auto *flick = s.itemNamed("workerDetailsScroll")->property("contentItem").value<QQuickItem *>();
+        QVERIFY(flick);
+        flick->setProperty("contentY", 200.0);
+        s.daemon.workerSteps = 41;
+        QTRY_VERIFY_WITH_TIMEOUT(visibleText(s).contains("Step 41"), 5000);
+        s.settle(400);
+        QCOMPARE(flick->property("contentY").toDouble(), 200.0);
+        // Another box starts at its top.
+        click(s, "workerBox-" + workerBoxes(s).last());
+        s.settle(400);
+        QCOMPARE(flick->property("contentY").toDouble(), 0.0);
     }
 
     void infoShowsWhenAnAgentEndedOnlyWhenItHas()
