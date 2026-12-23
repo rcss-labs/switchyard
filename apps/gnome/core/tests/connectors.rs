@@ -69,13 +69,15 @@ fn entry(state: &AppState, name: &str) -> ConnectorStatus {
 }
 
 fn ready(data: FakeData) -> Rig {
+    let supported = data.connect_supported;
     let r = rig(data);
     start_and_load(&r);
+    // An older Core is known as one only once its reply to the probe is in.
     wait_until("the probe", || {
         r.core
             .methods_called()
             .contains(&"connectors.connect".to_string())
-            || !r.controller.snapshot().connect_supported
+            && r.controller.snapshot().connect_supported == supported
     });
     r
 }
