@@ -1,6 +1,7 @@
 # Wire types, socket client and models. Depends on Qt Core/Network/Gui only, so it is testable without KDE.
 add_library(switchyard_client STATIC
     client/wire.cpp client/markdown.cpp client/markdown.h client/links.cpp client/links.h
+    models/markdownblocks.cpp models/markdownblocks.h
     client/wire.h
     client/coreclient.cpp
     client/coreclient.h
