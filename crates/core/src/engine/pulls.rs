@@ -837,10 +837,17 @@ impl Engine {
         to_value(&view)
     }
 
-    pub(super) async fn pulls_ready(&self, id: &str) -> ApiResult {
+    pub(super) async fn pulls_ready(&self, p: PullsReady) -> ApiResult {
+        let id = &p.id;
         self.pull_of(id).await?;
         self.follow(id, true).await;
         let read = self.pull_of(id).await?;
+        let shown = p.url.as_deref().map(PullRef::from_url);
+        if shown.is_some_and(|url| url.map(|u| u.url()) != Some(read.pull.url.clone())) {
+            return Err(conflict(
+                "the pull request is another now; look at it again",
+            ));
+        }
         if read.pull.state != PullState::Draft {
             return Err(conflict("the pull request is not a draft"));
         }

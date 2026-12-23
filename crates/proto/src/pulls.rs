@@ -200,6 +200,14 @@ pub struct PullsSend {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullsReady {
+    pub id: String,
+    /// `url` of the pull request the owner was shown; absent: whatever the agent follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullsMerge {
     pub id: String,
     pub method: MergeMethod,

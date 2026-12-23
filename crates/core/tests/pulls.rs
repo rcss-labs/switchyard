@@ -448,7 +448,18 @@ async fn a_merge_and_ready_for_review_are_sent_exactly_once() {
     assert_eq!(sent[0]["variables"]["sha"], "aaa111");
 
     rig.change(|w| w.draft = true);
-    rig.ok("pulls.ready", json!({"id": "s1"})).await;
+    // The agent follows another pull request than the one that was shown.
+    let shown = "https://github.com/acme/tool/pull/8";
+    let refused = rig
+        .call("pulls.ready", json!({"id": "s1", "url": shown}))
+        .await;
+    assert_eq!(refused["error"]["code"], -32005, "{refused}");
+    assert_eq!(
+        refused["error"]["message"],
+        "the pull request is another now; look at it again"
+    );
+    assert_eq!(rig.mutations().len(), 1);
+    rig.ok("pulls.ready", json!({"id": "s1", "url": URL})).await;
     assert_eq!(rig.code("pulls.ready", json!({"id": "s1"})).await, -32005);
     assert_eq!(rig.mutations().len(), 2);
 }
