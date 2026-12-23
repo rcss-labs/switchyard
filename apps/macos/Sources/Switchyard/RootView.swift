@@ -251,20 +251,27 @@ struct SidebarView: View {
                 .badge(store.unseenCount)
                 .tag(Route.inbox)
 
-            Section("AI Agents") {
+            Section {
                 if store.sessions.isEmpty {
                     Text(store.hasLoaded ? "No agents yet. Start one with New agent or from the Inbox." : "Waiting for Core")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                ForEach(AgentGroup.allCases) { group in
-                    let agents = store.agents(in: group)
-                    if !agents.isEmpty {
-                        GroupHeader(group: group, count: agents.count, onlyFinished: agents.allSatisfy(\.isFinishedTurn))
-                        ForEach(agents) { AgentRow(session: $0).tag(Route.agent($0.id)) }
-                    }
+                let sections = store.sidebarSections
+                ForEach(sections) { section in
+                    GroupHeader(section: section)
+                    ForEach(section.agents) { AgentRow(session: $0).tag(Route.agent($0.id)) }
                 }
-                if !store.sessions.isEmpty && AgentGroup.allCases.allSatisfy({ store.agents(in: $0).isEmpty }) {
+                if !store.sessions.isEmpty && sections.isEmpty {
                     Text("No agents match the search.").font(.callout).foregroundStyle(.secondary)
+                }
+            } header: {
+                HStack {
+                    Text("AI Agents")
+                    Spacer()
+                    Menu { GroupingPicker(store: store) } label: { Image(systemName: "line.3.horizontal.decrease") }
+                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .help("Group agents by")
+                        .accessibilityLabel("Group agents by")
                 }
             }
 
@@ -327,24 +334,37 @@ private struct QuestionsRow: View {
 
 private struct GroupHeader: View {
     @Environment(AppStore.self) private var store
-    let group: AgentGroup
-    let count: Int
-    let onlyFinished: Bool
+    let section: SidebarSection
+
     var body: some View {
-        HStack {
-            Text(group.title.uppercased()).font(.caption2.weight(.semibold))
-                .foregroundStyle(group == .waitingOnMe ? (onlyFinished ? Brand.tealText : Brand.orangeText) : .secondary)
+        // Only the group by state says by itself that somebody is waited for.
+        let waiting = section.kind == .state(.waitingOnMe)
+        let onlyFinished = section.agents.allSatisfy(\.isFinishedTurn)
+        HStack(spacing: 6) {
+            if case .project(let path) = section.kind, let color = store.projectColors[path] {
+                RoundedRectangle(cornerRadius: 2).fill(color.color).frame(width: 9, height: 9).accessibilityLabel(color.title)
+            }
+            Text(verbatim: waiting || isState ? section.title.uppercased() : section.title)
+                .font(isState ? .caption2.weight(.semibold) : .caption.weight(.semibold))
+                .foregroundStyle(waiting ? (onlyFinished ? Brand.tealText : Brand.orangeText) : .secondary)
+                .lineLimit(1).truncationMode(.middle)
             Spacer()
-            CountBadge(count: count, highlighted: group == .waitingOnMe, tint: onlyFinished ? Brand.teal : Brand.signalOrange)
+            CountBadge(count: section.agents.count, highlighted: waiting, tint: onlyFinished ? Brand.teal : Brand.signalOrange)
         }
-        .padding(.top, 4)
+        .padding(.top, 6)
+        .contentShape(Rectangle())
         .selectionDisabled()
+        .help(projectPath)
         .contextMenu {
-            if group == .done, store.removeSupported != false {
+            if section.kind == .state(.done), store.removeSupported != false {
                 Button("Remove all finished") { store.requestRemoval(of: store.finishedAgentIDs) }
             }
+            if case .project(let path) = section.kind, store.projectsSupported == true { ProjectColorMenu(path: path) }
         }
     }
+
+    private var isState: Bool { if case .state = section.kind { true } else { false } }
+    private var projectPath: String { if case .project(let path) = section.kind { path } else { "" } }
 }
 
 private struct AgentRow: View {
@@ -353,10 +373,11 @@ private struct AgentRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
-                Text(store.title(for: session)).lineLimit(1)
+                Text(store.title(for: session)).fontWeight(.medium).lineLimit(1)
                 if session.workspaceKind == .scratch { Image(systemName: "pencil.and.scribble").font(.caption2).foregroundStyle(.secondary) }
             }
             HStack(spacing: 4) {
+                Circle().fill(session.dotColor).frame(width: 6, height: 6).accessibilityHidden(true)
                 Text(store.key(for: session)).font(.caption2.monospaced())
                 Text("·")
                 Text(verbatim: session.state == .waitingOnMe ? AgentAsk.words(for: session) : session.state.label)
@@ -364,7 +385,13 @@ private struct AgentRow: View {
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
         .padding(.vertical, 1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .projectBar(session, inset: -7)
         .contextMenu {
+            if store.projectsSupported == true {
+                Button(session.pinned ? "Unpin" : "Pin") { Task { await store.setPinned(session.id, !session.pinned) } }
+                Menu("Project Colour") { ProjectColorMenu(path: session.projectPath) }
+            }
             if store.canRemove(session) {
                 Button("Remove from list") { store.requestRemoval(of: [session.id]) }
             }

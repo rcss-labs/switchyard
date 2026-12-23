@@ -142,6 +142,7 @@ struct SwitchyardApp: App {
                     .keyboardShortcut("n")
             }
             CommandGroup(after: .sidebar) {
+                GroupingPicker(store: model.store)
                 Button("Jump to…") {
                     NSApp.activate()
                     openWindow(id: "main")

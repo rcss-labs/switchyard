@@ -218,6 +218,12 @@ public final class AppStore {
     /// The inbox item to select, and the agent whose Finish sheet to open; taken by the screen that does it.
     public var inboxTarget: String?
     public var finishRequested: String?
+    /// How the sidebar groups the agents.
+    public var agentGrouping = AgentGrouping.state { didSet { persist() } }
+    /// The colour of a project, by the agents' `repo_path`.
+    public private(set) var projectColors: [String: ProjectColor] = [:]
+    /// false with a Core that knows no pins and colours: they are not offered then.
+    public private(set) var projectsSupported: Bool?
     /// The agents looked at, the last first.
     public private(set) var recentAgents: [String] = [] { didSet { persist() } }
     public var includeDismissed = false { didSet { persist() } }
@@ -426,6 +432,7 @@ public final class AppStore {
         extensionFilter = f
         sidebarWidth = s.sidebarWidth
         recentAgents = s.recentAgents ?? []
+        agentGrouping = s.agentGrouping.flatMap(AgentGrouping.init(rawValue:)) ?? .state
         usage.days = s.usageDays ?? usage.days
         usage.metric = s.usageMetric.flatMap(UsageMetric.init(rawValue:)) ?? usage.metric
         usage.grouping = s.usageGrouping.flatMap(UsageGrouping.init(rawValue:)) ?? usage.grouping
@@ -449,6 +456,7 @@ public final class AppStore {
         s.extensionText = extensionFilter.text
         s.sidebarWidth = sidebarWidth
         s.recentAgents = recentAgents
+        s.agentGrouping = agentGrouping.rawValue
         s.usageDays = usage.days
         s.usageMetric = usage.metric.rawValue
         s.usageGrouping = usage.grouping.rawValue
@@ -583,6 +591,7 @@ public final class AppStore {
         if let cv { credentials = cv }
         if let rv { repos = rv }
         if let stv { settings = stv }
+        await reloadProjects()
         await reloadConnectors()
         await reloadUpdates()
         await probeRemoveSupport()
@@ -594,6 +603,25 @@ public final class AppStore {
         extensionsLoad?.cancel()
         extensionsLoad = Task { [weak self] in await self?.reloadExtensions() }
         await refreshUsage()
+    }
+
+    public func reloadProjects() async {
+        do { take(try await client.listProjects()) }
+        catch let e as CoreError where e.isMethodNotFound { projectsSupported = false; projectColors = [:] }
+        catch {}
+    }
+
+    private func take(_ projects: [Project]) {
+        projectsSupported = true
+        projectColors = Dictionary(projects.compactMap { p in p.color.map { (p.path, $0) } }, uniquingKeysWith: { a, _ in a })
+    }
+
+    public func setColor(_ color: ProjectColor?, project path: String) async {
+        if let projects = await run({ try await client.setProjectColor(path, color) }) { take(projects) }
+    }
+
+    public func setPinned(_ id: String, _ pinned: Bool) async {
+        apply(await run { try await client.pinSession(id, pinned) })
     }
 
     public func reloadExtensions() async {
@@ -839,6 +867,7 @@ public final class AppStore {
             dropFromList([id])
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
+        case .projectsChanged: Task { await reloadProjects() }
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
