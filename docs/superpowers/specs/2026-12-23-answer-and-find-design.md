@@ -54,3 +54,9 @@ An old Core answers -32601: pin and colour are then not offered.
 2. Mac: all four, pictures to the owner. 3. GNOME. 4. KDE.
 
 **Review focus:** two apps answering the same question; a key held down; a question that ends while its text is typed; a notification of an agent that was removed; 50 agents; long names; an agent on another computer with the same folder path.
+
+## Decided after the review
+
+- **One count.** The app icon, tray or menu bar and the Questions page show the same number: every agent that waits for the owner, except finished turns. An agent without a question that Switchyard can show (interrupted, or an older Core) is on the page as a line with "Open agent" only.
+- **A reply typed for a question that ended** is kept as a draft of that agent, not thrown away.
+- **Question notifications of an earlier run** are withdrawn: when the app quits, and at start for those a crash left where the desktop allows it.
