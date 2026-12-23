@@ -8,6 +8,11 @@ struct InboxView: View {
     @State private var refreshErrors: [String] = []
     @State private var dismissQuestion: ConfirmationQuestion?
 
+    @State private var starting: StartPlan?
+
+    /// The picked items that are on screen.
+    private var picked: [SourceItem] { items.filter { store.inboxChecked.contains($0.id) } }
+
     private var items: [SourceItem] { store.shownInbox }
 
     /// The selected item. It stays when "Unseen only" takes it off the list because it is now seen.
@@ -63,14 +68,22 @@ struct InboxView: View {
                            message: store.inbox.isEmpty ? "New tickets, pull requests and marked Slack messages appear here after the next poll (every \(store.settings.pollIntervalSeconds) seconds)." : "Change the filters or the search to see more.")
             } else {
                 HStack(spacing: 0) {
-                    List(items, selection: $store.inboxSelection) { item in
-                        InboxRow(item: item).tag(item.id as String?)
+                    List(items, selection: $store.listSelection) { item in
+                        InboxRow(item: item).tag(item.id)
+                    }
+                    .onKeyPress(.space) {
+                        guard let id = store.inboxSelection else { return .ignored }
+                        store.toggleChecked(id)
+                        return .handled
                     }
                     // The list gives way first: the item is what is read.
                     .frame(width: min(420, max(280, pageWidth * 0.36)))
                     Divider()
                     Group {
-                        if let item = selected {
+                        if picked.count >= 2 {
+                            InboxSelectionPane(items: picked) { starting = store.makeStartPlan(picked.map(\.id)) }
+                                dismiss: { dismissQuestion = store.dismissQuestion(picked.map(\.id)) }
+                        } else if let item = selected {
                             // A new item starts at its top; news about the shown one leaves the place where it is.
                             InboxDetail(item: item) { store.sendItemId = item.id }.id(item.id)
                         } else {
@@ -86,6 +99,7 @@ struct InboxView: View {
         .navigationTitle("Inbox")
         .confirmation(dismissQuestion, onEnded: { dismissQuestion = nil })
         .task(id: items.count) { if store.sourceItem(store.inboxSelection) == nil { store.inboxSelection = (items.first { !$0.seen } ?? items.first)?.id } }
+        .sheet(item: $starting) { StartAgentsSheet(plan: $0) }
         .sheet(item: Binding(get: { store.shownItem(store.sendItemId) }, set: { store.sendItemId = $0?.id })) { SendToAgentSheet(item: $0) }
         .onChange(of: store.inboxSelection, initial: true) { _, id in
             if let id { Task { await store.openItem(id) } }
@@ -103,11 +117,20 @@ struct InboxView: View {
 private struct InboxRow: View {
     @Environment(AppStore.self) private var store
     let item: SourceItem
+    @State private var hovered = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Circle().fill(item.seen ? Color.clear : Brand.signalOrange).frame(width: 7, height: 7).padding(.top, 5)
-                .accessibilityLabel(item.seen ? "Seen" : "Unseen")
+        let checked = store.inboxChecked.contains(item.id)
+        return HStack(alignment: .top, spacing: 8) {
+            // One column: the unseen dot, or the check box while picking.
+            ZStack {
+                Circle().fill(item.seen ? Color.clear : Brand.signalOrange).frame(width: 7, height: 7)
+                    .accessibilityLabel(item.seen ? "Seen" : "Unseen")
+                    .opacity(hovered || !store.inboxChecked.isEmpty ? 0 : 1)
+                RowCheckBox(checked: checked) { store.toggleChecked(item.id) }
+                    .opacity(hovered || !store.inboxChecked.isEmpty ? 1 : 0)
+            }
+            .frame(width: 15, height: 17)
             VStack(alignment: .leading, spacing: 4) {
                 // A narrow list leaves out the type and the link rather than cutting the number and the status short.
                 ViewThatFits(in: .horizontal) {
@@ -123,6 +146,7 @@ private struct InboxRow: View {
             }
         }
         .padding(.vertical, 5)
+        .onHover { hovered = $0 }
     }
 
     private func topLine(type: Bool, link: Bool, time: Bool = true) -> some View {

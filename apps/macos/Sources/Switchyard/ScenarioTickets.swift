@@ -40,6 +40,18 @@ enum TicketsTour {
         store.inboxSelection = "i7"
         await shot("pull-request-actions")
 
+        // Several tickets picked, and the sheet that starts them.
+        store.route = .inbox
+        store.listSelection = ["i6", "i7", "i10"]
+        await shot("three-selected")
+        let plan = store.makeStartPlan(["i6", "i7", "i10"])
+        for line in plan.lines { plan.setRepo(store.repos.first?.path ?? "", for: line.id) }
+        let sheet = NSWindow(contentViewController: NSHostingController(rootView: StartAgentsSheet(plan: plan).environment(store).environment(model)))
+        window.beginSheet(sheet) { _ in }
+        await shot("start-three")
+        window.endSheet(sheet)
+        await wait(0.6)
+        store.listSelection = ["i6"]
         // Templates: the cards, one chosen with blanks, and the page of Settings.
         let fix = await store.templates.write(AgentTemplate(name: "Fix a ticket", color: .blue, agent: .claude, repoPath: store.repos.first?.path,
                                                              baseBranch: "main", branchPattern: "fix/{ticket}-{title}",

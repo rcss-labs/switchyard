@@ -119,7 +119,12 @@ public final class AppStore {
     public private(set) var hasLoaded = false
     private var extensionsLoad: Task<Void, Never>?
     public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue); withdrawAnswered() } }
-    public private(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
+    public private(set) var inbox: [SourceItem] = [] {
+        didSet {
+            refreshMachineNames()
+            if !inboxChecked.isEmpty { inboxChecked.formIntersection(inbox.map(\.id)) }
+        }
+    }
     public private(set) var hosts: [AgentHost] = []
     public private(set) var credentials: [CredentialBinding] = []
     public private(set) var repos: [RepoConfig] = []
@@ -234,6 +239,7 @@ public final class AppStore {
     public var inboxUnseenOnly = false { didSet { persist() } }
     /// The item whose details the Inbox shows.
     public var inboxSelection: String?
+    public internal(set) var inboxChecked: Set<String> = []
     /// What `inbox.open` answered, by item: the list has only the short form of an item.
     private var openedDetails: [String: ItemDetail] = [:]
     public private(set) var openingItems: Set<String> = []
@@ -575,7 +581,12 @@ public final class AppStore {
     /// "Dismiss all". The ids are taken now, so an item that arrives while the question is open is not dismissed.
     /// `nil` when nothing shown can be dismissed.
     public func dismissAllQuestion() -> ConfirmationQuestion? {
-        let ids = shownInbox.filter { !$0.dismissed }.map(\.id)
+        dismissQuestion(shownInbox.filter { !$0.dismissed }.map(\.id))
+    }
+
+    /// The same question for items that were picked.
+    public func dismissQuestion(_ ids: [String]) -> ConfirmationQuestion? {
+        let ids = ids.filter { sourceItem($0)?.dismissed == false }
         guard !ids.isEmpty else { return nil }
         return ConfirmationQuestion(
             title: "Dismiss \(ids.count) \(ids.count == 1 ? "item" : "items")?",

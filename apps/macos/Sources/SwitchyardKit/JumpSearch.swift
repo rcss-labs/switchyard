@@ -169,6 +169,7 @@ extension AppStore {
         case .agent(let id): open(agent: id)
         case .inbox(let id):
             inboxSource = nil; inboxUnseenOnly = false; searchText = ""
+            inboxChecked = []
             inboxSelection = id
             route = .inbox
         case .newAgent(let task):
