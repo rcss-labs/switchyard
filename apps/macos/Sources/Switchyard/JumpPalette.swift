@@ -33,7 +33,7 @@ private struct JumpPanel: View {
 
     var body: some View {
         let results = store.jumpResults(query)
-        let selected = results.first { $0.id == chosen } ?? results.first
+        let selected = results.first { $0.id == chosen } ?? JumpSearch.preferred(results)
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.secondary)

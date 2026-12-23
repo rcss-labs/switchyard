@@ -43,10 +43,14 @@ extension AppStore {
         return open.first { $0.id == questions.chosen } ?? open.first
     }
 
-    /// An agent whose terminal runs here can be answered from here; any other is opened.
+    /// Answered from here: by a click that Claude's hook takes, or by typing into a terminal that runs here.
+    /// Any other agent is opened.
     public func canAnswerHere(_ question: OpenQuestion) -> Bool {
         if case .terminalOnly = questions.phase(question.session.id, question.ask.key) { return false }
-        return question.ask.kind != .terminal && question.ask.kind != .unknown && questions.terminal?(question.session.id)?.canType == true
+        guard question.ask.kind != .terminal, question.ask.kind != .unknown else { return false }
+        // `.choices` stands for any answer that a dialog takes without typing.
+        return !AnswerControls.needsTyping(.choices([:]), kind: question.ask.kind, agent: question.session.agent)
+            || questions.terminal?(question.session.id)?.canType == true
     }
 
     /// The owner came to the screen: its first question is the one asked for, and none is drawn yet.

@@ -35,6 +35,11 @@ public struct JumpEntry: Identifiable, Equatable, Sendable {
 public enum JumpSearch {
     public static let perGroup = 6
 
+    /// What Return takes when nothing was chosen.
+    public static func preferred(_ results: [JumpEntry]) -> JumpEntry? {
+        results.first { if case .newAgent = $0.action { false } else { true } } ?? results.first
+    }
+
     /// Every typed word must occur. A start of a word comes before the middle of one, agents that ask before
     /// others, then the latest; at most six in a group.
     public static func matches(_ entries: [JumpEntry], _ query: String) -> [JumpEntry] {
@@ -42,17 +47,22 @@ public enum JumpSearch {
         var found: [JumpGroup: [(entry: JumpEntry, middle: Int)]] = [:]
         for entry in entries {
             // It takes the typed words as its task.
-            if case .newAgent = entry.action { found[entry.group, default: []].append((entry, -1)); continue }
+            // After whatever matches, so that a word typed for something else never starts an agent.
+            if case .newAgent = entry.action { found[entry.group, default: []].append((entry, 2)); continue }
             guard typed.allSatisfy({ entry.words.contains($0) }) else { continue }
             found[entry.group, default: []].append((entry, typed.contains { !startsAWord($0, in: entry.words) } ? 1 : 0))
         }
         return JumpGroup.allCases.flatMap { group in
-            (found[group] ?? []).enumerated().sorted { a, b in
+            let sorted = (found[group] ?? []).enumerated().sorted { a, b in
                 if a.element.middle != b.element.middle { return a.element.middle < b.element.middle }
                 if a.element.entry.asks != b.element.entry.asks { return a.element.entry.asks }
                 if a.element.entry.latest != b.element.entry.latest { return a.element.entry.latest > b.element.entry.latest }
                 return a.offset < b.offset
-            }.prefix(perGroup).map(\.element.entry)
+            }.map(\.element.entry)
+            var shown = Array(sorted.prefix(perGroup))
+            // It is always offered.
+            if let new = sorted.first(where: { if case .newAgent = $0.action { true } else { false } }), !shown.contains(new) { shown[shown.count - 1] = new }
+            return shown
         }
     }
 
@@ -65,6 +75,14 @@ public enum JumpSearch {
             from = text.index(after: range.lowerBound)
         }
         return false
+    }
+}
+
+extension SourceItem {
+    /// What names it for a person: a Slack item has only ids that nobody reads, so its channel.
+    var readableId: String {
+        guard source == .slack else { return externalId }
+        return detail?.facts.first { $0.label == "Channel" }?.text ?? "Slack"
     }
 }
 
@@ -115,8 +133,8 @@ extension AppStore {
             return Array(first.prefix(JumpSearch.perGroup)) + acts
         }
         let inboxEntries = inbox.filter { !$0.dismissed }.map { item in
-            var entry = JumpEntry(id: "inbox-\(item.id)", group: .inbox, title: item.title, detail: item.externalId, action: .inbox(item.id),
-                                  words: "\(item.title) \(item.externalId) \(item.source.rawValue)".lowercased())
+            var entry = JumpEntry(id: "inbox-\(item.id)", group: .inbox, title: item.title, detail: item.readableId, action: .inbox(item.id),
+                                  words: "\(item.title) \(item.readableId) \(item.source.rawValue)".lowercased())
             entry.latest = item.updatedAt
             return entry
         }
@@ -129,9 +147,10 @@ extension AppStore {
     private func agentEntry(_ session: Session, item: SourceItem?, asks: Bool) -> JumpEntry {
         let key = item?.externalId ?? AgentKey.fallback(forId: session.id)
         let name = AgentTitle.display(name: session.name, key: key)
-        var entry = JumpEntry(id: "agent-\(session.id)", group: .agents, title: name, detail: session.folderName.map { "\(key) · \($0)" } ?? key,
+        let shown = item?.readableId ?? key
+        var entry = JumpEntry(id: "agent-\(session.id)", group: .agents, title: name, detail: session.folderName.map { "\(shown) · \($0)" } ?? shown,
                               action: .agent(session.id), session: session,
-                              words: [session.name, key, session.folderName, session.branch, item?.title].compactMap { $0 }.joined(separator: " ").lowercased())
+                              words: [session.name, shown, session.folderName, session.branch, item?.title].compactMap { $0 }.joined(separator: " ").lowercased())
         entry.asks = asks
         entry.latest = lastActivity(of: session.id) ?? session.createdAt
         return entry

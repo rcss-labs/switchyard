@@ -29,7 +29,7 @@ public struct AskNotice: Equatable, Sendable {
         replyQuestion.map { .choices([$0: plainAnswer(text)]) } ?? .text(plainAnswer(text))
     }
 
-    /// `canType`: the agent's terminal runs here. Without it the notice only opens.
+    /// `canType`: the agent's terminal runs here. Without it, only what Claude's hook takes is offered.
     static func of(_ session: Session, ask: AgentAsk, id: String, name: String, canType: Bool) -> AskNotice {
         let what: String? = switch ask.kind {
         case .permission: ask.detail ?? ask.text
@@ -40,10 +40,11 @@ public struct AskNotice: Equatable, Sendable {
         // A choice and a message say what they ask themselves.
         let body = (ask.kind == .choice || ask.kind == .message) ? what ?? ask.title : [ask.title, what].compactMap { $0 }.joined(separator: ": ")
         var notice = AskNotice(id: id, sessionId: session.id, key: ask.key, title: name, body: body, stays: ask.kind != .finished)
-        guard canType, ask.kind != .terminal, ask.kind != .unknown else { notice.open = true; return notice }
+        let typed = AnswerControls.needsTyping(.choices([:]), kind: ask.kind, agent: session.agent)
+        guard canType || !typed, ask.kind != .terminal, ask.kind != .unknown else { notice.open = true; return notice }
         let yesNo = [Choice(title: "Yes", answer: .yes(auto: false)), Choice(title: "No", answer: .no)]
         switch ask.kind {
-        case .permission, .plan: notice.choices = yesNo; notice.reply = true
+        case .permission, .plan: notice.choices = yesNo; notice.reply = canType
         case .message: notice.choices = ask.yesNo ? yesNo : []; notice.reply = true
         case .finished: notice.reply = true
         case .choice:

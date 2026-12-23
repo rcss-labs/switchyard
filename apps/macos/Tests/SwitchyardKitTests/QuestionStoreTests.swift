@@ -147,6 +147,19 @@ extension AppStore {
         }
     }
 
+    @Test func withoutTheTerminalClaudesDialogIsStillAnsweredAndWhatNeedsTypingIsNot() async throws {
+        try await setup { t in
+            for id in ["s1", "s2", "s3"] { t.terminal(id).canType = false }
+            let permit = try #require(await notify(t, "s1", permission))
+            #expect(permit.choices.map(\.title) == ["Yes", "No"] && !permit.reply && !permit.open)
+            let typed = try #require(await notify(t, "s2", message))
+            #expect(typed.choices.isEmpty && !typed.reply && typed.open)
+            #expect(t.store.openQuestions.map { t.store.canAnswerHere($0) } == t.store.openQuestions.map { $0.session.id == "s1" })
+            await t.store.answerFromNotice(permit, .button(0))
+            #expect(t.answers.map(\.question) == ["p1"] && t.notifier.told.isEmpty)
+        }
+    }
+
     @Test func aClickOnAQuestionsNotificationOpensTheAgentWithItsDropdown() async throws {
         try await setup { t in
             _ = await notify(t, "s1", permission)
