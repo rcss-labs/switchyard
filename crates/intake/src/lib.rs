@@ -8,6 +8,7 @@ pub mod finish;
 pub mod github;
 pub mod http;
 pub mod jira;
+pub mod mrkdwn;
 pub mod obsidian;
 pub mod slack;
 pub mod source;
