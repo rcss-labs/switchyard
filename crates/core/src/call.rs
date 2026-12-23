@@ -337,6 +337,7 @@ calls! {
         AgentsPrograms = "agents.programs",
         ExtensionsWarnings = "extensions.warnings",
         ProjectsList = "projects.list",
+        CopiesStop = "copies.stop",
         ToolFilesList = "tool_files.list",
     }
     typed {
@@ -374,6 +375,10 @@ calls! {
         InboxOpen(IdParams) = "inbox.open",
         InboxAct(InboxAct) = "inbox.act",
         InboxReady(switchyard_proto::InboxReady) = "inbox.ready",
+        CopiesList(switchyard_proto::CopiesList) = "copies.list",
+        CopiesFree(switchyard_proto::CopyIds) = "copies.free",
+        CopiesRestore(switchyard_proto::CopyRef) = "copies.restore",
+        CopiesBuildNames(switchyard_proto::BuildNames) = "copies.build_names",
         TeachList(switchyard_proto::TeachProject) = "teach.list",
         TeachLook(switchyard_proto::TeachProject) = "teach.look",
         TeachAdd(switchyard_proto::TeachAdd) = "teach.add",
@@ -507,6 +512,7 @@ impl Call {
                 bad("id must be 1 to 256 characters")
             }
             Call::InboxReady(r) if !id_ok(&r.id) => bad("id must be 1 to 256 characters"),
+            Call::CopiesRestore(r) if !id_ok(&r.id) => bad("id must be 1 to 256 characters"),
             Call::InboxAct(a) if !id_ok(&a.id) || !id_ok(&a.action) => {
                 bad("id and action must be 1 to 256 characters")
             }

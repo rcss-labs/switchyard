@@ -406,7 +406,7 @@ FreeJob     {total, done, current?, freed_bytes, results: [{id, removed, reason?
 - `not_listed` names hosts whose copies are not shown: not connected, or "update Switchyard there".
 - A Core without the capability: an app shows no card.
 
-**Kept** is a copy with any of: an agent at work in it; changed or new files; ignored files that are not build output; commits on no remote; commits on no branch; an unfinished rebase, merge, cherry-pick or bisect; a lock or submodules; anything that could not be checked. `sessions.finish` with "remove the worktree" keeps a worktree for ignored files and changes that `git status` hides, and says so: "worktree kept: 1 file git ignores: .env". A Runner too old to look removes nothing.
+**Kept** is a copy with any of: an agent at work in it; changed or new files; ignored files that are not build output; commits on no remote; commits on no branch; an unfinished rebase, merge, cherry-pick or bisect; a lock or submodules; anything that could not be checked. `sessions.finish` with "remove the worktree" keeps a worktree for ignored files and changes that `git status` hides, and says so: "worktree kept: 1 file git ignores: .env". `sessions.discard` keeps it for the same ("the worktree was kept: ..."). A Runner too old to look removes nothing.
 
 Build output is an ignored folder or file named `target`, `node_modules`, `build`, `dist`, `out`, `.build`, `.next`, `.nuxt`, `.turbo`, `.gradle`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `DerivedData`, `.terraform`, `coverage`, `*.pyc`, `*.o`, `.DS_Store` or `.switchyard`, or a name the owner added for the project. A folder that is not ignored itself does not make its files build output by its name.
 

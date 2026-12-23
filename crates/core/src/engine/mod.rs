@@ -5,6 +5,7 @@ mod actions;
 mod admin;
 mod attach;
 mod connectors;
+mod copies;
 mod creds;
 mod digest;
 mod ext;
@@ -152,6 +153,7 @@ pub struct Engine {
     digests: digest::Digests,
     checks: ready::Checks,
     teach: teach::Teach,
+    copies: copies::OldCopies,
     /// One copy of attached files at a time for an agent.
     attaching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// What is known of the agents' pull requests.
@@ -179,6 +181,7 @@ impl Engine {
         let digests = digest::Digests::new(cfg.data_dir.join("digest"));
         let checks = ready::Checks::load(&cfg.data_dir);
         let teach = teach::Teach::load(&cfg.data_dir);
+        let copies = copies::OldCopies::load(&cfg.data_dir);
         let connectors = connectors::Connectors::load(&cfg.data_dir);
         let pulls = pulls::Pulls::load(&cfg.data_dir);
         let search = search::Searcher::new(&cfg.data_dir);
@@ -191,6 +194,7 @@ impl Engine {
             digests,
             checks,
             teach,
+            copies,
             attaching: Mutex::default(),
             pulls,
             search,
@@ -417,6 +421,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_TICKET_CHECK,
             switchyard_proto::CAPABILITY_TEACH,
             switchyard_proto::CAPABILITY_ATTACHMENTS,
+            switchyard_proto::CAPABILITY_COPIES,
         ]
         .map(str::to_string)
         .to_vec()
@@ -442,6 +447,11 @@ impl Api for Engine {
             Call::SessionsProgress(p) => self.sessions_progress(&p.id),
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),
+            Call::CopiesList(p) => self.copies_list(p.measure).await,
+            Call::CopiesFree(p) => self.copies_free(p.ids).await,
+            Call::CopiesStop => self.copies_stop(),
+            Call::CopiesRestore(p) => self.copies_restore(&p.id).await,
+            Call::CopiesBuildNames(p) => self.copies_build_names(p.project, p.names).await,
             Call::ProjectsSetColor(p) => self.projects_set_color(&p.path, p.color),
             Call::HookAnswer(p) => self.hook_answer(p).await,
             Call::SessionsCreate(req) => self.sessions_create(req).await,

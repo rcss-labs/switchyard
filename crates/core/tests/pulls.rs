@@ -563,3 +563,68 @@ async fn a_removed_agent_leaves_nothing_behind() {
     let kept = std::fs::read_to_string(&file).unwrap();
     assert!(!kept.contains("gone-agent"), "{kept}");
 }
+
+fn head_of(dir: &Path) -> String {
+    let out = std::process::Command::new("git")
+        .args(["rev-parse", "HEAD"])
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Squashed on GitHub: the branch's commit is on no remote here, and its agent still waits.
+#[tokio::test]
+async fn a_waiting_agent_with_a_merged_pull_request_is_finished_by_freeing() {
+    let mut rig = rig().await;
+    let repo = rig.dir.join("home/tool");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "init"]);
+    let copy = rig.dir.join("home/switchyard/worktrees/tool/csv");
+    let shown = copy.to_str().unwrap().to_string();
+    git(
+        &repo,
+        &["worktree", "add", "-q", "-b", "csv", &shown, "main"],
+    );
+    std::fs::write(copy.join("export.rs"), "x").unwrap();
+    git(&copy, &["add", "."]);
+    git(&copy, &["commit", "-q", "-m", "export"]);
+    let head = head_of(&copy);
+    let path = std::fs::canonicalize(&copy).unwrap();
+    rig.agent(
+        "s1",
+        json!({"workspace_kind": "worktree", "repo_path": repo, "path": path,
+            "branch": "csv", "base_branch": "main", "state": "waiting_on_me"}),
+    );
+    rig.change(|w| w.sha = head.leak());
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    let list = rig.ok("copies.list", json!({})).await;
+    assert_eq!(list["copies"][0]["removable"], false, "not merged: {list}");
+
+    rig.change(|w| w.state = "merged");
+    rig.get("s1").await;
+    let list = rig.ok("copies.list", json!({})).await;
+    let c = &list["copies"][0];
+    assert_eq!(
+        (&c["merged"], &c["removable"], &c["finishes_agent"]),
+        (&json!("merged"), &json!(true), &json!(true)),
+        "{c}"
+    );
+    rig.ok("copies.free", json!({"ids": [c["id"]]})).await;
+    for _ in 0..200 {
+        let list = rig.ok("copies.list", json!({})).await;
+        if list["job"].get("current").is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(!copy.exists());
+    let s = rig.ok("sessions.get", json!({"id": "s1"})).await;
+    assert_eq!(s["state"], "review", "{s}");
+    assert!(
+        s["copy_removed_at"].is_string() && s["ended_at"].is_string(),
+        "{s}"
+    );
+}

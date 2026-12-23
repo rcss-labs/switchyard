@@ -420,6 +420,7 @@ impl Engine {
     pub(crate) fn shown(&self, mut session: Session) -> Session {
         session.question = self.questions.oldest(&session.id);
         session.progress = self.progress_shown(&session);
+        session.copy_removed_at = self.copies.removed_at(&session.id);
         session
     }
 

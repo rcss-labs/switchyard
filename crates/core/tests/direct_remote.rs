@@ -919,3 +919,43 @@ async fn an_older_runner_is_said() {
         assert!(message.contains("Update Switchyard on box"), "{message}");
     }
 }
+
+#[tokio::test]
+async fn copies_of_a_host_are_checked_there() {
+    let (mut rig, _host) = remote().await;
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    let list = rig.ok("copies.list", json!({})).await;
+    let c = &list["copies"][0];
+    assert_eq!(
+        (&c["host"], &c["kind"], &c["merged"]),
+        (&json!("box"), &json!("scratch"), &json!("empty")),
+        "{list}"
+    );
+    // Its agent waits for a terminal and has not finished.
+    assert_eq!(c["removable"], false);
+    let path = std::path::PathBuf::from(s["path"].as_str().unwrap());
+    std::fs::write(path.join("notes.txt"), "mine").unwrap();
+    let list = rig.ok("copies.list", json!({})).await;
+    let kept = list["copies"][0]["only_here"].to_string();
+    assert!(kept.contains(r#"{"kind":"scratch"}"#), "{list}");
+}
+
+#[tokio::test]
+async fn an_older_runner_is_named_and_left_alone() {
+    let (mut rig, mut host) = remote().await;
+    rig.scratch(json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    host.stop_runner().await;
+    rig.wait_host("box", "disconnected").await;
+    old_runner(&host);
+    rig.wait_host("box", "needs_update").await;
+    let list = rig.ok("copies.list", json!({})).await;
+    assert_eq!(
+        list["not_listed"],
+        json!(["box: update Switchyard there"]),
+        "{list}"
+    );
+    assert_eq!(list["count"], 0);
+}
