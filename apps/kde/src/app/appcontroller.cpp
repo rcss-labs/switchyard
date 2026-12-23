@@ -500,6 +500,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     create->shortcut = QStringLiteral("Ctrl+N");
     action("questions", "Questions");
     action("refresh", "Refresh Inbox");
+    if (m_search.supported()) action("search", "Search old work");
     if (m_updateSupported) action("update", "Check for updates");
     for (const QVariant &page : pages) {
         const QVariantMap p = page.toMap();

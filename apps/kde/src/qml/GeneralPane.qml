@@ -32,7 +32,7 @@ SettingsPane {
         programs = stored
     }
     // The first lookup can take seconds, so ask when the pane is shown, not at start-up.
-    onVisibleChanged: if (visible) app.refreshPrograms()
+    onVisibleChanged: if (visible) { app.refreshPrograms(); app.search.loadStatus() }
     Component.onCompleted: { load(); loadPrograms(); if (visible) app.refreshPrograms() }
     Connections { target: app; function onSettingsChanged() { pane.loadPrograms(); pane.load() } function onConfigChanged() { pane.load() } }
     onSaveRequested: saveSettings(Object.assign(collect(), { claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() }))
@@ -134,6 +134,17 @@ SettingsPane {
             Layout.preferredWidth: 1
             Layout.alignment: Qt.AlignTop
             spacing: Kirigami.Units.largeSpacing
+            Panel {
+                title: "Search old work"
+                visible: app.search.supported
+                Layout.fillWidth: true
+                RowLayout {
+                    Layout.fillWidth: true
+                    QQC2.Label { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: app.search.indexLine || "The index of old conversations" }
+                    QQC2.Button { objectName: "settingsDeleteIndex"; text: "Delete the index\u2026"; onClicked: deleteIndex.open() }
+                }
+                SearchIndexDialog { id: deleteIndex }
+            }
             Panel {
                 title: "Updates"
                 visible: app.updateSupported

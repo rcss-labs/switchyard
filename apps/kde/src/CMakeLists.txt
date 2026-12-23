@@ -106,6 +106,9 @@ qt_add_qml_module(switchyard_ui
         qml/ItemActionButton.qml
         qml/ItemComment.qml
         qml/PullTab.qml
+        qml/ContinueButtons.qml
+        qml/SearchIndexDialog.qml
+        qml/SearchPage.qml
         qml/StartSheet.qml
         qml/TemplateCards.qml
         qml/TemplateDialog.qml

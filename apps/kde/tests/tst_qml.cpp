@@ -4099,6 +4099,70 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // ---- search old work (0.1.11, section 18) ----
+
+    void oldWorkIsSearchedReadAtItsMatchesAndTheIndexCanBeDeleted()
+    {
+        Harness s;
+        s.daemon.seedSearch();
+        QVERIFY(s.waitConnected());
+        s.controller.search()->setPauseMs(20);
+        QTRY_VERIFY(shown(s, "searchRow"));
+        click(s, "searchRow");
+        QTRY_VERIFY(shown(s, "searchWords"));
+        s.itemNamed("searchWords")->setProperty("text", "multipart");
+        QTRY_VERIFY(shown(s, "read_k3"));
+        s.settle(400);
+        QVERIFY(shown(s, "continue_k3"));
+        QVERIFY(!shown(s, "continue_k1")); // the original is gone
+        s.shot("search-results");
+        click(s, "read_k3");
+        QTRY_VERIFY(shown(s, "message_1"));
+        QCOMPARE(s.itemNamed("matchLabel")->property("text").toString(), QString("Match 1 of 3"));
+        click(s, "matchNext");
+        QCOMPARE(s.itemNamed("matchLabel")->property("text").toString(), QString("Match 2 of 3"));
+        s.shot("search-conversation");
+        click(s, "searchBack");
+        click(s, "read_k2");
+        QTRY_VERIFY(shown(s, "messageText_0"));
+        s.settle(300);
+        s.shot("search-hebrew");
+        click(s, "searchBack");
+        click(s, "searchDeleteIndex");
+        s.settle(600);
+        QCOMPARE(s.daemon.rebuilds, 0); // asked first
+        click(s, "indexButtonsAccept");
+        QTRY_COMPARE(s.daemon.rebuilds, 1);
+        // Settings has the same button.
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QStringLiteral("general")));
+        QTRY_VERIFY(shown(s, "settingsDeleteIndex"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aConversationOfThousandsOfMessagesMakesOnlyTheRowsOnScreen()
+    {
+        Harness s;
+        s.daemon.seedSearch();
+        auto &long_ = s.daemon.conversations[2];
+        long_.messages.clear();
+        for (int n = 0; n < 5000; ++n)
+            long_.messages << QPair<QString, QString>{n % 2 ? "agent" : "owner", n == 2500 || n == 4200 ? "Here the multipart upload is named." : QString("Step %1 of the work.").arg(n)};
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.search()->supported());
+        QMetaObject::invokeMethod(s.mainView(), "openSearch");
+        s.controller.search()->setPauseMs(20);
+        s.controller.search()->setWords("multipart");
+        QTRY_VERIFY(shown(s, "read_k3"));
+        s.settle(400);
+        click(s, "read_k3");
+        QTRY_VERIFY(shown(s, "message_2500")); // opened at the match
+        QVERIFY(!s.itemNamed("message_2460")); // and the far ones are not made
+        s.shot("search-long");
+        click(s, "matchNext");
+        QTRY_VERIFY(shown(s, "message_4200"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     // ---- templates (0.1.10, section 12) ----
 
     void aTemplateFillsTheFormAndStartWaitsForItsBlanks()
