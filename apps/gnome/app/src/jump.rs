@@ -253,6 +253,8 @@ impl Jump {
 
 fn row(entry: &JumpEntry) -> gtk::ListBoxRow {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    line.set_margin_top(6);
+    line.set_margin_bottom(6);
     let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
     words.set_hexpand(true);
     let title = label(&entry.title);

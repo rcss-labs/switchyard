@@ -96,6 +96,12 @@ impl Answering {
                 this.answered_in_terminal(id);
             }
         });
+        let weak = Rc::downgrade(&this);
+        this.terminals.set_on_typable_changed(move || {
+            if let Some(this) = weak.upgrade() {
+                this.tell(Told::Updated);
+            }
+        });
         this
     }
 

@@ -481,7 +481,7 @@ impl QuestionsPage {
         }
         let go = gtk::Button::new();
         let words = adw::ButtonContent::new();
-        words.set_icon_name("external-link-symbolic");
+        words.set_icon_name("utilities-terminal-symbolic");
         words.set_label("Open agent");
         go.set_child(Some(&words));
         go.set_widget_name("sy-q-open-agent");

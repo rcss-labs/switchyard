@@ -181,6 +181,18 @@ pub(crate) fn the_questions_page() {
     an_agent_whose_terminal_is_not_shown_is_typed_into();
     where_typing_is_needed_and_no_terminal_runs_here_the_agent_is_opened();
     words_typed_for_a_question_that_ended_answer_nothing_and_are_kept();
+    a_terminal_that_starts_later_brings_the_field();
+}
+
+fn a_terminal_that_starts_later_brings_the_field() {
+    let rig = rig(&["q-command"], |_| {});
+    assert!(rig.mapped("sy-ask-field").is_empty());
+    let session = rig.controller.snapshot().agents["q-command"].clone();
+    rig.terminals.show(&session, false);
+    rig.terminals.run_for_test("q-command", vec!["cat".into()]);
+    // Nothing new comes from Core: the start of the program alone has to show it.
+    pump_until("the field", || !rig.mapped("sy-ask-field").is_empty());
+    rig.close();
 }
 
 fn words_typed_for_a_question_that_ended_answer_nothing_and_are_kept() {

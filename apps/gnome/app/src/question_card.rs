@@ -186,6 +186,8 @@ impl Card {
                     viewport.set_vscroll_policy(gtk::ScrollablePolicy::Natural);
                 }
                 if !matches!(shape, Shape::Dropdown { .. }) {
+                    // On the page a card is as high as what it says.
+                    scroller.set_vexpand(false);
                     scroller.set_max_content_height(320);
                 }
                 // The end of a message is where it asks.
