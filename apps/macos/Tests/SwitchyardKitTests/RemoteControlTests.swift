@@ -40,9 +40,9 @@ import FakeCoreKit
     }
 
     @Test func anAgentSaysWhetherItIsOnAndOlderOnesAreOff() throws {
-        let on = try CoreJSON.decoder.decode(Session.self, from: Data(#"{"id":"a","name":"A","agent":"claude","host":"h","workspace_kind":"scratch","path":"/p","policy":"balanced","state":"running","created_at":"2026-12-22T08:00:00Z","remote_control":true}"#.utf8))
+        let on = try CoreJSON.decoder.decode(Session.self, from: Data(#"{"id":"a","name":"A","agent":"claude","host":"h","workspace_kind":"scratch","path":"/p","state":"running","created_at":"2026-12-22T08:00:00Z","remote_control":true}"#.utf8))
         #expect(on.remoteControl)
-        let old = try CoreJSON.decoder.decode(Session.self, from: Data(#"{"id":"a","name":"A","agent":"claude","host":"h","workspace_kind":"scratch","path":"/p","policy":"balanced","state":"running","created_at":"2026-12-22T08:00:00Z"}"#.utf8))
+        let old = try CoreJSON.decoder.decode(Session.self, from: Data(#"{"id":"a","name":"A","agent":"claude","host":"h","workspace_kind":"scratch","path":"/p","state":"running","created_at":"2026-12-22T08:00:00Z"}"#.utf8))
         #expect(!old.remoteControl)
     }
 }

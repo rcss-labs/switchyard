@@ -1,25 +1,26 @@
 import Foundation
 import SwitchyardKit
 
-/// In-memory Core: sample data plus enough behaviour (state transitions, events, admin gate)
+/// In-memory Core: sample data plus enough behaviour (state transitions, events)
 /// for every screen to be exercised.
 public final class FakeCoreState: @unchecked Sendable {
-    public static let adminToken = "fake-admin-token"
 
     let lock = NSLock()
     public var emit: (@Sendable (Event) -> Void)?
     public private(set) var sessions: [Session]
-    public private(set) var approvals: [Approval]
     public private(set) var inbox: [SourceItem]
-    public private(set) var policies: [PolicyProfile]
+    public private(set) var dismissManyRequests: [[String]] = []
+    /// When set, `inbox.dismiss_many` fails with this message.
+    public var dismissManyFailure: String?
     public private(set) var credentials: [CredentialBinding]
+    public private(set) var savedSecrets: [String?] = []
+    public var credentialFailure: String?
     public private(set) var hosts: [AgentHost]
     public private(set) var repos: [RepoConfig]
     public private(set) var settings: CoreSettings
     private var counter = 100
     public var connectorsEnabled = true
     public var extensionsEnabled = true
-    public var knownGapsEnabled = true
     /// false: `sessions.remove` answers "method not found", as an older Core does.
     public var removeEnabled = true
     /// Agents whose process is still alive: `sessions.remove` keeps them.
@@ -54,7 +55,7 @@ public final class FakeCoreState: @unchecked Sendable {
     /// Every working agent now waits for the owner.
     public func finishTheWork() {
         lock.withLock {
-            for i in sessions.indices where [.running, .planning, .preparing].contains(sessions[i].state) { sessions[i].state = .waitingOnMe }
+            for i in sessions.indices where [.running, .preparing].contains(sessions[i].state) { sessions[i].state = .waitingOnMe }
         }
     }
 
@@ -139,7 +140,7 @@ public final class FakeCoreState: @unchecked Sendable {
 
     static let offer = AvailableUpdate(
         version: "0.2.0",
-        notes: "## What's new\n\n- Switchyard can now **update itself** from the app.\n- Approvals show what an agent is about to run.\n- Fixes for [reconnecting](https://example.com/untrusted) after a restart.\n\n## Fixes\n\n- The terminal no longer loses its place after a reconnect.\n- Plans open on the right tab.",
+        notes: "## What's new\n\n- Switchyard can now **update itself** from the app.\n- Faster startup.\n- Fixes for [reconnecting](https://example.com/untrusted) after a restart.\n\n## Fixes\n\n- The terminal no longer loses its place after a reconnect.\n- Plans open on the right tab.",
         url: "https://github.com/acme/switchyard/releases/tag/v0.2.0",
         publishedAt: Date().addingTimeInterval(-86_400), size: 48_500_000)
 
@@ -203,13 +204,6 @@ public final class FakeCoreState: @unchecked Sendable {
         return started
     }
 
-    static func knownGaps(agent: String?) -> [String] {
-        let everywhere = "Hooks, connected services (MCP) and the agent's own file tools run outside the sandbox. Only Switchyard's policy checks cover them."
-        if agent == "codex" {
-            return ["A script run by Codex can use Apple's `security` tool to read keychain items that trust it, such as the GitHub token saved by `gh`. Codex's sandbox can't block this; Switchyard only sees the command that starts the script.", everywhere]
-        }
-        return ["Apple's `security` tool is blocked, but a script can still ask macOS for keychain items directly. macOS asks you first unless the item already trusts that program.", everywhere]
-    }
     public private(set) var extensions: [Extension] = []
     public private(set) var marketplaces: [Marketplace] = [
         Marketplace(agent: .claude, name: "claude-plugins-official", source: "anthropics/claude-plugins-official"),
@@ -230,14 +224,14 @@ public final class FakeCoreState: @unchecked Sendable {
         ConnectorStatus(name: "slack", configured: false), ConnectorStatus(name: "op-service-account", configured: false),
     ]
 
-    public init(sessions: [Session], approvals: [Approval], inbox: [SourceItem], policies: [PolicyProfile],
+    public init(sessions: [Session], inbox: [SourceItem],
                 credentials: [CredentialBinding], hosts: [AgentHost], repos: [RepoConfig], settings: CoreSettings) {
-        self.sessions = sessions; self.approvals = approvals; self.inbox = inbox; self.policies = policies
+        self.sessions = sessions; self.inbox = inbox
         self.credentials = credentials; self.hosts = hosts; self.repos = repos; self.settings = settings
     }
 
     public static func empty() -> FakeCoreState {
-        let state = FakeCoreState(sessions: [], approvals: [], inbox: [], policies: [balancedProfile], credentials: [],
+        let state = FakeCoreState(sessions: [], inbox: [], credentials: [],
                                   hosts: [AgentHost(name: localHostName, sshTarget: "", daemonVersion: "0.1.0", status: .connected)],
                                   repos: [], settings: CoreSettings())
         state.usageSampleEnabled = false
@@ -254,22 +248,12 @@ public final class FakeCoreState: @unchecked Sendable {
         emit?(.sessionChanged(s))
     }
 
-    public func addApproval(_ a: Approval) {
-        lock.withLock { approvals.append(a) }
-        emit?(.approvalRequested(a))
-    }
-
     // MARK: RPC
 
     func handle(method: String, params: JSONValue) throws -> JSONValue {
         func str(_ k: String) throws -> String {
             guard let v = params[k]?.stringValue else { throw RPCFailure(-32602, "missing \(k)") }
             return v
-        }
-        func requireAdmin() throws {
-            guard params["admin_token"]?.stringValue == Self.adminToken else {
-                throw RPCFailure(CoreError.adminRequiredCode, "admin unlock required")
-            }
         }
         func enc<T: Encodable>(_ v: T) throws -> JSONValue { try JSONValue(encoding: v) }
         func dec<T: Decodable>(_ k: String, _ t: T.Type) throws -> T {
@@ -294,30 +278,12 @@ public final class FakeCoreState: @unchecked Sendable {
         case "sessions.continue":
             guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: sessions.continue") }
             return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil; $0.interruption = nil })
-        case "admin.unlock":
-            return ["admin_token": .string(Self.adminToken), "expires_at": .string(CoreJSON.formatDate(Date().addingTimeInterval(300)))]
         case "sessions.list": return try enc(lock.withLock { sessions })
         case "sessions.get": return try enc(try find(try str("id")))
         case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)
-        case "sessions.approve_plan":
-            return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil; if $0.planFirst { $0.planApproved = true } })
-        case "sessions.request_plan_changes":
-            let s = try mutate(try str("id")) { $0.state = .planning; $0.waitingReason = nil }
-            schedulePlanReady(s.id)
-            return try enc(s)
         case "sessions.retry":
             lock.withLock { lastRetryParams = { if case .object(let o) = params { return o }; return [:] }() }
-            let consent = params["trust_project_hooks"] == .bool(true) || params["isolate_project"] == .bool(true)
-            if params["trust_project_hooks"] == .bool(true), let s = try? find(try str("id")), !s.unreviewableFiles.isEmpty {
-                throw RPCFailure(CoreError.conflictCode, "the project settings cannot be reviewed; run without them or discard")
-            }
-            return try enc(try mutate(try str("id")) {
-                if $0.needsProjectConsent && !consent { $0.state = .failed; return }
-                $0.needsProjectConsent = false; $0.failureReason = nil; $0.state = .running
-            })
-        case "policies.known_gaps":
-            guard knownGapsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
-            return try JSONValue(encoding: FakeCoreState.knownGaps(agent: params["agent"]?.stringValue))
+            return try enc(try mutate(try str("id")) { $0.failureReason = nil; $0.state = .running })
         case "sessions.finish":
             let id = try str("id")
             let s = try mutate(id) { $0.state = $0.workspaceKind == .scratch ? .done : .review; if $0.state == .review { $0.prUrl = "https://github.com/acme/infra/pull/999" } }
@@ -328,7 +294,7 @@ public final class FakeCoreState: @unchecked Sendable {
         case "sessions.discard":
             let id = try str("id")
             let s = try find(id)
-            guard s.workspaceKind == .scratch else { throw RPCFailure(CoreError.policyDeniedCode, "only scratch agents can be discarded") }
+            guard s.workspaceKind == .scratch else { throw RPCFailure(CoreError.conflictCode, "only scratch agents can be discarded") }
             // Like Core: the agent ends and stays on the list as done until it is removed.
             _ = try mutate(id) { $0.state = .done; $0.waitingReason = nil; $0.endedAt = Date() }
             return [:]
@@ -341,15 +307,12 @@ public final class FakeCoreState: @unchecked Sendable {
         case "sessions.link_source":
             let item = try str("source_item_id")
             return try enc(try mutate(try str("id")) { $0.sourceItemId = item })
-        case "sessions.set_overrides":
-            let o = try dec("overrides", CapabilityMap<RuleMode>.self)
-            return try enc(try mutate(try str("id")) { $0.overrides = o })
         case "sessions.brief":
             let s = try find(try str("id"))
             return s.sourceItemId == nil ? ["markdown": nil] : ["markdown": .string("# Task brief\n\nSource: \(s.sourceItemId ?? "")\n\n## Acceptance criteria\n\n- Dev workloads read from DocumentDB\n- No change to prod\n- Rollback documented\n\n## Related\n\n- `DO-4590` network peering")]
         case "sessions.plan":
             let s = try find(try str("id"))
-            return s.state == .planning || s.state == .preparing ? ["markdown": nil] : ["markdown": "# Plan\n\n1. Inspect the current `mongo` module and its variables.\n2. Add a `docdb` module with the same outputs.\n3. Switch the dev stack and run `terraform plan` in TerraDuckTel.\n\n```hcl\nmodule \"docdb\" {\n  source = \"../modules/docdb\"\n}\n```\n\nRisk: connection string format differs."]
+            return s.state == .preparing ? ["markdown": nil] : ["markdown": "# Plan\n\n1. Inspect the current `mongo` module and its variables.\n2. Add a `docdb` module with the same outputs.\n3. Switch the dev stack and run `terraform plan` in TerraDuckTel.\n\n```hcl\nmodule \"docdb\" {\n  source = \"../modules/docdb\"\n}\n```\n\nRisk: connection string format differs."]
         case "sessions.diff":
             // Like the real Core: a scratch folder diffs against git's empty tree, a repo against its base branch.
             let scratch = (try? find(try str("id")))?.workspaceKind == .scratch
@@ -362,15 +325,6 @@ public final class FakeCoreState: @unchecked Sendable {
                 RuleFile(scope: .repo, path: "\(s.repoPath ?? s.path)/CLAUDE.md", agent: .claude, content: "# Repo rules\n\nTerraform plan and apply run in TerraDuckTel."),
                 RuleFile(scope: .repo, path: "\(s.repoPath ?? s.path)/AGENTS.md", agent: .codex, content: "# Repo rules\n\nTerraform plan runs remotely."),
             ])
-        case "approvals.list":
-            let sid = params["session_id"]?.stringValue
-            var pendingOnly = false
-            if case .bool(true)? = params["pending_only"] { pendingOnly = true }
-            return try enc(lock.withLock { approvals }.filter { (sid == nil || $0.sessionId == sid) && (!pendingOnly || $0.isPending) })
-        case "approvals.decide":
-            let req = try CoreJSON.decoder.decode(DecideApproval.self, from: try CoreJSON.encoder.encode(params))
-            if req.decision == .always { try requireAdmin2(req.adminToken) }
-            return try enc(try decide(req))
         case "workspace.suggest":
             guard suggestEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
             return try enc(try suggestion(params))
@@ -381,21 +335,14 @@ public final class FakeCoreState: @unchecked Sendable {
         case "inbox.refresh": return ["errors": []]
         case "inbox.mark_seen": return try enc(try mutateItem(try str("id")) { $0.seen = true; $0.changes = [] })
         case "inbox.dismiss": return try enc(try mutateItem(try str("id")) { $0.dismissed = true })
-        case "policies.list": return try enc(lock.withLock { policies })
-        case "policies.save":
-            try requireAdmin()
-            let p = try dec("profile", PolicyProfile.self)
-            lock.withLock { if let i = policies.firstIndex(where: { $0.name == p.name }) { policies[i] = p } else { policies.append(p) } }
-            return try enc(p)
-        case "policies.delete":
-            try requireAdmin(); let n = try str("name")
-            lock.withLock { policies.removeAll { $0.name == n } }
-            return [:]
+        case "inbox.dismiss_many":
+            guard case .array(let values)? = params["ids"] else { throw RPCFailure(-32602, "ids is required") }
+            return ["dismissed": .number(Double(try dismissMany(values.compactMap(\.stringValue))))]
         case "settings.get": return try enc(lock.withLock { settings })
         case "settings.save":
-            try requireAdmin()
             let s = try dec("settings", CoreSettings.self)
             let old = lock.withLock { settings }
+            guard s.slackMentionDays <= 365 else { throw RPCFailure(-32602, "slack_mention_days must be 0 to 365") }
             try checkProgramPath(.claude, s.claudePath, was: old.claudePath)
             try checkProgramPath(.codex, s.codexPath, was: old.codexPath)
             lock.withLock { settings = s }
@@ -405,17 +352,17 @@ public final class FakeCoreState: @unchecked Sendable {
             return try enc(programs())
         case "credentials.list": return try enc(lock.withLock { credentials })
         case "credentials.save":
-            try requireAdmin()
             let b = try dec("binding", CredentialBinding.self)
+            if let credentialFailure { throw RPCFailure(CoreError.conflictCode, credentialFailure) }
+            lock.withLock { savedSecrets.append(params["secret"]?.stringValue) }
             lock.withLock { if let i = credentials.firstIndex(where: { $0.name == b.name }) { credentials[i] = b } else { credentials.append(b) } }
             return try enc(b)
         case "credentials.delete":
-            try requireAdmin(); let n = try str("name")
+            let n = try str("name")
             lock.withLock { credentials.removeAll { $0.name == n } }
             return [:]
         case "hosts.list": return try enc(lock.withLock { hosts })
         case "hosts.add":
-            try requireAdmin()
             let name = try str("name")
             var h = try lock.withLock { hosts.first { $0.name == name } }
                 ?? AgentHost(name: name, sshTarget: try str("ssh_target"), daemonVersion: nil, status: .connecting, claudePath: "", codexPath: "")
@@ -425,7 +372,7 @@ public final class FakeCoreState: @unchecked Sendable {
             emit?(.hostChanged(h))
             return try enc(h)
         case "hosts.remove":
-            try requireAdmin(); let n = try str("name")
+            let n = try str("name")
             lock.withLock { hosts.removeAll { $0.name == n } }
             return [:]
         case "connectors.list":
@@ -433,7 +380,6 @@ public final class FakeCoreState: @unchecked Sendable {
             return try enc(lock.withLock { connectors })
         case "connectors.set_token":
             guard connectorsEnabled else { throw RPCFailure(-32601, "method not found: connectors.set_token") }
-            try requireAdmin()
             let n = try str("name")
             guard !(try str("token")).isEmpty else { throw RPCFailure(-32602, "empty token") }
             guard lock.withLock({ connectors.contains { $0.name == n } }) else { throw RPCFailure(CoreError.notFoundCode, "no such connector") }
@@ -442,10 +388,10 @@ public final class FakeCoreState: @unchecked Sendable {
         case "extensions.list", "extensions.get", "extensions.set_enabled", "extensions.available", "extensions.install",
              "extensions.update", "extensions.remove", "marketplaces.list", "marketplaces.add", "marketplaces.remove":
             guard extensionsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
-            return try handleExtensions(method: method, params: params, requireAdmin: requireAdmin)
+            return try handleExtensions(method: method, params: params)
         case "usage.history", "machine.status", "tool_files.list", "tool_files.read", "tool_files.save":
             guard insightEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
-            return try handleInsight(method: method, params: params, requireAdmin: requireAdmin)
+            return try handleInsight(method: method, params: params)
         case "extensions.warnings":
             guard extensionsEnabled, extensionWarningsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
             return try enc(extensionWarnings)
@@ -476,7 +422,7 @@ public final class FakeCoreState: @unchecked Sendable {
         }
     }
 
-    private func handleExtensions(method: String, params: JSONValue, requireAdmin: () throws -> Void) throws -> JSONValue {
+    private func handleExtensions(method: String, params: JSONValue) throws -> JSONValue {
         func str(_ k: String) throws -> String {
             guard let v = params[k]?.stringValue else { throw RPCFailure(-32602, "missing \(k)") }
             return v
@@ -504,19 +450,16 @@ public final class FakeCoreState: @unchecked Sendable {
             let files = e.kind == .plugin ? ["README.md", "plugin.json", "hooks/hooks.json"] : ["SKILL.md", "scripts/run.sh"]
             return try JSONValue(encoding: ExtensionDetail(extension: e, markdown: md, files: files, skills: skills))
         case "extensions.set_enabled":
-            try requireAdmin()
             var on = false
             if case .bool(let b)? = params["enabled"] { on = b }
             let id = try str("id")
-            guard lock.withLock({ extensions.first { $0.id == id }?.canToggle }) == true else { throw RPCFailure(CoreError.policyDeniedCode, "this cannot be switched on or off") }
+            guard lock.withLock({ extensions.first { $0.id == id }?.canToggle }) == true else { throw RPCFailure(CoreError.conflictCode, "this cannot be switched on or off") }
             return try JSONValue(encoding: try mutate(id) { $0.enabled = on })
         case "extensions.update":
-            try requireAdmin()
             return try JSONValue(encoding: try mutate(try str("id")) { $0.version = ($0.version ?? "0.0.0") + "+1" })
         case "extensions.remove":
-            try requireAdmin()
             let id = try str("id")
-            guard lock.withLock({ extensions.first { $0.id == id }?.canRemove }) == true else { throw RPCFailure(CoreError.policyDeniedCode, "this cannot be removed") }
+            guard lock.withLock({ extensions.first { $0.id == id }?.canRemove }) == true else { throw RPCFailure(CoreError.conflictCode, "this cannot be removed") }
             lock.withLock { extensions.removeAll { $0.id == id || $0.pluginId == id } }
             emit?(.extensionsChanged)
             return [:]
@@ -526,7 +469,6 @@ public final class FakeCoreState: @unchecked Sendable {
             return try JSONValue(encoding: lock.withLock { availablePlugins }.filter { (a == nil || $0.agent == a) && (q == nil || $0.name.lowercased().contains(q!) || $0.description.lowercased().contains(q!)) }
                 .map { var p = $0; p.installed = installedNames.contains(p.name); return p })
         case "extensions.install":
-            try requireAdmin()
             let name = try str("name"); let mp = try str("marketplace")
             guard let a = agent(), lock.withLock({ availablePlugins.contains { $0.name == name && $0.marketplace == mp } }) else { throw RPCFailure(CoreError.notFoundCode, "no such plugin") }
             let e = Extension(id: "\(a.rawValue)-plugin-\(name)", kind: .plugin, agent: a, scope: .user, name: name, description: "Installed from \(mp)",
@@ -536,23 +478,17 @@ public final class FakeCoreState: @unchecked Sendable {
             return try JSONValue(encoding: e)
         case "marketplaces.list": return try JSONValue(encoding: lock.withLock { marketplaces })
         case "marketplaces.add":
-            try requireAdmin()
             let src = try str("source")
             let m = Marketplace(agent: agent() ?? .claude, name: (src as NSString).lastPathComponent, source: src)
             lock.withLock { marketplaces.append(m) }
             emit?(.extensionsChanged)
             return try JSONValue(encoding: m)
         default: // marketplaces.remove
-            try requireAdmin()
             let name = try str("name"); let a = agent()
             lock.withLock { marketplaces.removeAll { $0.name == name && $0.agent == a } }
             emit?(.extensionsChanged)
             return [:]
         }
-    }
-
-    private func requireAdmin2(_ token: String?) throws {
-        guard token == Self.adminToken else { throw RPCFailure(CoreError.adminRequiredCode, "admin unlock required") }
     }
 
     /// What Core does for `sessions.remove`: only done or failed agents whose process is gone; files are never touched.
@@ -597,6 +533,32 @@ public final class FakeCoreState: @unchecked Sendable {
         return updated
     }
 
+    /// An agent starts waiting, with the notice Core sends then.
+    public func startWaiting(_ id: String, asking text: String) {
+        guard let session = try? mutate(id, { $0.state = .waitingOnMe; $0.waitingReason = .question }) else { return }
+        emit?(.notice(kind: .waitingOnYou, title: session.name, body: text, sessionId: id))
+    }
+
+    public func addInboxItem(_ item: SourceItem) {
+        let unseen: UInt32 = lock.withLock {
+            inbox.append(item)
+            return UInt32(inbox.filter { !$0.seen && !$0.dismissed }.count)
+        }
+        emit?(.inboxChanged(unseen: unseen))
+    }
+
+    private func dismissMany(_ ids: [String]) throws -> Int {
+        let (count, unseen): (Int, UInt32) = try lock.withLock {
+            dismissManyRequests.append(ids)
+            if let dismissManyFailure { throw RPCFailure(CoreError.conflictCode, dismissManyFailure) }
+            var count = 0
+            for i in inbox.indices where ids.contains(inbox[i].id) && !inbox[i].dismissed { inbox[i].dismissed = true; count += 1 }
+            return (count, UInt32(inbox.filter { !$0.seen && !$0.dismissed }.count))
+        }
+        if !ids.isEmpty { emit?(.inboxChanged(unseen: unseen)) }
+        return count
+    }
+
     private func mutateItem(_ id: String, _ change: (inout SourceItem) -> Void) throws -> SourceItem {
         let (item, unseen): (SourceItem, UInt32) = try lock.withLock {
             guard let i = inbox.firstIndex(where: { $0.id == id }) else { throw RPCFailure(CoreError.notFoundCode, "no such item") }
@@ -607,38 +569,7 @@ public final class FakeCoreState: @unchecked Sendable {
         return item
     }
 
-    private func decide(_ req: DecideApproval) throws -> Approval {
-        let (approval, sessionId, stillPending): (Approval, String, Bool) = try lock.withLock {
-            guard let i = approvals.firstIndex(where: { $0.id == req.id }) else { throw RPCFailure(CoreError.notFoundCode, "no such approval") }
-            guard approvals[i].isPending else { throw RPCFailure(CoreError.conflictCode, "already decided") }
-            if req.openFolder {
-                guard req.decision == .session, approvals[i].folder != nil else {
-                    throw RPCFailure(-32602, "open_folder needs decision session and an approval that has a folder")
-                }
-            }
-            approvals[i].decision = req.decision
-            approvals[i].answeredFrom = req.answeredFrom
-            approvals[i].note = req.note
-            approvals[i].decidedAt = Date()
-            let sid = approvals[i].sessionId
-            if req.openFolder, let folder = approvals[i].folder, let k = sessions.firstIndex(where: { $0.id == sid }),
-               !sessions[k].extraFolders.contains(folder.path) {
-                sessions[k].extraFolders.append(folder.path)
-            }
-            return (approvals[i], sid, approvals.contains { $0.sessionId == sid && $0.isPending })
-        }
-        if req.openFolder, let s = lock.withLock({ sessions.first { $0.id == sessionId } }) { emit?(.sessionChanged(s)) }
-        emit?(.approvalDecided(approval))
-        if !stillPending { _ = try? mutate(sessionId) { $0.state = .running; $0.waitingReason = nil } }
-        return approval
-    }
-
     // MARK: workspace.suggest, scripted by item or by words in the text
-
-    static func strings(_ v: JSONValue?) -> [String] {
-        guard case .array(let items)? = v else { return [] }
-        return items.compactMap { $0.stringValue }
-    }
 
     static let infraRepo = RepoCandidate(path: "/Users/me/IdeaProjects/infra", name: "infra")
     static let ciToolsRepo = RepoCandidate(path: "/Users/me/IdeaProjects/ci-tools", name: "ci-tools")
@@ -694,31 +625,16 @@ public final class FakeCoreState: @unchecked Sendable {
         if agent == .claude { remote = lock.withLock { if case .bool(let b)? = params["remote_control"] { return b }; return settings.remoteControl ?? false } }
         let session = Session(id: id, name: name, sourceItemId: params["source_item_id"]?.stringValue, agent: agent,
                               host: params["host"]?.stringValue ?? localHostName, workspaceKind: kind, path: path,
-                              repoPath: repo, branch: branch, baseBranch: repo == nil ? nil : "main", policy: params["policy"]?.stringValue ?? "balanced", state: .preparing,
-                              remoteControl: remote, extraFolders: Self.strings(params["extra_folders"]))
+                              repoPath: repo, branch: branch, baseBranch: repo == nil ? nil : "main", state: .preparing,
+                              remoteControl: remote)
         lock.withLock { sessions.append(session) }
         emit?(.sessionChanged(session))
-        var planFirst = false
-        if case .bool(true)? = params["plan_first"] { planFirst = true }
         let sid = id
         Task.detached { [weak self] in
             try? await Task.sleep(for: .seconds(1))
-            if planFirst {
-                _ = try? self?.mutate(sid) { $0.state = .planning }
-                self?.schedulePlanReady(sid)
-            } else {
-                _ = try? self?.mutate(sid) { $0.state = .running }
-            }
+            _ = try? self?.mutate(sid) { $0.state = .running }
         }
         return try JSONValue(encoding: session)
-    }
-
-    private func schedulePlanReady(_ id: String) {
-        Task.detached { [weak self] in
-            try? await Task.sleep(for: .seconds(2))
-            _ = try? self?.mutate(id) { $0.state = .waitingOnMe; $0.waitingReason = .planReady }
-            self?.emit?(.notice(kind: .planReady, title: "Plan ready", body: "An agent has a plan for review.", sessionId: id))
-        }
     }
 
     static let samplePatch = """

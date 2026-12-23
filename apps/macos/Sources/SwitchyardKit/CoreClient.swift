@@ -9,12 +9,9 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
     case cancelledByUser
 
     public static let notFoundCode = -32001
-    public static let adminRequiredCode = -32002
-    public static let policyDeniedCode = -32003
     public static let credentialsUnavailableCode = -32004
     public static let conflictCode = -32005
 
-    public var isAdminRequired: Bool { if case .rpc(let c, _) = self { return c == Self.adminRequiredCode }; return false }
     public var isMethodNotFound: Bool { if case .rpc(let c, _) = self { return c == -32601 }; return false }
     public var isConflict: Bool { if case .rpc(let c, _) = self { return c == Self.conflictCode }; return false }
 
@@ -25,9 +22,7 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
         case .timeout: return "Switchyard Core did not answer in time."
         case .rpc(let code, let message):
             switch code {
-            case Self.adminRequiredCode: return "Admin unlock required. \(message)"
             case Self.conflictCode: return "Already decided. \(message)"
-            case Self.policyDeniedCode: return "Blocked by policy. \(message)"
             case Self.credentialsUnavailableCode: return "Credentials unavailable. \(message)"
             default: return message
             }

@@ -7,17 +7,13 @@ public struct FinishResult: Codable, Sendable, Equatable {
     public var warnings: [String]
     public init(session: Session, warnings: [String]) { self.session = session; self.warnings = warnings }
 }
-public struct AdminGrant: Codable, Sendable, Equatable {
-    public var adminToken: String
-    public var expiresAt: Date
-    enum CodingKeys: String, CodingKey { case adminToken = "admin_token", expiresAt = "expires_at" }
-}
 public enum StopReason: String, Codable, Sendable { case appQuit = "app_quit", update }
 public struct StopAllResult: Codable, Sendable, Equatable {
     public var stopped: Int
     public var remaining: Int
 }
 public struct InboxRefreshResult: Codable, Sendable, Equatable { public var errors: [String] }
+public struct InboxDismissResult: Codable, Sendable, Equatable { public var dismissed: Int }
 public struct UsageSummary: Codable, Sendable, Equatable {
     public var total: TokenUsage
     public var bySession: [String: TokenUsage]
@@ -72,8 +68,8 @@ extension CoreClient {
 
     public func listConnectors() async throws -> [ConnectorStatus] { try await lossyList("connectors.list") }
     /// The token is only ever sent, never logged or kept.
-    public func setConnectorToken(_ name: String, token: String, adminToken: String) async throws {
-        try await call("connectors.set_token", params: ["name": .string(name), "token": .string(token), "admin_token": .string(adminToken)])
+    public func setConnectorToken(_ name: String, token: String) async throws {
+        try await call("connectors.set_token", params: ["name": .string(name), "token": .string(token)])
     }
 
     // MARK: Skills and plugins
@@ -86,8 +82,8 @@ extension CoreClient {
         return try await lossyList("extensions.list", params: .object(o))
     }
     public func getExtension(_ id: String) async throws -> ExtensionDetail { try await call("extensions.get", params: idParams(id)) }
-    public func setExtensionEnabled(_ id: String, enabled: Bool, adminToken: String) async throws -> Extension {
-        try await call("extensions.set_enabled", params: idParams(id, ["enabled": .bool(enabled), "admin_token": .string(adminToken)]))
+    public func setExtensionEnabled(_ id: String, enabled: Bool) async throws -> Extension {
+        try await call("extensions.set_enabled", params: idParams(id, ["enabled": .bool(enabled)]))
     }
     public func availablePlugins(agent: AgentKind? = nil, query: String? = nil) async throws -> [AvailablePlugin] {
         var o: [String: JSONValue] = [:]
@@ -95,21 +91,21 @@ extension CoreClient {
         if let query, !query.isEmpty { o["query"] = .string(query) }
         return try await lossyList("extensions.available", params: .object(o))
     }
-    public func installPlugin(agent: AgentKind, name: String, marketplace: String, adminToken: String) async throws -> Extension {
-        try await call("extensions.install", params: ["agent": .string(agent.rawValue), "name": .string(name), "marketplace": .string(marketplace), "admin_token": .string(adminToken)])
+    public func installPlugin(agent: AgentKind, name: String, marketplace: String) async throws -> Extension {
+        try await call("extensions.install", params: ["agent": .string(agent.rawValue), "name": .string(name), "marketplace": .string(marketplace)])
     }
-    public func updateExtension(_ id: String, adminToken: String) async throws -> Extension {
-        try await call("extensions.update", params: idParams(id, ["admin_token": .string(adminToken)]))
+    public func updateExtension(_ id: String) async throws -> Extension {
+        try await call("extensions.update", params: idParams(id))
     }
-    public func removeExtension(_ id: String, adminToken: String) async throws {
-        try await call("extensions.remove", params: idParams(id, ["admin_token": .string(adminToken)]))
+    public func removeExtension(_ id: String) async throws {
+        try await call("extensions.remove", params: idParams(id))
     }
     public func listMarketplaces() async throws -> [Marketplace] { try await lossyList("marketplaces.list") }
-    public func addMarketplace(agent: AgentKind, source: String, adminToken: String) async throws -> Marketplace {
-        try await call("marketplaces.add", params: ["agent": .string(agent.rawValue), "source": .string(source), "admin_token": .string(adminToken)])
+    public func addMarketplace(agent: AgentKind, source: String) async throws -> Marketplace {
+        try await call("marketplaces.add", params: ["agent": .string(agent.rawValue), "source": .string(source)])
     }
-    public func removeMarketplace(agent: AgentKind, name: String, adminToken: String) async throws {
-        try await call("marketplaces.remove", params: ["agent": .string(agent.rawValue), "name": .string(name), "admin_token": .string(adminToken)])
+    public func removeMarketplace(agent: AgentKind, name: String) async throws {
+        try await call("marketplaces.remove", params: ["agent": .string(agent.rawValue), "name": .string(name)])
     }
 
     public func ping() async throws -> String { (try await call("system.ping") as VersionResult).version }
@@ -129,30 +125,13 @@ extension CoreClient {
         try await call("runs.stop_all", params: ["reason": .string(reason.rawValue)])
     }
     public func continueSession(_ id: String) async throws -> Session { try await call("sessions.continue", params: idParams(id)) }
-    public func adminUnlock() async throws -> AdminGrant { try await call("admin.unlock") }
 
     public func listSessions() async throws -> [Session] { try await lossyList("sessions.list") }
     public func getSession(_ id: String) async throws -> Session { try await call("sessions.get", params: idParams(id)) }
     public func createSession(_ request: CreateSession) async throws -> Session {
         try await call("sessions.create", params: try JSONValue(encoding: request))
     }
-    public func approvePlan(_ id: String) async throws -> Session { try await call("sessions.approve_plan", params: idParams(id)) }
-    public func requestPlanChanges(_ id: String, note: String) async throws -> Session {
-        try await call("sessions.request_plan_changes", params: idParams(id, ["note": .string(note)]))
-    }
-    public func retrySession(_ id: String, trustProjectHooks: Bool = false, isolateProject: Bool = false) async throws -> Session {
-        var extra: [String: JSONValue] = [:]
-        if trustProjectHooks { extra["trust_project_hooks"] = .bool(true) }
-        if isolateProject { extra["isolate_project"] = .bool(true) }
-        return try await call("sessions.retry", params: idParams(id, extra))
-    }
-    /// What the sandbox of this agent does not cover. A Core without the method has nothing to say.
-    public func knownGaps(agent: AgentKind, host: String? = nil) async throws -> [String] {
-        var o: [String: JSONValue] = ["agent": .string(agent.rawValue)]
-        if let host { o["host"] = .string(host) }
-        do { return try await call("policies.known_gaps", params: .object(o)) }
-        catch let e as CoreError where e.isMethodNotFound { return [] }
-    }
+    public func retrySession(_ id: String) async throws -> Session { try await call("sessions.retry", params: idParams(id)) }
     public func finishSession(_ id: String, steps: FinishSteps?) async throws -> FinishResult {
         var extra: [String: JSONValue] = [:]
         if let steps { extra["steps"] = try JSONValue(encoding: steps) }
@@ -171,22 +150,10 @@ extension CoreClient {
     public func linkSource(_ id: String, sourceItemId: String) async throws -> Session {
         try await call("sessions.link_source", params: idParams(id, ["source_item_id": .string(sourceItemId)]))
     }
-    public func setOverrides(_ id: String, overrides: CapabilityMap<RuleMode>) async throws -> Session {
-        try await call("sessions.set_overrides", params: idParams(id, ["overrides": try JSONValue(encoding: overrides)]))
-    }
     public func brief(_ id: String) async throws -> String? { (try await call("sessions.brief", params: idParams(id)) as Markdown).markdown }
     public func plan(_ id: String) async throws -> String? { (try await call("sessions.plan", params: idParams(id)) as Markdown).markdown }
     public func diff(_ id: String) async throws -> DiffResult { try await call("sessions.diff", params: idParams(id)) }
     public func rules(_ id: String) async throws -> [RuleFile] { try await lossyList("sessions.rules", params: idParams(id)) }
-
-    public func listApprovals(sessionId: String? = nil, pendingOnly: Bool = false) async throws -> [Approval] {
-        var o: [String: JSONValue] = ["pending_only": .bool(pendingOnly)]
-        if let sessionId { o["session_id"] = .string(sessionId) }
-        return try await lossyList("approvals.list", params: .object(o))
-    }
-    public func decide(_ request: DecideApproval) async throws -> Approval {
-        try await call("approvals.decide", params: try JSONValue(encoding: request))
-    }
 
     public func listInbox(includeDismissed: Bool = false) async throws -> [SourceItem] {
         try await lossyList("inbox.list", params: ["include_dismissed": .bool(includeDismissed)])
@@ -194,18 +161,14 @@ extension CoreClient {
     public func refreshInbox() async throws -> [String] { (try await call("inbox.refresh") as InboxRefreshResult).errors }
     public func markSeen(_ id: String) async throws -> SourceItem { try await call("inbox.mark_seen", params: idParams(id)) }
     public func dismissItem(_ id: String) async throws -> SourceItem { try await call("inbox.dismiss", params: idParams(id)) }
-
-    public func listPolicies() async throws -> [PolicyProfile] { try await lossyList("policies.list") }
-    public func savePolicy(_ profile: PolicyProfile, adminToken: String) async throws -> PolicyProfile {
-        try await call("policies.save", params: ["profile": try JSONValue(encoding: profile), "admin_token": .string(adminToken)])
-    }
-    public func deletePolicy(_ name: String, adminToken: String) async throws {
-        try await call("policies.delete", params: ["name": .string(name), "admin_token": .string(adminToken)])
+    /// How many of them were not dismissed before. Unknown ids are skipped by Core.
+    public func dismissItems(_ ids: [String]) async throws -> Int {
+        (try await call("inbox.dismiss_many", params: .object(["ids": .array(ids.map(JSONValue.string))])) as InboxDismissResult).dismissed
     }
 
     public func getSettings() async throws -> CoreSettings { try await call("settings.get") }
-    public func saveSettings(_ settings: CoreSettings, adminToken: String) async throws -> CoreSettings {
-        try await call("settings.save", params: ["settings": try JSONValue(encoding: settings), "admin_token": .string(adminToken)])
+    public func saveSettings(_ settings: CoreSettings) async throws -> CoreSettings {
+        try await call("settings.save", params: ["settings": try JSONValue(encoding: settings)])
     }
 
     /// A Core without the method answers "method not found": callers hide the status line.
@@ -221,25 +184,27 @@ extension CoreClient {
     }
 
     public func listCredentials() async throws -> [CredentialBinding] { try await lossyList("credentials.list") }
-    public func saveCredential(_ binding: CredentialBinding, adminToken: String) async throws -> CredentialBinding {
-        try await call("credentials.save", params: ["binding": try JSONValue(encoding: binding), "admin_token": .string(adminToken)])
+    /// `secret` is stored by Core in the chosen store; it is only ever sent.
+    public func saveCredential(_ binding: CredentialBinding, secret: String? = nil) async throws -> CredentialBinding {
+        var params: [String: JSONValue] = ["binding": try JSONValue(encoding: binding)]
+        if let secret { params["secret"] = .string(secret) }
+        return try await call("credentials.save", params: .object(params))
     }
-    public func deleteCredential(_ name: String, adminToken: String) async throws {
-        try await call("credentials.delete", params: ["name": .string(name), "admin_token": .string(adminToken)])
+    public func deleteCredential(_ name: String) async throws {
+        try await call("credentials.delete", params: ["name": .string(name)])
     }
 
     /// `host` holds the chosen programs. Core asks that computer whether they can run there.
-    public func saveHostPrograms(_ host: AgentHost, adminToken: String) async throws -> AgentHost {
+    public func saveHostPrograms(_ host: AgentHost) async throws -> AgentHost {
         try await call("hosts.add", params: ["name": .string(host.name), "ssh_target": .string(host.sshTarget),
-                                             "claude_path": .string(host.claudePath ?? ""), "codex_path": .string(host.codexPath ?? ""),
-                                             "admin_token": .string(adminToken)])
+                                             "claude_path": .string(host.claudePath ?? ""), "codex_path": .string(host.codexPath ?? "")])
     }
     public func listHosts() async throws -> [AgentHost] { try await lossyList("hosts.list") }
-    public func addHost(name: String, sshTarget: String, adminToken: String) async throws -> AgentHost {
-        try await call("hosts.add", params: ["name": .string(name), "ssh_target": .string(sshTarget), "admin_token": .string(adminToken)])
+    public func addHost(name: String, sshTarget: String) async throws -> AgentHost {
+        try await call("hosts.add", params: ["name": .string(name), "ssh_target": .string(sshTarget)])
     }
-    public func removeHost(_ name: String, adminToken: String) async throws {
-        try await call("hosts.remove", params: ["name": .string(name), "admin_token": .string(adminToken)])
+    public func removeHost(_ name: String) async throws {
+        try await call("hosts.remove", params: ["name": .string(name)])
     }
 
     public func listRepos() async throws -> [RepoConfig] { try await lossyList("repos.list") }
@@ -266,9 +231,8 @@ extension CoreClient {
     public func listToolFiles() async throws -> [ToolFile] { try await lossyList("tool_files.list") }
     public func readToolFile(_ id: String) async throws -> ToolFileContent { try await call("tool_files.read", params: idParams(id)) }
     /// `revision` is the one that was read; Core refuses (-32005) when the file has changed since.
-    public func saveToolFile(_ id: String, content: String, revision: String?, adminToken: String) async throws -> ToolFileContent {
-        try await call("tool_files.save", params: idParams(id, ["content": .string(content), "revision": revision.map(JSONValue.string) ?? .null,
-                                                                 "admin_token": .string(adminToken)]))
+    public func saveToolFile(_ id: String, content: String, revision: String?) async throws -> ToolFileContent {
+        try await call("tool_files.save", params: idParams(id, ["content": .string(content), "revision": revision.map(JSONValue.string) ?? .null]))
     }
     /// What the most recent extensions call could not read. A Core without the method has nothing to say.
     public func extensionWarnings() async throws -> [String] {

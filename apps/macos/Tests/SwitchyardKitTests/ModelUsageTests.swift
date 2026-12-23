@@ -22,7 +22,7 @@ private func entry(_ day: String, _ session: String = "s1", _ model: String?, _ 
 
 private func session(_ id: String, _ agent: AgentKind? = .claude) -> UsageSession {
     UsageSession(id: id, name: "Agent \(id)", agent: agent, repo: nil, state: .done, createdAt: nil, endedAt: nil, workedSeconds: nil, waitedSeconds: nil,
-                 approvalsAllowed: 0, approvalsDenied: 0, pullRequest: false)
+                 pullRequest: false)
 }
 
 private func history(from: String, to: String, _ entries: [UsageEntry], sessions: [UsageSession]? = nil) -> UsageHistory {
@@ -170,7 +170,7 @@ private func loadedStore(_ state: FakeCoreState) async throws -> (FakeCoreServer
             #expect(shown.workedSeconds == direct.workedSeconds && shown.waitedSeconds == direct.waitedSeconds, "\(days) days: Core counts worked and waited time inside the period it is asked for")
             #expect(shown.rows == direct.rows && shown.sessionCount == direct.sessionCount && shown.finishedCount == direct.finishedCount)
             #expect(shown.totalTokens == direct.totalTokens && abs((shown.totalCost ?? 0) - (direct.totalCost ?? 0)) < 1e-9)
-            #expect(shown.days.count == days && shown.pullRequestCount == direct.pullRequestCount && shown.approvalsAnswered == direct.approvalsAnswered)
+            #expect(shown.days.count == days && shown.pullRequestCount == direct.pullRequestCount)
             #expect(store.usage.models?.models.isEmpty == false)
         }
         #expect(server.state.usageRequests.contains(180) && server.state.usageRequests.contains(60))

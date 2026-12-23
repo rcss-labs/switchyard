@@ -32,10 +32,9 @@ enum Snapshotter {
         if store.hasLoaded {
             steps = [
                 Step(name: "inbox") { store.route = .inbox },
-                Step(name: "agent-terminal-approval") { store.open(agent: "s1") },
+                Step(name: "agent-terminal-waiting") { store.open(agent: "s1") },
                 Step(name: "agent-plan") { store.open(agent: "s2", tab: .plan) },
                 Step(name: "agent-diff") { store.open(agent: "s1", tab: .diff) },
-                Step(name: "agent-approvals") { store.open(agent: "s1", tab: .approvals) },
                 Step(name: "agent-rules") { store.open(agent: "s1", tab: .rules) },
                 Step(name: "agent-info") { store.open(agent: "s1", tab: .info) },
                 Step(name: "agent-brief") { store.open(agent: "s1", tab: .brief) },
@@ -48,12 +47,6 @@ enum Snapshotter {
                 Step(name: "remove-all-confirmation") { store.requestRemoval(of: store.finishedAgentIDs, folderExists: { _ in true }) },
                 Step(name: "confirmation-drive") { store.open(agent: "s12") },
                 Step(name: "remove-reset") { store.cancelRemoval(); store.route = .inbox },
-                Step(name: "approval-warning-banner") { store.open(agent: "s3", tab: .info) },
-                Step(name: "approval-warning-card") { store.open(agent: "s3", tab: .approvals) },
-                Step(name: "plan-gate-running") { store.open(agent: "s10", tab: .plan) },
-                Step(name: "consent-unreviewable") { store.open(agent: "s9") },
-                Step(name: "project-consent") { store.open(agent: "s8") },
-                Step(name: "agent-info-gaps") { store.open(agent: "s1", tab: .info) },
                 Step(name: "agent-terminal-revisit") { store.open(agent: "s1") },
                 Step(name: "usage") { store.route = .usage },
                 Step(name: "usage-tokens") { store.usage.metric = .tokens; store.usage.grouping = .model },
@@ -67,7 +60,7 @@ enum Snapshotter {
                 Step(name: "tool-files-conflict") {
                     // Another program changes the file (a second save with the revision that was read), then the open editor saves.
                     Task {
-                        if let c = store.toolFiles.current { _ = try? await store.withAdmin(reason: "Snapshot") { try await store.client.saveToolFile(c.file.id, content: "# Edited elsewhere\n", revision: c.revision, adminToken: $0) } }
+                        if let c = store.toolFiles.current { _ = try? await store.client.saveToolFile(c.file.id, content: "# Edited elsewhere\n", revision: c.revision) }
                         _ = await store.toolFiles.save()
                     }
                 },
@@ -107,7 +100,6 @@ enum Snapshotter {
                 Step(name: "hosts") { store.route = .hosts },
                 Step(name: "settings-general") { pane("General"); store.route = .settings },
                 Step(name: "settings-sources") { pane("Sources") },
-                Step(name: "settings-policies") { pane("Policies") },
                 Step(name: "settings-credentials") { pane("Credentials") },
                 Step(name: "settings-agents") { pane("Agents"); store.route = .settings },
                 Step(name: "failed-agent-program-missing") { store.open(agent: "s11") },
@@ -119,7 +111,6 @@ enum Snapshotter {
                 Step(name: "empty-brief") { store.open(agent: "s4", tab: .brief) },
                 Step(name: "empty-plan") { store.open(agent: "s4", tab: .plan) },
                 Step(name: "empty-diff") { store.open(agent: "s4", tab: .diff) },
-                Step(name: "empty-approvals") { store.open(agent: "s4", tab: .approvals) },
                 Step(name: "empty-rules") { store.open(agent: "s4", tab: .rules) },
                 Step(name: "empty-info") { store.open(agent: "s4", tab: .info) },
                 Step(name: "send-to-agent-sheet") { store.route = .inbox; store.sendItemId = "i6" },
@@ -127,15 +118,6 @@ enum Snapshotter {
                 Step(name: "suggest-unsure") { store.sendItemId = "i7" },
                 Step(name: "suggest-looking") { store.sendItemId = "i8" },
                 Step(name: "suggest-nothing") { store.sendItemId = "i9" },
-                // An approval that carries a folder: the banner, then the card.
-                Step(name: "approval-folder-banner") { store.open(agent: "s15", tab: .terminal) },
-                Step(name: "approval-folder-card") { store.open(agent: "s15", tab: .approvals) },
-                Step(name: "approval-folder-info") { store.open(agent: "s15", tab: .info) },
-                // The home folder (a special folder), and a folder that can only be allowed whole.
-                Step(name: "approval-home-banner") { store.open(agent: "s13", tab: .terminal) },
-                Step(name: "approval-home-card") { store.open(agent: "s13", tab: .approvals) },
-                Step(name: "approval-whole-banner") { store.open(agent: "s14", tab: .terminal) },
-                Step(name: "approval-whole-card") { store.open(agent: "s14", tab: .approvals) },
                 Step(name: "new-agent-sheet") { store.route = .inbox; store.showNewAgent = true },
             ]
             if store.directTerminal {
@@ -151,7 +133,7 @@ enum Snapshotter {
         } else {
             steps = [Step(name: "disconnected") {}]
         }
-        // SWITCHYARD_SNAPSHOT_ONLY=failed-agent,project-consent limits the tour to those steps.
+        // SWITCHYARD_SNAPSHOT_ONLY=failed-agent,usage limits the tour to those steps.
         if let only = ProcessInfo.processInfo.environment["SWITCHYARD_SNAPSHOT_ONLY"]?.split(separator: ",").map(String.init) {
             steps = steps.filter { only.contains($0.name) }
         } else if store.hasLoaded { await checkToolbar(store: store, into: dir) }
@@ -213,7 +195,7 @@ enum Snapshotter {
 
     private static func sampleUpdate(phase: UpdatePhase = .idle, progress: Int? = nil, error: String? = nil, blocker: String? = nil) -> UpdateStatus {
         UpdateStatus(currentVersion: "0.1.0", phase: phase,
-                     available: AvailableUpdate(version: "0.2.0", notes: "## What's new\n\n- Switchyard can **update itself** from the app.\n- Approvals show what an agent is about to run.\n- A [link](https://example.com/untrusted) in the notes stays plain text.\n\n## Fixes\n\n- The terminal keeps its place after a reconnect.",
+                     available: AvailableUpdate(version: "0.2.0", notes: "## What's new\n\n- Switchyard can **update itself** from the app.\n- Faster startup.\n- A [link](https://example.com/untrusted) in the notes stays plain text.\n\n## Fixes\n\n- The terminal keeps its place after a reconnect.",
                                                 url: "https://github.com/acme/switchyard/releases/tag/v0.2.0", size: 48_500_000),
                      progress: progress, error: error, blocker: blocker, lastChecked: Date().addingTimeInterval(-3600))
     }

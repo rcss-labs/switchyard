@@ -14,7 +14,7 @@ struct FakeToolFile: Sendable {
         make("claude-agent-test-writer", .claude, .agent, "test-writer.md", "/Users/me/.claude/agents/test-writer.md", "---\nname: test-writer\ndescription: Writes a focused failing test.\n---\n\nCover one behaviour per test.\n"),
         make("claude-command-commit", .claude, .command, "commit.md", "/Users/me/.claude/commands/commit.md", "Write a conventional commit message for the staged changes. Say why, not only what.\n"),
         make("claude-settings", .claude, .settings, "settings.json", "/Users/me/.claude/settings.json", "{\n  \"model\": \"opus\",\n  \"permissions\": {\n    \"allow\": [\"Bash(git status)\", \"Bash(cargo test:*)\"],\n    \"deny\": [\"Read(./.env)\"]\n  }\n}\n"),
-        make("codex-config", .codex, .settings, "config.toml", "/Users/me/.codex/config.toml", "model = \"gpt-5-codex\"\napproval_policy = \"on-request\"\nsandbox_mode = \"workspace-write\"\n"),
+        make("codex-config", .codex, .settings, "config.toml", "/Users/me/.codex/config.toml", "model = \"gpt-5-codex\"\n"),
     ]
 
     static func make(_ id: String, _ agent: AgentKind, _ kind: ToolFileKind, _ name: String, _ path: String, _ text: String) -> FakeToolFile {
@@ -51,7 +51,7 @@ extension FakeCoreState {
 
     private func revisionText(_ f: FakeToolFile) -> String? { f.file.exists ? "rev-\(f.revision)" : nil }
 
-    func handleInsight(method: String, params: JSONValue, requireAdmin: () throws -> Void) throws -> JSONValue {
+    func handleInsight(method: String, params: JSONValue) throws -> JSONValue {
         func id() throws -> String {
             guard let v = params["id"]?.stringValue else { throw RPCFailure(-32602, "missing id") }
             return v
@@ -77,7 +77,6 @@ extension FakeCoreState {
             if let problem = f.file.problem { throw RPCFailure(-32602, problem) }
             return try JSONValue(encoding: ToolFileContent(file: f.file, content: f.text, revision: revisionText(f)))
         default: // tool_files.save
-            try requireAdmin()
             let wanted = try id()
             guard let content = params["content"]?.stringValue else { throw RPCFailure(-32602, "missing content") }
             let sent = params["revision"]?.stringValue
@@ -100,20 +99,20 @@ extension FakeCoreState {
 
     private struct UsageSample {
         let id: String, name: String, agent: AgentKind, repo: String?, model: String, state: SessionState?
-        let start: Int, days: Int, cost: Double, tokensMillions: Double, worked: Double, waited: Double, allowed: UInt32, denied: UInt32, pr: Bool
+        let start: Int, days: Int, cost: Double, tokensMillions: Double, worked: Double, waited: Double, pr: Bool
     }
     private static let usageSamples: [UsageSample] = [
-        .init(id: "s1", name: "Move dev Mongo to DocumentDB", agent: .claude, repo: "infra", model: "claude-opus-5-5", state: .waitingOnMe, start: 6, days: 7, cost: 31.63, tokensMillions: 6.2, worked: 16, waited: 4.0, allowed: 9, denied: 1, pr: true),
-        .init(id: "s5", name: "Tag untagged EBS volumes", agent: .claude, repo: "infra", model: "claude-opus-5-5", state: .review, start: 12, days: 6, cost: 24.84, tokensMillions: 4.9, worked: 11, waited: 11.2, allowed: 7, denied: 0, pr: true),
-        .init(id: "s6", name: "Upgrade EKS add-ons", agent: .codex, repo: "infra", model: "gpt-5-codex", state: .done, start: 20, days: 8, cost: 21.02, tokensMillions: 5.1, worked: 19, waited: 2.8, allowed: 12, denied: 1, pr: true),
-        .init(id: "s3", name: "Review retry logic", agent: .claude, repo: "infra", model: "claude-sonnet-5-5", state: .running, start: 3, days: 4, cost: 16.75, tokensMillions: 4.4, worked: 8, waited: 0.8, allowed: 5, denied: 0, pr: false),
-        .init(id: "s2", name: "Rotate Jenkins agent certificates", agent: .codex, repo: "ci-tools", model: "gpt-5-codex", state: .waitingOnMe, start: 8, days: 9, cost: 14.20, tokensMillions: 3.6, worked: 13, waited: 9.6, allowed: 6, denied: 1, pr: false),
-        .init(id: "s7", name: "Fix flaky Terraform lint job", agent: .claude, repo: "ci-tools", model: "claude-sonnet-5-5", state: .failed, start: 26, days: 5, cost: 7.50, tokensMillions: 2.0, worked: 5.6, waited: 2.0, allowed: 3, denied: 2, pr: false),
-        .init(id: "s4", name: "Try out a Rust CLI idea", agent: .claude, repo: nil, model: "claude-haiku-5-5", state: .running, start: 1, days: 2, cost: 1.06, tokensMillions: 0.9, worked: 2.4, waited: 0.6, allowed: 2, denied: 0, pr: false),
-        .init(id: "h3", name: "Alerts for the staging cluster", agent: .claude, repo: "infra", model: "claude-sonnet-5-5", state: .done, start: 36, days: 6, cost: 22.30, tokensMillions: 5.6, worked: 10, waited: 1.9, allowed: 8, denied: 0, pr: true),
-        .init(id: "h4", name: "Clean up unused IAM roles", agent: .claude, repo: "infra", model: "claude-opus-5-5", state: .done, start: 47, days: 9, cost: 33.70, tokensMillions: 6.4, worked: 14, waited: 3.3, allowed: 11, denied: 3, pr: true),
-        .init(id: "h1", name: "Move CI cache to S3", agent: .codex, repo: "ci-tools", model: "gpt-5-codex", state: .done, start: 58, days: 14, cost: 28.40, tokensMillions: 6.8, worked: 22, waited: 6.1, allowed: 14, denied: 1, pr: true),
-        .init(id: "h2", name: "Split the network module", agent: .claude, repo: "infra", model: "claude-opus-5-5", state: .done, start: 80, days: 17, cost: 41.10, tokensMillions: 8.3, worked: 27, waited: 5.2, allowed: 19, denied: 2, pr: true),
+        .init(id: "s1", name: "Move dev Mongo to DocumentDB", agent: .claude, repo: "infra", model: "claude-opus-5-5", state: .waitingOnMe, start: 6, days: 7, cost: 31.63, tokensMillions: 6.2, worked: 16, waited: 4.0, pr: true),
+        .init(id: "s5", name: "Tag untagged EBS volumes", agent: .claude, repo: "infra", model: "claude-opus-5-5", state: .review, start: 12, days: 6, cost: 24.84, tokensMillions: 4.9, worked: 11, waited: 11.2, pr: true),
+        .init(id: "s6", name: "Upgrade EKS add-ons", agent: .codex, repo: "infra", model: "gpt-5-codex", state: .done, start: 20, days: 8, cost: 21.02, tokensMillions: 5.1, worked: 19, waited: 2.8, pr: true),
+        .init(id: "s3", name: "Review retry logic", agent: .claude, repo: "infra", model: "claude-sonnet-5-5", state: .running, start: 3, days: 4, cost: 16.75, tokensMillions: 4.4, worked: 8, waited: 0.8, pr: false),
+        .init(id: "s2", name: "Rotate Jenkins agent certificates", agent: .codex, repo: "ci-tools", model: "gpt-5-codex", state: .waitingOnMe, start: 8, days: 9, cost: 14.20, tokensMillions: 3.6, worked: 13, waited: 9.6, pr: false),
+        .init(id: "s7", name: "Fix flaky Terraform lint job", agent: .claude, repo: "ci-tools", model: "claude-sonnet-5-5", state: .failed, start: 26, days: 5, cost: 7.50, tokensMillions: 2.0, worked: 5.6, waited: 2.0, pr: false),
+        .init(id: "s4", name: "Try out a Rust CLI idea", agent: .claude, repo: nil, model: "claude-haiku-5-5", state: .running, start: 1, days: 2, cost: 1.06, tokensMillions: 0.9, worked: 2.4, waited: 0.6, pr: false),
+        .init(id: "h3", name: "Alerts for the staging cluster", agent: .claude, repo: "infra", model: "claude-sonnet-5-5", state: .done, start: 36, days: 6, cost: 22.30, tokensMillions: 5.6, worked: 10, waited: 1.9, pr: true),
+        .init(id: "h4", name: "Clean up unused IAM roles", agent: .claude, repo: "infra", model: "claude-opus-5-5", state: .done, start: 47, days: 9, cost: 33.70, tokensMillions: 6.4, worked: 14, waited: 3.3, pr: true),
+        .init(id: "h1", name: "Move CI cache to S3", agent: .codex, repo: "ci-tools", model: "gpt-5-codex", state: .done, start: 58, days: 14, cost: 28.40, tokensMillions: 6.8, worked: 22, waited: 6.1, pr: true),
+        .init(id: "h2", name: "Split the network module", agent: .claude, repo: "infra", model: "claude-opus-5-5", state: .done, start: 80, days: 17, cost: 41.10, tokensMillions: 8.3, worked: 27, waited: 5.2, pr: true),
     ]
 
     /// The helper model an agent also used, and its share of the tokens and of the cost.
@@ -145,7 +144,7 @@ extension FakeCoreState {
             let waited: Double = Double(i % 4) * 0.7
             return UsageSample(id: "x\(i)", name: "Extra agent \(i + 1)", agent: agent, repo: repos[i % repos.count], model: models[i % models.count],
                                state: states[i % states.count], start: i % 28, days: 3, cost: cost, tokensMillions: tokens,
-                               worked: worked, waited: waited, allowed: UInt32(i % 5), denied: UInt32(i % 2), pr: i % 3 == 0)
+                               worked: worked, waited: waited, pr: i % 3 == 0)
         }
     }
 
@@ -173,7 +172,7 @@ extension FakeCoreState {
             sessions.append(UsageSession(id: r.id, name: r.name, agent: r.agent, repo: r.repo, state: r.state,
                                          createdAt: Date().addingTimeInterval(-Double(r.start) * 86_400), endedAt: nil,
                                          workedSeconds: hours(r.worked), waitedSeconds: hours(r.waited),
-                                         approvalsAllowed: r.allowed, approvalsDenied: r.denied, pullRequest: r.pr))
+                                         pullRequest: r.pr))
         }
         return UsageHistory(from: dayBack(days - 1), to: dayBack(0), timesSince: Date().addingTimeInterval(-86_400 * 90), entries: entries, sessions: sessions)
     }

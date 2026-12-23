@@ -38,17 +38,15 @@ struct UpdateModelTests {
             == .notice(kind: .unknown, title: "t", body: "b", sessionId: nil))
     }
 
-    @Test func settingsKeepCheckForUpdatesAndSandboxAgentsThroughARoundTrip() throws {
+    @Test func settingsKeepCheckForUpdatesThroughARoundTrip() throws {
         #expect(try CoreJSON.decoder.decode(CoreSettings.self, from: Data("{}".utf8)).checkForUpdates)
         var s = CoreSettings()
         s.checkForUpdates = false
-        s.sandboxAgents = false
         let data = try CoreJSON.encoder.encode(s)
         let obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
         #expect(obj["check_for_updates"] as? Bool == false)
-        #expect(obj["sandbox_agents"] as? Bool == false)
         let back = try CoreJSON.decoder.decode(CoreSettings.self, from: data)
-        #expect(!back.checkForUpdates && !back.sandboxAgents)
+        #expect(!back.checkForUpdates)
     }
 
     @Test(arguments: [

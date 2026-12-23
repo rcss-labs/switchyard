@@ -28,7 +28,7 @@ public enum DirectPaneState: Equatable, Sendable {
         if session.terminal == .none && isAsleep(session, now: now) { return .asleep }
         if terminalExited { return .terminal }
         if queued { return .waiting }
-        if session.terminal == .wanted || [.preparing, .running, .planning].contains(session.state) { return .starting }
+        if session.terminal == .wanted || [.preparing, .running].contains(session.state) { return .starting }
         return .idle
     }
 
@@ -41,7 +41,7 @@ public enum DirectPaneState: Equatable, Sendable {
 
     /// Core does not bring back an agent that nobody used for three days; its terminal starts with Start.
     static func isAsleep(_ session: Session, now: Date) -> Bool {
-        guard [.planning, .running, .waitingOnMe].contains(session.state) else { return false }
+        guard [.running, .waitingOnMe].contains(session.state) else { return false }
         return now.timeIntervalSince(max(session.lastEventAt ?? session.createdAt, session.createdAt)) > 3 * 86_400
     }
 }

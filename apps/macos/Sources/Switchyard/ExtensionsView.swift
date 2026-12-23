@@ -6,7 +6,7 @@ extension Extension {
     var codeWarning: String? {
         guard !runsCode.isEmpty else { return nil }
         let parts = runsCode.map { $0.replacingOccurrences(of: "_", with: " ") }.joined(separator: ", ")
-        return "\(name) includes \(parts). These run outside the agent's sandbox with your access, not the agent's."
+        return "\(name) includes \(parts). These run on this computer with your access."
     }
 }
 
@@ -180,12 +180,12 @@ struct ExtensionDetailView: View {
             [ConfirmationButton(title: item.enabled ? "Turn off" : "Turn on", role: item.enabled ? .normal : .destructive) { Task { await toggle() } },
              ConfirmationButton(title: "Cancel", role: .cancel) {}]
         }
-        .confirmation(isPresented: $confirmUpdate, title: "Update \(item.name)?", message: (item.codeWarning ?? "") + " A new version can change what runs. Needs Touch ID.") {
+        .confirmation(isPresented: $confirmUpdate, title: "Update \(item.name)?", message: [item.codeWarning, "A new version can change what runs."].compactMap { $0 }.joined(separator: " ")) {
             let item = item
             return [ConfirmationButton(title: "Update") { Task { busy = true; _ = await store.updateExtension(item); busy = false } },
                     ConfirmationButton(title: "Cancel", role: .cancel) {}]
         }
-        .confirmation(isPresented: $confirmRemove, title: "Remove \(item.name)?", message: "This also removes it for the \(item.agent.label) CLI outside Switchyard. Needs Touch ID.") {
+        .confirmation(isPresented: $confirmRemove, title: "Remove \(item.name)?", message: "This also removes it for the \(item.agent.label) CLI outside Switchyard.") {
             let item = item
             return [ConfirmationButton(title: "Remove", role: .destructive) { Task { busy = true; _ = await store.removeExtension(item); busy = false } },
                     ConfirmationButton(title: "Cancel", role: .cancel) {}]
@@ -212,7 +212,7 @@ struct ExtensionDetailView: View {
     }
 
     private var enableTitle: String { "Turn on \(item.name)?" }
-    private var enableMessage: String { (item.codeWarning ?? "") + " Needs Touch ID." }
+    private var enableMessage: String { item.codeWarning ?? "" }
 
     private func toggle() async {
         busy = true
@@ -281,7 +281,6 @@ struct InstallPluginSheet: View {
                 Label(warning, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(Brand.orangeText)
             }
             HStack {
-                Label("Installing needs Touch ID.", systemImage: "touchid").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button {
@@ -291,7 +290,7 @@ struct InstallPluginSheet: View {
             }
         }
         .padding(20).frame(width: 640)
-        .confirmation(isPresented: $store.confirmInstall, title: "Install \(chosen?.name ?? "plugin")?", message: (chosen?.installWarning.map { $0 + " " } ?? "") + "Needs Touch ID.") {
+        .confirmation(isPresented: $store.confirmInstall, title: "Install \(chosen?.name ?? "plugin")?", message: chosen?.installWarning ?? "") {
             let chosen = chosen
             return [ConfirmationButton(title: "Install") {
                         guard let chosen else { return }
@@ -334,7 +333,6 @@ struct MarketplacesSheet: View {
                     .disabled(source.trimmingCharacters(in: .whitespaces).isEmpty || adding)
             }
             HStack {
-                Label("Changes need Touch ID.", systemImage: "touchid").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button("Done") { dismiss() }.keyboardShortcut(.defaultAction).buttonStyle(SignalButtonStyle())
             }

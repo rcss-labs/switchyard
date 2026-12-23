@@ -5,8 +5,8 @@ import Testing
 import SwitchyardKit
 @testable import Switchyard
 
-/// What an agent prints is not trusted, and what the owner does in the terminal works as in Terminal.app.
-@MainActor @Suite(.serialized) struct TerminalSafetyTests {
+/// The terminal does what Terminal.app or Ghostty do by default for the same program.
+@MainActor @Suite(.serialized) struct TerminalBehaviourTests {
     let dir: String
     init() throws {
         dir = NSTemporaryDirectory() + "sy-terminal-\(UUID().uuidString)"
@@ -54,7 +54,7 @@ import SwitchyardKit
         #expect(GhosttyRuntime.shared.pasteboard.string(forType: .string) == "owner's secret")
     }
 
-    @Test func printedLinksAndNotificationsDoNothing() async throws {
+    @Test func printedLinksAndNotificationsOpenNothingByThemselves() async throws {
         let terminal = try terminal("""
         printf '\\033]8;;file:///etc/hosts\\007hidden link\\033]8;;\\007 https://example.invalid\\n'
         printf '\\033]9;notify\\007\\033]777;notify;a;b\\007'
@@ -65,12 +65,26 @@ import SwitchyardKit
         try await Task.sleep(for: .milliseconds(300))
     }
 
-    @Test func onlyWebAndMailLinksOpen() {
-        #expect(GhosttyRuntime.safeLink("https://example.com/a") != nil)
-        #expect(GhosttyRuntime.safeLink("mailto:a@example.com") != nil)
-        for unsafe in ["file:///etc/hosts", "/etc/hosts", "ssh://host", "x-apple.systempreferences:x", "javascript:1", ""] {
-            #expect(GhosttyRuntime.safeLink(unsafe) == nil, "\(unsafe)")
+    @Test func aClickedLinkOpensWhateverItsScheme() {
+        for link in ["https://example.com/a", "mailto:a@example.com", "file:///etc/hosts", "ssh://host", "x-apple.systempreferences:x"] {
+            #expect(GhosttyRuntime.linkURL(link)?.absoluteString == link)
         }
+        #expect(GhosttyRuntime.linkURL("/etc/hosts") == URL(fileURLWithPath: "/etc/hosts"))
+        #expect(GhosttyRuntime.linkURL("~/notes.txt") == URL(fileURLWithPath: NSHomeDirectory() + "/notes.txt"))
+        #expect(GhosttyRuntime.linkURL("") == nil)
+    }
+
+    /// Ghostty answers a question about its image protocol when it keeps images.
+    @Test func aProgramMayShowImages() async throws {
+        let terminal = try terminal("""
+        stty raw -echo min 0 time 15
+        printf '\\033_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\\033\\\\'
+        answer=$(dd bs=1 count=12 2>/dev/null | tr -cd 'A-Za-z0-9=;')
+        stty sane; echo "answer=[$answer]"; sleep 30
+        """)
+        defer { terminal.terminate() }
+        #expect(try await shows("answer=[", terminal))
+        #expect(terminal.view.screenText.contains("answer=[Gi=31;OK]"), "\(terminal.view.screenText)")
     }
 
     @Test func selectingCopiesAndPastingReachesTheProgram() async throws {
@@ -265,13 +279,15 @@ import SwitchyardKit
         return GhosttyRuntime.shared.pasteboard.string(forType: .string)
     }
 
-    /// The owner copies in the agent's own interface; on another computer that is its only way to the clipboard.
-    @Test func aProgramCopiesOnlyRightAfterTheOwnerActedInItsTerminal() async throws {
-        #expect(try await clipboard(after: "") == "from agent")
-        #expect(try await clipboard(after: "", press: false) == "owner's text", "nobody touched it")
-        #expect(try await clipboard(after: "sleep 1.3") == "owner's text", "too long after")
-        #expect(try await clipboard(after: "", focused: false) == "owner's text", "the keyboard is elsewhere")
-        #expect(try await clipboard(after: "", active: false) == "owner's text", "another window or app is in front")
+    /// As in Terminal.app and Ghostty, also while nobody touches the terminal; on another computer this is the
+    /// agent's only way to this clipboard.
+    @Test func aProgramMayAlwaysPutTextOnTheClipboard() async throws {
+        GhosttyRuntime.shared.pasteboard.setString("owner's text", forType: .string)
+        let terminal = try terminal("printf '\\033]52;c;ZnJvbSBhZ2VudA==\\007sent'; sleep 30")
+        defer { terminal.terminate() }
+        #expect(try await shows("sent", terminal))
+        for _ in 0..<40 where GhosttyRuntime.shared.pasteboard.string(forType: .string) != "from agent" { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(GhosttyRuntime.shared.pasteboard.string(forType: .string) == "from agent")
     }
 
     /// As in Terminal.app, and without the accents that text fields offer.

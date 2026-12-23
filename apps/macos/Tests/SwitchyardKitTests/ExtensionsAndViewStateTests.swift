@@ -4,8 +4,8 @@ import FakeCoreKit
 @testable import SwitchyardKit
 
 @MainActor
-func makeStore(server: FakeCoreServer, viewState: (any ViewStateStoring)?, auth: CountingAuthenticator = CountingAuthenticator()) -> AppStore {
-    AppStore(client: CoreClient(socketPath: server.socketPath, policy: fastPolicy), authenticator: auth,
+func makeStore(server: FakeCoreServer, viewState: (any ViewStateStoring)?) -> AppStore {
+    AppStore(client: CoreClient(socketPath: server.socketPath, policy: fastPolicy),
              notifier: RecordingNotifier(), viewState: viewState)
 }
 
@@ -55,17 +55,15 @@ func freshDefaults() -> UserDefaults {
         #expect(!store.marketplaces.isEmpty)
     }
 
-    @Test func togglingNeedsAdminUnlockAndUpdatesTheList() async throws {
+    @Test func togglingUpdatesTheList() async throws {
         let server = FakeCoreServer(socketPath: tempSocketPath())
         try server.start(); defer { server.stop() }
-        let auth = CountingAuthenticator()
-        let store = makeStore(server: server, viewState: nil, auth: auth)
+        let store = makeStore(server: server, viewState: nil)
         store.start(); defer { store.stop() }
         #expect(await waitUntil { store.hasLoaded && store.extensionsSupported == true && !store.marketplaces.isEmpty })
         let ext = try #require(store.extensions.first { $0.canToggle && $0.enabled })
         let ok = await store.setExtensionEnabled(ext, enabled: false)
         #expect(ok)
-        #expect(auth.count == 1)
         #expect(store.extensions.first { $0.id == ext.id }?.enabled == false)
         #expect(store.toast?.message.contains("restart") == true)
     }
@@ -88,19 +86,6 @@ func freshDefaults() -> UserDefaults {
         let added = try #require(store.marketplaces.first { $0.source == "acme/plugins" })
         #expect(await store.removeMarketplace(added))
         #expect(!store.marketplaces.contains { $0.source == "acme/plugins" })
-    }
-
-    @Test func savingAPolicyKeepsItsMcpAllowlist() async throws {
-        let server = FakeCoreServer(socketPath: tempSocketPath())
-        try server.start(); defer { server.stop() }
-        let store = makeStore(server: server, viewState: nil)
-        store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded && store.extensionsSupported == true && !store.marketplaces.isEmpty })
-        var profile = try #require(store.policies.first { $0.name == "balanced" })
-        #expect(profile.mcpAllowlist == ["github__get_issue", "slack__*"])
-        profile.networkAllowlist.append("example.com")
-        #expect(await store.savePolicy(profile))
-        #expect(server.state.policies.first { $0.name == "balanced" }?.mcpAllowlist == ["github__get_issue", "slack__*"])
     }
 
     @Test func extensionsChangedEventRelists() async throws {

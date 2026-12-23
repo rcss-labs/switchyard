@@ -6,7 +6,7 @@ import FakeCoreKit
 /// The contract of docs/api.md, "Direct terminal": what the app reads and sends.
 @Suite(.serialized) struct DirectTerminalModelsTests {
     private func session(_ extra: String = "") throws -> Session {
-        let json = #"{"id":"s1","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","policy":"balanced","state":"waiting_on_me","created_at":"2026-03-04T10:00:00Z"\#(extra)}"#
+        let json = #"{"id":"s1","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","state":"waiting_on_me","created_at":"2026-03-04T10:00:00Z"\#(extra)}"#
         return try CoreJSON.decoder.decode(Session.self, from: Data(json.utf8))
     }
 

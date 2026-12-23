@@ -5,7 +5,7 @@ import FakeCoreKit
 
 @Suite(.serialized) struct ContractAdditionsTests {
     @Test func secretServiceCredentialKindDecodesAndEncodes() throws {
-        let json = #"{"name":"x","kind":"secret_service","reference":"r","ttl_seconds":60,"visibility":"helper_only"}"#
+        let json = #"{"name":"x","kind":"secret_service","reference":"r","ttl_seconds":60}"#
         let b = try CoreJSON.decoder.decode(CredentialBinding.self, from: Data(json.utf8))
         #expect(b.kind == .secretService)
         let obj = try #require(JSONSerialization.jsonObject(with: try CoreJSON.encoder.encode(b)) as? [String: Any])
@@ -13,10 +13,10 @@ import FakeCoreKit
     }
 
     @Test func unknownCredentialKindDoesNotBreakDecoding() throws {
-        let json = #"{"name":"x","kind":"carrier_pigeon","reference":"r","ttl_seconds":60,"visibility":"helper_only"}"#
+        let json = #"{"name":"x","kind":"carrier_pigeon","reference":"r","ttl_seconds":60}"#
         let b = try CoreJSON.decoder.decode(CredentialBinding.self, from: Data(json.utf8))
         #expect(b.kind == .unknown)
-        #expect(!CredentialKind.selectable.contains(.unknown))
+        #expect(!CredentialForm.offeredKinds.contains(.unknown))
     }
 
     @Test func usageSummaryReadsUnpricedModelsAndDefaultsToEmpty() throws {
@@ -53,9 +53,9 @@ import FakeCoreKit
         let client = CoreClient(socketPath: path, policy: fastPolicy)
         await client.start(); defer { Task { await client.stop() } }
         _ = await client.states.first { $0 == .connected }
-        var host = try await client.addHost(name: "far", sshTarget: "u@far", adminToken: FakeCoreState.adminToken)
+        var host = try await client.addHost(name: "far", sshTarget: "u@far")
         host.claudePath = "~/mine/claude"
-        _ = try await client.saveHostPrograms(host, adminToken: FakeCoreState.adminToken)
+        _ = try await client.saveHostPrograms(host)
         let listed = try await client.listHosts().filter { $0.name == "far" }
         #expect(listed.map(\.claudePath) == ["~/mine/claude"] && listed.map(\.codexPath) == [""])
     }
@@ -71,8 +71,7 @@ import FakeCoreKit
         let before = try await client.listConnectors()
         #expect(before.map(\.name) == ["jira", "github", "slack", "op-service-account"])
         #expect(before.first { $0.name == "github" }?.configured == false)
-        await #expect(throws: CoreError.self) { try await client.setConnectorToken("github", token: "t", adminToken: "bad") }
-        try await client.setConnectorToken("github", token: "t", adminToken: FakeCoreState.adminToken)
+        try await client.setConnectorToken("github", token: "t")
         #expect(try await client.listConnectors().first { $0.name == "github" }?.configured == true)
     }
 
@@ -98,17 +97,15 @@ import FakeCoreKit
         #expect(store.toast == nil)
     }
 
-    @MainActor @Test func storeSavesConnectorTokenWithAdminUnlockAndMarksItConfigured() async throws {
+    @MainActor @Test func storeSavesConnectorTokenAndMarksItConfigured() async throws {
         let server = FakeCoreServer(socketPath: tempSocketPath())
         try server.start(); defer { server.stop() }
-        let auth = CountingAuthenticator()
-        let store = makeStore(server: server, auth: auth)
+        let store = makeStore(server: server)
         store.start(); defer { store.stop() }
         #expect(await waitUntil { store.hasLoaded })
         #expect(store.connectorsSupported == true)
         let ok = await store.setConnectorToken("slack", token: "xoxb-not-real")
         #expect(ok)
-        #expect(auth.count == 1)
         #expect(store.connectors.first { $0.name == "slack" }?.configured == true)
     }
 }

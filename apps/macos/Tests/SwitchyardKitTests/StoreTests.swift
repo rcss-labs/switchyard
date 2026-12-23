@@ -3,34 +3,17 @@ import Testing
 import FakeCoreKit
 @testable import SwitchyardKit
 
-final class CountingAuthenticator: AdminAuthenticating, @unchecked Sendable {
-    private let lock = NSLock()
-    private var _count = 0
-    var shouldFail = false
-    var count: Int { lock.withLock { _count } }
-    func authenticate(reason: String) async throws {
-        lock.withLock { _count += 1 }
-        if shouldFail { throw CoreError.cancelledByUser }
-    }
-}
-
 final class RecordingNotifier: Notifying, @unchecked Sendable {
     private let lock = NSLock()
     private var _posted: [(NoticeKind, String, String?)] = []
     var posted: [(NoticeKind, String, String?)] { lock.withLock { _posted } }
-    private var _allowsOnce: [Bool] = []
-    var allowsOnce: [Bool] { lock.withLock { _allowsOnce } }
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?) { lock.withLock { _posted.append((kind, title, sessionId)) } }
-    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, allowsOnce: Bool) {
-        lock.withLock { _allowsOnce.append(allowsOnce) }
-        post(kind: kind, title: title, body: body, sessionId: sessionId)
-    }
 }
 
 @MainActor
-func makeStore(server: FakeCoreServer, auth: CountingAuthenticator = CountingAuthenticator(), notifier: RecordingNotifier = RecordingNotifier()) -> AppStore {
+func makeStore(server: FakeCoreServer, notifier: RecordingNotifier = RecordingNotifier()) -> AppStore {
     let client = CoreClient(socketPath: server.socketPath, policy: fastPolicy)
-    return AppStore(client: client, authenticator: auth, notifier: notifier)
+    return AppStore(client: client, notifier: notifier)
 }
 
 @MainActor @Suite(.serialized) struct StoreTests {
@@ -44,10 +27,30 @@ func makeStore(server: FakeCoreServer, auth: CountingAuthenticator = CountingAut
         #expect(store.connection == .connected)
         #expect(store.sessions.count == 8)
         #expect(store.inbox.count == 8)  // dismissed item hidden
-        #expect(store.policies.map(\.name) == ["balanced"])
         #expect(store.hosts.count == 3)
         #expect(store.settings.enabledSources.count == 3)
         #expect(store.unseenCount == 3)
+    }
+
+    @Test func dismissAllSendsExactlyTheShownIds() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+
+        store.inboxSource = .jira
+        let shown = store.shownInbox.map(\.id)
+        let question = try #require(store.dismissAllQuestion())
+        // Arrives, and the filter changes, while the question is open.
+        server.state.addInboxItem(SourceItem(id: "late", source: .jira, externalId: "DO-1", url: "", title: "late", body: "", status: "To Do"))
+        #expect(await waitUntil { store.inbox.contains { $0.id == "late" } })
+        store.inboxSource = nil
+        question.resolve(.button(0))
+
+        #expect(await waitUntil { !store.inbox.contains { shown.contains($0.id) } })
+        #expect(server.state.dismissManyRequests == [shown])
+        #expect(store.inbox.contains { $0.id == "late" })
     }
 
     @Test func groupsAgentsAndCountsWaiting() async throws {
@@ -63,7 +66,6 @@ func makeStore(server: FakeCoreServer, auth: CountingAuthenticator = CountingAut
         #expect(store.agents(in: .done).map(\.id) == ["s6"])
         #expect(store.agents(in: .failed).map(\.id).sorted() == ["s7", "s8"])
         #expect(store.waitingCount == 2)
-        #expect(store.pendingApprovals.map(\.id) == ["a1"])
     }
 
     @Test func sessionEventsUpdateTheListLive() async throws {
@@ -80,57 +82,6 @@ func makeStore(server: FakeCoreServer, auth: CountingAuthenticator = CountingAut
 
         server.broadcast(.sessionRemoved(id: "s4"))
         #expect(await waitUntil { store.sessions.count == 7 })
-    }
-
-    @Test func decidingAnApprovalUpdatesStateAndUnblocksTheAgent() async throws {
-        let server = FakeCoreServer(socketPath: tempSocketPath())
-        try server.start(); defer { server.stop() }
-        let store = makeStore(server: server)
-        store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
-
-        await store.decide(approvalId: "a1", decision: .once)
-        #expect(store.pendingApprovals.isEmpty)
-        #expect(await waitUntil { store.sessions.first { $0.id == "s1" }?.state == .running })
-        #expect(store.toast == nil)
-    }
-
-    @Test func decidingTwiceSurfacesAConflictToast() async throws {
-        let server = FakeCoreServer(socketPath: tempSocketPath())
-        try server.start(); defer { server.stop() }
-        let store = makeStore(server: server)
-        store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded })
-        await store.decide(approvalId: "a0", decision: .once)  // already decided in sample data
-        #expect(store.toast?.isError == true)
-    }
-
-    @Test func alwaysNeedsAdminUnlockAndTheGrantIsReused() async throws {
-        let server = FakeCoreServer(socketPath: tempSocketPath())
-        try server.start(); defer { server.stop() }
-        let auth = CountingAuthenticator()
-        let store = makeStore(server: server, auth: auth)
-        store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded })
-
-        await store.decide(approvalId: "a1", decision: .always)
-        #expect(auth.count == 1)
-        let saved = await store.savePolicy(balancedProfile)
-        #expect(saved)
-        #expect(auth.count == 1)  // cached grant, no second prompt
-    }
-
-    @Test func cancelledAdminUnlockChangesNothing() async throws {
-        let server = FakeCoreServer(socketPath: tempSocketPath())
-        try server.start(); defer { server.stop() }
-        let auth = CountingAuthenticator(); auth.shouldFail = true
-        let store = makeStore(server: server, auth: auth)
-        store.start(); defer { store.stop() }
-        #expect(await waitUntil { store.hasLoaded })
-
-        let saved = await store.saveSettings(CoreSettings())
-        #expect(!saved)
-        #expect(store.toast == nil)  // cancel is silent
     }
 
     @Test func reportsDisconnectedAndReloadsAfterReconnect() async throws {

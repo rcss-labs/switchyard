@@ -44,7 +44,7 @@ enum DirectScenario {
         case "direct-a":
             var made: [Session] = []
             for n in ["alpha", "beta"] {
-                if let s = await store.createAgent(CreateSession(name: n, workspace: .scratch, planFirst: false)) { made.append(s) }
+                if let s = await store.createAgent(CreateSession(name: n, workspace: .scratch)) { made.append(s) }
             }
             guard made.count == 2 else { note("FAIL: could not create the agents: \(store.toast?.message ?? "")", dir: dir); AppQuit.request(); return }
             let (a, b) = (made[0].id, made[1].id)

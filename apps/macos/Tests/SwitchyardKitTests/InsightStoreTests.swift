@@ -4,10 +4,10 @@ import FakeCoreKit
 @testable import SwitchyardKit
 
 @MainActor
-private func loadedStore(_ state: FakeCoreState = .sample(), auth: CountingAuthenticator = CountingAuthenticator(), viewState: (any ViewStateStoring)? = nil) async throws -> (FakeCoreServer, AppStore) {
+private func loadedStore(_ state: FakeCoreState = .sample(), viewState: (any ViewStateStoring)? = nil) async throws -> (FakeCoreServer, AppStore) {
     let server = FakeCoreServer(socketPath: tempSocketPath(), state: state)
     try server.start()
-    let store = makeStore(server: server, viewState: viewState, auth: auth)
+    let store = makeStore(server: server, viewState: viewState)
     store.start()
     #expect(await waitUntil { store.hasLoaded })
     return (server, store)
@@ -32,26 +32,15 @@ private func loadedStore(_ state: FakeCoreState = .sample(), auth: CountingAuthe
         #expect(!m.isDirty && m.text == m.current?.content)
     }
 
-    @Test func savingAsksForTheAdminUnlockAndWritesTheFile() async throws {
-        let auth = CountingAuthenticator()
-        let (server, store) = try await loadedStore(auth: auth); defer { store.stop(); server.stop() }
+    @Test func savingWritesTheFile() async throws {
+        let (server, store) = try await loadedStore(); defer { store.stop(); server.stop() }
         let m = store.toolFiles; await m.load()
         let id = try #require(m.selectedId)
         m.text = "# new rules\n"
         #expect(await m.save())
-        #expect(auth.count == 1)
         #expect(!m.isDirty && server.state.toolFileText(id) == "# new rules\n")
         m.text = "# again\n"
         #expect(await m.save(), "the next save uses the new revision")
-    }
-
-    @Test func aCancelledUnlockKeepsTheEditsAndSaysNothingWrong() async throws {
-        let auth = CountingAuthenticator(); auth.shouldFail = true
-        let (server, store) = try await loadedStore(auth: auth); defer { store.stop(); server.stop() }
-        let m = store.toolFiles; await m.load()
-        m.text = "changed"
-        #expect(await m.save() == false)
-        #expect(m.isDirty && m.saveError == nil && !m.conflict)
     }
 
     @Test func aFileChangedElsewhereIsAConflictAndNothingIsOverwritten() async throws {

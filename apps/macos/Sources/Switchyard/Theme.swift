@@ -37,8 +37,7 @@ extension SessionState {
     var label: String {
         switch self {
         case .preparing: return "Preparing"
-        case .planning: return "Planning"
-        case .waitingOnMe: return "Waiting on me"
+        case .waitingOnMe: return "Waiting for you"
         case .running: return "Running"
         case .review: return "Review"
         case .done: return "Done"
@@ -49,7 +48,7 @@ extension SessionState {
         switch self {
         case .waitingOnMe: return Brand.signalOrange
         case .running: return .green
-        case .preparing, .planning: return .blue
+        case .preparing: return .blue
         case .review: return .purple
         case .done: return .secondary
         case .failed: return .red
@@ -60,13 +59,11 @@ extension SessionState {
 extension WaitingReason {
     var label: String {
         switch self {
-        case .planReady: return "Plan ready"
-        case .approval: return "Approval needed"
         case .question: return "Has a question"
         case .credentialsUnavailable: return "Credentials unavailable"
         case .terminal: return "Asking in the terminal"
         case .interrupted: return "Stopped in the middle of its work"
-        case .unknown: return "Waiting on me"
+        case .unknown: return "Waiting for you"
         }
     }
 }
@@ -75,9 +72,6 @@ extension AgentKind {
     var label: String { self == .claude ? "Claude Code" : "Codex" }
 }
 
-extension Capability { var label: String { displayName } }
-
-extension RuleMode { var label: String { rawValue.capitalized } }
 extension SourceKind {
     var label: String { self == .github ? "GitHub" : rawValue.capitalized }
     var symbol: String {
@@ -88,24 +82,13 @@ extension SourceKind {
         }
     }
 }
-extension ApprovalDecision {
-    var label: String {
-        switch self {
-        case .once: return "Allowed once"
-        case .session: return "Allowed for this agent"
-        case .always: return "Always allowed"
-        case .deny: return "Denied"
-        }
-    }
-}
-
 struct StateChip: View {
     let session: Session
     var body: some View {
         let waiting = session.state == .waitingOnMe
         HStack(spacing: 4) {
             if !waiting { Circle().fill(session.state.color).frame(width: 6, height: 6) }
-            Text(waiting ? (session.waitingReason?.label ?? "Waiting on me") : session.state.label)
+            Text(waiting ? (session.waitingReason?.label ?? "Waiting for you") : session.state.label)
         }
         .font(.caption.weight(.semibold))
         .foregroundStyle(waiting ? Brand.carbonBlack : .primary)

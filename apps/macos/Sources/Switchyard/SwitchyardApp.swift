@@ -32,7 +32,7 @@ final class AppModel {
         let suite = ProcessInfo.processInfo.environment["SWITCHYARD_DEFAULTS_SUITE"].flatMap { UserDefaults(suiteName: $0) }
         let viewState: (any ViewStateStoring)? = suite.map { UserDefaultsViewStateStore(defaults: $0) }
             ?? (Snapshotter.directory != nil ? nil : UserDefaultsViewStateStore())
-        store = AppStore(client: client, authenticator: TouchIDAuthenticator(), notifier: notifier, viewState: viewState,
+        store = AppStore(client: client, notifier: notifier, viewState: viewState,
                          appVersion: AppVersion.current, relaunchRecord: UserDefaultsRelaunchRecord(defaults: relaunchDefaults))
         box.store = store
         // Direct terminals: Core offers a launch, this app creates the terminal (shown or not) and runs `yard run`.
@@ -50,20 +50,9 @@ final class AppModel {
 extension AppStore {
     func handle(_ action: NotificationAction) {
         switch action {
-        case .decide(let sessionId, let decision):
-            Task {
-                let answered = await answerFromNotification(sessionId: sessionId, decision: decision)
-                if !answered { NSApp.activate() }
-            }
         case .open(let sessionId, let kind):
             NSApp.activate()
-            if kind == .updateAvailable { onShowMainWindow?(); return }
-            guard let sessionId else { route = kind == .ssoLoginNeeded || kind == .credentialsExpiring ? .settings : .inbox; return }
-            switch kind {
-            case .planReady: open(agent: sessionId, tab: .plan)
-            case .approvalNeeded: open(agent: sessionId, tab: .approvals)
-            default: open(agent: sessionId)
-            }
+            openFromNotice(kind: kind, sessionId: sessionId)
         }
     }
 }

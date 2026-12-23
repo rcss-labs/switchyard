@@ -1,47 +1,17 @@
 import AppKit
 import Foundation
-import LocalAuthentication
 import SwiftUI
 import SwitchyardKit
 import UserNotifications
 
-/// Touch ID (or the login password) before admin changes. Skipped only when the app is
-/// pointed at a test socket and SWITCHYARD_NO_AUTH=1, so tests and screenshots never prompt.
-struct TouchIDAuthenticator: AdminAuthenticating {
-    static var bypassed: Bool {
-        let env = ProcessInfo.processInfo.environment
-        return env["SWITCHYARD_NO_AUTH"] == "1" && !(env["SWITCHYARD_SOCKET"] ?? "").isEmpty
-    }
-
-    func authenticate(reason: String) async throws {
-        if Self.bypassed { return }
-        let context = LAContext()
-        var error: NSError?
-        guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
-            throw CoreError.rpc(code: -1, message: error?.localizedDescription ?? "This Mac cannot authenticate you.")
-        }
-        do {
-            let ok = try await context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason)
-            if !ok { throw CoreError.cancelledByUser }
-        } catch let e as LAError where e.code == .userCancel || e.code == .appCancel || e.code == .systemCancel {
-            throw CoreError.cancelledByUser
-        }
-    }
-}
-
 enum NotificationAction: Sendable {
     case open(sessionId: String?, kind: NoticeKind)
-    case decide(sessionId: String, decision: ApprovalDecision)
 }
 
 /// Native notifications. They remove themselves after five seconds; the menu bar item keeps the count.
 final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegate, @unchecked Sendable {
     private let enabled: Bool
     private let handler: @Sendable (NotificationAction) -> Void
-    private static let approvalCategory = "switchyard.approval"
-    /// For an approval that can only be allowed for the whole folder: Deny only, the rest is answered in the app.
-    private static let wholeFolderCategory = "switchyard.approval.whole-folder"
-
     init(handler: @escaping @Sendable (NotificationAction) -> Void) {
         let env = ProcessInfo.processInfo.environment
         enabled = env["SWITCHYARD_NO_NOTIFICATIONS"] != "1" && Bundle.main.bundleIdentifier != nil
@@ -54,25 +24,14 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         guard enabled else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        let allow = UNNotificationAction(identifier: "allow", title: "Allow once")
-        let deny = UNNotificationAction(identifier: "deny", title: "Deny", options: [.destructive])
-        center.setNotificationCategories([
-            UNNotificationCategory(identifier: Self.approvalCategory, actions: [allow, deny], intentIdentifiers: []),
-            UNNotificationCategory(identifier: Self.wholeFolderCategory, actions: [deny], intentIdentifiers: []),
-        ])
         center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
     }
 
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {
-        post(kind: kind, title: title, body: body, sessionId: sessionId, allowsOnce: true)
-    }
-
-    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, allowsOnce: Bool) {
         guard enabled else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        if kind == .approvalNeeded { content.categoryIdentifier = allowsOnce ? Self.approvalCategory : Self.wholeFolderCategory }
         content.userInfo = ["kind": kind.rawValue, "session_id": sessionId ?? ""]
         let id = UUID().uuidString
         let center = UNUserNotificationCenter.current()
@@ -90,11 +49,7 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         let info = response.notification.request.content.userInfo
         let sid = (info["session_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let kind = (info["kind"] as? String).flatMap(NoticeKind.init(rawValue:)) ?? .agentFinished
-        switch response.actionIdentifier {
-        case "allow": if let sid { handler(.decide(sessionId: sid, decision: .once)) }
-        case "deny": if let sid { handler(.decide(sessionId: sid, decision: .deny)) }
-        default: handler(.open(sessionId: sid, kind: kind))
-        }
+        handler(.open(sessionId: sid, kind: kind))
     }
 }
 

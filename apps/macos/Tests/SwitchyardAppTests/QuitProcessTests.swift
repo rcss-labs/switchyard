@@ -103,7 +103,7 @@ private func isRunning(_ pid: pid_t) -> Bool { kill(pid, 0) == 0 }
         let sample = FakeCoreState.sample()
         let sessions = ["a", "b"].map { Session(id: $0, name: $0, agent: .claude, workspaceKind: .scratch, path: "/tmp", state: state, createdAt: now, terminal: .wanted, lastEventAt: now) }
         core = FakeCoreServer(socketPath: folder.path + "/core.sock", state: FakeCoreState(
-            sessions: sessions, approvals: [], inbox: [], policies: sample.policies, credentials: [], hosts: sample.hosts, repos: [], settings: sample.settings))
+            sessions: sessions, inbox: [], credentials: [], hosts: sample.hosts, repos: [], settings: sample.settings))
         core.state.directTerminalEnabled = true
         core.state.updateStepDelay = .milliseconds(50)
         try core.start()

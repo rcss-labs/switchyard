@@ -161,8 +161,6 @@ public final class ToolFilesModel {
     private var pendingLeave: (@MainActor () async -> Void)?
 
     private let client: CoreClient
-    /// Runs the operation with an admin token (Touch ID unlock). Set by the store.
-    var runAdmin: (@MainActor (String, @escaping (String) async throws -> ToolFileContent) async throws -> ToolFileContent)?
 
     public init(client: CoreClient) { self.client = client }
 
@@ -215,14 +213,12 @@ public final class ToolFilesModel {
 
     @discardableResult
     public func save() async -> Bool {
-        guard let c = current, canEdit, !isSaving, let runAdmin else { return false }
+        guard let c = current, canEdit, !isSaving else { return false }
         isSaving = true; saveError = nil
         defer { isSaving = false }
         let id = c.file.id, content = text, revision = c.revision, client = self.client
         do {
-            let saved = try await runAdmin("Save \(c.file.name)") { token in
-                try await client.saveToolFile(id, content: content, revision: revision, adminToken: token)
-            }
+            let saved = try await client.saveToolFile(id, content: content, revision: revision)
             if selectedId == id {
                 current = saved
                 if text == content { text = saved.content }

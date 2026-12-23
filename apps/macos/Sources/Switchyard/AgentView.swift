@@ -6,7 +6,6 @@ import SwitchyardKit
 struct AgentView: View {
     @Environment(AppStore.self) private var store
     let session: Session
-    private var showsConsent: Bool { session.needsProjectConsent && session.state == .failed && store.tab != .info }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,20 +17,17 @@ struct AgentView: View {
                     .accessibilityLabel(line)
             }
             // Its text is read in full before the page below gets its share of a small window.
-            if !showsConsent { BannerRow(session: session).layoutPriority(1) }
+            BannerRow(session: session).layoutPriority(1)
             TabRow(session: session)
             Divider()
             Group {
-                if showsConsent { ProjectConsentPane(session: session) } else {
                 switch store.tab {
                 case .terminal: DirectTerminalPane(session: session)
                 case .brief: BriefTab(session: session)
                 case .plan: PlanTab(session: session)
                 case .diff: DiffTab(session: session)
-                case .approvals: ApprovalsTab(session: session)
                 case .rules: RulesTab(session: session)
                 case .info: InfoTab(session: session)
-                }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -55,7 +51,6 @@ private struct HeaderRow: View {
             if width > 860 {
                 Badge(text: session.agent.label, systemImage: "sparkle")
                 Badge(text: session.host, systemImage: session.host == localHostName ? "laptopcomputer" : "server.rack")
-                Badge(text: session.policy, systemImage: "shield")
             }
             StateChip(session: session).fixedSize()
             Spacer(minLength: 8)
@@ -101,65 +96,12 @@ private struct BannerRow: View {
     private var pane: DirectPaneState? { store.tab == .terminal ? .of(session, in: store, model: model) : nil }
 
     var body: some View {
-        if let approval = store.pendingApprovals(for: session.id).first {
-            let more = store.pendingApprovals(for: session.id).count - 1
-            let choices = ApprovalChoices(approval)
-            VStack(spacing: 0) {
-            row(tint: Brand.signalOrange, icon: "hand.raised.fill") {
-                Text("Approval needed").fontWeight(.semibold)
-                Text("\(approval.capability.label): \(approval.detail)").lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
-                if !approval.also.isEmpty { Text("+ \(approval.also.count) more gated \(approval.also.count == 1 ? "part" : "parts")").foregroundStyle(Brand.orangeText) }
-                if more > 0 { Text("+\(more) more").foregroundStyle(.secondary) }
-            } actions: {
-                if choices.folder == nil {
-                    Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } }.buttonStyle(SignalButtonStyle(compact: true))
-                    if let title = choices.sessionTitle { Button(title) { Task { await store.decide(approvalId: approval.id, choice: choices.sessionChoice) } } }
-                    Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
-                }
-                Button("Details") { store.tab = .approvals }
-            }
-            if let warning = approval.warning {
-                ApprovalWarning(text: warning).padding(.horizontal, 12).padding(.vertical, 4)
-            }
-            if let title = choices.folderTitle, let choice = choices.folderChoice {
-                // The folder's name can be long, so its buttons get a row of their own under what they open.
-                VStack(alignment: .leading, spacing: 6) {
-                    ApprovalFolderNote(choices: choices, compact: true)
-                    HStack(spacing: 8) {
-                        Spacer(minLength: 0)
-                        Button(title) { Task { await store.decide(approvalId: approval.id, choice: choice) } }.buttonStyle(SignalButtonStyle(compact: true)).lineLimit(1)
-                            .accessibilityLabel(choices.folderAccessibilityLabel ?? title)
-                        if choices.allowsOnce { Button(choices.onceTitle) { Task { await store.decide(approvalId: approval.id, choice: choices.onceChoice) } } }
-                        Button("Deny") { Task { await store.decide(approvalId: approval.id, decision: .deny) } }
-                    }.controlSize(.small)
-                }
-                .font(.callout)
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(Rectangle().fill(Brand.signalOrange.opacity(0.08)))
-            }
-            }
-        } else if session.state == .waitingOnMe, session.waitingReason == .planReady {
-            row(tint: .blue, icon: "list.bullet.clipboard") {
-                Text("Plan ready").fontWeight(.semibold)
-                Text("Review it, then approve or ask for changes.").foregroundStyle(.secondary)
-            } actions: {
-                Button("Approve plan") { Task { await store.approvePlan(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
-                Button("View plan") { store.tab = .plan }
-            }
-        } else if session.planNeedsApproval, session.state != .preparing, session.state != .failed, session.state != .waitingOnMe {
-            row(tint: .blue, icon: "lock.fill") {
-                Text("Plan not approved").fontWeight(.semibold)
-                Text("The agent can only read until you approve the plan.").foregroundStyle(.secondary)
-            } actions: {
-                Button("Approve plan") { Task { await store.approvePlan(session.id) } }.buttonStyle(SignalButtonStyle(compact: true))
-                Button("View plan") { store.tab = .plan }
-            }
-        } else if session.waitingReason == .interrupted, !DirectPaneState.bannerOffersContinue(session, pane: pane) {
+        if session.waitingReason == .interrupted, !DirectPaneState.bannerOffersContinue(session, pane: pane) {
             // The terminal tab says it itself, with the same button.
             EmptyView()
         } else if session.state == .waitingOnMe {
             row(tint: Brand.signalOrange, icon: "questionmark.bubble.fill") {
-                Text(session.waitingReason?.label ?? "Waiting on me").fontWeight(.semibold)
+                Text(session.waitingReason?.label ?? "Waiting for you").fontWeight(.semibold)
                 Text(session.waitingReason == .credentialsUnavailable ? "Sign in again (for example aws sso login), then continue in the terminal."
                      : session.waitingReason == .terminal ? DirectWording.answerInTerminal(session.agent.label)
                      : session.waitingReason == .interrupted ? DirectWording.interrupted : "Answer in the terminal.")
@@ -225,11 +167,7 @@ private struct TabRow: View {
         @Bindable var store = store
         HStack(spacing: 12) {
             Picker("Tab", selection: $store.tab) {
-                ForEach(AgentTab.allCases) { tab in
-                    if tab == .approvals, case let n = store.pendingApprovals(for: session.id).count, n > 0 {
-                        Text("Approvals (\(n))").tag(tab)
-                    } else { Text(tab.title).tag(tab) }
-                }
+                ForEach(AgentTab.allCases) { Text($0.title).tag($0) }
             }
             .pickerStyle(.segmented).labelsHidden().frame(maxWidth: 730)
 
@@ -358,8 +296,8 @@ struct GraduateSheet: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Graduate to repo").font(.headline)
             Text(remote
-                 ? "Moves the scratch folder to a new repo on \(session.host), keeps the history and makes an import commit. The destination is a path on \(session.host); ~ is fine. Adding a remote or pushing are separate steps under your policy."
-                 : "Moves the scratch folder to a new local repo, keeps the history and makes an import commit. Adding a remote or pushing are separate steps under your policy.")
+                 ? "Moves the scratch folder to a new repo on \(session.host), keeps the history and makes an import commit. The destination is a path on \(session.host); ~ is fine. Adding a remote or pushing are separate steps."
+                 : "Moves the scratch folder to a new local repo, keeps the history and makes an import commit. Adding a remote or pushing are separate steps.")
                 .font(.callout).foregroundStyle(.secondary)
             HStack {
                 TextField(remote ? "Destination on \(session.host)" : "Destination", text: $destination).textFieldStyle(.roundedBorder).font(.system(.body, design: .monospaced))

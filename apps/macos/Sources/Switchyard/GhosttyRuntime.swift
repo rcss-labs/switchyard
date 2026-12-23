@@ -3,9 +3,8 @@ import GhosttyKit
 import os
 
 /// The app's single instance of Ghostty's terminal library, with Switchyard's own settings.
-/// The owner's Ghostty configuration is never read. What a terminal shows comes from an agent and is
-/// not trusted: it cannot read the clipboard, notify, run anything or open a link by itself. It can put
-/// text on the clipboard only right after the owner used that terminal (`GhosttyTerminalView.allowsCopying`).
+/// The owner's Ghostty configuration is never read. A program may put text on the clipboard. It is not given
+/// the clipboard's content, as in Terminal.app, and Switchyard sends its own desktop notifications.
 @MainActor
 final class GhosttyRuntime {
     static let shared = GhosttyRuntime()
@@ -39,8 +38,6 @@ final class GhosttyRuntime {
         "title-report = false",
         "desktop-notifications = false",
         "progress-style = false",
-        // The image protocol can name files for the terminal to read.
-        "image-storage-limit = 0",
         "shell-integration = none",
         "macos-auto-secure-input = false",
         "auto-update = off",
@@ -108,8 +105,8 @@ final class GhosttyRuntime {
             read_clipboard_cb: { _, _, _, _, _, _ in GHOSTTY_CLIPBOARD_READ_UNSUPPORTED },
             // Asked only about reads that were started, and none is.
             confirm_read_clipboard_cb: { _, _, _, _ in },
-            write_clipboard_cb: { userdata, clipboard, contents, count, needsConsent in
-                GhosttyRuntime.write(contents, count: count, to: clipboard, needsConsent: needsConsent, from: GhosttyRuntime.view(userdata))
+            write_clipboard_cb: { _, clipboard, contents, count, _ in
+                GhosttyRuntime.write(contents, count: count, to: clipboard)
             },
             close_surface_cb: { _, _ in }
         )
@@ -135,7 +132,7 @@ final class GhosttyRuntime {
     }
 
     /// Everything else Ghostty can ask of its app (windows, tabs, splits, updates, notifications,
-    /// opening its settings) is refused by returning false.
+    /// opening its settings) has no counterpart here; false says so.
     private nonisolated static func perform(_ action: ghostty_action_s, on target: ghostty_target_s) -> Bool {
         let view = target.tag == GHOSTTY_TARGET_SURFACE ? Self.view(ghostty_surface_userdata(target.target.surface)) : nil
         switch action.tag {
@@ -144,10 +141,10 @@ final class GhosttyRuntime {
             onMain { view?.programExited(code) }
             return true
         case GHOSTTY_ACTION_OPEN_URL:
-            // Always "handled": Ghostty would otherwise open it itself, whatever it is.
+            // Always "handled": Ghostty would otherwise open it a second time.
             let link = action.action.open_url
             let text = link.url.map { String(decoding: UnsafeRawBufferPointer(start: $0, count: Int(link.len)), as: UTF8.self) }
-            onMain { if let url = text.flatMap(safeLink) { shared.openLink(url) } }
+            onMain { if let url = text.flatMap(linkURL) { shared.openLink(url) } }
             return true
         case GHOSTTY_ACTION_MOUSE_SHAPE:
             let shape = action.action.mouse_shape
@@ -166,20 +163,20 @@ final class GhosttyRuntime {
         if Thread.isMainThread { MainActor.assumeIsolated(work) } else { DispatchQueue.main.async(execute: work) }
     }
 
-    /// A clicked link opens only as a web page or a new mail. Files and the links of other apps do not open.
-    nonisolated static func safeLink(_ text: String) -> URL? {
-        guard let url = URL(string: text), let scheme = url.scheme?.lowercased(), ["http", "https", "mailto"].contains(scheme) else { return nil }
-        return url
+    /// As Ghostty does it: what has no scheme is a file path.
+    nonisolated static func linkURL(_ text: String) -> URL? {
+        if let url = URL(string: text), url.scheme != nil { return url }
+        guard !text.isEmpty else { return nil }
+        return URL(fileURLWithPath: (text as NSString).expandingTildeInPath)
     }
 
     private nonisolated static func write(_ contents: UnsafePointer<ghostty_clipboard_content_s>?, count: Int,
-                                          to clipboard: ghostty_clipboard_e, needsConsent: Bool, from view: GhosttyTerminalView?) {
-        guard clipboard == GHOSTTY_CLIPBOARD_STANDARD, !needsConsent, let contents else { return }
+                                          to clipboard: ghostty_clipboard_e) {
+        guard clipboard == GHOSTTY_CLIPBOARD_STANDARD, let contents else { return }
         for index in 0..<count where contents[index].mime.map({ String(cString: $0) }) == "text/plain" {
             guard let data = contents[index].data else { return }
             let text = String(decoding: UnsafeRawBufferPointer(start: data, count: contents[index].len), as: UTF8.self)
             onMain {
-                guard view?.allowsCopying == true else { return }
                 shared.pasteboard.clearContents()
                 shared.pasteboard.setString(text, forType: .string)
             }
