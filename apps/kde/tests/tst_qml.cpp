@@ -3883,6 +3883,46 @@ private slots:
         QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("p2"));
     }
 
+    void aKeyThatSendsNothingDoesNotLetTheOwnersSentenceAnswerTheNextQuestion_data()
+    {
+        QTest::addColumn<int>("key");
+        QTest::addColumn<int>("modifiers");
+        QTest::addColumn<bool>("fails");
+        QTest::newRow("a digit on a permission") << int(Qt::Key_3) << int(Qt::NoModifier) << false;
+        QTest::newRow("Ctrl+Return with nothing to send") << int(Qt::Key_Return) << int(Qt::ControlModifier) << false;
+        QTest::newRow("an answer that failed") << int(Qt::Key_Y) << int(Qt::NoModifier) << true;
+    }
+    void aKeyThatSendsNothingDoesNotLetTheOwnersSentenceAnswerTheNextQuestion()
+    {
+        QFETCH(int, key);
+        QFETCH(int, modifiers);
+        QFETCH(bool, fails);
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_COMPARE(s.controller.questions()->count(), 1);
+        openQuestions(s);
+        if (fails) s.daemon.failingAnswers.insert("s3");
+        QKeyEvent press(QEvent::KeyPress, key, Qt::KeyboardModifiers(modifiers));
+        QApplication::sendEvent(s.window->quickWidget(), &press);
+        s.settle(400);
+        QVERIFY(s.daemon.answers.isEmpty());
+        TstQml::key(s, Qt::Key_T);
+        QQuickItem *field = s.itemNamed("page_field");
+        QVERIFY(field->hasActiveFocus());
+        field->setProperty("text", "wait, ");
+        s.daemon.failingAnswers.clear();
+        s.daemon.ask("s3", commandQuestion("p2", "rm -r build"));
+        QTRY_COMPARE(s.controller.questions()->card().value("detail").toString(), QString("rm -r build"));
+        s.settle(600);
+        TstQml::key(s, Qt::Key_Y);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+    }
+
     /// Codex takes no key before its dialog shows: it is read from a terminal that is not on screen.
     void theQuestionsPageTypesIntoATerminalThatIsNotShown()
     {
