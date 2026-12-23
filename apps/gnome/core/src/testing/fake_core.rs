@@ -1443,6 +1443,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             }
             ok(json!({"dismissed": dismissed}))
         }
+        n if n.starts_with("templates.") => super::fake_tickets::dispatch(data, n, params, events),
         INBOX_ACT | INBOX_PEOPLE | INBOX_DRAFT_COMMENT => {
             super::fake_tickets::dispatch(data, name, params, events)
         }

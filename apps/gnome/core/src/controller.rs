@@ -312,6 +312,7 @@ impl Controller {
                 let reload_extensions = matches!(event, Event::ExtensionsChanged {});
                 let reload_connectors = matches!(event, Event::ConnectorsChanged {});
                 let reload_projects = matches!(event, Event::ProjectsChanged {});
+                let reload_templates = matches!(event, Event::TemplatesChanged {});
                 let was_replaced = self.snapshot().being_replaced();
                 let notice = self.inner.state.lock().unwrap().apply_event(event);
                 self.emit(Change::State);
@@ -327,6 +328,9 @@ impl Controller {
                 }
                 if reload_projects {
                     self.load_projects();
+                }
+                if reload_templates {
+                    self.load_templates();
                 }
                 if reload_extensions {
                     self.load_extensions();
@@ -1111,6 +1115,7 @@ impl Controller {
             },
         );
         self.load_inbox();
+        self.load_templates();
         self.load(
             method::HOSTS_LIST,
             json!({}),
@@ -1277,6 +1282,24 @@ impl Controller {
                     if let Some(slot) = s.inbox.iter_mut().find(|i| i.id == item.id) {
                         *slot = item;
                     }
+                }
+            }
+            TEMPLATES_SAVE => {
+                if let Ok(saved) = serde_json::from_value::<Template>(decode(value)) {
+                    s.change_templates(|list| match list.iter_mut().find(|t| t.id == saved.id) {
+                        Some(known) => *known = saved,
+                        None => list.push(saved),
+                    });
+                }
+            }
+            TEMPLATES_DELETE => {
+                if let Some(id) = key {
+                    s.change_templates(|list| list.retain(|t| t.id != id));
+                }
+            }
+            TEMPLATES_SORT => {
+                if let Ok(sorted) = serde_json::from_value::<Vec<Template>>(decode(value)) {
+                    s.change_templates(|list| *list = sorted);
                 }
             }
             SETTINGS_SAVE => {

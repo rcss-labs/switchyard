@@ -95,3 +95,32 @@ fn a_change_that_could_not_be_read_afterwards_is_read_once_more() {
     std::thread::sleep(std::time::Duration::from_millis(3500));
     assert_eq!(opens(&rig), before + 1, "and only one");
 }
+
+#[test]
+fn templates_are_listed_and_follow_a_change_made_elsewhere() {
+    let rig = opened();
+    let names = || {
+        let state = rig.controller.snapshot();
+        let list = state.templates.loaded().cloned().unwrap_or_default();
+        list.into_iter().map(|t| t.name).collect::<Vec<_>>()
+    };
+    wait_until("the templates", || names().len() == 5);
+    rig.core
+        .data()
+        .tickets
+        .templates
+        .as_mut()
+        .unwrap()
+        .truncate(1);
+    rig.core.push_event(&Event::TemplatesChanged {});
+    wait_until("the change", || names() == ["Review a pull request"]);
+}
+
+#[test]
+fn an_older_core_has_no_templates() {
+    let rig = rig(sample_data());
+    start_and_load(&rig);
+    wait_until("the answer", || {
+        rig.controller.snapshot().templates == app_core::state::Remote::Unsupported
+    });
+}

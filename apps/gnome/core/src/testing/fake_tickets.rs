@@ -9,6 +9,8 @@ use switchyard_proto::*;
 
 #[derive(Default)]
 pub struct FakeTickets {
+    /// None answers method-not-found, like a Core that predates templates.
+    pub templates: Option<Vec<Template>>,
     /// What `inbox.act` fails with; nothing changes then.
     pub act_failure: Option<(i64, String)>,
     /// The change is made and answered with this `detail_error`.
@@ -16,6 +18,7 @@ pub struct FakeTickets {
     pub act_delay: Duration,
     pub draft_failure: Option<(i64, String)>,
     pub draft_delay: Duration,
+    made: u32,
     /// How long `inbox.people` takes for a query.
     pub people_delays: HashMap<String, Duration>,
 }
@@ -89,10 +92,102 @@ fn offered(item: &SourceItem) -> Vec<ItemAction> {
 
 /// Gives the items of the sample their actions.
 pub fn enable_tickets(data: &mut FakeData) {
+    data.tickets.templates = Some(first_templates());
     for item in &mut data.inbox {
         let actions = offered(item);
         item.detail.get_or_insert_with(Default::default).actions = actions;
     }
+}
+
+/// The five that Core starts with.
+fn first_templates() -> Vec<Template> {
+    let template = |id: &str, name: &str, color: &str, first_prompt: &str| Template {
+        id: id.into(),
+        name: name.into(),
+        color: color.into(),
+        agent: None,
+        host: None,
+        workspace: WorkspaceKind::Worktree,
+        repo_path: None,
+        base_branch: None,
+        branch_pattern: None,
+        first_prompt: first_prompt.into(),
+        remote_control: None,
+    };
+    vec![
+        template("review-pull-request", "Review a pull request", "blue", "Review the pull request {pull request}. Read the changed code and what it touches, run the tests, and report the problems you find, the worst first, with the file and line of each. Do not push or comment anywhere."),
+        template("find-bug", "Find a bug", "pink", "Find the cause of this bug: {bug}\n\nFirst write a test that fails because of it, then fix it, and show that the test passes."),
+        template("upgrade-dependencies", "Upgrade dependencies", "yellow", "Upgrade the dependencies of this repository. Read the release notes of the major versions, adapt the code, run the tests, and list what you upgraded and what you left, with the reason."),
+        template("explain-repository", "Explain this repository", "purple", "Explain this repository to somebody new: what it does, how it is laid out, how to build and test it, and where to start reading. Do not change anything."),
+        template("write-tests", "Write tests", "green", "Write tests for {what to test}. Test what can be observed from outside, look at the existing tests first, and run them all."),
+    ]
+}
+
+fn templates(
+    data: &mut FakeData,
+    name: &str,
+    params: &Value,
+    events: &mut Vec<Event>,
+) -> Result<Value, (i64, String)> {
+    let missing = || (error_code::METHOD_NOT_FOUND, "method not found".to_string());
+    let invalid = |what: &str| (error_code::INVALID_PARAMS, what.to_string());
+    if data.tickets.templates.is_none() {
+        return Err(missing());
+    }
+    if name == method::TEMPLATES_FROM_SESSION {
+        let id = text(params, "id").ok_or_else(|| invalid("missing id"))?;
+        let session = data
+            .sessions
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or((error_code::NOT_FOUND, "agent not found".to_string()))?;
+        return Ok(json!(Template {
+            id: String::new(),
+            name: session.name.chars().take(100).collect(),
+            color: "grey".into(),
+            agent: Some(session.agent),
+            host: Some(session.host.clone()).filter(|h| h != LOCAL_HOST),
+            workspace: session.workspace_kind,
+            repo_path: session.repo_path.clone(),
+            base_branch: session.base_branch.clone(),
+            branch_pattern: None,
+            first_prompt: format!("Continue the work on {}.", session.name),
+            remote_control: None,
+        }));
+    }
+    let list = data.tickets.templates.get_or_insert_with(Vec::new);
+    let answer = match name {
+        method::TEMPLATES_LIST => return Ok(json!(list)),
+        method::TEMPLATES_SAVE => {
+            let mut template: Template = serde_json::from_value(params["template"].clone())
+                .map_err(|e| invalid(&e.to_string()))?;
+            if !(1..=100).contains(&template.name.chars().count()) {
+                return Err(invalid("a template needs a name of 1 to 100 characters"));
+            }
+            if template.id.is_empty() {
+                data.tickets.made += 1;
+                template.id = format!("template-{}", data.tickets.made);
+            }
+            match list.iter_mut().find(|t| t.id == template.id) {
+                Some(known) => *known = template.clone(),
+                None => list.push(template.clone()),
+            }
+            json!(template)
+        }
+        method::TEMPLATES_DELETE => {
+            let id = text(params, "id").ok_or_else(|| invalid("missing id"))?;
+            list.retain(|t| t.id != id);
+            json!({})
+        }
+        _ => {
+            let ids: Vec<String> = serde_json::from_value(params["ids"].clone())
+                .map_err(|e| invalid(&e.to_string()))?;
+            list.sort_by_key(|t| ids.iter().position(|i| *i == t.id).unwrap_or(ids.len()));
+            json!(list)
+        }
+    };
+    events.push(Event::TemplatesChanged {});
+    Ok(answer)
 }
 
 const PEOPLE: [(&str, &str); 4] = [
@@ -112,6 +207,9 @@ pub(super) fn dispatch(
     params: &Value,
     events: &mut Vec<Event>,
 ) -> Result<Value, (i64, String)> {
+    if name.starts_with("templates.") {
+        return templates(data, name, params, events);
+    }
     let invalid = |what: &str| (error_code::INVALID_PARAMS, what.to_string());
     let id = text(params, "id").ok_or_else(|| invalid("missing id"))?;
     let at = data

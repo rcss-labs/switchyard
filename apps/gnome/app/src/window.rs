@@ -414,7 +414,15 @@ impl MainWindow {
             UiCommand::UsageMetric(metric) => self.usage.set_metric(metric),
             UiCommand::UsageSplit(split) => self.usage.set_split(split),
             UiCommand::MachinePeriod(period) => self.machine.set_period(period),
-            UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window),
+            UiCommand::NewAgent => {
+                dialogs::new_agent(&self.ctx, &self.window, None);
+            }
+            UiCommand::NewAgentFromTemplate(id) => {
+                dialogs::new_agent(&self.ctx, &self.window, Some(&id));
+            }
+            UiCommand::SaveAsTemplate(id) => {
+                crate::tickets::save_as_template(&self.ctx, &self.window, &id)
+            }
             UiCommand::RemoveAgents(ids) => {
                 let selected = match self.selected() {
                     Selection::Agent(id) => Some(id),
@@ -422,7 +430,9 @@ impl MainWindow {
                 };
                 dialogs::remove_agents(&self.ctx, &self.window, ids, selected)
             }
-            UiCommand::SendToAgent(item) => dialogs::send_to_agent(&self.ctx, &self.window, &item),
+            UiCommand::SendToAgent(item) => {
+                dialogs::send_to_agent(&self.ctx, &self.window, &item);
+            }
             UiCommand::FocusSearch => {
                 self.split.set_show_content(false);
                 self.sidebar.search.grab_focus();
@@ -540,7 +550,7 @@ impl MainWindow {
         });
     }
 
-    /// `--screen` for documentation and screenshots: inbox[:ITEM[:PIXELS]], agent:ID[:PANEL], settings[:PAGE], new-agent, send:ITEM.
+    /// `--screen` for documentation and screenshots: inbox[:ITEM[:PIXELS]], agent:ID[:PANEL], settings[:PAGE], new-agent[:TEMPLATE], send:ITEM.
     fn apply_screen(self: &Rc<Self>, spec: &str) {
         let mut parts = spec.split(':');
         match parts.next() {
@@ -634,9 +644,13 @@ impl MainWindow {
                     .unwrap_or(SettingsPage::General);
                 self.handle(UiCommand::OpenSettings(page));
             }
+            // `new-agent[:TEMPLATE]`
             Some("new-agent") => {
                 self.select(Selection::Inbox, None);
-                self.handle(UiCommand::NewAgent);
+                match parts.next() {
+                    Some(id) => self.handle(UiCommand::NewAgentFromTemplate(id.to_string())),
+                    None => self.handle(UiCommand::NewAgent),
+                }
             }
             Some("send") => {
                 self.select(Selection::Inbox, None);
@@ -733,6 +747,7 @@ impl MainWindow {
 
     pub fn refresh(self: &Rc<Self>) {
         let state = self.ctx.controller.snapshot();
+        crate::tickets::sync(&self.ctx, &state);
         // Whatever page is on show: the answers and drafts follow the questions.
         self.answering.sync();
         self.notifications.sync();

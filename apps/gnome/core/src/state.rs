@@ -165,6 +165,8 @@ pub struct AppState {
     /// `usage.history` for twice the days (at most 366): the period and the one before it, which is only
     /// compared with. Asked next to `history`, so the figures of the page do not depend on it.
     pub history_with_before: Remote<UsageHistory>,
+    /// `templates.list`.
+    pub templates: Remote<Vec<Template>>,
     /// `machine.status` for the Machine screen, asked every ten seconds while it is shown.
     pub machine: Remote<MachineStatus>,
     pub machine_period: MachinePeriod,
@@ -232,6 +234,7 @@ impl Default for AppState {
             machine: Remote::NotAsked,
             machine_period: MachinePeriod::Hour,
             tool_files: Remote::NotAsked,
+            templates: Remote::NotAsked,
             extensions_unsupported: false,
             answers_supported: false,
             load_errors: BTreeMap::new(),
@@ -343,6 +346,14 @@ impl AppState {
         reading.error = detail_error;
         reading.listed = Some(Listed::from(&item));
         self.keep_opened(item);
+    }
+
+    /// Keeps the list in step with what Core just confirmed, without waiting for its event.
+    pub(crate) fn change_templates(&mut self, change: impl FnOnce(&mut Vec<Template>)) {
+        if let Some(mut list) = self.templates.loaded().cloned() {
+            change(&mut list);
+            self.templates = Remote::Loaded(Arc::new(list));
+        }
     }
 
     /// Takes what Core says the projects' colours are.

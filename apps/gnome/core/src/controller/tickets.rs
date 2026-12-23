@@ -46,6 +46,17 @@ impl Controller {
             });
     }
 
+    pub fn load_templates(&self) {
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::TEMPLATES_LIST,
+            json!({}),
+            move |result: RpcResult<Vec<Template>>| {
+                this.update(|s| apply_remote(&mut s.templates, result));
+            },
+        );
+    }
+
     pub fn people(
         &self,
         id: &str,

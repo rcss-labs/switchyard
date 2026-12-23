@@ -12,6 +12,7 @@ pub fn unsaved(ctx: &Ctx) -> Vec<String> {
     if ctx.actions.borrow().has_typed_text() {
         lost.push("A comment you typed is not sent.".to_string());
     }
+    lost.extend(ctx.templates.borrow().unsaved());
     lost
 }
 

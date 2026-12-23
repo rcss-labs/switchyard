@@ -44,9 +44,15 @@ mod sidebar;
 #[cfg(test)]
 mod sidebar_tests;
 mod suggest_ui;
+mod template_editor;
+mod template_use;
+mod templates_page;
+#[cfg(test)]
+mod templates_tests;
 mod terminal;
 mod terminal_look;
 mod theme;
+mod tickets;
 mod tray;
 mod updates;
 mod usage;
