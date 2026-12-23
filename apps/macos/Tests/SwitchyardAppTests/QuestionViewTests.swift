@@ -214,6 +214,61 @@ import FakeCoreKit
         }
     }
 
+    @Test func returnInAnEmptyOwnAnswerSendsNothingEvenWhenEveryQuestionHasOne() async throws {
+        try await withTerminal { shown in
+            let region = ChoiceQuestion(question: "Which region?", header: "", options: [.init(label: "eu-west-1")])
+            let name = ChoiceQuestion(question: "Which name?", header: "", options: [.init(label: "dev")])
+            try await shown.open(Question(id: "c3", kind: .choice, title: region.question, text: region.question, questions: [region, name]))
+            var draft = AnswerDraft()
+            draft.pick("eu-west-1", question: 0, multi: false)
+            draft.pick("dev", question: 1, multi: false)
+            shown.store.questions.setDraft(draft, "s1", "c3")
+            try await shown.settle()
+            var fields: [NSTextField] = []
+            func walk(_ view: NSView) { if let f = view as? NSTextField, f.isEditable { fields.append(f) }; view.subviews.forEach(walk) }
+            walk(shown.window.contentView!)
+            shown.window.makeFirstResponder(try #require(fields.first))
+            try await shown.settle()
+            #expect(shown.window.firstResponder is NSTextView)
+            try await shown.key("\r", code: 36)
+            #expect(shown.server.state.answers.isEmpty && shown.store.questionOpen, "\(shown.server.state.answers)")
+        }
+    }
+
+    /// The owner is in the middle of a sentence: the rest of it must not reach a dialog in the terminal.
+    @Test(arguments: [true, false]) func aDropdownThatClosesByItselfLeavesTheKeyboardNowhere(barStays: Bool) async throws {
+        try await withTerminal { shown in
+            try await shown.open(permission)
+            try await type("no, use", shown)
+            // Answered elsewhere.
+            if barStays { shown.server.state.finishTurn("s1", saying: "Done.") }
+            else { var session = try #require(shown.store.session("s1")); session.state = .running; session.question = nil; session.waitingReason = nil; shown.server.state.upsert(session) }
+            #expect(await waitUntil { !shown.store.questionOpen })
+            try await shown.settle()
+            #expect(shown.window.firstResponder !== shown.terminal, "\(String(describing: shown.window.firstResponder))")
+            for (characters, code) in [("y", UInt16(16)), (" ", 49), ("\r", 36)] { try await shown.key(characters, code: code) }
+            #expect(!shown.store.questionOpen && shown.server.state.answers.isEmpty, "\(shown.server.state.answers)")
+            #expect(!shown.terminal.screenText.contains("got <"), "\(shown.terminal.screenText)")
+            // A click gives it the keyboard again.
+            // Its own mouse handler, as for any click on it: a window that is not key gets no first click.
+            shown.terminal.mouseDown(with: try #require(NSEvent.mouseEvent(with: .leftMouseDown, location: NSPoint(x: shown.frame.midX, y: shown.frame.minY + 30),
+                                                                         modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                         windowNumber: shown.window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+            #expect(shown.window.firstResponder === shown.terminal)
+        }
+    }
+
+    @Test func theLastAnswerGivesTheTerminalTheKeyboard() async throws {
+        try await withTerminal { shown in
+            try await shown.open(permission)
+            try await shown.key("\u{19}", code: 48, .shift)
+            try await shown.key(" ", code: 49)
+            #expect(await waitUntil { !shown.store.questionOpen })
+            try await shown.settle()
+            #expect(shown.window.firstResponder === shown.terminal, "\(String(describing: shown.window.firstResponder))")
+        }
+    }
+
     @Test func tabReachesTheButtonsAndSpacePressesThem() async throws {
         try await withTerminal { shown in
             try await shown.open(permission)

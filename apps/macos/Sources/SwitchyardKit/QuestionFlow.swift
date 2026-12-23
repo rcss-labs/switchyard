@@ -7,10 +7,19 @@ extension AppStore {
         session(id).flatMap { AgentAsk.of($0, lastMessage: lastMessage(of: id)) }
     }
 
+    /// What the bar over the terminal says.
+    public func barTitle(_ ask: AgentAsk, session id: String) -> String {
+        guard !questionOpen, let failure = questions.failure(id) else { return ask.title }
+        return failure == Self.unknownOutcome ? "It is not known whether the answer arrived" : "The answer was not sent"
+    }
+
+    private static let unknownOutcome = "It is not known whether the answer arrived. Look in the terminal."
+
     public func toggleQuestion() {
         if questionOpen { closeQuestion(); return }
         guard questions.supported, let id = onScreenAgent, ask(for: id) != nil else { return }
         closePanel()
+        questions.closedByItself = nil
         questionOpen = true
     }
 
@@ -38,6 +47,7 @@ extension AppStore {
             } else {
                 questions.stayedPut(session.id)
                 questionOpen = false
+                if !answeredHere { questions.closedByItself = session.id }
             }
         }
     }
@@ -76,7 +86,10 @@ extension AppStore {
         } catch CoreError.rpc(CoreError.questionGoneCode, _) {
             questions.answering[id] = nil
             questions.ended(id, ask.key, .ready)
-            if onScreenAgent == id { closeQuestion() }
+            if onScreenAgent == id, questionOpen {
+                closeQuestion()
+                questions.closedByItself = id
+            }
             showToast("That question was already answered. Nothing was sent.", isError: true)
             return
         } catch CoreError.rpc(CoreError.noHookCode, _) {
@@ -85,7 +98,7 @@ extension AppStore {
             return
         } catch {
             let sentence = switch error {
-            case CoreError.timeout: "It is not known whether the answer arrived. Look in the terminal."
+            case CoreError.timeout: Self.unknownOutcome
             case CoreError.rpc(_, let message): "The answer was not sent: \(message)"
             default: "The answer was not sent: \(error.localizedDescription)"
             }
@@ -99,9 +112,11 @@ extension AppStore {
             questions.ended(id, ask.key, .ready)
             report(problem, session: id, asked: ask.key, unsent: answer)
         } else {
-            questions.setDraft(AnswerDraft(), id, ask.key)
+            // Gone and back under the same id: Core could not hand the answer out, and it can be given again.
+            let changed = questions.hasChanged(id), there = self.ask(for: id)?.key == ask.key
+            if !(changed && there) { questions.setDraft(AnswerDraft(), id, ask.key) }
             // A finished turn has no question that would go away.
-            questions.ended(id, ask.key, ask.questionId == nil || self.ask(for: id)?.key != ask.key ? .ready : .sent)
+            questions.ended(id, ask.key, ask.questionId == nil || changed || !there ? .ready : .sent)
         }
     }
 
@@ -133,10 +148,8 @@ extension AppStore {
             questions.setDraft(draft, id, place)
         }
         questions.failed(id, sentence)
-        if key != nil, onScreenAgent == id {
-            closePanel()
-            questionOpen = true
-        } else if let session = session(id) {
+        // The dropdown is not opened again for it: the bar says so. Without a bar, or elsewhere, a toast does.
+        if (key == nil || onScreenAgent != id), let session = session(id) {
             showToast("\(title(for: session)): \(sentence)", isError: true)
         }
     }

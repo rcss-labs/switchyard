@@ -10,10 +10,11 @@ struct QuestionBar: View {
 
     var body: some View {
         let open = store.questionOpen
+        let title = store.onScreenAgent.map { store.barTitle(ask, session: $0) } ?? ask.title
         Button { store.toggleQuestion() } label: {
             HStack(spacing: 8) {
                 Image(systemName: "questionmark.bubble.fill").foregroundStyle(Brand.signalOrange)
-                Text(verbatim: ask.title).fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
+                Text(verbatim: title).fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 8)
                 if let place = ask.place { Text(verbatim: place).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(Brand.askAccentText).fixedSize() }
                 HStack(spacing: 4) {
@@ -35,8 +36,8 @@ struct QuestionBar: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: open)
-        .help(ask.title)
-        .accessibilityLabel([ask.title, ask.place].compactMap { $0 }.joined(separator: ", "))
+        .help(title)
+        .accessibilityLabel([title, ask.place].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint(open ? "Hides the question" : "Shows the question and the answers")
         .accessibilityValue(open ? "Open" : "Closed")
     }
@@ -278,7 +279,7 @@ private struct QuestionCard: View {
     }
 
     /// Return sends, as in the terminal, and Shift-Return makes a new line. Command-Return sends by the Send button.
-    private func returned(_ press: KeyPress) -> KeyPress.Result {
+    private func returned(_ press: KeyPress, in text: String) -> KeyPress.Result {
         let editor = windowBox.window?.firstResponder as? NSTextView
         // While an input method composes, Return is its own.
         if editor?.hasMarkedText() == true { return .ignored }
@@ -289,8 +290,8 @@ private struct QuestionCard: View {
             return .handled
         }
         guard modifiers.isEmpty else { return .ignored }
-        // A held key sends once, and nothing to send adds no line.
-        if press.phase == .down, let button = controls.send, button.enabled { send(button.answer) }
+        // A held key sends once, and an empty field sends nothing and gets no line.
+        if press.phase == .down, !plainAnswer(text).isEmpty, let button = controls.send, button.enabled { send(button.answer) }
         return .handled
     }
 
@@ -300,7 +301,7 @@ private struct QuestionCard: View {
             .lineLimit(1...4)
             .font(.callout)
             .focused($focus, equals: spot)
-            .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: [.down, .repeat], action: returned)
+            .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: [.down, .repeat]) { returned($0, in: text.wrappedValue) }
             .padding(.horizontal, 8).padding(.vertical, 5)
             .background(RoundedRectangle(cornerRadius: 6).fill(Brand.askBox))
             .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(focus == spot ? Brand.signalOrange : Brand.askEdge, lineWidth: focus == spot ? 2 : 1))
