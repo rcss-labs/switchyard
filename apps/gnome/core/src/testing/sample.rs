@@ -611,3 +611,26 @@ pub fn sample_suggestion(kind: &str) -> Option<WorkspaceSuggestion> {
         _ => None,
     }
 }
+
+/// Agents of several projects, two of them pinned and two projects coloured, for the pictures of the
+/// sidebar (`switchyard-fake-core --projects`).
+pub fn enable_projects(data: &mut FakeData) {
+    const ROOT: &str = "/home/dev/IdeaProjects";
+    for session in &mut data.sessions {
+        let project = match session.id.as_str() {
+            "ag-flaky" | "ag-done" => "ci-tools",
+            "ag-review" => "site",
+            "ag-failed" => "data-pipeline-with-a-very-long-name-that-has-to-be-cut",
+            "ag-scratch" => continue,
+            _ => "infra",
+        };
+        session.repo_path = Some(format!("{ROOT}/{project}"));
+        session.pinned = matches!(session.id.as_str(), "ag-certs" | "ag-review");
+    }
+    data.project_colors = [
+        (format!("{ROOT}/infra"), ProjectColor::Blue),
+        (format!("{ROOT}/ci-tools"), ProjectColor::Purple),
+        (format!("{ROOT}/site"), ProjectColor::Green),
+    ]
+    .into();
+}

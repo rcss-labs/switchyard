@@ -2,6 +2,7 @@
 //! terminal filling the rest, with a strip of icons beside it. The strip opens read-only views,
 //! loaded from Core when opened, in a panel over the terminal.
 
+use crate::answering::Answering;
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::dialogs;
 use crate::panel::PanelHost;
@@ -16,6 +17,7 @@ use app_core::markdown::{classify_diff_line, diff_summary, DiffLine};
 use app_core::panel::Panel;
 use app_core::state::AppState;
 use app_core::terminalhost::{banner_offers_continue, wording};
+use app_core::viewmodel::agent_title;
 use app_core::viewmodel::*;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -84,7 +86,8 @@ pub struct AgentView {
 }
 
 impl AgentView {
-    pub fn new(ctx: Rc<Ctx>, terminals: Rc<Terminals>) -> Rc<AgentView> {
+    pub fn new(ctx: Rc<Ctx>, answering: Rc<Answering>) -> Rc<AgentView> {
+        let terminals = answering.terminals.clone();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header.set_halign(gtk::Align::Fill);
@@ -105,7 +108,7 @@ impl AgentView {
         folder_note.set_margin_bottom(4);
         root.append(&folder_note);
         root.append(&banner);
-        let question = QuestionView::new(ctx.clone(), terminals.clone());
+        let question = QuestionView::new(answering);
         root.append(&question.bar);
 
         let divider = gtk::Separator::new(gtk::Orientation::Horizontal);
@@ -363,7 +366,14 @@ impl AgentView {
         let folder_exists =
             !session.path.is_empty() && std::path::Path::new(&session.path).is_dir();
         let removable = can_remove(state, session);
-        let sig = signature(&(session, agent_key(session, state), folder_exists, removable));
+        let name = agent_title(session, state);
+        let sig = signature(&(
+            session,
+            agent_key(session, state),
+            &name,
+            folder_exists,
+            removable,
+        ));
         if sig == self.header_sig.get() {
             return;
         }
@@ -371,7 +381,7 @@ impl AgentView {
         clear_box(&self.header);
         self.key.set_label(&agent_key(session, state));
         self.header.append(&self.key);
-        let title = label(&session.name);
+        let title = label(&name);
         title.add_css_class("sy-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_max_width_chars(30);

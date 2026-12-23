@@ -9,6 +9,8 @@ use app_core::markdown::{
     Marker,
 };
 use gtk::{glib, pango};
+use std::cell::Cell;
+use std::rc::Rc;
 
 /// The text laid out. Widget names start with `sy-md-` and are the handle of tests.
 pub fn view(markdown: &str) -> gtk::Box {
@@ -24,11 +26,79 @@ fn open_from_text(uri: &str) {
     }
 }
 
+/// How much of a long text one part shows.
+const PART_ITEMS: usize = 125;
+const PART_ROWS: usize = 80;
+const PART_CHARS: usize = 50_000;
+
+/// Fills `holder` with the first part of `total` things; a button under it brings the next part.
+/// `add` adds things from the given one on and says how many are there afterwards.
+pub fn in_parts(holder: &gtk::Box, total: usize, add: impl Fn(usize) -> usize + 'static) {
+    let shown = Cell::new(add(0));
+    if shown.get() >= total {
+        return;
+    }
+    let text = move |shown: usize| format!("Show more ({} left)", total - shown);
+    let button = gtk::Button::with_label(&text(shown.get()));
+    button.set_widget_name("sy-md-more");
+    button.add_css_class("flat");
+    button.set_halign(gtk::Align::Start);
+    holder.append(&button);
+    button.connect_clicked(move |button| {
+        shown.set(add(shown.get()));
+        if shown.get() < total {
+            button.set_label(&text(shown.get()));
+        } else if let Some(holder) = button.parent().and_downcast::<gtk::Box>() {
+            holder.remove(button);
+        }
+    });
+}
+
+/// Where the part that begins at `from` ends: after `most` things, or `PART_CHARS` of text.
+pub fn part_end(sizes: &[usize], from: usize, most: usize) -> usize {
+    let mut chars = 0;
+    let mut end = from;
+    while end < sizes.len() && end - from < most && chars < PART_CHARS {
+        chars += sizes[end];
+        end += 1;
+    }
+    end
+}
+
+/// Appends before the "Show more" button, which stays last.
+pub fn append_part(holder: &gtk::Box, child: &impl IsA<gtk::Widget>) {
+    match holder
+        .last_child()
+        .filter(|last| last.widget_name() == "sy-md-more")
+    {
+        Some(more) => child.insert_before(holder, Some(&more)),
+        None => holder.append(child),
+    }
+}
+
+fn size(block: &Block) -> usize {
+    match &block.kind {
+        Kind::Text(text) | Kind::Heading(_, text) => text.len(),
+        // Lists, tables and code come in parts of their own.
+        Kind::Code { text, .. } => text.len().min(PART_CHARS),
+        _ => 1,
+    }
+}
+
 fn column(blocks: &[Block], depth: usize) -> gtk::Box {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 10);
-    for block in blocks {
-        column.append(&widget(block, depth));
-    }
+    let sizes: Vec<usize> = blocks.iter().map(size).collect();
+    let blocks = blocks.to_vec();
+    let holder = column.downgrade();
+    in_parts(&column, blocks.len(), move |from| {
+        let end = part_end(&sizes, from, PART_ITEMS * 4);
+        if let Some(holder) = holder.upgrade() {
+            for block in &blocks[from..end] {
+                append_part(&holder, &widget(block, depth));
+            }
+        }
+        end
+    });
     column
 }
 
@@ -112,19 +182,52 @@ fn code(language: &str, text: &str) -> gtk::Box {
         name.add_css_class("sy-code-language");
         boxed.append(&name);
     }
-    let label = gtk::Label::new(None);
-    if language == "diff" {
-        label.set_markup(&diff_markup(text));
-    } else {
-        label.set_text(text);
-    }
-    label.set_xalign(0.0);
-    label.set_selectable(true);
-    label.add_css_class("sy-mono");
-    label.add_css_class("sy-code-text");
-    directed(&label, false);
-    boxed.append(&fitted(sideways(&label)));
+    let parts = Rc::new(code_parts(text));
+    let diff = language == "diff";
+    let holder = boxed.downgrade();
+    in_parts(&boxed, parts.len(), move |from| {
+        let Some(holder) = holder.upgrade() else {
+            return from + 1;
+        };
+        let label = gtk::Label::new(None);
+        if diff {
+            label.set_markup(&diff_markup(&parts[from]));
+        } else {
+            label.set_text(&parts[from]);
+        }
+        label.set_xalign(0.0);
+        label.set_selectable(true);
+        label.add_css_class("sy-mono");
+        label.add_css_class("sy-code-text");
+        directed(&label, false);
+        append_part(&holder, &fitted(sideways(&label)));
+        from + 1
+    });
     boxed
+}
+
+/// A long block of code in pieces that end with a line, where there is one.
+fn code_parts(text: &str) -> Vec<String> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while rest.len() > PART_CHARS {
+        let mut cut = PART_CHARS;
+        while !rest.is_char_boundary(cut) {
+            cut -= 1;
+        }
+        match rest[..cut].rfind('\n') {
+            Some(line) if line > 0 => {
+                parts.push(rest[..line].to_string());
+                rest = &rest[line + 1..];
+            }
+            _ => {
+                parts.push(rest[..cut].to_string());
+                rest = &rest[cut..];
+            }
+        }
+    }
+    parts.push(rest.to_string());
+    parts
 }
 
 fn diff_markup(text: &str) -> String {
@@ -179,83 +282,102 @@ fn list(items: &[Item], depth: usize) -> gtk::Box {
         })
         .max()
         .unwrap_or(0);
-    for item in items {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        directed(&row, item.rtl);
-        let marker: gtk::Widget = match item.marker {
-            Marker::Bullet => {
-                let dot = label(if depth == 0 { "\u{2022}" } else { "\u{25E6}" });
-                dot.set_width_chars(2);
-                dot.set_xalign(0.5);
-                dot.add_css_class("dim-label");
-                dot.upcast()
+    let items = items.to_vec();
+    let holder = column_box.downgrade();
+    in_parts(&column_box, items.len(), move |from| {
+        let end = items.len().min(from + PART_ITEMS);
+        if let Some(holder) = holder.upgrade() {
+            for item in &items[from..end] {
+                append_part(&holder, &list_row(item, widest, depth));
             }
-            Marker::Number(n) => {
-                let number = label(&format!("{n}."));
-                number.set_width_chars(widest as i32 + 1);
-                number.set_xalign(1.0);
-                number.add_css_class("dim-label");
-                number.add_css_class("numeric");
-                directed(&number, item.rtl);
-                number.upcast()
-            }
-            Marker::Task(done) => {
-                // Drawn, not a glyph: fonts disagree about the size of a ballot box.
-                let tick = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-                tick.add_css_class("sy-task");
-                if done {
-                    tick.add_css_class("done");
-                    let mark = gtk::Image::from_icon_name("object-select-symbolic");
-                    mark.set_pixel_size(11);
-                    mark.set_hexpand(true);
-                    tick.append(&mark);
-                }
-                tick.set_hexpand(false);
-                tick.set_halign(gtk::Align::Center);
-                tick.set_tooltip_text(Some(if done { "Done" } else { "Not done" }));
-                tick.upcast()
-            }
-        };
-        marker.set_valign(gtk::Align::Start);
-        row.append(&marker);
-        let content = column(&item.blocks, depth + 1);
-        content.set_spacing(5);
-        content.set_hexpand(true);
-        row.append(&content);
-        column_box.append(&row);
-    }
+        }
+        end
+    });
     column_box
+}
+
+fn list_row(item: &Item, widest: usize, depth: usize) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    directed(&row, item.rtl);
+    let marker: gtk::Widget = match item.marker {
+        Marker::Bullet => {
+            let dot = label(if depth == 0 { "\u{2022}" } else { "\u{25E6}" });
+            dot.set_width_chars(2);
+            dot.set_xalign(0.5);
+            dot.add_css_class("dim-label");
+            dot.upcast()
+        }
+        Marker::Number(n) => {
+            let number = label(&format!("{n}."));
+            number.set_width_chars(widest as i32 + 1);
+            number.set_xalign(1.0);
+            number.add_css_class("dim-label");
+            number.add_css_class("numeric");
+            directed(&number, item.rtl);
+            number.upcast()
+        }
+        Marker::Task(done) => {
+            // Drawn, not a glyph: fonts disagree about the size of a ballot box.
+            let tick = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            tick.add_css_class("sy-task");
+            if done {
+                tick.add_css_class("done");
+                let mark = gtk::Image::from_icon_name("object-select-symbolic");
+                mark.set_pixel_size(11);
+                mark.set_hexpand(true);
+                tick.append(&mark);
+            }
+            tick.set_hexpand(false);
+            tick.set_halign(gtk::Align::Center);
+            tick.set_tooltip_text(Some(if done { "Done" } else { "Not done" }));
+            tick.upcast()
+        }
+    };
+    marker.set_valign(gtk::Align::Start);
+    row.append(&marker);
+    let content = column(&item.blocks, depth + 1);
+    content.set_spacing(5);
+    content.set_hexpand(true);
+    row.append(&content);
+    row
 }
 
 fn table(aligns: &[Align], rows: &[Vec<String>], rtl: bool) -> gtk::Box {
     let grid = gtk::Grid::new();
     directed(&grid, rtl);
     grid.add_css_class("sy-table-grid");
-    for (r, row) in rows.iter().enumerate() {
-        for (c, markup) in row.iter().enumerate() {
-            let cell = prose(markup, rtl);
-            // Words stay whole: a table that does not fit scrolls.
-            cell.set_wrap_mode(pango::WrapMode::Word);
-            cell.set_max_width_chars(36);
-            cell.set_hexpand(true);
-            let (x, justify) = match aligns.get(c) {
-                Some(Align::Center) => (0.5, gtk::Justification::Center),
-                Some(Align::End) => (1.0, gtk::Justification::Right),
-                _ => (0.0, gtk::Justification::Left),
-            };
-            cell.set_xalign(x);
-            cell.set_justify(justify);
-            cell.set_yalign(0.0);
-            cell.add_css_class("sy-cell");
-            if r == 0 {
-                cell.add_css_class("sy-head");
-            }
-            grid.attach(&cell, c as i32, r as i32, 1, 1);
-        }
-    }
     let frame = gtk::Box::new(gtk::Orientation::Vertical, 0);
     frame.set_widget_name("sy-md-table");
     frame.add_css_class("sy-table-frame");
     frame.append(&fitted(sideways(&grid)));
+    let (rows, aligns) = (rows.to_vec(), aligns.to_vec());
+    // The header is not one of the rows that are counted.
+    in_parts(&frame, rows.len().saturating_sub(1), move |from| {
+        let end = rows.len().saturating_sub(1).min(from + PART_ROWS);
+        let first = if from == 0 { 0 } else { from + 1 };
+        for (r, row) in rows.iter().enumerate().take(end + 1).skip(first) {
+            for (c, markup) in row.iter().enumerate() {
+                let cell = prose(markup, rtl);
+                // Words stay whole: a table that does not fit scrolls.
+                cell.set_wrap_mode(pango::WrapMode::Word);
+                cell.set_max_width_chars(36);
+                cell.set_hexpand(true);
+                let (x, justify) = match aligns.get(c) {
+                    Some(Align::Center) => (0.5, gtk::Justification::Center),
+                    Some(Align::End) => (1.0, gtk::Justification::Right),
+                    _ => (0.0, gtk::Justification::Left),
+                };
+                cell.set_xalign(x);
+                cell.set_justify(justify);
+                cell.set_yalign(0.0);
+                cell.add_css_class("sy-cell");
+                if r == 0 {
+                    cell.add_css_class("sy-head");
+                }
+                grid.attach(&cell, c as i32, r as i32, 1, 1);
+            }
+        }
+        end
+    });
     frame
 }
