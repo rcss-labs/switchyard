@@ -176,15 +176,29 @@ final class GhosttyRuntime {
         for index in 0..<count where contents[index].mime.map({ String(cString: $0) }) == "text/plain" {
             guard let data = contents[index].data else { return }
             let text = String(decoding: UnsafeRawBufferPointer(start: data, count: contents[index].len), as: UTF8.self)
-            onMain {
-                shared.pasteboard.clearContents()
-                shared.pasteboard.setString(text, forType: .string)
-            }
+            onMain { shared.copy(text) }
             return
         }
     }
-}
 
+    /// A copy was written since the main thread last came round.
+    private var justCopied = false
+    /// The newest copy after that one.
+    private var laterCopy: String?
+
+    /// Each write waits for the system's clipboard service, and one tick can bring thousands from a program that
+    /// copies in a loop. The first is written at once; of the others only the newest can still be pasted.
+    private func copy(_ text: String) {
+        guard !justCopied else { laterCopy = text; return }
+        justCopied = true
+        pasteboard.clearContents()
+        pasteboard.setString(text, forType: .string)
+        DispatchQueue.main.async { [self] in
+            justCopied = false
+            if let text = laterCopy { laterCopy = nil; copy(text) }
+        }
+    }
+}
 
 /// The sound of a terminal's bell, a few times a second at most as in a terminal: an agent that prints
 /// bells in a loop must not make a noise without end. `play` is replaceable; it is silent while tests
