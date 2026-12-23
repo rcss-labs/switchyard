@@ -14,6 +14,7 @@
 #include "themeapplier.h"
 #include "client/coreclient.h"
 #include "client/links.h"
+#include "models/inboxreader.h"
 #include "models/connectorscontroller.h"
 #include "models/questionscontroller.h"
 #include "models/workerscontroller.h"
@@ -34,6 +35,7 @@ class AppController : public QObject {
     Q_PROPERTY(sy::ListFilterModel *inbox READ inbox CONSTANT)
     Q_PROPERTY(sy::HostModel *hosts READ hosts CONSTANT)
     Q_PROPERTY(int waitingCount READ waitingCount NOTIFY countsChanged)
+    Q_PROPERTY(sy::InboxReader *reader READ reader CONSTANT)
     Q_PROPERTY(int inboxUnseen READ inboxUnseen NOTIFY countsChanged)
     Q_PROPERTY(int agentCount READ agentCount NOTIFY countsChanged)
     Q_PROPERTY(QString selectedAgentId READ selectedAgentId NOTIFY selectedAgentChanged)
@@ -207,6 +209,7 @@ public:
     QString notMeasuredNote() const;
     int waitingCount() const { return m_agents.waitingCount(); }
     int finishedTurnCount() const { return m_agents.finishedTurnCount(); }
+    sy::InboxReader *reader() { return &m_reader; }
     int inboxUnseen() const { return m_inbox.unseenCount(); }
     int agentCount() const { return m_agents.rowCount(); }
     QString selectedAgentId() const { return m_selected; }
@@ -347,6 +350,7 @@ private:
     sy::MachineController m_machine;
     sy::ToolFilesController m_toolFiles;
     sy::WorkspaceSuggestController m_suggest;
+    sy::InboxReader m_reader;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
     QString m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     std::function<void()> m_quitProceed, m_quitCancelled;

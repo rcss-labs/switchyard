@@ -126,18 +126,14 @@ private slots:
         QCOMPARE(Session::fromJson(obj((base + R"(,"other_agents":["A","B"]})").constData()))->otherAgents, QStringList({"A", "B"}));
     }
 
-    void theSlackFiltersHaveDefaultsAndSurviveASave()
+    void anItemKeepsItsLayoutAsCoreSentIt()
     {
-        const auto old = Settings::fromJson(obj(R"({})")); // stored before the fields existed
-        QCOMPARE(old.slackMentionDays, quint64(7));
-        QVERIFY(old.slackMentions && old.slackSaved && old.slackReactions);
-        const auto s = Settings::fromJson(obj(R"({"slack_mention_days":0,"slack_mentions":false,"slack_saved":false,"slack_reactions":false})"));
-        const auto out = s.toJson();
-        QCOMPARE(out.value("slack_mention_days").toInt(-1), 0);
-        QCOMPARE(out.value("slack_mentions"), QJsonValue(false));
-        QCOMPARE(out.value("slack_saved"), QJsonValue(false));
-        QCOMPARE(out.value("slack_reactions"), QJsonValue(false));
-        QCOMPARE(s.slackMentionDays, quint64(0));
+        const auto item = SourceItem::fromJson(obj(R"({"id":"i","source":"jira","detail":{"type_label":"Bug","chips":[{"text":"Open","tone":"new_tone"}],"later":1}})"));
+        QCOMPARE(item->detail.value("type_label").toString(), QString("Bug"));
+        QCOMPARE(item->toJson().value("detail").toObject(), item->detail);
+        const auto older = SourceItem::fromJson(obj(R"({"id":"i","source":"jira"})"));
+        QVERIFY(older->detail.isEmpty());
+        QVERIFY(!older->toJson().contains("detail"));
     }
 
     void suggestWorkspaceIsOnByDefaultAndKeptWhenSaved()

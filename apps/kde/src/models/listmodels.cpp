@@ -1,6 +1,10 @@
 #include "models/question.h"
 #include "listmodels.h"
 
+#include <QJsonArray>
+
+#include "markdownblocks.h"
+
 namespace sy {
 
 QString stateLabel(SessionState state)
@@ -92,14 +96,17 @@ int AgentModel::finishedTurnCount() const
 // ---- inbox -------------------------------------------------------------------------------------------
 
 namespace InboxRole {
-enum { Id = Qt::UserRole + 1, Source, ExternalId, Url, Title, Body, Status, Seen, Dismissed, Changes, SessionId, UpdatedAt };
+enum { Id = Qt::UserRole + 1, Source, ExternalId, Url, Title, Body, Status, Seen, Dismissed, Changes, SessionId, UpdatedAt,
+       TypeLabel, ChipText, ChipTone, DigestState, Preview };
 }
 QHash<int, QByteArray> InboxTraits::roles()
 {
     return {{InboxRole::Id, "itemId"}, {InboxRole::Source, "source"}, {InboxRole::ExternalId, "externalId"},
             {InboxRole::Url, "url"}, {InboxRole::Title, "title"}, {InboxRole::Body, "body"}, {InboxRole::Status, "status"},
             {InboxRole::Seen, "seen"}, {InboxRole::Dismissed, "dismissed"}, {InboxRole::Changes, "changes"},
-            {InboxRole::SessionId, "sessionId"}, {InboxRole::UpdatedAt, "updatedAt"}};
+            {InboxRole::SessionId, "sessionId"}, {InboxRole::UpdatedAt, "updatedAt"}, {InboxRole::TypeLabel, "typeLabel"},
+            {InboxRole::ChipText, "chipText"}, {InboxRole::ChipTone, "chipTone"}, {InboxRole::DigestState, "digestState"},
+            {InboxRole::Preview, "preview"}};
 }
 QVariant InboxTraits::data(const SourceItem &s, int role)
 {
@@ -116,6 +123,15 @@ QVariant InboxTraits::data(const SourceItem &s, int role)
     case InboxRole::Changes: return s.changes;
     case InboxRole::SessionId: return s.sessionId;
     case InboxRole::UpdatedAt: return s.updatedAt;
+    case InboxRole::TypeLabel: return s.detail.value("type_label").toString();
+    // The first chip says where the item stands; without one, the status.
+    case InboxRole::ChipText: {
+        const QString text = s.detail.value("chips").toArray().first().toObject().value("text").toString();
+        return text.isEmpty() && s.source != SourceKind::Slack ? s.status : text;
+    }
+    case InboxRole::ChipTone: return s.detail.value("chips").toArray().first().toObject().value("tone").toString("neutral");
+    case InboxRole::DigestState: return s.detail.value("digest").toObject().value("state").toString();
+    case InboxRole::Preview: return markdownPreview(s.body);
     case Qt::DisplayRole: return s.title;
     }
     return {};

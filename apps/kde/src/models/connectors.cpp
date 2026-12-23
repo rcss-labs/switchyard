@@ -25,6 +25,11 @@ QString permission(const QString &scope)
     if (scope == QLatin1String("search:read")) return QStringLiteral("your mentions (search:read)");
     if (scope == QLatin1String("todos:read")) return QStringLiteral("your saved items (todos:read)");
     if (scope == QLatin1String("reactions:read")) return QStringLiteral("your reactions (reactions:read)");
+    if (scope == QLatin1String("channels:history")) return QStringLiteral("messages in public channels (channels:history)");
+    if (scope == QLatin1String("groups:history")) return QStringLiteral("messages in private channels (groups:history)");
+    if (scope == QLatin1String("im:history")) return QStringLiteral("direct messages (im:history)");
+    if (scope == QLatin1String("mpim:history")) return QStringLiteral("group messages (mpim:history)");
+    if (scope == QLatin1String("users:read")) return QStringLiteral("people's names (users:read)");
     return scope;
 }
 
@@ -90,8 +95,9 @@ QUrl tokenPage(const QString &service)
     if (in(service, "onepassword")) return QUrl(QStringLiteral("https://developer.1password.com/docs/service-accounts/get-started"));
     // A Slack app with the user scopes intake needs (docs/slack.md).
     const QByteArray manifest =
-        "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - search:read\n"
-        "      - todos:read\n      - reactions:read\n      - chat:write\n";
+        "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - reactions:read\n"
+        "      - channels:history\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\n"
+        "      - channels:read\n      - groups:read\n      - chat:write\n";
     return QUrl::fromEncoded("https://api.slack.com/apps?new_app=1&manifest_yaml=" + manifest.toPercentEncoding(), QUrl::StrictMode);
 }
 
@@ -108,7 +114,7 @@ QString permissions(const QString &service)
     if (in(service, "jira")) return QStringLiteral("Choose \"Create API token\", not the one with scopes. It can do what your account can.");
     if (in(service, "github")) return QStringLiteral("Needs the repo scope.");
     if (in(service, "slack"))
-        return QStringLiteral("Needs search:read, todos:read, reactions:read and chat:write. Choose \"Install to workspace\", then copy the User OAuth Token.");
+        return QStringLiteral("Needs reactions:read, users:read, the four history scopes (channels, groups, im, mpim) and chat:write; channels:read and groups:read add channel names. Choose \"Install to workspace\", then copy the User OAuth Token.");
     return QStringLiteral("A service account that may read the vaults your credentials are in.");
 }
 

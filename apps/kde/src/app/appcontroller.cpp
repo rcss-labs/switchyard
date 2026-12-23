@@ -38,7 +38,8 @@ AppController::AppController(QObject *parent)
       m_questions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                   [this](const QString &id) { return m_agents.find(id); }),
       m_toolFiles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
-      m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
+      m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_reader([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_inbox)
 {
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
@@ -88,6 +89,7 @@ AppController::AppController(QObject *parent)
         Q_EMIT connectionStateChanged();
         Q_EMIT updateChanged(); // the banner is only for a connected Core
     });
+    connect(&m_client, &CoreClient::ready, this, [this] { m_reader.reset(); });
     connect(&m_client, &CoreClient::ready, this, &AppController::onReady);
     connect(&m_client, &CoreClient::eventReceived, this, &AppController::onEvent);
 }
@@ -436,6 +438,15 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         refreshInbox(); // an inbox item of a removed agent can be sent again
     } else if (method == QLatin1String(method::InboxMarkSeen) || method == QLatin1String(method::InboxDismiss)) {
         if (const auto i = SourceItem::fromJson(result.toObject())) { m_inbox.upsert(*i); emitCounts(); }
+    } else if (method == QLatin1String(method::InboxOpen) || method == QLatin1String(method::InboxDigest)) {
+        // Never brings back an item that left the list, nor one that was dismissed meanwhile.
+        if (auto i = SourceItem::fromJson(result.toObject())) {
+            if (const auto before = m_inbox.find(i->id)) {
+                i->dismissed = i->dismissed || before->dismissed;
+                m_inbox.upsert(*i);
+                emitCounts();
+            }
+        }
     } else if (method == QLatin1String(method::InboxRefresh) || method == QLatin1String(method::InboxDismissMany)) {
         refreshInbox();
     } else if (method == QLatin1String(method::SettingsSave)) {

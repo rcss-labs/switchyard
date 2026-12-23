@@ -76,6 +76,159 @@ private slots:
         QVERIFY(env.controller.loadErrors().isEmpty());
     }
 
+    // The rows the Inbox detail draws, one word each: "section Description", "text Dev Mongo...".
+    static QStringList drawn(Env &env)
+    {
+        QStringList out;
+        for (const auto &v : env.controller.reader()->blocks()->rows()) {
+            const auto row = v.toMap();
+            const QString kind = row.value("kind").toString();
+            out << kind + " " + row.value(kind == "section" || kind == "link" ? "title" : kind == "comment" ? "author" : "plain").toString();
+        }
+        return out;
+    }
+    static QString shownTitle(Env &env) { return env.controller.reader()->item().value("title").toString(); }
+
+    void anOpenedItemShowsWhatIsThereAndThenTheWholeOfIt()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        env.server.setHandler("inbox.open", [](const QJsonObject &) { return FakeReply::defer(); });
+        reader->open("i1");
+        QCOMPARE(shownTitle(env), QString("Move dev Mongo to DocumentDB"));
+        QVERIFY(reader->loading());
+        QVERIFY(drawn(env).at(0).startsWith("text Dev Mongo runs")); // the body, at once
+        QCOMPARE(reader->item().value("chips").toList().size(), 4);
+        QCOMPARE(reader->item().value("changes").toStringList().size(), 2);
+
+        SourceItem full = env.daemon.inbox.value("i1");
+        full.seen = true;
+        full.changes.clear();
+        QTRY_COMPARE(env.server.countOf("inbox.open"), 1);
+        QVERIFY(env.server.release("inbox.open", FakeReply::ok(full.toJson())));
+        QTRY_VERIFY(!reader->loading());
+        QVERIFY(drawn(env).contains("section Acceptance criteria"));
+        QVERIFY(drawn(env).contains("comment Omer Katz"));
+        QCOMPARE(reader->item().value("facts").toList().size(), 7);
+        QCOMPARE(env.controller.inboxUnseen(), 1);
+        // Opening made Core forget what had changed; the owner still sees it.
+        QCOMPARE(reader->item().value("changes").toStringList().size(), 2);
+
+        // The list is read again with only the short form: the whole item stays, and nothing is asked again.
+        env.controller.refreshInbox();
+        env.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+        QTest::qWait(200);
+        QVERIFY(drawn(env).contains("section Acceptance criteria"));
+        QCOMPARE(env.server.countOf("inbox.open"), 1);
+    }
+
+    void aLateAnswerForAnotherItemDoesNotReplaceTheShownOne()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        const auto handler = [](const QJsonObject &) { return FakeReply::defer(); };
+        env.server.setHandler("inbox.open", handler);
+        reader->open("i1");
+        QTRY_COMPARE(env.server.countOf("inbox.open"), 1);
+        reader->open("i2");
+        QTRY_COMPARE(env.server.countOf("inbox.open"), 2);
+        QVERIFY(env.server.release("inbox.open", FakeReply::ok(env.daemon.inbox.value("i1").toJson())));
+        QTest::qWait(150);
+        QCOMPARE(shownTitle(env), QString("Review: add EKS node group autoscaling"));
+        QVERIFY(!drawn(env).contains("section Acceptance criteria"));
+        QVERIFY(reader->loading());
+        QVERIFY(env.server.release("inbox.open", FakeReply::ok(env.daemon.inbox.value("i2").toJson())));
+        QTRY_VERIFY(drawn(env).contains("section Checks"));
+    }
+
+    void anItemShownByTheAppIsNotMarkedSeenByReadingIt()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        reader->show("i1"); // unseen
+        QVERIFY(reader->unopened());
+        reader->show("i3"); // seen: reading it changes nothing, so it is read
+        QTRY_COMPARE(env.server.countOf("inbox.open"), 1);
+        QCOMPARE(env.server.requests().last().second.value("id").toString(), QString("i3"));
+        QCOMPARE(env.controller.inboxUnseen(), 2);
+    }
+
+    void aSourceThatDoesNotAnswerIsSaidAndCanBeTriedAgain()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        env.daemon.detailError = "Jira did not answer within 15 seconds";
+        reader->open("i1");
+        QTRY_COMPARE(reader->detailError(), env.daemon.detailError);
+        env.daemon.detailError.clear();
+        reader->open("i1");
+        QTRY_VERIFY(!reader->loading() && reader->detailError().isEmpty());
+    }
+
+    void anOlderCoreOnlyMarksTheItemSeen()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.openMethod = false;
+        auto *reader = env.controller.reader();
+        QSignalSpy failures(reader, &InboxReader::failed);
+        reader->open("i1");
+        QTRY_COMPARE(env.server.countOf("inbox.mark_seen"), 1);
+        QTRY_VERIFY(!reader->loading());
+        QVERIFY(reader->detailError().isEmpty());
+        QVERIFY(drawn(env).at(0).startsWith("text Dev Mongo runs"));
+        reader->open("i2");
+        QTRY_COMPARE(env.server.countOf("inbox.mark_seen"), 2);
+        QCOMPARE(env.server.countOf("inbox.open"), 1); // not asked again
+        QCOMPARE(failures.count(), 0);
+    }
+
+    void aSummaryIsAskedForAgainAndReadWhenItIsReady()
+    {
+        Env env;
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        reader->open("i6");
+        QTRY_VERIFY(!reader->loading() && env.server.countOf("inbox.open") == 1);
+        QCOMPARE(reader->item().value("digestState").toString(), QString("failed"));
+        QCOMPARE(reader->item().value("digestProblem").toString(), QString("Claude Code: did not answer within 90 seconds"));
+        reader->retrySummary();
+        QCOMPARE(reader->item().value("digestState").toString(), QString("working"));
+        QTRY_COMPARE(env.server.countOf("inbox.digest"), 1);
+        QTest::qWait(100);
+        QCOMPARE(env.server.countOf("inbox.open"), 1);
+
+        SourceItem &item = env.daemon.inbox["i6"];
+        item.detail = FakeDaemon::sampleDetail("i3");
+        env.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+        QTRY_COMPARE(env.server.countOf("inbox.open"), 2);
+        QTRY_VERIFY(drawn(env).contains("section What is asked"));
+        QCOMPARE(reader->item().value("digestState").toString(), QString("ready"));
+    }
+
+    void aClosedSectionOpensAndOnlyWhatChangedIsDrawnAgain()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        reader->open("i3");
+        QTRY_VERIFY(drawn(env).contains("section Original conversation"));
+        QVERIFY(!drawn(env).contains("comment Omer Katz"));
+        QSignalSpy resets(reader->blocks(), &QAbstractItemModel::modelReset);
+        QSignalSpy removed(reader->blocks(), &QAbstractItemModel::rowsRemoved);
+        reader->toggle("Original conversation");
+        QVERIFY(drawn(env).contains("comment Omer Katz"));
+        reader->open("i3"); // the same answer again: the open section stays open
+        QTRY_VERIFY(!reader->loading());
+        QVERIFY(drawn(env).contains("comment Omer Katz"));
+        QCOMPARE(resets.count() + removed.count(), 0); // the rows above stay, so the scroll position does
+    }
+
     void aSessionChangedEventUpdatesTheSidebarCounts()
     {
         Env env;

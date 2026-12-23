@@ -16,8 +16,7 @@ SettingsPane {
         const before = (loaded && loaded.enabled_sources) || []
         const enabled = before.filter(s => on[s] !== false)
         for (const s in on) if (on[s] && enabled.indexOf(s) < 0) enabled.push(s)
-        return Object.assign({}, loaded, { enabled_sources: enabled, jira_jql: jql.text, slack_trigger_emoji: emoji.text,
-            slack_mentions: mentions.checked, slack_mention_days: mentionDays.value, slack_saved: savedItems.checked, slack_reactions: reactions.checked })
+        return Object.assign({}, loaded, { enabled_sources: enabled, jira_jql: jql.text, slack_trigger_emoji: emoji.text })
     }
     function load() {
         const stored = app.settings
@@ -29,10 +28,6 @@ SettingsPane {
         slack.checked = enabled.indexOf("slack") >= 0
         if (jql.text !== (shown.jira_jql || "")) jql.text = shown.jira_jql || ""
         emoji.text = shown.slack_trigger_emoji || ""
-        mentions.checked = shown.slack_mentions !== false
-        mentionDays.value = shown.slack_mention_days ?? 7
-        savedItems.checked = shown.slack_saved !== false
-        reactions.checked = shown.slack_reactions !== false
         loaded = stored
     }
     Component.onCompleted: load()
@@ -41,7 +36,7 @@ SettingsPane {
         jql.text = app.connectors.jqlOrDefault(jql.text)
         const draft = collect()
         const patch = {}
-        for (const key of ["enabled_sources", "jira_jql", "slack_trigger_emoji", "slack_mentions", "slack_mention_days", "slack_saved", "slack_reactions"])
+        for (const key of ["enabled_sources", "jira_jql", "slack_trigger_emoji"])
             patch[key] = draft[key]
         saveSettings(patch)
     }
@@ -107,19 +102,17 @@ SettingsPane {
         service: "slack"
         Layout.maximumWidth: Kirigami.Units.gridUnit * 48
         QQC2.Switch { id: slack; objectName: "sourceSwitch-slack"; text: "Show Slack in the Inbox" }
-        Kirigami.FormLayout {
+        RowLayout {
             Layout.fillWidth: true
-            QQC2.TextField { id: emoji; Kirigami.FormData.label: "Trigger emoji:"; Layout.fillWidth: true; placeholderText: "robot_face" }
-            QQC2.CheckBox { id: mentions; objectName: "slackMentions"; Kirigami.FormData.label: "Read:"; text: "Mentions" }
-            QQC2.CheckBox { id: savedItems; objectName: "slackSaved"; text: "Saved items" }
-            QQC2.CheckBox { id: reactions; objectName: "slackReactions"; text: "Reactions" }
-            RowLayout {
-                Kirigami.FormData.label: "Mentions from the last:"
-                Kirigami.FormData.buddyFor: mentionDays
-                QQC2.SpinBox { id: mentionDays; objectName: "slackMentionDays"; from: 0; to: 365; editable: true; enabled: mentions.checked; Accessible.name: "Mentions from the last, days" }
-                QQC2.Label { text: "days" }
-            }
-            QQC2.Label { text: "0 means no limit."; opacity: 0.75; font: Kirigami.Theme.smallFont }
+            QQC2.Label { text: "Trigger emoji:" }
+            QQC2.TextField { id: emoji; objectName: "slackTriggerEmoji"; Layout.fillWidth: true; placeholderText: "robot_face"; Accessible.name: "Trigger emoji" }
+        }
+        QQC2.Label {
+            objectName: "slackTriggerHelp"
+            Layout.fillWidth: true
+            wrapMode: Text.Wrap
+            opacity: 0.75
+            text: "React to a message with this emoji and it comes into the Inbox, with the conversation around it and a summary."
         }
     }
 }
