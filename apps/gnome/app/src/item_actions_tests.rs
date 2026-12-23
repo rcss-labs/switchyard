@@ -113,6 +113,9 @@ fn a_comment_is_sent_once_and_the_field_is_cleared() {
         data.tickets.act_delay = std::time::Duration::from_millis(400);
     });
     screen.open(JIRA);
+    pump_until("the field to be on screen", || {
+        named(&screen.root(), "sy-act-text").is_mapped()
+    });
     let comment = screen.button("sy-act-comment");
     assert!(!comment.is_sensitive(), "nothing is typed");
     screen.field().set_text("On its way.");

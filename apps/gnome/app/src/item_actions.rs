@@ -341,7 +341,7 @@ impl ActionsUi {
         self.problem.set_visible(problem.is_some());
         self.problem_text.set_text(problem.as_deref().unwrap_or(""));
         self.writing.set_visible(
-            problem.is_some() || self.field.is_visible() || self.blocked.first_child().is_some(),
+            problem.is_some() || self.field.get_visible() || self.blocked.first_child().is_some(),
         );
     }
 
