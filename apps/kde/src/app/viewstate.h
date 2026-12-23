@@ -6,6 +6,7 @@
 #include <QByteArray>
 #include <QSettings>
 #include <QString>
+#include <QStringList>
 #include <QVariantMap>
 
 class ViewState {
@@ -22,6 +23,10 @@ public:
 
     QVariantMap inboxFilter() const;         // source, unseenOnly, showDismissed
     void setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed);
+    QString groupAgentsBy() const;           // "state", "project" or "computer"
+    void setGroupAgentsBy(const QString &groupBy);
+    QStringList recentAgents() const;        // the latest last
+    void setRecentAgents(const QStringList &ids);
     QString agentSearch() const;
     void setAgentSearch(const QString &text);
     QVariantMap skillFilters() const;        // cli, kind, scope, text

@@ -3,6 +3,8 @@
 //! app (docs/superpowers/specs/2026-12-23-answer-questions-design.md). Everything an agent wrote is
 //! plain text.
 
+pub mod screen;
+
 use crate::error::RpcError;
 use crate::viewmodel::{agent_kind_label, waiting_reason_label};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -24,7 +26,15 @@ pub enum AskKind {
     Terminal,
 }
 
-/// What the orange bar says about a waiting agent, and what its dropdown shows.
+/// The turn ended and nothing was asked ("Finished, your turn"). Such an agent is listed with those
+/// that wait, but is not counted and is shown in teal, not orange.
+pub fn finished_turn(session: &Session) -> bool {
+    session.state == SessionState::WaitingOnMe
+        && session.waiting_reason == Some(WaitingReason::Question)
+        && session.question.is_none()
+}
+
+/// What the bar says about a waiting agent, and what its dropdown shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentAsk {
     /// New for every question; "finished" and "terminal" when Core has no question.
@@ -45,6 +55,35 @@ pub struct AgentAsk {
 }
 
 impl AgentAsk {
+    /// The title, and in one line what it is about: for a line that shows nothing else.
+    pub fn summary(&self) -> String {
+        let first = |text: &str| text.lines().next().unwrap_or_default().to_string();
+        match (self.kind, self.questions.first(), &self.detail) {
+            (AskKind::Choice, Some(question), _) => first(&question.question),
+            (AskKind::Permission, _, Some(detail)) => format!("{}: {}", self.title, first(detail)),
+            _ => first(&self.title),
+        }
+    }
+
+    /// The line of the Questions page for an agent that waits and asks nothing Switchyard can
+    /// answer. Also an interrupted one, which has no question at all.
+    pub fn listed(session: &Session) -> Option<AgentAsk> {
+        AgentAsk::of(session).or_else(|| {
+            (session.state == SessionState::WaitingOnMe).then(|| AgentAsk {
+                key: "interrupted".into(),
+                question_id: None,
+                kind: AskKind::Terminal,
+                title: words(session),
+                text: Some("It was interrupted. Open the agent to go on.".into()),
+                detail: None,
+                questions: vec![],
+                yes_no: false,
+                asker: None,
+                place: None,
+            })
+        })
+    }
+
     /// None when the agent does not wait for an answer (it works, or was interrupted).
     pub fn of(session: &Session) -> Option<AgentAsk> {
         if session.state != SessionState::WaitingOnMe
@@ -64,19 +103,19 @@ impl AgentAsk {
             asker: None,
             place: None,
         };
+        if finished_turn(session) {
+            return Some(AgentAsk {
+                text: session.last_message.as_deref().and_then(non_empty),
+                ..ask("finished", AskKind::Finished)
+            });
+        }
         let Some(q) = &session.question else {
-            return Some(match session.waiting_reason {
-                Some(WaitingReason::Question) => AgentAsk {
-                    text: session.last_message.as_deref().and_then(non_empty),
-                    ..ask("finished", AskKind::Finished)
-                },
-                _ => AgentAsk {
-                    text: Some(format!(
-                        "{} is asking something that Switchyard has no text for. Answer it in the terminal.",
-                        agent_kind_label(session.agent)
-                    )),
-                    ..ask("terminal", AskKind::Terminal)
-                },
+            return Some(AgentAsk {
+                text: Some(format!(
+                    "{} is asking something that Switchyard has no text for. Answer it in the terminal.",
+                    agent_kind_label(session.agent)
+                )),
+                ..ask("terminal", AskKind::Terminal)
             });
         };
         let kind = match q.kind {
@@ -677,7 +716,10 @@ impl Questions {
         for session in sessions {
             let key = AgentAsk::of(session).map(|a| a.key);
             let before = self.keys.insert(session.id.clone(), key.clone());
-            if before.is_some_and(|before| before != key) {
+            if let Some(before) = before.filter(|before| *before != key) {
+                if let Some(ended) = before.filter(|ended| ended != "finished") {
+                    self.keep_typed(&session.id, &ended);
+                }
                 // What was sent or refused belongs to the old question.
                 self.phases
                     .retain(|(of, _), phase| *of != session.id || *phase == Phase::Sending);
@@ -687,6 +729,27 @@ impl Questions {
         // Only now, so that the end of an agent still counts as a change of its question.
         self.keys.retain(|of, _| live.contains(of.as_str()));
         changed
+    }
+
+    /// What was typed for a question that ended without it waits for the finished turn: never
+    /// under another question.
+    fn keep_typed(&mut self, session: &str, ended: &str) {
+        let at = place(session, ended);
+        if self.busy.contains(session) || matches!(self.phases.get(&at), Some(Phase::Sent)) {
+            return;
+        }
+        let Some(old) = self.drafts.remove(&at) else {
+            return;
+        };
+        let typed: Vec<String> = std::iter::once(old.text)
+            .chain(old.own.into_values())
+            .filter(|text| !text.trim().is_empty())
+            .collect();
+        let mut draft = self.draft(session, "finished");
+        if draft.text.is_empty() {
+            draft.text = typed.join("\n");
+            self.set_draft(session, "finished", draft);
+        }
     }
 
     /// Keeps what was typed and could not be sent, and says why.

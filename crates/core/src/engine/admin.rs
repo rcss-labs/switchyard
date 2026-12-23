@@ -40,9 +40,6 @@ impl Engine {
         if settings.poll_interval_seconds < 30 {
             return Err(invalid("poll_interval_seconds must be at least 30"));
         }
-        if settings.slack_mention_days > 365 {
-            return Err(invalid("slack_mention_days must be 0 to 365"));
-        }
         for (agent, path) in [
             (AgentKind::Claude, &settings.claude_path),
             (AgentKind::Codex, &settings.codex_path),
@@ -52,23 +49,10 @@ impl Engine {
                 self.check_program(path).map_err(invalid)?;
             }
         }
-        let inbox_filter = |s: &switchyard_proto::Settings| {
-            (
-                s.slack_mention_days,
-                s.slack_mentions,
-                s.slack_saved,
-                s.slack_reactions,
-            )
-        };
         let previous = self.settings();
-        let before = inbox_filter(&previous);
         self.store.put_settings(&settings).map_err(store_err)?;
         drop(guard);
         self.settings_changed(&previous, &settings);
-        // The inbox shows other items now: clients are told to read it again.
-        if inbox_filter(&settings) != before {
-            self.publish_unseen();
-        }
         to_value(&settings)
     }
 

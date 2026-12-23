@@ -1,37 +1,38 @@
-# Slack intake: saved items and reaction scopes
+# Slack intake
 
-Checked against docs.slack.dev (Dec 2026). Closes design open question 3.
+Checked against docs.slack.dev (Dec 2026).
 
 ## What is fetched
 
-Settings choose the types (`slack_mentions`, `slack_saved`, `slack_reactions`, all on by default) and how old a mention may be (`slack_mention_days`, default 7, 0 is no limit). A type that is off makes no request; with mentions and reactions both off, `auth.test` is not called either. See "Slack items in the inbox" in api.md.
+Only the messages the owner marked with the trigger emoji (setting `slack_trigger_emoji`). Mentions and saved items are not fetched.
 
-## Saved items
+`reactions.list` (user token, scope `reactions:read`, cursor paging, `full=true`) lists the owner's reactions. Intake keeps `message` items whose `reactions` hold the trigger emoji with the owner among `users`. The permalink is taken from the message, or asked with `chat.getPermalink`.
 
-- `stars.list` (`stars:read`, user token) is deprecated since March 2023. It still answers but does not list new saves, so Switchyard does not use it.
-- The replacement is `todos.list` (user token, scope `todos:read`, Tier 3). `status` is `pending|completed|snoozed|all` (Switchyard asks for `pending`), `limit` 1 to 50, cursor paging via `response_metadata.next_cursor`. Each todo has `id`, `title`, `status`, `date_created`, `source_type`; message-backed todos add `channel_id`, `message_ts`, `permalink`.
-- Gaps: the response has a `title` only, no full message body. The method returns `feature_not_enabled` on workspaces without it and `enterprise_is_restricted` on Enterprise Grid. In those cases (and on `missing_scope`) intake skips saved items and keeps polling mentions and reactions. Todos created by hand have no message, so they are inbox items without a permalink and cannot receive a comment-back.
+## The conversation around a marked message
 
-## Mentions
+- `conversations.replies` with the message's `ts` answers a thread's parent with all replies, and a reply with its `thread_ts`.
+- A marked reply: the whole thread. At most 200 messages are kept: the first, the marked one and the newest.
+- Otherwise: the 15 messages before it (`conversations.history` with `latest`, `limit=15`; newest first), the message, and its replies when it has any.
+- Names come from `users.info` and are kept while Core runs. The channel name comes from `conversations.info`; without `channels:read`, `groups:read`, `im:read` or `mpim:read` there is none, and nothing else is missing.
+- mrkdwn becomes Markdown (`&amp;` `&lt;` `&gt;` are the only escapes; `<url|label>`, `<@U>`, `<#C|name>`, `<!here>`, `<!subteam^ID>`, `<!date^...|fallback>`). Files are named, not shown.
+- Without the history scope of that kind of conversation (`channels:history` public, `groups:history` private, `im:history` direct, `mpim:history` group direct) the item holds the marked message alone and names the scope.
 
-`search.messages` with query `<@USERID>` (user token, scope `search:read`, Tier 2, `page` and `count` up to 100). Slack labels it legacy and recommends the Real-time Search API (`assistant.search.context`); that API is built for app-level assistant use, so v1 stays on `search.messages`. Revisit if Slack retires it.
+How it is summarized: "Slack summaries" in api.md.
 
-With a day limit the query also carries `after:YYYY-MM-DD`. Slack leaves the named day out and reads it in the user's time zone, so Switchyard names the day two days before the limit, then drops older matches by their `ts`. Results are newest first, so paging stops after a page that has only older ones.
+## Rate limits
 
-## Trigger emoji
-
-`reactions.list` (user token, scope `reactions:read`) lists the token owner's reactions with cursor paging. Intake keeps `message` items whose `reactions` array contains the trigger emoji with the owner among `users` (requested with `full=true`). The list gives no permalink, so `chat.getPermalink` is called for each match.
+History and replies are Tier 3 (50 or more a minute, up to about 1000 messages a call) for an app the workspace made for itself, which is what the owner installs. For apps distributed outside the Marketplace and created or installed after 2025-05-29 they are 1 call a minute with at most 15 messages. A 429 waits for `Retry-After` up to 60 seconds, as for every source.
 
 ## Comment back
 
-`chat.postMessage` with `thread_ts` (user token, scope `chat:write`), posting as the user.
+`chat.postMessage` with `thread_ts` (scope `chat:write`), posting as the user.
 
 ## Scopes to request (user token scopes)
 
-`search:read`, `todos:read`, `reactions:read`, `chat:write`. Add `channels:history`/`groups:history`/`im:history` only if the app later fetches whole threads.
+`reactions:read`, `channels:history`, `groups:history`, `im:history`, `mpim:history`, `users:read`, and `chat:write` for comments. For channel names: `channels:read`, `groups:read`, `im:read`, `mpim:read`.
 
-Connecting checks the token with `auth.test`, whose `x-oauth-scopes` header lists its scopes. The entry is `incomplete` when a type that is on lacks its scope (`search:read`, `todos:read`, `reactions:read`); `chat:write` is only for comments and is not reported. A bot token (`xoxb-`) is refused: it cannot search.
+Connecting checks the token with `auth.test`, whose `x-oauth-scopes` header lists its scopes. The entry is `incomplete` when `reactions:read`, one of the history scopes or `users:read` is missing. A bot token (`xoxb-`) is refused: it cannot list the owner's reactions.
 
 ## Not verified here
 
-No live workspace was available. Response field names for `todos.list` come from the docs, not from a real call; verify with the owner's token before relying on them.
+No live workspace was available. The fields of the `message` objects of `reactions.list` (`thread_ts`, `permalink`) and `needed` of a `missing_scope` error are not all in the method pages; verify with the owner's token.

@@ -17,12 +17,26 @@ struct WorkersTab: View {
             case .failed(let why): message("The workers could not be read: \(why)")
             }
         }
+        .environment(\.finishedTurn, session.isFinishedTurn)
         .task(id: session.id) { await store.workers.watch(session.id) }
     }
 
     private func message(_ text: String) -> some View {
         Text(text).font(.callout).foregroundStyle(.secondary).multilineTextAlignment(.center)
             .frame(maxWidth: 360).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+/// Written out, not with `@Entry`: that macro comes with Xcode only, not with the command line tools.
+private struct FinishedTurnKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+private extension EnvironmentValues {
+    /// The agent only finished its turn: its own box waits in teal, with a check mark.
+    var finishedTurn: Bool {
+        get { self[FinishedTurnKey.self] }
+        set { self[FinishedTurnKey.self] = newValue }
     }
 }
 
@@ -178,11 +192,12 @@ private struct WorkerLines: Shape {
 private struct StateMark: View {
     let worker: Worker
     let size: CGFloat
+    @Environment(\.finishedTurn) private var finishedTurn
 
     var body: some View {
         let (symbol, color, points): (String, Color, CGFloat) = switch worker.state {
         case .running: worker.kind == .command ? ("gearshape.fill", Brand.signalOrange, 11) : ("circle.fill", Brand.signalOrange, 9)
-        case .waiting: ("questionmark.circle.fill", Brand.signalOrange, 12)
+        case .waiting: finishedTurn && worker.kind == .main ? ("checkmark.circle.fill", Brand.teal, 12) : ("questionmark.circle.fill", Brand.signalOrange, 12)
         case .done: ("checkmark", .secondary, 11)
         case .failed: ("xmark.octagon.fill", .red, 12)
         case .stopped: ("stop.circle", .secondary, 12)

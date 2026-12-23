@@ -44,6 +44,7 @@ fn session(
         interruption: None,
         last_message: None,
         question: None,
+        pinned: false,
         last_event_at: None,
         other_agents: vec![],
         created_at: Utc::now() - Duration::minutes(age_minutes),
@@ -88,6 +89,7 @@ fn item(
         changes: changes.iter().map(|c| c.to_string()).collect(),
         session_id: session.map(str::to_string),
         updated_at: Utc::now() - Duration::minutes(age_minutes),
+        detail: None,
     }
 }
 
@@ -203,7 +205,7 @@ pub fn sample_data() -> FakeData {
             "item-do-4710",
             SourceKind::Jira,
             "DO-4710",
-            "Add alarm for DocumentDB CPU",
+            "Add alarm for NAT gateway port exhaustion",
             "To Do",
             false,
             &["status: Backlog to To Do"],
@@ -247,7 +249,7 @@ pub fn sample_data() -> FakeData {
             "item-gh-240",
             SourceKind::Github,
             "#240",
-            "Review request: terraform module for ECR",
+            "Bump terraform-aws-eks to 20.x",
             "review requested",
             false,
             &[],
@@ -258,12 +260,45 @@ pub fn sample_data() -> FakeData {
             "item-sl-1",
             SourceKind::Slack,
             "C01/p1700",
-            "Can someone look at the staging deploy failing on step 4?",
-            "saved",
+            "Renew the staging certificate before Monday",
+            "reacted",
             false,
             &[],
             None,
             200,
+        ),
+        item(
+            "item-sl-2",
+            SourceKind::Slack,
+            "C01/p1701",
+            "@Sam can you look? The job is cert-renew in Jenkins, the fix is probably\u{2026}",
+            "reacted",
+            true,
+            &[],
+            None,
+            260,
+        ),
+        item(
+            "item-sl-3",
+            SourceKind::Slack,
+            "C01/p1702",
+            "@Sam can you look at the certificate job before the weekend?",
+            "reacted",
+            true,
+            &[],
+            None,
+            320,
+        ),
+        item(
+            "item-gh-231",
+            SourceKind::Github,
+            "#231",
+            "Poller gives up after the first rate limit",
+            "open",
+            true,
+            &[],
+            None,
+            410,
         ),
     ];
     let mut dismissed = item(
@@ -279,6 +314,7 @@ pub fn sample_data() -> FakeData {
     );
     dismissed.dismissed = true;
     data.inbox.push(dismissed);
+    super::inbox_sample::lay_out(&mut data.inbox);
 
     data.hosts.push(Host {
         name: "build-box".into(),
@@ -574,4 +610,27 @@ pub fn sample_suggestion(kind: &str) -> Option<WorkspaceSuggestion> {
         }),
         _ => None,
     }
+}
+
+/// Agents of several projects, two of them pinned and two projects coloured, for the pictures of the
+/// sidebar (`switchyard-fake-core --projects`).
+pub fn enable_projects(data: &mut FakeData) {
+    const ROOT: &str = "/home/dev/IdeaProjects";
+    for session in &mut data.sessions {
+        let project = match session.id.as_str() {
+            "ag-flaky" | "ag-done" => "ci-tools",
+            "ag-review" => "site",
+            "ag-failed" => "data-pipeline-with-a-very-long-name-that-has-to-be-cut",
+            "ag-scratch" => continue,
+            _ => "infra",
+        };
+        session.repo_path = Some(format!("{ROOT}/{project}"));
+        session.pinned = matches!(session.id.as_str(), "ag-certs" | "ag-review");
+    }
+    data.project_colors = [
+        (format!("{ROOT}/infra"), ProjectColor::Blue),
+        (format!("{ROOT}/ci-tools"), ProjectColor::Purple),
+        (format!("{ROOT}/site"), ProjectColor::Green),
+    ]
+    .into();
 }

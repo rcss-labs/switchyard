@@ -37,16 +37,16 @@ struct MenuBarView: View {
             HStack {
                 Text("Waiting for you").font(.headline)
                 Spacer()
-                CountBadge(count: store.waitingCount, highlighted: store.waitingCount > 0)
+                if store.waitingCount > 0 { CountBadge(count: store.waitingCount, highlighted: true) }
             }
             MenuBarUpdateRow()
             if case .disconnected = store.connection {
                 Label("Core is offline. Counts are from the last connection.", systemImage: "bolt.slash.fill").font(.callout).foregroundStyle(.red)
             }
-            if store.waitingCount == 0 {
+            if store.waitingSessions.isEmpty {
                 Text("Nothing is waiting.").foregroundStyle(.secondary)
             }
-            ForEach(store.sessions.filter { $0.state == .waitingOnMe }) { s in
+            ForEach(store.waitingSessions) { s in
                 Button { show(s.id) } label: {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(verbatim: s.name).lineLimit(1)

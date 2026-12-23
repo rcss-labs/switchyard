@@ -7,6 +7,8 @@ import org.kde.kirigami as Kirigami
 /// "New agent" (blank, design 12.4 screen 2a) and, when `sourceItem` is set, "Send to agent" (screen 2).
 SyDialog {
     id: sheet
+    /// The task, as the jump field fills it in.
+    property alias task: prompt.text
     property var sourceItem: null
     readonly property bool sourced: sourceItem !== null && sourceItem !== undefined
     property bool busy: false
@@ -20,6 +22,8 @@ SyDialog {
 
     function slug(text) { return (text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) }
     function suggestedBranch() {
+        // A Slack item's number is an internal id: its title alone names the branch.
+        if (sourced && sheet.sourceItem.source === "slack") return slug(sheet.sourceItem.title) || "slack"
         if (sourced) return sheet.sourceItem.externalId.replace(/[^A-Za-z0-9._-]+/g, "-") + "-" + slug(sheet.sourceItem.title)
         const d = new Date()
         return "scratch/" + d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2) + "-1"
@@ -34,7 +38,7 @@ SyDialog {
     readonly property string agentName: agentBox.currentIndex === 1 ? "codex" : "claude"
     /// The suggestion for the repository arrived and the owner has chosen nothing since: put it in the field.
     function fillRepository(path) {
-        if (!sheet.opened || sheet.busy || workspace.current !== "worktree") return
+        if (!sheet.visible || sheet.busy || workspace.current !== "worktree") return
         const index = repo.find(path)
         if (index >= 0) repo.currentIndex = index
         else repo.editText = path
@@ -42,10 +46,12 @@ SyDialog {
         applyRepoDefaults()
     }
     Connections { target: app.suggest; function onRepositorySuggested(path) { sheet.fillRepository(path) } }
-    Connections { target: prompt.area; function onTextChanged() { if (sheet.opened && !sheet.sourced) app.suggest.textEdited(prompt.text, sheet.agentName) } }
+    Connections { target: prompt.area; function onTextChanged() { if (sheet.visible && !sheet.sourced) app.suggest.textEdited(prompt.text, sheet.agentName) } }
     Connections { target: repo.contentItem; function onTextEdited() { app.suggest.ownerChose() } }
     onClosed: app.suggest.reset()
-    onOpened: {
+    onOpened: if (!sourced && prompt.text !== "") app.suggest.textEdited(prompt.text, sheet.agentName)
+    // Before the sheet slides in: what is put into it from then on (the task of the jump field, typing) stays.
+    onAboutToShow: {
         app.suggest.reset()
         busy = false; error.text = ""
         name.text = sourced ? sourceItem.title : ""
@@ -173,7 +179,7 @@ SyDialog {
             }
 
             QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
-            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: app.hostNames; onCurrentTextChanged: if (sheet.opened) app.suggest.setHost(currentText) }
+            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: app.hostNames; onCurrentTextChanged: if (sheet.visible) app.suggest.setHost(currentText) }
 
             ColumnLayout {
                 objectName: "remoteControl"

@@ -77,4 +77,39 @@ import Testing
         let v: JSONValue = ["a": [1, "x", nil, true], "b": 2.5]
         #expect(try CoreJSON.decoder.decode(JSONValue.self, from: try CoreJSON.encoder.encode(v)) == v)
     }
+
+    /// As crates/proto sends an opened item, with a tone and a field this app does not know.
+    @Test func decodesAnOpenedItemAndSkipsWhatItDoesNotKnow() throws {
+        let json = """
+        {"id":"jira:DO-1","source":"jira","external_id":"DO-1","url":"https://x.atlassian.net/browse/DO-1","title":"T","body":"b",
+         "status":"To Do","seen":true,"dismissed":false,"updated_at":"2026-12-21T10:00:00Z","detail_error":"Jira did not answer.",
+         "detail":{"type_label":"Task","fetched_at":"2026-12-21T10:00:00Z","later":1,
+                   "chips":[{"text":"To Do","tone":"neutral"},{"text":"New","tone":"purple"}],
+                   "sections":[{"title":"Comments","collapsed":false,"comments":[{"author":"Dana","markdown":"hi","marked":false,"at":"2026-12-20T08:00:00Z"}]},
+                               {"title":"Links","links":[{"title":"DO-2","key":"blocks"}]}],
+                   "digest":{"state":"failed","problem":"No answer."}}}
+        """
+        let opened = try CoreJSON.decoder.decode(OpenedItem.self, from: Data(json.utf8))
+        let detail = try #require(opened.item.detail)
+        #expect(opened.detailError == "Jira did not answer.")
+        #expect(detail.typeLabel == "Task" && detail.facts.isEmpty && detail.subtitle == nil)
+        #expect(detail.chips.map(\.tone) == [.neutral, .neutral])
+        #expect(detail.sections.map(\.title) == ["Comments", "Links"])
+        #expect(detail.sections[0].comments.first?.author == "Dana")
+        #expect(detail.sections[1].links.first?.key == "blocks")
+        #expect(detail.digest == Digest(.failed, problem: "No answer."))
+    }
+}
+
+/// Core lists the other computers only; this one is always a place to run an agent.
+@Suite struct HostChoiceTests {
+    private func host(_ name: String) -> AgentHost { AgentHost(name: name, sshTarget: name, status: .connected) }
+
+    @Test func thisMacIsAlwaysAChoiceAndComesFirst() {
+        #expect(AgentHost.choices([]) == ["local"])
+        #expect(AgentHost.choices([host("box"), host("attic")]) == ["local", "box", "attic"])
+        #expect(AgentHost.choices([host("box"), host("local")]) == ["local", "box"])
+        #expect(AgentHost.label("local") == "This Mac")
+        #expect(AgentHost.label("box") == "box")
+    }
 }

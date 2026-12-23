@@ -34,6 +34,15 @@ public:
     QStringList attachArgv{"sh", "-c", "echo fake agent; exec sleep 100000"};
     QStringList lastDismissMany; // the ids of the last inbox.dismiss_many
     QStringList inboxRefreshErrors;
+    // inbox.open and inbox.digest. `openMethod` false is a Core from before them; `detailError` is a source that does
+    // not answer. inbox.list sends only the type, the chips and the summary state of `SourceItem::detail`.
+    bool openMethod = true;
+    QString detailError;
+    /// The invented layout of a demo item ("i1".."i3"), and an unfinished Slack one.
+    static QJsonObject sampleDetail(const QString &id);
+    static QJsonObject slackConversation(const QString &state, const QString &problem = {});
+    /// An issue and two more Slack messages, beside the three items of seedDemo().
+    void seedInboxSamples();
     // connectors.* (docs/api.md "Connectors"), with made-up names. What connect answers depends on words in what is sent:
     // a token with `bad` is refused, `offline` cannot be reached, `limited` lacks permissions; a site with `nosuch` does
     // not exist; a query with `===` is wrong. `connectorsMethod` false: no connectors.* at all. `connectMethod` false: an
@@ -126,7 +135,7 @@ public:
     void offerUpdate(const QString &version, const QString &notes = "- Faster start\n- Fixes", const QString &url = "https://github.com/rcss-labs/switchyard/releases/tag/v");
     void pushUpdate();                   // push update_changed with `update`
     void finishInstall(bool success);    // the end of the installing phase
-    void pushNotice(const QString &kind, const QString &title, const QString &body);
+    void pushNotice(const QString &kind, const QString &title, const QString &body, const QString &sessionId = {}, const QString &questionId = {});
 
     // sessions.workers and sessions.worker (docs/api.md "Workers"). An agent without an entry has `main` alone.
     // A false `workersMethod` answers "method not found" (an older Core).
@@ -151,6 +160,13 @@ public:
     void finishTurn(const QString &id, const QString &saying);
     /// One agent for each thing the orange dropdown can show, the Mac demo's cases (ids "q-...").
     void seedQuestions();
+
+    // sessions.pin and projects.* (docs/api.md "Pins and project colours"). A false `projectsMethod` is an older Core.
+    bool projectsMethod = true;
+    QMap<QString, QString> projectColors; // repo path ("" is Scratch) -> colour
+    QList<QJsonObject> pins, colorCalls;  // what the app sent
+    /// Folders for the demo agents, a pin and two colours, for pictures of the grouped sidebar.
+    void seedProjects();
 
     void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
 

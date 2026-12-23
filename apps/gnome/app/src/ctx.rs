@@ -33,6 +33,18 @@ impl SettingsPage {
         SettingsPage::FinishDefaults,
         SettingsPage::Obsidian,
     ];
+    /// As the jump field lists it.
+    pub fn title(self) -> &'static str {
+        match self {
+            SettingsPage::General => "General",
+            SettingsPage::Sources => "Sources",
+            SettingsPage::Agents => "Agents",
+            SettingsPage::Credentials => "Credentials",
+            SettingsPage::Hosts => "Hosts",
+            SettingsPage::FinishDefaults => "Finish defaults",
+            SettingsPage::Obsidian => "Obsidian export",
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             SettingsPage::General => "general",
@@ -64,6 +76,9 @@ impl SettingsPage {
 #[derive(Debug, Clone)]
 pub enum UiCommand {
     OpenInbox,
+    OpenQuestions,
+    /// The agent with the dropdown of its question open.
+    AskAgent(String),
     /// The agent at its terminal, with a panel over it when one is named.
     OpenAgent(String, Option<app_core::panel::Panel>),
     OpenSettings(SettingsPage),

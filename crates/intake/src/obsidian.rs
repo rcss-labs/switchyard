@@ -188,6 +188,7 @@ mod tests {
             interruption: None,
             last_message: None,
             question: None,
+            pinned: false,
             last_event_at: None,
             created_at: Utc.with_ymd_and_hms(2026, 3, 4, 10, 0, 0).unwrap(),
             ended_at: None,
@@ -241,6 +242,7 @@ mod tests {
             dismissed: false,
             changes: vec![],
             session_id: None,
+            detail: None,
             updated_at: Utc::now(),
         };
         let path = export(dir.path(), &session("x"), &[], Some(&item)).unwrap();

@@ -1,7 +1,7 @@
 //! Task brief rendering. The text of a ticket, PR or message goes into a fenced block whose fence
 //! is longer than any backtick run inside it, so that its own Markdown does not mix with ours.
 
-use switchyard_proto::model::{SourceItem, SourceKind};
+use switchyard_proto::model::{ItemComment, ItemLink, ItemSection, SourceItem, SourceKind};
 
 /// Renders the brief written to `.switchyard/brief.md`.
 pub fn render(item: &SourceItem, related: &[SourceItem]) -> String {
@@ -43,9 +43,71 @@ fn item_text(item: &SourceItem) -> String {
             single_line(&item.changes.join("; "))
         ));
     }
-    text.push('\n');
-    text.push_str(&item.body);
+    let detail = item.detail.as_ref();
+    if let Some(detail) = detail {
+        if !detail.type_label.is_empty() {
+            text.push_str(&format!("Type: {}\n", single_line(&detail.type_label)));
+        }
+        for fact in &detail.facts {
+            let (label, value) = (single_line(&fact.label), single_line(&fact.text));
+            text.push_str(&format!("{label}: {value}\n"));
+        }
+    }
+    let sections = detail.map_or(&[][..], |d| d.sections.as_slice());
+    if sections.is_empty() {
+        text.push('\n');
+        text.push_str(&item.body);
+        return text;
+    }
+    for section in sections {
+        text.push_str(&section_text(section));
+    }
+    text.truncate(text.trim_end().len());
     text
+}
+
+fn section_text(section: &ItemSection) -> String {
+    let mut parts = Vec::new();
+    parts.extend(section.markdown.clone());
+    let rows: Vec<String> = section.links.iter().map(row).collect();
+    if !rows.is_empty() {
+        parts.push(rows.join("\n"));
+    }
+    parts.extend(section.comments.iter().map(comment));
+    parts.extend(section.note.clone());
+    let count = section.count.as_ref();
+    let count = count.map_or(String::new(), |c| format!(" ({})", single_line(c)));
+    format!(
+        "\n## {}{count}\n\n{}\n",
+        single_line(&section.title),
+        parts.join("\n\n")
+    )
+}
+
+fn row(link: &ItemLink) -> String {
+    let chip = link.chip.as_ref().map(|c| format!("[{}]", c.text));
+    // A link that is named by its address is written once.
+    let url = link.url.clone().filter(|url| *url != link.title);
+    let words = [link.key.clone(), Some(link.title.clone()), chip, url];
+    let words: Vec<String> = words.into_iter().flatten().collect();
+    format!("- {}", single_line(&words.join(" ")))
+}
+
+fn comment(comment: &ItemComment) -> String {
+    let mut head = comment.author.clone();
+    if let Some(at) = comment.at {
+        head.push_str(&format!(", {}", at.format("%Y-%m-%d %H:%M UTC")));
+    }
+    if let Some(place) = &comment.place {
+        head.push_str(&format!(", {place}"));
+    }
+    if let Some(chip) = &comment.chip {
+        head.push_str(&format!(" [{}]", chip.text));
+    }
+    if comment.marked {
+        head.push_str(" (the marked message)");
+    }
+    format!("{}:\n{}", single_line(&head), comment.markdown)
 }
 
 /// Wraps `content` in a code fence longer than any backtick run inside it.
@@ -60,7 +122,9 @@ fn fenced(content: &str) -> String {
 mod tests {
     use super::*;
     use chrono::Utc;
-    use switchyard_proto::model::SourceKind;
+    use switchyard_proto::model::{
+        ItemChip, ItemComment, ItemDetail, ItemFact, ItemLink, ItemSection, SourceKind,
+    };
 
     fn item(title: &str, body: &str) -> SourceItem {
         SourceItem {
@@ -75,6 +139,7 @@ mod tests {
             dismissed: false,
             changes: vec![],
             session_id: None,
+            detail: None,
             updated_at: Utc::now(),
         }
     }
@@ -122,6 +187,69 @@ mod tests {
     }
 
     #[test]
+    fn an_item_that_was_read_whole_gives_its_facts_sections_and_comments() {
+        let mut read = item("Fix thing", "the description");
+        let chip = |text: &str| {
+            Some(ItemChip {
+                text: text.into(),
+                ..Default::default()
+            })
+        };
+        let section = |title: &str| ItemSection {
+            title: title.into(),
+            ..Default::default()
+        };
+        read.detail = Some(ItemDetail {
+            type_label: "Story".into(),
+            facts: vec![ItemFact {
+                label: "Assignee".into(),
+                text: "Dana".into(),
+            }],
+            sections: vec![
+                ItemSection {
+                    markdown: Some("the description".into()),
+                    ..section("Description")
+                },
+                ItemSection {
+                    count: Some("0/1".into()),
+                    links: vec![ItemLink {
+                        key: Some("DO-8".into()),
+                        title: "Back off".into(),
+                        chip: chip("To Do"),
+                        url: Some("https://example.test/DO-8".into()),
+                    }],
+                    ..section("Subtasks")
+                },
+                ItemSection {
+                    collapsed: true,
+                    comments: vec![ItemComment {
+                        author: "noam".into(),
+                        at: Some("2026-05-01T10:00:00Z".parse().unwrap()),
+                        place: Some("src/a.rs, line 4".into()),
+                        chip: chip("Changes requested"),
+                        markdown: "Why ```three```?".into(),
+                        marked: true,
+                    }],
+                    note: Some("2 older comments are in Jira".into()),
+                    ..section("Comments")
+                },
+            ],
+            ..Default::default()
+        });
+        let brief = render(&read, &[]);
+        assert!(
+            brief.contains(
+                "Status: To Do\nType: Story\nAssignee: Dana\n\n## Description\n\nthe description\n\n\
+                 ## Subtasks (0/1)\n\n- DO-8 Back off [To Do] https://example.test/DO-8\n\n\
+                 ## Comments\n\nnoam, 2026-05-01 10:00 UTC, src/a.rs, line 4 [Changes requested] \
+                 (the marked message):\nWhy ```three```?\n\n2 older comments are in Jira\n````"
+            ),
+            "{brief}"
+        );
+        assert_eq!(brief.matches("the description").count(), 1);
+    }
+
+    #[test]
     fn related_items_are_fenced_too() {
         let related = item("Related", "``````\nmore");
         let brief = render(&item("t", "b"), &[related]);
@@ -138,5 +266,15 @@ mod tests {
     fn newline_in_title_cannot_escape_header_context() {
         let brief = render(&item("a\n# Heading", "b"), &[]);
         assert!(!brief.lines().any(|l| l.starts_with("# Heading")));
+    }
+
+    #[test]
+    fn a_link_named_by_its_address_stands_once() {
+        let link = ItemLink {
+            title: "https://ci.example.test/job/41".into(),
+            url: Some("https://ci.example.test/job/41".into()),
+            ..Default::default()
+        };
+        assert_eq!(row(&link), "- https://ci.example.test/job/41");
     }
 }

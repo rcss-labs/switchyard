@@ -31,6 +31,8 @@ struct AgentAsk {
 
 /// Nothing when the agent does not wait for an answer (it works, or was interrupted).
 std::optional<AgentAsk> askOf(const Session &session);
+/// The agent ended its turn and asks nothing: listed as waiting, shown in teal, not counted.
+bool isFinishedTurn(const Session &session);
 /// The words for a waiting agent: the bar, the sidebar.
 QString waitingWords(const Session &session);
 /// The same, short enough for the header's chip.

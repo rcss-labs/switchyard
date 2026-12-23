@@ -14,8 +14,10 @@
 #include "themeapplier.h"
 #include "client/coreclient.h"
 #include "client/links.h"
+#include "models/inboxreader.h"
 #include "models/connectorscontroller.h"
 #include "models/questionscontroller.h"
+#include "models/questionspage.h"
 #include "models/workerscontroller.h"
 #include "models/insightcontrollers.h"
 #include "models/listmodels.h"
@@ -30,10 +32,15 @@ class AppController : public QObject {
     Q_PROPERTY(QString connectionError READ connectionError NOTIFY connectionStateChanged)
     Q_PROPERTY(QString socketPath READ socketPath CONSTANT)
     Q_PROPERTY(QString coreVersion READ coreVersion NOTIFY connectionStateChanged)
-    Q_PROPERTY(sy::ListFilterModel *agents READ agents CONSTANT)
+    Q_PROPERTY(sy::AgentListModel *agents READ agents CONSTANT)
+    /// "state", "project" or "computer"; kept in the view state.
+    Q_PROPERTY(QString groupBy READ groupBy WRITE setGroupBy NOTIFY viewChanged)
+    /// Core keeps pins and project colours; false for an older one, which offers neither.
+    Q_PROPERTY(bool projectsSupported READ projectsSupported NOTIFY configChanged)
     Q_PROPERTY(sy::ListFilterModel *inbox READ inbox CONSTANT)
     Q_PROPERTY(sy::HostModel *hosts READ hosts CONSTANT)
     Q_PROPERTY(int waitingCount READ waitingCount NOTIFY countsChanged)
+    Q_PROPERTY(sy::InboxReader *reader READ reader CONSTANT)
     Q_PROPERTY(int inboxUnseen READ inboxUnseen NOTIFY countsChanged)
     Q_PROPERTY(int agentCount READ agentCount NOTIFY countsChanged)
     Q_PROPERTY(QString selectedAgentId READ selectedAgentId NOTIFY selectedAgentChanged)
@@ -61,6 +68,7 @@ class AppController : public QObject {
     Q_PROPERTY(sy::MachineController *machine READ machine CONSTANT)
     Q_PROPERTY(sy::WorkersController *workers READ workers CONSTANT)
     Q_PROPERTY(sy::QuestionsController *question READ question CONSTANT)
+    Q_PROPERTY(sy::QuestionsPage *questions READ questions CONSTANT)
     Q_PROPERTY(sy::ToolFilesController *toolFiles READ toolFiles CONSTANT)
     // The repository suggested for a new agent (workspace.suggest).
     Q_PROPERTY(sy::WorkspaceSuggestController *suggest READ suggest CONSTANT)
@@ -113,9 +121,12 @@ public:
     sy::MachineController *machine() { return &m_machine; }
     sy::WorkersController *workers() { return &m_workers; }
     sy::QuestionsController *question() { return &m_questions; }
+    sy::QuestionsPage *questions() { return &m_questionsPage; }
     sy::WorkersController m_workers;
     sy::ConnectorsController m_connectorCards;
     sy::QuestionsController m_questions;
+    sy::QuestionsPage m_questionsPage;
+    QVariantMap aboutAgent(const sy::Session &session) const;
     sy::ToolFilesController *toolFiles() { return &m_toolFiles; }
     sy::WorkspaceSuggestController *suggest() { return &m_suggest; }
     QStringList extensionWarnings() const { return m_extensionWarnings; }
@@ -198,7 +209,14 @@ public:
     QString connectionError() const { return m_client.lastError(); }
     QString socketPath() const { return m_client.socketPath(); }
     QString coreVersion() const { return m_client.coreVersion(); }
-    sy::ListFilterModel *agents() { return &m_agentsFiltered; }
+    sy::AgentListModel *agents() { return &m_agentsFiltered; }
+    QString groupBy() const { return m_agentsFiltered.groupBy(); }
+    void setGroupBy(const QString &groupBy);
+    bool projectsSupported() const { return m_projectsSupported; }
+    Q_INVOKABLE QString projectColor(const QString &repoPath) const { return m_agentsFiltered.colorOf(repoPath); }
+    Q_INVOKABLE void setPinned(const QString &id, bool pinned);
+    /// An empty colour removes it.
+    Q_INVOKABLE void setProjectColor(const QString &repoPath, const QString &color);
     sy::ListFilterModel *inbox() { return &m_inboxFiltered; }
     sy::HostModel *hosts() { return &m_hosts; }
     sy::AgentModel *agentModel() { return &m_agents; }
@@ -206,6 +224,8 @@ public:
     QString thisComputerNote() const;
     QString notMeasuredNote() const;
     int waitingCount() const { return m_agents.waitingCount(); }
+    int finishedTurnCount() const { return m_agents.finishedTurnCount(); }
+    sy::InboxReader *reader() { return &m_reader; }
     int inboxUnseen() const { return m_inbox.unseenCount(); }
     int agentCount() const { return m_agents.rowCount(); }
     QString selectedAgentId() const { return m_selected; }
@@ -233,6 +253,16 @@ public:
     // QML entry points. Callbacks are `function(ok, result, errorMessage)`.
     Q_INVOKABLE void call(const QString &method, const QVariantMap &params, const QJSValue &callback = {});
     Q_INVOKABLE void selectAgent(const QString &id);
+    // The jump field (Ctrl+Shift+K). `pages` are the settings pages, {id, label}.
+    Q_INVOKABLE QVariantList jump(const QString &query, const QVariantList &pages) const;
+    /// `entry` is the id of the jump field's "Answer Yes": the agent and the question it showed.
+    Q_INVOKABLE void answerYes(const QString &entry);
+    /// An answer from a notification: a failure is said by another one, also while the agent is on screen.
+    void answerFromNotice(const QString &id, const QJsonObject &answer);
+    std::optional<sy::Session> session(const QString &id) const { return m_agents.find(id); }
+    Q_INVOKABLE void requestJump() { Q_EMIT jumpRequested(); }
+    /// The field closed; `restore` when nothing was chosen, and the keyboard goes back where it was.
+    Q_INVOKABLE void jumpClosed(bool restore) { Q_EMIT jumpFinished(restore); }
     /// True for a done or failed agent when Core can remove agents from the list.
     Q_INVOKABLE bool canRemove(const QString &id) const;
     /// The agents of the Done group as the sidebar shows them (the search applies), in the order shown.
@@ -305,8 +335,10 @@ Q_SIGNALS:
     /// Core asks this app for a terminal for the session (`terminal_wanted`); make one, shown or not.
     void terminalWanted(const QString &sessionId);
     /// A native notification should be shown.
-    void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {});
+    void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {}, const QString &questionId = {});
     void agentRemoved(const QString &id);
+    void jumpRequested();
+    void jumpFinished(bool restore);
     /// Something went wrong that the user should see, outside any one screen.
     void errorMessage(const QString &text);
 
@@ -341,11 +373,18 @@ private:
     sy::AgentModel m_agents;
     sy::InboxModel m_inbox;
     sy::HostModel m_hosts;
-    sy::ListFilterModel m_agentsFiltered, m_inboxFiltered;
+    sy::AgentListModel m_agentsFiltered{&m_agents};
+    sy::ListFilterModel m_inboxFiltered;
+    bool m_projectsSupported = false;
+    QStringList m_recent; // agents looked at, the latest last
+    QSet<QString> m_fromNotice;
+    void loadProjects();
+    void applyProjects(const QJsonValue &list);
     sy::UsageController m_usageHistory;
     sy::MachineController m_machine;
     sy::ToolFilesController m_toolFiles;
     sy::WorkspaceSuggestController m_suggest;
+    sy::InboxReader m_reader;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
     QString m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     std::function<void()> m_quitProceed, m_quitCancelled;

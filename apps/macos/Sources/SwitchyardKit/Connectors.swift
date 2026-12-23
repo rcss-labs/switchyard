@@ -44,9 +44,16 @@ public enum ConnectorService: String, CaseIterable, Identifiable, Sendable {
         oauth_config:
           scopes:
             user:
-              - search:read
-              - todos:read
               - reactions:read
+              - channels:history
+              - groups:history
+              - im:history
+              - mpim:history
+              - users:read
+              - channels:read
+              - groups:read
+              - im:read
+              - mpim:read
               - chat:write
 
         """
@@ -64,7 +71,7 @@ public enum ConnectorService: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .jira: return "Choose \"Create API token\", not the one with scopes. It can do what your account can."
         case .github: return "Needs the repo scope."
-        case .slack: return "Needs search:read, todos:read, reactions:read and chat:write. Choose \"Install to workspace\", then copy the User OAuth Token."
+        case .slack: return "Needs reactions:read, users:read, the four history scopes (channels, groups, im, mpim) and chat:write; channels:read, groups:read, im:read and mpim:read add channel names. Choose \"Install to workspace\", then copy the User OAuth Token."
         case .onepassword: return "A service account that may read the vaults your credentials are in."
         }
     }
@@ -182,6 +189,11 @@ public struct ConnectorCard: Equatable, Sendable {
         case "search:read": return "your mentions (search:read)"
         case "todos:read": return "your saved items (todos:read)"
         case "reactions:read": return "your reactions (reactions:read)"
+        case "channels:history": return "messages in public channels (channels:history)"
+        case "groups:history": return "messages in private channels (groups:history)"
+        case "im:history": return "direct messages (im:history)"
+        case "mpim:history": return "group messages (mpim:history)"
+        case "users:read": return "people's names (users:read)"
         default: return scope
         }
     }

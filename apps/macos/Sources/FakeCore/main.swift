@@ -3,7 +3,7 @@ import Foundation
 import SwitchyardKit
 
 // Fake Switchyard Core for UI development. Usage: FakeCore [--socket PATH] [--empty]
-let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--docker running|empty|not-installed|not-running|no-access|absent] [--no-remote-control] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs] [--direct] [--questions]\n  Serves sample agents, inbox items and hosts over the Core socket."
+let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--docker running|empty|not-installed|not-running|no-access|absent] [--no-remote-control] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs] [--direct] [--questions] [--samples FOLDER]\n  Serves sample agents, inbox items and hosts over the Core socket."
 var socketPath = CoreClient.defaultSocketPath()
 var empty = false
 var missing: [AgentKind] = []
@@ -16,6 +16,7 @@ var docker = FakeCoreState.DockerScenario.running
 var remoteControlSetting: Bool? = true
 var direct = false
 var questions = false
+var samples: String?
 var update = FakeCoreState.UpdateScenario.available
 var args = CommandLine.arguments.dropFirst()
 while let arg = args.popFirst() {
@@ -31,6 +32,9 @@ while let arg = args.popFirst() {
     case "--basic": basic = true
     case "--direct": direct = true
     case "--questions": questions = true
+    case "--samples":
+        guard let folder = args.popFirst() else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
+        samples = folder
     case "--many":
         guard let n = args.popFirst().flatMap({ Int($0) }), n >= 0 else { FileHandle.standardError.write(Data((usage + "\n").utf8)); exit(2) }
         many = n
@@ -64,6 +68,12 @@ if !empty { server.state.machineScenario = machine }
 server.state.extraInsightSessions = many
 server.state.dockerScenario = docker
 if !empty { server.state.setRemoteControlSetting(remoteControlSetting) }
+if let samples {
+    do { for item in try InboxSamples.load(folder: samples) { server.state.addInboxItem(item) } } catch {
+        FileHandle.standardError.write(Data("FakeCore: cannot read the samples in \(samples): \(error)\n".utf8))
+        exit(1)
+    }
+}
 do { try server.start() } catch {
     FileHandle.standardError.write(Data("FakeCore: cannot listen on \(socketPath): \(error)\n".utf8))
     exit(1)

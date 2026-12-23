@@ -11,6 +11,9 @@
 #include <QDirIterator>
 #include <QRegularExpression>
 #include <QFile>
+#include <KNotification>
+#include <KNotificationReplyAction>
+#include <KStatusNotifierItem>
 #include <QIcon>
 #include <QLayout>
 #include <QQmlComponent>
@@ -129,6 +132,28 @@ static bool shown(Harness &s, const char *name)
 {
     auto *item = s.itemNamed(name);
     return item && item->isVisible();
+}
+
+// ---- the Inbox -------------------------------------------------------------------------------------------------------
+
+/// The text of the detail that starts with `start`, once it is on screen and laid out.
+static QQuickItem *inboxText(Harness &s, const QString &start)
+{
+    for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+        if (item->objectName() == "inboxText" && item->isVisible() && item->height() > 0 && item->property("plain").toString().startsWith(start)) return item;
+    return nullptr;
+}
+
+/// Chooses an item by clicking its row, after the list is laid out.
+static void chooseItem(Harness &s, const QString &id)
+{
+    QQuickItem *row = nullptr;
+    QTRY_VERIFY([&] {
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->property("itemId").toString() == id && item->isVisible() && item->height() > 0) row = item;
+        return row != nullptr;
+    }());
+    QMetaObject::invokeMethod(row, "clicked");
 }
 
 // ---- the panel over the terminal (docs/superpowers/specs/2026-12-23-agent-side-panel-design.md) ---------
@@ -1203,13 +1228,130 @@ private slots:
         for (auto *l : links) labels << textOf(l);
         labels.sort();
         QCOMPARE(labels, QStringList({"Open in GitHub", "Open in Jira", "Open in Slack"}));
-        bool bodyShown = false;
-        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
-            if (item->isVisible() && textOf(item).startsWith("Dev Mongo runs on a single EC2")) bodyShown = true;
-        QVERIFY(bodyShown); // the text, not only the heading, and without pressing Details
+        // The text, not only the heading, and without pressing anything.
+        QTRY_VERIFY(inboxText(s, "Dev Mongo runs on a single EC2"));
         s.shot("70-inbox-links-and-text");
         for (auto *l : links) if (textOf(l) == "Open in GitHub") QMetaObject::invokeMethod(l, "clicked");
         QCOMPARE(opener.urls, QList<QUrl>({QUrl("https://github.com/example/infra/pull/812")}));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aLongTicketStaysInThePageKeepsItsPlaceAndAppearsQuickly()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.smallestWindow();
+        chooseItem(s, "i1");
+        QTRY_VERIFY(inboxText(s, "Dev Mongo runs"));
+        auto *page = s.itemNamed("inboxScroll");
+        QVERIFY(page);
+        // Wide tables and code scroll inside themselves: nothing is wider than the page.
+        QTRY_VERIFY(s.itemNamed("inboxTable") && s.itemNamed("inboxCode"));
+        QTRY_VERIFY(s.itemNamed("inboxTable")->width() > 0);
+        for (auto *item : visualItems(page->property("contentItem").value<QQuickItem *>())) {
+            if (!item->isVisible() || (item->objectName() != "inboxTable" && item->objectName() != "inboxCode" && item->objectName() != "inboxText")) continue;
+            QVERIFY2(item->mapToItem(page, QPointF(item->width(), 0)).x() <= page->width() + 1, qPrintable(item->objectName()));
+        }
+        QVERIFY(page->property("contentWidth").toDouble() <= page->width() + 1);
+
+        // The same item read again, with one more comment: the owner stays where they read.
+        page->setProperty("contentY", 300.0);
+        QJsonObject detail = s.daemon.inbox["i1"].detail;
+        QJsonArray sections = detail.value("sections").toArray();
+        QJsonObject comments = sections.last().toObject();
+        QJsonArray list = comments.value("comments").toArray();
+        list.append(QJsonObject{{"author", "Maya Cohen"}, {"markdown", "One more thing."}});
+        comments.insert("comments", list);
+        sections.replace(sections.size() - 1, comments);
+        detail.insert("sections", sections);
+        s.daemon.inbox["i1"].detail = detail;
+        s.controller.reader()->open("i1");
+        QTRY_VERIFY(inboxText(s, "One more thing."));
+        s.settle(100);
+        QCOMPARE(page->property("contentY").toDouble(), 300.0);
+
+        // 100 KB of text is on screen within a second or two, even in the software renderer.
+        const QString paragraph = "A sentence with **bold**, `code` and [a link](https://example.com) that a person would write in a ticket.\n\n- and a list item\n\n";
+        const QString huge = paragraph.repeated(100 * 1024 / paragraph.size() + 1) + "The very end.";
+        detail.insert("sections", QJsonArray{QJsonObject{{"title", "Description"}, {"markdown", huge}}});
+        s.daemon.inbox["i4"] = s.daemon.inbox["i1"];
+        s.daemon.inbox["i4"].id = "i4";
+        s.daemon.inbox["i4"].detail = detail;
+        s.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 4);
+        QElapsedTimer timer;
+        timer.start();
+        chooseItem(s, "i4");
+        QTRY_VERIFY_WITH_TIMEOUT(inboxText(s, "A sentence with"), 3000);
+        const qint64 first = timer.elapsed();
+        // It comes in parts, and says so.
+        QTRY_COMPARE_WITH_TIMEOUT(s.controller.reader()->blocks()->rowCount(), sy::InboxBlocks::kPart, 10000);
+        QVERIFY(shown(s, "inboxShowMore"));
+        const qint64 part = timer.elapsed();
+        qInfo() << "100 KB ticket: first text after" << first << "ms, first part after" << part << "ms";
+        QVERIFY2(part < 5000, qPrintable(QString::number(part)));
+        QCOMPARE(page->property("contentY").toDouble(), 0.0); // another item starts at its top
+        // Every part, one press each, to the end.
+        for (int i = 0; i < 20 && shown(s, "inboxShowMore"); ++i) {
+            QMetaObject::invokeMethod(s.itemNamed("inboxShowMore"), "clicked");
+            s.settle(300);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(inboxText(s, "The very end."), 20000);
+        QVERIFY(!shown(s, "inboxShowMore"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void everyKindOfInboxItemIsLaidOutInLightAndDark()
+    {
+        Harness s;
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        {
+            const QString scheme = qEnvironmentVariable("SY_COLOR_SCHEME", "light"); // applied in main()
+            const auto item = [&](const QString &id, const QString &first, const QString &name) {
+                chooseItem(s, id);
+                QTRY_VERIFY2(inboxText(s, first), qPrintable(first));
+                s.settle(200);
+                s.itemNamed("inboxScroll")->setProperty("contentY", 0.0);
+                s.shot(scheme + "-" + name);
+            };
+            item("i1", "Dev Mongo runs", "jira-top");
+            s.scrollTo("inboxTable");
+            s.shot(scheme + "-jira-middle");
+            auto *scroll = s.itemNamed("inboxScroll");
+            scroll->setProperty("contentY", qMax(0.0, scroll->property("contentHeight").toDouble() - scroll->height()));
+            s.shot(scheme + "-jira-end");
+            item("i2", "The node group", "pull-request");
+            s.scrollTo("inboxTable");
+            s.shot(scheme + "-pull-request-scrolled");
+            item("i4", "The agent image build", "issue");
+            item("i3", "Find why the Jenkins", "slack-ready");
+            QMetaObject::invokeMethod(s.itemNamed("inboxSection-Original conversation"), "clicked");
+            QTRY_VERIFY(inboxText(s, "Same timeout"));
+            s.scrollTo("inboxSection-Original conversation");
+            s.shot(scheme + "-slack-ready-conversation");
+            s.controller.reader()->toggle("Original conversation");
+            item("i6", "The export to the billing", "slack-failed");
+            QVERIFY(shown(s, "inboxDigestRetry"));
+            item("i5", "The export to the billing", "slack-working");
+            QVERIFY(shown(s, "inboxSummarizing"));
+        }
+        s.smallestWindow();
+        chooseItem(s, "i1");
+        QTRY_VERIFY(inboxText(s, "Dev Mongo runs"));
+        s.shot("narrow-jira");
+        s.scrollTo("inboxTable");
+        s.shot("narrow-jira-table");
+        chooseItem(s, "i2");
+        QTRY_VERIFY(inboxText(s, "The node group"));
+        s.shot("narrow-pull-request");
+
+        // The failed summary is asked for again from its own button.
+        chooseItem(s, "i6");
+        QTRY_VERIFY(shown(s, "inboxDigestRetry"));
+        QMetaObject::invokeMethod(s.itemNamed("inboxDigestRetry"), "clicked");
+        QTRY_COMPARE(s.server.countOf("inbox.digest"), 1);
+        QTRY_VERIFY(shown(s, "inboxSummarizing"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -1482,33 +1624,15 @@ private slots:
         QCOMPARE(s.itemNamed("inboxActionError")->property("text").toString(), QString("the store is busy"));
     }
 
-    void theSlackFiltersAreShownAndSaved()
+    void slackSettingsAreTheSwitchAndTheTriggerEmojiOnly()
     {
         Harness s;
         QVERIFY(s.waitConnected());
         s.openSettings("sources");
-        auto *mentions = s.itemNamed("slackMentions");
-        auto *saved = s.itemNamed("slackSaved");
-        auto *reactions = s.itemNamed("slackReactions");
-        auto *days = s.itemNamed("slackMentionDays");
-        QVERIFY(mentions && saved && reactions && days);
-        QVERIFY(mentions->property("checked").toBool() && saved->property("checked").toBool() && reactions->property("checked").toBool());
-        QCOMPARE(days->property("value").toInt(), 7);
-        QCOMPARE(days->property("from").toInt(), 0);
-        QCOMPARE(days->property("to").toInt(), 365);
-        QVERIFY(days->isEnabled());
-        s.shot("90-settings-slack-filters");
-        days->setProperty("value", 0);
-        saved->setProperty("checked", false);
-        mentions->setProperty("checked", false);
-        QVERIFY(!days->isEnabled());
-        auto *pane = days->parentItem();
-        while (pane && pane->metaObject()->indexOfSignal("saveRequested()") < 0) pane = pane->parentItem();
-        QVERIFY(pane);
-        QMetaObject::invokeMethod(pane, "saveRequested");
-        QTRY_VERIFY(!s.daemon.settings.slackMentions);
-        QCOMPARE(s.daemon.settings.slackMentionDays, quint64(0));
-        QVERIFY(!s.daemon.settings.slackSaved && s.daemon.settings.slackReactions);
+        QVERIFY(s.itemNamed("slackTriggerEmoji"));
+        QVERIFY(!s.itemNamed("slackMentions") && !s.itemNamed("slackSaved") && !s.itemNamed("slackReactions") && !s.itemNamed("slackMentionDays"));
+        QVERIFY(s.itemNamed("slackTriggerHelp")->property("text").toString().contains("React to a message with this emoji"));
+        s.shot("90-settings-slack");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -2126,7 +2250,30 @@ private slots:
         const auto first = s.controller.inbox()->get(0);
         QCOMPARE(s.controller.inboxItem(first.value("itemId").toString()).value("seen").toBool(), first.value("seen").toBool());
         QCOMPARE(s.server.countOf("inbox.mark_seen"), 0);
+        QCOMPARE(s.server.countOf("inbox.open"), 0);
         s.shot("87-inbox-first-chosen");
+        // Left on screen, it is read whole and so counts as seen.
+        QVERIFY(!first.value("seen").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(s.controller.inboxItem(first.value("itemId").toString()).value("seen").toBool(), 4000);
+        QCOMPARE(s.server.countOf("inbox.open"), 1);
+    }
+
+    void anItemNobodyCanSeeIsNotReadByItself_data()
+    {
+        QTest::addColumn<bool>("hidden");
+        QTest::newRow("another screen") << false;
+        QTest::newRow("window in the tray") << true;
+    }
+    void anItemNobodyCanSeeIsNotReadByItself()
+    {
+        QFETCH(bool, hidden);
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.settle(300);
+        if (hidden) s.window->hide();
+        else s.controller.openAgent("s3", "terminal");
+        s.settle(2200);
+        QCOMPARE(s.server.countOf("inbox.open"), 0);
     }
 
     void theThemeChoiceIsAppliedAtOnce()
@@ -3532,6 +3679,63 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void aFinishedTurnIsTealAndNotCountedUntilItAsks()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.setState("s2", SessionState::Running); // only finished turns are left: s1 and then s3
+        QJsonObject agentWorker = s.daemon.workers["s3"].at(0).toObject();
+        agentWorker["state"] = "waiting";
+        s.daemon.workers["s3"].replace(0, agentWorker);
+        s.daemon.finishTurn("s3", "All done.");
+        const QColor teal("#14B8A6"), orange("#F57400");
+        auto color = [&](const char *name, const char *property = "color") {
+            auto *item = s.itemNamed(name);
+            return item ? item->property(property).value<QColor>() : QColor();
+        };
+        auto entries = [&] { QStringList out; for (auto *a : s.window->tray()->contextMenu()->actions()) out << a->text(); return out; };
+        QTRY_VERIFY(shown(s, "askBar"));
+        QTRY_COMPARE(s.controller.waitingCount(), 0);
+        QCOMPARE(s.window->tray()->status(), KStatusNotifierItem::Active);
+        QCOMPARE(s.window->tray()->toolTipSubTitle(), QString("2 agent(s) finished, your turn"));
+        QVERIFY2(entries().contains("Finished, your turn: 2"), qPrintable(entries().join("|")));
+        QCOMPARE(::textOf(s, "askTitle"), QString("Finished, your turn"));
+        QCOMPARE(color("askEdge"), teal);
+        QCOMPARE(color("askMark"), teal);
+        QVERIFY(shown(s, "askCheck") && !shown(s, "askQuestionMark"));
+        QCOMPARE(color("headerChip"), teal);
+        QTRY_COMPARE(color("dot_s3"), teal);
+        QVERIFY(color("group_Waiting on me") == QColor("#0F766E") || color("group_Waiting on me") == QColor("#2DD4BF"));
+        s.shot("finished-bar");
+        click(s, "askBar");
+        QVERIFY(shown(s, "questionDropdown"));
+        QCOMPARE(color("dropEdge"), teal);
+        QCOMPARE(color("dropBottom"), teal);
+        QCOMPARE(color("answerSend", "fill"), teal);
+        s.shot("finished-dropdown");
+        click(s, "askBar");
+        s.controller.openAgent("s3", "workers");
+        QTRY_COMPARE(color("workerMark-main"), teal);
+
+        // It asks: counted and orange at once.
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_COMPARE(s.controller.waitingCount(), 1);
+        QCOMPARE(s.window->tray()->status(), KStatusNotifierItem::NeedsAttention);
+        QVERIFY2(entries().contains("Waiting on me: 1"), qPrintable(entries().join("|")));
+        QTRY_COMPARE(color("askEdge"), orange);
+        QCOMPARE(color("askMark"), orange);
+        QVERIFY(shown(s, "askQuestionMark") && !shown(s, "askCheck"));
+        QCOMPARE(color("headerChip"), orange);
+        QTRY_COMPARE(color("dot_s3"), orange);
+        QVERIFY(color("workerMark-main") != teal);
+        QVERIFY(color("group_Waiting on me") != QColor("#0F766E") && color("group_Waiting on me") != QColor("#2DD4BF"));
+        // And back.
+        s.daemon.finishTurn("s3", "Done again.");
+        QTRY_COMPARE(s.controller.waitingCount(), 0);
+        QTRY_COMPARE(color("askEdge"), teal);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void theWordsOnTheOrangeAreReadable()
     {
         Harness s;
@@ -3547,15 +3751,25 @@ private slots:
             return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
         };
         QQuickItem *item = s.itemNamed("askBar");
+        auto evaluate = [&](const QString &expression) {
+            QQmlExpression read(qmlContext(item), item, expression);
+            return read.evaluate().toString();
+        };
         for (const bool dark : {false, true}) {
-            QQmlExpression read(qmlContext(item), item, QString("JSON.stringify(Brand.ask(%1))").arg(dark ? "true" : "false"));
-            const auto colors = QJsonDocument::fromJson(read.evaluate().toString().toUtf8()).object();
-            QCOMPARE(colors.size(), 6);
-            for (const char *text : {"text", "quiet", "accent"})
-                for (const char *ground : {"fill", "box"})
-                    QVERIFY2(contrast(QColor(colors.value(text).toString()), QColor(colors.value(ground).toString())) >= 4.5,
-                             qPrintable(QString("%1 on %2, dark %3").arg(text, ground).arg(dark)));
+            for (const bool finished : {false, true}) {
+                const auto colors = QJsonDocument::fromJson(evaluate(QString("JSON.stringify(Brand.ask(%1, %2))")
+                                        .arg(dark ? "true" : "false", finished ? "true" : "false")).toUtf8()).object();
+                QCOMPARE(colors.size(), 6);
+                for (const char *text : {"text", "quiet", "accent"})
+                    for (const char *ground : {"fill", "box"})
+                        QVERIFY2(contrast(QColor(colors.value(text).toString()), QColor(colors.value(ground).toString())) >= 4.5,
+                                 qPrintable(QString("%1 on %2, dark %3, finished %4").arg(text, ground).arg(dark).arg(finished)));
+            }
+            // The group header's teal, on the sidebar's ground of either scheme.
+            const QColor ink(evaluate(QString("Brand.tealInk(%1)").arg(dark ? "true" : "false")));
+            QVERIFY2(contrast(ink, QColor(dark ? "#232629" : "#EFF0F1")) >= 4.5, qPrintable(ink.name()));
         }
+        QVERIFY(contrast(QColor(evaluate("Brand.carbon")), QColor(evaluate("Brand.teal"))) >= 4.5);
     }
 
     void picturesOfTheOrangeDropdown()
@@ -3596,6 +3810,409 @@ private slots:
             s.shot(QString(name) + (QByteArray(id) == "q-finished" ? "-open" : ""));
         }
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+    // ---- groups, pins and colours (docs/superpowers/specs/2026-12-23-answer-and-find-design.md, section 6) ----
+
+    void theSidebarGroupsByProjectAndShowsPinsAndColours()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.seedProjects();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "group_Pinned"));
+        QTRY_VERIFY(shown(s, "projectBar_s1"));
+        QVERIFY(shown(s, "group_Waiting on me"));
+        s.controller.setGroupBy("project");
+        QTRY_VERIFY(shown(s, "group_shop-api"));
+        QVERIFY(shown(s, "group_infra"));
+        QVERIFY(!shown(s, "group_Waiting on me"));
+        s.shot("sidebar-by-project");
+        click(s, "row_s3");
+        s.settle();
+        s.controller.setPinned("s3", true);
+        QTRY_COMPARE(s.controller.agents()->get(1).value("agentId").toString(), QString("s3"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+
+    // ---- the Questions page (docs/superpowers/specs/2026-12-23-answer-and-find-design.md, section 1) ----
+
+    static void openQuestions(Harness &s)
+    {
+        QMetaObject::invokeMethod(s.mainView(), "openQuestions");
+        QTRY_VERIFY(shown(s, "questionsPage"));
+        QTRY_VERIFY(s.itemNamed("questionsPage")->property("armed").toBool());
+    }
+    static void key(Harness &s, Qt::Key k, bool repeat = false)
+    {
+        QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier, QKeySequence(k).toString().toLower(), repeat);
+        QApplication::sendEvent(s.window->quickWidget(), &press);
+        s.settle(50);
+    }
+
+    void theQuestionsPageAnswersByKeyAndAHeldKeyNeverAnswersTheNext()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        QTRY_COMPARE(s.controller.questions()->count(), 0);
+        QVERIFY(!shown(s, "questionsRow"));
+        s.daemon.seedQuestions();
+        // Terminals run in this app for the two that are answered.
+        s.daemon.wantTerminal("q-command");
+        s.daemon.wantTerminal("q-edit");
+        for (const auto &session : std::as_const(s.daemon.sessions)) s.daemon.pushSession(session);
+        QTRY_VERIFY(s.window->terminalHost()->typable("q-command") != 0 && s.window->terminalHost()->typable("q-edit") != 0);
+        // The oldest first: ages of the demo grow with each agent.
+        for (const char *id : {"q-choice", "q-choices", "q-plan", "q-message", "q-long", "q-many", "q-failed", "q-elsewhere", "s2"})
+            s.daemon.setState(id, SessionState::Running);
+        QTRY_COMPARE(s.controller.questions()->count(), 2);
+        QTRY_VERIFY(shown(s, "questionsRow"));
+        openQuestions(s);
+        QCOMPARE(s.controller.questions()->current().value("agentId").toString(), QString("q-edit"));
+        QTRY_VERIFY(shown(s, "page_questionDetail"));
+        key(s, Qt::Key_Y);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        QTRY_COMPARE(s.controller.questions()->current().value("agentId").toString(), QString("q-command"));
+        // At once, and held: nothing is sent.
+        key(s, Qt::Key_Y);
+        key(s, Qt::Key_Y, true);
+        s.settle(600);
+        key(s, Qt::Key_Y, true);
+        QCOMPARE(s.daemon.answers.size(), 1);
+        key(s, Qt::Key_N);
+        QTRY_COMPARE(s.daemon.answers.size(), 2);
+        QVERIFY(s.daemon.answers[1].value("answer").toObject().contains("no"));
+        QTRY_VERIFY(shown(s, "noQuestions"));
+        // Finished turns: closed at first, and not counted.
+        QVERIFY(shown(s, "finishedToggle"));
+        QVERIFY(!shown(s, "finishedField_q-finished"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aQuestionThatEndsWhileItsAnswerIsTypedLeavesTheKeysOff()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_COMPARE(s.controller.questions()->count(), 1);
+        openQuestions(s);
+        key(s, Qt::Key_T);
+        QQuickItem *field = s.itemNamed("page_field");
+        QVERIFY(field->hasActiveFocus());
+        field->setProperty("text", "wait, ");
+        s.daemon.ask("s3", commandQuestion("p2", "rm -r build"));
+        QTRY_COMPARE(s.controller.questions()->card().value("detail").toString(), QString("rm -r build"));
+        s.settle(600);
+        QCOMPARE(field->property("text").toString(), QString()); // the next question has its own
+        key(s, Qt::Key_Y);
+        QVERIFY(s.daemon.answers.isEmpty());
+        key(s, Qt::Key_Escape);
+        key(s, Qt::Key_Y);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("p2"));
+    }
+
+    void aKeyThatSendsNothingDoesNotLetTheOwnersSentenceAnswerTheNextQuestion_data()
+    {
+        QTest::addColumn<int>("key");
+        QTest::addColumn<int>("modifiers");
+        QTest::addColumn<bool>("fails");
+        QTest::newRow("a digit on a permission") << int(Qt::Key_3) << int(Qt::NoModifier) << false;
+        QTest::newRow("Ctrl+Return with nothing to send") << int(Qt::Key_Return) << int(Qt::ControlModifier) << false;
+        QTest::newRow("an answer that failed") << int(Qt::Key_Y) << int(Qt::NoModifier) << true;
+    }
+    void aKeyThatSendsNothingDoesNotLetTheOwnersSentenceAnswerTheNextQuestion()
+    {
+        QFETCH(int, key);
+        QFETCH(int, modifiers);
+        QFETCH(bool, fails);
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_COMPARE(s.controller.questions()->count(), 1);
+        openQuestions(s);
+        if (fails) s.daemon.failingAnswers.insert("s3");
+        QKeyEvent press(QEvent::KeyPress, key, Qt::KeyboardModifiers(modifiers));
+        QApplication::sendEvent(s.window->quickWidget(), &press);
+        s.settle(400);
+        QVERIFY(s.daemon.answers.isEmpty());
+        TstQml::key(s, Qt::Key_T);
+        QQuickItem *field = s.itemNamed("page_field");
+        QVERIFY(field->hasActiveFocus());
+        field->setProperty("text", "wait, ");
+        s.daemon.failingAnswers.clear();
+        s.daemon.ask("s3", commandQuestion("p2", "rm -r build"));
+        QTRY_COMPARE(s.controller.questions()->card().value("detail").toString(), QString("rm -r build"));
+        s.settle(600);
+        TstQml::key(s, Qt::Key_Y);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+    }
+
+    /// Codex takes no key before its dialog shows: it is read from a terminal that is not on screen.
+    void theQuestionsPageTypesIntoATerminalThatIsNotShown()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        s.daemon.attachArgv = {"sh", "-c", QString("printf '  Would you like to run the following command?\\n\\n  $ ls -la\\n\\n  Press enter to confirm or esc to cancel\\n'; stty raw -echo; exec dd bs=1 count=1 of=%1").arg(typed)};
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        Session codex = s.daemon.sessions.value("s3");
+        codex.agent = AgentKind::Codex;
+        s.daemon.pushSession(codex);
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        Question q = commandQuestion();
+        q.dialog = "esc to cancel";
+        q.dialogCommand = "ls -la";
+        s.daemon.ask("s3", q);
+        QTRY_COMPARE(s.controller.questions()->count(), 1);
+        openQuestions(s);
+        QVERIFY(!s.window->terminalHost()->isVisible());
+        key(s, Qt::Key_Y);
+        s.settle(500);
+        QTRY_COMPARE_WITH_TIMEOUT(fileContent(typed), QByteArray("y"), 8000);
+    }
+
+
+    // ---- the jump field (section 5) ----
+
+    void ctrlShiftKJumpsFromTheTerminalAndEscapeGivesTheKeyboardBack()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("echo KEEP; stty raw -echo; exec dd bs=1 count=1 of=%1").arg(typed));
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        QVERIFY(terminal);
+        terminal->setFocus();
+        QTest::keyClick(terminal, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        auto *jump = s.window->quickWidget()->rootObject()->findChild<QObject *>("jumpField");
+        QVERIFY(jump);
+        QTRY_VERIFY(jump->property("opened").toBool());
+        QVERIFY2(s.window->terminalHost()->rows("s3").join('\n').contains("KEEP"), "Konsole cleared itself");
+        QQuickItem *field = s.itemNamed("jumpText");
+        QTRY_VERIFY(field->hasActiveFocus());
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!jump->property("opened").toBool());
+        QTRY_VERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_A);
+        QTRY_COMPARE(fileContent(typed), QByteArray("a"));
+
+        // Return takes the first entry that is not "New agent"; that one only when nothing else matches.
+        auto chosen = [&] {
+            QQuickItem *list = s.itemNamed("jumpList");
+            auto *item = qvariant_cast<QQuickItem *>(list->property("currentItem"));
+            if (!item) return QString();
+            const auto entry = item->property("modelData").toMap();
+            return entry.value("kind").toString();
+        };
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(field->hasActiveFocus());
+        field->setProperty("text", "refresh");
+        QTRY_COMPARE(chosen(), QString("refresh"));
+        field->setProperty("text", "qqzz");
+        QTRY_COMPARE(chosen(), QString("new"));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!jump->property("opened").toBool());
+
+        // Typed words and Return open what is first.
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(field->hasActiveFocus());
+        field->setProperty("text", "docdb migr");
+        QTRY_VERIFY(shown(s, "jump_agent_s1"));
+        QVERIFY2(shown(s, "jumpGroup_Agents") && shown(s, "jumpGroup_Do"), "the groups are not named");
+        s.shot("jump-search");
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        QTRY_COMPARE(s.controller.selectedAgentId(), QString("s1"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+
+    void anActionThatStaysOnTheScreenGivesTheTerminalTheKeyboardBack_data()
+    {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("Refresh Inbox") << "refresh" << "refresh";
+        QTest::newRow("the agent already open") << "cloudtrail" << "agent";
+    }
+    void anActionThatStaysOnTheScreenGivesTheTerminalTheKeyboardBack()
+    {
+        QFETCH(QString, typed);
+        QFETCH(QString, kind);
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        if (kind == "agent") typed = s.daemon.sessions.value("s3").name;
+        // With a panel open beside the terminal, nothing else gives the keyboard back.
+        s.controller.openAgent("s3", "info");
+        s.settle(400);
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        terminal->setFocus();
+        QTest::keyClick(terminal, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QQuickItem *field = s.itemNamed("jumpText");
+        QTRY_VERIFY(field->hasActiveFocus());
+        field->setProperty("text", typed);
+        auto current = [&] {
+            auto *item = qvariant_cast<QQuickItem *>(s.itemNamed("jumpList")->property("currentItem"));
+            return item ? item->property("modelData").toMap().value("kind").toString() : QString();
+        };
+        QTRY_COMPARE(current(), kind);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        s.settle(600);
+        QCOMPARE(s.controller.selectedAgentId(), QString("s3"));
+        QCOMPARE(s.controller.panel(), QString("info"));
+        QVERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+    }
+
+    void theJumpFieldOpenedAgainAtOnceKeepsTheKeyboard()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        auto *jump = s.window->quickWidget()->rootObject()->findChild<QObject *>("jumpField");
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        terminal->setFocus();
+        QTest::keyClick(terminal, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(jump->property("opened").toBool());
+        // Opened again the moment it closed, before the keyboard is back at the terminal.
+        QObject once;
+        bool again = false, taken = false;
+        connect(&s.controller, &AppController::jumpFinished, &once, [&] { if (!again) { again = true; s.controller.requestJump(); } }, Qt::QueuedConnection);
+        // Not even for a moment while the field is coming back: what is typed then would reach the agent.
+        connect(qApp, &QApplication::focusChanged, &once, [&](QWidget *, QWidget *now) {
+            if (again && now && s.window->terminalHost()->isAncestorOf(now)) taken = true;
+        });
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(again);
+        QTRY_VERIFY(jump->property("opened").toBool());
+        s.settle(300);
+        QVERIFY(!taken);
+        QVERIFY(s.itemNamed("jumpText")->hasActiveFocus());
+        // No more reopening.
+        s.controller.disconnect(&once);
+        qApp->disconnect(&once);
+        // Closed for good, it still knows where the keyboard was.
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!jump->property("opened").toBool());
+        QTRY_VERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+    }
+
+    // ---- answering from the notification (section 2) ----
+
+    void aNotificationAnswersOnlyTheQuestionItShowedAndGoesWhenItEnds()
+    {
+        QList<KNotification *> closed; // kept alive: a button can be pressed while its notification goes
+        Harness s;
+        s.window->setNotificationSender([](KNotification *) {}, [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        auto ask = [&](const Question &q) {
+            const int before = s.window->shownNotifications();
+            s.daemon.ask("s3", q);
+            s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", q.title, "s3", q.id);
+            QTRY_COMPARE(s.window->shownNotifications(), before + 1);
+        };
+        ask(commandQuestion());
+        const auto first = s.window->noticeButtons("s3");
+        QCOMPARE(first.size(), 2);
+        QCOMPARE(first[0]->label(), QString("Yes"));
+        QVERIFY(s.window->noticeReply("s3"));
+        KNotification *stays = s.window->lastNotification();
+        s.settle(5600);
+        QVERIFY2(!closed.contains(stays), "a notification with a question went after five seconds");
+
+        // Another question takes its place: the old one is withdrawn, and its button sends nothing.
+        s.daemon.ask("s3", commandQuestion("p2", "rm -r build"));
+        QTRY_VERIFY(closed.contains(stays));
+        const int before = s.window->shownNotifications();
+        QVERIFY(first[0]);
+        emit first[0]->activated();
+        QCOMPARE(s.window->shownNotifications(), before + 1);
+        QCOMPARE(s.window->lastNotification()->text(), QString("That question is already answered."));
+        QVERIFY(s.daemon.answers.isEmpty());
+
+        ask(commandQuestion("p3", "make"));
+        emit s.window->noticeButtons("s3").value(0)->activated();
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("p3"));
+
+        ask(messageQuestion());
+        QVERIFY(s.window->noticeButtons("s3").isEmpty());
+        emit s.window->noticeReply("s3")->replied("not today");
+        QTRY_COMPARE(s.daemon.answers.size(), 2);
+        QCOMPARE(s.daemon.answers[1].value("answer").toObject().value("text").toString(), QString("not today"));
+
+        // A reply for a question that ended meanwhile is kept as a draft of the agent, and said.
+        ask(messageQuestion());
+        QPointer<KNotificationReplyAction> late = s.window->noticeReply("s3");
+        s.daemon.ask("s3", commandQuestion("p4", "make test"));
+        QTRY_COMPARE(s.controller.question()->cardOf("s3").value("detail").toString(), QString("make test"));
+        QVERIFY(late);
+        emit late->replied("use the other account");
+        QCOMPARE(s.daemon.answers.size(), 2);
+        QCOMPARE(s.controller.question()->draft("s3", "finished").text, QString("use the other account"));
+        QCOMPARE(s.controller.question()->draft("s3", "p4").text, QString()); // never under another question
+        const QString said = s.window->lastNotification()->text();
+        QVERIFY2(said.contains("That question is already answered.") && said.contains("use the other account"), qPrintable(said));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void quittingTakesTheQuestionNotificationsAway_data()
+    {
+        QTest::addColumn<bool>("sessionEnds");
+        QTest::newRow("Quit") << false;
+        QTest::newRow("the desktop ends the session") << true;
+    }
+    void quittingTakesTheQuestionNotificationsAway()
+    {
+        QFETCH(bool, sessionEnds);
+        QList<KNotification *> closed;
+        Harness s;
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setNotificationSender([](KNotification *) {}, [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        s.daemon.ask("s3", commandQuestion());
+        s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", "Wants to run a command", "s3", "p1");
+        QTRY_COMPARE(s.window->shownNotifications(), 1);
+        KNotification *stays = s.window->lastNotification();
+        QVERIFY(closed.isEmpty());
+        if (sessionEnds) {
+            s.window->setSessionEnding([] { return true; });
+            s.window->close();
+        } else {
+            s.window->requestQuit();
+            QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+            QVERIFY(closed.isEmpty()); // not before it is decided
+            QMetaObject::invokeMethod(s.itemNamed("quitConfirm"), "clicked");
+            QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
+        }
+        QVERIFY(closed.contains(stays));
+    }
+
+
+    void newAgentFromTheJumpFieldKeepsWhatWasTyped()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QMetaObject::invokeMethod(s.mainView(), "jumpTo", Q_ARG(QVariant, QVariant(QVariantMap{{"kind", "new"}, {"id", "rotate the certificates"}})));
+        s.settle(600);
+        QCOMPARE(s.itemNamed("promptField")->property("text").toString(), QString("rotate the certificates"));
+        s.closeSheets();
+        // And what is typed while the sheet slides in.
+        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, QVariant()));
+        s.itemNamed("promptField")->setProperty("text", "typed early, while it was still sliding in");
+        s.settle(600);
+        QCOMPARE(s.itemNamed("promptField")->property("text").toString(), QString("typed early, while it was still sliding in"));
+        QTRY_VERIFY(s.server.countOf("workspace.suggest") > 0); // and it is asked about
     }
 };
 

@@ -74,6 +74,7 @@ pub fn poll_failure(service: &str, error: &IntakeError) -> PollFailure {
             reason,
         } => PollFailure::Query(reason.clone()),
         IntakeError::Transport(_) => cannot(""),
+        IntakeError::Unavailable { .. } => PollFailure::Unreachable(error.to_string()),
         IntakeError::BadResponse { .. } => cannot("its answer was not understood"),
         IntakeError::Status { status, .. } | IntakeError::Refused { status, .. }
             if *status >= 500 || (service == "Jira" && *status == 404) =>
@@ -313,9 +314,10 @@ pub async fn slack(client: &dyn HttpClient, token: &Token) -> Result<Identity, C
     if token.expose().starts_with("xoxb-") {
         return Err(CheckError::Refused {
             field: Field::Token,
-            reason: "This is a bot token, which cannot search. Copy the User OAuth Token \
+            reason:
+                "This is a bot token, which cannot list your reactions. Copy the User OAuth Token \
                      (it starts with xoxp-)."
-                .into(),
+                    .into(),
         });
     }
     let url = format!("{}/auth.test", crate::slack::DEFAULT_API_BASE);
@@ -346,5 +348,22 @@ pub async fn slack(client: &dyn HttpClient, token: &Token) -> Result<Identity, C
             "Slack",
             &answered(response.status),
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_503_counts_as_a_service_that_cannot_be_reached_in_its_own_words() {
+        let down = IntakeError::Unavailable {
+            service: "jira",
+            reason: None,
+        };
+        assert_eq!(
+            poll_failure("Jira", &down),
+            PollFailure::Unreachable("Jira does not answer right now".into())
+        );
     }
 }

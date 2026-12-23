@@ -134,6 +134,15 @@ extension CoreClient {
     }
     public func continueSession(_ id: String) async throws -> Session { try await call("sessions.continue", params: idParams(id)) }
 
+    public func listProjects() async throws -> [Project] { try await lossyList("projects.list") }
+    public func setProjectColor(_ path: String, _ color: ProjectColor?) async throws -> [Project] {
+        var p: [String: JSONValue] = ["path": .string(path)]
+        if let color { p["color"] = .string(color.rawValue) }
+        return try await call("projects.set_color", params: .object(p))
+    }
+    public func pinSession(_ id: String, _ pinned: Bool) async throws -> Session {
+        try await call("sessions.pin", params: idParams(id, ["pinned": .bool(pinned)]))
+    }
     public func listSessions() async throws -> [Session] { try await lossyList("sessions.list") }
     public func getSession(_ id: String) async throws -> Session { try await call("sessions.get", params: idParams(id)) }
     public func createSession(_ request: CreateSession) async throws -> Session {
@@ -167,6 +176,10 @@ extension CoreClient {
     }
     public func refreshInbox() async throws -> [String] { (try await call("inbox.refresh") as InboxRefreshResult).errors }
     public func markSeen(_ id: String) async throws -> SourceItem { try await call("inbox.mark_seen", params: idParams(id)) }
+    /// Marks it seen and reads it whole from its source. A Core without the method answers "method not found".
+    public func openItem(_ id: String) async throws -> OpenedItem { try await call("inbox.open", params: idParams(id)) }
+    /// Slack: reads the conversation again and has it summarized again. Answers at once.
+    public func digestItem(_ id: String) async throws -> SourceItem { try await call("inbox.digest", params: idParams(id)) }
     public func dismissItem(_ id: String) async throws -> SourceItem { try await call("inbox.dismiss", params: idParams(id)) }
     /// How many of them were not dismissed before. Unknown ids are skipped by Core.
     public func dismissItems(_ ids: [String]) async throws -> Int {

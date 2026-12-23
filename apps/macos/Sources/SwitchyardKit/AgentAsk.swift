@@ -1,6 +1,6 @@
 import Foundation
 
-/// What the orange bar says about a waiting agent, and what its dropdown shows.
+/// What the bar says about a waiting agent, and what its dropdown shows.
 public struct AgentAsk: Equatable, Sendable {
     public enum Kind: Equatable, Sendable { case permission, choice, plan, message, finished, terminal, unknown }
     /// New for every question; "finished" and "terminal" when Core has no question.
@@ -18,6 +18,17 @@ public struct AgentAsk: Equatable, Sendable {
     public var asker: String?
     /// "1 of 3".
     public var place: String?
+
+    /// The title, and in one line what it is about.
+    public var summary: String {
+        func firstLine(_ text: String) -> String {
+            let lines = text.split(whereSeparator: \.isNewline)
+            return lines.first.map(String.init) ?? text
+        }
+        if kind == .choice, let question = questions.first { return firstLine(question.question) }
+        if kind == .permission, let detail { return "\(title): \(firstLine(detail))" }
+        return title
+    }
 
     /// nil when the agent does not wait for an answer (it works, or was interrupted).
     public static func of(_ session: Session, lastMessage: String? = nil) -> AgentAsk? {
@@ -67,6 +78,11 @@ public struct AgentAsk: Equatable, Sendable {
         case .permission, .plan: words(for: session)
         }
     }
+}
+
+extension Session {
+    /// The agent finished its turn and asks nothing: listed with the waiting ones, neither counted nor orange.
+    public var isFinishedTurn: Bool { state == .waitingOnMe && waitingReason == .question && question == nil }
 }
 
 /// What the owner typed and picked for one question and has not sent.

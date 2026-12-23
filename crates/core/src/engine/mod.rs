@@ -4,6 +4,7 @@
 mod admin;
 mod connectors;
 mod creds;
+mod digest;
 mod ext;
 mod hooks;
 mod inbox;
@@ -12,6 +13,7 @@ mod monitor;
 mod oldtmux;
 mod procs;
 mod programs;
+mod projects;
 mod questions;
 mod remove;
 pub(crate) mod runs;
@@ -114,6 +116,7 @@ pub struct Engine {
     questions: questions::Questions,
     /// What each connector's service last said.
     connectors: connectors::Connectors,
+    project_colors: projects::ProjectColors,
     /// Serialises read-modify-write of the settings.
     settings_lock: Mutex<()>,
     /// Serialises read-modify-write of session rows.
@@ -127,6 +130,8 @@ pub struct Engine {
     workers: Arc<WorkerCache>,
     /// The memory and private folders of `workspace.suggest`.
     suggest: suggest::Suggester,
+    /// The summaries of marked Slack conversations.
+    digests: digest::Digests,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -145,11 +150,14 @@ impl Engine {
         ));
         let machine = machine::MachineState::new(cfg.machine_interval, cfg.docker.clone());
         let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
+        let digests = digest::Digests::new(cfg.data_dir.join("digest"));
         let connectors = connectors::Connectors::load(&cfg.data_dir);
+        let project_colors = projects::ProjectColors::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
             suggest,
+            digests,
             workers: Arc::default(),
             cfg,
             store,
@@ -171,6 +179,7 @@ impl Engine {
             questions: Default::default(),
             session_lock: Mutex::new(()),
             connectors,
+            project_colors,
             settings_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
@@ -217,6 +226,7 @@ impl Engine {
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         self.seed().map_err(store_err)?;
         self.suggest.clear_leftovers();
+        self.digests.clear_leftovers();
         if let Some(links) = self.links.get() {
             for host in self.store.list_hosts().map_err(store_err)? {
                 links.set_programs(&host);
@@ -236,6 +246,8 @@ impl Engine {
         tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
+        // A summary that the last stop cut off.
+        self.summarize_waiting();
         Ok(())
     }
 
@@ -268,9 +280,19 @@ impl Engine {
             .ok_or_else(|| not_found("session"))
     }
 
-    pub(crate) fn emit_session(&self, session: &Session) {
-        let session = self.shown(session.clone());
-        self.bus.publish(&Event::SessionChanged(session));
+    /// Tells the apps about a session, and the owner about a question it waits with that was
+    /// not announced yet. Gives the session as it was told.
+    pub(crate) fn emit_session(&self, session: &Session) -> Session {
+        let shown = self.shown(session.clone());
+        self.bus.publish(&Event::SessionChanged(shown.clone()));
+        if shown.state == SessionState::WaitingOnMe {
+            if let Some(question) = &shown.question {
+                if self.questions.first_notice(&shown.id, &question.id) {
+                    self.publish_waiting(&shown, None);
+                }
+            }
+        }
+        shown
     }
 
     /// Read-modify-write of a session row, then publish. `change` returns false for "no change".
@@ -294,9 +316,10 @@ impl Engine {
         let waited = session.state == SessionState::WaitingOnMe;
         if change(&mut session) {
             self.store.upsert_session(&session).map_err(store_err)?;
-            self.emit_session(&session);
-            if session.state == SessionState::WaitingOnMe && !waited {
-                self.publish_waiting(&session, question);
+            let shown = self.emit_session(&session);
+            // With a question, `emit_session` has said what has to be said.
+            if session.state == SessionState::WaitingOnMe && !waited && shown.question.is_none() {
+                self.publish_waiting(&shown, question);
             }
         }
         Ok(session)
@@ -360,6 +383,9 @@ impl Api for Engine {
             Call::SessionsList => self.sessions_list(),
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
+            Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
+            Call::ProjectsList => self.projects_list(),
+            Call::ProjectsSetColor(p) => self.projects_set_color(&p.path, p.color),
             Call::HookAnswer(p) => self.hook_answer(p).await,
             Call::SessionsCreate(req) => self.sessions_create(req).await,
             Call::SessionsAttachCommand(p) => self.sessions_attach_command(&p.id),
@@ -401,6 +427,8 @@ impl Api for Engine {
             Call::CredsGit(p) => self.creds_git(p).await,
             Call::InboxList(p) => self.inbox_list(p.include_dismissed.unwrap_or(false)),
             Call::InboxRefresh => self.inbox_refresh().await,
+            Call::InboxDigest(p) => self.inbox_digest(&p.id),
+            Call::InboxOpen(p) => self.inbox_open(&p.id).await,
             Call::InboxMarkSeen(p) => self.inbox_flags(&p.id, Some(true), None),
             Call::InboxDismiss(p) => self.inbox_flags(&p.id, None, Some(true)),
             Call::InboxDismissMany(p) => self.inbox_dismiss_many(&p.ids),
@@ -477,6 +505,7 @@ impl Api for Engine {
 
     async fn shutdown(&self) {
         self.suggest.stop();
+        self.digests.stop();
         self.stop_background();
     }
 }

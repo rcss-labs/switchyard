@@ -2,7 +2,7 @@ mod common;
 use app_core::api_types::Credential;
 use app_core::api_types::CONNECTOR_NAMES;
 use app_core::controller::Change;
-use app_core::state::{AppState, Area, Connectors, Programs};
+use app_core::state::{Area, Connectors, Programs};
 use app_core::testing::{sample_data, FakeData};
 use app_core::viewmodel::{dismissable_ids, filter_inbox, InboxFilter};
 use app_core::{RpcError, Secret};
@@ -75,6 +75,7 @@ fn pushed_session_events_reach_the_state_and_notices_reach_the_listener() {
         body: "The agent is done".into(),
         session_id: Some(session.id.clone()),
         connector: None,
+        question_id: None,
     });
     let notice = loop {
         match changes
@@ -86,6 +87,47 @@ fn pushed_session_events_reach_the_state_and_notices_reach_the_listener() {
         }
     };
     assert_eq!(notice.session_id, Some(session.id));
+}
+
+#[test]
+fn a_notice_of_a_question_comes_after_the_session_that_shows_it() {
+    let mut data = sample_data();
+    app_core::testing::enable_questions(&mut data);
+    let r = rig(data);
+    let changes = collect_changes(&r.controller);
+    start_and_load(&r);
+    // Core's notice is here before its change of the session.
+    let question = {
+        let mut data = r.core.data();
+        let session = data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == "q-command")
+            .unwrap();
+        let question = session.question.as_mut().unwrap();
+        question.id = "the-next-one".into();
+        question.id.clone()
+    };
+    r.core.push_event(&Event::Notice {
+        kind: NoticeKind::WaitingOnYou,
+        title: "Agent".into(),
+        body: "Wants to run a command".into(),
+        session_id: Some("q-command".into()),
+        connector: None,
+        question_id: Some(question.clone()),
+    });
+    let notice = loop {
+        match changes
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("a change")
+        {
+            Change::Notice(n) => break n,
+            Change::State | Change::TerminalWanted(_) => continue,
+        }
+    };
+    assert_eq!(notice.question_id.as_ref(), Some(&question));
+    let shown = r.controller.snapshot().agents["q-command"].clone();
+    assert_eq!(shown.question.unwrap().id, question);
 }
 
 #[test]
@@ -653,7 +695,7 @@ fn dismiss_all_sends_exactly_the_shown_ids() {
     let shown = filter_inbox(&state.inbox, &filter, "");
     assert!(shown.iter().any(|i| i.dismissed), "one of them is already");
     let ids = dismissable_ids(&shown);
-    assert_eq!(ids, ["item-gh-218", "item-gh-240"]);
+    assert_eq!(ids, ["item-gh-218", "item-gh-240", "item-gh-231"]);
 
     // It arrives while the question is open.
     let mut late = shown[0].clone();
@@ -666,29 +708,16 @@ fn dismiss_all_sends_exactly_the_shown_ids() {
     })
     .unwrap();
 
-    assert_eq!(answer, json!({"dismissed": 2}));
+    assert_eq!(answer, json!({"dismissed": 3}));
     let sent = r.core.last_params("inbox.dismiss_many").unwrap();
-    assert_eq!(sent, json!({"ids": ["item-gh-218", "item-gh-240"]}));
+    assert_eq!(
+        sent,
+        json!({"ids": ["item-gh-218", "item-gh-240", "item-gh-231"]})
+    );
     wait_for_state(&r.controller, "dismissed, the late one not", |s| {
         let dismissed = |id: &str| s.inbox.iter().find(|i| i.id == id).map(|i| i.dismissed);
         dismissed("item-gh-240") == Some(true) && dismissed("item-gh-late") == Some(false)
     });
-}
-
-#[test]
-fn a_changed_slack_setting_is_followed_by_the_inbox_at_once() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    let listed = |s: &AppState| s.inbox.iter().any(|i| i.id == "item-sl-1");
-    assert!(listed(&r.controller.snapshot()));
-    let mut settings = r.controller.snapshot().settings.unwrap();
-    settings.slack_saved = false;
-    blocking::<Settings>(|d| {
-        r.controller
-            .request(method::SETTINGS_SAVE, json!({"settings": settings}), d)
-    })
-    .unwrap();
-    wait_for_state(&r.controller, "saved item gone", |s| !listed(s));
 }
 
 fn credential(name: &str) -> Credential {

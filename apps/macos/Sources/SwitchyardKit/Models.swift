@@ -158,6 +158,13 @@ public struct TokenUsage: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+public extension SourceItem {
+    /// The ticket or pull request number. A Slack message has only ids that nobody reads.
+    var number: String? { source == .slack ? nil : externalId }
+
+    func numberedTitle(separator: String) -> String { number.map { $0 + separator + title } ?? title }
+}
+
 public struct SourceItem: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var id: String
     public var source: SourceKind
@@ -171,18 +178,21 @@ public struct SourceItem: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var changes: [String] = []
     public var sessionId: String?
     public var updatedAt: Date
+    /// The item laid out as at its source; nil until Core read it whole.
+    public var detail: ItemDetail?
 
     public init(id: String, source: SourceKind, externalId: String, url: String, title: String, body: String,
                 status: String, seen: Bool = false, dismissed: Bool = false, changes: [String] = [],
-                sessionId: String? = nil, updatedAt: Date = Date()) {
+                sessionId: String? = nil, updatedAt: Date = Date(), detail: ItemDetail? = nil) {
         self.id = id; self.source = source; self.externalId = externalId; self.url = url; self.title = title
         self.body = body; self.status = status; self.seen = seen; self.dismissed = dismissed
         self.changes = changes; self.sessionId = sessionId; self.updatedAt = updatedAt
+        self.detail = detail
     }
 
     enum CodingKeys: String, CodingKey {
         case id, source, externalId = "external_id", url, title, body, status, seen, dismissed
-        case changes, sessionId = "session_id", updatedAt = "updated_at"
+        case changes, sessionId = "session_id", updatedAt = "updated_at", detail
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -198,6 +208,8 @@ public struct SourceItem: Codable, Sendable, Equatable, Hashable, Identifiable {
         changes = try c.decodeIfPresent([String].self, forKey: .changes) ?? []
         sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
         updatedAt = try c.decode(Date.self, forKey: .updatedAt)
+        // A layout this app cannot read does not take the item out of the list.
+        detail = (try? c.decodeIfPresent(ItemDetail.self, forKey: .detail)) ?? nil
     }
 }
 
@@ -239,6 +251,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var otherAgents: [String] = []
     /// The oldest open question; nil when none, and from an older Core.
     public var question: Question?
+    /// The owner keeps it on top of the list. False from an older Core.
+    public var pinned = false
 
     public init(id: String, name: String, sourceItemId: String? = nil, agent: AgentKind = .claude,
                 host: String = localHostName, workspaceKind: WorkspaceKind = .worktree, path: String = "",
@@ -265,7 +279,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case prUrl = "pr_url", createdAt = "created_at", endedAt = "ended_at", usage
         case failureReason = "failure_reason", usesLfs = "uses_lfs", remoteControl = "remote_control"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
-        case otherAgents = "other_agents", question
+        case otherAgents = "other_agents", question, pinned
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -288,6 +302,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         try c.encodeIfPresent(lastEventAt, forKey: .lastEventAt)
         if !otherAgents.isEmpty { try c.encode(otherAgents, forKey: .otherAgents) }
         try c.encodeIfPresent(question, forKey: .question)
+        if pinned { try c.encode(pinned, forKey: .pinned) }
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -317,7 +332,21 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         lastEventAt = (try? c.decodeIfPresent(Date.self, forKey: .lastEventAt)) ?? nil
         otherAgents = (try? c.decodeIfPresent([String].self, forKey: .otherAgents)) ?? []
         question = (try? c.decodeIfPresent(Question.self, forKey: .question)) ?? nil
+        pinned = (try? c.decodeIfPresent(Bool.self, forKey: .pinned)) ?? false
     }
+}
+
+/// The colours a project can have: none of them is the orange, teal or red that say a state.
+public enum ProjectColor: String, Codable, Sendable, CaseIterable, Identifiable {
+    case blue, purple, pink, yellow, green, brown, indigo, grey
+    public var id: String { rawValue }
+}
+
+public struct Project: Codable, Sendable, Equatable {
+    /// The agents' `repo_path`; "" is Scratch.
+    public var path: String
+    public var color: ProjectColor?
+    public init(path: String, color: ProjectColor? = nil) { self.path = path; self.color = color }
 }
 
 public struct CredentialBinding: Codable, Sendable, Equatable, Hashable, Identifiable {
@@ -417,6 +446,13 @@ public struct AgentHost: Codable, Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
+public extension AgentHost {
+    /// Where an agent can run. Core lists the other computers only, so this one is added.
+    static func choices(_ hosts: [AgentHost]) -> [String] { [localHostName] + hosts.map(\.name).filter { $0 != localHostName } }
+
+    static func label(_ name: String) -> String { name == localHostName ? "This Mac" : name }
+}
+
 public struct RepoConfig: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var path: String
     public var defaultBaseBranch: String
@@ -486,16 +522,6 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var jiraEmail = ""
     public var jiraJql = "assignee = currentUser() AND statusCategory != Done"
     public var slackTriggerEmoji = "robot_face"
-    /// 0 means no limit.
-    public var slackMentionDays: UInt32 = 7
-    public var slackMentions = true
-    public var slackSaved = true
-    public var slackReactions = true
-    /// The number field's text: digits only, never above 365.
-    public var slackMentionDaysText: String {
-        get { String(slackMentionDays) }
-        set { slackMentionDays = min(UInt32(newValue.filter { $0.isASCII && $0.isNumber }.prefix(9)) ?? 0, 365) }
-    }
     public var enabledSources: [SourceKind] = []
     public var defaultAgent: AgentKind = .claude
     public var scratchRoot = "~/switchyard/scratch"
@@ -515,7 +541,6 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
         case jiraJql = "jira_jql", slackTriggerEmoji = "slack_trigger_emoji", enabledSources = "enabled_sources"
-        case slackMentionDays = "slack_mention_days", slackMentions = "slack_mentions", slackSaved = "slack_saved", slackReactions = "slack_reactions"
         case defaultAgent = "default_agent"
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
         case obsidianExportDir = "obsidian_export_dir", checkForUpdates = "check_for_updates"
@@ -530,10 +555,6 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         jiraEmail = try c.decodeIfPresent(String.self, forKey: .jiraEmail) ?? def.jiraEmail
         jiraJql = try c.decodeIfPresent(String.self, forKey: .jiraJql) ?? def.jiraJql
         slackTriggerEmoji = try c.decodeIfPresent(String.self, forKey: .slackTriggerEmoji) ?? def.slackTriggerEmoji
-        slackMentionDays = try c.decodeIfPresent(UInt32.self, forKey: .slackMentionDays) ?? def.slackMentionDays
-        slackMentions = try c.decodeIfPresent(Bool.self, forKey: .slackMentions) ?? def.slackMentions
-        slackSaved = try c.decodeIfPresent(Bool.self, forKey: .slackSaved) ?? def.slackSaved
-        slackReactions = try c.decodeIfPresent(Bool.self, forKey: .slackReactions) ?? def.slackReactions
         enabledSources = try c.decodeIfPresent([SourceKind].self, forKey: .enabledSources) ?? def.enabledSources
         defaultAgent = try c.decodeIfPresent(AgentKind.self, forKey: .defaultAgent) ?? def.defaultAgent
         scratchRoot = try c.decodeIfPresent(String.self, forKey: .scratchRoot) ?? def.scratchRoot
@@ -674,12 +695,13 @@ public struct RemoveSessionsResult: Codable, Sendable, Equatable {
 
 public enum Event: Codable, Sendable, Equatable {
     case sessionChanged(Session)
+    case projectsChanged
     case sessionRemoved(id: String)
     case inboxChanged(unseen: UInt32)
     case hostChanged(AgentHost)
     /// Skills, plugins or marketplaces changed; clients re-list.
     case extensionsChanged
-    case notice(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String? = nil)
+    case notice(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String? = nil, questionId: String? = nil)
     /// The updater found a release, made progress, or failed.
     case updateChanged(UpdateStatus)
     /// A connector's state, account or settings changed; clients re-list.
@@ -692,8 +714,8 @@ public enum Event: Codable, Sendable, Equatable {
     struct NoticeSession: Codable { var sessionId: String; enum CodingKeys: String, CodingKey { case sessionId = "session_id" } }
     struct InboxData: Codable { var unseen: UInt32 }
     struct NoticeData: Codable {
-        var kind: NoticeKind; var title: String; var body: String; var sessionId: String?; var connector: String?
-        enum CodingKeys: String, CodingKey { case kind, title, body, sessionId = "session_id", connector }
+        var kind: NoticeKind; var title: String; var body: String; var sessionId: String?; var connector: String?; var questionId: String?
+        enum CodingKeys: String, CodingKey { case kind, title, body, sessionId = "session_id", connector, questionId = "question_id" }
     }
 
     public init(from decoder: Decoder) throws {
@@ -705,12 +727,13 @@ public enum Event: Codable, Sendable, Equatable {
         case "inbox_changed": self = .inboxChanged(unseen: try c.decode(InboxData.self, forKey: .data).unseen)
         case "host_changed": self = .hostChanged(try c.decode(AgentHost.self, forKey: .data))
         case "extensions_changed": self = .extensionsChanged
+        case "projects_changed": self = .projectsChanged
         case "connectors_changed": self = .connectorsChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
         case "update_changed": self = .updateChanged(try c.decode(UpdateStatus.self, forKey: .data))
         case "notice":
             let n = try c.decode(NoticeData.self, forKey: .data)
-            self = .notice(kind: n.kind, title: n.title, body: n.body, sessionId: n.sessionId, connector: n.connector)
+            self = .notice(kind: n.kind, title: n.title, body: n.body, sessionId: n.sessionId, connector: n.connector, questionId: n.questionId)
         default:
             throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "Unknown event \(type)")
         }
@@ -723,13 +746,14 @@ public enum Event: Codable, Sendable, Equatable {
         case .sessionRemoved(let id): try c.encode("session_removed", forKey: .type); try c.encode(RemovedData(id: id), forKey: .data)
         case .inboxChanged(let n): try c.encode("inbox_changed", forKey: .type); try c.encode(InboxData(unseen: n), forKey: .data)
         case .hostChanged(let h): try c.encode("host_changed", forKey: .type); try c.encode(h, forKey: .data)
+        case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .terminalWanted(let id): try c.encode("terminal_wanted", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .updateChanged(let u): try c.encode("update_changed", forKey: .type); try c.encode(u, forKey: .data)
-        case .notice(let kind, let title, let body, let sid, let connector):
+        case .notice(let kind, let title, let body, let sid, let connector, let questionId):
             try c.encode("notice", forKey: .type)
-            try c.encode(NoticeData(kind: kind, title: title, body: body, sessionId: sid, connector: connector), forKey: .data)
+            try c.encode(NoticeData(kind: kind, title: title, body: body, sessionId: sid, connector: connector, questionId: questionId), forKey: .data)
         }
     }
 }

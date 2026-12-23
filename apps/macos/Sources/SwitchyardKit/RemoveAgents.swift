@@ -89,9 +89,7 @@ extension AppStore {
     }
 
     /// Sessions in the order the sidebar lists them, ignoring the search.
-    private var sidebarOrder: [String] {
-        AgentGroup.allCases.flatMap { group in sessions.filter { AgentGroup($0.state) == group }.map(\.id) }
-    }
+    private var sidebarOrder: [String] { sections(of: sessions).flatMap { $0.agents.map(\.id) } }
 
     /// Takes the agents out of the list. If the selected one is among them, the next one below is
     /// selected, else the one above, else the inbox. Core's event and its answer both come here, in either order.

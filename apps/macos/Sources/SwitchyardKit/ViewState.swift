@@ -20,6 +20,8 @@ public struct ViewState: Codable, Equatable, Sendable {
     public var usageSortAscending: Bool?
     public var machinePeriod: String?
     public var toolsSection: String?
+    public var recentAgents: [String]?
+    public var agentGrouping: String?
     public init() {}
 }
 

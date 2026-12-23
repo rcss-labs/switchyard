@@ -92,6 +92,7 @@ std::optional<SourceItem> SourceItem::fromJson(const QJsonObject &o)
     s.changes = strings(o, "changes");
     s.sessionId = str(o, "session_id");
     s.updatedAt = parseTime(o.value("updated_at"));
+    s.detail = o.value("detail").toObject();
     return s;
 }
 QJsonObject SourceItem::toJson() const
@@ -101,6 +102,7 @@ QJsonObject SourceItem::toJson() const
                   {"changes", toArray(changes)}};
     o.insert("session_id", sessionId.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(sessionId));
     putTime(o, "updated_at", updatedAt);
+    if (!detail.isEmpty()) o.insert("detail", detail);
     return o;
 }
 
@@ -182,6 +184,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.lastMessage = str(o, "last_message");
     s.lastEventAt = parseTime(o.value("last_event_at"));
     s.otherAgents = stringList(o, "other_agents");
+    s.pinned = flag(o, "pinned", false);
     if (const auto q = o.value("question"); q.isObject()) s.question = Question::fromJson(q.toObject());
     return s;
 }
@@ -207,6 +210,7 @@ QJsonObject Session::toJson() const
     putTime(o, "last_event_at", lastEventAt);
     if (!otherAgents.isEmpty()) o.insert("other_agents", QJsonArray::fromStringList(otherAgents));
     if (question) o.insert("question", question->toJson());
+    if (pinned) o.insert("pinned", true);
     return o;
 }
 
@@ -329,10 +333,6 @@ Settings Settings::fromJson(const QJsonObject &o)
     text("jira_email", s.jiraEmail);
     text("jira_jql", s.jiraJql);
     text("slack_trigger_emoji", s.slackTriggerEmoji);
-    s.slackMentionDays = u64(o, "slack_mention_days", s.slackMentionDays);
-    s.slackMentions = flag(o, "slack_mentions", s.slackMentions);
-    s.slackSaved = flag(o, "slack_saved", s.slackSaved);
-    s.slackReactions = flag(o, "slack_reactions", s.slackReactions);
     for (const auto &v : o.value("enabled_sources").toArray())
         if (const auto k = fromWire<SourceKind>(v.toString())) s.enabledSources << *k;
     s.defaultAgent = enumField(o, "default_agent", s.defaultAgent);
@@ -353,8 +353,6 @@ QJsonObject Settings::toJson() const
     QJsonObject out = received;
     const QJsonObject known{{"poll_interval_seconds", double(pollIntervalSeconds)}, {"jira_base_url", jiraBaseUrl},
             {"jira_email", jiraEmail}, {"jira_jql", jiraJql}, {"slack_trigger_emoji", slackTriggerEmoji},
-            {"slack_mention_days", double(slackMentionDays)}, {"slack_mentions", slackMentions}, {"slack_saved", slackSaved},
-            {"slack_reactions", slackReactions},
             {"enabled_sources", sources}, {"default_agent", toWire(defaultAgent)},
             {"scratch_root", scratchRoot}, {"graduate_root", graduateRoot}, {"finish_defaults", finishDefaults.toJson()},
             {"obsidian_export_dir", obsidianExportDir}, {"check_for_updates", checkForUpdates},
@@ -444,8 +442,11 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
         e.body = str(data, "body");
         e.sessionId = str(data, "session_id");
         e.connector = str(data, "connector");
+        e.questionId = str(data, "question_id");
     } else if (type == QLatin1String("connectors_changed")) {
         e.type = Type::ConnectorsChanged;
+    } else if (type == QLatin1String("projects_changed")) {
+        e.type = Type::ProjectsChanged;
     } else {
         return std::nullopt; // unknown event from a newer daemon: ignore
     }

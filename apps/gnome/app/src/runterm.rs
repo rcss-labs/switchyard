@@ -288,6 +288,13 @@ echo THE-LAST-LINE
         crate::panel_tests::the_workers_panel();
         crate::question_tests::the_orange_bar_and_its_dropdown();
         crate::connectors_tests::the_connector_screens();
+
+        // 12. The inbox and the page of an item.
+        crate::item_view_tests::the_inbox_page();
+        crate::sidebar_tests::the_sidebar();
+        crate::questions_page_tests::the_questions_page();
+        crate::notify_tests::the_notifications_of_questions();
+        crate::jump_tests::the_jump_field();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

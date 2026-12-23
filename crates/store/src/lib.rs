@@ -279,6 +279,10 @@ impl Store {
     /// is cleared; `dismissed` is left alone. Marking the item seen clears `changes`.
     /// A Slack item's `status` is the type it was fetched as (mention, saved, reacted), and each
     /// type words the message its own way: when it changes, nothing is recorded as a difference.
+    ///
+    /// A poll keeps a `detail` that was read whole, updating its type and chips when the item
+    /// changed. The first `detail` of an item comes with a new wording of its texts (plain text
+    /// became Markdown): that is a change only when the item changed at its source.
     pub fn upsert_source_item(&self, incoming: &SourceItem) -> Result<SourceItem> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -304,6 +308,8 @@ impl Store {
                 let mut diffs = Vec::new();
                 let other_type =
                     incoming.source == SourceKind::Slack && old.status != incoming.status;
+                let touched = old.updated_at != incoming.updated_at;
+                let upgrade = old.detail.is_none() && incoming.detail.is_some();
                 if old.title != incoming.title {
                     diffs.push(format!("title changed from {:?}", old.title));
                 }
@@ -313,19 +319,36 @@ impl Store {
                         old.status, incoming.status
                     ));
                 }
-                if old.body != incoming.body {
+                if old.body != incoming.body
+                    && !(upgrade && words(&old.body) == words(&incoming.body))
+                {
                     diffs.push("body changed".to_string());
                 }
-                if !diffs.is_empty() && !other_type {
+                if !diffs.is_empty() && !other_type && (!upgrade || touched) {
                     merged.changes.extend(diffs);
                     merged.seen = false;
                 }
+                let changed = touched || old.status != incoming.status;
+                merged.detail = merge_detail(old.detail, incoming.detail.clone(), changed);
                 merged
             }
         };
         write_source_item(&tx, &stored)?;
         tx.commit()?;
         Ok(stored)
+    }
+
+    /// Stores what was read of one item when the owner opened it or an agent needs it. That is
+    /// no change to tell of: the flags, the changes and the session link stay as they are.
+    pub fn set_source_item_read(&self, read: &SourceItem) -> Result<SourceItem> {
+        self.update_source_item(&read.id, |item| {
+            item.title = read.title.clone();
+            item.body = read.body.clone();
+            item.url = read.url.clone();
+            item.status = read.status.clone();
+            item.updated_at = read.updated_at;
+            item.detail = read.detail.clone();
+        })
     }
 
     /// Sets `seen` and/or `dismissed` (`None` leaves a flag as is) and returns the item.
@@ -378,7 +401,8 @@ impl Store {
         self.update_source_item(id, |item| item.session_id = session_id.map(str::to_owned))
     }
 
-    fn update_source_item(
+    /// Changes a stored item in one transaction without comparing it: nothing becomes unseen.
+    pub fn update_source_item(
         &self,
         id: &str,
         change: impl FnOnce(&mut SourceItem),
@@ -788,6 +812,34 @@ fn write_usage_day(
 
 fn parse_models(json: &str) -> Vec<String> {
     serde_json::from_str(json).unwrap_or_default()
+}
+
+/// The letters and digits of a text, which no change of its layout touches.
+fn words(text: &str) -> String {
+    text.chars().filter(|c| c.is_alphanumeric()).collect()
+}
+
+/// What stays of an item's detail when a poll brings it again.
+fn merge_detail(
+    old: Option<ItemDetail>,
+    new: Option<ItemDetail>,
+    changed: bool,
+) -> Option<ItemDetail> {
+    match (old, new) {
+        (old, None) => old,
+        (Some(old), Some(new)) if old.fetched_at.is_some() && new.fetched_at.is_none() => {
+            Some(if changed {
+                ItemDetail {
+                    type_label: new.type_label,
+                    chips: new.chips,
+                    ..old
+                }
+            } else {
+                old
+            })
+        }
+        (_, new) => new,
+    }
 }
 
 fn write_source_item(tx: &Transaction<'_>, item: &SourceItem) -> Result<()> {

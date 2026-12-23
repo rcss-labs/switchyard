@@ -12,7 +12,9 @@ FocusScope {
     readonly property bool shown: app.question.open
     readonly property var card: app.question.card
     readonly property var controls: app.question.controls
-    readonly property var colors: Brand.ask(Kirigami.Theme.backgroundColor.hslLightness < 0.5)
+    readonly property bool finished: card.kind === "finished"
+    readonly property color mark: Brand.askMark(finished)
+    readonly property var colors: Brand.ask(Kirigami.Theme.backgroundColor.hslLightness < 0.5, finished)
     readonly property real gap: Kirigami.Units.largeSpacing
     readonly property real covered: shown ? Math.ceil(height) : 0
 
@@ -67,8 +69,8 @@ FocusScope {
     Connections { target: app.question; function onChanged() { drop.syncDraft() } }
 
     Rectangle { anchors.fill: parent; color: drop.colors.fill }
-    Rectangle { anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Kirigami.Units.smallSpacing; color: Brand.signalOrange }
-    Rectangle { id: bottomLine; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 2; color: Brand.signalOrange }
+    Rectangle { objectName: "dropEdge"; anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Kirigami.Units.smallSpacing; color: drop.mark }
+    Rectangle { id: bottomLine; objectName: "dropBottom"; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 2; color: drop.mark }
     // Clicks and the wheel stop here and never reach the terminal area underneath.
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onPressed: drop.forceActiveFocus(); onWheel: (wheel) => wheel.accepted = true }
 
@@ -82,183 +84,15 @@ FocusScope {
         clip: true
         QQC2.ScrollBar.vertical: QQC2.ScrollBar { policy: flick.contentHeight > flick.height + 1 ? QQC2.ScrollBar.AlwaysOn : QQC2.ScrollBar.AlwaysOff }
 
-        ColumnLayout {
+        AskBody {
             id: body
             width: flick.width - (flick.contentHeight > flick.height + 1 ? Kirigami.Units.gridUnit : 0)
-            spacing: drop.gap
-
-            QQC2.Label {
-                objectName: "questionAsker"
-                visible: !!drop.card.asker
-                Layout.fillWidth: true
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                text: "Asked by the " + (drop.card.asker || "") + " subagent"
-                color: drop.colors.quiet
-                font: Kirigami.Theme.smallFont
-            }
-            TextEdit {
-                objectName: "questionText"
-                visible: text !== ""
-                Layout.fillWidth: true
-                readOnly: true
-                selectByMouse: true
-                textFormat: TextEdit.PlainText
-                wrapMode: TextEdit.Wrap
-                text: drop.card.text || ""
-                color: drop.colors.text
-                font: Kirigami.Theme.defaultFont
-                selectionColor: Kirigami.Theme.highlightColor
-                selectedTextColor: Kirigami.Theme.highlightedTextColor
-            }
-            Rectangle {
-                visible: !!drop.card.detail
-                Layout.fillWidth: true
-                implicitHeight: detail.implicitHeight + Kirigami.Units.smallSpacing * 2
-                radius: Kirigami.Units.cornerRadius
-                color: drop.colors.box
-                border.color: drop.colors.edge
-                TextEdit {
-                    id: detail
-                    objectName: "questionDetail"
-                    anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; margins: Kirigami.Units.smallSpacing }
-                    readOnly: true
-                    selectByMouse: true
-                    textFormat: TextEdit.PlainText
-                    wrapMode: TextEdit.WrapAtWordBoundaryOrAnywhere
-                    text: drop.card.detail || ""
-                    color: drop.colors.text
-                    font.family: "monospace"
-                    selectionColor: Kirigami.Theme.highlightColor
-                    selectedTextColor: Kirigami.Theme.highlightedTextColor
-                }
-            }
-
-            Repeater {
-                model: drop.card.questions || []
-                delegate: ColumnLayout {
-                    id: one
-                    required property var modelData
-                    required property int index
-                    Layout.fillWidth: true
-                    spacing: Kirigami.Units.smallSpacing
-
-                    QQC2.Label {
-                        visible: text !== ""
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        text: [one.modelData.header, one.modelData.multi ? "Pick any number" : ""].filter(t => t !== "").join(" - ")
-                        color: drop.colors.accent
-                        font.bold: true
-                    }
-                    QQC2.Label {
-                        Layout.fillWidth: true
-                        textFormat: Text.PlainText
-                        wrapMode: Text.Wrap
-                        text: one.modelData.question
-                        color: drop.colors.text
-                        font.bold: true
-                    }
-                    Repeater {
-                        model: one.modelData.options
-                        delegate: QQC2.AbstractButton {
-                            id: option
-                            required property var modelData
-                            required property int index
-                            readonly property bool chosen: app.question.revision >= 0 && app.question.picked(one.index, modelData.label)
-                            objectName: "option_" + one.index + "_" + index
-                            Layout.fillWidth: true
-                            enabled: !!drop.controls.choicesEnabled
-                            activeFocusOnTab: true
-                            padding: Kirigami.Units.smallSpacing * 1.5
-                            // Not `text`, where "&" would make an Alt shortcut of the agent's words.
-                            Accessible.name: modelData.label + (modelData.description ? ". " + modelData.description : "")
-                            Accessible.checkable: !drop.controls.sendsOnPick
-                            Accessible.checked: chosen
-                            property string clicked
-                            onPressed: clicked = drop.card.key
-                            onClicked: app.question.pickOption(one.index, index, clicked)
-                            background: Rectangle {
-                                radius: Kirigami.Units.cornerRadius
-                                color: option.hovered && option.enabled ? Qt.tint(drop.colors.box, Qt.rgba(0.96, 0.45, 0, 0.14)) : drop.colors.box
-                                border.width: option.chosen || option.visualFocus ? 2 : 1
-                                border.color: option.visualFocus ? Kirigami.Theme.focusColor : option.chosen ? Brand.signalOrange : drop.colors.edge
-                            }
-                            contentItem: RowLayout {
-                                spacing: Kirigami.Units.largeSpacing
-                                // A radio or a check box; an arrow where the click answers at once.
-                                Rectangle {
-                                    visible: !drop.controls.sendsOnPick
-                                    Layout.alignment: Qt.AlignTop
-                                    implicitWidth: Kirigami.Units.iconSizes.small
-                                    implicitHeight: implicitWidth
-                                    radius: one.modelData.multi ? 3 : width / 2
-                                    color: option.chosen ? Brand.signalOrange : "transparent"
-                                    border.width: 1
-                                    border.color: option.chosen ? Brand.signalOrange : drop.colors.quiet
-                                    Kirigami.Icon { anchors.fill: parent; anchors.margins: 2; visible: option.chosen; source: "checkmark"; isMask: true; color: Brand.carbon }
-                                }
-                                Kirigami.Icon {
-                                    visible: !!drop.controls.sendsOnPick
-                                    Layout.alignment: Qt.AlignTop
-                                    source: "arrow-right"
-                                    isMask: true
-                                    color: drop.colors.accent
-                                    implicitWidth: Kirigami.Units.iconSizes.small
-                                    implicitHeight: implicitWidth
-                                }
-                                ColumnLayout {
-                                    Layout.fillWidth: true
-                                    spacing: 0
-                                    opacity: option.enabled ? 1 : 0.7
-                                    QQC2.Label {
-                                        Layout.fillWidth: true
-                                        textFormat: Text.PlainText
-                                        wrapMode: Text.Wrap
-                                        text: option.modelData.label
-                                        color: drop.colors.text
-                                        font.bold: true
-                                    }
-                                    QQC2.Label {
-                                        visible: text !== ""
-                                        Layout.fillWidth: true
-                                        textFormat: Text.PlainText
-                                        wrapMode: Text.Wrap
-                                        text: option.modelData.description
-                                        color: drop.colors.quiet
-                                        font: Kirigami.Theme.smallFont
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    QQC2.TextArea {
-                        id: own
-                        objectName: "own_" + one.index
-                        Layout.fillWidth: true
-                        enabled: !!drop.controls.choicesEnabled
-                        textFormat: TextEdit.PlainText
-                        wrapMode: TextEdit.Wrap
-                        KeyNavigation.priority: KeyNavigation.BeforeItem
-                        // Tab goes on to what follows, as from a field of one line.
-                        Keys.onTabPressed: own.nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
-                        Keys.onBacktabPressed: own.nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
-                        placeholderText: "Or type your own answer\u2026"
-                        Accessible.name: "Your own answer to: " + app.plainText(one.modelData.question)
-                        Component.onCompleted: text = app.question.draftOwn(one.index)
-                        onTextChanged: if (drop.shown && text !== app.question.draftOwn(one.index)) app.question.setOwn(one.index, text)
-                        Keys.onPressed: (event) => drop.fieldKey(event, own)
-                        Connections {
-                            target: app.question
-                            function onChanged() {
-                                const draft = app.question.draftOwn(one.index)
-                                if (own.text !== draft) own.text = draft
-                            }
-                        }
-                    }
-                }
-            }
+            agentId: app.selectedAgentId
+            card: drop.card
+            controls: drop.controls
+            colors: drop.colors
+            live: drop.shown
+            onFieldKey: (event, field) => drop.fieldKey(event, field)
         }
     }
 
@@ -368,6 +202,7 @@ FocusScope {
         id: primarySend
         PrimaryButton {
             objectName: "answerSend"
+            fill: drop.mark
             text: "Send"
             enabled: !!drop.controls.sendEnabled
             property string clicked

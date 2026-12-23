@@ -171,18 +171,8 @@ private struct SourcesPane: View {
             ConnectorCardSection(service: .github, draft: $draft) {}
             ConnectorCardSection(service: .slack, draft: $draft) {
                 TextField("Trigger emoji", text: $draft.slackTriggerEmoji, prompt: Text("robot_face"))
-                Toggle("Mentions", isOn: $draft.slackMentions)
-                Toggle("Saved items", isOn: $draft.slackSaved)
-                Toggle("Reactions", isOn: $draft.slackReactions)
-                LabeledContent("Mentions from the last") {
-                    HStack(spacing: 6) {
-                        TextField("Mentions from the last, days", text: $draft.slackMentionDaysText).labelsHidden()
-                            .multilineTextAlignment(.trailing).monospacedDigit().frame(width: 56)
-                        Text("days")
-                    }
-                }
-                .disabled(!draft.slackMentions)
-                Text("0 means no limit.").font(.caption).foregroundStyle(Brand.quietInk)
+                Text("React to a Slack message with this emoji and it appears in the Inbox, with a summary of the conversation that \(draft.defaultAgent.label) writes.")
+                    .font(.caption).foregroundStyle(Brand.quietInk)
             }
         }
     }

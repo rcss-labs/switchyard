@@ -3,6 +3,12 @@ import Observation
 
 public protocol Notifying: Sendable {
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?)
+    /// A question, with its answers.
+    func ask(_ notice: AskNotice)
+    /// The notification of a question that ended.
+    func withdraw(_ id: String)
+    /// Takes a question's notification's place with what became of the answer; a click opens the agent.
+    func tell(_ id: String, title: String, body: String, sessionId: String)
 }
 
 public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
@@ -29,6 +35,7 @@ public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
 }
 
 public enum Route: Hashable, Sendable {
+    case questions
     case inbox
     case agent(String)
     case usage
@@ -39,6 +46,7 @@ public enum Route: Hashable, Sendable {
 
     public var saved: String {
         switch self {
+        case .questions: return "questions"
         case .inbox: return "inbox"
         case .agent(let id): return "agent:\(id)"
         case .usage: return "usage"
@@ -50,7 +58,7 @@ public enum Route: Hashable, Sendable {
     }
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
-        else { self = [Route.usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
+        else { self = [Route.questions, .usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
     }
 }
 
@@ -110,8 +118,8 @@ public final class AppStore {
     public private(set) var connection: ConnectionState = .connecting
     public private(set) var hasLoaded = false
     private var extensionsLoad: Task<Void, Never>?
-    public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue) } }
-    public private(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
+    public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue); withdrawAnswered() } }
+    public internal(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
     public private(set) var hosts: [AgentHost] = []
     public private(set) var credentials: [CredentialBinding] = []
     public private(set) var repos: [RepoConfig] = []
@@ -179,7 +187,7 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() } }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
@@ -195,13 +203,53 @@ public final class AppStore {
     public private(set) var panelFilled = false
     public let workers: WorkersModel
     public let questions = QuestionsModel()
+    /// The question notifications that are out, by agent.
+    @ObservationIgnored var askNotices: [String: AskNotice] = [:]
     /// The dropdown of the orange bar is open, for the agent on screen.
     public internal(set) var questionOpen = false
+    /// The "Finished, your turn" group of the Questions screen is open.
+    public var finishedTurnsShown = false
     public var searchText = ""
     public var showNewAgent = false
+    /// What the New agent sheet starts with, when it was opened with a task.
+    public var newAgentTask = ""
+    /// The Cmd-K field is open.
+    public var jumpShown = false
+    /// The agent whose Finish sheet to open; taken by the screen that does it.
+    public var finishRequested: String?
+    /// How the sidebar groups the agents.
+    public var agentGrouping = AgentGrouping.state { didSet { persist() } }
+    /// The colour of a project, by the agents' `repo_path`.
+    public private(set) var projectColors: [String: ProjectColor] = [:]
+    /// false with a Core that knows no pins and colours: they are not offered then.
+    public private(set) var projectsSupported: Bool?
+    /// The agents looked at, the last first.
+    public private(set) var recentAgents: [String] = [] { didSet { persist() } }
     public var includeDismissed = false { didSet { persist() } }
     public var inboxSource: SourceKind? { didSet { persist() } }
     public var inboxUnseenOnly = false { didSet { persist() } }
+    /// The item whose details the Inbox shows.
+    public var inboxSelection: String? { didSet { if inboxSelection != inboxSelectedByApp { inboxSelectedByApp = nil } } }
+    /// The selection that the app made by itself: the owner has not looked at it, so it is not marked seen.
+    @ObservationIgnored private var inboxSelectedByApp: String?
+    @ObservationIgnored public var inboxPause: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    /// Whether the Inbox can be seen: not in a hidden, minimised or covered window. Set by the app.
+    @ObservationIgnored public var inboxOnScreen: @MainActor () -> Bool = { true }
+    /// Numbers the waits: a new one, or leaving the Inbox, ends the one before.
+    @ObservationIgnored private var inboxWait = 0
+    /// What `inbox.open` answered, by item: the list has only the short form of an item.
+    private var openedDetails: [String: ItemDetail] = [:]
+    public private(set) var openingItems: Set<String> = []
+    /// Why the last reading of an item did not work.
+    public private(set) var openErrors: [String: String] = [:]
+    /// What had changed when the owner opened the item: opening marks it seen, and Core then forgets it.
+    public private(set) var openedChanges: [String: [String]] = [:]
+    private var openRequests: [String: Int] = [:]
+    @ObservationIgnored private var listsAsked = 0
+    @ObservationIgnored private var listsStaleUpTo = 0
+    private var watchedItem: (id: String, signature: ItemSignature)?
+    /// False once this Core said it cannot open items; asked again after a new connection.
+    private var openSupported = true
     public var extensionFilter = ExtensionFilter() { didSet { persist() } }
     public var sidebarWidth: Double? { didSet { persist() } }
     /// Which list the Skills & Plugins screen shows.
@@ -238,6 +286,11 @@ public final class AppStore {
     public private(set) var queuedTerminals: Set<String> = []
     @ObservationIgnored private var starter = TerminalStartPlanner()
     @ObservationIgnored private var starterTimer: Task<Void, Never>?
+
+    private func used(_ id: String) {
+        guard recentAgents.first != id else { return }
+        recentAgents = Array(([id] + recentAgents.filter { $0 != id }).prefix(12))
+    }
 
     /// The agent the owner is looking at.
     public var onScreenAgent: String? { if case .agent(let id) = route { return id }; return nil }
@@ -358,7 +411,7 @@ public final class AppStore {
     public func continueSession(_ id: String) async { apply(await run { try await client.continueSession(id) }) }
 
     public let client: CoreClient
-    private let notifier: any Notifying
+    let notifier: any Notifying
     private var tasks: [Task<Void, Never>] = []
     private var toastTask: Task<Void, Never>?
 
@@ -399,6 +452,8 @@ public final class AppStore {
         f.text = s.extensionText
         extensionFilter = f
         sidebarWidth = s.sidebarWidth
+        recentAgents = s.recentAgents ?? []
+        agentGrouping = s.agentGrouping.flatMap(AgentGrouping.init(rawValue:)) ?? .state
         usage.days = s.usageDays ?? usage.days
         usage.metric = s.usageMetric.flatMap(UsageMetric.init(rawValue:)) ?? usage.metric
         usage.grouping = s.usageGrouping.flatMap(UsageGrouping.init(rawValue:)) ?? usage.grouping
@@ -421,6 +476,8 @@ public final class AppStore {
         s.extensionScope = extensionFilter.scope?.rawValue
         s.extensionText = extensionFilter.text
         s.sidebarWidth = sidebarWidth
+        s.recentAgents = recentAgents
+        s.agentGrouping = agentGrouping.rawValue
         s.usageDays = usage.days
         s.usageMetric = usage.metric.rawValue
         s.usageGrouping = usage.grouping.rawValue
@@ -436,7 +493,8 @@ public final class AppStore {
         guard routeNeedsCheck else { return }
         routeNeedsCheck = false
         if case .agent(let id) = route, session(id) == nil {
-            route = sessions.first { $0.state == .waitingOnMe }.map { .agent($0.id) } ?? .inbox
+            // One that asks before one that only finished its turn.
+            route = waitingSessions.first.map { .agent($0.id) } ?? .inbox
         }
     }
 
@@ -454,7 +512,7 @@ public final class AppStore {
             for await state in client.states {
                 guard let self else { return }
                 self.connection = state
-                if state == .connected { self.endRestartWait(); await self.reloadAll() }
+                if state == .connected { self.openSupported = true; self.endRestartWait(); await self.reloadAll() }
                 else { self.beginRestartWaitIfInstalling() }
             }
         })
@@ -483,13 +541,21 @@ public final class AppStore {
     // MARK: Derived
 
     public var unseenCount: Int { inbox.filter { !$0.seen && !$0.dismissed }.count }
-    public var waitingCount: Int { sessions.filter { $0.state == .waitingOnMe }.count }
+    /// The number on the Dock and in the menu bar: what Questions lists, so never a finished turn.
+    public var waitingCount: Int { openQuestions.count }
+
+    /// Every agent waiting for the owner, the finished ones below those that ask.
+    public var waitingSessions: [Session] { askingFirst(sessions.filter { $0.state == .waitingOnMe }) }
+    private func askingFirst(_ list: [Session]) -> [Session] {
+        list.filter { !$0.isFinishedTurn } + list.filter(\.isFinishedTurn)
+    }
 
     public func session(_ id: String) -> Session? { sessions.first { $0.id == id } }
     public func sourceItem(_ id: String?) -> SourceItem? { id.flatMap { id in inbox.first { $0.id == id } } }
 
     public func agents(in group: AgentGroup) -> [Session] {
-        sessions.filter { AgentGroup($0.state) == group && matchesSearch($0) }
+        let found = sessions.filter { AgentGroup($0.state) == group && matchesSearch($0) }
+        return group == .waitingOnMe ? askingFirst(found) : found
     }
 
     public func matchesSearch(_ s: Session) -> Bool {
@@ -505,8 +571,9 @@ public final class AppStore {
     }
 
     /// The items the inbox page lists: its source and unseen filters and the search applied.
-    public var shownInbox: [SourceItem] {
-        inbox.filter { (inboxSource == nil || $0.source == inboxSource) && (!inboxUnseenOnly || !$0.seen) && matchesSearch($0) }
+    public var shownInbox: [SourceItem] { inbox.filter(isListed) }
+    private func isListed(_ item: SourceItem) -> Bool {
+        (inboxSource == nil || item.source == inboxSource) && (!inboxUnseenOnly || !item.seen) && matchesSearch(item)
     }
 
     /// "Dismiss all". The ids are taken now, so an item that arrives while the question is open is not dismissed.
@@ -525,10 +592,12 @@ public final class AppStore {
     }
 
     /// Short label for an agent: the ticket key when sourced, else the id.
-    public func key(for s: Session) -> String { sourceItem(s.sourceItemId)?.externalId ?? AgentKey.fallback(forId: s.id) }
+    public func key(for s: Session) -> String { sourceItem(s.sourceItemId)?.readableId ?? AgentKey.fallback(forId: s.id) }
 
     /// The agent's name without a leading copy of its key.
-    public func title(for s: Session) -> String { AgentTitle.display(name: s.name, key: key(for: s)) }
+    public func title(for s: Session) -> String {
+        AgentTitle.display(name: s.name, key: sourceItem(s.sourceItemId)?.externalId ?? AgentKey.fallback(forId: s.id))
+    }
 
     // MARK: Loading and events
 
@@ -546,6 +615,7 @@ public final class AppStore {
         if let cv { credentials = cv }
         if let rv { repos = rv }
         if let stv { settings = stv }
+        await reloadProjects()
         await reloadConnectors()
         await reloadUpdates()
         await probeRemoveSupport()
@@ -557,6 +627,25 @@ public final class AppStore {
         extensionsLoad?.cancel()
         extensionsLoad = Task { [weak self] in await self?.reloadExtensions() }
         await refreshUsage()
+    }
+
+    public func reloadProjects() async {
+        do { take(try await client.listProjects()) }
+        catch let e as CoreError where e.isMethodNotFound { projectsSupported = false; projectColors = [:] }
+        catch {}
+    }
+
+    private func take(_ projects: [Project]) {
+        projectsSupported = true
+        projectColors = Dictionary(projects.compactMap { p in p.color.map { (p.path, $0) } }, uniquingKeysWith: { a, _ in a })
+    }
+
+    public func setColor(_ color: ProjectColor?, project path: String) async {
+        if let projects = await run({ try await client.setProjectColor(path, color) }) { take(projects) }
+    }
+
+    public func setPinned(_ id: String, _ pinned: Bool) async {
+        apply(await run { try await client.pinSession(id, pinned) })
     }
 
     public func reloadExtensions() async {
@@ -784,7 +873,13 @@ public final class AppStore {
     }
 
     public func reloadInbox() async {
-        if let iv = try? await client.listInbox(includeDismissed: includeDismissed) { inbox = iv }
+        listsAsked += 1
+        let mine = listsAsked
+        // Answers can overtake each other, and one asked for before a dismissal would bring the item back.
+        if let iv = try? await client.listInbox(includeDismissed: includeDismissed), mine > listsStaleUpTo {
+            listsStaleUpTo = mine
+            inbox = iv; followSummaries(); readAgainIfChanged()
+        }
     }
 
     func apply(_ event: Event) {
@@ -802,15 +897,23 @@ public final class AppStore {
             dropFromList([id])
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
+        case .projectsChanged: Task { await reloadProjects() }
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
         case .updateChanged(let status):
             if updatesSupported != false { updatesSupported = true; updateStatus = status; updateEvents += 1 }
-        case .notice(let kind, let title, let body, let sessionId, let connector):
-            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId, connector: connector)
+        case .notice(let kind, let title, let body, let sessionId, let connector, let questionId):
+            if let sessionId, questions.supported, kind == .waitingOnYou || kind == .agentFinished {
+                Task { await postAsk(sessionId: sessionId, questionId: questionId, kind: kind, title: title, body: body) }
+            } else {
+                notifier.post(kind: kind, title: title, body: body, sessionId: sessionId, connector: connector)
+            }
         }
     }
+
+    /// A session asked for by its id.
+    func take(_ s: Session) { upsert(s) }
 
     private func upsert(_ s: Session) {
         if let i = sessions.firstIndex(where: { $0.id == s.id }) {
@@ -844,13 +947,65 @@ public final class AppStore {
     public func closePanel() { panel = nil }
     public func toggleFill() { if panel != nil { panelFilled.toggle() } }
 
+    // MARK: The Inbox's selection
+
+    private func selectByApp(_ id: String?) {
+        inboxSelectedByApp = id
+        inboxSelection = id
+    }
+
+    public func selectInboxItemIfNone() {
+        if sourceItem(inboxSelection) == nil { selectByApp((shownInbox.first { !$0.seen } ?? shownInbox.first)?.id) }
+    }
+
+    public func ownerClickedSelection() {
+        if let id = inboxSelection, id == inboxSelectedByApp { chooseInboxItem(id) }
+    }
+
+    /// Reads the selected item whole, which marks it seen. One that the app selected waits until it has stayed
+    /// there, so that dismissing one after another reads none in between.
+    public func showSelectedItem() async {
+        inboxWait += 1
+        guard let id = inboxSelection else { return }
+        if id == inboxSelectedByApp {
+            closeItem()
+            guard await stayedSelected(id) else { return }
+            inboxSelectedByApp = nil
+        }
+        await openItem(id)
+    }
+
+    /// True after 1.5 s in a row on screen; false once it was chosen, left or replaced.
+    private func stayedSelected(_ id: String) async -> Bool {
+        let wait = inboxWait, step = Duration.milliseconds(100)
+        var onScreen = Duration.zero
+        while onScreen < .milliseconds(1500) {
+            await inboxPause(step)
+            guard wait == inboxWait, id == inboxSelectedByApp else { return false }
+            onScreen = inboxOnScreen() ? onScreen + step : .zero
+        }
+        return true
+    }
+
+    /// The owner picks an item, also by a click on the one that the app had selected.
+    public func chooseInboxItem(_ id: String) {
+        let untouched = id == inboxSelectedByApp
+        inboxSelectedByApp = nil
+        inboxSelection = id
+        // The selection does not change then, so nothing else reads it.
+        if untouched { Task { await openItem(id) } }
+    }
+
     /// What a click on a notification shows.
     public func openFromNotice(kind: NoticeKind, sessionId: String?, connector: String? = nil) {
         if kind == .connectorRefused {
             focusedConnector = connector.flatMap(ConnectorService.init(rawValue:)) ?? sourceProblems.first?.service
             route = .settings
         }
-        else if let sessionId { open(agent: sessionId) }
+        else if let sessionId {
+            open(agent: sessionId)
+            if kind == .waitingOnYou, !questionOpen { toggleQuestion() }
+        }
         else if kind != .updateAvailable { route = kind == .credentialUnavailable ? .settings : .inbox }
         onShowMainWindow?()
     }
@@ -929,17 +1084,122 @@ public final class AppStore {
         return r
     }
 
+    /// The item as the detail shows it: what the list says now, with everything that was read of it.
+    public func shownItem(_ id: String?) -> SourceItem? {
+        guard var item = sourceItem(id) else { return nil }
+        if let detail = openedDetails[item.id] { item.detail = detail }
+        return item
+    }
+
+    /// The owner looks at this item: it is read whole. What is there already stays on screen meanwhile.
+    public func openItem(_ id: String) async {
+        guard let item = sourceItem(id) else { return }
+        // What had changed is shown for as long as the owner stays with the item.
+        if !item.changes.isEmpty || watchedItem?.id != id { openedChanges[id] = item.changes.isEmpty ? nil : item.changes }
+        watchedItem = (id, ItemSignature(item))
+        setSeen(id)
+        guard openSupported else { return await markSeenOnly(item) }
+        let request = (openRequests[id] ?? 0) + 1
+        openRequests[id] = request
+        openingItems.insert(id)
+        do {
+            let answer = try await client.openItem(id)
+            // A later request for this item has the newer answer.
+            guard openRequests[id] == request else { return }
+            openErrors[id] = answer.detailError
+            keep(answer.item)
+        } catch let e as CoreError where e.isMethodNotFound {
+            openSupported = false
+            await markSeenOnly(item)
+        } catch {
+            guard openRequests[id] == request else { return }
+            openErrors[id] = error.localizedDescription
+        }
+        openingItems.remove(id)
+    }
+
+    /// The detail of no item is on screen.
+    public func closeItem() {
+        watchedItem = nil
+        inboxWait += 1
+    }
+
+    /// Has a Slack conversation read and summarized again.
+    public func retrySummary(_ id: String) async {
+        openErrors[id] = nil
+        openedDetails[id]?.digest = Digest(.working)
+        do {
+            let answer = try await client.digestItem(id)
+            keep(answer)
+            if watchedItem?.id == id { watchedItem = (id, ItemSignature(answer)) }
+        } catch {
+            openErrors[id] = error.localizedDescription
+        }
+    }
+
+    /// Puts an answer about one item in its place. It never brings back an item that left the list.
+    private func keep(_ answer: SourceItem) {
+        guard let i = inbox.firstIndex(where: { $0.id == answer.id }) else { return }
+        var item = answer
+        item.dismissed = item.dismissed || inbox[i].dismissed
+        // The short form of the answer has no sections: what was read before is not thrown away for it.
+        if let detail = item.detail, !detail.sections.isEmpty || openedDetails[item.id] == nil { openedDetails[item.id] = detail }
+        inbox[i] = item
+    }
+
+    private func setSeen(_ id: String) {
+        guard let i = inbox.firstIndex(where: { $0.id == id }), !inbox[i].seen else { return }
+        inbox[i].seen = true
+    }
+
+    /// For a Core that cannot open an item.
+    private func markSeenOnly(_ item: SourceItem) async {
+        openingItems.remove(item.id)
+        guard !item.seen else { return }
+        if let updated = await run({ try await client.markSeen(item.id) }), let i = inbox.firstIndex(where: { $0.id == item.id }) { inbox[i] = updated }
+    }
+
+    /// The list knows where a summary stands. What was read of an item earlier must not say otherwise.
+    private func followSummaries() {
+        for item in inbox {
+            guard let digest = item.detail?.digest, openedDetails[item.id] != nil else { continue }
+            openedDetails[item.id]?.digest = digest
+        }
+    }
+
+    /// The item on screen is read again when the list says that it changed, for example when its summary is ready.
+    private func readAgainIfChanged() {
+        guard let watched = watchedItem, let item = sourceItem(watched.id), ItemSignature(item) != watched.signature else { return }
+        Task { await openItem(watched.id) }
+    }
+
     public func markSeen(_ item: SourceItem) async {
         guard !item.seen else { return }
         if let updated = await run({ try await client.markSeen(item.id) }), let i = inbox.firstIndex(where: { $0.id == item.id }) { inbox[i] = updated }
     }
     public func dismiss(_ item: SourceItem) async {
-        guard let updated = await run({ try await client.dismissItem(item.id) }) else { return }
+        // The selected item leaves the list: its neighbour takes the selection, before the list changes. It is
+        // listed here even when "Unseen only" no longer would.
+        let leaves = inboxSelection == item.id && !includeDismissed
+        var neighbour: String?
+        if leaves {
+            let list = inbox.filter { $0.id == item.id || isListed($0) }
+            if let at = list.firstIndex(where: { $0.id == item.id }) {
+                neighbour = (list.dropFirst(at + 1).first ?? list.prefix(at).last)?.id
+            }
+            selectByApp(neighbour)
+        }
+        guard let updated = await run({ try await client.dismissItem(item.id) }) else {
+            if leaves, inboxSelection == neighbour { inboxSelection = item.id }
+            return
+        }
         if includeDismissed, let i = inbox.firstIndex(where: { $0.id == item.id }) { inbox[i] = updated }
         else { inbox.removeAll { $0.id == item.id } }
+        listsStaleUpTo = listsAsked
     }
     public func dismissAll(_ ids: [String]) async {
         guard await run({ try await client.dismissItems(ids) }) != nil else { return }
+        listsStaleUpTo = listsAsked
         await reloadInbox()
     }
     /// Returns per-source errors from the refresh.
@@ -1120,5 +1380,19 @@ public final class AppStore {
         guard let saved else { return false }
         if let i = repos.firstIndex(where: { $0.path == saved.path }) { repos[i] = saved } else { repos.append(saved) }
         return true
+    }
+}
+
+/// What of an item in the list says that its details are out of date. Seeing it is no such change.
+private struct ItemSignature: Equatable {
+    var updatedAt: Date
+    var title: String
+    var body: String
+    var status: String
+    var chips: [ItemChip]
+    var digest: Digest?
+    init(_ item: SourceItem) {
+        updatedAt = item.updatedAt; title = item.title; body = item.body; status = item.status
+        chips = item.detail?.chips ?? []; digest = item.detail?.digest
     }
 }

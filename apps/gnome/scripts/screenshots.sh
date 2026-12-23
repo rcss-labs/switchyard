@@ -44,7 +44,8 @@ shot() { # name scheme screen [core flags...]
     mkdir -p "$HOME/.local/state/switchyard"
     # WINDOW=WIDTHxHEIGHT opens a smaller window on the same screen.
     local window=${WINDOW:-$size}
-    printf '{"window_width":%d,"window_height":%d}' "$(( ${window%x*} / ${SCALE:-1} ))" "$(( ${window#*x} / ${SCALE:-1} ))" \
+    # GROUPING=project|computer: how the sidebar groups the agents.
+    printf '{"window_width":%d,"window_height":%d,"agent_grouping":"%s"}' "$(( ${window%x*} / ${SCALE:-1} ))" "$(( ${window#*x} / ${SCALE:-1} ))" "${GROUPING:-state}" \
         >"$HOME/.local/state/switchyard/gnome-view.json"
     export SWITCHYARD_SOCKET="$work/core-$name-$scheme.sock"
     local core_pid=""
@@ -91,6 +92,10 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=7 shot question-undelivered "$scheme" "agent:q-failed::answer" --questions
     shot question-bar "$scheme" "agent:q-command" --questions
     shot question-old-core "$scheme" "agent:q-command" --questions --no-answers
+    # A finished turn: teal, not orange. In the sample one agent is finished and one asks.
+    shot finished-bar "$scheme" "agent:q-finished" --questions
+    shot finished-sidebar "$scheme" "agent:ag-flaky"
+    shot finished-diagram "$scheme" "agent:q-finished:workers" --questions
     shot agent-failed "$scheme" "agent:ag-failed"
     shot agent-failed-program "$scheme" "agent:ag-failed" --no-claude --program-failure
     shot agent-scratch "$scheme" "agent:ag-scratch"
@@ -102,6 +107,18 @@ for scheme in ${SCHEMES:-light dark}; do
     shot direct-elsewhere "$scheme" "agent:ag-docdb" --direct
     shot direct-interrupted "$scheme" "agent:ag-flaky" --direct
     shot direct-quit "$scheme" quit --direct
+    # An item of each source, at its top and further down.
+    shot inbox-jira "$scheme" "inbox:item-do-4710"
+    shot inbox-jira-table "$scheme" "inbox:item-do-4710:760"
+    shot inbox-jira-comments "$scheme" "inbox:item-do-4710:9000"
+    shot inbox-pull-request "$scheme" "inbox:item-gh-240"
+    shot inbox-issue "$scheme" "inbox:item-gh-231"
+    shot inbox-slack "$scheme" "inbox:item-sl-1"
+    shot inbox-slack-working "$scheme" "inbox:item-sl-2"
+    shot inbox-slack-failed "$scheme" "inbox:item-sl-3"
+    shot inbox-source-down "$scheme" "inbox:item-do-4710" --source-down
+    WINDOW=560x900 shot inbox-narrow "$scheme" "inbox:item-do-4710"
+    WINDOW=560x900 shot inbox-narrow-table "$scheme" "inbox:item-do-4710:900"
     shot extensions "$scheme" "extensions:plugin:github-tools"
     shot extensions-skill "$scheme" "extensions:skill:code-review:review"
     shot extensions-install "$scheme" install
@@ -185,6 +202,15 @@ for scheme in ${SCHEMES:-light dark}; do
     shot update-blocked "$scheme" inbox --update-blocked
     shot update-notes "$scheme" update-notes --update
     shot settings-general-update "$scheme" "settings:general" --update
+    # Questions: four open and one finished, with project colours.
+    asking=q-command,q-choice,q-plan,q-edit,q-finished
+    WAIT=7 shot questions "$scheme" questions --questions --projects --asking "$asking"
+    WAIT=7 shot questions-finished "$scheme" questions:finished --questions --projects --asking "$asking"
+    WAIT=7 shot jump-empty "$scheme" jump --questions --projects --asking "$asking"
+    WAIT=7 shot jump-search "$scheme" "jump:dev" --questions --projects --asking "$asking"
+    WAIT=7 shot jump-yes "$scheme" "jump:answer yes" --questions --projects --asking "$asking"
+    GROUPING=project shot sidebar-project "$scheme" "agent:ag-docdb" --projects
+    GROUPING=computer shot sidebar-computer "$scheme" "agent:ag-docdb" --projects
     NO_CORE=1 WAIT=3 shot disconnected "$scheme" inbox
 done
 echo "screenshots in $out"

@@ -1,12 +1,17 @@
 //! The main window: sidebar, content pages and the loop that applies Core changes to the UI.
 
 use crate::agent::AgentView;
+use crate::answering::Answering;
+use crate::answering::Outcome;
 use crate::ctx::*;
 use crate::dialogs;
 use crate::disconnected::DisconnectedView;
 use crate::extensions::ExtensionsView;
 use crate::inbox::InboxView;
+use crate::jump::Jump;
 use crate::machine::MachineView;
+use crate::notify::{Desktop, Notifications};
+use crate::questions_page::QuestionsPage;
 use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
 use crate::terminal::Terminals;
@@ -17,6 +22,7 @@ use crate::util::*;
 use adw::prelude::*;
 use app_core::connectors::{notice_service, source_problems, Service};
 use app_core::controller::{Change, Controller};
+use app_core::jump::JumpAction;
 use app_core::panel::Panel;
 use app_core::state::Connectors;
 use app_core::state::{AppState, Connection};
@@ -42,6 +48,9 @@ pub struct MainWindow {
     window_title: adw::WindowTitle,
     actions_slot: gtk::Box,
     inbox: Rc<InboxView>,
+    questions: Rc<QuestionsPage>,
+    answering: Rc<Answering>,
+    jump: Rc<Jump>,
     extensions: Rc<ExtensionsView>,
     usage: Rc<UsageView>,
     machine: Rc<MachineView>,
@@ -51,7 +60,7 @@ pub struct MainWindow {
     disconnected: Rc<DisconnectedView>,
     selection: RefCell<Selection>,
     tray: RefCell<Option<TrayHandle>>,
-    notice_counter: Cell<u64>,
+    notifications: Rc<Notifications>,
     /// The number that the icon in the dock shows.
     icon_count: Cell<usize>,
     update_banner: Rc<UpdateBanner>,
@@ -115,6 +124,7 @@ impl MainWindow {
         primary_menu.set_primary(true);
         primary_menu.set_tooltip_text(Some("Main menu"));
         let menu = gtk::gio::Menu::new();
+        menu.append(Some("Jump to…"), Some("app.jump"));
         menu.append(Some("Settings"), Some("app.settings"));
         menu.append(Some("About Switchyard"), Some("app.about"));
         menu.append(Some("Quit"), Some("app.quit"));
@@ -128,10 +138,14 @@ impl MainWindow {
         // Content
         let terminals = Terminals::new(ctx.clone());
         let inbox = InboxView::new(ctx.clone());
+
         let extensions = ExtensionsView::new(ctx.clone());
         let usage = UsageView::new(ctx.clone());
         let machine = MachineView::new(ctx.clone());
-        let agent = AgentView::new(ctx.clone(), terminals.clone());
+        let answering = Answering::new(ctx.clone(), terminals.clone());
+        let agent = AgentView::new(ctx.clone(), answering.clone());
+        let questions = QuestionsPage::new(ctx.clone(), answering.clone());
+        questions.attach_keys(&window);
         let settings = SettingsView::new(ctx.clone());
         let disconnected = DisconnectedView::new(controller.socket_path());
 
@@ -151,6 +165,7 @@ impl MainWindow {
         stack.add_named(&restarting, Some("restarting"));
         stack.add_named(&inbox.root, Some("inbox"));
         stack.add_named(&agent.root, Some("agent"));
+        stack.add_named(&questions.root, Some("questions"));
         stack.add_named(&settings.root, Some("settings"));
         stack.add_named(&extensions.root, Some("extensions"));
         stack.add_named(&usage.root, Some("usage"));
@@ -200,7 +215,19 @@ impl MainWindow {
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         outer.append(&update_banner.root);
         outer.append(&split);
-        toasts.set_child(Some(&outer));
+        // The jump field lies over everything.
+        let jumping: Rc<RefCell<std::rc::Weak<MainWindow>>> = Rc::default();
+        let owner = jumping.clone();
+        let jump = Jump::new(ctx.clone(), answering.clone(), move |action| {
+            let window = owner.borrow().upgrade();
+            if let Some(window) = window {
+                window.run_jump(action);
+            }
+        });
+        let overlay = gtk::Overlay::new();
+        overlay.set_child(Some(&outer));
+        overlay.add_overlay(&jump.root);
+        toasts.set_child(Some(&overlay));
         window.set_content(Some(&toasts));
 
         // libadwaita applies only the last rule that matches, so the rules go from wide to narrow and each one
@@ -233,6 +260,11 @@ impl MainWindow {
             window.add_breakpoint(rule);
         }
 
+        let notifications = Notifications::new(
+            Rc::new(Desktop(app.clone().upcast())),
+            ctx.clone(),
+            answering.clone(),
+        );
         let win = Rc::new(MainWindow {
             window,
             app: app.clone(),
@@ -245,6 +277,9 @@ impl MainWindow {
             window_title,
             actions_slot,
             inbox,
+            questions,
+            answering,
+            jump,
             extensions,
             usage,
             machine,
@@ -254,7 +289,7 @@ impl MainWindow {
             disconnected,
             selection: RefCell::new(Selection::Inbox),
             tray: RefCell::new(None),
-            notice_counter: Cell::new(0),
+            notifications,
             icon_count: Cell::new(0),
             update_banner,
             relaunching: Cell::new(false),
@@ -265,6 +300,8 @@ impl MainWindow {
             terminals,
             stopping: Cell::new(false),
         });
+
+        *jumping.borrow_mut() = Rc::downgrade(&win);
 
         // Remember the window and sidebar size. Closing the window hides it (see `close_action`): the agents
         // run in the app's terminals, which keep running.
@@ -291,6 +328,8 @@ impl MainWindow {
                     });
                     return gtk::glib::Propagation::Stop;
                 }
+                // The app goes with this window.
+                win.notifications.withdraw_questions();
             }
             gtk::glib::Propagation::Proceed
         });
@@ -348,6 +387,14 @@ impl MainWindow {
     fn handle(self: &Rc<Self>, command: UiCommand) {
         match command {
             UiCommand::OpenInbox => self.select(Selection::Inbox, None),
+            UiCommand::OpenQuestions => self.select(Selection::Questions, None),
+            UiCommand::AskAgent(id) => {
+                self.window.present();
+                self.select(Selection::Agent(id), None);
+                // Once the page is on show.
+                let agent = self.agent.clone();
+                glib::idle_add_local_once(move || agent.open_question());
+            }
             UiCommand::OpenAgent(id, panel) => {
                 self.window.present();
                 self.select(Selection::Agent(id), panel)
@@ -372,7 +419,7 @@ impl MainWindow {
             UiCommand::UsageMetric(metric) => self.usage.set_metric(metric),
             UiCommand::UsageSplit(split) => self.usage.set_split(split),
             UiCommand::MachinePeriod(period) => self.machine.set_period(period),
-            UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window),
+            UiCommand::NewAgent => dialogs::new_agent(&self.ctx, &self.window, ""),
             UiCommand::RemoveAgents(ids) => {
                 let selected = match self.selected() {
                     Selection::Agent(id) => Some(id),
@@ -408,6 +455,7 @@ impl MainWindow {
     fn remember_selection(&self, selection: &Selection) {
         let saved = match selection {
             Selection::Inbox => SavedSelection::Inbox,
+            Selection::Questions => SavedSelection::Questions,
             Selection::Agent(id) => SavedSelection::Agent { id: id.clone() },
             Selection::Extensions => SavedSelection::Extensions,
             Selection::Usage => SavedSelection::Usage,
@@ -418,6 +466,54 @@ impl MainWindow {
         };
         self.ctx.view.borrow_mut().selection = Some(saved);
         self.ctx.save_view();
+    }
+
+    /// Ctrl+Shift+K, and the menu.
+    pub fn jump(&self) {
+        if self.window.visible_dialog().is_none() {
+            self.window.present();
+            self.jump.open();
+        }
+    }
+
+    /// What was taken from the jump field. The keyboard is already back where it was.
+    fn run_jump(self: &Rc<Self>, action: JumpAction) {
+        match action {
+            JumpAction::Agent(id) => self.command(UiCommand::OpenAgent(id, None)),
+            JumpAction::Inbox(id) => {
+                self.select(Selection::Inbox, None);
+                self.inbox.show_item(&id);
+            }
+            JumpAction::NewAgent { task } => dialogs::new_agent(&self.ctx, &self.window, &task),
+            JumpAction::AnswerYes { session_id, key } => {
+                let ctx = self.ctx.clone();
+                self.answering.answer(
+                    &session_id,
+                    &key,
+                    switchyard_proto::Answer::Yes { mode: None },
+                    move |outcome| match outcome {
+                        Outcome::Sent => {}
+                        Outcome::Over => ctx.toast(app_core::asknotice::ALREADY_ANSWERED),
+                        Outcome::Failed(sentence) => ctx.toast(&sentence),
+                    },
+                );
+            }
+            JumpAction::Questions => self.command(UiCommand::OpenQuestions),
+            JumpAction::RefreshInbox => self.inbox.check_sources(),
+            JumpAction::CheckUpdates => crate::updates::check_now(&self.ctx, || {}),
+            JumpAction::Finish(id) => {
+                let state = self.ctx.controller.snapshot();
+                if let Some(session) = state.agents.get(&id) {
+                    dialogs::finish(&self.ctx, &self.window, session);
+                }
+            }
+            JumpAction::Settings(name) => {
+                let page = SettingsPage::ALL.iter().find(|p| p.name() == name);
+                if let Some(page) = page {
+                    self.command(UiCommand::OpenSettings(*page));
+                }
+            }
+        }
     }
 
     pub fn select(self: &Rc<Self>, selection: Selection, panel: Option<Panel>) {
@@ -437,15 +533,21 @@ impl MainWindow {
     }
 
     fn go(self: &Rc<Self>, selection: Selection, panel: Option<Panel>) {
+        let arrives = selection == Selection::Questions && self.selected() != Selection::Questions;
         *self.selection.borrow_mut() = selection.clone();
         self.remember_selection(&selection);
         self.sidebar.set_selection(&selection);
         if let Selection::Agent(id) = &selection {
+            self.ctx.view.borrow_mut().looked_at(id);
+            self.ctx.save_view();
             let state = self.ctx.controller.snapshot();
             self.agent.select(id, panel, &state);
         }
         self.split.set_show_content(true);
         self.refresh();
+        if arrives {
+            self.questions.entered();
+        }
     }
 
     /// Where to land after the agents are known: where the person was, or the first agent waiting on me.
@@ -453,6 +555,7 @@ impl MainWindow {
         let saved = self.ctx.view.borrow().selection.clone();
         match viewstate::resolve_selection(saved.as_ref(), state) {
             SavedSelection::Inbox => Selection::Inbox,
+            SavedSelection::Questions => Selection::Questions,
             SavedSelection::Agent { id } => Selection::Agent(id),
             SavedSelection::Extensions => Selection::Extensions,
             SavedSelection::Usage => Selection::Usage,
@@ -490,11 +593,18 @@ impl MainWindow {
         });
     }
 
-    /// `--screen` for documentation and screenshots: inbox, agent:ID[:PANEL], settings[:PAGE], new-agent, send:ITEM.
+    /// `--screen` for documentation and screenshots: inbox[:ITEM[:PIXELS]], agent:ID[:PANEL], settings[:PAGE], new-agent, send:ITEM.
     fn apply_screen(self: &Rc<Self>, spec: &str) {
         let mut parts = spec.split(':');
         match parts.next() {
-            Some("inbox") => self.select(Selection::Inbox, None),
+            // `inbox:ITEM[:PIXELS]` opens that item, scrolled that far down.
+            Some("inbox") => {
+                self.select(Selection::Inbox, None);
+                if let Some(id) = parts.next() {
+                    let scroll = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0.0);
+                    self.inbox.show_for_screen(id, scroll);
+                }
+            }
             Some("agent") => {
                 let id = parts.next().unwrap_or_default().to_string();
                 let panel = parts.next().and_then(Panel::from_name);
@@ -518,6 +628,20 @@ impl MainWindow {
                             what => agent.workers_screen(what),
                         },
                     );
+                }
+            }
+            // `questions[:finished]`: the page, with the finished turns open.
+            Some("questions") => {
+                self.select(Selection::Questions, None);
+                if parts.next() == Some("finished") {
+                    self.questions.show_finished();
+                }
+            }
+            // `jump[:words]`: the jump field, open.
+            Some("jump") => {
+                self.jump.open();
+                if let Some(words) = parts.next() {
+                    self.jump.type_words(words);
                 }
             }
             Some("usage") => self.select(Selection::Usage, None),
@@ -669,6 +793,10 @@ impl MainWindow {
 
     pub fn refresh(self: &Rc<Self>) {
         let state = self.ctx.controller.snapshot();
+        // Whatever page is on show: the answers and drafts follow the questions.
+        self.answering.sync(&state);
+        self.notifications.sync();
+        self.jump.refresh();
         self.disconnected.refresh(&state);
         self.sidebar.refresh(&state);
         self.update_tray(&state);
@@ -720,6 +848,10 @@ impl MainWindow {
                     "Inbox",
                     &format!("{} unseen", state.inbox_unseen()),
                 );
+            }
+            Selection::Questions => {
+                self.questions.refresh(&state);
+                self.show_page("questions", "Questions", "");
             }
             Selection::Extensions => {
                 self.extensions.refresh(&state);
@@ -784,7 +916,6 @@ impl MainWindow {
         if looking {
             return;
         }
-        self.notice_counter.set(self.notice_counter.get() + 1);
         let connector = (notice.kind == switchyard_proto::NoticeKind::ConnectorRefused)
             .then(|| {
                 let state = self.ctx.controller.snapshot();
@@ -797,7 +928,12 @@ impl MainWindow {
                 notice_service(notice, &problems)
             })
             .flatten();
-        crate::notify::show(&self.app, notice, connector, self.notice_counter.get());
+        self.notifications.show(notice, connector);
+    }
+
+    /// The action of the buttons of a question's notification.
+    pub fn answer_action(&self) -> gtk::gio::SimpleAction {
+        self.notifications.action()
     }
 
     pub fn attach_tray(self: &Rc<Self>, handle: TrayHandle) {
@@ -847,7 +983,10 @@ impl MainWindow {
     /// Quits the app, after asking about unsaved edits of a global file. The quit action, Ctrl+Shift+Q,
     /// the tray and the restart after an update all come through here or through the window's close.
     pub fn quit_app(self: &Rc<Self>) {
-        self.when_quit_allowed(None, QuitReason::Quit, |win| win.app.quit());
+        self.when_quit_allowed(None, QuitReason::Quit, |win| {
+            win.notifications.withdraw_questions();
+            win.app.quit()
+        });
     }
 
     /// The app has no window to keep it alive: hold it, so the terminals and their agents run on.
@@ -959,7 +1098,10 @@ impl MainWindow {
         }
         self.ctx.save_view();
         match crate::updates::start_again_after_exit() {
-            Ok(()) => self.app.quit(),
+            Ok(()) => {
+                self.notifications.withdraw_questions();
+                self.app.quit()
+            }
             Err(message) => {
                 self.quit_gate.reset();
                 // An automatic restart that failed is not tried again on every refresh.

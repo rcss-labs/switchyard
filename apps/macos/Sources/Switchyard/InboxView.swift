@@ -3,12 +3,19 @@ import SwitchyardKit
 
 struct InboxView: View {
     @Environment(AppStore.self) private var store
-    @State private var selection: String?
     @State private var refreshing = false
+    @State private var pageWidth: CGFloat = 0
     @State private var refreshErrors: [String] = []
     @State private var dismissQuestion: ConfirmationQuestion?
 
     private var items: [SourceItem] { store.shownInbox }
+
+    /// The selected item. It stays when "Unseen only" takes it off the list because it is now seen.
+    private var selected: SourceItem? {
+        guard let item = store.shownItem(store.inboxSelection),
+              store.inboxSource == nil || item.source == store.inboxSource, store.matchesSearch(item) else { return nil }
+        return item
+    }
 
     var body: some View {
         @Bindable var store = store
@@ -51,35 +58,38 @@ struct InboxView: View {
                     Button("Open Settings") { store.route = .settings }.buttonStyle(SignalButtonStyle())
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if items.isEmpty {
+            } else if items.isEmpty && selected == nil {
                 EmptyState(title: store.inbox.isEmpty ? "Inbox is empty" : "Nothing matches", symbol: "tray",
-                           message: store.inbox.isEmpty ? "New tickets, pull requests and saved Slack messages appear here after the next poll (every \(store.settings.pollIntervalSeconds) seconds)." : "Change the filters or the search to see more.")
+                           message: store.inbox.isEmpty ? "New tickets, pull requests and marked Slack messages appear here after the next poll (every \(store.settings.pollIntervalSeconds) seconds)." : "Change the filters or the search to see more.")
             } else {
                 HStack(spacing: 0) {
-                    List(items, selection: $selection) { item in
+                    List(items, selection: $store.inboxSelection) { item in
                         InboxRow(item: item).tag(item.id as String?)
                     }
-                    .frame(minWidth: 340, idealWidth: 420, maxWidth: 480)
+                    // The list gives way first: the item is what is read.
+                    .frame(width: min(420, max(280, pageWidth * 0.36)))
                     Divider()
                     Group {
-                        if let item = items.first(where: { $0.id == selection }) {
-                            InboxDetail(item: item) { store.sendItemId = item.id }
+                        if let item = selected {
+                            // A new item starts at its top; news about the shown one leaves the place where it is.
+                            InboxDetail(item: item) { store.sendItemId = item.id }.id(item.id)
                         } else {
                             EmptyState(title: "Select an item", symbol: "text.page")
                         }
                     }
-                    .frame(minWidth: 300, maxWidth: .infinity)
+                    .frame(maxWidth: .infinity)
                 }
                 .frame(maxHeight: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
+                .background { ClickWatcher(store: store) }
             }
         }
         .navigationTitle("Inbox")
         .confirmation(dismissQuestion, onEnded: { dismissQuestion = nil })
-        .task(id: items.count) { if selection == nil { selection = (items.first { !$0.seen } ?? items.first)?.id } }
-        .sheet(item: Binding(get: { store.sendItemId.flatMap { id in store.inbox.first { $0.id == id } } }, set: { store.sendItemId = $0?.id })) { SendToAgentSheet(item: $0) }
-        .onChange(of: selection) { _, id in
-            if let item = store.inbox.first(where: { $0.id == id }) { Task { await store.markSeen(item) } }
-        }
+        .task(id: items.count) { store.selectInboxItemIfNone() }
+        .sheet(item: Binding(get: { store.shownItem(store.sendItemId) }, set: { store.sendItemId = $0?.id })) { SendToAgentSheet(item: $0) }
+        .onChange(of: store.inboxSelection, initial: true) { _, _ in Task { await store.showSelectedItem() } }
+        .onDisappear { store.closeItem() }
     }
 
     private func refresh() async {
@@ -89,84 +99,113 @@ struct InboxView: View {
     }
 }
 
+/// A click into the list or the item says that the owner looks at what is selected, also when it changes
+/// no selection. It takes nothing away from what is clicked.
+private struct ClickWatcher: NSViewRepresentable {
+    let store: AppStore
+
+    func makeNSView(context: Context) -> Watcher { Watcher(store: store) }
+    func updateNSView(_ view: Watcher, context: Context) {}
+    static func dismantleNSView(_ view: Watcher, coordinator: ()) { view.remove() }
+
+    final class Watcher: NSView {
+        private let store: AppStore
+        private var monitor: Any?
+        init(store: AppStore) { self.store = store; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            remove()
+            guard window != nil else { return }
+            store.inboxOnScreen = { [weak self] in self?.window?.occlusionState.contains(.visible) == true }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
+                MainActor.assumeIsolated { self?.saw(event) }
+                return event
+            }
+        }
+
+        func remove() {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+        }
+
+        private func saw(_ event: NSEvent) {
+            guard let window, event.window === window, bounds.contains(convert(event.locationInWindow, from: nil)) else { return }
+            let store = store, selected = store.inboxSelection
+            // After the click has done its work: one that moves the selection, or dismisses the item, was not for reading it.
+            RunLoop.main.perform(inModes: [.default]) {
+                MainActor.assumeIsolated { if store.inboxSelection == selected { store.ownerClickedSelection() } }
+            }
+            CFRunLoopWakeUp(CFRunLoopGetMain())
+        }
+    }
+}
+
 private struct InboxRow: View {
     @Environment(AppStore.self) private var store
     let item: SourceItem
+
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Circle().fill(item.seen ? Color.clear : Brand.signalOrange).frame(width: 7, height: 7).padding(.top, 6)
+            Circle().fill(item.seen ? Color.clear : Brand.signalOrange).frame(width: 7, height: 7).padding(.top, 5)
                 .accessibilityLabel(item.seen ? "Seen" : "Unseen")
-            Image(systemName: item.source.symbol).foregroundStyle(.secondary).frame(width: 16).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title).fontWeight(item.seen ? .regular : .semibold).lineLimit(2)
-                HStack(spacing: 6) {
-                    Text(item.externalId).font(.caption.monospaced())
-                    Badge(text: item.status)
-                    if !item.changes.isEmpty { Badge(text: "Updated", systemImage: "arrow.triangle.2.circlepath") }
-                    if item.dismissed { Badge(text: "Dismissed") }
-                    if let sid = item.sessionId, let s = store.session(sid) { Badge(text: "Agent: \(s.state.label)", systemImage: "sparkle") }
-                    Spacer()
-                    Text(item.updatedAt.relative).font(.caption).foregroundStyle(.secondary)
-                    if let link = ExternalLinks.link(for: item, jiraBaseUrl: store.settings.jiraBaseUrl) {
-                        Link(destination: link.url) { Image(systemName: "arrow.up.right.square") }.help(link.label).accessibilityLabel(link.label)
-                    }
+            VStack(alignment: .leading, spacing: 4) {
+                // A narrow list leaves out the type and the link rather than cutting the number and the status short.
+                ViewThatFits(in: .horizontal) {
+                    topLine(type: true, link: true)
+                    topLine(type: false, link: false)
+                    topLine(type: false, link: false, time: false)
                 }
                 .foregroundStyle(.secondary)
-                if let preview = item.body.split(whereSeparator: \.isNewline).first.map(String.init) {
-                    Text(preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
+                Text(item.title).fontWeight(item.seen ? .regular : .semibold).lineLimit(2)
+                    .followingDirection(of: item.title)
+                quietLine
+                badges
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 5)
     }
-}
 
-/// Kind, number, status and the link of an item. Never taller than one line, even in the narrowest column.
-struct InboxDetailHeader: View {
-    let item: SourceItem
-    let jiraBaseUrl: String
-
-    var body: some View {
+    private func topLine(type: Bool, link: Bool, time: Bool = true) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: item.source.symbol)
-            Text("\(item.source.label) \(item.externalId)").font(.callout.monospaced()).lineLimit(1).truncationMode(.middle).help(item.externalId)
-            Badge(text: item.status)
-            Spacer()
-            if let link = ExternalLinks.link(for: item, jiraBaseUrl: jiraBaseUrl) {
-                Link(destination: link.url) { Label(link.label, systemImage: "arrow.up.right.square") }.lineLimit(1).fixedSize()
+            Image(systemName: item.source.symbol).frame(width: 14)
+            if let number = item.shortNumber { Text(number).font(.caption.monospaced()).lineLimit(1).fixedSize() }
+            if type, let label = item.detail?.typeLabel, !label.isEmpty { Text(label).font(.caption).lineLimit(1).fixedSize() }
+            if let chip = item.chips.first { ToneChip(chip: chip) }
+            Spacer(minLength: 4)
+            if time { Text(item.updatedAt.relative).font(.caption).lineLimit(1).fixedSize() }
+            if link, let original = ExternalLinks.link(for: item, jiraBaseUrl: store.settings.jiraBaseUrl) {
+                Link(destination: original.url) { Image(systemName: "arrow.up.right.square") }.help(original.label).accessibilityLabel(original.label)
             }
         }
     }
-}
 
-private struct InboxDetail: View {
-    @Environment(AppStore.self) private var store
-    let item: SourceItem
-    let send: () -> Void
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                InboxDetailHeader(item: item, jiraBaseUrl: store.settings.jiraBaseUrl)
-                Text(item.title).font(.title2.weight(.semibold))
-                if !item.changes.isEmpty {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Changed since you last looked").font(.caption.weight(.semibold)).foregroundStyle(Brand.orangeText)
-                        ForEach(item.changes, id: \.self) { Text("• \($0)").font(.callout) }
-                    }
-                }
-                HStack {
-                    if let sid = item.sessionId, store.session(sid) != nil {
-                        Button("Open agent") { store.open(agent: sid) }.buttonStyle(SignalButtonStyle())
-                    } else {
-                        Button("Send to agent") { send() }.buttonStyle(SignalButtonStyle()).disabled(store.connection != .connected)
-                    }
-                    Button("Dismiss") { Task { await store.dismiss(item) } }.disabled(item.dismissed)
-                }
-                Divider()
-                if item.body.isEmpty { Text("No description.").foregroundStyle(.secondary) } else { MarkdownView(text: item.body) }
+    @ViewBuilder private var quietLine: some View {
+        switch item.detail?.digest?.state {
+        case .working:
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text("Summarizing…")
             }
-            .padding(16)
+            .font(.caption).foregroundStyle(ItemTone.info.ink)
+        case .failed:
+            Label("No summary", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(ItemTone.bad.ink)
+        default:
+            let line = PreviewCache.shared.line(for: item.body)
+            if !line.isEmpty { Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1).followingDirection(of: line) }
+        }
+    }
+
+    @ViewBuilder private var badges: some View {
+        let agent = item.sessionId.flatMap { store.session($0) }
+        if !item.changes.isEmpty || item.dismissed || agent != nil {
+            HStack(spacing: 6) {
+                if !item.changes.isEmpty { Badge(text: "Updated", systemImage: "arrow.triangle.2.circlepath") }
+                if item.dismissed { Badge(text: "Dismissed") }
+                if let agent { Badge(text: "Agent: \(agent.state.label)", systemImage: "sparkle") }
+            }
+            .foregroundStyle(.secondary)
         }
     }
 }
@@ -202,7 +241,7 @@ struct SendToAgentSheet: View {
                 TextField("Branch", text: $branch).font(.system(.body, design: .monospaced))
                 TextField("Base branch", text: $baseBranch).font(.system(.body, design: .monospaced))
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
@@ -210,12 +249,12 @@ struct SendToAgentSheet: View {
                 Text("Brief preview").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("\(item.externalId): \(item.title)").font(.headline)
-                        Text(item.body.isEmpty ? "No description." : item.body).font(.callout)
+                        Text(verbatim: item.numberedTitle(separator: ": ")).font(.headline)
+                        if item.body.isEmpty { Text("No description.").font(.callout) } else { MarkdownView(text: item.body).font(.callout) }
                         Text(item.url).font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
                 }
-                .frame(height: 72)
+                .frame(height: 110)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
             }
             HStack {
@@ -236,7 +275,7 @@ struct SendToAgentSheet: View {
     }
 
     private func prefill() {
-        branch = BranchNaming.suggest(externalId: item.externalId, title: item.title)
+        branch = BranchNaming.suggest(for: item)
         agent = store.settings.defaultAgent
         if let r = store.repos.first { repoPath = r.path }
     }
@@ -266,7 +305,7 @@ struct SendToAgentSheet: View {
         working = true
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
         suggester?.close()
-        let request = CreateSession(name: "\(item.externalId) \(item.title)",
+        let request = CreateSession(name: item.numberedTitle(separator: " "),
                                     workspace: .worktree(repoPath: repoPath, branch: branch, baseBranch: baseBranch.isEmpty ? nil : baseBranch),
                                     sourceItemId: item.id, agent: agent, host: host,
                                     remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
@@ -290,6 +329,8 @@ struct NewAgentSheet: View {
     @State private var agent = AgentKind.claude
     @State private var host = localHostName
     @State private var prompt = ""
+    /// A task typed into the Cmd-K field.
+    private func takeTask() { if !store.newAgentTask.isEmpty { prompt = store.newAgentTask; store.newAgentTask = "" } }
     @State private var remoteControl: Bool?
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
@@ -305,7 +346,7 @@ struct NewAgentSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("New agent").font(.title3.weight(.semibold))
+            Text("New agent").font(.title3.weight(.semibold)).onAppear(perform: takeTask)
             VStack(alignment: .leading, spacing: 4) {
                 Text("What should it do?").font(.headline)
                 TextEditor(text: $prompt).font(.body).scrollContentBackground(.hidden).padding(6).frame(height: 66)
@@ -338,7 +379,7 @@ struct NewAgentSheet: View {
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)

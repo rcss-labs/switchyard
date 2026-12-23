@@ -211,6 +211,16 @@ void FakeDaemon::seedQuestions()
     failingAnswers << "q-failed";
 }
 
+void FakeDaemon::seedProjects()
+{
+    const QString infra = "/home/sam/IdeaProjects/infra", shop = "/home/sam/IdeaProjects/shop-api";
+    const QMap<QString, QString> folders{{"s1", infra}, {"s2", infra}, {"s3", shop}, {"s4", shop}, {"s5", infra}, {"s6", shop}};
+    for (auto it = folders.cbegin(); it != folders.cend(); ++it)
+        if (sessions.contains(it.key())) sessions[it.key()].repoPath = it.value();
+    if (sessions.contains("s2")) sessions["s2"].pinned = true;
+    projectColors = {{infra, "blue"}, {shop, "purple"}};
+}
+
 void FakeDaemon::wantTerminal(const QString &sessionId)
 {
     offered.insert(sessionId);
@@ -236,9 +246,11 @@ void FakeDaemon::offerUpdate(const QString &version, const QString &notes, const
 
 void FakeDaemon::pushUpdate() { m_server.pushEvent({{"type", "update_changed"}, {"data", update.toJson()}}); }
 
-void FakeDaemon::pushNotice(const QString &kind, const QString &title, const QString &body)
+void FakeDaemon::pushNotice(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &questionId)
 {
-    m_server.pushEvent({{"type", "notice"}, {"data", QJsonObject{{"kind", kind}, {"title", title}, {"body", body}, {"session_id", QJsonValue()}}}});
+    QJsonObject data{{"kind", kind}, {"title", title}, {"body", body}, {"session_id", sessionId.isEmpty() ? QJsonValue() : QJsonValue(sessionId)}};
+    if (!questionId.isEmpty()) data.insert("question_id", questionId);
+    m_server.pushEvent({{"type", "notice"}, {"data", data}});
 }
 
 void FakeDaemon::stepInstall(int percent)
@@ -408,6 +420,34 @@ void FakeDaemon::install()
             return FakeReply::ok(QJsonObject{{"type", steps}});
         });
     });
+    auto colorList = [this] {
+        QJsonArray list;
+        for (auto it = projectColors.cbegin(); it != projectColors.cend(); ++it) list << QJsonObject{{"path", it.key()}, {"color", it.value()}};
+        return FakeReply::ok(list);
+    };
+    s.setHandler("sessions.pin", [this](const QJsonObject &p) {
+        if (!projectsMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        pins << p;
+        return withSession(p, [this, p](Session &x) {
+            x.pinned = p.value("pinned").toBool();
+            pushSession(x);
+            return sessionReply(x);
+        });
+    });
+    s.setHandler("projects.list", [this, colorList](const QJsonObject &) {
+        return projectsMethod ? colorList() : FakeReply::error(error_code::MethodNotFound, "unknown method");
+    });
+    s.setHandler("projects.set_color", [this, colorList](const QJsonObject &p) {
+        if (!projectsMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        colorCalls << p;
+        static const QStringList colors{"blue", "purple", "pink", "yellow", "green", "brown", "indigo", "grey"};
+        const QString color = p.value("color").toString();
+        if (!p.value("color").isString()) projectColors.remove(p.value("path").toString());
+        else if (!colors.contains(color)) return FakeReply::error(error_code::InvalidParams, "unknown colour");
+        else projectColors.insert(p.value("path").toString(), color);
+        m_server.pushEvent({{"type", "projects_changed"}, {"data", QJsonObject()}});
+        return colorList();
+    });
     s.setHandler("sessions.attach_command", [this](const QJsonObject &p) {
         if (!sessions.contains(p.value("id").toString())) return notFound("agent");
         return FakeReply::ok(QJsonObject{{"argv", QJsonArray::fromStringList(attachArgv)}});
@@ -439,6 +479,7 @@ void FakeDaemon::install()
     s.setHandler("sessions.finish", [this](const QJsonObject &p) {
         return withSession(p, [this](Session &x) {
             x.state = x.workspaceKind == WorkspaceKind::Scratch ? SessionState::Done : SessionState::Review;
+            x.pinned = false;
             x.endedAt = QDateTime::currentDateTimeUtc();
             pushSession(x);
             return FakeReply::ok(QJsonObject{{"session", x.toJson()}, {"warnings", QJsonArray{"Obsidian export directory not set"}}});
@@ -540,8 +581,15 @@ void FakeDaemon::install()
     // ---- inbox ----
     s.setHandler("inbox.list", [this](const QJsonObject &p) {
         QJsonArray out;
-        for (const auto &i : inbox)
-            if (p.value("include_dismissed").toBool() || !i.dismissed) out.append(i.toJson());
+        for (const auto &i : inbox) {
+            if (!p.value("include_dismissed").toBool() && i.dismissed) continue;
+            SourceItem slim = i;
+            QJsonObject detail;
+            for (const char *key : {"type_label", "chips", "digest"})
+                if (openMethod && i.detail.contains(QLatin1String(key))) detail.insert(QLatin1String(key), i.detail.value(QLatin1String(key)));
+            slim.detail = detail;
+            out.append(slim.toJson());
+        }
         return FakeReply::ok(out);
     });
     s.setHandler("inbox.refresh", [this](const QJsonObject &) { return FakeReply::ok(QJsonObject{{"errors", QJsonArray::fromStringList(inboxRefreshErrors)}}); });
@@ -551,10 +599,31 @@ void FakeDaemon::install()
             if (!inbox.contains(id)) return notFound("inbox item");
             if (seen) inbox[id].seen = true;
             if (dismissed) inbox[id].dismissed = true;
-            return FakeReply::ok(inbox[id].toJson());
+            SourceItem answer = inbox[id];
+            if (!openMethod) answer.detail = {};
+            return FakeReply::ok(answer.toJson());
         };
     };
     s.setHandler("inbox.mark_seen", itemMutator(true, false));
+    s.setHandler("inbox.open", [this](const QJsonObject &p) {
+        if (!openMethod) return FakeReply::error(error_code::MethodNotFound, "method not found");
+        const QString id = p.value("id").toString();
+        if (!inbox.contains(id)) return notFound("inbox item");
+        inbox[id].seen = true;
+        inbox[id].changes.clear();
+        QJsonObject answer = inbox[id].toJson();
+        if (!detailError.isEmpty()) answer.insert("detail_error", detailError);
+        return FakeReply::ok(answer);
+    });
+    s.setHandler("inbox.digest", [this](const QJsonObject &p) {
+        const QString id = p.value("id").toString();
+        if (!inbox.contains(id)) return notFound("inbox item");
+        if (inbox[id].source != SourceKind::Slack) return FakeReply::error(error_code::InvalidParams, "not a Slack item");
+        QJsonObject detail = inbox[id].detail;
+        detail.insert("digest", QJsonObject{{"state", "working"}});
+        inbox[id].detail = detail;
+        return FakeReply::ok(inbox[id].toJson());
+    });
     s.setHandler("inbox.dismiss", itemMutator(true, true));
     s.setHandler("inbox.dismiss_many", [this](const QJsonObject &p) {
         lastDismissMany.clear();
@@ -1082,12 +1151,14 @@ void FakeDaemon::seedDemo()
     };
     SourceItem jira;
     jira.id = "i1"; jira.source = SourceKind::Jira; jira.externalId = "DO-4631"; jira.url = "https://example.atlassian.net/browse/DO-4631";
-    jira.title = "Move dev Mongo to DocumentDB"; jira.body = "Dev Mongo runs on a single EC2 instance. Move it to DocumentDB in the dev account.\n\nAcceptance: terraform module, connection string in Secrets Manager.";
+    jira.title = "Move dev Mongo to DocumentDB"; jira.body = "Dev Mongo runs on a single EC2 instance. Move it to **DocumentDB** in the dev account.\n\n- terraform module\n- connection string in Secrets Manager";
     jira.status = "In Progress"; jira.changes = {"Comment from Dana", "Priority raised"}; jira.updatedAt = now.addSecs(-300);
     SourceItem pr; pr.id = "i2"; pr.source = SourceKind::Github; pr.externalId = "infra#812"; pr.url = "https://github.com/example/infra/pull/812";
-    pr.title = "Review: add EKS node group autoscaling"; pr.body = "Requested your review."; pr.status = "Review requested"; pr.updatedAt = now.addSecs(-900);
+    pr.title = "Review: add EKS node group autoscaling"; pr.body = "The node group of the dev cluster now scales between **2 and 6** nodes."; pr.status = "Review requested"; pr.updatedAt = now.addSecs(-900);
     SourceItem slack; slack.id = "i3"; slack.source = SourceKind::Slack; slack.externalId = "C01/1712"; slack.url = "https://example.slack.com/archives/C01/p1712";
-    slack.title = "#platform: can someone look at the flaky Jenkins agent image?"; slack.body = "Thread with 4 replies"; slack.status = "Mentioned"; slack.seen = true; slack.updatedAt = now.addSecs(-5000);
+    slack.title = "Find why the Jenkins agent image is flaky and fix it";
+    slack.body = "## What is asked\n\nFind why the Jenkins agent image fails about one build in five, and fix it before Thursday."; slack.status = "reacted"; slack.seen = true; slack.updatedAt = now.addSecs(-5000);
+    jira.detail = sampleDetail("i1"); pr.detail = sampleDetail("i2"); slack.detail = sampleDetail("i3");
     for (const auto &i : {jira, pr, slack}) inbox.insert(i.id, i);
 
     auto a = make("s1", "DO-4631 DocDB migration", SessionState::WaitingOnMe, AgentKind::Claude, WorkspaceKind::Worktree, "DO-4631-dev-mongo-to-docdb", 20);

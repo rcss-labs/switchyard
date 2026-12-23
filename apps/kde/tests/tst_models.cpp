@@ -1,7 +1,9 @@
 #include <QAbstractItemModelTester>
 #include <QSignalSpy>
 #include <QtTest>
+#include <QElapsedTimer>
 
+#include "models/jump.h"
 #include "models/listmodels.h"
 
 using namespace sy;
@@ -64,6 +66,31 @@ private slots:
         model.upsert(agent("b", SessionState::Running, 2, "renamed"));
         QCOMPARE(model.rowCount(), 2);
         QCOMPARE(model.find("b")->name, QString("renamed"));
+    }
+
+    void aFinishedTurnIsListedBelowTheOnesThatAskAndIsNotCounted()
+    {
+        AgentModel model;
+        QAbstractItemModelTester tester(&model);
+        auto waiting = [](const QString &id, int minute, std::optional<WaitingReason> reason, bool asks = false) {
+            Session s = agent(id, SessionState::WaitingOnMe, minute);
+            s.waitingReason = reason;
+            if (asks) s.question = Question{};
+            return s;
+        };
+        // Only a turn that ended with nothing attached is finished; newest first otherwise, as before.
+        model.setAll({waiting("finished", 9, WaitingReason::Question), waiting("asks", 1, WaitingReason::Question, true),
+                      waiting("terminal", 2, WaitingReason::Terminal), waiting("stopped", 3, WaitingReason::Interrupted),
+                      waiting("old", 4, std::nullopt), agent("r", SessionState::Running, 5)});
+        QCOMPARE(ids(&model), QStringList({"old", "stopped", "terminal", "asks", "finished", "r"}));
+        QCOMPARE(model.waitingCount(), 4);
+        QCOMPARE(model.finishedTurnCount(), 1);
+        model.upsert(waiting("finished", 9, WaitingReason::Question, true));
+        QCOMPARE(model.waitingCount(), 5);
+        QCOMPARE(ids(&model).first(), QString("finished"));
+        model.upsert(waiting("finished", 9, WaitingReason::Question));
+        QCOMPARE(model.waitingCount(), 4);
+        QCOMPARE(ids(&model), QStringList({"old", "stopped", "terminal", "asks", "finished", "r"}));
     }
 
     void upsertReportsDataChangedWhenTheRowStaysPut()
@@ -136,6 +163,98 @@ private slots:
         QCOMPARE(model.rowCount(), 1);
         QCOMPARE(model.index(0, 0).data(model.roleNames().key("status")).toString(), QString("connected"));
     }
+
+    void theSidebarGroupsByProjectOrComputerWithPinnedAgentsOnTop()
+    {
+        AgentModel agents;
+        AgentListModel list(&agents);
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        auto add = [&](const QString &id, const QString &repo, SessionState state, int age, const QString &host = "local") {
+            Session s;
+            s.id = s.name = id; s.repoPath = repo; s.state = state; s.host = host; s.createdAt = now.addSecs(-age);
+            if (state == SessionState::WaitingOnMe) s.waitingReason = WaitingReason::Terminal;
+            agents.upsert(s);
+            return s;
+        };
+        add("run", "/w/infra", SessionState::Running, 1);
+        add("done", "/w/infra", SessionState::Done, 2);
+        Session finished = add("finished", "/w/infra", SessionState::WaitingOnMe, 3);
+        finished.waitingReason = WaitingReason::Question;
+        agents.upsert(finished);
+        add("asks", "/w/infra/", SessionState::WaitingOnMe, 4);
+        add("other", "/old/infra", SessionState::Running, 5, "debian-box");
+        add("loose", "", SessionState::Running, 6);
+        Session pinned = add("pinned", "/w/shop", SessionState::Done, 7);
+        pinned.pinned = true;
+        agents.upsert(pinned);
+
+        auto ids = [&] { QStringList out; for (int i = 0; i < list.rowCount(); ++i) out << list.get(i).value("agentId").toString(); return out; };
+        auto titles = [&] {
+            QStringList out;
+            for (int i = 0; i < list.rowCount(); ++i) {
+                const QString title = list.group(list.get(i).value("group").toString()).value("title").toString();
+                if (out.isEmpty() || out.last() != title) out << title;
+            }
+            return out;
+        };
+        QCOMPARE(titles(), QStringList({"Pinned", "Waiting on me", "Running", "Done"}));
+        QCOMPARE(ids().first(), QString("pinned"));
+
+        list.setGroupBy("project");
+        QCOMPARE(titles(), QStringList({"Pinned", "old/infra", "w/infra", "Scratch"}));
+        QCOMPARE(ids(), QStringList({"pinned", "other", "asks", "finished", "run", "done", "loose"}));
+        QCOMPARE(list.group("project:/w/infra").value("count").toInt(), 4);
+
+        list.setColors({{"/w/infra", "blue"}});
+        QCOMPARE(list.get(2).value("projectColor").toString(), QString("blue"));
+
+        list.setGroupBy("computer");
+        QCOMPARE(titles(), QStringList({"Pinned", "This computer", "debian-box"}));
+        // A change moves the agent into its place.
+        pinned.pinned = false;
+        agents.upsert(pinned);
+        QCOMPARE(titles(), QStringList({"This computer", "debian-box"}));
+    }
+
+    void theJumpFieldFindsEveryWordAndPutsWaitingAgentsFirst()
+    {
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        auto entry = [&](const QString &group, const QString &id, const QString &title, bool waiting = false, int age = 0) {
+            JumpEntry e;
+            e.group = group; e.kind = group == "Agents" ? "agent" : "item"; e.id = id; e.title = title; e.waiting = waiting; e.latest = now.addSecs(-age);
+            return e;
+        };
+        auto found = [](const QList<JumpEntry> &all, const QString &query) {
+            QStringList out;
+            for (const auto &e : jumpMatches(all, query)) out << e.id;
+            return out;
+        };
+        QList<JumpEntry> all{entry("Inbox", "i", "Renew the wildcard certificate"), entry("Agents", "mid", "Concert tickets", true),
+                             entry("Agents", "old", "Rotate certificates", false, 100), entry("Agents", "new", "Check cert expiry", false, 1),
+                             entry("Agents", "asks", "Sign the certificate", true, 500)};
+        all[2].words = "OPS-118 infra";
+        // A start of a word before the middle, then waiting, then the latest; agents before the Inbox.
+        QCOMPARE(found(all, "cert"), QStringList({"asks", "new", "old", "mid", "i"}));
+        QCOMPARE(found(all, "infra CERT"), QStringList({"old"}));
+        QCOMPARE(found(all, "cert nothing"), QStringList());
+
+        JumpEntry create = entry("Do", "", "New agent");
+        create.kind = "new"; create.withEmptyField = true;
+        all << create;
+        all[3].used = 2;
+        all[2].used = 1;
+        // Empty: agents that ask, the last used ones, then the usual actions.
+        QCOMPARE(found(all, ""), QStringList({"mid", "asks", "new", "old", ""}));
+        QCOMPARE(found(all, "zebra"), QStringList({""}));
+
+        QList<JumpEntry> many;
+        for (int i = 0; i < 500; ++i) many << entry("Agents", QString::number(i), "agent " + QString::number(i), false, i);
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(jumpMatches(many, "agent").size(), 6);
+        QVERIFY(timer.elapsed() < 100);
+    }
+
 };
 
 QTEST_MAIN(TstModels)

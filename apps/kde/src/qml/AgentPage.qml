@@ -7,6 +7,7 @@ import org.kde.kirigami as Kirigami
 /// icons beside it. A panel opens over the terminal and never changes its size.
 Item {
     id: page
+    function finish() { header.finishAgent() }
     property var agent: ({})
     signal linkRequested()
     signal openSettings(string name)
@@ -35,6 +36,7 @@ Item {
         spacing: 0
 
         AgentHeader {
+            id: header
             Layout.fillWidth: true
             agent: page.agent
             onLinkRequested: page.linkRequested()

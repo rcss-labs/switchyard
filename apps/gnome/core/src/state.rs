@@ -2,6 +2,7 @@
 //! No GTK and no I/O: the controller feeds it, the views read snapshots of it.
 
 use crate::api_types::{Credential, ToolFile, UsageHistory};
+use crate::questions::finished_turn;
 use crate::updates::{self, Banner, UpdateMenuEntry, UpdateUi};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -85,6 +86,48 @@ pub enum Programs {
 /// What only the fake Core says it can do.
 pub const CAPABILITY_FAKE: &str = "fake";
 
+/// What was read about one item of the inbox. The list has only the short form of an item.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reading {
+    /// `inbox.open` was asked and has not answered.
+    pub opening: bool,
+    /// Why the source, or Core, did not answer.
+    pub error: Option<String>,
+    /// What had changed when the owner opened the item: opening marks it seen, and Core forgets it.
+    pub changes: Vec<String>,
+    pub detail: Option<ItemDetail>,
+    /// The number of the latest question: an earlier answer is dropped.
+    pub(crate) asked: u64,
+    pub(crate) listed: Option<Listed>,
+    /// The list says that the item changed since it was read.
+    pub(crate) stale: bool,
+}
+
+/// What of an item in the list says that its details are out of date. Seeing it is no such change.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Listed {
+    updated_at: chrono::DateTime<chrono::Utc>,
+    title: String,
+    body: String,
+    status: String,
+    chips: Vec<ItemChip>,
+    digest: Option<Digest>,
+}
+
+impl From<&SourceItem> for Listed {
+    fn from(item: &SourceItem) -> Self {
+        let detail = item.detail.as_ref();
+        Listed {
+            updated_at: item.updated_at,
+            title: item.title.clone(),
+            body: item.body.clone(),
+            status: item.status.clone(),
+            chips: detail.map(|d| d.chips.clone()).unwrap_or_default(),
+            digest: detail.and_then(|d| d.digest.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub connection: Connection,
@@ -92,6 +135,14 @@ pub struct AppState {
     pub capabilities: Vec<String>,
     pub agents: BTreeMap<String, Session>,
     pub inbox: Vec<SourceItem>,
+    /// What `inbox.open` answered about the items the owner looked at.
+    pub readings: BTreeMap<String, Reading>,
+    /// False once this Core said that it cannot open items; asked again after a new connection.
+    pub open_supported: bool,
+    /// Counts what was changed in the inbox from here: a list asked for before is out of date.
+    pub(crate) inbox_edits: u64,
+    /// The number of the newest list that was taken.
+    pub(crate) inbox_list: u64,
     pub hosts: Vec<Host>,
     pub settings: Option<Settings>,
     /// Core's answer to `settings.get` had the field `remote_control`. An older Core has no such setting,
@@ -138,6 +189,10 @@ pub struct AppState {
     pub loaded_once: bool,
     /// None until asked; Some(false) when Core predates `sessions.remove`: nothing is offered.
     pub remove_supported: Option<bool>,
+    /// Core knows `projects.*` and `sessions.pin`: pin and colour are offered.
+    pub projects_supported: bool,
+    /// The colour of each project that has one, by `repo_path`; "" is Scratch.
+    pub project_colors: BTreeMap<String, ProjectColor>,
 }
 
 /// Something worth a native notification, produced while applying an event.
@@ -149,6 +204,8 @@ pub struct Notice {
     pub session_id: Option<String>,
     /// Of `connector_refused`, when Core says which.
     pub connector: Option<String>,
+    /// Of `waiting_on_you`, when a question is open.
+    pub question_id: Option<String>,
 }
 
 impl Default for AppState {
@@ -158,6 +215,10 @@ impl Default for AppState {
             capabilities: vec![],
             agents: BTreeMap::new(),
             inbox: vec![],
+            readings: BTreeMap::new(),
+            open_supported: true,
+            inbox_edits: 0,
+            inbox_list: 0,
             hosts: vec![],
             settings: None,
             repos: vec![],
@@ -185,6 +246,8 @@ impl Default for AppState {
             update_ui: UpdateUi::default(),
             loaded_once: false,
             remove_supported: None,
+            projects_supported: false,
+            project_colors: BTreeMap::new(),
         }
     }
 }
@@ -210,11 +273,12 @@ impl AppState {
         self.agents = sessions.into_iter().map(|s| (s.id.clone(), s)).collect();
     }
 
-    /// Agents waiting on me, which is what the tray and the sidebar count.
+    /// Every agent that waits for the owner, except finished turns: the number on the app's icon
+    /// and on the tray, and the lines of the Questions page.
     pub fn waiting_count(&self) -> usize {
         self.agents
             .values()
-            .filter(|s| s.state == SessionState::WaitingOnMe)
+            .filter(|s| s.state == SessionState::WaitingOnMe && !finished_turn(s))
             .count()
     }
 
@@ -223,6 +287,59 @@ impl AppState {
             .iter()
             .filter(|i| !i.seen && !i.dismissed)
             .count()
+    }
+
+    /// The item as its page shows it: what the list says now, with everything that was read of it.
+    pub fn shown_item(&self, id: &str) -> Option<SourceItem> {
+        let mut item = self.inbox.iter().find(|i| i.id == id)?.clone();
+        if let Some(detail) = self.readings.get(id).and_then(|r| r.detail.clone()) {
+            item.detail = Some(detail);
+        }
+        Some(item)
+    }
+
+    /// An item that was read, and that the list since says is different, such as a summary that is ready.
+    pub fn is_stale(&self, id: &str) -> bool {
+        self.readings.get(id).is_some_and(|r| r.stale)
+    }
+
+    /// Takes a new list of the inbox.
+    pub(crate) fn set_inbox(&mut self, items: Vec<SourceItem>) {
+        self.inbox = items;
+        for item in &self.inbox {
+            if let Some(reading) = self.readings.get_mut(&item.id) {
+                let listed = Some(Listed::from(item));
+                if reading.listed != listed {
+                    reading.listed = listed;
+                    reading.stale = true;
+                }
+            }
+        }
+    }
+
+    /// Puts an answer about one item in its place. It never brings back an item that left the list.
+    pub(crate) fn keep_opened(&mut self, mut item: SourceItem) {
+        let Some(slot) = self.inbox.iter_mut().find(|i| i.id == item.id) else {
+            return;
+        };
+        item.dismissed |= slot.dismissed;
+        if let Some(reading) = self.readings.get_mut(&item.id) {
+            // An answer without sections does not throw away what was read before.
+            if let Some(detail) = item.detail.clone() {
+                if !detail.sections.is_empty() || reading.detail.is_none() {
+                    reading.detail = Some(detail);
+                } else if let Some(kept) = reading.detail.as_mut() {
+                    kept.digest = detail.digest;
+                }
+            }
+        }
+        *slot = item;
+    }
+
+    /// Takes what Core says the projects' colours are.
+    pub(crate) fn take_projects(&mut self, list: Vec<Project>) {
+        self.projects_supported = true;
+        self.project_colors = list.into_iter().map(|p| (p.path, p.color)).collect();
     }
 
     pub fn upsert_host(&mut self, host: Host) {
@@ -342,6 +459,8 @@ impl AppState {
             Event::TerminalWanted { .. } => None,
             // The controller re-lists the inbox and the extensions.
             Event::InboxChanged { .. } | Event::ExtensionsChanged {} => None,
+            // The controller lists them again.
+            Event::ProjectsChanged {} => None,
             Event::UpdateChanged(status) => {
                 self.apply_update_status(status);
                 None
@@ -356,12 +475,14 @@ impl AppState {
                 body,
                 session_id,
                 connector,
+                question_id,
             } => Some(Notice {
                 kind,
                 title,
                 body,
                 session_id,
                 connector,
+                question_id,
             }),
         }
     }
@@ -370,7 +491,9 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::questions::screen::open_questions;
     use crate::testing::sample_data;
+    use switchyard_proto::WaitingReason;
 
     fn first_session(state: SessionState) -> Session {
         let mut s = sample_data().sessions.remove(0);
@@ -391,6 +514,38 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_turn_is_not_counted_until_it_becomes_a_question() {
+        let mut state = AppState::default();
+        let mut s = first_session(SessionState::WaitingOnMe);
+        s.waiting_reason = Some(WaitingReason::Question);
+        s.question = None;
+        state.apply_event(Event::SessionChanged(s.clone()));
+        assert_eq!(state.waiting_count(), 0);
+
+        // Everything else that waits is counted and listed: each of these needs the owner.
+        let mut data = sample_data();
+        crate::testing::enable_questions(&mut data);
+        let asked = data.sessions.into_iter().find_map(|s| s.question);
+        for (reason, question) in [
+            (Some(WaitingReason::Question), asked),
+            (Some(WaitingReason::Terminal), None),
+            (Some(WaitingReason::Interrupted), None),
+            (None, None),
+        ] {
+            s.waiting_reason = reason;
+            s.question = question;
+            state.apply_event(Event::SessionChanged(s.clone()));
+            assert_eq!(state.waiting_count(), 1, "{reason:?}");
+            assert_eq!(open_questions(&state).len(), 1, "{reason:?}");
+        }
+
+        s.waiting_reason = Some(WaitingReason::Question);
+        s.question = None;
+        state.apply_event(Event::SessionChanged(s));
+        assert_eq!(state.waiting_count(), 0);
+    }
+
+    #[test]
     fn core_notices_pass_through() {
         let mut state = AppState::default();
         let notice = state
@@ -400,6 +555,7 @@ mod tests {
                 body: "x".into(),
                 session_id: Some("s1".into()),
                 connector: None,
+                question_id: None,
             })
             .unwrap();
         assert_eq!(notice.kind, NoticeKind::AgentFinished);

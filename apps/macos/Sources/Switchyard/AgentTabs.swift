@@ -23,7 +23,7 @@ struct BriefTab: View {
                     if let item = store.sourceItem(session.sourceItemId) {
                         HStack {
                             Image(systemName: item.source.symbol)
-                            Text("\(item.source.label) \(item.externalId)").font(.headline)
+                            Text("\(item.source.label) \(item.readableId)").font(.headline)
                             Badge(text: item.status)
                             Spacer()
                             if let url = ExternalLinks.safeURL(item.url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl) { Link("Open source", destination: url) }
@@ -163,7 +163,7 @@ struct RulesTab: View {
             ForEach(files) { f in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(f.path).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-                    MarkdownView(text: f.content)
+                    MarkdownView(text: f.content, keepsLineBreaks: false)
                 }
                 .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.6)))
@@ -229,9 +229,9 @@ struct InfoTab: View {
             Text("Source").foregroundStyle(.secondary).gridColumnAlignment(.trailing)
             if let item = store.sourceItem(session.sourceItemId) {
                 if let url = ExternalLinks.safeURL(item.url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl) {
-                    Link(destination: url) { Label("\(item.source.label) \(item.externalId)", systemImage: item.source.symbol) }
+                    Link(destination: url) { Label("\(item.source.label) \(item.readableId)", systemImage: item.source.symbol) }
                 } else {
-                    Text("\(item.source.label) \(item.externalId)").textSelection(.enabled)
+                    Text("\(item.source.label) \(item.readableId)").textSelection(.enabled)
                 }
             } else {
                 HStack(spacing: 8) {

@@ -69,11 +69,259 @@ private slots:
         Env env;
         QVERIFY(env.connected());
         QCOMPARE(env.controller.agentCount(), 7);
-        QCOMPARE(env.controller.waitingCount(), 2);
+        QCOMPARE(env.controller.waitingCount(), 1); // s1 has only finished its turn
         QCOMPARE(env.controller.inboxUnseen(), 2);
         QCOMPARE(env.controller.hosts()->rowCount(), 2);
         QCOMPARE(env.controller.repos().size(), 1);
         QVERIFY(env.controller.loadErrors().isEmpty());
+    }
+
+    // The rows the Inbox detail draws, one word each: "section Description", "text Dev Mongo...".
+    static QStringList drawn(Env &env)
+    {
+        QStringList out;
+        for (const auto &v : env.controller.reader()->blocks()->rows()) {
+            const auto row = v.toMap();
+            const QString kind = row.value("kind").toString();
+            out << kind + " " + row.value(kind == "section" || kind == "link" ? "title" : kind == "comment" ? "author" : "plain").toString();
+        }
+        return out;
+    }
+    static QString shownTitle(Env &env) { return env.controller.reader()->item().value("title").toString(); }
+
+    void anOpenedItemShowsWhatIsThereAndThenTheWholeOfIt()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        env.server.setHandler("inbox.open", [](const QJsonObject &) { return FakeReply::defer(); });
+        reader->open("i1");
+        QCOMPARE(shownTitle(env), QString("Move dev Mongo to DocumentDB"));
+        QVERIFY(reader->loading());
+        QVERIFY(drawn(env).at(0).startsWith("text Dev Mongo runs")); // the body, at once
+        QCOMPARE(reader->item().value("chips").toList().size(), 4);
+        QCOMPARE(reader->item().value("changes").toStringList().size(), 2);
+
+        SourceItem full = env.daemon.inbox.value("i1");
+        full.seen = true;
+        full.changes.clear();
+        QTRY_COMPARE(env.server.countOf("inbox.open"), 1);
+        QVERIFY(env.server.release("inbox.open", FakeReply::ok(full.toJson())));
+        QTRY_VERIFY(!reader->loading());
+        QVERIFY(drawn(env).contains("section Acceptance criteria"));
+        QVERIFY(drawn(env).contains("comment Omer Katz"));
+        QCOMPARE(reader->item().value("facts").toList().size(), 7);
+        QCOMPARE(env.controller.inboxUnseen(), 1);
+        // Opening made Core forget what had changed; the owner still sees it.
+        QCOMPARE(reader->item().value("changes").toStringList().size(), 2);
+
+        // The list is read again with only the short form: the whole item stays, and nothing is asked again.
+        env.controller.refreshInbox();
+        env.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+        QTest::qWait(200);
+        QVERIFY(drawn(env).contains("section Acceptance criteria"));
+        QCOMPARE(env.server.countOf("inbox.open"), 1);
+    }
+
+    void aLateAnswerForAnotherItemDoesNotReplaceTheShownOne()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        const auto handler = [](const QJsonObject &) { return FakeReply::defer(); };
+        env.server.setHandler("inbox.open", handler);
+        reader->open("i1");
+        QTRY_COMPARE(env.server.countOf("inbox.open"), 1);
+        reader->open("i2");
+        QTRY_COMPARE(env.server.countOf("inbox.open"), 2);
+        QVERIFY(env.server.release("inbox.open", FakeReply::ok(env.daemon.inbox.value("i1").toJson())));
+        QTest::qWait(150);
+        QCOMPARE(shownTitle(env), QString("Review: add EKS node group autoscaling"));
+        QVERIFY(!drawn(env).contains("section Acceptance criteria"));
+        QVERIFY(reader->loading());
+        QVERIFY(env.server.release("inbox.open", FakeReply::ok(env.daemon.inbox.value("i2").toJson())));
+        QTRY_VERIFY(drawn(env).contains("section Checks"));
+    }
+
+    void anItemShownByTheAppIsNotMarkedSeenByReadingIt()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        reader->show("i1"); // unseen
+        QVERIFY(reader->unopened());
+        reader->show("i3"); // seen: reading it changes nothing, so it is read
+        QTRY_COMPARE(env.server.countOf("inbox.open"), 1);
+        QCOMPARE(env.server.requests().last().second.value("id").toString(), QString("i3"));
+        QCOMPARE(env.controller.inboxUnseen(), 2);
+    }
+
+    void anItemTheAppSelectedIsReadOnceItHasStayedOnScreenForAMoment()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        auto opened = [&] { return env.server.countOf("inbox.open"); };
+        // Dismissing several quickly: the ones selected in between are not opened.
+        reader->show("i1");
+        QTest::qWait(500);
+        reader->show("i2");
+        QTest::qWait(700);
+        QCOMPARE(opened(), 0);
+        // Leaving the Inbox cancels it; back again, it counts from the start.
+        reader->setOnScreen(false);
+        QTest::qWait(1500);
+        QCOMPARE(opened(), 0);
+        reader->setOnScreen(true);
+        QTest::qWait(900);
+        QCOMPARE(opened(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(opened(), 1, 2000);
+        QCOMPARE(env.server.requests().last().second.value("id").toString(), QString("i2"));
+        QTRY_COMPARE(env.controller.inboxUnseen(), 1);
+        // A click opens at once.
+        reader->open("i1");
+        QTRY_COMPARE_WITH_TIMEOUT(opened(), 2, 500);
+    }
+
+    void aSourceThatDoesNotAnswerIsSaidAndCanBeTriedAgain()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        env.daemon.detailError = "Jira did not answer within 15 seconds";
+        reader->open("i1");
+        QTRY_COMPARE(reader->detailError(), env.daemon.detailError);
+        env.daemon.detailError.clear();
+        reader->open("i1");
+        QTRY_VERIFY(!reader->loading() && reader->detailError().isEmpty());
+    }
+
+    void anOlderCoreOnlyMarksTheItemSeen()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        env.daemon.openMethod = false;
+        auto *reader = env.controller.reader();
+        QSignalSpy failures(reader, &InboxReader::failed);
+        reader->open("i1");
+        QTRY_COMPARE(env.server.countOf("inbox.mark_seen"), 1);
+        QTRY_VERIFY(!reader->loading());
+        QVERIFY(reader->detailError().isEmpty());
+        QVERIFY(drawn(env).at(0).startsWith("text Dev Mongo runs"));
+        reader->open("i2");
+        QTRY_COMPARE(env.server.countOf("inbox.mark_seen"), 2);
+        QCOMPARE(env.server.countOf("inbox.open"), 1); // not asked again
+        QCOMPARE(failures.count(), 0);
+    }
+
+    void aSummaryIsAskedForAgainAndReadWhenItIsReady()
+    {
+        Env env;
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        reader->open("i6");
+        QTRY_VERIFY(!reader->loading() && env.server.countOf("inbox.open") == 1);
+        QCOMPARE(reader->item().value("digestState").toString(), QString("failed"));
+        QCOMPARE(reader->item().value("digestProblem").toString(), QString("Claude Code: did not answer within 90 seconds"));
+        reader->retrySummary();
+        QCOMPARE(reader->item().value("digestState").toString(), QString("working"));
+        QTRY_COMPARE(env.server.countOf("inbox.digest"), 1);
+        QTest::qWait(100);
+        QCOMPARE(env.server.countOf("inbox.open"), 1);
+
+        SourceItem &item = env.daemon.inbox["i6"];
+        item.detail = FakeDaemon::sampleDetail("i3");
+        env.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+        QTRY_COMPARE(env.server.countOf("inbox.open"), 2);
+        QTRY_VERIFY(drawn(env).contains("section What is asked"));
+        QCOMPARE(reader->item().value("digestState").toString(), QString("ready"));
+    }
+
+    void aClosedSectionOpensAndOnlyWhatChangedIsDrawnAgain()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        reader->open("i3");
+        QTRY_VERIFY(drawn(env).contains("section Original conversation"));
+        QVERIFY(!drawn(env).contains("comment Omer Katz"));
+        QSignalSpy resets(reader->blocks(), &QAbstractItemModel::modelReset);
+        QSignalSpy removed(reader->blocks(), &QAbstractItemModel::rowsRemoved);
+        reader->toggle("Original conversation");
+        QVERIFY(drawn(env).contains("comment Omer Katz"));
+        reader->open("i3"); // the same answer again: the open section stays open
+        QTRY_VERIFY(!reader->loading());
+        QVERIFY(drawn(env).contains("comment Omer Katz"));
+        QCOMPARE(resets.count() + removed.count(), 0); // the rows above stay, so the scroll position does
+    }
+
+    void aHugeItemIsDrawnInPartsAndNothingIsLost()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QString list, table = "| n | name |\n|---|---|\n";
+        for (int i = 0; i < 2000; ++i) list += QString("- item %1\n").arg(i);
+        for (int i = 0; i < 1000; ++i) table += QString("| %1 | row |\n").arg(i);
+        SourceItem &item = env.daemon.inbox["i1"];
+        item.detail.insert("sections", QJsonArray{QJsonObject{{"title", "Description"}, {"markdown", table + "\n" + list}}});
+        auto *reader = env.controller.reader();
+        auto *blocks = reader->blocks();
+        reader->open("i1");
+        QTRY_VERIFY(!reader->loading() && drawn(env).contains("text item 1999"));
+        QTRY_VERIFY(blocks->rowCount() > 0 && blocks->hidden() > 0);
+        QTest::qWait(200);
+        const int first = blocks->rowCount();
+        QVERIFY2(first < 600, qPrintable(QString::number(first)));
+        QCOMPARE(first + blocks->hidden(), int(blocks->rows().size()));
+
+        // A table of a thousand rows is several tables, each with the heading, and every row is in one of them.
+        int tableRows = 0;
+        for (const auto &v : blocks->rows()) {
+            const auto row = v.toMap();
+            if (row.value("kind") != "table") continue;
+            const QStringList cells = row.value("cells").toStringList();
+            QCOMPARE(cells.mid(0, 2), QStringList({"n", "name"}));
+            QVERIFY(cells.size() <= 2 * 101);
+            tableRows += cells.size() / 2 - 1;
+        }
+        QCOMPARE(tableRows, 1000);
+
+        // Asked for, the rest comes, part by part.
+        for (int i = 0; i < 20 && blocks->hidden() > 0; ++i) { blocks->showMore(); QTest::qWait(100); }
+        QTRY_COMPARE(blocks->rowCount(), int(blocks->rows().size()));
+        QCOMPARE(blocks->hidden(), 0);
+
+        // Another item, and this one again, start with the first part.
+        reader->open("i2");
+        reader->open("i1");
+        QTest::qWait(300);
+        QCOMPARE(blocks->rowCount(), first);
+    }
+
+    void afterAnAnswerFromANotificationALaterFailureIsNotTakenForTheNotifications()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "Lists"; q.detail = "ls"; q.yesNo = true;
+        env.daemon.ask("s3", q);
+        QTRY_VERIFY(env.controller.question()->ask("s3").has_value());
+        env.controller.selectAgent("s3");
+        env.controller.answerFromNotice("s3", answer::yes());
+        QTRY_COMPARE(env.daemon.answers.size(), 1);
+        QTRY_VERIFY(!env.controller.question()->ask("s3").has_value() && !env.controller.question()->busy("s3"));
+
+        // The next one is answered in the window, and that fails: it is said there, not in a notification.
+        q.id = "p2";
+        env.daemon.ask("s3", q);
+        QTRY_COMPARE(env.controller.question()->ask("s3").value_or(AgentAsk{}).questionId, QString("p2"));
+        env.daemon.failingAnswers.insert("s3");
+        QSignalSpy notices(&env.controller, &AppController::notify);
+        QSignalSpy failures(env.controller.question(), &QuestionsController::failed);
+        env.controller.question()->answerAgent(answer::yes(), "s3");
+        QTRY_COMPARE(failures.count(), 1);
+        QCOMPARE(notices.count(), 0);
     }
 
     void aSessionChangedEventUpdatesTheSidebarCounts()
@@ -81,8 +329,8 @@ private slots:
         Env env;
         QVERIFY(env.connected());
         QSignalSpy counts(&env.controller, &AppController::countsChanged);
-        env.daemon.setState("s3", SessionState::WaitingOnMe, WaitingReason::Question);
-        QVERIFY(QTest::qWaitFor([&] { return env.controller.waitingCount() == 3; }));
+        env.daemon.setState("s3", SessionState::WaitingOnMe, WaitingReason::Terminal);
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.waitingCount() == 2; }));
         QVERIFY(counts.count() >= 1);
     }
 
@@ -1313,6 +1561,76 @@ private slots:
         QCOMPARE(AppController::installedExecutablePath("/usr/bin/switchyard (deleted)"), QString("/usr/bin/switchyard"));
         QCOMPARE(AppController::installedExecutablePath("/usr/bin/switchyard"), QString("/usr/bin/switchyard"));
     }
+    void pinsAndProjectColoursComeFromCoreAndAnOlderCoreOffersNeither()
+    {
+        {
+            Env env;
+            QVERIFY(env.connected());
+            QTRY_VERIFY(env.controller.projectsSupported());
+            env.controller.setPinned("s3", true);
+            QTRY_VERIFY(env.controller.agentModel()->find("s3")->pinned);
+            env.controller.setProjectColor("/w/infra", "blue");
+            QTRY_COMPARE(env.controller.projectColor("/w/infra"), QString("blue"));
+            env.controller.setProjectColor("/w/infra", {});
+            QTRY_COMPARE(env.controller.projectColor("/w/infra"), QString());
+            QVERIFY(env.daemon.colorCalls.last().value("color").isNull());
+            // Another app's change.
+            env.daemon.projectColors.insert("", "grey");
+            env.server.pushEvent({{"type", "projects_changed"}, {"data", QJsonObject()}});
+            QTRY_COMPARE(env.controller.projectColor(""), QString("grey"));
+        }
+        Env old;
+        old.daemon.projectsMethod = false;
+        QVERIFY(old.connected());
+        QTest::qWait(150);
+        QVERIFY(!old.controller.projectsSupported());
+        QVERIFY(old.controller.loadErrors().isEmpty());
+    }
+
+
+    void noInternalSlackIdIsShownForAnItemOrItsAgent()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.session("s3").has_value());
+        env.controller.callRpc("sessions.link_source", {{"id", "s3"}, {"source_item_id", "i3"}}, [](const RpcResult &) {});
+        QTRY_COMPARE(env.controller.session("s3")->sourceItemId, QString("i3"));
+        QString shown;
+        for (const auto &e : env.controller.jump("jenkins", {}))
+            shown += e.toMap().value("title").toString() + ' ' + e.toMap().value("note").toString() + '\n';
+        // The list carries no channel (docs/api.md), so the source says what it is.
+        QVERIFY2(shown.contains("Slack"), qPrintable(shown));
+        QVERIFY2(!shown.contains("C01/1712"), qPrintable(shown));
+    }
+
+    void theJumpFieldsYesGoesOnlyToTheQuestionItShowed()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.detail = "ls"; q.yesNo = true;
+        env.daemon.ask("s3", q);
+        QTRY_VERIFY(env.controller.session("s3")->question);
+        auto yes = [&] {
+            for (const auto &e : env.controller.jump("answer jenkins", {}))
+                if (e.toMap().value("kind") == "yes") return e.toMap();
+            return QVariantMap();
+        };
+        QTRY_VERIFY(!env.controller.question()->ask("s3")->key.isEmpty());
+        env.controller.question()->probe();
+        const QVariantMap shown = yes();
+        // No terminal here, but Claude takes a yes through its hook.
+        QCOMPARE(shown.value("detail").toString(), QString("ls"));
+        q.id = "p2"; q.detail = "rm -r build";
+        env.daemon.ask("s3", q);
+        QTRY_COMPARE(env.controller.session("s3")->question->id, QString("p2"));
+        env.controller.answerYes(shown.value("id").toString());
+        QTest::qWait(200);
+        QVERIFY(env.daemon.answers.isEmpty());
+        env.controller.answerYes(yes().value("id").toString());
+        QTRY_COMPARE(env.daemon.answers.size(), 1);
+    }
+
 };
 
 QTEST_MAIN(TstController)

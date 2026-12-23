@@ -41,9 +41,10 @@ import FakeCoreKit
         #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
 
         server.state.startWaiting("s3", asking: "Which database?")
-        #expect(await waitUntil { notifier.posted.count == 1 })
-        let (kind, _, sessionId) = try #require(notifier.posted.first)
-        #expect(kind == .waitingOnYou && sessionId == "s3")
+        #expect(await waitUntil { notifier.asked.count == 1 })
+        let notice = try #require(notifier.asked.first)
+        let (kind, sessionId) = (NoticeKind.waitingOnYou, notice.sessionId)
+        #expect(sessionId == "s3")
 
         var shown = 0
         store.onShowMainWindow = { shown += 1 }

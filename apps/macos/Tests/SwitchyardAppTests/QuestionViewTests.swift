@@ -142,6 +142,104 @@ import FakeCoreKit
         }
     }
 
+    /// The Questions screen, with real keys: a letter answers the open question and a held one never the next.
+    @Test func onTheQuestionsScreenALetterAnswersAndAHeldKeyDoesNot() async throws {
+        try await withTerminal { shown in
+            shown.server.state.ask("s1", permission, then: [message])
+            #expect(await waitUntil { shown.store.session("s1")?.question?.id == "p1" })
+            shown.store.route = .questions
+            try await shown.settle()
+            func press(_ letter: String, repeated: Bool = false) async throws {
+                try await shown.send(try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                   windowNumber: shown.window.windowNumber, context: nil, characters: letter,
+                                                                   charactersIgnoringModifiers: letter, isARepeat: repeated, keyCode: letter == "y" ? 16 : 45)))
+            }
+            try await press("y")
+            #expect(await waitUntil { shown.store.session("s1")?.question?.id == "m1" }, "\(shown.server.state.answers)")
+            try await shown.settle()
+            try await press("y", repeated: true)
+            #expect(shown.server.state.answers.map(\.question) == ["p1"])
+            try await press("n")
+            #expect(await waitUntil { shown.server.state.answers.map(\.question) == ["p1", "m1"] })
+        }
+    }
+
+    /// The owner types into a question's field on the Questions screen and it ends: the rest of the sentence
+    /// neither answers the question that took its place nor gets into its field.
+    @Test func theRestOfASentenceDoesNothingToTheNextQuestionOfTheScreen() async throws {
+        try await withTerminal { shown in
+            shown.server.state.ask("s1", message)
+            #expect(await waitUntil { shown.store.session("s1")?.question?.id == "m1" })
+            shown.store.route = .questions
+            try await shown.settle()
+            func event(_ characters: String, code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+                try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: shown.window.windowNumber, context: nil, characters: characters,
+                                              charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+            }
+            func press(_ characters: String, code: UInt16) async throws { try await shown.send(try event(characters, code: code)) }
+            try await press("t", code: 17)
+            try #require(shown.window.firstResponder is NSTextView, "T goes into the field")
+            try await press("o", code: 31)
+            var next = permission; next.id = "p2"
+            shown.server.state.ask("s1", next)
+            #expect(await waitUntil { shown.store.session("s1")?.question?.id == "p2" })
+            try await shown.settle()
+            try #require(!(shown.window.firstResponder is NSTextView))
+            try await press("t", code: 17)
+            #expect(!(shown.window.firstResponder is NSTextView), "T is a letter of the sentence")
+            try await press("a", code: 0)
+            try await press("b", code: 11)
+            // More than two seconds after the last letter in the field, less after the last one outside it.
+            try await press("y", code: 16)
+            #expect(shown.server.state.answers.isEmpty, "\(shown.server.state.answers)")
+            var draft = AnswerDraft(); draft.text = "for the next"
+            shown.store.questions.setDraft(draft, "s1", "p2")
+            try await shown.settle()
+            // The monitor takes it, so the card's button never sees it.
+            let send = try event("\r", code: 36, .command)
+            NSApp.sendEvent(send)
+            #expect(shown.store.questions.typedAt == send.timestamp)
+            try await Task.sleep(for: .milliseconds(2100))
+            try await press("y", code: 16)
+            #expect(await waitUntil { shown.server.state.answers.map(\.question) == ["p2"] }, "\(shown.server.state.answers)")
+        }
+    }
+
+    /// Two cards of the Questions screen have something to send: Command-Return is the one's in whose field the
+    /// keyboard is, and else the open one's.
+    @Test func commandReturnSendsOnlyTheCardThatHasTheKeyboard() async throws {
+        try await withTerminal { shown in
+            shown.server.state.finishTurn("s3", saying: "Done.")
+            shown.model.terminals.start("s3")
+            #expect(await waitUntil { shown.store.session("s3")?.isFinishedTurn == true && shown.model.terminals.existing("s3")?.canType == true })
+            shown.store.finishedTurnsShown = true
+            shown.store.route = .questions
+            try await shown.settle()
+            var draft = AnswerDraft()
+            draft.text = "for the open one"
+            shown.store.questions.setDraft(draft, "s1", "p1")
+            draft.text = "for the finished one"
+            shown.store.questions.setDraft(draft, "s3", "finished")
+            try await shown.settle()
+            var fields: [NSTextField] = []
+            func walk(_ view: NSView) { if let f = view as? NSTextField, f.isEditable { fields.append(f) }; view.subviews.forEach(walk) }
+            walk(shown.window.contentView!)
+            fields.sort { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+            try #require(fields.count == 2)
+            shown.window.makeFirstResponder(fields[1])
+            try await shown.settle()
+            try await shown.key("\r", code: 36, .command)
+            #expect(await waitUntil { !shown.server.state.answers.isEmpty }, "nothing sent")
+            #expect(shown.server.state.answers.map(\.session) == ["s3"], "\(shown.server.state.answers)")
+            #expect(shown.store.questions.draft("s1", "p1").text == "for the open one")
+            shown.window.makeFirstResponder(nil)
+            try await Task.sleep(for: .milliseconds(2100))
+            try await shown.key("\r", code: 36, .command)
+            #expect(await waitUntil { shown.server.state.answers.map(\.session) == ["s3", "s1"] }, "\(shown.server.state.answers)")
+        }
+    }
+
     @Test func commandReturnSendsWhatIsInTheFieldIntoTheTerminal() async throws {
         try await withTerminal { shown in
             try await shown.open(message)
@@ -317,6 +415,24 @@ import FakeCoreKit
             try commandReturn(repeated: false)
             #expect(await waitUntil { shown.server.state.answers.count == 2 })
             #expect(shown.server.state.answers.last?.question == "p2")
+        }
+    }
+
+    @Test func cmdKIsNotTheTerminalsAndEscapeGivesTheKeyboardBack() async throws {
+        try await withTerminal { shown in
+            shown.window.makeFirstResponder(shown.terminal)
+            let commandK = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: shown.window.windowNumber, context: nil, characters: "k",
+                                                        charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40))
+            // Left to the menu, whose entry opens the field.
+            #expect(!shown.window.performKeyEquivalent(with: commandK))
+            shown.store.jumpShown = true
+            try await shown.settle()
+            #expect((shown.window.firstResponder as? NSTextView)?.isFieldEditor == true)
+            try await shown.key("z", code: 6)
+            #expect((shown.window.firstResponder as? NSTextView)?.string == "z")
+            try await shown.key("\u{1b}", code: 53)
+            #expect(!shown.store.jumpShown && shown.window.firstResponder === shown.terminal)
         }
     }
 

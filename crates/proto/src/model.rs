@@ -140,6 +140,25 @@ wire_enum!(RuleScope {
     Repo,
     Folder
 });
+// The colours a project can have. Orange, teal and red are not among them: they mean something.
+wire_enum!(ProjectColor {
+    Blue,
+    Purple,
+    Pink,
+    Yellow,
+    Green,
+    Brown,
+    Indigo,
+    Grey
+});
+
+/// A project with a colour, as `projects.list` gives it. `path` is a session's `repo_path`; `""`
+/// is Scratch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub path: String,
+    pub color: ProjectColor,
+}
 
 wire_enum!(WorkerKind {
     Main,
@@ -214,6 +233,128 @@ pub struct SourceItem {
     #[serde(default)]
     pub session_id: Option<String>,
     pub updated_at: DateTime<Utc>,
+    /// The item laid out as at its source; `None` until it was read whole (`inbox.open`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<ItemDetail>,
+}
+
+/// How an item is shown. Core decides what is in it and in which order; an app only draws it.
+/// Every text comes from outside: `markdown` fields are Markdown without HTML, all others are plain.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemDetail {
+    /// "Task", "Pull request", "Message".
+    pub type_label: String,
+    /// One line below the title: "dana wants to merge fix/retry into main".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtitle: Option<String>,
+    pub chips: Vec<ItemChip>,
+    pub facts: Vec<ItemFact>,
+    pub sections: Vec<ItemSection>,
+    /// The summary of a Slack conversation; `None` for the other sources.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub digest: Option<Digest>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fetched_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Tone {
+    /// In progress, open.
+    Info,
+    /// Done, passed, approved.
+    Good,
+    /// Failed, blocked, changes requested.
+    Bad,
+    /// Waits for the owner.
+    Attention,
+    #[default]
+    #[serde(other)]
+    Neutral,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemChip {
+    pub text: String,
+    pub tone: Tone,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemFact {
+    pub label: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemSection {
+    pub title: String,
+    /// Shown after the title: "4", "2/5".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub count: Option<String>,
+    /// Starts closed.
+    pub collapsed: bool,
+    /// What the section holds: one of the three is filled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub links: Vec<ItemLink>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<ItemComment>,
+    /// A last line in quiet text: "12 older comments are in Jira".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+/// A row: a subtask, a linked issue, a check, an attachment.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemLink {
+    /// Before the title: "blocks", "DO-130".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    pub title: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chip: Option<ItemChip>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemComment {
+    pub author: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub at: Option<DateTime<Utc>>,
+    /// "src/upload.rs, line 40".
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub chip: Option<ItemChip>,
+    pub markdown: String,
+    /// The message the owner reacted to.
+    pub marked: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DigestState {
+    #[default]
+    Working,
+    Ready,
+    /// `Digest::problem` says why; the conversation is there all the same.
+    Failed,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Digest {
+    pub state: DigestState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -258,6 +399,9 @@ pub struct Session {
         deserialize_with = "known_question"
     )]
     pub question: Option<Question>,
+    /// The owner keeps it on top of the list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     #[serde(default)]
     pub pr_url: Option<String>,
     /// Why the session is `failed`; absent otherwise.
@@ -626,12 +770,6 @@ pub struct Settings {
     pub jira_email: String,
     pub jira_jql: String,
     pub slack_trigger_emoji: String,
-    /// Mentions from the last this many days, 0 to 365; 0 is no limit.
-    pub slack_mention_days: u32,
-    /// Which kinds of Slack items are fetched and listed.
-    pub slack_mentions: bool,
-    pub slack_saved: bool,
-    pub slack_reactions: bool,
     pub enabled_sources: Vec<SourceKind>,
     pub default_agent: AgentKind,
     pub scratch_root: String,
@@ -660,10 +798,6 @@ impl Default for Settings {
             jira_email: String::new(),
             jira_jql: "assignee = currentUser() AND statusCategory != Done".into(),
             slack_trigger_emoji: "robot_face".into(),
-            slack_mention_days: 7,
-            slack_mentions: true,
-            slack_saved: true,
-            slack_reactions: true,
             enabled_sources: Vec::new(),
             default_agent: AgentKind::Claude,
             scratch_root: "~/switchyard/scratch".into(),

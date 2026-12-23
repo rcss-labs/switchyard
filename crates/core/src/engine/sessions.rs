@@ -120,6 +120,7 @@ impl Engine {
             interruption: None,
             last_message: None,
             question: None,
+            pinned: false,
             last_event_at: None,
             other_agents,
             earlier_conversations: Vec::new(),
@@ -245,8 +246,9 @@ impl Engine {
             })
             .map_err(|e| e.message)?;
 
-        if let Some(item) = &source {
-            let text = brief::render(item, &[]);
+        if let Some(item) = source.clone() {
+            let item = self.item_for_brief(item).await;
+            let text = brief::render(&item, &[]);
             ws.write_file(&state_path(&session, "brief.md"), &text, 0o600)
                 .await
                 .map_err(|e| e.0)?;
@@ -447,6 +449,7 @@ impl Engine {
                 body: reason,
                 session_id: Some(s.id),
                 connector: None,
+                question_id: None,
             });
         }
     }
@@ -458,6 +461,7 @@ impl Engine {
             body: body.to_string(),
             session_id: Some(session.id.clone()),
             connector: None,
+            question_id: None,
         });
     }
 
@@ -836,6 +840,7 @@ impl Engine {
             };
             s.waiting_reason = None;
             s.interruption = None;
+            s.pinned = false;
             s.pr_url = pr_url.clone();
             s.ended_at = Some(self.now());
             true

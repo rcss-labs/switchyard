@@ -25,6 +25,9 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.discard` | `{id}` | `{}`. Scratch sessions; or any session whose agent never started (failed while preparing): only the worktree and branch Core created are removed (refused if the worktree has changes), never a folder the owner supplied. A worktree or folder session whose agent ran needs `sessions.finish` (conflict error says so). |
 | `sessions.remove` | `{ids: string[]}` (1 to 1000) | `{removed: string[], kept: {id, reason}[]}`. Takes sessions off the list for good (see "Removing sessions"). |
 | `sessions.link_source` | `{id, source_item_id}` | `Session` |
+| `sessions.pin` | `{id, pinned}` | `Session` (see "Pins and project colours") |
+| `projects.list` | none | `{path, color}[]`: the projects that have a colour, by path |
+| `projects.set_color` | `{path, color?}` | the same list (see "Pins and project colours") |
 | `sessions.brief` | `{id}` | `{markdown: string or null}` |
 | `sessions.diff` | `{id}` | `{base, patch}` |
 | `sessions.rules` | `{id}` | `RuleFile[]`, global to folder |
@@ -42,6 +45,8 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `creds.aws` | `{session_id, binding}` | AWS `credential_process` JSON |
 | `creds.git` | `{session_id, operation, input}` | `{output}` |
 | `inbox.list` | `{include_dismissed?}` | `SourceItem[]` |
+| `inbox.open` | `{id}` | `SourceItem` read whole, with `detail_error` when its source did not answer (see "Inbox items") |
+| `inbox.digest` | `{id}` | `SourceItem`, Slack only; another source is -32602 (see "Inbox items") |
 | `inbox.refresh` | none | `{errors: string[]}` |
 | `inbox.mark_seen`, `inbox.dismiss` | `{id}` | `SourceItem` |
 | `inbox.dismiss_many` | `{ids: string[]}` | `{dismissed}`: how many were not dismissed before and are now; unknown ids are skipped; one `inbox_changed` event |
@@ -101,11 +106,11 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id, connector?}` (`connector`: the name from `connectors.list`, only with `connector_refused`). The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
-| `waiting_on_you` | A session starts to wait for the owner, for any reason. One notice for each change into `waiting_on_me`; none while it goes on waiting, also when the reason changes. | The session's name; The words of the bar, at most 500 characters: the question ("Wants to run a command: make", or the question of a choice or a message), "Has a plan for you", "Finished, your turn", "Asks something in its terminal"; the error of a turn that failed; "Interrupted." (not after the owner's own "no") |
+| `waiting_on_you` | A session starts to wait for the owner, for any reason; and a session that waits comes to show another question (the first one after "Finished, your turn", or the next in the queue). Never two notices for one `question_id`, and none when only the reason, the count or the position changes. | The session's name; The words of the bar, at most 500 characters: the question ("Wants to run a command: make", or the question of a choice or a message), "Has a plan for you", "Finished, your turn", "Asks something in its terminal"; the error of a turn that failed; "Interrupted." (not after the owner's own "no") |
 | `agent_finished` | The agent's program ended by itself | |
 | `agent_failed` | A session failed, or something about its start needs the owner (for example a Claude Code that does not know Remote Control) | |
 | `credential_unavailable` | A stored credential could not be read or used; the session goes on without it (see "Credentials") | The name of the credential, never its value; why |
@@ -113,6 +118,13 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `connector_refused` | Jira, GitHub or Slack no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem` |
 
 Clients ignore a kind they do not know.
+
+### Pins and project colours
+
+Core stores both, so every app of the owner shows the same. A Core without them answers -32601: an app then offers neither.
+
+- `sessions.pin` sets `Session.pinned` (left out when false); `session_changed` follows a change. "Finish" (`sessions.finish`) removes the pin, and it goes with a removed session; an agent that ended by itself keeps it.
+- A project is a session's `repo_path`, stored as given; `""` is Scratch, the sessions without one. It has no colour until one is set. `color` is `blue`, `purple`, `pink`, `yellow`, `green`, `brown`, `indigo` or `grey`; `null` or no `color` removes it; another word is -32602. A colour stays when no session of the project is left. Colours are in `projects.json` in the data folder. `projects_changed` follows a change; clients re-list. The same path on another computer is the same project here.
 
 ## Connectors
 
@@ -133,23 +145,37 @@ Clients ignore a kind they do not know.
 - **Errors.** -32011 refused, `data: {field: "token"|"site"|"email"|"jql", reason}`, `message` is the sentence to show. -32012 the service cannot be reached (also when it does not answer within 20 s, or `op` is not installed). -32004 the secret store failed. Nothing is saved. A store that answers only after Core stopped waiting is put back as it was; where that is not possible, the entry is `unchecked`.
 - **Missing input** is no refusal: `connectors.check` and a poll of a `jira` entry without a stored site or email leave it `unchecked`, with a `problem` that says what is missing, and ask Jira nothing.
 - **Cancel** is closing the connection the call was made on: a client makes `connectors.connect` on a connection of its own. Nothing is saved when it closes before the check ended.
-- **Permissions** (`incomplete`, never a refusal): GitHub `repo`, only when the service lists the token's scopes (a classic token). Slack those of the types that are on: `search:read` (mentions), `todos:read` (saved), `reactions:read` (reactions).
+- **Permissions** (`incomplete`, never a refusal): GitHub `repo`, only when the service lists the token's scopes (a classic token). Slack `reactions:read`, `channels:history`, `groups:history`, `im:history`, `mpim:history` and `users:read`.
 - **Polls.** Every poll of the inbox updates the state of its source. A refused login counts at once; a `connected` entry becomes `unreachable` at the third failure in a row; `connectors.check` and every other state at the first. An answer about a login that was replaced meanwhile is dropped. A successful poll of a token that was never checked asks once who it belongs to.
 - **`connectors.disconnect`** deletes the token and turns the source off; site, email, JQL and inbox items stay. A KWallet entry is emptied, not removed.
 - **`settings.save`** with another `jira_base_url` or `jira_email` makes the `jira` entry `unchecked`. It cannot tell an old value from a changed one: a client takes the settings over again after `connectors.connect` and `connectors.disconnect`, and sends the fields of a card only when the owner changed them.
 - **`connectors_changed`** follows a change of anything but the two times.
 - **`inbox.refresh`** `errors` are sentences that name the service and the reason.
 
-## Slack items in the inbox
+## Inbox items
 
-A Slack item's `status` is the type it was fetched as: `mention`, `saved` or `reacted`. A message of several types is one item, listed as the first of these that is on and, for a mention, recent enough; a change of type alone does not make it unseen again.
+`SourceItem.body` is Markdown. `SourceItem.detail` (omitted when none) lays the item out as at its source: `type_label`, `subtitle?`, `chips[]` (`{text, tone}`; tone `info`, `good`, `bad`, `attention` or `neutral`), `facts[]` (`{label, text}`), `sections[]`, `digest?` (Slack), `fetched_at?` (set once it was read whole). A section is `{title, count?, collapsed, note?}` with one of `markdown`, `links[]` (`{key?, title, chip?, url?}`) or `comments[]` (`{author, at?, place?, chip?, markdown, marked}`). Empty sections are not sent. Every text comes from outside: `markdown` fields are Markdown without HTML, all others plain.
 
-| Setting | Default | |
-|---|---|---|
-| `slack_mentions`, `slack_saved`, `slack_reactions` | true | A type that is off is not asked for at Slack. |
-| `slack_mention_days` | 7 | Mentions from the last this many days, 0 to 365 (else -32602); 0 is no limit. |
+- **`inbox.list`** leaves `detail` out except `type_label`, `chips` and `digest`.
+- **`inbox.open`** marks the item seen (`inbox_changed` only if it was not), reads it from Jira or GitHub (limit 15 s), stores and answers it. When the source does not answer, the answer is the stored item with `detail_error`, a sentence, next to its fields. A Slack item is answered as stored; nothing is fetched. A part the token may not read is a `note` in its section.
+- **`inbox.digest`** reads a Slack conversation again and has it summarized again: `digest.state` becomes `working` and the answer comes at once. `inbox_changed` follows when the summary is ready or failed.
+- **Polls** keep what was read whole and update `type_label` and `chips` when the item changed. The first poll after an update that words texts differently marks nothing as unseen unless the item changed at its source.
+- **The brief** of a session holds the facts and all sections. A Jira or GitHub item not read since its last change is read first, for at most 10 s.
 
-`inbox.list` and the `unseen` count of `inbox_changed` apply these to items fetched earlier too, so they follow a changed setting at once and come back when it is changed back; clients do not filter by them. An item linked to a session is always listed. `settings.save` sends `inbox_changed` when one of the four changed. Settings stored or sent without these keys keep the defaults or the stored values.
+Of Slack, only messages the owner marked with the trigger emoji are listed (`status` `reacted`), and whatever a session works on. Stored mentions and saved items of an earlier version are deleted after the first successful Slack poll, unless a session works on them; one the owner also marked stays, with its flags. The settings `slack_mentions`, `slack_saved`, `slack_reactions` and `slack_mention_days` are gone; stored or sent, they are ignored.
+
+### Slack summaries
+
+A marked message is listed at once, with `digest.state` `working`, its text as title and body, and the message as the section "Original conversation". Core then reads the conversation (see slack.md) and has it summarized; one summary per message, at most two at a time, newest first.
+
+- **`ready`**: `title` and `body` are the summary (`body`: "What is asked", "Context", "Links"), the sections are those three (empty ones omitted) and "Original conversation" (`collapsed`, the marked message `marked`). The facts are `Channel` (omitted when the token may not ask), `From`, `Sent`.
+- **`failed`**: `digest.problem` says why; the conversation is shown open. Only `inbox.digest` tries again.
+- A dismissed item, or one a session works on, is not summarized by itself: it has no `digest`. When that happens while the summary is being made, its text is stored all the same, without a `digest` and without marking anything unseen.
+- While Slack is turned off, what waits is `failed` ("Slack is turned off.").
+- The brief of a session on a Slack item that is not `ready` reads the conversation first (at most 10 s) and stores it.
+- Work that a stop of Core cut off starts again after the next start. Another poll changes neither the summary nor `seen`.
+
+**The call.** One headless `claude` (model `sonnet`) or `codex` of the default agent, or the other when that is not installed, run as for `workspace.suggest` below: no tools, an empty private folder under `<data>/digest`, a small environment, limited to 90 seconds. What is sent to the AI provider: the channel name and the conversation (names, times, texts, names of files), cut at 32 KB keeping the marked message and the newest text, and marked with a code that is new for each request. No token. Of the links it answers only those that stand in the conversation are kept, and of its text only lines, lists, bold, code and links to those addresses stay Markdown; the title is plain text.
 
 ## Suggested repository
 

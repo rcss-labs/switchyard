@@ -6,15 +6,31 @@ import UserNotifications
 
 enum NotificationAction: Sendable {
     case open(sessionId: String?, kind: NoticeKind, connector: String?)
+    case answer(AskNotice, NoticeReply)
 }
 
-/// The red number on the app's icon in the Dock: how many agents wait for the owner.
+/// The red number on the app's icon in the Dock: how many agents ask the owner something.
 @MainActor
 enum IconBadge {
     static func show(waiting: Int) { NSApp.dockTile.badgeLabel = waiting > 0 ? "\(waiting)" : nil }
 }
 
-/// Native notifications. They remove themselves after five seconds; the menu bar item keeps the count.
+/// The question notifications that are wanted, by id.
+struct AskedNotices {
+    private var byId: [String: AskNotice] = [:]
+    mutating func put(_ notice: AskNotice) { byId[notice.id] = notice }
+    mutating func remove(_ id: String) { byId[id] = nil }
+    subscript(id: String) -> AskNotice? { byId[id] }
+    var all: [AskNotice] { Array(byId.values) }
+    var ids: [String] { Array(byId.keys) }
+    /// Its question has not ended, and no newer notification took its place.
+    func wants(_ notice: AskNotice) -> Bool { byId[notice.id] == notice }
+    /// Of what is on screen, the questions that an earlier run left there: nothing would ever withdraw them.
+    func leftOver(_ delivered: [String]) -> [String] { delivered.filter { $0.hasPrefix("ask-") && byId[$0] == nil } }
+}
+
+/// Native notifications. One with a question stays until the question ends; the others remove themselves after
+/// five seconds, and the menu bar item keeps the count.
 final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegate, @unchecked Sendable {
     private let enabled: Bool
     private let handler: @Sendable (NotificationAction) -> Void
@@ -33,25 +49,116 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
-    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {
+    /// The question notifications that are out, for their buttons.
+    private let lock = NSLock()
+    private var asked = AskedNotices()
+
+    private static let replyAction = "reply", openAction = "open"
+
+    static func category(for notice: AskNotice) -> UNNotificationCategory {
+        var actions = notice.choices.enumerated().map { UNNotificationAction(identifier: "answer-\($0.offset)", title: $0.element.title) }
+        if notice.reply {
+            actions.append(UNTextInputNotificationAction(identifier: replyAction, title: "Reply…", options: [], textInputButtonTitle: "Send", textInputPlaceholder: ""))
+        }
+        if notice.open { actions.append(UNNotificationAction(identifier: openAction, title: "Open", options: .foreground)) }
+        return UNNotificationCategory(identifier: notice.id, actions: actions, intentIdentifiers: [])
+    }
+
+    /// The answer of an action; nil for one that opens the agent.
+    static func reply(_ action: String, text: String?) -> NoticeReply? {
+        if action == replyAction { return text.map(NoticeReply.text) }
+        return action.hasPrefix("answer-") ? Int(action.dropFirst(7)).map(NoticeReply.button) : nil
+    }
+
+    func ask(_ notice: AskNotice) {
         guard enabled else { return }
+        let center = UNUserNotificationCenter.current()
+        center.setNotificationCategories(categories { $0.put(notice) })
+        // Read back, so that the buttons are known before the notification is shown.
+        center.getNotificationCategories { _ in
+            let content = Self.content(kind: .waitingOnYou, title: notice.title, body: notice.body, sessionId: notice.sessionId, connector: nil)
+            content.categoryIdentifier = notice.id
+            // The question may have ended meanwhile.
+            guard self.lock.withLock({ self.asked.wants(notice) }) else { return }
+            self.deliver(content, id: notice.id, stays: notice.stays)
+        }
+    }
+
+    func withdraw(_ id: String) {
+        guard enabled else { return }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: [id])
+        center.removeDeliveredNotifications(withIdentifiers: [id])
+        center.setNotificationCategories(categories { $0.remove(id) })
+    }
+
+    /// At start: what a crash left. macOS lists what it still shows.
+    func withdrawLeftOver() {
+        guard enabled else { return }
+        UNUserNotificationCenter.current().getDeliveredNotifications { delivered in
+            let ids = delivered.map(\.request.identifier)
+            let left = self.lock.withLock { self.asked.leftOver(ids) }
+            UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: left)
+        }
+    }
+
+    /// At quit: nothing would withdraw a question's notification once the app is gone.
+    func withdrawAll() {
+        guard enabled else { return }
+        let ids = lock.withLock {
+            let ids = asked.ids
+            asked = AskedNotices()
+            return ids
+        }
+        let center = UNUserNotificationCenter.current()
+        center.removePendingNotificationRequests(withIdentifiers: ids)
+        center.removeDeliveredNotifications(withIdentifiers: ids)
+    }
+
+    func tell(_ id: String, title: String, body: String, sessionId: String) {
+        guard enabled else { return }
+        deliver(Self.content(kind: .waitingOnYou, title: title, body: body, sessionId: sessionId, connector: nil), id: id, stays: false)
+    }
+
+    private func categories(_ change: (inout AskedNotices) -> Void) -> Set<UNNotificationCategory> {
+        lock.withLock {
+            change(&asked)
+            return Set(asked.all.map(Self.category(for:)))
+        }
+    }
+
+    private static func content(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) -> UNMutableNotificationContent {
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
         content.userInfo = ["kind": kind.rawValue, "session_id": sessionId ?? "", "connector": connector ?? ""]
-        let id = UUID().uuidString
+        return content
+    }
+
+    private func deliver(_ content: UNNotificationContent, id: String, stays: Bool) {
         let center = UNUserNotificationCenter.current()
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
+        guard !stays else { return }
         DispatchQueue.global().asyncAfter(deadline: .now() + 5) {
             center.removeDeliveredNotifications(withIdentifiers: [id])
         }
     }
 
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {
+        guard enabled else { return }
+        deliver(Self.content(kind: kind, title: title, body: body, sessionId: sessionId, connector: connector), id: UUID().uuidString, stays: false)
+    }
+
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        [.banner, .sound]
+        [.banner, .sound, .list]
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
+        let notice = lock.withLock { asked[response.notification.request.identifier] }
+        if let notice, let reply = Self.reply(response.actionIdentifier, text: (response as? UNTextInputNotificationResponse)?.userText) {
+            handler(.answer(notice, reply))
+            return
+        }
         let info = response.notification.request.content.userInfo
         let sid = (info["session_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let kind = (info["kind"] as? String).flatMap(NoticeKind.init(rawValue:)) ?? .agentFinished

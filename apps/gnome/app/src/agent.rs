@@ -2,6 +2,7 @@
 //! terminal filling the rest, with a strip of icons beside it. The strip opens read-only views,
 //! loaded from Core when opened, in a panel over the terminal.
 
+use crate::answering::Answering;
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::dialogs;
 use crate::panel::PanelHost;
@@ -12,10 +13,11 @@ use crate::util::*;
 use crate::workers_panel::WorkersPane;
 use adw::prelude::*;
 use app_core::api_types::{DiffResult, ExportResult, MarkdownResult};
-use app_core::markdown::{classify_diff_line, diff_summary, to_pango, DiffLine};
+use app_core::markdown::{classify_diff_line, diff_summary, DiffLine};
 use app_core::panel::Panel;
 use app_core::state::AppState;
 use app_core::terminalhost::{banner_offers_continue, wording};
+use app_core::viewmodel::agent_title;
 use app_core::viewmodel::*;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
@@ -24,36 +26,26 @@ use switchyard_proto::*;
 
 struct MarkdownPane {
     root: gtk::ScrolledWindow,
-    label: gtk::Label,
+    column: gtk::Box,
 }
 
 impl MarkdownPane {
     fn new() -> MarkdownPane {
-        let label = gtk::Label::new(None);
-        label.set_xalign(0.0);
-        label.set_yalign(0.0);
-        label.set_wrap(true);
-        label.set_selectable(true);
-        label.set_use_markup(true);
-        label.connect_activate_link(|_, uri| {
-            // Markdown comes from third parties: links open only after a click, and only web links.
-            open_uri(uri);
-            gtk::glib::Propagation::Stop
-        });
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        column.append(&label);
         MarkdownPane {
-            root: scrolled(&clamped(&column, 900)),
-            label,
+            root: scrolled(&clamped(&column, 760)),
+            column,
         }
     }
     fn show(&self, markdown: Option<&str>, placeholder: &str) {
+        clear_box(&self.column);
         match markdown.filter(|m| !m.trim().is_empty()) {
-            Some(text) => self.label.set_markup(&to_pango(text)),
-            None => self.label.set_markup(&format!(
-                "<i>{}</i>",
-                app_core::markdown::escape(placeholder)
-            )),
+            Some(text) => self.column.append(&crate::markdown_view::view(text)),
+            None => {
+                let quiet = dim_label(placeholder);
+                quiet.set_wrap(true);
+                self.column.append(&quiet);
+            }
         }
     }
 }
@@ -94,7 +86,8 @@ pub struct AgentView {
 }
 
 impl AgentView {
-    pub fn new(ctx: Rc<Ctx>, terminals: Rc<Terminals>) -> Rc<AgentView> {
+    pub fn new(ctx: Rc<Ctx>, answering: Rc<Answering>) -> Rc<AgentView> {
+        let terminals = answering.terminals.clone();
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         header.set_halign(gtk::Align::Fill);
@@ -115,7 +108,7 @@ impl AgentView {
         folder_note.set_margin_bottom(4);
         root.append(&folder_note);
         root.append(&banner);
-        let question = QuestionView::new(ctx.clone(), terminals.clone());
+        let question = QuestionView::new(answering);
         root.append(&question.bar);
 
         let divider = gtk::Separator::new(gtk::Orientation::Horizontal);
@@ -289,6 +282,8 @@ impl AgentView {
         self.refresh_folder_note(&session);
         self.refresh_banner(&session);
         self.question.refresh();
+        self.workers
+            .set_finished(app_core::questions::finished_turn(&session));
 
         // Reload the open panel when the agent moved to another state: the diff grows.
         let data_sig = signature(&(session.state, session.waiting_reason, &session.pr_url));
@@ -371,7 +366,14 @@ impl AgentView {
         let folder_exists =
             !session.path.is_empty() && std::path::Path::new(&session.path).is_dir();
         let removable = can_remove(state, session);
-        let sig = signature(&(session, agent_key(session, state), folder_exists, removable));
+        let name = agent_title(session, state);
+        let sig = signature(&(
+            session,
+            agent_key(session, state),
+            &name,
+            folder_exists,
+            removable,
+        ));
         if sig == self.header_sig.get() {
             return;
         }
@@ -379,7 +381,7 @@ impl AgentView {
         clear_box(&self.header);
         self.key.set_label(&agent_key(session, state));
         self.header.append(&self.key);
-        let title = label(&session.name);
+        let title = label(&name);
         title.add_css_class("sy-title");
         title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         title.set_max_width_chars(30);
@@ -393,7 +395,7 @@ impl AgentView {
             SessionState::WaitingOnMe => app_core::questions::short_words(session),
             s => state_label(s).to_string(),
         };
-        let state_chip = chip(&state_text, state_css(session.state));
+        let state_chip = chip(&state_text, state_css(session));
         state_chip.set_ellipsize(gtk::pango::EllipsizeMode::End);
         state_chip.set_tooltip_text(Some(&state_text));
         self.header.append(&state_chip);

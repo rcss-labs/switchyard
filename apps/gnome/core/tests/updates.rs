@@ -170,6 +170,7 @@ fn an_update_available_notice_reaches_the_listener() {
         body: "Open Switchyard to update.".into(),
         session_id: None,
         connector: None,
+        question_id: None,
     });
     let notice = loop {
         match changes

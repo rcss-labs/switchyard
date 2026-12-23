@@ -9,6 +9,7 @@
 #include <QUrl>
 
 #include "client/markdown.h"
+#include "models/jump.h"
 
 #include <QJSEngine>
 #include <QJsonDocument>
@@ -37,12 +38,15 @@ AppController::AppController(QObject *parent)
       m_workers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_questions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                   [this](const QString &id) { return m_agents.find(id); }),
+      m_questionsPage(m_questions, [this] { return m_agents.all(); }, [this](const Session &s) { return aboutAgent(s); }),
       m_toolFiles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
-      m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
+      m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_reader([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_inbox)
 {
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
     connect(this, &AppController::windowShownChanged, this, [this] { m_workers.setPaused(!m_windowShown); });
+    connect(this, &AppController::windowShownChanged, this, [this] { m_reader.setWindowShown(m_windowShown); });
     // The dropdown of the orange bar follows the agents, and it and a side panel are never open together.
     const auto sessionsChanged = [this] {
         for (const Session &session : m_agents.all()) m_questions.sessionChanged(session);
@@ -65,9 +69,19 @@ AppController::AppController(QObject *parent)
     connect(&m_questions, &QuestionsController::openChanged, this, [this] { if (m_questions.open()) closePanel(); });
     connect(this, &AppController::panelChanged, this, [this] { if (!m_panel.isEmpty()) m_questions.close(); });
     connect(&m_questions, &QuestionsController::failed, this, [this](const QString &id, const QString &sentence, bool onScreen) {
-        if (const auto s = m_agents.find(id); s && !onScreen) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
+        const auto s = m_agents.find(id);
+        if (m_fromNotice.remove(id) && s) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
+        else if (s && m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("questions")) m_questionsPage.report(s->name + ": " + sentence);
+        else if (s && !onScreen) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
     });
-    m_agentsFiltered.setSourceModel(&m_agents);
+    connect(&m_questions, &QuestionsController::endedQuietly, this, [this](const QString &id) { m_fromNotice.remove(id); });
+    // The Questions page follows the agents, what is sent for them, and their terminals.
+    connect(this, &AppController::countsChanged, &m_questionsPage, &QuestionsPage::refresh);
+    connect(&m_questions, &QuestionsController::changed, &m_questionsPage, &QuestionsPage::refresh);
+    connect(&m_agentsFiltered, &AgentListModel::groupsChanged, &m_questionsPage, &QuestionsPage::refresh);
+    connect(&m_questions, &QuestionsController::terminalOnly, this, [this](const QString &id, const QString &sentence) {
+        if (const auto s = m_agents.find(id); s && m_fromNotice.remove(id)) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
+    });
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
     m_inboxFiltered.setSourceModel(&m_inbox);
     m_inboxFiltered.setSearchRoles({"title", "externalId", "status"});
@@ -88,6 +102,7 @@ AppController::AppController(QObject *parent)
         Q_EMIT connectionStateChanged();
         Q_EMIT updateChanged(); // the banner is only for a connected Core
     });
+    connect(&m_client, &CoreClient::ready, this, [this] { m_reader.reset(); });
     connect(&m_client, &CoreClient::ready, this, &AppController::onReady);
     connect(&m_client, &CoreClient::eventReceived, this, &AppController::onEvent);
 }
@@ -152,6 +167,7 @@ void AppController::refreshAll()
         restoreView();
     });
     refreshInbox();
+    loadProjects();
     load(method::HostsList, "hosts", {}, [this](const QJsonValue &v) {
         QList<Host> list;
         for (const auto &x : v.toArray()) if (const auto h = Host::fromJson(x.toObject())) list << *h;
@@ -181,6 +197,45 @@ void AppController::refreshAll()
                    {"unpricedModels", unpriced}};
         Q_EMIT configChanged();
     });
+}
+
+void AppController::loadProjects()
+{
+    m_client.call(QLatin1String(method::ProjectsList), {}, this, [this](const RpcResult &r) {
+        if (!r.ok && r.errorCode != error_code::MethodNotFound) { setLoadError(QStringLiteral("projects"), r.errorMessage); return; }
+        setLoadError(QStringLiteral("projects"), {});
+        if (m_projectsSupported != r.ok) { m_projectsSupported = r.ok; Q_EMIT configChanged(); }
+        applyProjects(r.ok ? r.result : QJsonValue(QJsonArray()));
+    });
+}
+
+void AppController::applyProjects(const QJsonValue &list)
+{
+    QMap<QString, QString> colors;
+    for (const auto &entry : list.toArray()) colors.insert(entry.toObject().value("path").toString(), entry.toObject().value("color").toString());
+    m_agentsFiltered.setColors(colors);
+}
+
+void AppController::setPinned(const QString &id, bool pinned)
+{
+    callRpc(QLatin1String(method::SessionsPin), {{"id", id}, {"pinned", pinned}}, [this](const RpcResult &r) {
+        if (!r.ok) Q_EMIT errorMessage(r.errorMessage);
+    });
+}
+
+void AppController::setProjectColor(const QString &repoPath, const QString &color)
+{
+    const QJsonValue value = color.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(color);
+    callRpc(QLatin1String(method::ProjectsSetColor), {{"path", repoPath}, {"color", value}}, [this](const RpcResult &r) {
+        if (!r.ok) Q_EMIT errorMessage(r.errorMessage);
+    });
+}
+
+void AppController::setGroupBy(const QString &groupBy)
+{
+    m_agentsFiltered.setGroupBy(groupBy);
+    if (m_view) m_view->setGroupAgentsBy(this->groupBy());
+    Q_EMIT viewChanged();
 }
 
 void AppController::loadSettings()
@@ -348,6 +403,102 @@ void AppController::dropAgent(const QString &id)
     Q_EMIT agentRemoved(id);
 }
 
+QVariantMap AppController::aboutAgent(const Session &s) const
+{
+    QStringList meta;
+    if (const auto item = m_inbox.find(s.sourceItemId)) meta << readableId(*item);
+    if (!s.repoPath.isEmpty()) meta << m_agentsFiltered.projectOf(s);
+    if (!s.host.isEmpty() && s.host != QLatin1String("local")) meta << s.host;
+    return {{"name", s.name}, {"meta", meta.join(QStringLiteral(" \u00b7 "))}, {"color", m_agentsFiltered.colorOf(s.repoPath)}};
+}
+
+QVariantList AppController::jump(const QString &query, const QVariantList &pages) const
+{
+    QList<JumpEntry> entries;
+    auto add = [&](const QString &group, const QString &kind, const QString &id, const QString &title) -> JumpEntry & {
+        JumpEntry e;
+        e.group = group; e.kind = kind; e.id = id; e.title = title;
+        entries << e;
+        return entries.last();
+    };
+    for (const Session &s : m_agents.all()) {
+        const auto item = m_inbox.find(s.sourceItemId);
+        const QString project = s.repoPath.isEmpty() ? QString() : m_agentsFiltered.projectOf(s);
+        const QString ticket = item ? readableId(*item) : QString();
+        QStringList note{ticket, project};
+        note.removeAll(QString());
+        const bool waiting = s.state == SessionState::WaitingOnMe && !isFinishedTurn(s);
+        JumpEntry &agent = add("Agents", "agent", s.id, s.name);
+        agent.note = note.join(QStringLiteral(" \u00b7 "));
+        agent.words = QStringList{ticket, project, s.branch, item ? item->title : QString()}.join(' ');
+        agent.waiting = waiting;
+        agent.used = int(m_recent.indexOf(s.id)) + 1;
+        agent.latest = s.lastEventAt.isValid() ? s.lastEventAt : s.createdAt;
+        const auto ask = askOf(s);
+        if (ask && ask->yesNo && (ask->kind == AgentAsk::Kind::Permission || ask->kind == AgentAsk::Kind::Message)) {
+            const QVariantList buttons = m_questions.controlsOf(s.id).value("buttons").toList();
+            if (!buttons.isEmpty() && buttons.first().toMap().value("enabled").toBool()) {
+                // The question too: the yes goes to the one that was shown.
+                JumpEntry &yes = add("Do", "yes", s.id + '/' + ask->questionId, "Answer Yes to " + s.name);
+                yes.note = ticket;
+                yes.detail = (ask->detail.isEmpty() ? ask->title : ask->detail).simplified().left(200);
+                yes.words = agent.words;
+                yes.waiting = true;
+            }
+        }
+        if (s.state != SessionState::Done && s.state != SessionState::Failed) {
+            JumpEntry &finish = add("Do", "finish", s.id, "Finish " + s.name);
+            finish.words = agent.words;
+        }
+    }
+    for (const SourceItem &i : m_inbox.all()) {
+        if (i.dismissed) continue;
+        JumpEntry &item = add("Inbox", "item", i.id, i.title);
+        item.note = readableId(i);
+        item.words = item.note + ' ' + toWire(i.source);
+        item.latest = i.updatedAt;
+    }
+    // Always offered, with what was typed as its task.
+    const QString typed = query.trimmed();
+    // The usual actions, in this order.
+    int order = 10;
+    auto action = [&](const QString &kind, const QString &title) {
+        JumpEntry &e = add("Do", kind, {}, title);
+        e.withEmptyField = true;
+        e.latest = QDateTime::fromSecsSinceEpoch(order--);
+        return &e;
+    };
+    JumpEntry *create = action("new", typed.isEmpty() ? QStringLiteral("New agent") : QStringLiteral("New agent: \u201c%1\u201d").arg(typed));
+    create->id = typed;
+    create->shortcut = QStringLiteral("Ctrl+N");
+    action("questions", "Questions");
+    action("refresh", "Refresh Inbox");
+    if (m_updateSupported) action("update", "Check for updates");
+    for (const QVariant &page : pages) {
+        const QVariantMap p = page.toMap();
+        add("Settings", "settings", p.value("id").toString(), p.value("label").toString()).words = QStringLiteral("settings");
+    }
+    QVariantList out;
+    for (const JumpEntry &e : jumpMatches(entries, query))
+        out << QVariantMap{{"group", e.group}, {"kind", e.kind}, {"id", e.id}, {"title", e.title}, {"note", e.note},
+                           {"detail", e.detail}, {"shortcut", e.shortcut}, {"waiting", e.waiting}};
+    return out;
+}
+
+void AppController::answerYes(const QString &entry)
+{
+    const QString id = entry.section('/', 0, 0);
+    const auto ask = m_questions.ask(id);
+    if (ask && ask->yesNo && ask->questionId == entry.section('/', 1)) m_questions.answerAgent(sy::answer::yes(), id);
+}
+
+void AppController::answerFromNotice(const QString &id, const QJsonObject &answer)
+{
+    // While one is on the way nothing else is sent, and that one's outcome stays its own.
+    if (!m_questions.busy(id)) m_fromNotice.insert(id);
+    m_questions.answerAgent(answer, id);
+}
+
 QVariantMap AppController::groupCounts() const
 {
     QVariantMap counts;
@@ -374,6 +525,9 @@ void AppController::onEvent(const Event &event)
     case Event::Type::InboxChanged:
         refreshInbox();
         break;
+    case Event::Type::ProjectsChanged:
+        loadProjects();
+        break;
     case Event::Type::ExtensionsChanged:
         refreshExtensions();
         break;
@@ -393,7 +547,8 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::Notice:
         Q_EMIT notify(toWire(event.noticeKind), event.title, event.body, event.sessionId,
-                      event.noticeKind == NoticeKind::ConnectorRefused ? m_connectorCards.noticeService(event.connector, event.title) : QString());
+                      event.noticeKind == NoticeKind::ConnectorRefused ? m_connectorCards.noticeService(event.connector, event.title) : QString(),
+                      event.questionId);
         break;
     }
 }
@@ -413,7 +568,11 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
     auto upsertSession = [this](const QJsonObject &o) {
         if (const auto s = Session::fromJson(o)) { m_agents.upsert(*s); emitCounts(); if (s->id == m_selected) Q_EMIT selectedAgentChanged(); }
     };
-    if (method == QLatin1String(method::SessionsCreate)) {
+    if (method == QLatin1String(method::ProjectsSetColor)) {
+        applyProjects(result);
+    } else if (method == QLatin1String(method::SessionsPin)) {
+        upsertSession(result.toObject());
+    } else if (method == QLatin1String(method::SessionsCreate)) {
         upsertSession(result.toObject());
         selectAgent(result.toObject().value("id").toString());
         // A sourced agent changes the inbox row ("agent already working on this").
@@ -436,6 +595,15 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         refreshInbox(); // an inbox item of a removed agent can be sent again
     } else if (method == QLatin1String(method::InboxMarkSeen) || method == QLatin1String(method::InboxDismiss)) {
         if (const auto i = SourceItem::fromJson(result.toObject())) { m_inbox.upsert(*i); emitCounts(); }
+    } else if (method == QLatin1String(method::InboxOpen) || method == QLatin1String(method::InboxDigest)) {
+        // Never brings back an item that left the list, nor one that was dismissed meanwhile.
+        if (auto i = SourceItem::fromJson(result.toObject())) {
+            if (const auto before = m_inbox.find(i->id)) {
+                i->dismissed = i->dismissed || before->dismissed;
+                m_inbox.upsert(*i);
+                emitCounts();
+            }
+        }
     } else if (method == QLatin1String(method::InboxRefresh) || method == QLatin1String(method::InboxDismissMany)) {
         refreshInbox();
     } else if (method == QLatin1String(method::SettingsSave)) {
@@ -515,6 +683,12 @@ void AppController::selectAgent(const QString &id)
     m_selected = id;
     if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
     if (m_view) m_view->setSelectedAgent(id);
+    if (!id.isEmpty()) {
+        m_recent.removeAll(id);
+        m_recent << id;
+        while (m_recent.size() > 20) m_recent.removeFirst();
+        if (m_view) m_view->setRecentAgents(m_recent);
+    }
     closePanel(); // before the new agent is told, so it is never drawn with the last one's panel
     Q_EMIT selectedAgentChanged();
 }
@@ -562,6 +736,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["group"] = stateGroup(s.state);
     m["waitingReason"] = s.waitingReason ? toWire(*s.waitingReason) : QString();
     m["waitingShortWords"] = s.state == SessionState::WaitingOnMe ? waitingShortWords(s) : QString();
+    m["finishedTurn"] = isFinishedTurn(s);
     m["terminal"] = toWire(s.terminal);
     m["interruptedWhileWorking"] = s.interruption && s.interruption->wasWorking;
     m["lastMessage"] = s.lastMessage;
@@ -672,6 +847,8 @@ void AppController::setViewState(ViewState *state)
     const auto f = m_view->inboxFilter();
     setInboxFilter(f.value("source").toString(), f.value("unseenOnly").toBool(), f.value("showDismissed").toBool());
     setAgentSearch(m_view->agentSearch());
+    m_recent = m_view->recentAgents();
+    m_agentsFiltered.setGroupBy(m_view->groupAgentsBy());
     Q_EMIT viewChanged();
 }
 

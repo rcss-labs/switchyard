@@ -6,9 +6,9 @@ use std::time::Duration;
 use switchyard_intake::check::{poll_failure, PollFailure};
 use switchyard_intake::github::GithubSource;
 use switchyard_intake::jira::JiraSource;
-use switchyard_intake::slack::{mention_cutoff, SlackOptions, SlackSource};
-use switchyard_intake::{Source, Token};
-use switchyard_proto::{Settings, SourceItem, SourceKind};
+use switchyard_intake::slack::SlackSource;
+use switchyard_intake::{IntakeError, Source, Token};
+use switchyard_proto::{ItemDetail, SourceItem, SourceKind};
 use switchyard_secrets::Secret;
 
 pub(super) async fn poll_loop(engine: Arc<Engine>) {
@@ -30,37 +30,52 @@ pub(super) fn kind_name(kind: SourceKind) -> &'static str {
     }
 }
 
-/// Whether the Slack settings let an item through. They apply to what was fetched earlier too, so
-/// a changed setting works at once; an item a session works on is always listed.
-fn listed(item: &SourceItem, settings: &Settings) -> bool {
-    if item.source != SourceKind::Slack || item.session_id.is_some() {
-        return true;
+/// Of Slack, only what the owner marked is listed, and whatever a session works on.
+fn listed(item: &SourceItem) -> bool {
+    item.source != SourceKind::Slack || item.session_id.is_some() || item.status == "reacted"
+}
+
+/// How long `inbox.open` waits for the source.
+const OPEN_LIMIT: Duration = Duration::from_secs(15);
+/// How long an agent's start waits for an item that was not read yet.
+const BRIEF_LIMIT: Duration = Duration::from_secs(10);
+
+/// What the list shows of an item: its type, chips and summary state.
+fn slim(detail: ItemDetail) -> ItemDetail {
+    ItemDetail {
+        type_label: detail.type_label,
+        chips: detail.chips,
+        digest: detail.digest,
+        ..Default::default()
     }
-    match item.status.as_str() {
-        "mention" => {
-            settings.slack_mentions
-                && mention_cutoff(settings.slack_mention_days)
-                    .is_none_or(|cutoff| item.updated_at >= cutoff)
-        }
-        "saved" => settings.slack_saved,
-        "reacted" => settings.slack_reactions,
-        _ => true,
-    }
+}
+
+/// Why a source could not be asked, in words that do not hold the token.
+fn failure_words(name: &str, error: &IntakeError, token: &Secret) -> (PollFailure, String) {
+    let service = service_name(name);
+    // A service's own words could repeat what it was sent.
+    let safe = |words: &str| words.replace(token.expose(), "[token]");
+    let failure = match poll_failure(service, error) {
+        PollFailure::Query(reason) => PollFailure::Query(safe(&reason)),
+        other => other,
+    };
+    let words = match &failure {
+        PollFailure::Refused => no_longer_accepted(name),
+        PollFailure::Unreachable(words) => words.clone(),
+        PollFailure::Query(reason) => format!("{service}: {reason}"),
+        PollFailure::Other => match error {
+            // Says which service it is itself.
+            IntakeError::RateLimited { .. } => error.to_string(),
+            _ => format!("{service}: {error}"),
+        },
+    };
+    (failure, safe(&words))
 }
 
 impl Engine {
     /// The source with the token it was made with.
     async fn source_for(&self, kind: SourceKind) -> Result<(Box<dyn Source>, Secret), String> {
-        let service = service_name(kind_name(kind));
-        let broker = self.broker.clone();
-        let token = super::blocking(self.cfg.secret_timeout, move || {
-            broker.connector_token(kind)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("{service}: {e}"))?
-        .ok_or_else(|| format!("{service}: no token set"))?;
-        let secret = token;
+        let secret = self.source_token(kind).await?;
         let token = Token::new(secret.expose());
         let settings = self.settings();
         let http = self.http.clone();
@@ -76,18 +91,31 @@ impl Engine {
                 .map_err(|e| format!("Jira: {e}"))?,
             ),
             SourceKind::Github => Box::new(GithubSource::new(http, token)),
-            SourceKind::Slack => Box::new(
-                SlackSource::new(http, token, &settings.slack_trigger_emoji).with_options(
-                    SlackOptions {
-                        mentions: settings.slack_mentions,
-                        saved: settings.slack_saved,
-                        reactions: settings.slack_reactions,
-                        mention_days: settings.slack_mention_days,
-                    },
-                ),
-            ),
+            SourceKind::Slack => Box::new(self.slack_source(&secret)),
         };
         Ok((source, secret))
+    }
+
+    pub(super) fn slack_source(&self, secret: &Secret) -> SlackSource {
+        SlackSource::new(
+            self.http.clone(),
+            Token::new(secret.expose()),
+            &self.settings().slack_trigger_emoji,
+        )
+        .with_people(self.digests.people.clone())
+    }
+
+    pub(super) async fn source_token(&self, kind: SourceKind) -> Result<Secret, String> {
+        let service = service_name(kind_name(kind));
+        let broker = self.broker.clone();
+        let token = super::blocking(self.cfg.secret_timeout, move || {
+            broker.connector_token(kind)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{service}: {e}"))?
+        .ok_or_else(|| format!("{service}: no token set"))?;
+        Ok(token)
     }
 
     pub(crate) async fn comment_on(&self, item: &SourceItem, body: &str) -> Result<(), String> {
@@ -97,10 +125,73 @@ impl Engine {
 
     pub(crate) fn inbox_list(&self, include_dismissed: bool) -> ApiResult {
         let mut items = self.store.list_source_items().map_err(store_err)?;
-        let settings = self.settings();
-        items.retain(|i| (include_dismissed || !i.dismissed) && listed(i, &settings));
+        items.retain(|i| (include_dismissed || !i.dismissed) && listed(i));
         items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        for item in &mut items {
+            item.detail = item.detail.take().map(slim);
+        }
         to_value(&items)
+    }
+
+    /// Marks the item seen and reads it whole. When its source does not answer, the answer is
+    /// the stored item with `detail_error` next to it.
+    pub(crate) async fn inbox_open(&self, id: &str) -> ApiResult {
+        let mut item = self
+            .store
+            .get_source_item(id)
+            .map_err(store_err)?
+            .ok_or_else(|| not_found("inbox item"))?;
+        // Only a change is told: an app may open an item again on every event.
+        if !item.seen || !item.changes.is_empty() {
+            item = self
+                .store
+                .set_source_item_flags(id, Some(true), None)
+                .map_err(store_err)?;
+            self.publish_unseen();
+        }
+        // A Slack item is made by its summary, not on opening.
+        if item.source == SourceKind::Slack {
+            return to_value(&item);
+        }
+        match self.read_whole(&item, OPEN_LIMIT).await {
+            Ok(read) => to_value(&read),
+            Err(words) => {
+                let mut answer = to_value(&item)?;
+                answer["detail_error"] = words.into();
+                Ok(answer)
+            }
+        }
+    }
+
+    /// Reads an item at its source and stores what was read.
+    async fn read_whole(&self, item: &SourceItem, limit: Duration) -> Result<SourceItem, String> {
+        let name = kind_name(item.source);
+        let read = async {
+            let (source, token) = self.source_for(item.source).await?;
+            source
+                .detail(item)
+                .await
+                .map_err(|e| failure_words(name, &e, &token).1)
+        };
+        let read = tokio::time::timeout(limit, read)
+            .await
+            .map_err(|_| format!("{} did not answer in time", service_name(name)))??;
+        self.store
+            .set_source_item_read(&read)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The item for an agent's brief: read first when it was not read since its last change.
+    pub(crate) async fn item_for_brief(&self, item: SourceItem) -> SourceItem {
+        if item.source == SourceKind::Slack {
+            return self.conversation_for_brief(item, BRIEF_LIMIT).await;
+        }
+        let read_at = item.detail.as_ref().and_then(|d| d.fetched_at);
+        if read_at.is_some_and(|at| at >= item.updated_at) {
+            return item;
+        }
+        // Without an answer the agent starts with what is there.
+        self.read_whole(&item, BRIEF_LIMIT).await.unwrap_or(item)
     }
 
     pub(crate) fn inbox_flags(
@@ -124,12 +215,11 @@ impl Engine {
     }
 
     pub(crate) fn publish_unseen(&self) {
-        let settings = self.settings();
         let unseen = self
             .store
             .list_source_items()
             .map(|items| {
-                let unseen = |i: &&SourceItem| !i.seen && !i.dismissed && listed(i, &settings);
+                let unseen = |i: &&SourceItem| !i.seen && !i.dismissed && listed(i);
                 items.iter().filter(unseen).count() as u32
             })
             .unwrap_or(0);
@@ -156,47 +246,32 @@ impl Engine {
                     continue;
                 }
             };
-            // With every type off, Slack is not asked, so nothing is learnt about it.
-            let settings = self.settings();
-            let asked = kind != SourceKind::Slack
-                || settings.slack_mentions
-                || settings.slack_saved
-                || settings.slack_reactions;
             let failure = match source.poll().await {
                 Ok(items) => {
+                    let mut kept_all = true;
                     for item in items {
-                        if let Err(e) = self.store.upsert_source_item(&item) {
+                        if let Err(e) = self.store_polled(&item) {
                             errors.push(format!("{}: {e}", service_name(name)));
+                            kept_all = false;
                         }
+                    }
+                    // Only now: the marked ones among them are `reacted`, with their flags.
+                    if kind == SourceKind::Slack && kept_all {
+                        self.forget_old_slack();
                     }
                     None
                 }
                 Err(e) => {
-                    let service = service_name(name);
-                    let failure = poll_failure(service, &e);
-                    let words = match &failure {
-                        PollFailure::Refused => no_longer_accepted(name),
-                        PollFailure::Unreachable(words) => words.clone(),
-                        PollFailure::Query(reason) => format!("{service}: {reason}"),
-                        PollFailure::Other => format!("{service}: {e}"),
-                    };
-                    // A service's own words could repeat what it was sent.
-                    errors.push(words.replace(token.expose(), "[token]"));
+                    let (failure, words) = failure_words(name, &e, &token);
+                    errors.push(words);
                     Some(failure)
                 }
             };
-            let failure = failure.map(|failure| match failure {
-                PollFailure::Query(reason) => {
-                    PollFailure::Query(reason.replace(token.expose(), "[token]"))
-                }
-                other => other,
-            });
-            if asked {
-                self.source_polled(kind, generation, &token, failure.as_ref())
-                    .await;
-            }
+            self.source_polled(kind, generation, &token, failure.as_ref())
+                .await;
         }
         self.publish_unseen();
+        self.summarize_waiting();
         Ok(json!({"errors": errors}))
     }
 }

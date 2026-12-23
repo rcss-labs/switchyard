@@ -125,10 +125,70 @@ import FakeCoreKit
             let view = NSHostingView(rootView: root)
             view.sizingOptions = []
             view.frame = NSRect(origin: .zero, size: Self.smallest)
+            // SwiftUI sizes what scrolls only in a window: a wide table or code block of the open ticket. This one is never shown.
+            let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            window.contentView = view
             for _ in 0..<8 { try await Task.sleep(for: .milliseconds(50)); view.layoutSubtreeIfNeeded() }
-            func right(_ v: NSView) -> CGFloat { v.subviews.map { max($0.convert($0.bounds, to: view).maxX, right($0)) }.max() ?? 0 }
+            // What a scroll view cuts off takes no width of the window.
+            func right(_ v: NSView) -> CGFloat {
+                v.subviews.map { max($0.convert($0.bounds, to: view).maxX, $0 is NSClipView ? 0 : right($0)) }.max() ?? 0
+            }
             #expect(right(view) <= Self.smallest.width, "something ends at \(right(view))")
         }
+    }
+
+    /// Laying out every block of a very long ticket at once took seconds.
+    @Test func aVeryLongTicketIsOnScreenQuickly() {
+        var text = ""
+        while text.utf8.count < 100_000 {
+            text += "## Heading\n\nSome **bold** text with `code` and a [link](https://a.example) that is long enough to wrap once.\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n"
+        }
+        _ = MarkdownCache.shared.document(text)   // the reading has its own test; this one is about drawing
+        let began = Date()
+        let view = NSHostingView(rootView: ScrollView { MarkdownView(text: text) })
+        view.sizingOptions = []
+        view.frame = NSRect(x: 0, y: 0, width: 700, height: 800)
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        #expect(Date().timeIntervalSince(began) < 2, "it took \(Date().timeIntervalSince(began)) s")
+    }
+
+    /// Drawn whole, 3,000 rows or 5,000 items stopped the app for a quarter of a minute.
+    @Test func aVeryLongListAndTableAreOnScreenQuickly() {
+        let table = "| a | b | c |\n|---|---|---|\n" + String(repeating: "| row | some words | ok |\n", count: 3_000)
+        for text in [table, String(repeating: "- an item of the list\n", count: 5_000), String(repeating: "> - ", count: 20_000) + "x"] {
+            _ = MarkdownCache.shared.document(text)
+            let began = Date()
+            _ = onScreen(MarkdownView(text: text))
+            #expect(Date().timeIntervalSince(began) < 4, "it took \(Date().timeIntervalSince(began)) s")
+        }
+    }
+
+    /// Reading a megabyte takes seconds: the screen does not wait for it.
+    @Test func aLongTextIsReadAwayFromTheMainThread() async throws {
+        let text = "Long. " + String(repeating: "**b** *i* `c` ~~s~~ [l](https://a.example) ", count: 24_000)
+        let began = Date()
+        let view = onScreen(MarkdownView(text: text))
+        #expect(Date().timeIntervalSince(began) < 3, "it took \(Date().timeIntervalSince(began)) s")
+        for _ in 0..<600 where MarkdownCache.shared.known(MarkdownSource(text)) == nil {
+            try await Task.sleep(for: .milliseconds(100)); view.layoutSubtreeIfNeeded()
+        }
+        #expect(MarkdownCache.shared.known(MarkdownSource(text)) != nil)
+    }
+
+    private func onScreen(_ content: some View) -> NSView {
+        let view = NSHostingView(rootView: ScrollView { content })
+        view.sizingOptions = []
+        view.frame = NSRect(x: 0, y: 0, width: 760, height: 800)
+        // SwiftUI sizes what scrolls only in a window. This one is never shown.
+        let window = NSWindow(contentRect: view.frame, styleMask: .borderless, backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        return view
     }
 
     /// "Open in GitHub" broke into two lines in the inbox at the smallest window (the item column is 340 wide at least).

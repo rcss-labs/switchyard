@@ -5,6 +5,7 @@
 
 use super::*;
 use chrono::{DateTime, Utc};
+use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use switchyard_proto::{
     AgentKind, Answer, AnswerQuestion, AskedQuestion, HookAnswer, Question, QuestionKind,
@@ -170,6 +171,8 @@ impl Asked {
 
 pub(crate) struct Questions {
     sessions: Mutex<HashMap<String, Asked>>,
+    /// Per session, the questions a notice was sent for.
+    announced: Mutex<HashMap<String, HashSet<String>>>,
     changed: watch::Sender<()>,
 }
 
@@ -177,6 +180,7 @@ impl Default for Questions {
     fn default() -> Self {
         Self {
             sessions: Mutex::default(),
+            announced: Mutex::default(),
             changed: watch::channel(()).0,
         }
     }
@@ -230,7 +234,15 @@ impl Questions {
         self.with(session, |a| a.answers.clear());
     }
 
+    /// True the first time it is asked about this question: its notice is due.
+    pub(super) fn first_notice(&self, session: &str, question: &str) -> bool {
+        let mut announced = self.announced.lock().unwrap();
+        let of_session = announced.entry(session.to_string()).or_default();
+        of_session.insert(question.to_string())
+    }
+
     pub(super) fn forget(&self, session: &str) {
+        self.announced.lock().unwrap().remove(session);
         self.sessions.lock().unwrap().remove(session);
         self.changed.send_replace(());
     }
@@ -270,6 +282,20 @@ impl Drop for Poll<'_> {
             q.polls = q.polls.saturating_sub(1);
             q.polled = self.asks_again.then(Instant::now);
         }
+    }
+}
+
+/// The words of a question in a notice.
+pub(super) fn said(shown: &Question) -> String {
+    if shown.kind != QuestionKind::Permission {
+        return shown.title.clone();
+    }
+    let about = (shown.text != shown.title)
+        .then_some(&shown.text)
+        .or(shown.detail.as_ref());
+    match about {
+        Some(about) => format!("{}: {about}", shown.title),
+        None => shown.title.clone(),
     }
 }
 
@@ -479,20 +505,7 @@ impl Engine {
             }
         }
         let id = shown.id.clone();
-        let body = match shown.kind {
-            QuestionKind::Permission => {
-                let about = (shown.text != shown.title)
-                    .then_some(&shown.text)
-                    .or(shown.detail.as_ref());
-                match about {
-                    Some(about) => format!("{}: {about}", shown.title),
-                    None => shown.title.clone(),
-                }
-            }
-            _ => shown.title.clone(),
-        };
-        self.add_question(session, shown, Some(call), body)
-            .then_some(id)
+        self.add_question(session, shown, Some(call)).then_some(id)
     }
 
     /// `Stop`: the turn may have ended with a question. Gives the question to say in the notice.
@@ -513,13 +526,7 @@ impl Engine {
         Some(title)
     }
 
-    fn add_question(
-        &self,
-        session: &Session,
-        shown: Question,
-        call: Option<ToolCall>,
-        body: String,
-    ) -> bool {
+    fn add_question(&self, session: &Session, shown: Question, call: Option<ToolCall>) -> bool {
         // Only an agent that works can ask.
         let Ok(seen) = self.session(&session.id) else {
             return false;
@@ -536,7 +543,7 @@ impl Engine {
         };
         self.questions.with(&session.id, |a| a.open.push(open));
         let reason = self.questions.reason(&session.id);
-        self.set_waiting(&seen, reason.unwrap_or(WaitingReason::Terminal), Some(body));
+        self.set_waiting(&seen, reason.unwrap_or(WaitingReason::Terminal), None);
         self.publish_questions(&session.id);
         true
     }

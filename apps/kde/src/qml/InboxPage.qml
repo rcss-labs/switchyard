@@ -21,8 +21,13 @@ Item {
     onUnseenOnlyChanged: applyFilters()
     onShowDismissedChanged: applyFilters()
 
-    property var chosen: ({})
-    function refreshChosen() { chosen = list.chosenId !== "" ? app.inboxItem(list.chosenId) : ({}); dismissible = shownUndismissed() }
+    /// Chooses an item from elsewhere; a filter that hides it goes.
+    function reveal(id) {
+        if (!listHas(id)) { sourceFilter = ""; unseenOnly = false; applyFilters() }
+        list.choose(id)
+        app.reader.open(id)
+    }
+    function refreshChosen() { app.reader.show(list.chosenId); dismissible = shownUndismissed() }
     /// The items on screen that "Dismiss all" would dismiss.
     property var dismissible: []
     function shownUndismissed() {
@@ -166,8 +171,8 @@ Item {
                 delegate: InboxRow {
                     width: ListView.view.width
                     highlighted: list.chosenId === itemId
-                    onClicked: { list.choose(itemId); detail.markSeen() }
-                    onOpenLink: { list.choose(itemId); detail.markSeen(); app.openWebLink(url) }
+                    onClicked: { list.choose(itemId); app.reader.open(itemId) }
+                    onOpenLink: { list.choose(itemId); app.reader.open(itemId); app.openWebLink(url) }
                 }
                 Connections {
                     target: app.inbox
@@ -184,8 +189,8 @@ Item {
                 text: page.noSources ? "No sources enabled"
                     : (app.inbox.searchText !== "" || page.sourceFilter !== "" || page.unseenOnly) ? "Nothing matches these filters"
                     : "The inbox is empty"
-                explanation: page.noSources ? "Enable Jira, GitHub or Slack in Settings to see assigned tickets, review requests and mentions here."
-                    : "New Jira tickets, GitHub review requests and Slack mentions show up here. Nothing starts until you send an item to an agent."
+                explanation: page.noSources ? "Enable Jira, GitHub or Slack in Settings to see assigned tickets, review requests and marked Slack messages here."
+                    : "New Jira tickets, GitHub review requests and marked Slack messages show up here. Nothing starts until you send an item to an agent."
                 helpfulAction: page.noSources ? sourcesAction : refreshAction
                 Kirigami.Action { id: sourcesAction; text: "Open Sources settings"; icon.name: "configure"; onTriggered: page.openSettings("sources") }
                 Kirigami.Action { id: refreshAction; text: "Refresh now"; icon.name: "view-refresh"; onTriggered: page.refresh() }
@@ -199,9 +204,11 @@ Item {
                 Layout.fillHeight: true
                 Layout.preferredWidth: page.width * 0.58
                 Layout.minimumWidth: 0
-                item: page.chosen
                 onSend: (item) => page.sendToAgent(item)
                 onFailed: (message) => page.actionError = message
+                // Only what can be seen counts as looked at; also when the app starts on another screen.
+                onVisibleChanged: app.reader.setOnScreen(visible)
+                Component.onCompleted: app.reader.setOnScreen(visible)
             }
         }
     }

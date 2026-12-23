@@ -85,6 +85,8 @@ struct SourceItem {
     QStringList changes;
     QString sessionId;
     QDateTime updatedAt;
+    /// `detail` as Core sent it (ItemDetail); in a list only its type, chips and summary state. Empty: none.
+    QJsonObject detail;
     static std::optional<SourceItem> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -136,6 +138,7 @@ struct Session {
     QDateTime lastEventAt;
     std::optional<Question> question;  // what the agent asks; none from a Core that does not say
     QStringList otherAgents;          // other running agents that already had this agent's folder; information only
+    bool pinned = false;              // pinned by the owner (sessions.pin)
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -200,8 +203,6 @@ struct Settings {
     QString jiraBaseUrl, jiraEmail;
     QString jiraJql = QStringLiteral("assignee = currentUser() AND statusCategory != Done");
     QString slackTriggerEmoji = QStringLiteral("robot_face");
-    quint64 slackMentionDays = 7; // 0..365; 0: no limit
-    bool slackMentions = true, slackSaved = true, slackReactions = true;
     QList<SourceKind> enabledSources;
     AgentKind defaultAgent = AgentKind::Claude;
     QString scratchRoot = QStringLiteral("~/switchyard/scratch");
@@ -382,6 +383,9 @@ struct UpdateStatus {
 // ---- rpc.rs ----------------------------------------------------------------------------------------
 
 namespace method {
+inline constexpr auto SessionsPin = "sessions.pin";
+inline constexpr auto ProjectsList = "projects.list";
+inline constexpr auto ProjectsSetColor = "projects.set_color";
 inline constexpr auto ExtensionsList = "extensions.list";
 inline constexpr auto ExtensionsSetEnabled = "extensions.set_enabled";
 inline constexpr auto ExtensionsInstall = "extensions.install";
@@ -406,6 +410,8 @@ inline constexpr auto SessionsBrief = "sessions.brief";
 inline constexpr auto SessionsDiff = "sessions.diff";
 inline constexpr auto SessionsRules = "sessions.rules";
 inline constexpr auto InboxList = "inbox.list";
+inline constexpr auto InboxOpen = "inbox.open";
+inline constexpr auto InboxDigest = "inbox.digest";
 inline constexpr auto InboxRefresh = "inbox.refresh";
 inline constexpr auto InboxMarkSeen = "inbox.mark_seen";
 inline constexpr auto InboxDismiss = "inbox.dismiss";
@@ -458,7 +464,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged
@@ -467,6 +473,7 @@ struct Event {
     NoticeKind noticeKind = NoticeKind::AgentFinished;
     QString title, body, sessionId; // Notice
     QString connector;              // a connector_refused notice; an older Core sends none
+    QString questionId;             // a waiting_on_you notice while a question is open
     UpdateStatus update; // UpdateChanged
     static std::optional<Event> fromJson(const QJsonObject &o);
 };

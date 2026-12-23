@@ -160,25 +160,29 @@ pub(super) fn jira_lacks(settings: &Settings) -> Option<&'static str> {
     }
 }
 
-/// The permissions a token lacks for what the settings ask of it. A service that lists none for
+/// The permissions a token lacks for what is asked of it. A service that lists none for
 /// this token says nothing about them.
-fn missing(name: &str, record: &Record, settings: &Settings) -> Vec<String> {
+fn missing(name: &str, record: &Record) -> Vec<String> {
     let Some(granted) = &record.scopes else {
         return Vec::new();
     };
-    let needed: &[(bool, &str)] = match name {
-        "github" => &[(true, "repo")],
+    let needed: &[&str] = match name {
+        "github" => &["repo"],
+        // The marked messages, what was said around them, and who said it.
         "slack" => &[
-            (settings.slack_mentions, "search:read"),
-            (settings.slack_saved, "todos:read"),
-            (settings.slack_reactions, "reactions:read"),
+            "reactions:read",
+            "channels:history",
+            "groups:history",
+            "im:history",
+            "mpim:history",
+            "users:read",
         ],
         _ => &[],
     };
     needed
         .iter()
-        .filter(|(on, scope)| *on && !granted.iter().any(|g| g == scope))
-        .map(|(_, scope)| (*scope).to_string())
+        .filter(|scope| !granted.iter().any(|g| g == *scope))
+        .map(|scope| (*scope).to_string())
         .collect()
 }
 
@@ -302,6 +306,7 @@ impl Engine {
                 body: after.problem.unwrap_or_default(),
                 session_id: None,
                 connector: Some(name.to_string()),
+                question_id: None,
             });
         }
         true
@@ -323,7 +328,7 @@ impl Engine {
         };
         entry.state = record.state;
         if record.state == ConnectorState::Connected {
-            let missing = missing(name, &record, &self.settings());
+            let missing = missing(name, &record);
             if !missing.is_empty() {
                 entry.state = ConnectorState::Incomplete;
                 entry.missing = missing;
@@ -710,10 +715,6 @@ impl Engine {
                     record.problem = None;
                 }
             });
-        }
-        let types = |s: &Settings| (s.slack_mentions, s.slack_saved, s.slack_reactions);
-        if types(before) != types(after) {
-            self.bus.publish(&Event::ConnectorsChanged {});
         }
     }
 

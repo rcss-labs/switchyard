@@ -2,6 +2,8 @@
 //! The UI says "agent", never "session" (design 0); every user-facing string lives here or in the views.
 
 use crate::api_types::Credential;
+use crate::grouping::{sections, Grouping};
+use crate::questions::finished_turn;
 use crate::state::{AppState, Programs};
 use chrono::{DateTime, Utc};
 use switchyard_proto::*;
@@ -156,26 +158,59 @@ pub fn group_of(state: SessionState) -> Group {
 
 /// The short key shown first in an agent's header: the ticket id when there is one.
 pub fn agent_key(session: &Session, state: &AppState) -> String {
-    session
-        .source_item_id
-        .as_ref()
-        .and_then(|id| state.inbox.iter().find(|i| &i.id == id))
-        .map(|item| item.external_id.clone())
-        .unwrap_or_else(|| {
-            let short: String = session.id.chars().take(8).collect();
-            short
-        })
+    linked_item(session, state)
+        .map(readable_id)
+        .unwrap_or_else(|| session.id.chars().take(8).collect())
+}
+
+/// The ticket or pull request of an agent, or its Slack channel, as lists show it. None without one.
+pub fn shown_key(session: &Session, state: &AppState) -> Option<String> {
+    linked_item(session, state).map(readable_id)
+}
+
+/// The agent's name as lists show it. Slack's ids at its start, which nobody reads, are left out.
+pub fn agent_title(session: &Session, state: &AppState) -> String {
+    let rest = linked_item(session, state)
+        .filter(|item| item.source == SourceKind::Slack)
+        .and_then(|item| session.name.strip_prefix(&item.external_id))
+        .map(|rest| rest.trim_start_matches([' ', ':', '·', '-']))
+        .filter(|rest| !rest.is_empty());
+    rest.unwrap_or(&session.name).to_string()
+}
+
+fn linked_item<'a>(session: &Session, state: &'a AppState) -> Option<&'a SourceItem> {
+    let id = session.source_item_id.as_ref()?;
+    state.inbox.iter().find(|i| &i.id == id)
+}
+
+/// What names an item for a person: a ticket or pull request by its number; a Slack message has
+/// only ids that nobody reads, so by its channel.
+pub fn readable_id(item: &SourceItem) -> String {
+    if item.source != SourceKind::Slack {
+        return item.external_id.clone();
+    }
+    item.detail
+        .iter()
+        .flat_map(|detail| &detail.facts)
+        .find(|fact| fact.label == "Channel")
+        .map_or_else(|| "Slack".into(), |fact| fact.text.clone())
+}
+
+/// "Jira DEMO-142", "Slack #platform", "Slack".
+pub fn item_name(item: &SourceItem) -> String {
+    let kind = source_kind_label(item.source);
+    match readable_id(item) {
+        id if id == kind => id,
+        id => format!("{kind} {id}"),
+    }
 }
 
 /// "Manual" for a blank agent, else the linked item's title.
 pub fn source_label(session: &Session, state: &AppState) -> String {
     match &session.source_item_id {
         None => "Manual".into(),
-        Some(id) => state
-            .inbox
-            .iter()
-            .find(|i| &i.id == id)
-            .map(|i| format!("{} {}", source_kind_label(i.source), i.external_id))
+        Some(_) => linked_item(session, state)
+            .map(item_name)
             .unwrap_or_else(|| "Linked item".into()),
     }
 }
@@ -217,7 +252,8 @@ pub fn sidebar_groups<'a>(state: &'a AppState, search: &str) -> Vec<(Group, Vec<
                 .values()
                 .filter(|s| group_of(s.state) == group && matches_search(s, search))
                 .collect();
-            agents.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            // Newest first; finished turns below those that ask.
+            agents.sort_by_key(|s| (finished_turn(s), std::cmp::Reverse(s.created_at)));
             (!agents.is_empty()).then_some((group, agents))
         })
         .collect()
@@ -240,10 +276,15 @@ pub fn finished_agent_ids(state: &AppState, search: &str) -> Vec<String> {
 
 /// Which agent to show after `removed` went off the list while `selected` was open: the next one
 /// below in the sidebar, else the one above. None when nothing is left.
-pub fn next_after_removal(state: &AppState, selected: &str, removed: &[String]) -> Option<String> {
-    let order: Vec<&str> = sidebar_groups(state, "")
+pub fn next_after_removal(
+    state: &AppState,
+    grouping: Grouping,
+    selected: &str,
+    removed: &[String],
+) -> Option<String> {
+    let order: Vec<&str> = sections(state, "", grouping)
         .into_iter()
-        .flat_map(|(_, agents)| agents.into_iter().map(|s| s.id.as_str()))
+        .flat_map(|section| section.agents.into_iter().map(|s| s.id.as_str()))
         .collect();
     let index = order.iter().position(|id| *id == selected)?;
     let kept = |id: &str| !removed.iter().any(|r| r == id);
@@ -494,10 +535,9 @@ pub fn relative_time(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
 /// Preview of the task brief for the send-to-agent sheet, built from what the inbox already knows.
 pub fn brief_preview(item: &SourceItem) -> String {
     let mut text = format!(
-        "# {}\n\n{} {} · {}\n{}\n",
+        "# {}\n\n{} · {}\n{}\n",
         item.title,
-        source_kind_label(item.source),
-        item.external_id,
+        item_name(item),
         item.status,
         item.url
     );
@@ -611,21 +651,6 @@ pub fn item_link(item: &SourceItem, settings: Option<&Settings>) -> Option<OpenL
     })
 }
 
-const EXCERPT_CHARS: usize = 300;
-
-/// What the item says, as one short plain-text excerpt; None when Core sent no text.
-pub fn item_text(item: &SourceItem) -> Option<String> {
-    let text = item.body.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.is_empty() {
-        return None;
-    }
-    if text.chars().count() <= EXCERPT_CHARS {
-        return Some(text);
-    }
-    let cut: String = text.chars().take(EXCERPT_CHARS).collect();
-    Some(format!("{}\u{2026}", cut.trim_end()))
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentLinks {
     pub source: Option<OpenLink>,
@@ -700,6 +725,42 @@ mod tests {
     use chrono::Duration;
 
     #[test]
+    fn a_slack_agent_is_named_by_its_channel_and_never_by_slacks_ids() {
+        let mut data = crate::testing::sample_data();
+        let slack = data
+            .inbox
+            .iter()
+            .find(|i| i.source == SourceKind::Slack)
+            .expect("a Slack item")
+            .clone();
+        data.sessions[0].source_item_id = Some(slack.id.clone());
+        let session = data.sessions[0].clone();
+        let mut state = AppState {
+            inbox: vec![SourceItem {
+                detail: None,
+                ..slack.clone()
+            }],
+            ..AppState::default()
+        };
+        assert_eq!(agent_key(&session, &state), "Slack");
+        assert_eq!(source_label(&session, &state), "Slack");
+        state.inbox = vec![SourceItem {
+            detail: Some(crate::testing::slack_detail("ready")),
+            ..slack
+        }];
+        let key = agent_key(&session, &state);
+        assert!(key.starts_with('#'), "{key}");
+        // A name that begins with the ids loses them.
+        let named = Session {
+            name: format!("{} Raise the upload limit", state.inbox[0].external_id),
+            ..session.clone()
+        };
+        assert_eq!(agent_title(&named, &state), "Raise the upload limit");
+        assert_eq!(source_label(&session, &state), format!("Slack {key}"));
+        assert_eq!(shown_key(&session, &state), Some(key));
+    }
+
+    #[test]
     fn a_host_that_needs_an_update_shows_the_command_core_sent_and_others_show_nothing() {
         let mut host = Host {
             name: "dev".into(),
@@ -736,6 +797,34 @@ mod tests {
         assert_eq!(order, sorted);
         assert!(groups.iter().all(|(_, agents)| !agents.is_empty()));
         assert_eq!(groups[0].0, Group::WaitingOnMe);
+    }
+
+    #[test]
+    fn finished_turns_stay_listed_below_those_that_ask() {
+        let template = sample_data().sessions.remove(0);
+        let session = |id: &str, reason, age| Session {
+            id: id.into(),
+            state: SessionState::WaitingOnMe,
+            waiting_reason: Some(reason),
+            question: None,
+            created_at: Utc::now() - Duration::minutes(age),
+            ..template.clone()
+        };
+        let mut state = AppState::default();
+        // The finished ones are the newest.
+        state.set_agents(vec![
+            session("done-new", WaitingReason::Question, 1),
+            session("asks-old", WaitingReason::Terminal, 30),
+            session("done-old", WaitingReason::Question, 20),
+            session("asks-new", WaitingReason::Interrupted, 10),
+        ]);
+        let ids: Vec<&str> = sidebar_groups(&state, "")[0]
+            .1
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(ids, ["asks-new", "asks-old", "done-new", "done-old"]);
+        assert_eq!(group_count(&state, Group::WaitingOnMe), 4);
     }
 
     #[test]
@@ -1116,28 +1205,6 @@ mod tests {
     }
 
     #[test]
-    fn the_text_of_an_item_is_a_short_plain_excerpt() {
-        assert_eq!(item_text(&item(SourceKind::Jira, "", "  \n ")), None);
-        assert_eq!(
-            item_text(&item(
-                SourceKind::Jira,
-                "",
-                "Line one\n\n  line   two <b>x</b> &amp;\n"
-            ))
-            .as_deref(),
-            Some("Line one line two <b>x</b> &amp;")
-        );
-        let long = "word ".repeat(200);
-        let excerpt = item_text(&item(SourceKind::Slack, "", &long)).unwrap();
-        assert!(
-            excerpt.chars().count() <= 301,
-            "{}",
-            excerpt.chars().count()
-        );
-        assert!(excerpt.ends_with('\u{2026}'));
-    }
-
-    #[test]
     fn an_agent_links_to_its_item_and_to_its_pull_request() {
         let mut state = AppState::default();
         let mut it = item(
@@ -1279,12 +1346,12 @@ mod tests {
         let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // Done is the last group: its first agent is followed by the second
         assert_eq!(
-            next_after_removal(&state, "ag-done", &ids(&["ag-done"])),
+            next_after_removal(&state, Grouping::State, "ag-done", &ids(&["ag-done"])),
             Some("ag-done-2".to_string())
         );
         // the last one of all: the one above
         assert_eq!(
-            next_after_removal(&state, "ag-done-2", &ids(&["ag-done-2"])),
+            next_after_removal(&state, Grouping::State, "ag-done-2", &ids(&["ag-done-2"])),
             Some("ag-done".to_string())
         );
         // everything below goes too: the last agent of the group above
@@ -1294,13 +1361,18 @@ mod tests {
             .and_then(|(_, agents)| agents.last().map(|s| s.id.clone()));
         assert!(last_failed.is_some());
         assert_eq!(
-            next_after_removal(&state, "ag-done", &ids(&["ag-done", "ag-done-2"])),
+            next_after_removal(
+                &state,
+                Grouping::State,
+                "ag-done",
+                &ids(&["ag-done", "ag-done-2"])
+            ),
             last_failed
         );
         let mut alone = AppState::default();
         alone.set_agents(vec![state.agents["ag-done"].clone()]);
         assert_eq!(
-            next_after_removal(&alone, "ag-done", &ids(&["ag-done"])),
+            next_after_removal(&alone, Grouping::State, "ag-done", &ids(&["ag-done"])),
             None
         );
     }

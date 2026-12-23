@@ -93,6 +93,17 @@ async fn notices(listener: &mut Client, count: usize) -> Vec<String> {
     said
 }
 
+/// The question the next notice that a session waits is about.
+async fn named(listener: &mut Client) -> Option<String> {
+    loop {
+        let line = listener.recv().await.unwrap();
+        let data = &line["params"]["data"];
+        if data["kind"] == "waiting_on_you" {
+            return data.get("question_id").map(|q| q.as_str().unwrap().into());
+        }
+    }
+}
+
 fn waits(s: &Value, reason: &str) -> bool {
     s["state"] == "waiting_on_me" && s["waiting_reason"] == reason
 }
@@ -566,6 +577,62 @@ async fn claudes_notification_neither_replaces_nor_repeats_a_known_question() {
             "Asks something in its terminal"
         ]
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_notice_names_the_question_the_session_shows() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+
+    // A permission, then a question in the message of a turn.
+    let q = ask(&mut rig, &id, bash("make")).await;
+    assert_eq!(named(&mut listener).await, Some(q));
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    rig.event(&id, "Stop", json!({"last_assistant_message": "Push it?"}))
+        .await;
+    let shown = rig.session(&id).await["question"]["id"].clone();
+    assert_eq!(named(&mut listener).await.as_deref(), shown.as_str());
+
+    // No question, no name.
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    rig.event(&id, "Stop", json!({"last_assistant_message": "Pushed."}))
+        .await;
+    assert_eq!(named(&mut listener).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_question_that_comes_to_be_shown_is_announced_once() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+
+    rig.event(&id, "Stop", json!({"last_assistant_message": "Done."}))
+        .await;
+    assert_eq!(named(&mut listener).await, None);
+
+    // It waits already, and a subagent of it asks.
+    let first = ask(&mut rig, &id, by(bash("make"), "one")).await;
+    assert_eq!(named(&mut listener).await.as_ref(), Some(&first));
+
+    // One in the queue, then changes that leave the shown question as it is.
+    let second = ask(&mut rig, &id, by(bash("make test"), "two")).await;
+    rig.ok("sessions.pin", json!({"id": id, "pinned": true}))
+        .await;
+    let hook = Hook::wait(&rig, &id, &first).await;
+    answer(&mut rig, &id, &first, json!({"yes": {}})).await;
+    hook.told().await;
+    // The next one moved up.
+    assert_eq!(named(&mut listener).await.as_ref(), Some(&second));
+
+    let hook = Hook::wait(&rig, &id, &second).await;
+    answer(&mut rig, &id, &second, json!({"yes": {}})).await;
+    hook.told().await;
+    rig.event(&id, "Stop", json!({"last_assistant_message": "Done."}))
+        .await;
+    assert_eq!(named(&mut listener).await, None, "nothing was said twice");
 }
 
 #[tokio::test(flavor = "multi_thread")]

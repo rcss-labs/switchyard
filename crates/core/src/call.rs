@@ -7,7 +7,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use switchyard_proto::{
     error_code, AgentKind, CreateSession, CredentialBinding, FinishSteps, HookEvent, InstallUpdate,
-    RepoConfig, RpcError, Settings,
+    ProjectColor, RepoConfig, RpcError, Settings,
 };
 use switchyard_proto::{
     AdoptRun, AnswerQuestion, ClaimRun, HookAnswer, RegisterTerminal, RunExited, RunStarted,
@@ -70,6 +70,18 @@ pub struct CredsGitParams {
     pub session_id: String,
     pub operation: String,
     pub input: String,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct PinParams {
+    pub id: String,
+    pub pinned: bool,
+}
+/// `projects.set_color`; no colour removes it.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ProjectColorParams {
+    pub path: String,
+    #[serde(default)]
+    pub color: Option<ProjectColor>,
 }
 /// `workspace.suggest`: an inbox item, or free text, or both.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -318,6 +330,7 @@ calls! {
         UpdatesCheck = "updates.check",
         AgentsPrograms = "agents.programs",
         ExtensionsWarnings = "extensions.warnings",
+        ProjectsList = "projects.list",
         ToolFilesList = "tool_files.list",
     }
     typed {
@@ -330,6 +343,8 @@ calls! {
         SessionsDiscard(IdParams) = "sessions.discard",
         SessionsRemove(IdsParams) = "sessions.remove",
         SessionsLinkSource(LinkSourceParams) = "sessions.link_source",
+        SessionsPin(PinParams) = "sessions.pin",
+        ProjectsSetColor(ProjectColorParams) = "projects.set_color",
         SessionsBrief(IdParams) = "sessions.brief",
         SessionsDiff(IdParams) = "sessions.diff",
         SessionsRules(IdParams) = "sessions.rules",
@@ -348,6 +363,8 @@ calls! {
         CredsAws(CredsAwsParams) = "creds.aws",
         CredsGit(CredsGitParams) = "creds.git",
         InboxList(InboxListParams) = "inbox.list",
+        InboxDigest(IdParams) = "inbox.digest",
+        InboxOpen(IdParams) = "inbox.open",
         InboxMarkSeen(IdParams) = "inbox.mark_seen",
         InboxDismiss(IdParams) = "inbox.dismiss",
         InboxDismissMany(IdsParams) = "inbox.dismiss_many",
@@ -445,6 +462,7 @@ impl Call {
             | Call::SessionsDiff(p)
             | Call::SessionsRules(p)
             | Call::SessionsWorkers(p)
+            | Call::InboxOpen(p)
             | Call::InboxMarkSeen(p)
             | Call::InboxDismiss(p)
             | Call::ExtensionsGet(p)
@@ -456,6 +474,7 @@ impl Call {
                 bad("id must be 1 to 256 characters")
             }
             Call::SessionsContinue(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
+            Call::SessionsPin(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
             Call::SessionsWorker(p) if !id_ok(&p.id) || !id_ok(&p.worker) => {
                 bad("id and worker must be 1 to 256 characters")
             }
@@ -737,7 +756,9 @@ mod tests {
             CREDS_AWS,
             CREDS_GIT,
             INBOX_LIST,
+            INBOX_OPEN,
             INBOX_REFRESH,
+            INBOX_DIGEST,
             INBOX_MARK_SEEN,
             INBOX_DISMISS,
             INBOX_DISMISS_MANY,
