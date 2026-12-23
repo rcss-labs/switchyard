@@ -62,7 +62,7 @@ public enum ToolsSection: String, CaseIterable, Identifiable, Sendable {
 
 /// What can be opened in a panel over an agent's terminal.
 public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
-    case brief, diff, rules, info
+    case brief, diff, rules, info, workers
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
     /// The SF Symbol of its icon in the strip.
@@ -72,19 +72,20 @@ public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
         case .diff: return "plus.forwardslash.minus"
         case .rules: return "list.bullet.rectangle"
         case .info: return "info.circle"
+        case .workers: return "point.3.connected.trianglepath.dotted"
         }
     }
 
-    /// 440 points, 720 for a diff, and never more than the terminal area it covers.
-    public static func width(for panel: AgentPanel, available: CGFloat) -> CGFloat {
-        max(0, min(panel == .diff ? 720 : 440, available))
+    /// 440 points, 720 for a diff or the workers, and never more than the terminal area it covers. Filled, all of it.
+    public static func width(for panel: AgentPanel, available: CGFloat, filled: Bool = false) -> CGFloat {
+        max(0, filled ? available : min(panel == .diff || panel == .workers ? 720 : 440, available))
     }
 
     /// How far a card on the terminal area moves aside for the open panel. It stays put when what would be left
     /// is too narrow to read; the terminal itself never moves.
-    public static func cardInset(for panel: AgentPanel?, available: CGFloat) -> CGFloat {
+    public static func cardInset(for panel: AgentPanel?, available: CGFloat, filled: Bool = false) -> CGFloat {
         guard let panel else { return 0 }
-        let covered = width(for: panel, available: available)
+        let covered = width(for: panel, available: available, filled: filled)
         return available - covered >= 200 ? covered : 0
     }
 }
@@ -166,7 +167,16 @@ public final class AppStore {
 
     public var route: Route = .inbox { didSet { if route != oldValue { panel = nil }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
-    public private(set) var panel: AgentPanel?
+    public private(set) var panel: AgentPanel? {
+        didSet {
+            guard panel != oldValue else { return }
+            panelFilled = false
+            if oldValue == .workers { workers.select(nil) }
+        }
+    }
+    /// The open panel fills the terminal area.
+    public private(set) var panelFilled = false
+    public let workers: WorkersModel
     public var searchText = ""
     public var showNewAgent = false
     public var includeDismissed = false { didSet { persist() } }
@@ -346,6 +356,7 @@ public final class AppStore {
         self.client = client
         self.usage = UsageModel(client: client)
         self.machine = MachineModel(client: client)
+        self.workers = WorkersModel(client: client)
         self.toolFiles = ToolFilesModel(client: client)
         self.notifier = notifier
         self.viewStateStore = viewState
@@ -782,6 +793,7 @@ public final class AppStore {
     }
 
     public func closePanel() { panel = nil }
+    public func toggleFill() { if panel != nil { panelFilled.toggle() } }
 
     /// What a click on a notification shows.
     public func openFromNotice(kind: NoticeKind, sessionId: String?) {

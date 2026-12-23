@@ -12,6 +12,8 @@ import FakeCoreKit
         let window: NSWindow
         let terminal: GhosttyTerminalView
         var store: AppStore { model.store }
+        let server: FakeCoreServer
+        var workerCalls: Int { server.receivedMethods.filter { $0 == "sessions.workers" }.count }
         /// The terminal in the window's coordinates.
         var frame: NSRect { terminal.convert(terminal.bounds, to: nil) }
         /// Inside every panel, and left of all of them.
@@ -75,7 +77,7 @@ import FakeCoreKit
             let terminal = try #require(model.terminals.existing("s1")).view
             for _ in 0..<100 where window.firstResponder !== terminal { try await Task.sleep(for: .milliseconds(50)) }
             try await Task.sleep(for: .milliseconds(500))
-            try await body(Shown(model: model, window: window, terminal: terminal))
+            try await body(Shown(model: model, window: window, terminal: terminal, server: server))
         } catch { await registry.endAll(); throw error }
         await registry.endAll()
     }
@@ -97,6 +99,35 @@ import FakeCoreKit
             try await shown.settle()
             #expect(shown.frame == frame && shown.terminal.grid == grid)
             #expect(shown.hitsTerminal(shown.covered))
+        }
+    }
+
+    @Test func theWorkersPanelFillsTheAreaAndAsksOnlyWhileOpen() async throws {
+        try await withTerminal { shown in
+            let frame = shown.frame, grid = shown.terminal.grid
+            #expect(shown.workerCalls == 0)
+            shown.store.toggle(.workers)
+            try await shown.settle()
+            #expect(shown.workerCalls >= 1)
+            shown.store.toggleFill()
+            try await shown.settle()
+            #expect(shown.frame == frame && shown.terminal.grid == grid, "filled")
+            #expect(!shown.hitsTerminal(shown.uncovered), "filled, it covers all of the terminal")
+            // A click at the far left is inside the filled panel, so it does not close it.
+            try await shown.click(shown.uncovered)
+            #expect(shown.store.panel == .workers)
+            // Escape closes the details first, then the panel.
+            shown.store.workers.select("a1")
+            try await shown.settle()
+            try await shown.escape()
+            #expect(shown.store.workers.selected == nil && shown.store.panel == .workers)
+            try await shown.escape()
+            #expect(shown.store.panel == nil)
+            try await shown.settle()
+            let calls = shown.workerCalls
+            try await Task.sleep(for: .milliseconds(2500))
+            #expect(shown.workerCalls == calls, "closed, it asks nothing")
+            #expect(shown.frame == frame && shown.terminal.grid == grid)
         }
     }
 
