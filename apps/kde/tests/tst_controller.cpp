@@ -1492,6 +1492,35 @@ private slots:
         QVERIFY(old.controller.loadErrors().isEmpty());
     }
 
+
+    void theJumpFieldsYesGoesOnlyToTheQuestionItShowed()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        Question q;
+        q.id = "p1"; q.kind = "permission"; q.title = "Wants to run a command"; q.detail = "ls"; q.yesNo = true;
+        env.daemon.ask("s3", q);
+        QTRY_VERIFY(env.controller.session("s3")->question);
+        auto yes = [&] {
+            for (const auto &e : env.controller.jump("answer jenkins", {}))
+                if (e.toMap().value("kind") == "yes") return e.toMap();
+            return QVariantMap();
+        };
+        QTRY_VERIFY(!env.controller.question()->ask("s3")->key.isEmpty());
+        env.controller.question()->probe();
+        const QVariantMap shown = yes();
+        // No terminal here, but Claude takes a yes through its hook.
+        QCOMPARE(shown.value("detail").toString(), QString("ls"));
+        q.id = "p2"; q.detail = "rm -r build";
+        env.daemon.ask("s3", q);
+        QTRY_COMPARE(env.controller.session("s3")->question->id, QString("p2"));
+        env.controller.answerYes(shown.value("id").toString());
+        QTest::qWait(200);
+        QVERIFY(env.daemon.answers.isEmpty());
+        env.controller.answerYes(yes().value("id").toString());
+        QTRY_COMPARE(env.daemon.answers.size(), 1);
+    }
+
 };
 
 QTEST_MAIN(TstController)

@@ -255,7 +255,8 @@ public:
     Q_INVOKABLE void selectAgent(const QString &id);
     // The jump field (Ctrl+Shift+K). `pages` are the settings pages, {id, label}.
     Q_INVOKABLE QVariantList jump(const QString &query, const QVariantList &pages) const;
-    Q_INVOKABLE void answerYes(const QString &id);
+    /// `entry` is the id of the jump field's "Answer Yes": the agent and the question it showed.
+    Q_INVOKABLE void answerYes(const QString &entry);
     /// An answer from a notification: a failure is said by another one, also while the agent is on screen.
     void answerFromNotice(const QString &id, const QJsonObject &answer);
     std::optional<sy::Session> session(const QString &id) const { return m_agents.find(id); }

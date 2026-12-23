@@ -436,7 +436,8 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
         if (ask && ask->yesNo && (ask->kind == AgentAsk::Kind::Permission || ask->kind == AgentAsk::Kind::Message)) {
             const QVariantList buttons = m_questions.controlsOf(s.id).value("buttons").toList();
             if (!buttons.isEmpty() && buttons.first().toMap().value("enabled").toBool()) {
-                JumpEntry &yes = add("Do", "yes", s.id, "Answer Yes to " + s.name);
+                // The question too: the yes goes to the one that was shown.
+                JumpEntry &yes = add("Do", "yes", s.id + '/' + ask->questionId, "Answer Yes to " + s.name);
                 yes.note = ticket;
                 yes.detail = (ask->detail.isEmpty() ? ask->title : ask->detail).simplified().left(200);
                 yes.words = agent.words;
@@ -482,10 +483,11 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     return out;
 }
 
-void AppController::answerYes(const QString &id)
+void AppController::answerYes(const QString &entry)
 {
+    const QString id = entry.section('/', 0, 0);
     const auto ask = m_questions.ask(id);
-    if (ask && ask->yesNo) m_questions.answerAgent(sy::answer::yes(), id);
+    if (ask && ask->yesNo && ask->questionId == entry.section('/', 1)) m_questions.answerAgent(sy::answer::yes(), id);
 }
 
 void AppController::answerFromNotice(const QString &id, const QJsonObject &answer)
