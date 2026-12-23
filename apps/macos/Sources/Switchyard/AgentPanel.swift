@@ -1,0 +1,189 @@
+import SwiftUI
+import SwitchyardKit
+
+/// The thin strip on the right of the terminal: one icon for each panel.
+struct AgentPanelStrip: View {
+    static let width: CGFloat = 40
+
+    var body: some View {
+        VStack(spacing: 6) {
+            ForEach(AgentPanel.allCases) { PanelIcon(panel: $0) }
+            Spacer(minLength: 0)
+        }
+        .padding(.vertical, 8)
+        .frame(width: Self.width)
+        .frame(maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .leading) { Hairline() }
+    }
+}
+
+private struct PanelIcon: View {
+    @Environment(AppStore.self) private var store
+    let panel: AgentPanel
+    @State private var hovered = false
+
+    var body: some View {
+        let open = store.panel == panel
+        Button { store.toggle(panel) } label: {
+            Image(systemName: panel.symbol)
+                .font(.system(size: 15, weight: open ? .semibold : .regular))
+                .foregroundStyle(open ? AnyShapeStyle(Brand.orangeText) : AnyShapeStyle(.secondary))
+                .frame(width: 30, height: 30)
+                .background(RoundedRectangle(cornerRadius: 7).fill(open ? AnyShapeStyle(Brand.signalOrange.opacity(0.16)) : AnyShapeStyle(.quaternary.opacity(hovered ? 1 : 0))))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .help(panel.title)
+        .accessibilityLabel(panel.title)
+        .accessibilityAddTraits(open ? .isSelected : [])
+    }
+}
+
+/// The open panel, laid over the right side of the terminal area: it covers the terminal and never pushes it.
+struct AgentPanelOverlay: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let session: Session
+
+    var body: some View {
+        GeometryReader { area in
+            ZStack(alignment: .trailing) {
+                if let panel = store.panel {
+                    PanelCard(session: session, panel: panel)
+                        .frame(width: AgentPanel.width(for: panel, available: area.size.width))
+                        .transition(.move(edge: .trailing))
+                }
+            }
+            .frame(width: area.size.width, height: area.size.height, alignment: .trailing)
+            // Sliding in, it comes out from behind the strip, and its shadow stays off the rows above.
+            .clipped()
+            .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: store.panel)
+        }
+    }
+}
+
+private struct PanelCard: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.colorScheme) private var colorScheme
+    let session: Session
+    let panel: AgentPanel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(panel.title).font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 8)
+                Button { store.closePanel() } label: {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary)
+                        .frame(width: 24, height: 24).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Close")
+                .accessibilityLabel("Close panel")
+            }
+            .padding(.leading, 16).padding(.trailing, 8).frame(height: 36)
+            Divider()
+            content.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        }
+        .background {
+            Rectangle().fill(Color(nsColor: .windowBackgroundColor))
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.5 : 0.14), radius: 12, x: -3)
+        }
+        .overlay(alignment: .leading) { Hairline() }
+        .contentShape(Rectangle())
+        // Not the terminal's text cursor, which its view below would ask for.
+        .pointerStyle(.default)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch panel {
+        case .brief: BriefTab(session: session)
+        case .diff: DiffTab(session: session)
+        case .rules: RulesTab(session: session)
+        case .info: InfoTab(session: session)
+        }
+    }
+}
+
+/// What closes the panel besides its buttons. It lies behind the terminal area, sees this window's clicks and
+/// keys before their views do, and takes only one of them: Escape while the keyboard is in the panel.
+struct PanelEvents: NSViewRepresentable {
+    let store: AppStore
+
+    func makeNSView(context: Context) -> PanelEventView { PanelEventView(store: store) }
+    func updateNSView(_ view: PanelEventView, context: Context) {}
+    static func dismantleNSView(_ view: PanelEventView, coordinator: ()) { view.stopWatching() }
+}
+
+/// The size of the terminal area. It also holds the keyboard for a panel whose clicked part takes none.
+final class PanelEventView: NSView {
+    private let store: AppStore
+    private var monitor: Any?
+    /// The last click was in the panel.
+    private var clickedInPanel = false
+    /// The button is down on the terminal area, outside the panel.
+    private var pressedOutside = false
+
+    init(store: AppStore) {
+        self.store = store
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+
+    override var acceptsFirstResponder: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        stopWatching()
+        guard window != nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .keyDown]) { [weak self] event in
+            guard let self else { return event }
+            // Monitors run on the main thread.
+            nonisolated(unsafe) let seen = event
+            return MainActor.assumeIsolated { self.sees(seen) } ? nil : event
+        }
+    }
+
+    func stopWatching() {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+    }
+
+    /// True when the event is used up here.
+    private func sees(_ event: NSEvent) -> Bool {
+        guard let window, event.window === window, let panel = store.panel else { clickedInPanel = false; return false }
+        if event.type == .leftMouseDown {
+            let point = convert(event.locationInWindow, from: nil)
+            clickedInPanel = bounds.contains(point) && point.x >= bounds.maxX - AgentPanel.width(for: panel, available: bounds.width)
+            if clickedInPanel {
+                // Text and fields take the keyboard themselves; elsewhere in the panel it would stay in the terminal.
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, let window = self.window, window.firstResponder is GhosttyTerminalView else { return }
+                    window.makeFirstResponder(self)
+                }
+            }
+            pressedOutside = !clickedInPanel && bounds.contains(point)
+            return false
+        }
+        if event.type == .leftMouseUp {
+            // The click goes on to what is there. Closing waits for it: a card moves back when the panel
+            // goes, and its button must still be under the pointer when it is released.
+            if pressedOutside { DispatchQueue.main.async { [store] in store.closePanel() } }
+            pressedOutside = false
+            return false
+        }
+        // Escape in the terminal is the agent's.
+        guard event.keyCode == 53, event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
+              clickedInPanel, window.attachedSheet == nil, !(window.firstResponder is GhosttyTerminalView) else { return false }
+        store.closePanel()
+        return true
+    }
+}
+
+private struct Hairline: View {
+    var body: some View { Rectangle().fill(Color(nsColor: .separatorColor)).frame(width: 1) }
+}

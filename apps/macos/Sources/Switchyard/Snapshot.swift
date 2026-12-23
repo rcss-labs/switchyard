@@ -32,13 +32,15 @@ enum Snapshotter {
         if store.hasLoaded {
             steps = [
                 Step(name: "inbox") { store.route = .inbox },
-                Step(name: "agent-terminal-waiting") { store.open(agent: "s1") },
-                Step(name: "agent-diff") { store.open(agent: "s1", tab: .diff) },
-                Step(name: "agent-rules") { store.open(agent: "s1", tab: .rules) },
-                Step(name: "agent-info") { store.open(agent: "s1", tab: .info) },
-                Step(name: "agent-brief") { store.open(agent: "s1", tab: .brief) },
+                Step(name: "agent-terminal-waiting") { if store.directTerminal { model.terminals.start("s1") }; store.open(agent: "s1") },
+                Step(name: "agent-diff") { store.open(agent: "s1", panel: .diff) },
+                Step(name: "agent-rules") { store.open(agent: "s1", panel: .rules) },
+                Step(name: "agent-info") { store.open(agent: "s1", panel: .info) },
+                Step(name: "agent-brief") { store.open(agent: "s1", panel: .brief) },
                 Step(name: "scratch-terminal") { store.open(agent: "s4") },
                 Step(name: "failed-agent") { store.open(agent: "s7") },
+                // An agent without a terminal: the card stays usable beside an open panel.
+                Step(name: "failed-agent-info") { store.open(agent: "s7", panel: .info) },
                 // Removing finished agents: the header button of a done agent, then the one question asked first.
                 Step(name: "done-agent-remove") { store.open(agent: "s12") },
                 Step(name: "remove-confirmation") { store.requestRemoval(of: ["s12"], folderExists: { _ in true }) },
@@ -107,10 +109,10 @@ enum Snapshotter {
                 Step(name: "empty-inbox-no-match") { store.searchText = "zzzz"; store.route = .inbox },
                 Step(name: "empty-skills-no-match") { store.route = .extensions },
                 Step(name: "empty-search-cleared") { store.searchText = ""; store.route = .inbox },
-                Step(name: "empty-brief") { store.open(agent: "s4", tab: .brief) },
-                Step(name: "empty-diff") { store.open(agent: "s4", tab: .diff) },
-                Step(name: "empty-rules") { store.open(agent: "s4", tab: .rules) },
-                Step(name: "empty-info") { store.open(agent: "s4", tab: .info) },
+                Step(name: "empty-brief") { store.open(agent: "s4", panel: .brief) },
+                Step(name: "empty-diff") { store.open(agent: "s4", panel: .diff) },
+                Step(name: "empty-rules") { store.open(agent: "s4", panel: .rules) },
+                Step(name: "empty-info") { store.open(agent: "s4", panel: .info) },
                 Step(name: "send-to-agent-sheet") { store.route = .inbox; store.sendItemId = "i6" },
                 // The suggestion in each state: found (two other repositories), not sure, still looking, a problem.
                 Step(name: "suggest-unsure") { store.sendItemId = "i7" },
@@ -119,12 +121,12 @@ enum Snapshotter {
                 Step(name: "new-agent-sheet") { store.route = .inbox; store.showNewAgent = true },
             ]
             if store.directTerminal {
-                // Each state of the terminal tab, with a throwaway fake `yard run`.
+                // Each state of the terminal area, with a throwaway fake `yard run`.
                 steps += [
                     Step(name: "direct-terminal-asks") { model.terminals.start("d1"); store.open(agent: "d1") },
                     Step(name: "direct-elsewhere") { store.open(agent: "d2") },
                     Step(name: "direct-interrupted") { store.open(agent: "d3") },
-                    Step(name: "direct-interrupted-banner") { store.open(agent: "d3", tab: .info) },
+                    Step(name: "direct-interrupted-banner") { store.open(agent: "d3", panel: .info) },
                     Step(name: "direct-asleep") { store.open(agent: "d4") },
                 ]
             }
@@ -134,7 +136,10 @@ enum Snapshotter {
         // SWITCHYARD_SNAPSHOT_ONLY=failed-agent,usage limits the tour to those steps.
         if let only = ProcessInfo.processInfo.environment["SWITCHYARD_SNAPSHOT_ONLY"]?.split(separator: ",").map(String.init) {
             steps = steps.filter { only.contains($0.name) }
-        } else if store.hasLoaded { await checkToolbar(store: store, into: dir) }
+        } else if store.hasLoaded {
+            await checkToolbar(store: store, into: dir)
+            await checkPanels(model: model, into: dir)
+        }
         for step in steps {
             step.apply()
             try? await Task.sleep(for: .milliseconds(1800))
@@ -144,8 +149,8 @@ enum Snapshotter {
             if Date().timeIntervalSince(began) > 0.2 { FileHandle.standardError.write(Data("step \(step.name) waited \(Date().timeIntervalSince(began))s for data\n".utf8)) }
             capture(name: step.name, into: dir)
             if step.name == "confirmation-drive" { await Self.driveConfirmations(store: store, into: dir) }
-            if case .agent(let id) = store.route, store.tab == .terminal, let v = model.terminals.existing(id)?.view {
-                let line = "\(step.name): terminal frame \(v.frame) in superview bounds \(v.superview?.bounds ?? .zero), window \(v.window?.frame.size ?? .zero)\n"
+            if case .agent(let id) = store.route, let v = model.terminals.existing(id)?.view {
+                let line = "\(step.name): panel \(store.panel?.rawValue ?? "closed"), terminal frame \(v.frame) in superview bounds \(v.superview?.bounds ?? .zero), window \(v.window?.frame.size ?? .zero)\n"
                 if let h = FileHandle(forWritingAtPath: "\(dir)/terminal-frames.txt") ?? { FileManager.default.createFile(atPath: "\(dir)/terminal-frames.txt", contents: nil); return FileHandle(forWritingAtPath: "\(dir)/terminal-frames.txt") }() {
                     h.seekToEndOfFile(); h.write(Data(line.utf8)); try? h.close()
                 }
@@ -165,6 +170,27 @@ enum Snapshotter {
         }
         store.toolFiles.revert()   // quitting asks about unsaved edits
         AppQuit.request()
+    }
+
+    /// Opens each panel over one agent's terminal and writes whether the terminal kept its place and size.
+    private static func checkPanels(model: AppModel, into dir: String) async {
+        let store = model.store
+        guard store.directTerminal else { return }
+        model.terminals.start("s1")
+        store.open(agent: "s1")
+        try? await Task.sleep(for: .seconds(2))
+        guard let view = model.terminals.existing("s1")?.view, view.window != nil else {
+            try? "no terminal on screen\n".write(toFile: "\(dir)/panel-check.txt", atomically: true, encoding: .utf8); return
+        }
+        func size() -> String { "frame \(view.convert(view.bounds, to: nil)), \(view.grid.columns)x\(view.grid.rows) characters" }
+        let closed = size()
+        var out = "closed: \(closed)\n"
+        for panel in AgentPanel.allCases.map(Optional.some) + [nil] {
+            if let panel { store.open(agent: "s1", panel: panel) } else { store.closePanel() }
+            try? await Task.sleep(for: .milliseconds(700))
+            out += "\(size() == closed ? "PASS" : "FAIL") \(panel?.rawValue ?? "closed again"): \(size())\n"
+        }
+        try? out.write(toFile: "\(dir)/panel-check.txt", atomically: true, encoding: .utf8)
     }
 
     /// Presses the buttons of the removal question in this app's own window with performClick, and closes it from code,

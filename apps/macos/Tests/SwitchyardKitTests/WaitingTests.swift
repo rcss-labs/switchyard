@@ -23,6 +23,15 @@ import FakeCoreKit
         #expect(AgentGroup.waitingOnMe.title == "Waiting for you")
     }
 
+    /// The notice may be for the agent already on screen, with a panel over its terminal.
+    @MainActor @Test(arguments: [NoticeKind.waitingOnYou, .agentFinished])
+    func aNoticeEndsAtTheTerminal(kind: NoticeKind) async throws {
+        let store = AppStore(client: CoreClient(socketPath: tempSocketPath()), notifier: RecordingNotifier())
+        store.open(agent: "s3", panel: .diff)
+        store.openFromNotice(kind: kind, sessionId: "s3")
+        #expect(store.route == .agent("s3") && store.panel == nil)
+    }
+
     @MainActor @Test func theNoticeOfAWaitingSessionOpensItsTerminal() async throws {
         let server = FakeCoreServer(socketPath: tempSocketPath())
         try server.start(); defer { server.stop() }
@@ -38,8 +47,8 @@ import FakeCoreKit
 
         var shown = 0
         store.onShowMainWindow = { shown += 1 }
-        store.tab = .diff
+        store.open(agent: "s3", panel: .diff)
         store.openFromNotice(kind: kind, sessionId: sessionId)
-        #expect(store.route == .agent("s3") && store.tab == .terminal && shown == 1)
+        #expect(store.route == .agent("s3") && store.panel == nil && shown == 1)
     }
 }

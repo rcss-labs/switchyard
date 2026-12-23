@@ -36,7 +36,7 @@ struct BriefTab: View {
                     if let markdown, !markdown.isEmpty {
                         MarkdownView(text: markdown)
                     } else if session.sourceItemId == nil {
-                        EmptyState(title: "Manual agent", symbol: "square.and.pencil", message: "This agent has no ticket, pull request or thread behind it, so there is no brief. Use Link to ticket… to attach one.")
+                        EmptyState(title: "Manual agent", symbol: "square.and.pencil", message: "This agent has no ticket, pull request or thread behind it, so there is no brief. To attach one, use Link to ticket… in Info.")
                     } else {
                         EmptyState(title: "No brief yet", symbol: "doc.text", message: "The brief is written while the workspace is prepared.")
                     }
@@ -179,6 +179,7 @@ struct InfoTab: View {
     @Environment(AppStore.self) private var store
     let session: Session
     @State private var exportedPath: String?
+    @State private var showLink = false
 
     var body: some View {
         TabScroll {
@@ -190,6 +191,7 @@ struct InfoTab: View {
                 notesSection
             }
         }
+        .sheet(isPresented: $showLink) { LinkTicketSheet(session: session) }
     }
 
     @ViewBuilder private var lfsNote: some View {
@@ -201,20 +203,42 @@ struct InfoTab: View {
 
     private var details: some View {
         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 6) {
+            // Where the work is and what it is for come first.
+            if let b = session.branch { row("Branch", b + (session.baseBranch.map { " (base \($0))" } ?? ""), mono: true) }
+            else { row("Folder", session.path, mono: true) }
+            sourceRow
+            Divider().gridCellUnsizedAxes(.horizontal).padding(.vertical, 2)
             row("Agent", session.agent.label)
             row("Host", session.host)
             row("Workspace", session.workspaceKind.rawValue.capitalized)
-            row("Path", session.path, mono: true)
+            // Not twice: without a branch, the folder above is the path.
+            if session.branch != nil { row("Path", session.path, mono: true) }
             if let r = session.repoPath { row("Repo", r, mono: true) }
-            if let b = session.branch { row("Branch", b + (session.baseBranch.map { " (base \($0))" } ?? ""), mono: true) }
             if let g = session.graduatedTo { row("Graduated to", g, mono: true) }
             // Only for a Core that knows remote control; Codex has none for a single agent.
             if session.agent == .claude, session.remoteControl || store.settings.remoteControl != nil {
                 row("Remote control", session.remoteControl ? "On: follow and steer it from claude.ai or the Claude app" : "Off")
             }
-            row("Source", store.sourceItem(session.sourceItemId).map { "\($0.source.label) \($0.externalId)" } ?? "Manual")
             row("Started", session.createdAt.formatted(date: .abbreviated, time: .shortened))
             if let e = session.endedAt { row("Ended", e.formatted(date: .abbreviated, time: .shortened)) }
+        }
+    }
+
+    private var sourceRow: some View {
+        GridRow {
+            Text("Source").foregroundStyle(.secondary).gridColumnAlignment(.trailing)
+            if let item = store.sourceItem(session.sourceItemId) {
+                if let url = ExternalLinks.safeURL(item.url, source: item.source, jiraBaseUrl: store.settings.jiraBaseUrl) {
+                    Link(destination: url) { Label("\(item.source.label) \(item.externalId)", systemImage: item.source.symbol) }
+                } else {
+                    Text("\(item.source.label) \(item.externalId)").textSelection(.enabled)
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Text("Manual")
+                    Button("Link to ticket…") { showLink = true }.buttonStyle(.link)
+                }
+            }
         }
     }
 

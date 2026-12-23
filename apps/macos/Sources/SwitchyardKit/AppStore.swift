@@ -60,10 +60,33 @@ public enum ToolsSection: String, CaseIterable, Identifiable, Sendable {
     public var id: String { rawValue }
 }
 
-public enum AgentTab: String, CaseIterable, Identifiable, Sendable {
-    case terminal, brief, diff, rules, info
+/// What can be opened in a panel over an agent's terminal.
+public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
+    case brief, diff, rules, info
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
+    /// The SF Symbol of its icon in the strip.
+    public var symbol: String {
+        switch self {
+        case .brief: return "doc.text"
+        case .diff: return "plus.forwardslash.minus"
+        case .rules: return "list.bullet.rectangle"
+        case .info: return "info.circle"
+        }
+    }
+
+    /// 440 points, 720 for a diff, and never more than the terminal area it covers.
+    public static func width(for panel: AgentPanel, available: CGFloat) -> CGFloat {
+        max(0, min(panel == .diff ? 720 : 440, available))
+    }
+
+    /// How far a card on the terminal area moves aside for the open panel. It stays put when what would be left
+    /// is too narrow to read; the terminal itself never moves.
+    public static func cardInset(for panel: AgentPanel?, available: CGFloat) -> CGFloat {
+        guard let panel else { return 0 }
+        let covered = width(for: panel, available: available)
+        return available - covered >= 200 ? covered : 0
+    }
 }
 
 public struct Toast: Identifiable, Equatable, Sendable {
@@ -141,13 +164,9 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { persist(); routeChanged() } }
-    /// Tab remembered per agent.
-    public private(set) var tabs: [String: AgentTab] = [:]
-    public var tab: AgentTab {
-        get { if case .agent(let id) = route { return tabs[id] ?? .terminal }; return .terminal }
-        set { if case .agent(let id) = route { tabs[id] = newValue; persist() } }
-    }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil }; persist(); routeChanged() } }
+    /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
+    public private(set) var panel: AgentPanel?
     public var searchText = ""
     public var showNewAgent = false
     public var includeDismissed = false { didSet { persist() } }
@@ -338,7 +357,6 @@ public final class AppStore {
     private func apply(_ s: ViewState) {
         restoring = true
         route = Route(saved: s.route)
-        tabs = s.tabs.compactMapValues(AgentTab.init(rawValue:))
         inboxSource = s.inboxSource.flatMap(SourceKind.init(rawValue:))
         inboxUnseenOnly = s.inboxUnseenOnly
         includeDismissed = s.includeDismissed
@@ -363,7 +381,6 @@ public final class AppStore {
         guard !restoring, let store = viewStateStore else { return }
         var s = ViewState()
         s.route = route.saved
-        s.tabs = tabs.mapValues(\.rawValue)
         s.inboxSource = inboxSource?.rawValue
         s.inboxUnseenOnly = inboxUnseenOnly
         s.includeDismissed = includeDismissed
@@ -604,7 +621,7 @@ public final class AppStore {
     private func relaunch(for version: String) {
         guard !isRestarting, let relaunchHandler else { return }
         relaunchRecord?.recordRelaunch(version: version)
-        persist()  // the open tabs are restored by the new instance
+        persist()  // the open screen is restored by the new instance
         isRestarting = true
         relaunchHandler()
     }
@@ -752,15 +769,23 @@ public final class AppStore {
     public func lastActivity(of id: String) -> Date? { activity[id]?.at ?? session(id)?.lastEventAt }
     // MARK: Navigation
 
-    /// Without a tab, the agent opens on the tab it was last left on.
-    public func open(agent id: String, tab: AgentTab? = nil) {
+    /// Shows an agent: its terminal, with `panel` over it when one is asked for.
+    public func open(agent id: String, panel: AgentPanel? = nil) {
         route = .agent(id)
-        if let tab { self.tab = tab }
+        self.panel = panel
     }
+
+    /// The icon of a panel: opens it, switches to it, or closes the one it opened.
+    public func toggle(_ panel: AgentPanel) {
+        guard onScreenAgent != nil else { return }
+        self.panel = self.panel == panel ? nil : panel
+    }
+
+    public func closePanel() { panel = nil }
 
     /// What a click on a notification shows.
     public func openFromNotice(kind: NoticeKind, sessionId: String?) {
-        if let sessionId { open(agent: sessionId, tab: kind == .waitingOnYou ? .terminal : nil) }
+        if let sessionId { open(agent: sessionId) }
         else if kind != .updateAvailable { route = kind == .credentialUnavailable ? .settings : .inbox }
         onShowMainWindow?()
     }

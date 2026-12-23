@@ -126,12 +126,12 @@ func freshDefaults() -> UserDefaults {
     @Test func viewStateRoundTripsThroughDefaults() {
         let store = UserDefaultsViewStateStore(defaults: freshDefaults())
         var state = ViewState()
-        state.route = "agent:s4"; state.tabs = ["s4": "diff"]; state.inboxSource = "jira"; state.sidebarWidth = 280
+        state.route = "agent:s4"; state.inboxSource = "jira"; state.sidebarWidth = 280
         store.save(state)
         #expect(store.load() == state)
     }
 
-    @Test func restoresSelectionTabsAndFiltersAfterRestart() async throws {
+    @Test func restoresSelectionAndFiltersAfterRestart() async throws {
         let server = FakeCoreServer(socketPath: tempSocketPath())
         try server.start(); defer { server.stop() }
         let defaults = freshDefaults()
@@ -139,8 +139,7 @@ func freshDefaults() -> UserDefaults {
         let first = makeStore(server: server, viewState: UserDefaultsViewStateStore(defaults: defaults))
         first.start()
         #expect(await waitUntil { first.hasLoaded })
-        first.open(agent: "s3", tab: .diff)
-        first.open(agent: "s2", tab: .rules)
+        first.open(agent: "s2", panel: .rules)
         first.inboxSource = .github
         first.inboxUnseenOnly = true
         first.extensionFilter.agent = .codex
@@ -149,16 +148,25 @@ func freshDefaults() -> UserDefaults {
 
         let second = makeStore(server: server, viewState: UserDefaultsViewStateStore(defaults: defaults))
         #expect(second.route == .agent("s2"))
-        #expect(second.tab == .rules)
-        second.open(agent: "s3")
-        #expect(second.tab == .diff)  // tab is remembered per agent
-        second.open(agent: "s2")
+        #expect(second.panel == nil)  // a new run starts at the terminal
         #expect(second.inboxSource == .github && second.inboxUnseenOnly)
         #expect(second.extensionFilter.agent == .codex)
         #expect(second.sidebarWidth == 300)
         second.start(); defer { second.stop() }
         #expect(await waitUntil { second.hasLoaded })
         #expect(second.route == .agent("s2"))
+    }
+
+    /// Earlier versions remembered a tab for each agent.
+    @Test func viewStateOfAnEarlierVersionStillLoads() throws {
+        let defaults = freshDefaults()
+        let saved = #"{"route":"agent:s4","tabs":{"s4":"diff"},"inboxSource":"jira","inboxUnseenOnly":true,"includeDismissed":false,"extensionText":"x","sidebarWidth":280}"#
+        defaults.set(Data(saved.utf8), forKey: "switchyard.viewState")
+        let store = AppStore(client: CoreClient(socketPath: tempSocketPath()), notifier: RecordingNotifier(),
+                             viewState: UserDefaultsViewStateStore(defaults: defaults))
+        #expect(store.route == .agent("s4") && store.panel == nil)
+        #expect(store.inboxSource == .jira && store.inboxUnseenOnly)
+        #expect(store.extensionFilter.text == "x" && store.sidebarWidth == 280)
     }
 
     @Test func missingSavedAgentFallsBackToTheFirstWaitingOne() async throws {
