@@ -218,6 +218,8 @@ void MainWindow::updateTray()
 {
     const int waiting = m_controller->waitingCount();
     const bool connected = m_controller->connectionState() == QLatin1String("connected");
+    // The number on the icon in the task manager or dock; 0 takes it away.
+    qGuiApp->setBadgeNumber(waiting);
     m_tray->setStatus(waiting > 0 ? KStatusNotifierItem::NeedsAttention : KStatusNotifierItem::Active);
     m_tray->setAttentionIconByName(QStringLiteral("com.rcsslabs.switchyard"));
     m_tray->setToolTip(QStringLiteral("com.rcsslabs.switchyard"), QStringLiteral("Switchyard"),

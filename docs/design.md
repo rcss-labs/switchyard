@@ -361,7 +361,7 @@ Both apps have the same structure and differ only in platform conventions.
 ## 13. Notifications
 
 - Native notifications for: an agent starts to wait for me, agent finished, agent failed, a credential is not available, a new version.
-- Menu bar / tray badge with the "Waiting on me" count.
+- Menu bar / tray badge with the "Waiting on me" count, and the same number on the app's icon in the Dock (macOS), Ubuntu's dock and Plasma's task manager.
 - Clicking a notification opens the agent; one that waits for an answer opens at its terminal.
 - Notifications auto-dismiss after about 5 seconds, so they never cover controls for long; the menu bar / tray keeps the waiting count.
 
