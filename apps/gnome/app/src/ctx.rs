@@ -11,36 +11,23 @@ use std::collections::hash_map::DefaultHasher;
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
-use switchyard_proto::AgentKind;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
     Terminal,
     Brief,
-    Plan,
     Diff,
-    Approvals,
     Rules,
     Info,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 7] = [
-        Tab::Terminal,
-        Tab::Brief,
-        Tab::Plan,
-        Tab::Diff,
-        Tab::Approvals,
-        Tab::Rules,
-        Tab::Info,
-    ];
+    pub const ALL: [Tab; 5] = [Tab::Terminal, Tab::Brief, Tab::Diff, Tab::Rules, Tab::Info];
     pub fn name(self) -> &'static str {
         match self {
             Tab::Terminal => "terminal",
             Tab::Brief => "brief",
-            Tab::Plan => "plan",
             Tab::Diff => "diff",
-            Tab::Approvals => "approvals",
             Tab::Rules => "rules",
             Tab::Info => "info",
         }
@@ -49,9 +36,7 @@ impl Tab {
         match self {
             Tab::Terminal => "Terminal",
             Tab::Brief => "Brief",
-            Tab::Plan => "Plan",
             Tab::Diff => "Diff",
-            Tab::Approvals => "Approvals",
             Tab::Rules => "Rules",
             Tab::Info => "Info",
         }
@@ -66,7 +51,6 @@ pub enum SettingsPage {
     General,
     Sources,
     Agents,
-    Policies,
     Credentials,
     Hosts,
     FinishDefaults,
@@ -74,11 +58,10 @@ pub enum SettingsPage {
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 8] = [
+    pub const ALL: [SettingsPage; 7] = [
         SettingsPage::General,
         SettingsPage::Sources,
         SettingsPage::Agents,
-        SettingsPage::Policies,
         SettingsPage::Credentials,
         SettingsPage::Hosts,
         SettingsPage::FinishDefaults,
@@ -89,7 +72,6 @@ impl SettingsPage {
             SettingsPage::General => "general",
             SettingsPage::Sources => "sources",
             SettingsPage::Agents => "agents",
-            SettingsPage::Policies => "policies",
             SettingsPage::Credentials => "credentials",
             SettingsPage::Hosts => "hosts",
             SettingsPage::FinishDefaults => "finish",
@@ -101,7 +83,6 @@ impl SettingsPage {
             SettingsPage::General => "General",
             SettingsPage::Sources => "Sources",
             SettingsPage::Agents => "Agents",
-            SettingsPage::Policies => "Policies",
             SettingsPage::Credentials => "Credentials",
             SettingsPage::Hosts => "Hosts",
             SettingsPage::FinishDefaults => "Finish defaults",
@@ -172,7 +153,7 @@ impl Ctx {
         let _ = self.commands.try_send(command);
     }
 
-    /// A call that needs no admin token. `then` runs on the main loop.
+    /// A call to Core. `then` runs on the main loop.
     pub fn call<T: DeserializeOwned + Send + 'static>(
         &self,
         method: &str,
@@ -182,35 +163,6 @@ impl Ctx {
         let controller = self.controller.clone();
         let method = method.to_string();
         on_main(move |done| controller.request(&method, params, done), then);
-    }
-
-    /// What the sandbox cannot cover for an agent (and host). Empty when Core cannot say.
-    pub fn known_gaps(
-        &self,
-        agent: AgentKind,
-        host: Option<String>,
-        then: impl FnOnce(Vec<String>) + 'static,
-    ) {
-        let controller = self.controller.clone();
-        on_main(
-            move |done| controller.known_gaps(agent, host.as_deref(), move |gaps| done(Ok(gaps))),
-            move |result| then(result.unwrap_or_default()),
-        );
-    }
-
-    /// A call that asks the person to confirm admin access first.
-    pub fn call_admin<T: DeserializeOwned + Send + 'static>(
-        &self,
-        method: &str,
-        params: Value,
-        then: impl FnOnce(RpcResult<T>) + 'static,
-    ) {
-        let controller = self.controller.clone();
-        let method = method.to_string();
-        on_main(
-            move |done| controller.request_admin(&method, params, done),
-            then,
-        );
     }
 
     pub fn toast(&self, text: &str) {

@@ -6,6 +6,6 @@ DesktopEntry=com.rcsslabs.switchyard
 
 [Event/agent-event]
 Name=Agent needs attention
-Comment=A plan is ready, an approval is needed, or an agent finished or failed
+Comment=An agent is waiting for you, finished or failed
 Action=Popup
 Urgency=Normal

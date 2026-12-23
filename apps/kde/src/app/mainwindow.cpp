@@ -18,7 +18,7 @@
 #include <QDBusConnection>
 #include <QDBusConnectionInterface>
 
-MainWindow::MainWindow(AppController *controller, AdminAuthenticator *authenticator, QWidget *parent)
+MainWindow::MainWindow(AppController *controller, QWidget *parent)
     : QMainWindow(parent), m_controller(controller), m_arguments(QCoreApplication::arguments().mid(1))
 {
     m_launcher = [](const QString &exe, const QStringList &arguments) { return QProcess::startDetached(exe, arguments); };
@@ -36,11 +36,6 @@ MainWindow::MainWindow(AppController *controller, AdminAuthenticator *authentica
     m_geometryTimer.setSingleShot(true);
     m_geometryTimer.setInterval(500);
     connect(&m_geometryTimer, &QTimer::timeout, this, &MainWindow::saveGeometryNow);
-
-    if (auto *kwallet = qobject_cast<KWalletAuthenticator *>(authenticator)) {
-        // Parent the wallet prompt to this window once it has a native handle.
-        QTimer::singleShot(0, this, [this, kwallet] { kwallet->setWindowId(winId()); });
-    }
 
     m_central = new QWidget(this);
     setCentralWidget(m_central);
@@ -238,34 +233,6 @@ void MainWindow::rebuildTrayMenu()
     const int waiting = m_controller->waitingCount();
     auto *title = m_trayMenu->addAction(QStringLiteral("Waiting on me: %1").arg(waiting));
     title->setEnabled(false);
-    const auto pending = m_controller->approvalModel()->pending();
-    for (const auto &approval : pending) {
-        const auto agent = m_controller->agentModel()->find(approval.sessionId);
-        const QString label = (agent ? agent->name : approval.sessionId) + QStringLiteral(": ") + sy::approvalCapabilityLabel(approval);
-        auto *sub = m_trayMenu->addMenu(label.left(60));
-        const QString id = approval.id;
-        if (approval.folder) {
-            // A menu has room for the folder: allowing it comes first and its full path is read before it is chosen.
-            const auto folder = sy::approvalFolderMap(approval);
-            auto *allowFolder = sub->addAction(QStringLiteral("Allow %1 for this session").arg(folder.value("buttonName").toString().replace('&', QStringLiteral("&&"))),
-                                               this, [this, id] { m_controller->decideApproval(id, QStringLiteral("session"), {}, {}, true); });
-            allowFolder->setToolTip(folder.value("text").toString());
-            // The tool that asked cannot be allowed one file: the whole folder or deny.
-            if (folder.value("allowsOnce").toBool())
-                sub->addAction(QStringLiteral("Only this file"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("once"), {}); });
-            sub->addAction(QStringLiteral("Deny"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("deny"), {}); });
-            for (const auto &line : folder.value("lines").toStringList()) {
-                auto *info = sub->addAction(line.left(120).replace('&', QStringLiteral("&&")));
-                info->setToolTip(line);
-                info->setEnabled(false);
-            }
-        } else {
-            sub->addAction(QStringLiteral("Allow once"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("once"), {}); });
-            sub->addAction(QStringLiteral("Deny"), this, [this, id] { m_controller->decideApproval(id, QStringLiteral("deny"), {}); });
-        }
-        const QString sessionId = approval.sessionId;
-        sub->addAction(QStringLiteral("Open agent"), this, [this, sessionId] { showAgent(sessionId, QStringLiteral("approvals")); });
-    }
     const auto update = m_controller->updateInfo();
     if (m_controller->updateBannerVisible() && update.value("canInstall").toBool()) {
         m_trayMenu->addSeparator();
@@ -279,55 +246,22 @@ void MainWindow::rebuildTrayMenu()
     m_trayMenu->addAction(QStringLiteral("Quit"), this, [this] { requestQuit(); });
 }
 
-bool MainWindow::canAnswerFromNotification(const QString &approvalId) const
-{
-    return !approvalId.isEmpty() && m_controller->approvalWarning(approvalId).isEmpty();
-}
-
-bool MainWindow::canAllowOnceFromNotification(const QString &approvalId) const
-{
-    if (!canAnswerFromNotification(approvalId)) return false;
-    const auto folder = m_controller->approvalFolder(approvalId);
-    return folder.isEmpty() || folder.value("allowsOnce").toBool();
-}
-
-void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId)
+void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId)
 {
     ++m_shownNotifications;
     auto *n = new KNotification(QStringLiteral("agent-event"), KNotification::CloseOnTimeout);
     n->setComponentName(QStringLiteral("switchyard"));
     n->setTitle(title);
-    // A warning (what approving really opens) cannot be shown in a notification, so such a request is never
-    // answered from one: the notification only opens the app, where the warning sits next to the buttons.
-    const bool answerHere = canAnswerFromNotification(approvalId);
-    // A notification has no room for a folder's path: its buttons keep their meaning (this file only, or deny), and
-    // allowing the whole folder is done in the app, where its path is shown.
-    const auto folder = approvalId.isEmpty() ? QVariantMap() : m_controller->approvalFolder(approvalId);
-    const bool allowOnceHere = canAllowOnceFromNotification(approvalId);
-    n->setText(approvalId.isEmpty() ? body
-               : !answerHere ? body + QStringLiteral("\nOpen Switchyard to read what approving opens.")
-               : !folder.isEmpty() ? body + QStringLiteral("\nOpen Switchyard to allow the whole folder for this session.")
-               : body);
+    n->setText(body);
     n->setIconName(QStringLiteral("com.rcsslabs.switchyard"));
-    n->setUrgency(kind == QLatin1String("approval_needed") ? KNotification::HighUrgency : KNotification::DefaultUrgency);
-    const bool approval = !approvalId.isEmpty();
-    const QString tab = kind == QLatin1String("plan_ready") ? QStringLiteral("plan")
-                      : (approval || kind == QLatin1String("approval_needed")) ? QStringLiteral("approvals") : QStringLiteral("terminal");
+    n->setUrgency(kind == QLatin1String("waiting_on_you") ? KNotification::HighUrgency : KNotification::DefaultUrgency);
     if (!sessionId.isEmpty()) {
         auto *open = n->addDefaultAction(QStringLiteral("Open"));
-        connect(open, &KNotificationAction::activated, this, [this, sessionId, tab] { showAgent(sessionId, tab); });
+        connect(open, &KNotificationAction::activated, this, [this, sessionId] { showAgent(sessionId, QStringLiteral("terminal")); });
     }
     if (kind == QLatin1String("update_available")) {
         auto *open = n->addDefaultAction(QStringLiteral("Open Switchyard"));
         connect(open, &KNotificationAction::activated, this, [this] { showMainWindow(); });
-    }
-    if (approval && answerHere) {
-        if (allowOnceHere) {
-            auto *allow = n->addAction(QStringLiteral("Allow once"));
-            connect(allow, &KNotificationAction::activated, this, [this, approvalId] { m_controller->decideApproval(approvalId, QStringLiteral("once"), {}); });
-        }
-        auto *deny = n->addAction(QStringLiteral("Deny"));
-        connect(deny, &KNotificationAction::activated, this, [this, approvalId] { m_controller->decideApproval(approvalId, QStringLiteral("deny"), {}); });
     }
     // Design 13: notifications never sit on top of the controls for long.
     QTimer::singleShot(5000, n, &KNotification::close);

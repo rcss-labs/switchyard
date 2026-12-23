@@ -1,12 +1,10 @@
-//! Sheets and confirmations: new agent, send to agent, finish, graduate, discard, link to ticket,
-//! request plan changes and deny.
+//! Sheets and confirmations: new agent, send to agent, finish, graduate, discard and link to ticket.
 
 use crate::ctx::on_main;
 use crate::ctx::{Ctx, Tab, UiCommand};
 use crate::suggest_ui::SuggestUi;
 use crate::util::*;
 use adw::prelude::*;
-use app_core::controller::RetryChoice;
 use app_core::forms::*;
 use app_core::markdown::graduate_destination;
 use app_core::state::AppState;
@@ -22,27 +20,9 @@ fn agent_names() -> Vec<&'static str> {
     AGENT_CHOICES.iter().map(|a| agent_kind_label(*a)).collect()
 }
 
-fn policy_names(state: &AppState) -> Vec<String> {
-    let mut names: Vec<String> = state.policies.iter().map(|p| p.name.clone()).collect();
-    if names.is_empty() {
-        names.push(state.settings.clone().unwrap_or_default().default_policy);
-    }
-    names
-}
-
 /// The switch "Remote control" under the agent's choices, or None for a Core that has no such setting. It
 /// starts as that setting says. For Codex it is off and cannot be used, and says why; going back to Claude
 /// Code brings back what was chosen.
-/// The switch that opens every folder. The list of single folders says nothing more while it is on.
-fn all_folders_row(suggest: &SuggestUi) -> adw::SwitchRow {
-    let row = adw::SwitchRow::new();
-    row.set_title(ALL_FOLDERS);
-    row.set_subtitle(ALL_FOLDERS_NOTE);
-    let also = suggest.also_group.clone();
-    row.connect_active_notify(move |r| also.set_sensitive(!r.is_active()));
-    row
-}
-
 fn remote_control_row(state: &AppState, agent: &adw::ComboRow) -> Option<adw::SwitchRow> {
     if !state.remote_control_known {
         return None;
@@ -128,7 +108,6 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     let state = ctx.controller.snapshot();
     let settings = state.settings.clone().unwrap_or_default();
     let defaults = NewAgentForm::new(&settings);
-    let policies = policy_names(&state);
     let hosts = host_names(&state);
 
     let content = pref_page_box();
@@ -139,15 +118,6 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     let (prompt, prompt_frame) = text_view(80);
     prompt_group.add(&prompt_frame);
     content.append(&prompt_group);
-    // Under the box it belongs to: a group puts its rows above its other children.
-    let plan_first = adw::SwitchRow::new();
-    plan_first.set_title("Plan first");
-    plan_first
-        .set_subtitle("Ask for a plan and wait for approval. Skipped without a first prompt.");
-    plan_first.set_active(defaults.plan_first);
-    let plan_group = group("", "");
-    plan_group.add(&plan_first);
-    content.append(&plan_group);
     let basics = group(
         "",
         "A blank agent starts at a terminal with no ticket behind it.",
@@ -171,7 +141,7 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     );
     add_folder_button(&repo, parent);
     let picker = repo_picker(&state, &repo);
-    let suggest = SuggestUi::new(ctx, parent, SuggestionField::for_typing(), &repo);
+    let suggest = SuggestUi::new(ctx, SuggestionField::for_typing(), &repo);
     let branch = entry_row("Branch (default: scratch/date-number)", "");
     let folder = entry_row("Folder", "");
     add_folder_button(&folder, parent);
@@ -192,7 +162,6 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     content.append(&suggest.hint);
     content.append(&warning);
     content.append(&scratch_hint);
-    content.append(&suggest.also_group);
 
     let setup = group("Agent", "");
     let agent = combo_row(
@@ -203,24 +172,14 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
             .position(|a| *a == defaults.agent)
             .unwrap_or(0) as u32,
     );
-    let policy = combo_row("Policy", &refs(&policies), 0);
-    select_by_string(&policy, &defaults.policy);
     let host = combo_row("Host", &refs(&hosts), 0);
     setup.add(&agent);
-    setup.add(&policy);
     setup.add(&host);
-    let all_folders = all_folders_row(&suggest);
-    setup.add(&all_folders);
     let remote_control = remote_control_row(&state, &agent);
-    // Next to the other switch, where it can be seen without scrolling.
     if let Some(row) = &remote_control {
-        plan_group.add(row);
+        setup.add(row);
     }
     content.append(&setup);
-    // What the sandbox cannot cover for the chosen agent and host, shown before Start. Hidden when empty.
-    let gaps_note = Rc::new(KnownGapsNote::new());
-    content.append(&gaps_note.root);
-    watch_known_gaps(ctx, &gaps_note, &agent, &host, &hosts);
     suggest.set_agent_source(&agent);
     // Typing that pauses is sent for a suggestion; the owner's own choices always win.
     prompt.buffer().connect_changed({
@@ -270,14 +229,12 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
     let dlg = dialog.dialog.clone();
     let primary = dialog.primary.clone();
     let error = dialog.error.clone();
-    let form_state = (state.policies.clone(), state.hosts.clone());
-    let _ = form_state;
     dialog.dialog.connect_closed({
         let suggest = suggest.clone();
         move |_| suggest.close()
     });
     primary.connect_clicked({
-        let (policies, hosts, suggest) = (policies.clone(), hosts.clone(), suggest.clone());
+        let hosts = hosts.clone();
         move |button| {
             let form = NewAgentForm {
                 name: name.text().to_string(),
@@ -291,20 +248,12 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
                 base_branch: String::new(),
                 folder_path: folder.text().to_string(),
                 agent: AGENT_CHOICES[agent.selected() as usize % 2],
-                policy: policies
-                    .get(policy.selected() as usize)
-                    .cloned()
-                    .unwrap_or_default(),
                 host: hosts
                     .get(host.selected() as usize)
                     .cloned()
                     .unwrap_or_else(|| LOCAL_HOST.into()),
                 first_prompt: text_of(&prompt),
-                plan_first: plan_first.is_active(),
                 remote_control: remote_control.as_ref().map(|row| row.is_active()),
-                // What is ticked on screen, not what a suggestion may still be about to say.
-                extra_folders: suggest.chosen_folders(),
-                all_folders: all_folders.is_active(),
             };
             let request = match form.to_request() {
                 Ok(r) => r,
@@ -348,7 +297,6 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     };
     let settings = state.settings.clone().unwrap_or_default();
     let form0 = SendToAgentForm::new(&item, &settings, &state.repos);
-    let policies = policy_names(&state);
     let hosts = host_names(&state);
 
     let content = pref_page_box();
@@ -365,7 +313,7 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     let repo = entry_row("Repository path", &form0.repo_path);
     add_folder_button(&repo, parent);
     let picker = repo_picker(&state, &repo);
-    let suggest = SuggestUi::new(ctx, parent, SuggestionField::for_item(&item.id), &repo);
+    let suggest = SuggestUi::new(ctx, SuggestionField::for_item(&item.id), &repo);
     let branch = entry_row("Branch (default: named from the item)", "");
     target.add(&name);
     target.add(&repo);
@@ -375,7 +323,6 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     target.add(&branch);
     content.append(&target);
     content.append(&suggest.hint);
-    content.append(&suggest.also_group);
 
     let setup = group("Agent", "");
     let agent = combo_row(
@@ -386,23 +333,14 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
             .position(|a| *a == form0.agent)
             .unwrap_or(0) as u32,
     );
-    let policy = combo_row("Policy", &refs(&policies), 0);
-    select_by_string(&policy, &form0.policy);
     let host = combo_row("Host", &refs(&hosts), 0);
     setup.add(&agent);
-    setup.add(&policy);
     setup.add(&host);
-    let all_folders = all_folders_row(&suggest);
-    setup.add(&all_folders);
     let remote_control = remote_control_row(&state, &agent);
     if let Some(row) = &remote_control {
         setup.add(row);
     }
     content.append(&setup);
-    // What the sandbox cannot cover for the chosen agent and host, shown before Start. Hidden when empty.
-    let gaps_note = Rc::new(KnownGapsNote::new());
-    content.append(&gaps_note.root);
-    watch_known_gaps(ctx, &gaps_note, &agent, &host, &hosts);
     suggest.set_agent_source(&agent);
     host.connect_selected_notify({
         let (suggest, hosts) = (suggest.clone(), hosts.clone());
@@ -452,17 +390,11 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
             repo_path: repo.text().to_string(),
             branch: branch.text().to_string(),
             agent: AGENT_CHOICES[agent.selected() as usize % 2],
-            policy: policies
-                .get(policy.selected() as usize)
-                .cloned()
-                .unwrap_or_default(),
             host: hosts
                 .get(host.selected() as usize)
                 .cloned()
                 .unwrap_or_else(|| LOCAL_HOST.into()),
             remote_control: remote_control.as_ref().map(|row| row.is_active()),
-            extra_folders: suggest.chosen_folders(),
-            all_folders: all_folders.is_active(),
         };
         let request = match form.to_request() {
             Ok(r) => r,
@@ -607,11 +539,11 @@ pub fn graduate(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) 
     let remote = agent.host != switchyard_proto::LOCAL_HOST;
     let body = if remote {
         format!(
-            "The scratch folder moves to a new repository on {}, keeps its history and gets an import commit. The destination is a path on that computer; ~ is fine. Adding a remote or pushing are separate steps under the agent's policy.",
+            "The scratch folder moves to a new repository on {}, keeps its history and gets an import commit. The destination is a path on that computer; ~ is fine. Adding a remote or pushing are separate steps.",
             agent.host
         )
     } else {
-        "The scratch folder moves to a new local repository, keeps its history and gets an import commit. Adding a remote or pushing are separate steps under the agent's policy.".to_string()
+        "The scratch folder moves to a new local repository, keeps its history and gets an import commit. Adding a remote or pushing are separate steps.".to_string()
     };
     let dialog = alert("Graduate to repo", &body, "Graduate", false);
     let list = gtk::ListBox::new();
@@ -787,211 +719,6 @@ pub fn link_ticket(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Sessio
             method::SESSIONS_LINK_SOURCE,
             json!({"id": id, "source_item_id": item.id}),
             move |result| ctx2.handle(result, |_| ctx2.toast("Ticket linked")),
-        );
-    });
-}
-
-pub fn request_changes(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent_id: &str) {
-    let dialog = alert(
-        "Request changes to the plan",
-        "Your note goes to the agent, which revises the plan.",
-        "Send",
-        false,
-    );
-    let (view, frame) = text_view(90);
-    dialog.set_extra_child(Some(&frame));
-    let (ctx, id) = (ctx.clone(), agent_id.to_string());
-    dialog.choose(parent, gtk::gio::Cancellable::NONE, move |response| {
-        if response != "confirm" {
-            return;
-        }
-        let note = text_of(&view).trim().to_string();
-        if note.is_empty() {
-            ctx.toast("Write what should change first.");
-            return;
-        }
-        let ctx2 = ctx.clone();
-        ctx.call::<Session>(
-            method::SESSIONS_REQUEST_PLAN_CHANGES,
-            json!({"id": id, "note": note}),
-            move |result| ctx2.handle(result, |_| ctx2.toast("Changes requested")),
-        );
-    });
-}
-
-pub fn deny(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, approval_id: &str) {
-    let dialog = alert(
-        "Deny this action?",
-        "An optional note is sent back to the agent.",
-        "Deny",
-        true,
-    );
-    let note = gtk::Entry::new();
-    note.set_placeholder_text(Some("Note for the agent (optional)"));
-    note.set_activates_default(true);
-    dialog.set_extra_child(Some(&note));
-    let (ctx, id) = (ctx.clone(), approval_id.to_string());
-    dialog.choose(parent, gtk::gio::Cancellable::NONE, move |response| {
-        if response != "confirm" {
-            return;
-        }
-        let text = note.text().trim().to_string();
-        decide(
-            &ctx,
-            &id,
-            ApprovalDecision::Deny,
-            (!text.is_empty()).then_some(text),
-        );
-    });
-}
-
-/// Answers an approval from the app and reports a conflict if the terminal answered first.
-pub fn decide(ctx: &Rc<Ctx>, approval_id: &str, decision: ApprovalDecision, note: Option<String>) {
-    decide_opening(ctx, approval_id, decision, note, false);
-}
-
-/// Like `decide`; `open_folder` also opens the approval's folder for the rest of the session.
-pub fn decide_opening(
-    ctx: &Rc<Ctx>,
-    approval_id: &str,
-    decision: ApprovalDecision,
-    note: Option<String>,
-    open_folder: bool,
-) {
-    let controller = ctx.controller.clone();
-    let id = approval_id.to_string();
-    let ctx2 = ctx.clone();
-    crate::ctx::on_main(
-        move |done| {
-            controller.decide_approval_opening(
-                &id,
-                decision,
-                AnsweredFrom::App,
-                note,
-                open_folder,
-                done,
-            )
-        },
-        move |result: app_core::RpcResult<Approval>| match result {
-            Ok(_) => {}
-            Err(e) if e.is_conflict() => ctx2.toast("That was already answered in the terminal."),
-            Err(e) => ctx2.report(&e),
-        },
-    );
-}
-
-/// Keeps `note` in step with the agent and host chosen in a dialog. Answers that arrive late for an
-/// earlier choice are dropped.
-fn watch_known_gaps(
-    ctx: &Rc<Ctx>,
-    note: &Rc<KnownGapsNote>,
-    agent: &adw::ComboRow,
-    host: &adw::ComboRow,
-    hosts: &[String],
-) {
-    let generation = Rc::new(std::cell::Cell::new(0u64));
-    let update: Rc<dyn Fn()> = {
-        let (ctx, note, agent, host, hosts) = (
-            ctx.clone(),
-            note.clone(),
-            agent.clone(),
-            host.clone(),
-            hosts.to_vec(),
-        );
-        Rc::new(move || {
-            generation.set(generation.get() + 1);
-            let wanted = generation.get();
-            let chosen = AGENT_CHOICES[agent.selected() as usize % 2];
-            let host_name = hosts
-                .get(host.selected() as usize)
-                .filter(|h| h.as_str() != LOCAL_HOST)
-                .cloned();
-            let (note, generation) = (note.clone(), generation.clone());
-            ctx.known_gaps(chosen, host_name, move |gaps| {
-                if generation.get() == wanted {
-                    note.set(&gaps);
-                }
-            });
-        })
-    };
-    let u = update.clone();
-    agent.connect_selected_notify(move |_| u());
-    let u = update.clone();
-    host.connect_selected_notify(move |_| u());
-    update();
-}
-
-/// The repository has project settings that run outside the agent's policy (hooks, MCP servers, other
-/// risky settings), or files Core cannot show. They are listed in full and the owner chooses. Nothing
-/// is the default, so Enter cannot allow them by accident. Unreviewable files cannot be trusted.
-pub fn project_consent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, agent: &Session) {
-    let trustable = app_core::viewmodel::can_trust_project(agent);
-    let (heading, body, lines) = if trustable {
-        (
-            "This repository runs code outside the policy",
-            "These project settings run with your access to this computer, not inside the agent's sandbox. \
-             Starting without the project's settings also ignores its CLAUDE.md, skills and .mcp.json.",
-            agent.outside_policy.clone(),
-        )
-    } else {
-        (
-            "Some project files cannot be reviewed",
-            "Switchyard cannot show these files, so they cannot be trusted. You can start the agent without \
-             the project's settings (this also ignores its CLAUDE.md, skills and .mcp.json), or discard it.",
-            agent
-                .unreviewable_files
-                .iter()
-                .chain(agent.outside_policy.iter())
-                .cloned()
-                .collect(),
-        )
-    };
-    let dialog = adw::AlertDialog::new(Some(heading), Some(body));
-    let list = gtk::Label::new(Some(&lines.join("\n\n")));
-    list.set_selectable(true);
-    list.set_wrap(true);
-    list.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-    list.set_xalign(0.0);
-    list.add_css_class("sy-mono");
-    list.set_margin_top(6);
-    // No focus on the text: it would select everything and scroll past the first lines.
-    list.set_focusable(false);
-    // Long values are shown in full: the list scrolls instead of cutting them.
-    let scroller = gtk::ScrolledWindow::new();
-    scroller.set_child(Some(&list));
-    scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
-    scroller.set_propagate_natural_height(true);
-    scroller.set_max_content_height(260);
-    scroller.set_min_content_width(460);
-    dialog.set_extra_child(Some(&scroller));
-    dialog.add_response("cancel", "Cancel");
-    dialog.add_response("discard", "Discard");
-    dialog.add_response("isolate", "Run without the project's settings");
-    if trustable {
-        dialog.add_response("allow", "Allow and start");
-    }
-    dialog.set_response_appearance("discard", adw::ResponseAppearance::Destructive);
-    // No default response: a stray Enter must not allow the settings.
-    dialog.set_default_response(None);
-    dialog.set_close_response("cancel");
-    let (ctx, id) = (ctx.clone(), agent.id.clone());
-    dialog.choose(parent, gtk::gio::Cancellable::NONE, move |response| {
-        let choice = match response.as_str() {
-            "allow" => RetryChoice::Trust,
-            "isolate" => RetryChoice::Isolate,
-            "discard" => {
-                let ctx2 = ctx.clone();
-                ctx.call::<Value>(method::SESSIONS_DISCARD, json!({"id": id}), move |r| {
-                    ctx2.handle(r, |_| ctx2.toast("Agent discarded"))
-                });
-                return;
-            }
-            _ => return,
-        };
-        let ctx2 = ctx.clone();
-        on_main(
-            |done| ctx.controller.retry_agent(&id, choice, done),
-            move |r| ctx2.handle(r, |_| ctx2.toast("Starting the agent")),
         );
     });
 }

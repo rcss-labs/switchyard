@@ -1,7 +1,6 @@
 //! The Unix socket server: accepts local clients, checks peer UID, frames lines with a size
 //! limit, answers requests concurrently and pushes events to subscribers.
 
-use crate::admin::AdminTokens;
 use crate::api::{Api, Scope};
 use crate::bus::{EventBus, Line};
 use crate::dispatch::{parse_request, Conn, Dispatcher, Parsed};
@@ -10,11 +9,10 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use switchyard_proto::{error_code, Response};
-use switchyard_runner::peer::waits_for_owner;
 use switchyard_runner::secure_socket::{
     bind_secure, current_uid, peer_uid_matches, BindError, SocketGuard,
 };
-use switchyard_runner::wire::{self, read_line_limited, MAX_LINE_BYTES};
+use switchyard_runner::wire::{self, read_line_limited};
 use tokio::io::BufReader;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::{mpsc, watch, Semaphore};
@@ -22,12 +20,8 @@ use tokio::task::JoinSet;
 
 const OUTBOUND_QUEUE: usize = 1024;
 const MAX_IN_FLIGHT_PER_CONNECTION: usize = 32;
-/// Connections to one agent's socket. Every hook that waits for an approval holds one for as long
-/// as it waits, and a busy agent makes dozens of calls at once.
-const MAX_AGENT_SOCKET_CONNECTIONS: usize = 128;
 /// One line on the owner's own socket. A 1 MiB file saved with `tool_files.save` can become
-/// about 6 MiB of JSON once every character is escaped. Agent sockets and Runner links keep
-/// `MAX_LINE_BYTES` (1 MiB).
+/// about 6 MiB of JSON once every character is escaped. Runner links keep 1 MiB.
 pub const OWNER_MAX_LINE_BYTES: usize = 8 << 20;
 
 #[derive(Debug, Clone)]
@@ -37,7 +31,6 @@ pub struct ServerConfig {
     pub expected_uid: u32,
     pub max_line_bytes: usize,
     pub max_connections: usize,
-    pub admin_ttl: Duration,
     pub version: String,
 }
 
@@ -48,7 +41,6 @@ impl ServerConfig {
             expected_uid: current_uid(),
             max_line_bytes: OWNER_MAX_LINE_BYTES,
             max_connections: 256,
-            admin_ttl: Duration::from_secs(300),
             version: env!("CARGO_PKG_VERSION").into(),
         }
     }
@@ -78,23 +70,8 @@ impl Server {
         api: Arc<dyn Api>,
         bus: EventBus,
     ) -> Result<Server, BindError> {
-        Self::bind_with(config, api, bus, AdminTokens::system)
-    }
-
-    /// Like [`Server::bind`] with a custom admin token store (tests inject a clock).
-    pub fn bind_with(
-        config: ServerConfig,
-        api: Arc<dyn Api>,
-        bus: EventBus,
-        admin: impl FnOnce(Duration) -> AdminTokens,
-    ) -> Result<Server, BindError> {
         let (listener, guard) = bind_secure(&config.socket_path)?;
-        let dispatcher = Arc::new(Dispatcher::new(
-            api.clone(),
-            bus,
-            admin(config.admin_ttl),
-            config.version.clone(),
-        ));
+        let dispatcher = Arc::new(Dispatcher::new(api.clone(), bus, config.version.clone()));
         Ok(Server {
             listener,
             _guard: guard,
@@ -138,7 +115,7 @@ impl Server {
                     let max_line = self.config.max_line_bytes;
                     let stop = self.shutdown.subscribe();
                     connections.spawn(async move {
-                        serve_connection(stream, id, Scope::Local, dispatcher, max_line, stop).await;
+                        serve_connection(stream, id, dispatcher, max_line, stop).await;
                         drop(permit);
                     });
                 }
@@ -160,7 +137,6 @@ impl Server {
 async fn serve_connection(
     stream: UnixStream,
     id: u64,
-    scope: Scope,
     dispatcher: Arc<Dispatcher>,
     max_line: usize,
     mut stop: watch::Receiver<bool>,
@@ -171,7 +147,6 @@ async fn serve_connection(
         .and_then(|cred| cred.pid())
         .and_then(|pid| u32::try_from(pid).ok());
     let (read_half, mut write_half) = stream.into_split();
-    let owners_socket = scope == Scope::Local;
     let (out_tx, mut out_rx) = mpsc::channel::<Line>(OUTBOUND_QUEUE);
     let kill = Arc::new(watch::channel(false).0);
     let mut killed = kill.subscribe();
@@ -184,9 +159,6 @@ async fn serve_connection(
         }
     });
 
-    // Hooks that wait for the owner end with their connection: an answer must not be used up for
-    // a hook that is gone.
-    let waiting = Arc::new(std::sync::Mutex::new(Vec::new()));
     let conn = Arc::new(Conn {
         id,
         out: out_tx.clone(),
@@ -198,7 +170,6 @@ async fn serve_connection(
         let out = out_tx.clone();
         let conn = conn.clone();
         let dispatcher = dispatcher.clone();
-        let waiting = waiting.clone();
         async move {
             let mut reader = BufReader::new(read_half);
             let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_CONNECTION));
@@ -217,17 +188,14 @@ async fn serve_connection(
                                 let Ok(permit) = permits.clone().acquire_owned().await else {
                                     break;
                                 };
-                                let (out, conn, dispatcher, scope) =
-                                    (out.clone(), conn.clone(), dispatcher.clone(), scope.clone());
-                                let waits = waits_for_owner(&req.method);
-                                let task = tokio::spawn(async move {
-                                    let resp = dispatcher.handle(&scope, Some(&conn), req).await;
+                                let (out, conn, dispatcher) =
+                                    (out.clone(), conn.clone(), dispatcher.clone());
+                                tokio::spawn(async move {
+                                    let resp =
+                                        dispatcher.handle(&Scope::Local, Some(&conn), req).await;
                                     let _ = out.send(encode(&resp)).await;
                                     drop(permit);
                                 });
-                                if waits {
-                                    waiting.lock().unwrap().push(task.abort_handle());
-                                }
                             }
                         }
                     }
@@ -249,12 +217,7 @@ async fn serve_connection(
     };
     dispatcher.bus().unsubscribe(id);
     conn.gone.store(true, Ordering::SeqCst);
-    for hook in waiting.lock().unwrap().drain(..) {
-        hook.abort();
-    }
-    if owners_socket {
-        dispatcher.api().disconnected(&conn, core_is_stopping);
-    }
+    dispatcher.api().disconnected(&conn, core_is_stopping);
     drop(conn);
     drop(out_tx);
     // Let queued responses flush if the client is still reading; never wait on a stuck one.
@@ -268,56 +231,4 @@ fn encode(resp: &Response) -> Line {
                 .into()
         })
         .into()
-}
-
-/// One agent's own socket. Dropping it stops serving and removes the file.
-pub struct AgentSocket {
-    task: tokio::task::JoinHandle<()>,
-    _guard: SocketGuard,
-}
-
-impl Drop for AgentSocket {
-    fn drop(&mut self) {
-        self.task.abort();
-    }
-}
-
-/// Serves `session_id`'s agent socket at `path` (mode 0600, in a private directory). Callers get
-/// the `Session` scope: hook and credential calls for that one session, nothing else.
-pub fn bind_agent_socket(
-    path: &std::path::Path,
-    session_id: &str,
-    dispatcher: Arc<Dispatcher>,
-    expected_uid: u32,
-) -> Result<AgentSocket, BindError> {
-    let (listener, guard) = bind_secure(path)?;
-    let scope = Scope::Session(session_id.to_string());
-    let next_id = Arc::new(AtomicU64::new(1 << 40));
-    let task = tokio::spawn(async move {
-        let limit = Arc::new(Semaphore::new(MAX_AGENT_SOCKET_CONNECTIONS));
-        // Dropped with the task, which ends the connections too.
-        let (stop_tx, _) = watch::channel(false);
-        loop {
-            let Ok((stream, _)) = listener.accept().await else {
-                continue;
-            };
-            if !peer_uid_matches(&stream, expected_uid) {
-                continue;
-            }
-            let Ok(permit) = limit.clone().try_acquire_owned() else {
-                continue;
-            };
-            let (dispatcher, scope) = (dispatcher.clone(), scope.clone());
-            let id = next_id.fetch_add(1, Ordering::Relaxed);
-            let stop = stop_tx.subscribe();
-            tokio::spawn(async move {
-                serve_connection(stream, id, scope, dispatcher, MAX_LINE_BYTES, stop).await;
-                drop(permit);
-            });
-        }
-    });
-    Ok(AgentSocket {
-        task,
-        _guard: guard,
-    })
 }

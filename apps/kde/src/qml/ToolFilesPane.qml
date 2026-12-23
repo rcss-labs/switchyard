@@ -3,7 +3,7 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-/// The global files of Claude Code and Codex, viewed and edited in place (tool_files.*). Saving uses the admin unlock.
+/// The global files of Claude Code and Codex, viewed and edited in place (tool_files.*).
 Item {
     id: pane
     objectName: "toolFilesPane"

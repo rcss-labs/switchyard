@@ -6,14 +6,9 @@ struct InboxView: View {
     @State private var selection: String?
     @State private var refreshing = false
     @State private var refreshErrors: [String] = []
+    @State private var dismissQuestion: ConfirmationQuestion?
 
-    private var items: [SourceItem] {
-        store.inbox.filter { item in
-            (store.inboxSource == nil || item.source == store.inboxSource)
-                && (!store.inboxUnseenOnly || !item.seen)
-                && store.matchesSearch(item)
-        }
-    }
+    private var items: [SourceItem] { store.shownInbox }
 
     var body: some View {
         @Bindable var store = store
@@ -28,6 +23,9 @@ struct InboxView: View {
                 Toggle("Show dismissed", isOn: $store.includeDismissed).toggleStyle(.checkbox)
                     .onChange(of: store.includeDismissed) { _, _ in Task { await store.reloadInbox() } }
                 Spacer()
+                Button("Dismiss all") { dismissQuestion = store.dismissAllQuestion() }
+                    .fixedSize()
+                    .disabled(!items.contains { !$0.dismissed } || store.connection != .connected)
                 Button { Task { await refresh() } } label: {
                     HStack(spacing: 5) { if refreshing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }; Text("Refresh") }
                 }
@@ -69,12 +67,13 @@ struct InboxView: View {
                             EmptyState(title: "Select an item", symbol: "text.page")
                         }
                     }
-                    .frame(minWidth: 380, maxWidth: .infinity)
+                    .frame(minWidth: 300, maxWidth: .infinity)
                 }
                 .frame(maxHeight: .infinity)
             }
         }
         .navigationTitle("Inbox")
+        .confirmation(dismissQuestion, onEnded: { dismissQuestion = nil })
         .task(id: items.count) { if selection == nil { selection = (items.first { !$0.seen } ?? items.first)?.id } }
         .sheet(item: Binding(get: { store.sendItemId.flatMap { id in store.inbox.first { $0.id == id } } }, set: { store.sendItemId = $0?.id })) { SendToAgentSheet(item: $0) }
         .onChange(of: selection) { _, id in
@@ -179,11 +178,8 @@ struct SendToAgentSheet: View {
     @State private var branch = ""
     @State private var baseBranch = "main"
     @State private var agent = AgentKind.claude
-    @State private var policy = "balanced"
     @State private var host = localHostName
-    @State private var planFirst = true
     @State private var remoteControl: Bool?
-    @State private var allFolders = false
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
     /// Repositories Core suggested that are not saved ones: the field must be able to show them.
@@ -202,17 +198,13 @@ struct SendToAgentSheet: View {
                     Button("Add repository…") { addRepo() }.controlSize(.small)
                 }
                 if let suggester { SuggestionNotes(suggester: suggester) }
-                if let suggester { AlsoAllowFolders(suggester: suggester, main: repoPath, host: host, all: $allFolders) }
                 TextField("Branch", text: $branch).font(.system(.body, design: .monospaced))
                 TextField("Base branch", text: $baseBranch).font(.system(.body, design: .monospaced))
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Policy", selection: $policy) { ForEach(store.policies) { Text($0.name).tag($0.name) } }
                 Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
-                Toggle("Plan first", isOn: $planFirst)
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
-            KnownGapsNote(agent: agent, host: host)
             VStack(alignment: .leading, spacing: 4) {
                 Text("Brief preview").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ScrollView {
@@ -238,15 +230,13 @@ struct SendToAgentSheet: View {
         .onAppear { prefill(); startSuggesting() }
         .onDisappear { suggester?.close() }
         .onChange(of: repoPath) { _, new in
-            if let r = store.repos.first(where: { $0.path == new }) { baseBranch = r.defaultBaseBranch; agent = r.defaultAgent; policy = r.defaultPolicy }
+            if let r = store.repos.first(where: { $0.path == new }) { baseBranch = r.defaultBaseBranch; agent = r.defaultAgent }
         }
     }
 
     private func prefill() {
         branch = BranchNaming.suggest(externalId: item.externalId, title: item.title)
         agent = store.settings.defaultAgent
-        policy = store.policy(named: store.settings.defaultPolicy) != nil ? store.settings.defaultPolicy : (store.policies.first?.name ?? "balanced")
-        planFirst = store.settings.planFirstSourced
         if let r = store.repos.first { repoPath = r.path }
     }
 
@@ -267,20 +257,18 @@ struct SendToAgentSheet: View {
     private func addRepo() {
         guard let path = pickFolder(message: "Choose a git repository") else { return }
         let repo = RepoConfig(path: path, defaultBaseBranch: "main", defaultAgent: store.settings.defaultAgent,
-                              defaultPolicy: store.settings.defaultPolicy, worktreeRoot: path + "-worktrees")
+                              worktreeRoot: path + "-worktrees")
         Task { if await store.saveRepo(repo) { chose(repo: path) } }
     }
 
     private func create() async {
         working = true
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
-        let extras = AllFoldersChoice.toSend(all: allFolders, chosen: suggester?.extraFolders(main: repoPath, host: host) ?? [])
         suggester?.close()
-        var request = CreateSession(name: "\(item.externalId) \(item.title)",
+        let request = CreateSession(name: "\(item.externalId) \(item.title)",
                                     workspace: .worktree(repoPath: repoPath, branch: branch, baseBranch: baseBranch.isEmpty ? nil : baseBranch),
-                                    sourceItemId: item.id, agent: agent, policy: policy, host: host, planFirst: planFirst,
+                                    sourceItemId: item.id, agent: agent, host: host,
                                     remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
-        request.extraFolders = extras
         if await store.createAgent(request) != nil { dismiss() }
         working = false
     }
@@ -299,24 +287,12 @@ struct NewAgentSheet: View {
     @State private var branch = ""
     @State private var folder = ""
     @State private var agent = AgentKind.claude
-    @State private var policy = "balanced"
     @State private var host = localHostName
     @State private var prompt = ""
-    @State private var planFirst = false
     @State private var remoteControl: Bool?
-    @State var allFolders = false
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
     @State private var suggestedRepos: [RepoCandidate] = []
-
-    /// The main workspace folder the agent starts in, when there is one.
-    private var mainPath: String? {
-        switch kind {
-        case .worktree: return repoPath.isEmpty ? nil : repoPath
-        case .folder: return folder.isEmpty ? nil : folder
-        case .scratch: return nil
-        }
-    }
 
     private var valid: Bool {
         switch kind {
@@ -360,15 +336,11 @@ struct NewAgentSheet: View {
                 case .scratch:
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
-                if let suggester { AlsoAllowFolders(suggester: suggester, main: mainPath, host: host, all: $allFolders) }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Policy", selection: $policy) { ForEach(store.policies) { Text($0.name).tag($0.name) } }
                 Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
-                Toggle("Plan first", isOn: $planFirst).disabled(prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
-            KnownGapsNote(agent: agent, host: host)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -381,8 +353,6 @@ struct NewAgentSheet: View {
         .padding(16).frame(width: 540)
         .onAppear {
             agent = store.settings.defaultAgent
-            policy = store.policy(named: store.settings.defaultPolicy) != nil ? store.settings.defaultPolicy : (store.policies.first?.name ?? "balanced")
-            planFirst = store.settings.planFirstBlank
             if let r = store.repos.first { repoPath = r.path }
             suggester = store.makeSuggester { candidate in
                 // Not chosen by the owner, so it may set the workspace to a repository.
@@ -402,7 +372,7 @@ struct NewAgentSheet: View {
     private func addRepo() {
         guard let path = pickFolder(message: "Choose a git repository") else { return }
         let repo = RepoConfig(path: path, defaultBaseBranch: "main", defaultAgent: store.settings.defaultAgent,
-                              defaultPolicy: store.settings.defaultPolicy, worktreeRoot: path + "-worktrees")
+                              worktreeRoot: path + "-worktrees")
         Task { if await store.saveRepo(repo) { chose(repo: path) } }
     }
 
@@ -416,12 +386,10 @@ struct NewAgentSheet: View {
         }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
-        let extras = AllFoldersChoice.toSend(all: allFolders, chosen: suggester?.extraFolders(main: mainPath, host: host) ?? [])
         suggester?.close()
-        var request = CreateSession(name: name.isEmpty ? nil : name, workspace: workspace, agent: agent, policy: policy, host: host,
-                                    firstPrompt: text.isEmpty ? nil : text, planFirst: text.isEmpty ? nil : planFirst,
+        let request = CreateSession(name: name.isEmpty ? nil : name, workspace: workspace, agent: agent, host: host,
+                                    firstPrompt: text.isEmpty ? nil : text,
                                     remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
-        request.extraFolders = extras
         if await store.createAgent(request) != nil { dismiss() }
         working = false
     }

@@ -10,7 +10,7 @@ private func usage(_ i: UInt64, _ o: UInt64, _ cost: Double, unpriced: [String] 
 private func session(_ id: String, _ agent: AgentKind = .claude, repo: String? = "infra", state: SessionState? = .running,
                      worked: UInt64? = 3600, waited: UInt64? = 600, pr: Bool = false) -> UsageSession {
     UsageSession(id: id, name: "Agent \(id)", agent: agent, repo: repo, state: state, createdAt: Date(timeIntervalSince1970: 0), endedAt: nil,
-                 workedSeconds: worked, waitedSeconds: waited, approvalsAllowed: 2, approvalsDenied: 1, pullRequest: pr)
+                 workedSeconds: worked, waitedSeconds: waited, pullRequest: pr)
 }
 private func history(from: Int = 20, to: Int = 22, entries: [UsageEntry], sessions: [UsageSession], since: Date? = nil) -> UsageHistory {
     UsageHistory(from: day(from), to: day(to), timesSince: since, entries: entries, sessions: sessions)
@@ -71,7 +71,6 @@ private func entry(_ d: Int, _ s: String, _ model: String?, _ u: TokenUsage) -> 
     @Test func factsCountWhatWasDone() {
         let r = UsageReport(history(entries: [], sessions: [session("a", state: .done, pr: true), session("b", state: .running), session("c", state: nil, pr: true)]), calendar: cal)
         #expect(r.finishedCount == 1 && r.pullRequestCount == 2)
-        #expect(r.approvalsAnswered == 9 && r.approvalsDenied == 3)
         #expect(r.sessionCount == 3)
     }
 

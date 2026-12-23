@@ -13,7 +13,7 @@ Run `cargo build --release` in apps/gnome first. The binary is taken from
 $CARGO_TARGET_DIR/release/switchyard, or apps/gnome/target/release/switchyard.
 
 Installs: bin/switchyard, the .desktop file, the hicolor scalable icon (from branding/),
-the AppStream metainfo and the polkit policy.
+and the AppStream metainfo.
 
 Exit codes: 0 success, 1 failure, 2 usage error, 3 missing input
 USAGE
@@ -31,7 +31,7 @@ binary="$target_dir/release/switchyard"
 icon="$repo_root/branding/switchyard-icon.svg"
 app_id=com.rcsslabs.switchyard
 
-for input in "$binary" "$icon" "$here/data/$app_id.desktop" "$here/data/$app_id.metainfo.xml" "$here/data/$app_id.policy"; do
+for input in "$binary" "$icon" "$here/data/$app_id.desktop" "$here/data/$app_id.metainfo.xml"; do
     if [[ ! -f $input ]]; then
         echo "install.sh: missing $input (did you run cargo build --release?)" >&2
         exit 3
@@ -46,5 +46,4 @@ install -D -m 0755 "$binary" "$destdir$prefix/bin/switchyard"
 install -D -m 0644 "$here/data/$app_id.desktop" "$destdir$prefix/share/applications/$app_id.desktop"
 install -D -m 0644 "$icon" "$destdir$prefix/share/icons/hicolor/scalable/apps/$app_id.svg"
 install -D -m 0644 "$here/data/$app_id.metainfo.xml" "$destdir$prefix/share/metainfo/$app_id.metainfo.xml"
-install -D -m 0644 "$here/data/$app_id.policy" "$destdir$prefix/share/polkit-1/actions/$app_id.policy"
 echo "Installed Switchyard (GNOME) into $destdir$prefix"

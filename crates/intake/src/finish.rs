@@ -47,8 +47,8 @@ pub fn draft_pr(runner: &dyn CommandRunner, pr: &DraftPr) -> Result<String, Inta
     draft_pr_with(runner, pr, None)
 }
 
-/// Like [`draft_pr`] for a repository named explicitly (`owner/name`), so `gh` does not have to
-/// read it from a git directory that may be untrusted.
+/// Like [`draft_pr`] for a repository named explicitly (`owner/name`): the worktree
+/// may be on another computer.
 pub fn draft_pr_in_repo(
     runner: &dyn CommandRunner,
     pr: &DraftPr,

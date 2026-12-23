@@ -3,21 +3,20 @@ import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-/// Settings: the categories are tabs across the top (General, Sources, Agents, Policies, Credentials, Hosts,
+/// Settings: the categories are tabs across the top (General, Sources, Agents, Credentials, Hosts,
 /// Finish defaults, Obsidian export), the chosen one fills the page.
 Item {
     id: page
     property string section: "general"
     readonly property bool compact: width < Kirigami.Units.gridUnit * 50
     readonly property var sections: [
-        { id: "general", label: "General", short: "General", admin: true },
-        { id: "sources", label: "Sources", short: "Sources", admin: true },
-        { id: "agents", label: "Agents", short: "Agents", admin: false },
-        { id: "policies", label: "Policies", short: "Policies", admin: true },
-        { id: "credentials", label: "Credentials", short: "Credentials", admin: true },
-        { id: "hosts", label: "Hosts", short: "Hosts", admin: true },
-        { id: "finish", label: "Finish defaults", short: "Finish", admin: true },
-        { id: "obsidian", label: "Obsidian export", short: "Obsidian", admin: true }
+        { id: "general", label: "General", short: "General" },
+        { id: "sources", label: "Sources", short: "Sources" },
+        { id: "agents", label: "Agents", short: "Agents" },
+        { id: "credentials", label: "Credentials", short: "Credentials" },
+        { id: "hosts", label: "Hosts", short: "Hosts" },
+        { id: "finish", label: "Finish defaults", short: "Finish" },
+        { id: "obsidian", label: "Obsidian export", short: "Obsidian" }
     ]
     readonly property int index: Math.max(0, sections.findIndex(s => s.id === section))
 
@@ -62,7 +61,6 @@ Item {
                 GeneralPane {}
                 SourcesPane {}
                 AgentsPane {}
-                PoliciesPane {}
                 CredentialsPane {}
                 HostsPane {}
                 FinishPane {}

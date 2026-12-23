@@ -128,7 +128,7 @@ struct DirectPaneStateTests {
                 $0.createdAt = Date().addingTimeInterval(-9 * 86_400); $0.lastEventAt = Date().addingTimeInterval(-hours * 3600)
             }
         }
-        for state in [SessionState.waitingOnMe, .running, .planning] { #expect(pane(old(state, hours: 73)) == .asleep) }
+        for state in [SessionState.waitingOnMe, .running] { #expect(pane(old(state, hours: 73)) == .asleep) }
         #expect(pane(old(hours: 73), exited: true) == .asleep, "nothing else would offer to start it again")
         #expect(pane(old(.running, hours: 71)) != .asleep)
         #expect(pane(session()) != .asleep, "made today and never used")

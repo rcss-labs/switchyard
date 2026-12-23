@@ -40,11 +40,11 @@ private slots:
         QCOMPARE(model.index(4, 0).data(group).toString(), QString("Done"));
     }
 
-    void preparingAndPlanningCountAsRunningAndFailedHasItsOwnGroupAfterDone()
+    void preparingCountsAsRunningAndFailedHasItsOwnGroupAfterDone()
     {
         AgentModel model;
         QAbstractItemModelTester tester(&model);
-        model.setAll({agent("a", SessionState::Preparing, 1), agent("b", SessionState::Planning, 2), agent("c", SessionState::Failed, 3),
+        model.setAll({agent("a", SessionState::Preparing, 1), agent("b", SessionState::Preparing, 2), agent("c", SessionState::Failed, 3),
                       agent("d", SessionState::Done, 4)});
         const int group = model.roleNames().key("group");
         QCOMPARE(ids(&model), QStringList({"b", "a", "d", "c"}));
@@ -123,27 +123,6 @@ private slots:
         QCOMPARE(ids(&filter, "itemId"), QStringList({"g"}));
         inbox.upsert([&] { auto s = g; s.seen = true; return s; }());
         QCOMPARE(inbox.unseenCount(), 1);
-    }
-
-    void approvalsKeepPendingFirstAndFilterBySession()
-    {
-        ApprovalModel model;
-        QAbstractItemModelTester tester(&model);
-        Approval a1; a1.id = "a1"; a1.sessionId = "s1"; a1.requestedAt = QDateTime(QDate(2026, 5, 1), QTime(10, 0), QTimeZone::UTC);
-        Approval a2 = a1; a2.id = "a2"; a2.sessionId = "s2"; a2.requestedAt = a1.requestedAt.addSecs(60);
-        Approval a3 = a1; a3.id = "a3"; a3.decision = ApprovalDecision::Once; a3.requestedAt = a1.requestedAt.addSecs(120);
-        model.setAll({a1, a2, a3});
-        QCOMPARE(model.pendingCount(), 2);
-        QCOMPARE(ids(&model, "approvalId"), QStringList({"a2", "a1", "a3"}));
-        ListFilterModel filter;
-        filter.setSourceModel(&model);
-        filter.setFilters({{"sessionId", "s1"}});
-        QCOMPARE(ids(&filter, "approvalId"), QStringList({"a1", "a3"}));
-        a2.decision = ApprovalDecision::Deny;
-        model.upsert(a2);
-        QCOMPARE(model.pendingCount(), 1);
-        QCOMPARE(model.pendingFor("s2").size(), 0);
-        QCOMPARE(model.pendingFor("s1").size(), 1);
     }
 
     void hostsAreKeyedByName()

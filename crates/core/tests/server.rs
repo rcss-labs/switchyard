@@ -4,8 +4,7 @@ use serde_json::{json, Value};
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 use std::time::Duration;
-use switchyard_core::admin::AdminTokens;
-use switchyard_core::api::{NotIntegrated, Scope};
+use switchyard_core::api::Scope;
 use switchyard_core::bus::EventBus;
 use switchyard_core::server::{Server, ServerConfig};
 use switchyard_proto::{error_code, Event};
@@ -86,111 +85,6 @@ async fn oversized_lines_are_refused_and_the_connection_closed() {
         .await
         .get("result")
         .is_some());
-}
-
-#[tokio::test]
-async fn admin_methods_need_a_valid_token() {
-    let h = start();
-    let mut c = Client::connect(&h.socket).await;
-    let r = c.call(1, "policies.delete", json!({"name": "x"})).await;
-    assert_eq!(code(&r), error_code::ADMIN_REQUIRED);
-    let r = c
-        .call(
-            2,
-            "policies.delete",
-            json!({"name": "x", "admin_token": "forged"}),
-        )
-        .await;
-    assert_eq!(code(&r), error_code::ADMIN_REQUIRED);
-    assert!(
-        h.api.calls.lock().unwrap().is_empty(),
-        "the api must not see unauthorised calls"
-    );
-
-    let unlock = c.call(3, "admin.unlock", Value::Null).await;
-    let token = unlock["result"]["admin_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    assert!(unlock["result"]["expires_at"].is_string());
-    let r = c
-        .call(
-            4,
-            "policies.delete",
-            json!({"name": "x", "admin_token": token}),
-        )
-        .await;
-    assert_eq!(r["result"], json!({}));
-
-    // `always` approvals need the token inside DecideApproval.
-    let always = json!({"id": "a", "decision": "always", "answered_from": "app"});
-    assert_eq!(
-        code(&c.call(5, "approvals.decide", always).await),
-        error_code::ADMIN_REQUIRED
-    );
-    let once = json!({"id": "a", "decision": "once", "answered_from": "app"});
-    assert_eq!(
-        code(&c.call(6, "approvals.decide", once).await),
-        error_code::INTERNAL
-    ); // reached the fake api
-}
-
-#[tokio::test]
-async fn admin_tokens_expire() {
-    use std::sync::atomic::{AtomicI64, Ordering};
-    let dir = private_tempdir();
-    let socket = dir.path().join("core.sock");
-    let offset = Arc::new(AtomicI64::new(0));
-    let (base, o) = (chrono::Utc::now(), offset.clone());
-    let server = Server::bind_with(
-        ServerConfig::new(socket.clone()),
-        Arc::new(FakeApi::default()),
-        EventBus::new(),
-        move |ttl| {
-            AdminTokens::new(
-                ttl,
-                Arc::new(move || base + chrono::Duration::seconds(o.load(Ordering::SeqCst))),
-            )
-        },
-    )
-    .unwrap();
-    tokio::spawn(server.run());
-    let mut c = Client::connect(&socket).await;
-    let token = c.call(1, "admin.unlock", Value::Null).await["result"]["admin_token"]
-        .as_str()
-        .unwrap()
-        .to_string();
-    let params = json!({"name": "x", "admin_token": token});
-    assert!(c
-        .call(2, "policies.delete", params.clone())
-        .await
-        .get("result")
-        .is_some());
-    offset.store(301, Ordering::SeqCst); // five minutes plus a second
-    assert_eq!(
-        code(&c.call(3, "policies.delete", params).await),
-        error_code::ADMIN_REQUIRED
-    );
-}
-
-#[tokio::test]
-async fn unintegrated_handlers_say_so() {
-    let dir = private_tempdir();
-    let socket = dir.path().join("core.sock");
-    let server = Server::bind(
-        ServerConfig::new(socket.clone()),
-        Arc::new(NotIntegrated),
-        EventBus::new(),
-    )
-    .unwrap();
-    tokio::spawn(server.run());
-    let mut c = Client::connect(&socket).await;
-    let r = c.call(1, "sessions.list", Value::Null).await;
-    assert_eq!(code(&r), error_code::INTERNAL);
-    assert!(r["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("not integrated"));
 }
 
 #[tokio::test]

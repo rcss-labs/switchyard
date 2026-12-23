@@ -96,22 +96,6 @@ pub fn selected_string(row: &adw::ComboRow) -> Option<String> {
         .map(|s| s.string().to_string())
 }
 
-pub fn select_by_string(row: &adw::ComboRow, wanted: &str) {
-    if let Some(model) = row.model() {
-        for i in 0..model.n_items() {
-            if let Some(item) = model
-                .item(i)
-                .and_then(|o| o.downcast::<gtk::StringObject>().ok())
-            {
-                if item.string() == wanted {
-                    row.set_selected(i);
-                    return;
-                }
-            }
-        }
-    }
-}
-
 pub fn entry_row(title: &str, text: &str) -> adw::EntryRow {
     let row = adw::EntryRow::new();
     row.set_title(title);
@@ -277,54 +261,6 @@ pub fn icon_button(icon: &str, tooltip: &str) -> gtk::Button {
     button.set_tooltip_text(Some(tooltip));
     button.update_property(&[gtk::accessible::Property::Label(tooltip)]);
     button
-}
-
-/// A quiet but visible note listing what the sandbox cannot cover. Hidden when there is nothing to say.
-pub struct KnownGapsNote {
-    pub root: gtk::Box,
-    text: gtk::Label,
-}
-
-impl KnownGapsNote {
-    pub fn new() -> KnownGapsNote {
-        let root = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        root.set_visible(false);
-        root.set_valign(gtk::Align::Start);
-        let icon = gtk::Image::from_icon_name("dialog-information-symbolic");
-        icon.set_valign(gtk::Align::Start);
-        icon.add_css_class("dim-label");
-        root.append(&icon);
-        let text = gtk::Label::new(None);
-        text.set_wrap(true);
-        text.set_xalign(0.0);
-        text.set_hexpand(true);
-        text.set_selectable(true);
-        text.add_css_class("caption");
-        text.add_css_class("sy-secondary");
-        root.append(&text);
-        KnownGapsNote { root, text }
-    }
-
-    pub fn set(&self, gaps: &[String]) {
-        let lines = app_core::viewmodel::known_gaps_lines(gaps);
-        self.root.set_visible(!lines.is_empty());
-        if lines.is_empty() {
-            return;
-        }
-        let body = lines
-            .iter()
-            .map(|l| format!("\u{2022} {}", l))
-            .collect::<Vec<_>>()
-            .join("\n");
-        self.text
-            .set_text(&format!("The sandbox does not cover:\n{body}"));
-    }
-}
-
-impl Default for KnownGapsNote {
-    fn default() -> Self {
-        Self::new()
-    }
 }
 
 /// How this computer opens a folder: Visual Studio Code when it is installed, else the file manager.

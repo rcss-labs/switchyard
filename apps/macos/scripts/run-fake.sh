@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Runs the fake Core and the app against it, without Touch ID or notification prompts.
+# Runs the fake Core and the app against it, without notification prompts.
 # usage: scripts/run-fake.sh [path/to/Switchyard.app]   (default: build/Switchyard.app)
 set -euo pipefail
 
@@ -21,5 +21,5 @@ trap 'kill "$core_pid" 2>/dev/null || true; rm -f "$socket"' EXIT
 sleep 1
 
 SWITCHYARD_SOCKET="$socket" SWITCHYARD_YARD="$root/fake/yard" \
-SWITCHYARD_NO_AUTH=1 SWITCHYARD_NO_NOTIFICATIONS=1 \
+SWITCHYARD_NO_NOTIFICATIONS=1 \
   "$app/Contents/MacOS/Switchyard"

@@ -9,15 +9,12 @@ use crate::theme::state_css;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::{DiffResult, ExportResult, MarkdownResult};
-use app_core::controller::RetryChoice;
-use app_core::forms::override_choices;
 use app_core::markdown::{classify_diff_line, diff_summary, to_pango, DiffLine};
 use app_core::state::AppState;
 use app_core::terminalhost::{banner_offers_continue, wording};
 use app_core::viewmodel::*;
 use serde_json::json;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use switchyard_proto::*;
 
@@ -57,12 +54,10 @@ impl MarkdownPane {
     }
 }
 
-type OverrideRows = Rc<RefCell<Vec<(Capability, RuleMode, Vec<RuleMode>, adw::ComboRow)>>>;
-
 pub struct AgentView {
     pub root: gtk::Box,
     pub header: gtk::Box,
-    /// Host and policy: on the Info tab too, so a narrow window may hide them here.
+    /// Agent and host: on the Info tab too, so a narrow window may hide them here.
     pub detail_chips: gtk::Box,
     /// The ticket or agent number, which the tab row repeats. The window hides it when it is narrow.
     pub key: gtk::Label,
@@ -75,12 +70,8 @@ pub struct AgentView {
     stack: gtk::Stack,
     source: gtk::Box,
     brief: MarkdownPane,
-    plan: MarkdownPane,
-    plan_actions: gtk::Box,
-    plan_actions_sig: RefCell<(String, bool)>,
     diff_summary: gtk::Label,
     diff_view: gtk::TextView,
-    approvals: gtk::Box,
     rules: gtk::Box,
     info: gtk::Box,
     info_scroller: gtk::ScrolledWindow,
@@ -88,7 +79,6 @@ pub struct AgentView {
     generation: Cell<u64>,
     header_sig: Cell<u64>,
     banner_sig: Cell<u64>,
-    approvals_sig: Cell<u64>,
     info_sig: Cell<u64>,
     data_sig: Cell<u64>,
     notes: RefCell<Vec<Note>>,
@@ -151,15 +141,6 @@ impl AgentView {
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
         let brief = MarkdownPane::new();
-        let plan = MarkdownPane::new();
-        let plan_column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        plan_column.append(&plan.root);
-        let plan_actions = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        plan_actions.set_halign(gtk::Align::End);
-        plan_actions.set_margin_top(6);
-        plan_actions.set_margin_bottom(8);
-        plan_actions.set_margin_end(12);
-        plan_column.append(&plan_actions);
 
         let diff_view = gtk::TextView::new();
         diff_view.set_editable(false);
@@ -186,7 +167,6 @@ impl AgentView {
         diff_column.append(&diff_summary);
         diff_column.append(&scrolled(&diff_view));
 
-        let approvals = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let rules = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let info = gtk::Box::new(gtk::Orientation::Vertical, 18);
 
@@ -200,13 +180,7 @@ impl AgentView {
             Some(Tab::Brief.name()),
             Tab::Brief.label(),
         );
-        stack.add_titled(&plan_column, Some(Tab::Plan.name()), Tab::Plan.label());
         stack.add_titled(&diff_column, Some(Tab::Diff.name()), Tab::Diff.label());
-        stack.add_titled(
-            &scrolled(&clamped(&approvals, 900)),
-            Some(Tab::Approvals.name()),
-            Tab::Approvals.label(),
-        );
         stack.add_titled(
             &scrolled(&clamped(&rules, 900)),
             Some(Tab::Rules.name()),
@@ -229,12 +203,8 @@ impl AgentView {
             stack,
             source,
             brief,
-            plan,
-            plan_actions,
-            plan_actions_sig: RefCell::new((String::new(), false)),
             diff_summary,
             diff_view,
-            approvals,
             rules,
             info,
             info_scroller,
@@ -242,7 +212,6 @@ impl AgentView {
             generation: Cell::new(0),
             header_sig: Cell::new(0),
             banner_sig: Cell::new(0),
-            approvals_sig: Cell::new(0),
             info_sig: Cell::new(0),
             data_sig: Cell::new(0),
             notes: RefCell::new(vec![]),
@@ -260,7 +229,7 @@ impl AgentView {
             }
             let state = view.ctx.controller.snapshot();
             if let Some(session) = view.session(&state) {
-                view.refresh_banner(&state, &session);
+                view.refresh_banner(&session);
             }
         });
         view.stack.connect_visible_child_name_notify(move |_| {
@@ -297,7 +266,6 @@ impl AgentView {
             for sig in [
                 &self.header_sig,
                 &self.banner_sig,
-                &self.approvals_sig,
                 &self.info_sig,
                 &self.data_sig,
             ] {
@@ -306,7 +274,6 @@ impl AgentView {
             self.notes.borrow_mut().clear();
             *self.seen_extensions.borrow_mut() = None;
             self.brief.show(None, "Loading the brief...");
-            self.plan.show(None, "Loading the plan...");
             self.stack.set_visible_child_name(Tab::Terminal.name());
         }
         if let Some(tab) = tab {
@@ -332,32 +299,14 @@ impl AgentView {
         self.terminals.prune(&live);
         self.refresh_header(state, &session);
         self.refresh_folder_note(&session);
-        self.refresh_banner(state, &session);
+        self.refresh_banner(&session);
         self.refresh_tab_row(state, &session);
-        self.refresh_approvals(state, &session);
-        self.refresh_plan_actions_if_changed(&session);
 
-        let pending = state.pending_for(&session.id).count();
-        if let Some(page) = self.stack.page(&self.approvals_widget()).into() {
-            let page: gtk::StackPage = page;
-            page.set_title(&if pending > 0 {
-                format!("Approvals ({pending})")
-            } else {
-                "Approvals".into()
-            });
-            page.set_needs_attention(pending > 0);
-        }
-        // Reload the read-only tabs when the agent moved to another state: the plan appears, the diff grows.
-        let data_sig = signature(&(
-            session.state,
-            session.waiting_reason,
-            &session.pr_url,
-            &session.overrides,
-        ));
+        // Reload the read-only tabs when the agent moved to another state: the diff grows.
+        let data_sig = signature(&(session.state, session.waiting_reason, &session.pr_url));
         let usage_sig = signature(&(
             &session.usage,
             state.usage.as_ref().map(|u| &u.unpriced_models),
-            &state.policies,
             &state.credentials,
         ));
         if data_sig != self.data_sig.get() {
@@ -374,12 +323,6 @@ impl AgentView {
         if self.current_tab() == Tab::Terminal {
             self.terminals.show(&session, false);
         }
-    }
-
-    fn approvals_widget(&self) -> gtk::Widget {
-        self.stack
-            .child_by_name(Tab::Approvals.name())
-            .expect("approvals tab exists")
     }
 
     fn tab_changed(self: &Rc<Self>) {
@@ -402,7 +345,7 @@ impl AgentView {
         }
         // Whether the banner offers Continue depends on the tab.
         if let Some(session) = self.session(&state) {
-            self.refresh_banner(&state, &session);
+            self.refresh_banner(&session);
         }
         self.load_tab(tab);
     }
@@ -430,7 +373,6 @@ impl AgentView {
         self.detail_chips
             .append(&chip(agent_kind_label(session.agent), "agent"));
         self.detail_chips.append(&chip(&session.host, ""));
-        self.detail_chips.append(&chip(&session.policy, ""));
         self.header.append(&self.detail_chips);
         let state_text = match (session.state, session.waiting_reason) {
             (SessionState::WaitingOnMe, Some(r)) => waiting_reason_label(r).to_string(),
@@ -524,8 +466,8 @@ impl AgentView {
         self.folder_note.set_text(line.as_deref().unwrap_or(""));
     }
 
-    fn refresh_banner(self: &Rc<Self>, state: &AppState, session: &Session) {
-        let banner = banner_for(session, state);
+    fn refresh_banner(self: &Rc<Self>, session: &Session) {
+        let banner = banner_for(session);
         // The terminal page of an interrupted agent has Continue: the banner then only says what happened.
         let pane = (self.current_tab() == Tab::Terminal)
             .then(|| self.terminals.pane_view(&session.id))
@@ -537,7 +479,7 @@ impl AgentView {
         }
         self.banner_sig.set(sig);
         clear_box(&self.banner);
-        for class in ["approval", "info", "error"] {
+        for class in ["info", "error"] {
             self.banner.remove_css_class(class);
         }
         let Some(banner) = banner else {
@@ -545,12 +487,10 @@ impl AgentView {
             return;
         };
         self.banner.set_visible(true);
-        // Text above its buttons when there are many: a narrow window wraps them instead of cutting them.
-        self.banner.set_orientation(gtk::Orientation::Horizontal);
         let text = gtk::Label::new(None);
         text.set_xalign(0.0);
         text.set_hexpand(true);
-        // The owner approves what they read, so the text wraps and is selectable instead of being cut.
+        // A failure reason is read in full, so the text wraps and is selectable instead of being cut.
         text.set_wrap(true);
         text.set_wrap_mode(gtk::pango::WrapMode::WordChar);
         text.set_selectable(true);
@@ -564,139 +504,6 @@ impl AgentView {
         let id = session.id.clone();
         let this = Rc::downgrade(self);
         match banner {
-            Banner::Approval {
-                approval_id,
-                label: what,
-                detail,
-                more,
-                also,
-                warning,
-                folder,
-            } => {
-                self.banner.add_css_class("approval");
-                self.banner.set_orientation(gtk::Orientation::Vertical);
-                // The text and the buttons sit side by side while the row is wide enough and the buttons
-                // go under the text when it is not; they never stretch to fill the row.
-                let row = gtk::FlowBox::new();
-                row.set_selection_mode(gtk::SelectionMode::None);
-                row.set_homogeneous(false);
-                row.set_column_spacing(12);
-                row.set_row_spacing(6);
-                row.set_max_children_per_line(2);
-                let more_text = if more > 0 {
-                    format!(" (+{more} more)")
-                } else {
-                    String::new()
-                };
-                // The whole text for the tooltip; the banner keeps to a few lines, the Approvals tab has it all.
-                let mut full = detail.clone();
-                if !also.is_empty() {
-                    full.push_str("\nAllowing this also allows:");
-                    for line in also_lines(&also) {
-                        full.push_str(&format!("\n  {line}"));
-                    }
-                }
-                let parts_text = if also.is_empty() {
-                    String::new()
-                } else {
-                    format!(
-                        " (+{} more {})",
-                        also.len(),
-                        if also.len() == 1 { "part" } else { "parts" }
-                    )
-                };
-                text.set_text(&format!("Approval needed: {what}{more_text}{parts_text}"));
-                text.set_wrap(false);
-                text.set_selectable(false);
-                text.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                text.set_hexpand(false);
-                let body = gtk::Label::new(Some(&detail));
-                body.set_xalign(0.0);
-                body.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                body.set_max_width_chars(44);
-                let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
-                words.set_hexpand(true);
-                words.set_valign(gtk::Align::Center);
-                words.set_tooltip_text(Some(&full));
-                words.append(&text);
-                words.append(&body);
-                // One line of buttons that the row puts beside the text or under it, never stretched.
-                let actions = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-                actions.set_halign(gtk::Align::End);
-                actions.set_valign(gtk::Align::Center);
-                for choice in approval_buttons(folder.as_deref()) {
-                    let b = button(&choice.label);
-                    // A long name from outside is cut in the middle of the row, never the buttons beside it.
-                    if let Some(label) = b.child().and_downcast::<gtk::Label>() {
-                        label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                        label.set_max_width_chars(44);
-                    }
-                    if choice.main {
-                        b.add_css_class("suggested-action");
-                    }
-                    if let Some(tip) = choice.tip {
-                        b.set_tooltip_text(Some(tip));
-                    }
-                    let (ctx, approval_id) = (ctx.clone(), approval_id.clone());
-                    let (decision, open_folder) = (choice.decision, choice.open_folder);
-                    b.connect_clicked(move |_| {
-                        dialogs::decide_opening(&ctx, &approval_id, decision, None, open_folder)
-                    });
-                    actions.append(&b);
-                }
-                let deny = button("Deny...");
-                let (ctx, root) = (ctx.clone(), self.root.clone());
-                deny.connect_clicked(move |_| dialogs::deny(&ctx, &root, &approval_id));
-                actions.append(&deny);
-                row.append(&words);
-                row.append(&actions);
-                self.banner.append(&row);
-                // What approving really opens is read in full, under the buttons it belongs to.
-                if let Some(warning) = &warning {
-                    let warn = gtk::Label::new(Some(&format!("Warning: {warning}")));
-                    warn.set_xalign(0.0);
-                    warn.set_wrap(true);
-                    warn.set_wrap_mode(gtk::pango::WrapMode::WordChar);
-                    self.banner.append(&warn);
-                }
-                // The folder in one line; every line of it is on the Approvals tab and in the tooltip.
-                let folder_lines = approval_folder_lines(folder.as_deref());
-                if !folder_lines.is_empty() {
-                    let note = gtk::Label::new(Some(&folder_lines.join(" · ")));
-                    note.set_xalign(0.0);
-                    note.set_ellipsize(gtk::pango::EllipsizeMode::End);
-                    note.set_tooltip_text(Some(&folder_lines.join("\n")));
-                    self.banner.append(&note);
-                }
-            }
-            Banner::PlanReady => {
-                self.banner.add_css_class("info");
-                text.set_text("Plan ready for review");
-                self.banner.append(&text);
-                let view = button("View plan");
-                view.connect_clicked(move |_| {
-                    if let Some(this) = this.upgrade() {
-                        this.show_tab(Tab::Plan);
-                    }
-                });
-                let changes = button("Request changes...");
-                let (ctx2, root, id2) = (ctx.clone(), self.root.clone(), id.clone());
-                changes.connect_clicked(move |_| dialogs::request_changes(&ctx2, &root, &id2));
-                let approve = button("Approve plan");
-                approve.add_css_class("suggested-action");
-                approve.connect_clicked(move |_| approve_plan(&ctx, &id));
-                self.banner.append(&view);
-                self.banner.append(&changes);
-                self.banner.append(&approve);
-            }
-            Banner::Credentials => {
-                self.banner.add_css_class("error");
-                text.set_text("Credentials unavailable: the agent is paused until credentials can be issued again");
-                self.banner.append(&text);
-                let retry = button("Retry");
-                retry.connect_clicked(move |_| retry_agent(&ctx, &id));
-                self.banner.append(&retry);
-            }
             Banner::Question => {
                 self.banner.add_css_class("info");
                 text.set_text("The agent has a question. Answer it in the terminal.");
@@ -708,30 +515,6 @@ impl AgentView {
                     }
                 });
                 self.banner.append(&open);
-            }
-            Banner::NeedsConsent {
-                settings,
-                unreviewable,
-            } => {
-                self.banner.add_css_class("error");
-                text.set_text(&if unreviewable.is_empty() {
-                    format!(
-                        "This repository has {} project setting{} that run outside the policy. Choose before the agent starts.",
-                        settings.len(),
-                        if settings.len() == 1 { "" } else { "s" },
-                    )
-                } else {
-                    format!(
-                        "{} project file{} cannot be reviewed, so they cannot be trusted. Choose before the agent starts.",
-                        unreviewable.len(),
-                        if unreviewable.len() == 1 { "" } else { "s" },
-                    )
-                });
-                self.banner.append(&text);
-                let review = button("Review and choose...");
-                let (ctx, session, root) = (ctx.clone(), session.clone(), self.root.clone());
-                review.connect_clicked(move |_| dialogs::project_consent(&ctx, &root, &session));
-                self.banner.append(&review);
             }
             Banner::Failed => {
                 self.banner.add_css_class("error");
@@ -798,130 +581,6 @@ impl AgentView {
         }
     }
 
-    // ----- approvals tab -----
-
-    fn refresh_approvals(self: &Rc<Self>, state: &AppState, session: &Session) {
-        let mut list: Vec<&Approval> = state
-            .approvals
-            .iter()
-            .filter(|a| a.session_id == session.id)
-            .collect();
-        list.sort_by(|a, b| b.requested_at.cmp(&a.requested_at));
-        let sig = signature(&(&list, session.id.as_str()));
-        if sig == self.approvals_sig.get() {
-            return;
-        }
-        self.approvals_sig.set(sig);
-        clear_box(&self.approvals);
-        if list.is_empty() {
-            let page = adw::StatusPage::new();
-            page.set_icon_name(Some("emblem-ok-symbolic"));
-            page.set_title("No approval requests");
-            page.set_description(Some(
-                "When this agent needs something its policy gates, it shows up here.",
-            ));
-            self.approvals.append(&page);
-            return;
-        }
-        let rows = gtk::ListBox::new();
-        rows.add_css_class("boxed-list");
-        rows.set_selection_mode(gtk::SelectionMode::None);
-        let now = chrono::Utc::now();
-        for approval in list {
-            let row = adw::ActionRow::new();
-            row.set_title(&app_core::markdown::escape(capability_label(
-                approval.capability,
-            )));
-            let mut subtitle = approval.detail.clone();
-            for line in also_lines(&approval.also) {
-                subtitle.push_str(&format!("\nAlso: {line}"));
-            }
-            if let Some(warning) = &approval.warning {
-                subtitle.push_str(&format!("\nWarning: {warning}"));
-            }
-            for line in approval_folder_lines(approval.folder.as_ref()) {
-                subtitle.push_str(&format!("\n{line}"));
-            }
-            row.set_subtitle(&app_core::markdown::escape(&subtitle));
-            row.set_subtitle_lines(0);
-            row.set_subtitle_selectable(true);
-            let when = relative_time(approval.requested_at, now);
-            let mut folder_buttons: Option<gtk::FlowBox> = None;
-            match approval.decision {
-                None => {
-                    row.add_suffix(&chip(&format!("Waiting, {when}"), "state-waiting"));
-                    // With a folder the buttons carry a long name, so they get their own wrapping line
-                    // under the text; without one they stay beside it as before.
-                    let below = approval.folder.is_some().then(|| {
-                        let flow = gtk::FlowBox::new();
-                        flow.set_selection_mode(gtk::SelectionMode::None);
-                        flow.set_homogeneous(false);
-                        flow.set_column_spacing(6);
-                        flow.set_row_spacing(6);
-                        flow.set_max_children_per_line(6);
-                        flow.set_margin_start(12);
-                        flow.set_margin_end(12);
-                        flow.set_margin_bottom(12);
-                        flow
-                    });
-                    let place = |b: &gtk::Button| match &below {
-                        Some(flow) => flow.append(b),
-                        None => row.add_suffix(b),
-                    };
-                    for choice in approval_tab_buttons(approval.folder.as_ref()) {
-                        let b = gtk::Button::with_label(&choice.label);
-                        b.set_valign(gtk::Align::Center);
-                        if let Some(label) = b.child().and_downcast::<gtk::Label>() {
-                            label.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
-                            label.set_max_width_chars(40);
-                        }
-                        if choice.main {
-                            b.add_css_class("suggested-action");
-                        }
-                        if let Some(tip) = choice.tip {
-                            b.set_tooltip_text(Some(tip));
-                        }
-                        let (ctx, id) = (self.ctx.clone(), approval.id.clone());
-                        let (decision, open_folder) = (choice.decision, choice.open_folder);
-                        b.connect_clicked(move |_| {
-                            dialogs::decide_opening(&ctx, &id, decision, None, open_folder)
-                        });
-                        place(&b);
-                    }
-                    let deny = gtk::Button::with_label("Deny...");
-                    deny.set_valign(gtk::Align::Center);
-                    let (ctx, id, root) =
-                        (self.ctx.clone(), approval.id.clone(), self.root.clone());
-                    deny.connect_clicked(move |_| dialogs::deny(&ctx, &root, &id));
-                    place(&deny);
-                    folder_buttons = below;
-                }
-                Some(decision) => {
-                    let from = approval
-                        .answered_from
-                        .map(|f| format!(" {}", answered_from_label(f)))
-                        .unwrap_or_default();
-                    row.add_suffix(&dim_label(&format!(
-                        "{}{from}, {when}",
-                        decision_label(decision)
-                    )));
-                    if let Some(note) = &approval.note {
-                        row.set_tooltip_text(Some(note));
-                    }
-                }
-            }
-            rows.append(&row);
-            if let Some(flow) = folder_buttons {
-                let line = gtk::ListBoxRow::new();
-                line.set_activatable(false);
-                line.set_selectable(false);
-                line.set_child(Some(&flow));
-                rows.append(&line);
-            }
-        }
-        self.approvals.append(&rows);
-    }
-
     // ----- tabs that load from Core -----
 
     fn load_tab(self: &Rc<Self>, tab: Tab) {
@@ -945,22 +604,6 @@ impl AgentView {
                             ),
                             Err(e) => v.brief.show(None, &e.user_message()),
                         }
-                    }
-                },
-            ),
-            Tab::Plan => self.ctx.call::<MarkdownResult>(
-                method::SESSIONS_PLAN,
-                json!({"id": id}),
-                move |r| {
-                    if let Some(v) = still_current(&this) {
-                        match r {
-                            Ok(m) => v.plan.show(
-                                m.markdown.as_deref(),
-                                "The agent has not written a plan yet.",
-                            ),
-                            Err(e) => v.plan.show(None, &e.user_message()),
-                        }
-                        v.refresh_plan_actions();
                     }
                 },
             ),
@@ -1020,38 +663,8 @@ impl AgentView {
                     },
                 )
             }
-            Tab::Terminal | Tab::Approvals => {}
+            Tab::Terminal => {}
         }
-    }
-
-    /// Keeps the plan's buttons in step with the agent's state without rebuilding them on every event.
-    fn refresh_plan_actions_if_changed(self: &Rc<Self>, session: &Session) {
-        let open = app_core::viewmodel::plan_approval_open(session);
-        let sig = (session.id.clone(), open);
-        if *self.plan_actions_sig.borrow() != sig {
-            *self.plan_actions_sig.borrow_mut() = sig;
-            self.refresh_plan_actions();
-        }
-    }
-
-    fn refresh_plan_actions(self: &Rc<Self>) {
-        clear_box(&self.plan_actions);
-        let state = self.ctx.controller.snapshot();
-        let Some(session) = self.session(&state) else {
-            return;
-        };
-        if !app_core::viewmodel::plan_approval_open(&session) {
-            return;
-        }
-        let changes = gtk::Button::with_label("Request changes...");
-        let (ctx, id, root) = (self.ctx.clone(), session.id.clone(), self.root.clone());
-        changes.connect_clicked(move |_| dialogs::request_changes(&ctx, &root, &id));
-        let approve = gtk::Button::with_label("Approve plan");
-        approve.add_css_class("suggested-action");
-        let (ctx, id) = (self.ctx.clone(), session.id.clone());
-        approve.connect_clicked(move |_| approve_plan(&ctx, &id));
-        self.plan_actions.append(&changes);
-        self.plan_actions.append(&approve);
     }
 
     fn show_diff(&self, diff: &DiffResult) {
@@ -1189,76 +802,28 @@ impl AgentView {
         if let Some(to) = &session.graduated_to {
             facts.add(&fact("Graduated to", to));
         }
-        for folder in &session.extra_folders {
-            facts.add(&fact("Also allowed", folder));
-        }
         facts.add(&fact("Source", &source_label(session, state)));
-        facts.add(&fact("Policy", &session.policy));
         facts.add(&fact(
             "Started",
             &relative_time(session.created_at, chrono::Utc::now()),
         ));
         self.info.append(&facts);
-        // Each note is hidden when there is nothing to say.
-        let gaps_note = KnownGapsNote::new();
-        gaps_note.set(&session.known_gaps);
-        self.info.append(&gaps_note.root);
-        if !session.outside_policy.is_empty() {
-            let outside = group(
-                "Runs outside the policy",
-                "Project settings that run with your access, not inside the sandbox: hooks, MCP servers and other risky settings.",
-            );
-            for item in &session.outside_policy {
-                let row = adw::ActionRow::new();
-                row.set_title(&app_core::markdown::escape(item));
-                row.set_title_lines(0);
-                row.set_title_selectable(true);
-                outside.add(&row);
-            }
-            self.info.append(&outside);
-        }
-        if session.uses_lfs {
-            let note = dim_label(
-                "This repository uses Git LFS. Large files are placeholders in this workspace.",
-            );
-            note.set_wrap(true);
-            note.set_xalign(0.0);
-            note.add_css_class("sy-secondary");
-            self.info.append(&note);
-        }
 
-        self.info.append(&self.overrides_group(state, session));
-
-        let profile = state.policies.iter().find(|p| p.name == session.policy);
         let creds = group(
-            "Credentials in use",
-            "Granted by the policy. Agents only ever hold what the policy binds.",
+            "Credentials",
+            "Every agent can use these, in addition to your normal terminal environment and logins.",
         );
-        match profile.map(|p| &p.credential_bindings) {
-            Some(names) if !names.is_empty() => {
-                for name in names {
-                    let row = adw::ActionRow::new();
-                    row.set_title(&app_core::markdown::escape(name));
-                    if let Some(binding) = state.credentials.iter().find(|c| &c.name == name) {
-                        row.set_subtitle(&format!(
-                            "{}, {} s, {}",
-                            credential_kind_label(binding.kind),
-                            binding.ttl_seconds,
-                            if binding.visibility == CredentialVisibility::HelperOnly {
-                                "helper only"
-                            } else {
-                                "visible as an environment variable"
-                            }
-                        ));
-                    }
-                    creds.add(&row);
-                }
-            }
-            _ => {
-                let row = adw::ActionRow::new();
-                row.set_title("None");
-                creds.add(&row);
-            }
+        for credential in &state.credentials {
+            let row = adw::ActionRow::new();
+            row.set_use_markup(false);
+            row.set_title(&credential.name);
+            row.set_subtitle(&credential_line(credential));
+            creds.add(&row);
+        }
+        if state.credentials.is_empty() {
+            let row = adw::ActionRow::new();
+            row.set_title("None");
+            creds.add(&row);
         }
         self.info.append(&creds);
 
@@ -1356,93 +921,9 @@ impl AgentView {
         notes.set_header_suffix(Some(&export));
         self.info.append(&notes);
     }
-
-    fn overrides_group(
-        self: &Rc<Self>,
-        state: &AppState,
-        session: &Session,
-    ) -> adw::PreferencesGroup {
-        let group = group(
-            "Overrides for this agent",
-            "An override can only loosen what the policy marks as approvable. Everything else stays as the policy sets it.",
-        );
-        let Some(profile) = state.policies.iter().find(|p| p.name == session.policy) else {
-            let row = adw::ActionRow::new();
-            row.set_title("The policy of this agent is not loaded");
-            group.add(&row);
-            return group;
-        };
-        let rows: OverrideRows = Rc::default();
-        let mut any = false;
-        for (capability, rule) in &profile.rules {
-            if !rule.approvable {
-                continue;
-            }
-            any = true;
-            let choices = override_choices(rule);
-            let names: Vec<&str> = choices.iter().map(|m| rule_mode_label(*m)).collect();
-            let current = session
-                .overrides
-                .get(capability)
-                .copied()
-                .unwrap_or(rule.mode);
-            let selected = choices
-                .iter()
-                .position(|m| *m == current)
-                .unwrap_or(choices.len() - 1) as u32;
-            let row = combo_row(capability_label(*capability), &names, selected);
-            row.set_subtitle(&format!("Policy default: {}", rule_mode_label(rule.mode)));
-            rows.borrow_mut()
-                .push((*capability, rule.mode, choices, row.clone()));
-            group.add(&row);
-        }
-        if !any {
-            let row = adw::ActionRow::new();
-            row.set_title("This policy has no approvable rules");
-            group.add(&row);
-            return group;
-        }
-        let ctx = self.ctx.clone();
-        let id = session.id.clone();
-        let save = move |rows: &OverrideRows| {
-            let mut overrides: BTreeMap<Capability, RuleMode> = BTreeMap::new();
-            for (capability, default, choices, row) in rows.borrow().iter() {
-                if let Some(mode) = choices.get(row.selected() as usize) {
-                    if mode != default {
-                        overrides.insert(*capability, *mode);
-                    }
-                }
-            }
-            let ctx2 = ctx.clone();
-            ctx.call::<Session>(
-                method::SESSIONS_SET_OVERRIDES,
-                json!({"id": id, "overrides": overrides}),
-                move |r| ctx2.handle(r, |_| ctx2.toast("Overrides saved")),
-            );
-        };
-        let save = Rc::new(save);
-        let loaded = Rc::new(Cell::new(false));
-        for (_, _, _, row) in rows.borrow().iter() {
-            let (rows, save, loaded) = (rows.clone(), save.clone(), loaded.clone());
-            row.connect_selected_notify(move |_| {
-                if loaded.get() {
-                    save(&rows);
-                }
-            });
-        }
-        loaded.set(true);
-        group
-    }
 }
 
 use std::rc::Weak;
-
-fn approve_plan(ctx: &Rc<Ctx>, id: &str) {
-    let ctx2 = ctx.clone();
-    ctx.call::<Session>(method::SESSIONS_APPROVE_PLAN, json!({"id": id}), move |r| {
-        ctx2.handle(r, |_| ctx2.toast("Plan approved"))
-    });
-}
 
 fn continue_agent(ctx: &Rc<Ctx>, id: &str) {
     let ctx2 = ctx.clone();
@@ -1459,7 +940,7 @@ fn retry_agent(ctx: &Rc<Ctx>, id: &str) {
     let controller = ctx.controller.clone();
     let id_owned = id.to_string();
     crate::ctx::on_main(
-        move |done| controller.retry_agent(&id_owned, RetryChoice::Plain, done),
+        move |done| controller.retry_agent(&id_owned, done),
         move |r| ctx2.handle(r, |_| ctx2.toast("Retrying")),
     );
 }

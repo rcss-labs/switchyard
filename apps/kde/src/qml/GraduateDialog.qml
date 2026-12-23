@@ -18,8 +18,8 @@ SyDialog {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             text: dialog.remote
-                  ? "The scratch folder moves to a new repo on " + app.plainText(agent.host) + ", keeps its history and gets an import commit. The destination is a path on that computer; ~ is fine. Adding a remote or pushing are separate steps under the normal policy."
-                  : "The scratch folder moves to a new local repo, keeps its history and gets an import commit. Adding a remote or pushing are separate steps under the normal policy."
+                  ? "The scratch folder moves to a new repo on " + app.plainText(agent.host) + ", keeps its history and gets an import commit. The destination is a path on that computer; ~ is fine. Adding a remote or pushing are separate steps."
+                  : "The scratch folder moves to a new local repo, keeps its history and gets an import commit. Adding a remote or pushing are separate steps."
         }
         QQC2.Label { text: dialog.remote ? "Destination on " + app.plainText(agent.host) : "Destination" }
         QQC2.TextField { id: dest; Layout.fillWidth: true; font.family: "monospace" }

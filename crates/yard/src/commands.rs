@@ -4,14 +4,10 @@ use crate::client::{self, CallError};
 use crate::{hook, install, paths, secret_input};
 use clap::{Args, Parser, Subcommand};
 use serde_json::{json, Value};
-use std::io::{IsTerminal, Read, Write};
+use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
-use switchyard_proto::clock::Moment;
-use switchyard_proto::{
-    method, AgentKind, AnsweredFrom, ApprovalDecision, CreateSession, DecideApproval, Session,
-    WorkspaceRequest,
-};
+use switchyard_proto::{method, AgentKind, CreateSession, Session, WorkspaceRequest};
 
 pub const EXIT_FAILURE: i32 = 1;
 pub const EXIT_UNREACHABLE: i32 = 3;
@@ -63,16 +59,6 @@ pub enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Approve a pending action
-    Approve(ApproveArgs),
-    /// Deny a pending action
-    Deny {
-        /// Approval id
-        approval: String,
-        /// Note sent back to the agent
-        #[arg(long)]
-        note: Option<String>,
-    },
     /// Manage remote hosts
     #[command(subcommand)]
     Host(HostCommand),
@@ -116,33 +102,18 @@ pub struct NewArgs {
     /// Agent: claude or codex
     #[arg(long, value_parser = parse_agent)]
     pub agent: Option<AgentKind>,
-    /// Policy profile name
-    #[arg(long)]
-    pub policy: Option<String>,
     /// Remote host name (default: local)
     #[arg(long)]
     pub host: Option<String>,
     /// First prompt for the agent
     #[arg(long)]
     pub prompt: Option<String>,
-    /// Ask the agent for a plan first
-    #[arg(long, conflicts_with = "no_plan_first")]
-    pub plan_first: bool,
-    /// Skip the plan step
-    #[arg(long)]
-    pub no_plan_first: bool,
     /// Claude: let the owner follow and steer this agent from claude.ai (default: the setting)
     #[arg(long, conflicts_with = "no_remote_control")]
     pub remote_control: bool,
     /// Claude: start without Remote Control
     #[arg(long)]
     pub no_remote_control: bool,
-    /// Claude: ignore the repository's own settings, CLAUDE.md and skills (so its hooks cannot run)
-    #[arg(long)]
-    pub isolate_project: bool,
-    /// Accept that the repository's own Claude hooks and MCP servers run outside the policy
-    #[arg(long)]
-    pub trust_project_hooks: bool,
     /// Work on this inbox item
     #[arg(long, value_name = "ID")]
     pub source_item: Option<String>,
@@ -157,21 +128,6 @@ fn parse_agent(s: &str) -> Result<AgentKind, String> {
         "codex" => Ok(AgentKind::Codex),
         _ => Err("expected claude or codex".into()),
     }
-}
-
-#[derive(Args)]
-pub struct ApproveArgs {
-    /// Approval id
-    pub approval: String,
-    /// Allow for the rest of this agent's session
-    #[arg(long, conflicts_with = "always")]
-    pub for_session: bool,
-    /// Add an allow rule to the policy profile (asks for confirmation and admin unlock)
-    #[arg(long)]
-    pub always: bool,
-    /// Note recorded with the decision
-    #[arg(long)]
-    pub note: Option<String>,
 }
 
 #[derive(Subcommand)]
@@ -190,7 +146,7 @@ pub enum ExtensionCommand {
 #[derive(Subcommand)]
 pub enum ConnectorCommand {
     /// Set a connector's token: read from a no-echo prompt on a terminal, else one line from
-    /// stdin. The token is never taken from the command line. Needs admin unlock.
+    /// stdin. The token is never taken from the command line.
     Set {
         /// jira, github, slack or onepassword (the 1Password service account token)
         name: String,
@@ -201,7 +157,7 @@ pub enum ConnectorCommand {
 
 #[derive(Subcommand)]
 pub enum HostCommand {
-    /// Install the Runner on a remote Linux host over ssh, then register it (needs admin unlock)
+    /// Install the Runner on a remote Linux host over ssh, then register it
     Add {
         /// Short name: lowercase letters, digits, hyphens
         name: String,
@@ -212,8 +168,7 @@ pub enum HostCommand {
         #[arg(long)]
         no_install: bool,
     },
-    /// Choose the claude or codex that agents start with on a connected remote host (needs admin
-    /// unlock)
+    /// Choose the claude or codex that agents start with on a connected remote host
     Set {
         name: String,
         /// Full path on that host, for example ~/tools/claude; "" finds it automatically
@@ -228,7 +183,7 @@ pub enum HostCommand {
         #[arg(long)]
         json: bool,
     },
-    /// Remove a remote host (needs admin unlock)
+    /// Remove a remote host
     Remove {
         name: String,
         /// Also forget the agents of a host that never comes back. Only while it is not
@@ -240,43 +195,14 @@ pub enum HostCommand {
 
 #[derive(Subcommand)]
 pub enum HookCommand {
-    /// PreToolUse hook: reads the CLI's hook JSON on stdin, prints its decision.
-    /// Denies if Core is unreachable, slow or returns garbage.
-    Check {
-        /// Switchyard session id (default: $SWITCHYARD_SESSION_ID)
-        #[arg(long)]
-        session: Option<String>,
-        /// Seconds to wait for Core before denying (1 to 60)
-        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u64).range(1..=60))]
-        timeout_secs: u64,
-        /// Calling agent: claude (default) or codex. Codex cannot ask, and every error exits 2.
-        #[arg(long, value_parser = parse_agent)]
-        agent: Option<AgentKind>,
-        /// Codex: wait this many seconds for the owner's decision on an `ask` (set in the
-        /// settings of an agent that runs directly in a terminal) instead of denying to retry
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=3540))]
-        wait_seconds: Option<u64>,
-    },
-    /// PermissionRequest hook: waits for the owner's answer in the app. Prints the answer, or
-    /// nothing when the wait ended (the CLI's own dialog decides). Denies if anything goes wrong.
-    Permission {
-        /// Switchyard session id (default: $SWITCHYARD_SESSION_ID)
-        #[arg(long)]
-        session: Option<String>,
-        /// Seconds to wait for the owner (the CLI's hook timeout is an hour)
-        #[arg(long, default_value_t = 3540, value_parser = clap::value_parser!(u64).range(1..=3540))]
-        wait_seconds: u64,
-        /// Calling agent (accepted for symmetry with `check`)
-        #[arg(long, value_parser = parse_agent)]
-        agent: Option<AgentKind>,
-    },
-    /// Report an agent event (Stop, PostToolUse, ...) with the CLI's JSON on stdin. Never fails the agent.
+    /// Report an agent event (Stop, PostToolUse, ...) with the CLI's JSON on stdin. Prints nothing and
+    /// never fails.
     Event {
         /// Event name; default: hook_event_name from stdin
         event: Option<String>,
         #[arg(long)]
         session: Option<String>,
-        /// Calling agent (accepted for symmetry with `check`)
+        /// Calling agent
         #[arg(long, value_parser = parse_agent)]
         agent: Option<AgentKind>,
     },
@@ -346,15 +272,6 @@ impl Ctx {
             MAX_RESPONSE,
         )?)
     }
-
-    fn admin_token(&self) -> Result<String, Failure> {
-        let result = self.call(method::ADMIN_UNLOCK, Value::Null)?;
-        result
-            .get("admin_token")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| Failure::new("Core returned no admin token"))
-    }
 }
 
 fn require_session(flag: Option<String>) -> Result<String, Failure> {
@@ -362,7 +279,7 @@ fn require_session(flag: Option<String>) -> Result<String, Failure> {
         .ok_or_else(|| Failure::new("no session id: pass --session or set SWITCHYARD_SESSION_ID"))
 }
 
-/// Runs one command, writing normal output to `out`. `Hook check` handles its own failures.
+/// Runs one command, writing normal output to `out`.
 pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
     // On a host the launch comes from the Runner, never from Core: no Core socket is needed, and
     // a plain ssh login often has none to find.
@@ -381,21 +298,6 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         std::process::exit(code)
     }
     let Some(socket) = paths::socket_path(cli.socket.clone()) else {
-        // Hook check must still produce a decision.
-        match cli.command {
-            Command::Hook(HookCommand::Check {
-                session,
-                timeout_secs,
-                agent,
-                wait_seconds,
-            }) => return hook_check(None, session, timeout_secs, agent, wait_seconds, out),
-            Command::Hook(HookCommand::Permission {
-                session,
-                wait_seconds,
-                ..
-            }) => return hook_permission(None, session, wait_seconds, out),
-            _ => {}
-        }
         return Err(Failure::new(
             "cannot locate the Core socket: set SWITCHYARD_SOCKET",
         ));
@@ -415,10 +317,6 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         }
         Command::New(args) => new_session(&ctx, args, out),
         Command::List { json } => list(&ctx, json, out),
-        Command::Approve(args) => approve(&ctx, args, out),
-        Command::Deny { approval, note } => {
-            decide(&ctx, &approval, ApprovalDecision::Deny, note, None, out)
-        }
         Command::Host(h) => host(&ctx, h, out),
         Command::Connector(c) => connector(&ctx, c, out),
         Command::Plugins(ExtensionCommand::List { agent, json }) => {
@@ -427,26 +325,9 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         Command::Skills(ExtensionCommand::List { agent, json }) => {
             extensions(&ctx, "skill", agent, json, out)
         }
-        Command::Hook(HookCommand::Check {
-            session,
-            timeout_secs,
-            agent,
-            wait_seconds,
-        }) => hook_check(
-            Some(ctx.socket),
-            session,
-            timeout_secs,
-            agent,
-            wait_seconds,
-            out,
-        ),
-        Command::Hook(HookCommand::Permission {
-            session,
-            wait_seconds,
-            ..
-        }) => hook_permission(Some(ctx.socket), session, wait_seconds, out),
         Command::Hook(HookCommand::Event { event, session, .. }) => {
-            hook_event(&ctx, event, session, out)
+            hook_event(&ctx, event, session);
+            Ok(())
         }
         Command::Creds(CredsCommand::Aws { session, binding }) => {
             creds_aws(&ctx, session, binding, out)
@@ -482,23 +363,13 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
         workspace,
         source_item_id: args.source_item,
         agent: args.agent,
-        policy: args.policy,
         host: args.host,
         first_prompt: args.prompt,
-        plan_first: match (args.plan_first, args.no_plan_first) {
-            (true, _) => Some(true),
-            (_, true) => Some(false),
-            _ => None,
-        },
         remote_control: match (args.remote_control, args.no_remote_control) {
             (true, _) => Some(true),
             (_, true) => Some(false),
             _ => None,
         },
-        overrides: Default::default(),
-        isolate_project: args.isolate_project.then_some(true),
-        trust_project_hooks: args.trust_project_hooks.then_some(true),
-        extra_folders: Vec::new(),
     };
     let result = ctx.call(
         method::SESSIONS_CREATE,
@@ -558,63 +429,6 @@ fn list(ctx: &Ctx, as_json: bool, out: &mut dyn Write) -> Result<(), Failure> {
     Ok(())
 }
 
-fn approve(ctx: &Ctx, args: ApproveArgs, out: &mut dyn Write) -> Result<(), Failure> {
-    let (decision, token) = if args.always {
-        confirm_always()?;
-        (ApprovalDecision::Always, Some(ctx.admin_token()?))
-    } else if args.for_session {
-        (ApprovalDecision::Session, None)
-    } else {
-        (ApprovalDecision::Once, None)
-    };
-    decide(ctx, &args.approval, decision, args.note, token, out)
-}
-
-/// `--always` changes a policy, so a person must confirm at a terminal.
-fn confirm_always() -> Result<(), Failure> {
-    if !std::io::stdin().is_terminal() {
-        return Err(Failure::new(
-            "--always needs an interactive terminal for confirmation",
-        ));
-    }
-    eprint!("This adds a permanent allow rule to the policy profile. Type 'always' to confirm: ");
-    let mut answer = String::new();
-    std::io::stdin()
-        .read_line(&mut answer)
-        .map_err(|e| Failure::new(e.to_string()))?;
-    if answer.trim() != "always" {
-        return Err(Failure::new("not confirmed"));
-    }
-    Ok(())
-}
-
-fn decide(
-    ctx: &Ctx,
-    approval: &str,
-    decision: ApprovalDecision,
-    note: Option<String>,
-    admin_token: Option<String>,
-    out: &mut dyn Write,
-) -> Result<(), Failure> {
-    let request = DecideApproval {
-        id: approval.to_string(),
-        decision,
-        answered_from: AnsweredFrom::Terminal,
-        note,
-        admin_token,
-        open_folder: false,
-    };
-    ctx.call(
-        method::APPROVALS_DECIDE,
-        serde_json::to_value(&request).unwrap_or(Value::Null),
-    )?;
-    let word = serde_json::to_value(decision)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default();
-    writeln!(out, "{approval}: {word}").map_err(io_failure)
-}
-
 fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Failure> {
     match command {
         HostCommand::Add {
@@ -642,7 +456,6 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
                 }
                 None => false,
             };
-            let token = ctx.admin_token()?;
             // Core presents this key to the host's Runner; the host keeps only its hash.
             let mut installed = None;
             let link_key = if no_install {
@@ -668,7 +481,7 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
                 );
                 Some(key)
             };
-            let mut params = json!({"name": name, "ssh_target": ssh_target, "admin_token": token});
+            let mut params = json!({"name": name, "ssh_target": ssh_target});
             if let Some(key) = link_key {
                 params["link_key"] = json!(key);
             }
@@ -706,8 +519,7 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
                 .find(|h| h.get("name").and_then(Value::as_str) == Some(name.as_str()))
                 .and_then(|h| h.get("ssh_target").and_then(Value::as_str))
                 .ok_or_else(|| Failure::new(format!("there is no host {name}")))?;
-            let token = ctx.admin_token()?;
-            let mut params = json!({"name": name, "ssh_target": target, "admin_token": token});
+            let mut params = json!({"name": name, "ssh_target": target});
             for (key, path) in [("claude_path", claude), ("codex_path", codex)] {
                 if let Some(path) = path {
                     params[key] = json!(path);
@@ -742,8 +554,7 @@ fn host(ctx: &Ctx, command: HostCommand, out: &mut dyn Write) -> Result<(), Fail
             Ok(())
         }
         HostCommand::Remove { name, drop_agents } => {
-            let token = ctx.admin_token()?;
-            let mut params = json!({"name": name, "admin_token": token});
+            let mut params = json!({"name": name});
             if drop_agents {
                 params["drop_agents"] = json!(true);
             }
@@ -831,127 +642,18 @@ fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Resul
         ConnectorCommand::Set { name } => {
             let token =
                 secret_input::read_secret(&format!("Token for {name}: ")).map_err(Failure::new)?;
-            let admin = ctx.admin_token()?;
             ctx.call(
                 method::CONNECTORS_SET_TOKEN,
-                json!({"name": name, "token": token, "admin_token": admin}),
+                json!({"name": name, "token": token}),
             )?;
             writeln!(out, "{name} token stored").map_err(io_failure)
         }
     }
 }
 
-/// How long after its wait for the owner a hook ends at the latest, whatever Core does.
-const HELD_MARGIN: Duration = Duration::from_secs(10);
-
-fn hook_check(
-    socket: Option<PathBuf>,
-    session: Option<String>,
-    timeout_secs: u64,
-    agent: Option<AgentKind>,
-    wait_seconds: Option<u64>,
-    out: &mut dyn Write,
-) -> Result<(), Failure> {
-    let timeout = Duration::from_secs(timeout_secs);
-    let session = paths::session_id(session);
-    if agent == Some(AgentKind::Codex) {
-        // The whole decision runs against one deadline, stdin, the check and the wait included. A
-        // hook that is cut off by Codex lets the call go on, so this one always ends first, by
-        // blocking: 50 s before the hour of a hook that waits.
-        let started = Moment::now();
-        let wait = wait_seconds.map(Duration::from_secs);
-        let limit = wait.map_or(timeout + Duration::from_secs(15), |w| w + HELD_MARGIN);
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let stdin = hook::read_stdin_capped(std::io::stdin());
-            let _ = tx.send(hook::codex_check(
-                stdin,
-                session,
-                socket.as_deref(),
-                timeout,
-                wait.map(|w| (started, w)),
-            ));
-        });
-        let outcome = hook::receive_within(&rx, started, limit).unwrap_or_else(|| {
-            eprintln!("Switchyard policy check failed: hook check did not finish in time");
-            hook::CodexOutcome {
-                stdout: None,
-                exit_code: 2,
-            }
-        });
-        if let Some(value) = &outcome.stdout {
-            if writeln!(out, "{value}").and_then(|_| out.flush()).is_err() {
-                std::process::exit(2);
-            }
-        }
-        if outcome.exit_code != 0 {
-            std::process::exit(outcome.exit_code);
-        }
-        return Ok(());
-    }
-    // The whole decision runs against one deadline, stdin included.
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let stdin = hook::read_stdin_capped(std::io::stdin());
-        let _ = tx.send(hook::decide(stdin, session, socket.as_deref(), timeout));
-    });
-    let decision = rx
-        .recv_timeout(timeout + Duration::from_secs(1))
-        .unwrap_or_else(|_| Err("hook check did not finish in time".to_string()));
-    let decision = match decision {
-        Ok(v) => hook::verdict_output(&v),
-        Err(e) => hook::deny_output(&e),
-    };
-    // Exit 0 with the decision on stdout; Claude Code applies it. If stdout is gone there is no
-    // way to answer, so exit 2, which Claude Code treats as a block.
-    if let Err(e) = writeln!(out, "{decision}").and_then(|_| out.flush()) {
-        eprintln!("yard: cannot write the hook decision: {e}");
-        std::process::exit(2);
-    }
-    Ok(())
-}
-
-/// The `PermissionRequest` hook. Prints the owner's answer, nothing when the wait ended, and a
-/// denial when anything at all went wrong (including a Core that stopped answering).
-fn hook_permission(
-    socket: Option<PathBuf>,
-    session: Option<String>,
-    wait_seconds: u64,
-    out: &mut dyn Write,
-) -> Result<(), Failure> {
-    let started = Moment::now();
-    let wait = Duration::from_secs(wait_seconds);
-    let session = paths::session_id(session);
-    let (tx, rx) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        let stdin = hook::read_stdin_capped(std::io::stdin());
-        let _ = tx.send(hook::permission(
-            stdin,
-            session,
-            socket.as_deref(),
-            (started, wait),
-        ));
-    });
-    let printed = hook::receive_within(&rx, started, wait + HELD_MARGIN)
-        .unwrap_or_else(|| Some(hook::permission_deny_output("Core did not answer in time")));
-    if let Some(value) = printed {
-        if let Err(e) = writeln!(out, "{value}").and_then(|_| out.flush()) {
-            eprintln!("yard: cannot write the hook decision: {e}");
-            std::process::exit(2);
-        }
-    }
-    Ok(())
-}
-
-/// Prints nothing, unless Core holds the owner's message back.
-fn hook_event(
-    ctx: &Ctx,
-    event: Option<String>,
-    session: Option<String>,
-    out: &mut dyn Write,
-) -> Result<(), Failure> {
-    // Event reporting is best effort and must never fail or slow the agent.
-    let report = || -> Result<Value, String> {
+/// Best effort: an agent goes on as if this hook were not there, whatever happens here.
+fn hook_event(ctx: &Ctx, event: Option<String>, session: Option<String>) {
+    let report = || -> Result<(), String> {
         let session_id = paths::session_id(session).ok_or("no session id")?;
         let bytes = hook::read_stdin_capped(std::io::stdin())?;
         let payload: Value = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
@@ -964,26 +666,19 @@ fn hook_event(
             })
             .filter(|e| !e.is_empty())
             .ok_or("no event name")?;
-        // Codex ends these two hooks after 3 s. Core has the event once it is sent, and its answer
-        // says nothing here.
+        // Codex ends these two hooks after 3 s. Core has the event once it is sent.
         let limit = match event.as_str() {
             "SessionEnd" | "Interrupt" => Duration::from_secs(2),
             _ => Duration::from_secs(5),
         };
         let params = json!({"session_id": session_id, "event": event, "payload": payload});
         client::call(&ctx.socket, method::HOOK_EVENT, params, limit, 1 << 20)
+            .map(|_| ())
             .map_err(|e| e.to_string())
     };
-    match report() {
-        Ok(result) => {
-            if let Some(reason) = result.get("block").and_then(Value::as_str) {
-                let _ = writeln!(out, "{}", json!({"decision": "block", "reason": reason}))
-                    .and_then(|_| out.flush());
-            }
-        }
-        Err(e) => eprintln!("yard: hook event not delivered: {e}"),
+    if let Err(e) = report() {
+        eprintln!("yard: hook event not delivered: {e}");
     }
-    Ok(())
 }
 
 const AWS_FIELDS: [&str; 5] = [

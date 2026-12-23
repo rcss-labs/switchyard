@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """On the remote computer: starts a detached `sleep 4711` that carries the environment of one
-session's agent (its session marker and agent socket), as anything an agent leaves behind does
-when it escapes its sandbox. usage: leftover.py SESSION_ID"""
+session's agent (its session marker and agent socket), as anything an agent leaves behind does. usage: leftover.py SESSION_ID"""
 import glob, os, subprocess, sys
 
 sid = sys.argv[1]

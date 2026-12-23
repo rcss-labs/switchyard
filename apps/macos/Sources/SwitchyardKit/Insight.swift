@@ -65,20 +65,16 @@ public struct UsageSession: Codable, Sendable, Equatable, Identifiable {
     public var endedAt: Date?
     public var workedSeconds: UInt64?
     public var waitedSeconds: UInt64?
-    public var approvalsAllowed: UInt32
-    public var approvalsDenied: UInt32
     public var pullRequest: Bool
     public static let deletedName = "Deleted agent"
     enum CodingKeys: String, CodingKey {
         case id, name, agent, repo, state, createdAt = "created_at", endedAt = "ended_at"
-        case workedSeconds = "worked_seconds", waitedSeconds = "waited_seconds"
-        case approvalsAllowed = "approvals_allowed", approvalsDenied = "approvals_denied", pullRequest = "pull_request"
+        case workedSeconds = "worked_seconds", waitedSeconds = "waited_seconds", pullRequest = "pull_request"
     }
     public init(id: String, name: String, agent: AgentKind?, repo: String?, state: SessionState?, createdAt: Date?, endedAt: Date?,
-                workedSeconds: UInt64?, waitedSeconds: UInt64?, approvalsAllowed: UInt32, approvalsDenied: UInt32, pullRequest: Bool) {
+                workedSeconds: UInt64?, waitedSeconds: UInt64?, pullRequest: Bool) {
         self.id = id; self.name = name; self.agent = agent; self.repo = repo; self.state = state; self.createdAt = createdAt; self.endedAt = endedAt
-        self.workedSeconds = workedSeconds; self.waitedSeconds = waitedSeconds
-        self.approvalsAllowed = approvalsAllowed; self.approvalsDenied = approvalsDenied; self.pullRequest = pullRequest
+        self.workedSeconds = workedSeconds; self.waitedSeconds = waitedSeconds; self.pullRequest = pullRequest
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -87,13 +83,11 @@ public struct UsageSession: Codable, Sendable, Equatable, Identifiable {
         name = try c.decodeIfPresent(String.self, forKey: .name) ?? UsageSession.deletedName
         agent = try c.decodeIfPresent(AgentKind.self, forKey: .agent)
         repo = try c.decodeIfPresent(String.self, forKey: .repo)
-        state = (try? c.decodeIfPresent(SessionState.self, forKey: .state)) ?? nil
+        state = ((try? c.decodeIfPresent(String.self, forKey: .state)) ?? nil).flatMap(SessionState.init(rawValue:))
         createdAt = try c.decodeIfPresent(Date.self, forKey: .createdAt)
         endedAt = try c.decodeIfPresent(Date.self, forKey: .endedAt)
         workedSeconds = try c.decodeIfPresent(UInt64.self, forKey: .workedSeconds)
         waitedSeconds = try c.decodeIfPresent(UInt64.self, forKey: .waitedSeconds)
-        approvalsAllowed = try c.decodeIfPresent(UInt32.self, forKey: .approvalsAllowed) ?? 0
-        approvalsDenied = try c.decodeIfPresent(UInt32.self, forKey: .approvalsDenied) ?? 0
         pullRequest = try c.decodeIfPresent(Bool.self, forKey: .pullRequest) ?? false
     }
 }

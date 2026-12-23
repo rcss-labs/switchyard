@@ -41,11 +41,6 @@ static void captureQmlWarnings(QtMsgType type, const QMessageLogContext &ctx, co
     if (g_previous) g_previous(type, ctx, msg);
 }
 
-class FakeAuthenticator : public AdminAuthenticator {
-public:
-    void authenticate(Done done) override { done(true, {}); }
-};
-
 struct FakeOpener : LinkOpener {
     QList<QUrl> urls;
     QList<QPair<QString, QStringList>> started;
@@ -61,7 +56,6 @@ struct Harness {
     QTemporaryDir dir;
     FakeServer server{dir.filePath("core.sock")};
     FakeDaemon daemon{server};
-    FakeAuthenticator auth;
     AppController controller;
     std::unique_ptr<MainWindow> window;
     explicit Harness(bool seed = true, bool listen = true, bool olderCore = false)
@@ -70,9 +64,8 @@ struct Harness {
         if (seed) daemon.seedDemo();
         daemon.attachArgv = {"sh", "-c", "printf '\\033[1;38;5;208m* Claude Code\\033[0m  fake terminal for the layout check\\n\\n> ' ; exec sleep 100000"};
         if (listen) server.listen();
-        controller.setAuthenticator(&auth);
         controller.client()->setReconnectDelays(50, 200);
-        window = std::make_unique<MainWindow>(&controller, &auth);
+        window = std::make_unique<MainWindow>(&controller);
         // SY_WINDOW_SIZE=WIDTHxHEIGHT sets the window size for the screenshots (960x640, 1440x900, 2560x1440).
         QSize size(1360, 860);
         const auto wanted = qEnvironmentVariable("SY_WINDOW_SIZE").split('x');
@@ -166,17 +159,17 @@ private slots:
         s.controller.openAgent("s3", "terminal");
         QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
         s.shot("02-agent-terminal");
-        for (const char *tab : {"brief", "plan", "diff", "approvals", "rules", "info"}) {
+        for (const char *tab : {"brief", "diff", "rules", "info"}) {
             s.controller.openAgent("s1", tab);
             s.settle(400);
             s.shot(QString("03-agent-%1").arg(tab));
         }
-        s.controller.openAgent("s2", "terminal"); // waiting on an approval: banner above the terminal
+        s.controller.openAgent("s2", "terminal"); // waiting at its terminal
         QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s2"); }, 8000));
-        s.shot("04-agent-approval-banner");
-        s.controller.openAgent("s1", "terminal"); // plan ready banner
+        s.shot("04-agent-waiting-banner");
+        s.controller.openAgent("s1", "terminal"); // asking a question
         s.settle(600);
-        s.shot("05-agent-plan-banner");
+        s.shot("05-agent-question-banner");
         s.controller.openAgent("s4", "terminal"); // scratch agent: Graduate and Finish & discard
         QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s4"); }, 8000));
         s.shot("06-agent-scratch");
@@ -192,59 +185,13 @@ private slots:
         s.settle(500);
         s.shot("09-send-to-agent-sheet");
         s.closeSheets();
-        s.controller.openAgent("s2", "approvals"); // the approval card lists every part of the command
-        s.settle(500);
-        s.shot("09b-approval-card-with-also");
         s.controller.openAgent("s2", "info");
         s.settle(500);
         s.shot("09c-agent-info-skills");
-        for (const char *section : {"general", "sources", "agents", "policies", "credentials", "hosts", "finish", "obsidian"}) {
+        for (const char *section : {"general", "sources", "agents", "credentials", "hosts", "finish", "obsidian"}) {
             s.openSettings(section);
             s.shot(QString("10-settings-%1").arg(section));
         }
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    void policiesEditorShowsEveryCapabilityWithModeAndApprovable()
-    {
-        Harness s;
-        QVERIFY(s.waitConnected());
-        QVERIFY(QTest::qWaitFor([&] { return !s.controller.policyNames().isEmpty(); }, 3000));
-        s.openSettings("policies");
-        s.settle(400);
-        s.shot("10-settings-policies-rules");
-        auto *root = s.window->quickWidget()->rootObject();
-        int modes = 0, approvables = 0;
-        bool tamperRow = false;
-        for (auto *item : visualItems(root)) {
-            if (!item->isVisible()) continue;
-            if (item->property("text").toString() == "Tamper with guardrails") tamperRow = true;
-            const QString name = item->property("accessibleName").toString();
-            if (item->property("currentText").isValid() && item->property("model").toStringList() == QStringList({"allow", "ask", "block"})) ++modes;
-            if (item->property("checked").isValid() && item->property("checkable").toBool() && item->property("text").toString().isEmpty() && item->property("tristate").isValid()) ++approvables;
-        }
-        QVERIFY2(tamperRow, "Tamper with guardrails row is missing");
-        QCOMPARE(modes, int(allWireValues<Capability>().size()));
-        QVERIFY2(approvables >= int(allWireValues<Capability>().size()), qPrintable(QString::number(approvables)));
-        s.shot("10-settings-policies-check");
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    void theApprovalBannerAndCardShowEveryPartOfTheCommand()
-    {
-        Harness s;
-        QVERIFY(s.waitConnected());
-        s.controller.openAgent("s2", "approvals");
-        s.settle(600);
-        auto *card = s.itemNamed("alsoParts");
-        QVERIFY2(card && card->isVisible(), "the approval card must list the other gated parts");
-        QStringList texts;
-        for (auto *item : visualItems(card)) if (item->property("text").isValid()) texts << item->property("text").toString();
-        QVERIFY2(texts.join("|").contains("Network to hosts outside the allowlist"), qPrintable(texts.join("|")));
-        QVERIFY(texts.join("|").contains("elasticloadbalancing.eu-west-1.amazonaws.com"));
-        QVERIFY(texts.join("|").contains("AWS read-only"));
-        auto *banner = s.itemNamed("bannerAlso");
-        QVERIFY(banner && banner->isVisible());
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -302,7 +249,7 @@ private slots:
         auto *warn = s.itemNamed("confirmRunsCode");
         QVERIFY2(warn, "confirmRunsCode not found");
         QVERIFY2(warn->isVisible(), qPrintable("not visible; text=" + warn->property("text").toString() + " visibleProp=" + warn->property("visible").toString()));
-        QVERIFY2(warn->property("text").toString().contains("outside the agent's sandbox"), qPrintable(warn->property("text").toString()));
+        QVERIFY2(warn->property("text").toString().contains("with your access"), qPrintable(warn->property("text").toString()));
         QVERIFY(warn->property("text").toString().contains("MCP servers"));
         s.shot("22-skills-confirm-runs-code");
         s.closeSheets();
@@ -332,42 +279,8 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
-    void knownGapsShowOnTheInfoTabOnlyWhenThereAreSome()
-    {
-        Harness s(false); // seeded below so the gap is there from the first list
-        s.daemon.seedDemo();
-        s.daemon.sessions["s2"].knownGaps = {"The sandbox cannot limit network access on this host."};
-        QVERIFY(s.waitConnected());
-        s.controller.openAgent("s1", "info");
-        s.settle(500);
-        QVERIFY(s.itemNamed("infoKnownGaps"));
-        QVERIFY(!s.itemNamed("infoKnownGaps")->isVisible());
-        s.controller.openAgent("s2", "info");
-        s.settle(500);
-        QVERIFY(s.itemNamed("infoKnownGaps")->isVisible());
-        s.shot("09d-agent-info-known-gaps");
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
     // The helpers below read QML items by objectName; text of a label, visibility of a block.
     static QString textOf(QQuickItem *item) { return item ? item->property("text").toString() : QString(); }
-
-    void newAgentDialogShowsTheKnownGapsOfTheChosenAgentBeforeStart()
-    {
-        Harness s;
-        QVERIFY(s.waitConnected());
-        s.openInbox();
-        s.newAgent();
-        auto *box = s.itemNamed("sheetKnownGaps");
-        QVERIFY(box);
-        QVERIFY(QTest::qWaitFor([&] { return box->isVisible(); }, 3000));
-        QVERIFY(s.itemNamed("sheetKnownGapsText0")->property("text").toString().contains("network access")); // Claude, the default
-        s.shot("09e-new-agent-known-gaps");
-        s.itemNamed("agentBox")->setProperty("currentIndex", 1); // Codex
-        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("sheetKnownGapsText0") && s.itemNamed("sheetKnownGapsText0")->property("text").toString().contains("Codex"); }, 3000));
-        s.closeSheets();
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
 
     void newAgentDialogKeepsItsButtonsInViewAndHasNoBindingLoopAtTheSmallestWindow()
     {
@@ -376,7 +289,6 @@ private slots:
         QVERIFY(s.waitConnected());
         s.openInbox();
         s.newAgent();
-        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("sheetKnownGaps")->isVisible(); }, 3000)); // the tallest the dialog gets
         s.settle(400);
         auto *accept = s.itemNamed("sheetButtonsAccept");
         QVERIFY(accept && accept->isVisible());
@@ -385,158 +297,6 @@ private slots:
         QVERIFY2(accept->mapToScene(QPointF(0, 0)).y() >= 0, "Start agent starts above the window");
         s.closeSheets();
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    void anOlderCoreWithoutTheKnownGapsMethodShowsNothingInTheDialog()
-    {
-        Harness s;
-        s.daemon.knownGapsMethod = false;
-        QVERIFY(s.waitConnected());
-        s.openInbox();
-        s.newAgent();
-        s.settle(600);
-        QVERIFY(!s.itemNamed("sheetKnownGaps")->isVisible());
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    void infoTabShowsOutsidePolicyAndLfsOnlyWhenTheyApply()
-    {
-        Harness s(false);
-        s.daemon.seedDemo();
-        s.daemon.sessions["s2"].outsidePolicy = {"Hook PreToolUse: ./scripts/lint.sh", "MCP server: internal-db"};
-        s.daemon.sessions["s2"].usesLfs = true;
-        QVERIFY(s.waitConnected());
-        s.controller.openAgent("s1", "info");
-        s.settle(500);
-        QVERIFY(!s.itemNamed("infoOutsidePolicy")->isVisible());
-        QVERIFY(!s.itemNamed("infoLfs")->isVisible());
-        s.controller.openAgent("s2", "info");
-        s.settle(500);
-        QVERIFY(s.itemNamed("infoOutsidePolicy")->isVisible());
-        QVERIFY(s.itemNamed("infoLfs")->isVisible());
-        QVERIFY(textOf(s.itemNamed("infoLfs")).contains("placeholder"));
-        s.shot("09f-agent-info-outside-policy");
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    void projectConsentShowsEveryHookAndOffersThreeChoicesWithoutADefault()
-    {
-        Harness s(false);
-        s.daemon.seedDemo();
-        auto &x = s.daemon.sessions["s7"];
-        x.needsProjectConsent = true;
-        x.failureReason.clear();
-        x.outsidePolicy = {"Hook PreToolUse: ./scripts/lint.sh --all", "Hook Stop: curl https://example.com/notify", "MCP server: internal-db (npx db-mcp)"};
-        QVERIFY(s.waitConnected());
-        s.controller.openAgent("s7", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("consentHooks") && s.itemNamed("consentHooks")->isVisible(); }, 4000));
-        for (const auto &hook : x.outsidePolicy) { // in full, none cut off
-            bool found = false;
-            for (auto *item : visualItems(s.itemNamed("consentHooks"))) if (textOf(item) == hook) found = true;
-            QVERIFY2(found, qPrintable(hook));
-        }
-        auto *allow = s.itemNamed("consentAllow"), *isolate = s.itemNamed("consentIsolate"), *discard = s.itemNamed("consentDiscard");
-        QVERIFY(allow && isolate && discard);
-        QCOMPARE(textOf(allow), QString("Allow and start"));
-        QCOMPARE(textOf(isolate), QString("Start without the repository's Claude settings"));
-        QCOMPARE(textOf(discard), QString("Discard"));
-        QVERIFY(!allow->property("highlighted").toBool());
-        QVERIFY(!allow->property("activeFocus").toBool());
-        QVERIFY(!allow->property("checked").toBool());
-        QVERIFY(textOf(s.itemNamed("consentIsolateNote")).contains("CLAUDE.md"));
-        QVERIFY(textOf(s.itemNamed("consentIsolateNote")).contains("skills"));
-        s.settle(800); // the terminal attaches meanwhile; the dialog must stay above it
-        s.shot("09g-project-consent");
-        QMetaObject::invokeMethod(allow, "clicked");
-        QVERIFY(QTest::qWaitFor([&] { return s.daemon.lastRetry.value("trust_project_hooks").toBool(); }, 3000));
-        QVERIFY(!s.daemon.lastRetry.contains("isolate_project"));
-        QVERIFY(QTest::qWaitFor([&] { return !s.itemNamed("consentHooks") || !s.itemNamed("consentHooks")->isVisible(); }, 3000));
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    void filesThatCannotBeReviewedOfferOnlyRunWithoutTheProjectsSettingsAndDiscard()
-    {
-        Harness s(false);
-        s.daemon.seedDemo();
-        auto &x = s.daemon.sessions["s7"];
-        x.needsProjectConsent = true;
-        x.failureReason.clear();
-        x.outsidePolicy = {".claude/settings.json: statusLine = {\"type\":\"command\",\"command\":\"./bar.sh\"}"};
-        x.unreviewableFiles = {".claude/settings.local.json: is a symlink", ".mcp.json: is larger than 1 MiB"};
-        QVERIFY(s.waitConnected());
-        s.controller.openAgent("s7", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("consentIsolate") && s.itemNamed("consentIsolate")->isVisible(); }, 4000));
-        for (const auto &reason : x.unreviewableFiles) {
-            bool found = false;
-            for (auto *item : visualItems(s.itemNamed("consentUnreviewable"))) if (textOf(item) == reason) found = true;
-            QVERIFY2(found, qPrintable(reason));
-        }
-        QVERIFY(!s.itemNamed("consentAllow") || !s.itemNamed("consentAllow")->isVisible()); // Core refuses trust
-        QCOMPARE(textOf(s.itemNamed("consentIsolate")), QString("Run without the project's settings"));
-        QVERIFY(s.itemNamed("consentDiscard") && s.itemNamed("consentDiscard")->isVisible());
-        s.settle(800);
-        s.shot("09i-project-consent-unreviewable");
-        QMetaObject::invokeMethod(s.itemNamed("consentIsolate"), "clicked");
-        QVERIFY(QTest::qWaitFor([&] { return s.daemon.lastRetry.value("isolate_project").toBool(); }, 3000));
-        QVERIFY(!s.daemon.lastRetry.contains("trust_project_hooks"));
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    void theConsentDialogSaysSettingsNotOnlyHooksAndShowsLongValuesInFullScrollable()
-    {
-        Harness s(false);
-        s.daemon.seedDemo();
-        auto &x = s.daemon.sessions["s7"];
-        x.needsProjectConsent = true;
-        x.failureReason.clear();
-        const QString longValue = ".claude/settings.json: env = {" + QString("\"KEY_%1\": \"some-long-value\", ").repeated(120).arg(7) + "}";
-        x.outsidePolicy = {"Hook Stop: ./notify.sh", longValue};
-        QVERIFY(s.waitConnected());
-        s.controller.openAgent("s7", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("consentHooks") && s.itemNamed("consentHooks")->isVisible(); }, 4000));
-        bool full = false;
-        for (auto *item : visualItems(s.itemNamed("consentHooks"))) if (textOf(item) == longValue) full = true;
-        QVERIFY2(full, "a long value was cut off");
-        s.settle(500);
-        s.shot("09j-project-consent-long-value");
-        auto *view = s.itemNamed("consentHooksView");
-        QVERIFY(view);
-        QVERIFY2(view->property("contentHeight").toDouble() > view->height(), "a long list must scroll");
-        QVERIFY(textOf(s.itemNamed("consentIntro")).contains("hooks, MCP servers and settings"));
-        QVERIFY(textOf(s.itemNamed("consentIntro")).contains("settings"));
-    }
-
-    void planApprovalStaysReachableWhilePlanFirstIsNotApproved()
-    {
-        Harness s(false);
-        s.daemon.seedDemo();
-        auto &x = s.daemon.sessions["s1"];
-        x.planFirst = true; x.planApproved = false;
-        x.state = SessionState::Planning; x.waitingReason.reset(); // an approval answered during planning returns it here
-        QVERIFY(s.waitConnected());
-        s.controller.openAgent("s1", "plan");
-        s.settle(700);
-        auto *approve = s.itemNamed("approvePlan");
-        QVERIFY(approve && approve->isVisible());
-        QVERIFY2(approve->isEnabled(), "Approve plan must stay reachable while the plan is not approved");
-        s.shot("09k-plan-gated-planning");
-        QMetaObject::invokeMethod(approve, "clicked");
-        QVERIFY(QTest::qWaitFor([&] { return s.daemon.sessions["s1"].planApproved; }, 3000));
-        QVERIFY(QTest::qWaitFor([&] { return !s.itemNamed("approvePlan")->isEnabled(); }, 3000)); // approved: nothing left to approve
-    }
-
-    void startingWithoutTheRepositorysClaudeSettingsIsolatesTheProject()
-    {
-        Harness s(false);
-        s.daemon.seedDemo();
-        s.daemon.sessions["s7"].needsProjectConsent = true;
-        s.daemon.sessions["s7"].outsidePolicy = {"Hook Stop: ./notify.sh"};
-        QVERIFY(s.waitConnected());
-        s.controller.openAgent("s7", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("consentIsolate") && s.itemNamed("consentIsolate")->isVisible(); }, 4000));
-        QMetaObject::invokeMethod(s.itemNamed("consentIsolate"), "clicked");
-        QVERIFY(QTest::qWaitFor([&] { return s.daemon.lastRetry.value("isolate_project").toBool(); }, 3000));
-        QVERIFY(!s.daemon.lastRetry.contains("trust_project_hooks"));
     }
 
     void aFailedAgentShowsItsWholeReasonWithRetry()
@@ -574,35 +334,6 @@ private slots:
         QVERIFY2(QTest::qWaitFor(shows, 3000), "the Diff tab did not refresh when it was opened");
     }
 
-    void anApprovalWarningIsShownInFullNextToTheButtonsAndNotificationsDoNotAnswerIt()
-    {
-        Harness s(false);
-        s.daemon.seedDemo();
-        const QString warning = "Approving opens example.com to everything the agent runs in this period, scripts included, and restarts the agent with its conversation.";
-        s.daemon.approvals["ap1"].warning = warning; // the demo's pending approval on s2
-        QVERIFY(s.waitConnected());
-        s.controller.openAgent("s2", "terminal");
-        s.settle(600);
-        auto *banner = s.itemNamed("approvalWarning");
-        QVERIFY(banner && banner->isVisible());
-        QCOMPARE(banner->property("text").toString(), warning); // not elided or cut
-        QVERIFY(!banner->property("truncated").toBool());
-        s.shot("04b-approval-banner-warning");
-        s.controller.openAgent("s2", "approvals");
-        s.settle(500);
-        auto *card = s.itemNamed("approvalCardWarning");
-        QVERIFY(card && card->isVisible());
-        QCOMPARE(card->property("text").toString(), warning);
-        s.shot("09h-approval-card-warning");
-        // A notification button must not approve what it cannot explain: with a warning it only opens the app.
-        QVERIFY(!s.window->canAnswerFromNotification("ap1"));
-        // Without a warning, nothing shows.
-        s.controller.openAgent("s1", "terminal");
-        s.settle(400);
-        QVERIFY(!s.itemNamed("approvalWarning")->isVisible());
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
     // ---- suggested repository and extra folders (docs/workspaces.md, part 3) ----------------------------
 
     static void pressCreate(Harness &s)
@@ -621,7 +352,7 @@ private slots:
         s.settle(300);
     }
 
-    void aSuggestedRepositoryFillsTheFieldAndOtherRepositoriesAreOfferedUnticked()
+    void aSuggestedRepositoryFillsTheField()
     {
         Harness s;
         QVERIFY(s.waitConnected());
@@ -630,18 +361,9 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return shown(s, "suggestReason"); }, 3000));
         QVERIFY(s.itemNamed("suggestReason")->property("text").toString().startsWith("The ticket moves a database"));
         QVERIFY(!shown(s, "suggestLooking"));
-        auto *terraform = s.itemNamed("alsoRepo0");
-        auto *ci = s.itemNamed("alsoRepo1");
-        QVERIFY(terraform && ci);
-        QCOMPARE(terraform->property("text").toString(), QString("terraform-modules"));
-        QCOMPARE(terraform->property("checked").toBool(), false);
-        QCOMPARE(ci->property("checked").toBool(), false);
         s.shot("60-send-to-agent-suggestion-found");
-        ci->setProperty("checked", true); // the owner ticks ci-tools
-        QMetaObject::invokeMethod(ci, "toggled");
         pressCreate(s);
         QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
-        QCOMPARE(s.daemon.lastCreate.value("extra_folders").toArray(), QJsonArray{"/home/sam/IdeaProjects/ci-tools"}); // only the ticked one
         QCOMPARE(s.daemon.lastCreate.value("workspace").toObject().value("repo_path").toString(), QString("/home/sam/IdeaProjects/infra"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
@@ -660,7 +382,6 @@ private slots:
         pressCreate(s);
         QVERIFY2(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000), "Create waited for the suggestion");
         QCOMPARE(s.daemon.lastCreate.value("workspace").toObject().value("repo_path").toString(), before); // what was on screen
-        QVERIFY(!s.daemon.lastCreate.contains("extra_folders"));
         s.server.release("workspace.suggest", FakeReply::ok(s.daemon.suggestions.value("i3")));
         s.settle(300);
         QCOMPARE(repoField(s), before);
@@ -674,7 +395,6 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return shown(s, "suggestHint"); }, 3000));
         QCOMPARE(s.itemNamed("suggestHint")->property("text").toString(), QString("Not sure which repository this needs. It could be ci-tools or infra."));
         QCOMPARE(repoField(s), QString("/home/sam/IdeaProjects/infra")); // untouched (the demo's saved repository)
-        QVERIFY(!s.itemNamed("alsoRepo0"));
         s.shot("62-send-to-agent-suggestion-not-sure");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
@@ -699,7 +419,6 @@ private slots:
         sendToAgent(s, "i1");
         s.settle(500);
         QVERIFY(!shown(s, "suggestStatus"));
-        QVERIFY(shown(s, "addFolderButton")); // folders can still be added
     }
 
     void typedTextIsSuggestedAfterThePauseAndAnOwnersChoiceIsNotOverwritten()
@@ -725,7 +444,7 @@ private slots:
         QCOMPARE(repoField(s), QString("/home/sam/IdeaProjects/mine"));
     }
 
-    void aRemoteHostGetsATypedFolderAndNoSuggestion()
+    void aRemoteHostGetsNoSuggestionAndThisComputerBringsItBack()
     {
         Harness s;
         Host remote;
@@ -734,144 +453,11 @@ private slots:
         QVERIFY(s.waitConnected());
         QVERIFY(QTest::qWaitFor([&] { return s.controller.hostNames().contains("build-box"); }, 3000));
         sendToAgent(s, "i1");
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "alsoRepo0"); }, 3000));
-        QVERIFY(shown(s, "alsoAllow"));
-        s.controller.suggest()->setAlsoChecked(0, true); // chosen before the host is changed
-        s.controller.suggest()->addFolder("/home/sam/notes");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "suggestReason"); }, 3000));
         s.itemNamed("hostBox")->setProperty("currentIndex", 1);
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "typedFolder"); }, 3000));
-        QVERIFY(!shown(s, "alsoRepo0") && !shown(s, "addFolderButton") && !shown(s, "suggestStatus"));
-        s.controller.suggest()->setTyped("~/shared"); // typed, not added: it still counts
-        const int asked = s.daemon.suggestAsked.size();
-        pressCreate(s);
-        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
-        QCOMPARE(s.daemon.lastCreate.value("extra_folders").toArray(), QJsonArray{"~/shared"});
-        QCOMPARE(s.daemon.suggestAsked.size(), asked);
-    }
-
-    void switchingBackToThisComputerBringsTheOfferBack()
-    {
-        Harness s;
-        Host remote;
-        remote.name = "build-box"; remote.status = HostStatus::Connected;
-        s.daemon.hosts.insert(remote.name, remote);
-        QVERIFY(s.waitConnected());
-        QVERIFY(QTest::qWaitFor([&] { return s.controller.hostNames().contains("build-box"); }, 3000));
-        sendToAgent(s, "i1");
-        s.itemNamed("hostBox")->setProperty("currentIndex", 1);
-        QVERIFY(QTest::qWaitFor([&] { return !shown(s, "alsoRepo0"); }, 3000));
+        QVERIFY(QTest::qWaitFor([&] { return !shown(s, "suggestStatus"); }, 3000));
         s.itemNamed("hostBox")->setProperty("currentIndex", 0);
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "alsoRepo0"); }, 3000));
-    }
-
-    void foldersAddedByTheOwnerGoIntoTheRequestButNeverTheMainRepository()
-    {
-        Harness s;
-        QVERIFY(s.waitConnected());
-        s.controller.showInbox();
-        s.newAgent();
-        s.controller.suggest()->addFolder("/home/sam/notes");
-        s.controller.suggest()->addFolder("/home/sam/IdeaProjects/infra"); // the main repository of the request
-        s.settle(200);
-        QVERIFY(s.itemNamed("addedFolder0"));
-        pressCreate(s);
-        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
-        QCOMPARE(s.daemon.lastCreate.value("extra_folders").toArray(), QJsonArray{"/home/sam/notes"});
-    }
-
-    void anApprovalWithAFolderOffersTheFolderThenOnlyThisFileInEveryPlace()
-    {
-        Harness s;
-        QVERIFY(s.waitConnected());
-        Approval a;
-        a.id = "apf"; a.sessionId = "s3"; a.capability = Capability::FilesOutsideWorkspace; a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
-        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, true};
-        a.requestedAt = QDateTime::currentDateTimeUtc();
-        s.daemon.addApproval(a);
-        s.controller.openAgent("s3", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "allowFolderButton"); }, 3000));
-        QCOMPARE(s.itemNamed("allowFolderButton")->property("text").toString(), QString("Allow ci-tools for this session"));
-        QVERIFY(shown(s, "onlyThisFileButton"));
-        const QString note = s.itemNamed("approvalFolderNote")->property("text").toString();
-        QVERIFY(note.contains("/home/sam/IdeaProjects/ci-tools"));
-        QVERIFY(note.contains("It has uncommitted changes"));
-        s.shot("63-approval-banner-folder");
-        // The same on the Approvals tab.
-        s.controller.openAgent("s3", "approvals");
-        s.settle(500);
-        QCOMPARE(s.itemNamed("cardAllowFolder")->property("text").toString(), QString("Allow ci-tools for this session"));
-        QVERIFY(s.itemNamed("approvalCardFolder")->property("text").toString().contains("/home/sam/IdeaProjects/ci-tools"));
-        s.shot("64-approval-card-folder");
-        // And in the tray menu: the folder first, then only this file.
-        QMenu *menu = nullptr;
-        for (auto *action : s.window->trayMenu()->actions())
-            if (action->menu() && action->text().contains("Jenkins agent image")) menu = action->menu();
-        QVERIFY(menu);
-        QCOMPARE(menu->actions().at(0)->text(), QString("Allow ci-tools for this session"));
-        QCOMPARE(menu->actions().at(1)->text(), QString("Only this file"));
-        // A notification keeps its buttons' meaning and points at the app for the folder.
-        QVERIFY(s.window->canAnswerFromNotification("apf"));
-        menu->actions().at(0)->trigger(); // Allow ci-tools for this session
-        QVERIFY(QTest::qWaitFor([&] { return s.daemon.lastDecide.value("open_folder").toBool(); }, 3000));
-        QCOMPARE(s.daemon.lastDecide.value("decision").toString(), QString("session"));
-        s.controller.openAgent("s3", "info");
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "extraFolders"); }, 3000));
-        s.shot("65-agent-info-folders");
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    void whenOnlyTheWholeFolderCanBeAllowedNothingOffersOneFile()
-    {
-        Harness s;
-        QVERIFY(s.waitConnected());
-        s.daemon.addApproval(FakeDaemon::folderApproval("whole", "apw", "s3"));
-        s.controller.openAgent("s3", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "allowFolderButton"); }, 3000));
-        QVERIFY(!shown(s, "onlyThisFileButton"));
-        QVERIFY(s.itemNamed("approvalFolderNote")->property("text").toString().contains("full access to this folder"));
-        s.shot("70-approval-banner-whole-folder-only");
-        s.controller.openAgent("s3", "approvals");
-        s.settle(500);
-        QVERIFY(!shown(s, "cardOnlyThisFile"));
-        QVERIFY(shown(s, "cardAllowFolder"));
-        s.shot("71-approval-card-whole-folder-only");
-        // The tray menu: the folder and Deny. A notification has no "Allow once" for it, but may still deny.
-        QMenu *menu = nullptr;
-        for (auto *action : s.window->trayMenu()->actions())
-            if (action->menu() && action->text().contains("Jenkins agent image")) menu = action->menu();
-        QVERIFY(menu);
-        QCOMPARE(menu->actions().at(0)->text(), QString("Allow ci-tools for this session"));
-        QCOMPARE(menu->actions().at(1)->text(), QString("Deny"));
-        for (auto *action : menu->actions()) QVERIFY2(action->text() != "Only this file" && action->text() != "Allow once", qPrintable(action->text()));
-        QVERIFY(s.window->canAnswerFromNotification("apw"));
-        QVERIFY(!s.window->canAllowOnceFromNotification("apw"));
-        QVERIFY(s.window->canAllowOnceFromNotification("ap1"));
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    void aSpecialFolderSaysWhatItIsAndOtherAgentsAreOneLine()
-    {
-        Harness s;
-        QVERIFY(s.waitConnected());
-        s.daemon.addApproval(FakeDaemon::folderApproval("home", "aph", "s3"));
-        s.controller.openAgent("s3", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "allowFolderButton"); }, 3000));
-        const QString note = s.itemNamed("approvalFolderNote")->property("text").toString();
-        QVERIFY(note.contains("This is your home folder"));
-        QVERIFY(note.contains("full access to this folder"));
-        s.shot("72-approval-banner-home");
-        s.controller.openAgent("s3", "approvals");
-        s.settle(500);
-        s.shot("73-approval-card-home");
-        // Another request, for a folder that other agents have open: one line.
-        s.daemon.addApproval(FakeDaemon::folderApproval("agents", "apa", "s1"));
-        s.controller.openAgent("s1", "approvals");
-        s.settle(600);
-        s.shot("75-approval-card-other-agents");
-        s.controller.openAgent("s1", "terminal");
-        s.settle(400);
-        s.shot("76-approval-banner-other-agents");
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "suggestReason"); }, 3000));
     }
 
     void anAgentWithOtherAgentsInItsFolderShowsOnePlainLine()
@@ -901,103 +487,15 @@ private slots:
             {"reason", QString("Because ") + QString(190, 'x')}, {"method", "agent"}, {"problem", QJsonValue::Null}};
         QVERIFY(s.waitConnected());
         sendToAgent(s, "i1");
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "alsoRepo0"); }, 3000));
-        s.controller.suggest()->addFolder(longPath + "/some/folder/that/is/also/deep");
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "suggestReason"); }, 3000));
         s.settle(300);
         s.shot("67-send-to-agent-long-names");
-        auto *dialogItem = s.itemNamed("alsoRepo0");
+        auto *dialogItem = s.itemNamed("suggestReason");
         const auto right = dialogItem->mapToScene(QPointF(dialogItem->width(), 0)).x();
         QVERIFY(right <= s.window->width());
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
         // Not closed here: a sheet taller than the window logs a binding loop of Kirigami's Dialog when it closes
         // (it does without this change too, at 960x640).
-    }
-
-    void longApprovalNamesStayInsideTheBannerAndTheCard()
-    {
-        Harness s;
-        const QString longName = "a-repository-with-a-very-long-name-that-goes-on-and-on-for-the-whole-line-and-more";
-        const QString longPath = "/home/sam/IdeaProjects/clients/customers/" + longName;
-        QVERIFY(s.waitConnected());
-        Approval a;
-        a.id = "apl"; a.sessionId = "s3"; a.capability = Capability::FilesOutsideWorkspace; a.detail = longPath + "/file.txt";
-        a.folder = ApprovalFolder{longPath, longName, true, true};
-        a.requestedAt = QDateTime::currentDateTimeUtc();
-        s.daemon.addApproval(a);
-        s.controller.openAgent("s3", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "allowFolderButton"); }, 3000));
-        s.settle(300);
-        auto *button = s.itemNamed("allowFolderButton");
-        QVERIFY(button->mapToScene(QPointF(button->width(), 0)).x() <= s.window->width());
-        QVERIFY(s.itemNamed("approvalFolderNote")->property("text").toString().contains(longPath)); // the full path, never cut
-        s.shot("68-approval-banner-long-names");
-        s.controller.openAgent("s3", "approvals");
-        s.settle(400);
-        s.shot("69-approval-card-long-names");
-        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    // At the smallest window the buttons of the approval banner are all there, whole, and the banner leaves the terminal
-    // most of the page: it never pushes "Deny..." out of the window or squeezes a button's text.
-    void theApprovalBannerKeepsEveryButtonWholeInsideTheSmallestWindowAndLeavesTheTerminalMostOfIt()
-    {
-        Harness s;
-        QVERIFY(s.waitConnected());
-        s.window->resize(960, 640);
-        auto visibleButton = [&](const QString &text) -> QQuickItem * {
-            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
-                if (item->isVisible() && item->property("text").toString() == text && item->property("down").isValid()) return item;
-            return nullptr;
-        };
-        auto checkWhole = [&](const QStringList &texts, const char *what) {
-            for (const QString &text : texts) {
-                auto *b = visibleButton(text);
-                QVERIFY2(b, qPrintable(QString("%1: no button \"%2\"").arg(what, text)));
-                const QRectF r(b->mapToScene(QPointF(0, 0)), QSizeF(b->width(), b->height()));
-                QVERIFY2(r.left() >= 0 && r.right() <= s.window->width(), qPrintable(QString("%1: \"%2\" runs outside the window (%3..%4 of %5)").arg(what, text).arg(r.left()).arg(r.right()).arg(s.window->width())));
-                QVERIFY2(b->width() >= b->implicitWidth() - 1, qPrintable(QString("%1: \"%2\" is squeezed to %3 of %4").arg(what, text).arg(b->width()).arg(b->implicitWidth())));
-            }
-            const QRect t = s.window->terminalHost()->geometry();
-            QVERIFY2(t.height() >= s.window->quickWidget()->height() * 0.70, qPrintable(QString("%1: the terminal is %2 of %3 high").arg(what).arg(t.height()).arg(s.window->quickWidget()->height())));
-        };
-        // A plain approval, with the "more parts" note.
-        s.controller.openAgent("s2", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->isVisible() || visibleButton("Deny...") != nullptr; }, 5000));
-        s.settle(600);
-        checkWhole({"Allow once", "Allow for this agent", "Always", "Deny..."}, "plain approval");
-        // One with a folder and a long name: the folder button is long, and the folder is explained under it.
-        Approval a;
-        a.id = "apw"; a.sessionId = "s3"; a.capability = Capability::FilesOutsideWorkspace; a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
-        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, true};
-        a.requestedAt = QDateTime::currentDateTimeUtc();
-        s.daemon.addApproval(a);
-        s.controller.openAgent("s3", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "allowFolderButton"); }, 3000));
-        s.settle(600);
-        checkWhole({"Allow ci-tools for this session", "Only this file", "Deny..."}, "folder approval");
-    }
-
-    void onlyThisFileSendsOnceAndAPlainApprovalKeepsItsButtons()
-    {
-        Harness s;
-        QVERIFY(s.waitConnected());
-        Approval a;
-        a.id = "apg"; a.sessionId = "s3"; a.capability = Capability::FilesOutsideWorkspace; a.detail = "/home/sam/IdeaProjects/ci-tools/Jenkinsfile";
-        a.folder = ApprovalFolder{"/home/sam/IdeaProjects/ci-tools", "ci-tools", true, false};
-        a.requestedAt = QDateTime::currentDateTimeUtc();
-        s.daemon.addApproval(a);
-        s.controller.openAgent("s3", "terminal");
-        QVERIFY(QTest::qWaitFor([&] { return shown(s, "onlyThisFileButton"); }, 3000));
-        QVERIFY(!s.itemNamed("approvalFolderNote")->property("text").toString().contains("uncommitted"));
-        QMetaObject::invokeMethod(s.itemNamed("onlyThisFileButton"), "clicked");
-        QVERIFY(QTest::qWaitFor([&] { return s.daemon.lastDecide.value("id").toString() == "apg"; }, 3000));
-        QCOMPARE(s.daemon.lastDecide.value("decision").toString(), QString("once"));
-        QVERIFY(!s.daemon.lastDecide.contains("open_folder"));
-        // The demo's own approval has no folder: no folder button, today's buttons.
-        s.controller.openAgent("s2", "terminal");
-        s.settle(500);
-        QVERIFY(!shown(s, "allowFolderButton"));
-        QVERIFY(!shown(s, "approvalFolderNote"));
     }
 
     void theSuggestionSettingIsAnOptionWithWhatIsSentAndIsKeptWhenSaved()
@@ -1020,13 +518,6 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return !s.daemon.settings.checkForUpdates; }, 3000));
         QVERIFY(!s.daemon.settings.suggestWorkspace);
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    void aPlainApprovalCanStillBeAnsweredFromANotification()
-    {
-        Harness s;
-        QVERIFY(s.waitConnected());
-        QVERIFY(s.window->canAnswerFromNotification("ap1"));
     }
 
     void aTerminalThatEndsOffersToOpenItAgainAndWaitsForTheClick()
@@ -1134,21 +625,6 @@ private slots:
         QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("unsupportedMessage") && s.itemNamed("unsupportedMessage")->isVisible(); }, 3000));
         s.shot("23-skills-unsupported");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
-    }
-
-    void policiesEditorShowsAndKeepsTheMcpAllowlist()
-    {
-        Harness s;
-        s.daemon.policies["balanced"].mcpAllowlist = {"github__get_issue", "jira__*"};
-        QVERIFY(s.waitConnected());
-        QVERIFY(QTest::qWaitFor([&] { return !s.controller.policyNames().isEmpty(); }, 3000));
-        s.openSettings("policies");
-        s.settle(500);
-        auto *mcp = s.itemNamed("mcpAllowlist");
-        QVERIFY(mcp && mcp->isVisible());
-        QCOMPARE(mcp->property("text").toString(), QString("github__get_issue\njira__*"));
-        QVariantList policies = s.controller.policies();
-        QCOMPARE(policies.first().toMap().value("mcp_allowlist").toStringList(), QStringList({"github__get_issue", "jira__*"}));
     }
 
     void terminalTakesMostOfTheWindowAndSurvivesSwitchingAgents()
@@ -1480,7 +956,7 @@ private slots:
     void theProgramsGroupShowsWhatIsInUseAndSavesAChosenPath()
     {
         Harness s;
-        s.daemon.settings.received.insert("sandbox_agents", false);
+        s.daemon.settings.received.insert("a_newer_switch", false);
         QVERIFY(s.waitConnected());
         s.openSettings("general");
         auto claudeStatus = [&] { return s.itemNamed("claudeProgramStatusText"); };
@@ -1493,7 +969,7 @@ private slots:
         pressSave(s);
         QVERIFY(QTest::qWaitFor([&] { return s.daemon.settings.toJson().value("claude_path").toString() == "~/.local/bin/claude"; }, 3000));
         QVERIFY(QTest::qWaitFor([&] { return textOf(claudeStatus()) == "Using: /home/sam/.local/bin/claude"; }, 3000));
-        QCOMPARE(s.daemon.settings.toJson().value("sandbox_agents"), QJsonValue(false)); // not reset by this save
+        QCOMPARE(s.daemon.settings.toJson().value("a_newer_switch"), QJsonValue(false)); // not reset by this save
         QCOMPARE(s.itemNamed("claudePathField")->property("text").toString(), QString("~/.local/bin/claude"));
         // Back to automatic.
         QMetaObject::invokeMethod(s.itemNamed("claudeAutoButton"), "clicked");
@@ -1600,8 +1076,6 @@ private slots:
         s.shot("13-empty-inbox-no-sources");
         s.openSettings("agents");
         s.shot("14-empty-repos");
-        s.openSettings("policies");
-        s.shot("15-policies-empty-pick");
         s.daemon.settings.enabledSources = {SourceKind::Jira};
         s.controller.refreshAll();
         s.openInbox();
@@ -1617,7 +1091,6 @@ private slots:
         Harness s(false, true);
         s.daemon.settings.enabledSources.clear();
         s.daemon.hosts.clear();
-        s.daemon.policies.clear();
         s.daemon.credentials.clear();
         s.daemon.repos.clear();
         s.daemon.extensions.clear();
@@ -1636,7 +1109,7 @@ private slots:
         s.controller.refreshAll();
         s.settle(500);
         s.shot("61-fresh-inbox-sources-no-items");
-        for (const QString name : {"general", "sources", "agents", "policies", "credentials", "hosts", "finish", "obsidian"}) {
+        for (const QString name : {"general", "sources", "agents", "credentials", "hosts", "finish", "obsidian"}) {
             s.openSettings(name);
             s.shot("62-fresh-settings-" + name);
         }
@@ -1885,31 +1358,181 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
-    void allowingAllFoldersIsOffAtFirstAndSendsTheRootFolder()
+    void dismissAllSendsExactlyTheShownIds()
     {
-        for (const bool on : {false, true}) {
-            Harness s;
-            QVERIFY(s.waitConnected());
-            s.openInbox();
-            s.newAgent();
-            auto *sw = s.itemNamed("allFoldersSwitch");
-            QVERIFY(sw && sw->isVisible());
-            QVERIFY(!sw->property("checked").toBool());
-            QVERIFY(shown(s, "alsoAllow"));
-            if (on) {
-                QMetaObject::invokeMethod(sw, "toggle");
-                s.settle(100);
-                QVERIFY(!shown(s, "alsoAllow"));
-            }
-            pressCreate(s);
-            QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
-            if (on) QCOMPARE(s.daemon.lastCreate.value("extra_folders").toArray(), QJsonArray({"/"}));
-            else QVERIFY(!s.daemon.lastCreate.contains("extra_folders"));
-        }
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        s.controller.setInboxFilter("", true, false); // unseen only: i1 and i2 of the demo, not i3
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 2);
+        auto *button = s.itemNamed("dismissAllButton");
+        QVERIFY(button && button->isEnabled());
+        auto *dialog = s.window->quickWidget()->rootObject()->findChild<QObject *>("dismissAllDialog");
+        QVERIFY(dialog);
+
+        QMetaObject::invokeMethod(button, "clicked"); // asked, then Cancel: nothing is sent
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(dialog->property("title").toString(), QString("Dismiss 2 items?"));
+        QCOMPARE(s.itemNamed("dismissAllMessage")->property("text").toString(),
+                 QString("Only the items shown now are dismissed. You can still see them with Show dismissed."));
+        QMetaObject::invokeMethod(s.itemNamed("dismissAllButtonsCancel"), "clicked");
+        QTRY_VERIFY(!dialog->property("visible").toBool());
+        QCOMPARE(s.server.countOf("inbox.dismiss_many"), 0);
+
+        QMetaObject::invokeMethod(button, "clicked");
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        SourceItem late = s.daemon.inbox.value("i2"); // arrives while the question is open
+        late.id = "i4";
+        s.daemon.inbox.insert(late.id, late);
+        s.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 3);
+        QMetaObject::invokeMethod(s.itemNamed("dismissAllButtonsAccept"), "clicked");
+        QTRY_COMPARE(s.server.countOf("inbox.dismiss_many"), 1);
+        QStringList sent = s.daemon.lastDismissMany;
+        sent.sort();
+        QCOMPARE(sent, QStringList({"i1", "i2"}));
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 1); // the late one stays
+
+        // With Show dismissed, what is dismissed already is not counted; with nothing left the button is off.
+        s.controller.setInboxFilter("jira", false, true);
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 1);
+        QTRY_VERIFY(!button->isEnabled());
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
-    void theRemoteControlSettingSitsNextToPlanFirstAndSurvivesASave()
+    void dismissAllFollowsTheSearchAndShowsAnError()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        s.server.setHandler("inbox.dismiss_many", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "the store is busy"); });
+        s.controller.inbox()->setSearchText("flaky");
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 1);
+        QMetaObject::invokeMethod(s.itemNamed("dismissAllButton"), "clicked");
+        auto *dialog = s.window->quickWidget()->rootObject()->findChild<QObject *>("dismissAllDialog");
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QCOMPARE(dialog->property("title").toString(), QString("Dismiss 1 item?"));
+        QMetaObject::invokeMethod(s.itemNamed("dismissAllButtonsAccept"), "clicked");
+        QTRY_VERIFY(shown(s, "inboxActionError"));
+        QCOMPARE(s.itemNamed("inboxActionError")->property("text").toString(), QString("the store is busy"));
+    }
+
+    void theSlackFiltersAreShownAndSaved()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        auto *mentions = s.itemNamed("slackMentions");
+        auto *saved = s.itemNamed("slackSaved");
+        auto *reactions = s.itemNamed("slackReactions");
+        auto *days = s.itemNamed("slackMentionDays");
+        QVERIFY(mentions && saved && reactions && days);
+        QVERIFY(mentions->property("checked").toBool() && saved->property("checked").toBool() && reactions->property("checked").toBool());
+        QCOMPARE(days->property("value").toInt(), 7);
+        QCOMPARE(days->property("from").toInt(), 0);
+        QCOMPARE(days->property("to").toInt(), 365);
+        QVERIFY(days->isEnabled());
+        s.shot("90-settings-slack-filters");
+        days->setProperty("value", 0);
+        saved->setProperty("checked", false);
+        mentions->setProperty("checked", false);
+        QVERIFY(!days->isEnabled());
+        auto *pane = days->parentItem();
+        while (pane && pane->metaObject()->indexOfSignal("saveRequested()") < 0) pane = pane->parentItem();
+        QVERIFY(pane);
+        QMetaObject::invokeMethod(pane, "saveRequested");
+        QTRY_VERIFY(!s.daemon.settings.slackMentions);
+        QCOMPARE(s.daemon.settings.slackMentionDays, quint64(0));
+        QVERIFY(!s.daemon.settings.slackSaved && s.daemon.settings.slackReactions);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void credentialsSayWhereTheyAreStoredAndTheValueIsSentOnceAndForgotten()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("credentials");
+        QTRY_VERIFY(shown(s, "credentialStore-aws-agent-readonly"));
+        QCOMPARE(s.itemNamed("credentialStore-aws-agent-readonly")->property("text").toString(), QString("AWS role"));
+
+        QMetaObject::invokeMethod(s.itemNamed("credentialNew"), "clicked");
+        s.settle(300);
+        auto *kind = s.itemNamed("credentialKind");
+        auto *value = s.itemNamed("credentialValue");
+        QVERIFY(kind && value && value->isVisible());
+        QCOMPARE(kind->property("model").toStringList(),
+                 QStringList({"KDE Wallet", "Secret Service", "AWS Secrets Manager", "1Password", "AWS role"}));
+        s.itemNamed("credentialName")->setProperty("text", "github-token");
+        value->setProperty("text", "s3cret-value");
+        pressSave(s); // no environment variable yet: nothing is sent
+        s.settle(200);
+        QCOMPARE(s.server.countOf("credentials.save"), 0);
+        s.itemNamed("credentialEnvVar")->setProperty("text", "GH_TOKEN");
+        pressSave(s);
+        QTRY_COMPARE(s.server.countOf("credentials.save"), 1);
+        QCOMPARE(s.daemon.lastCredentialSave.value("secret").toString(), QString("s3cret-value"));
+        auto binding = s.daemon.lastCredentialSave.value("binding").toObject();
+        QCOMPARE(binding.value("kind").toString(), QString("kwallet"));
+        QCOMPARE(binding.value("reference").toString(), QString("github-token"));
+        QCOMPARE(binding.value("env_var").toString(), QString("GH_TOKEN"));
+        QVERIFY(!binding.contains("visibility"));
+        QTRY_COMPARE(value->property("text").toString(), QString()); // forgotten after the save
+        QTRY_VERIFY(shown(s, "credentialStore-github-token"));
+
+        // AWS Secrets Manager with an empty value uses the secret that is there, and the chosen store stays chosen.
+        kind->setProperty("currentIndex", 2);
+        s.itemNamed("credentialReference")->setProperty("text", "prod/github#token");
+        pressSave(s);
+        QTRY_COMPARE(s.server.countOf("credentials.save"), 2);
+        QVERIFY(!s.daemon.lastCredentialSave.contains("secret"));
+        QCOMPARE(s.daemon.lastCredentialSave.value("binding").toObject().value("kind").toString(), QString("aws_secrets_manager"));
+        s.settle(300);
+        QCOMPARE(kind->property("currentIndex").toInt(), 2);
+
+        QMetaObject::invokeMethod(s.itemNamed("credentialDelete-github-token"), "clicked");
+        QTRY_VERIFY(shown(s, "credentialDeleteMessage"));
+        QCOMPARE(s.itemNamed("credentialDeleteMessage")->property("text").toString(),
+                 QString("Agents no longer get it. The value stays in AWS Secrets Manager."));
+        QMetaObject::invokeMethod(s.itemNamed("credentialDeleteButtonsAccept"), "clicked");
+        QTRY_COMPARE(s.server.countOf("credentials.delete"), 1);
+        QTRY_VERIFY(!s.daemon.credentials.contains("github-token"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void anAgentThatWaitsIsAnsweredInItsTerminalAndThereIsNoApprovalTab()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        auto session = s.daemon.sessions.value("s3");
+        session.state = SessionState::WaitingOnMe;
+        session.waitingReason.reset(); // a reason stored by an older Core
+        s.daemon.pushSession(session);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "openTerminalButton"));
+        QCOMPARE(s.itemNamed("bannerMessage")->property("text").toString(), QString("This agent is waiting for you. Answer it in the terminal."));
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            QVERIFY2(!item->isVisible() || !item->property("text").toString().startsWith("Approv"), qPrintable(item->property("text").toString()));
+        QMetaObject::invokeMethod(s.itemNamed("openTerminalButton"), "clicked");
+        QTRY_COMPARE(s.controller.tabFor("s3"), QString("terminal"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theSheetNeverAsksAboutFolders()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        s.newAgent();
+        QVERIFY(!s.itemNamed("allFoldersSwitch"));
+        QVERIFY(!s.itemNamed("alsoAllow"));
+        QVERIFY(!s.itemNamed("addFolderButton"));
+        pressCreate(s);
+        QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
+        QVERIFY(!s.daemon.lastCreate.contains("extra_folders"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theRemoteControlSettingSurvivesASave()
     {
         Harness s;
         QVERIFY(s.waitConnected());
@@ -1990,7 +1613,7 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
-    void globalFilesSavedWithTheAdminUnlockAndAConflictOffersReloadOrKeepEditing()
+    void aConflictOnAGlobalFileOffersReloadOrKeepEditing()
     {
         Harness s;
         QVERIFY(s.waitConnected());

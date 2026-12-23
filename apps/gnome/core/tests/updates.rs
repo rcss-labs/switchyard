@@ -376,7 +376,7 @@ fn saving_settings_keeps_the_updates_switch() {
     settings.check_for_updates = false;
     blocking::<Value>(|done| {
         r.controller
-            .request_admin(method::SETTINGS_SAVE, json!({"settings": settings}), done)
+            .request(method::SETTINGS_SAVE, json!({"settings": settings}), done)
     })
     .unwrap();
     assert!(!r.controller.snapshot().settings.unwrap().check_for_updates);
@@ -385,7 +385,7 @@ fn saving_settings_keeps_the_updates_switch() {
     let again = r.controller.snapshot().settings.unwrap();
     blocking::<Value>(|done| {
         r.controller
-            .request_admin(method::SETTINGS_SAVE, json!({"settings": again}), done)
+            .request(method::SETTINGS_SAVE, json!({"settings": again}), done)
     })
     .unwrap();
     assert!(!r.core.data().settings.check_for_updates);

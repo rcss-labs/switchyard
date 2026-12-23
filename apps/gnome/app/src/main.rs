@@ -10,7 +10,6 @@ mod graph;
 mod inbox;
 mod machine;
 mod notify;
-mod polkit;
 mod programs;
 mod quit;
 mod runterm;
@@ -32,7 +31,6 @@ use app_core::controller::Controller;
 use gtk::{gio, glib};
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 const APP_ID: &str = "com.rcsslabs.switchyard";
 
@@ -71,7 +69,6 @@ fn main() -> glib::ExitCode {
             return;
         }
         let controller = Controller::new(ClientConfig::new(default_socket_path()));
-        controller.set_admin_gate(Arc::new(polkit::PolkitGate));
         let win = window::MainWindow::new(app, controller.clone());
         install_actions(app, &win);
         win.present();
@@ -191,25 +188,7 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
         }),
     );
 
-    // Notification buttons and clicks.
-    let decide = gio::SimpleAction::new(
-        "decide-approval",
-        Some(glib::VariantTy::new("(ss)").expect("variant type")),
-    );
-    let w2 = w.clone();
-    decide.connect_activate(move |_, parameter| {
-        let Some((id, decision)) = parameter.and_then(|p| p.get::<(String, String)>()) else {
-            return;
-        };
-        let decision = match decision.as_str() {
-            "once" => switchyard_proto::ApprovalDecision::Once,
-            _ => switchyard_proto::ApprovalDecision::Deny,
-        };
-        if let Some(win) = w2.upgrade() {
-            win.decide_from_outside(&id, decision);
-        }
-    });
-    app.add_action(&decide);
+    // Notification clicks.
     let open = gio::SimpleAction::new(
         "open-agent",
         Some(glib::VariantTy::new("(ss)").expect("variant type")),

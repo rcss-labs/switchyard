@@ -3,7 +3,6 @@ mod common;
 use app_core::state::Remote;
 use app_core::testing::{sample_data, FakeData, Insight};
 use common::*;
-use std::sync::atomic::Ordering;
 use switchyard_proto::*;
 
 #[test]
@@ -220,7 +219,7 @@ fn reading_a_file_gives_its_content_and_revision() {
 }
 
 #[test]
-fn saving_unlocks_once_sends_the_revision_and_updates_the_list() {
+fn saving_sends_the_revision_and_updates_the_list() {
     let r = rig(sample_data());
     start_and_load(&r);
     r.controller.load_tool_files();
@@ -233,21 +232,12 @@ fn saving_unlocks_once_sends_the_revision_and_updates_the_list() {
     })
     .unwrap();
     assert_eq!(saved.revision.as_deref(), Some("rev-2"));
-    assert_eq!(r.gate.calls.load(Ordering::SeqCst), 1);
     let sent = r.core.last_params("tool_files.save").unwrap();
     assert_eq!(sent["revision"], "rev-1");
-    assert_eq!(sent["admin_token"], "fake-admin-token");
     wait_for_state(&r.controller, "list refreshed", |s| match &s.tool_files {
         Remote::Loaded(f) => f.iter().any(|x| x.id == "claude/CLAUDE.md" && x.size == 6),
         _ => false,
     });
-    // A second save reuses the unlock.
-    blocking(|done| {
-        r.controller
-            .save_tool_file("claude/CLAUDE.md", "# Newer\n", Some("rev-2".into()), done)
-    })
-    .unwrap();
-    assert_eq!(r.gate.calls.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -277,21 +267,6 @@ fn a_file_changed_elsewhere_is_a_conflict_and_nothing_is_written() {
         .content
         .clone();
     assert!(on_disk.starts_with("# Rules"));
-}
-
-#[test]
-fn a_cancelled_unlock_saves_nothing_and_says_so() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    r.gate.allow.store(false, Ordering::SeqCst);
-    let error = blocking(|done| {
-        r.controller
-            .save_tool_file("claude/CLAUDE.md", "x", Some("rev-1".into()), done)
-    })
-    .err()
-    .unwrap();
-    assert!(error.to_string().contains("cancelled"));
-    assert!(r.core.last_params("tool_files.save").is_none());
 }
 
 #[test]

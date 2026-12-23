@@ -278,7 +278,6 @@ final class GhosttyTerminalView: NSView {
         pressMouse(GHOSTTY_MOUSE_PRESS, GHOSTTY_MOUSE_LEFT, event)
     }
     override func mouseUp(with event: NSEvent) {
-        lastTouched = ProcessInfo.processInfo.systemUptime
         pressMouse(GHOSTTY_MOUSE_RELEASE, GHOSTTY_MOUSE_LEFT, event)
     }
     override func rightMouseDown(with event: NSEvent) {
@@ -331,21 +330,7 @@ final class GhosttyTerminalView: NSView {
         if let surface { _ = ghostty_surface_binding_action(surface, action, UInt(action.utf8.count)) }
     }
 
-    /// The owner copies, not the program. Ghostty hands over the text during the call.
-    private var ownerCopies = false
-    /// When the owner last pressed a key or let go of the mouse here, in seconds since the start of the Mac.
-    private var lastTouched = -Double.infinity
-
-    /// A program may replace the clipboard only as the answer to what the owner just did in this terminal,
-    /// for example copying in the agent's own interface. Terminal.app never allows it, but an agent on
-    /// another computer has no other way to this clipboard.
-    var allowsCopying: Bool {
-        ownerCopies || (window?.isKeyWindow == true && window?.firstResponder === self && ProcessInfo.processInfo.systemUptime - lastTouched < 1)
-    }
-
     @objc func copy(_ sender: Any?) {
-        ownerCopies = true
-        defer { ownerCopies = false }
         run("copy_to_clipboard")
     }
     override func selectAll(_ sender: Any?) { run("select_all") }
@@ -358,7 +343,6 @@ final class GhosttyTerminalView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard let surface else { return interpretKeyEvents([event]) }
-        lastTouched = ProcessInfo.processInfo.systemUptime
 
         // Where Option is Alt for the program, the input system must not see it. The event is replaced
         // only when it differs: Korean input depends on getting the original object.

@@ -18,9 +18,9 @@ static UsageHistory sampleHistory()
         {"day":"2026-12-21","session_id":"b","model":"gpt-5-codex","usage":{"input_tokens":400000,"output_tokens":100000,"estimated_cost_usd":2.0,"unpriced_models":["gpt-6"]}},
         {"day":"2026-12-22","session_id":"c","model":null,"usage":{"input_tokens":10,"output_tokens":20,"estimated_cost_usd":1.0}}],
       "sessions":[
-        {"id":"a","name":"Move Mongo","agent":"claude","repo":"infra","state":"running","created_at":"2026-12-20T10:00:00Z","worked_seconds":7200,"waited_seconds":1800,"approvals_allowed":3,"approvals_denied":1,"pull_request":true},
-        {"id":"b","name":"Upgrade add-ons","agent":"codex","repo":"infra","state":"done","created_at":"2026-12-20T10:00:00Z","worked_seconds":3600,"waited_seconds":null,"approvals_allowed":1,"approvals_denied":0,"pull_request":true},
-        {"id":"c","name":"Scratch idea","agent":"claude","repo":null,"state":null,"created_at":"2026-12-22T10:00:00Z","worked_seconds":null,"waited_seconds":null,"approvals_allowed":0,"approvals_denied":0,"pull_request":false}]})"));
+        {"id":"a","name":"Move Mongo","agent":"claude","repo":"infra","state":"running","created_at":"2026-12-20T10:00:00Z","worked_seconds":7200,"waited_seconds":1800,"pull_request":true},
+        {"id":"b","name":"Upgrade add-ons","agent":"codex","repo":"infra","state":"done","created_at":"2026-12-20T10:00:00Z","worked_seconds":3600,"waited_seconds":null,"pull_request":true},
+        {"id":"c","name":"Scratch idea","agent":"claude","repo":null,"state":null,"created_at":"2026-12-22T10:00:00Z","worked_seconds":null,"waited_seconds":null,"pull_request":false}]})"));
 }
 
 static RpcResult ok(const QJsonValue &v) { RpcResult r; r.ok = true; r.result = v; return r; }
@@ -221,8 +221,6 @@ private slots:
         QCOMPARE(r.sessionCount, 3);
         QCOMPARE(r.finished, 1);
         QCOMPARE(r.pullRequests, 2);
-        QCOMPARE(r.approvalsAllowed, 4u);
-        QCOMPARE(r.approvalsDenied, 1u);
 
         UsageHistory none = sampleHistory();
         for (auto &s : none.sessions) { s.workedSeconds.reset(); s.waitedSeconds.reset(); }
@@ -344,8 +342,8 @@ private slots:
     {
         return UsageHistory::fromJson(obj((QByteArray(R"({"from":"2026-12-20","to":"2026-12-22","entries":)") + entriesJson + R"(,
           "sessions":[
-            {"id":"a","name":"Move Mongo","agent":"claude","repo":"infra","state":"running","created_at":"2026-12-20T10:00:00Z","worked_seconds":null,"waited_seconds":null,"approvals_allowed":0,"approvals_denied":0,"pull_request":false},
-            {"id":"d","name":"No entry","agent":"codex","repo":"infra","state":"running","created_at":"2026-12-20T10:00:00Z","worked_seconds":null,"waited_seconds":null,"approvals_allowed":0,"approvals_denied":0,"pull_request":false}]})").constData()));
+            {"id":"a","name":"Move Mongo","agent":"claude","repo":"infra","state":"running","created_at":"2026-12-20T10:00:00Z","worked_seconds":null,"waited_seconds":null,"pull_request":false},
+            {"id":"d","name":"No entry","agent":"codex","repo":"infra","state":"running","created_at":"2026-12-20T10:00:00Z","worked_seconds":null,"waited_seconds":null,"pull_request":false}]})").constData()));
     }
     static QString figure(const UsageController &c, const QString &label)
     {
@@ -909,15 +907,12 @@ private slots:
             auto h = mockupHistory();
             h.sessions[0].pullRequest = true; h.sessions[1].pullRequest = true; h.sessions[2].pullRequest = true;
             h.sessions[0].workedSeconds = 75 * 3600;
-            h.sessions[0].approvalsAllowed = 44; h.sessions[0].approvalsDenied = 5;
             done(ok(h.toJson()));
         });
         c.setDays(4);
         QStringList names;
         for (const auto &f : c.facts()) names << f.toMap().value("name").toString();
-        QCOMPARE(names, QStringList({"Agents finished", "Pull requests opened", "Approvals I answered", "Denied"}));
-        QCOMPARE(c.facts().at(2).toMap().value("value").toString(), QString("49"));
-        QCOMPARE(c.facts().at(3).toMap().value("value").toString(), QString("5"));
+        QCOMPARE(names, QStringList({"Agents finished", "Pull requests opened"}));
         const auto costs = c.costFacts();
         QCOMPARE(costs.size(), 4);
         QCOMPARE(costs[0].toMap().value("name").toString(), QString("Average per day"));

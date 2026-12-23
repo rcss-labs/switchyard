@@ -6,15 +6,9 @@
 
 pub mod git;
 pub mod launch;
-pub mod project;
-pub mod refs;
+pub mod reporting;
 pub mod rules;
-pub mod safegit;
 pub mod safeio;
-pub mod view;
-
-#[cfg(test)]
-mod hardening_tests;
 
 use std::path::PathBuf;
 
@@ -24,12 +18,8 @@ pub enum WorkspaceError {
     Io(#[from] std::io::Error),
     #[error("{program} failed: {message}")]
     Command { program: String, message: String },
-    #[error("path {path} is outside the allowed root {root}")]
-    OutsideRoot { path: PathBuf, root: PathBuf },
     #[error("refusing to touch {0}: {1}")]
     Refused(PathBuf, String),
-    #[error("repository at {path} has unsafe configuration keys: {keys:?}")]
-    UnsafeRepository { path: PathBuf, keys: Vec<String> },
     #[error("worktree {0} has uncommitted changes; use force to remove it")]
     Dirty(PathBuf),
     #[error("destination {0} already exists")]

@@ -121,7 +121,7 @@ sleep 4
 rpc sessions.list >/dev/null
 
 step "a new agent: Core wants a terminal, the app makes one although it is not shown"
-a="$("$yard_bin" new --json --scratch --name e2e-a --no-plan-first | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+a="$("$yard_bin" new --json --scratch --name e2e-a | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 wait_for "agent A to run in this app's terminal" 30 terminal_is "$a" live
 wait_for "the CLI of A" 10 agents_alive_is 1
 shot a-hidden
@@ -132,27 +132,13 @@ sleep 2
 click_terminal
 press Down Return
 sleep 2
-say "run curl https://e2e.example/x"
-for _ in $(seq 1 50); do
-  pending="$(rpc approvals.list "{\"session_id\":\"$a\",\"pending_only\":true}")"
-  [[ "$(field "$pending" 'len(x)')" -ge 1 ]] && break; sleep 0.2
-done
-[[ "$(field "$pending" 'len(x)')" -ge 1 ]] || fail "typing into the terminal did not reach the agent (no approval)"
-shot a-typed
-
-step "approve a network host from outside the terminal: the agent restarts in the same terminal and works"
-aid="$(field "$pending" 'x[0]["id"]')"
-"$yard_bin" approve "$aid" >/dev/null
-wait_for "the restarted CLI" 20 agents_alive_is 1
-sleep 2
-click_terminal
 say "work"
 wait_for "A to be working" 20 state_is "$a" running
 shot a-working
 pid_a="$(pgrep -f fake-agent.sh | head -1)"
 
 step "a second agent while the first is on screen, then switch between them"
-b="$("$yard_bin" new --json --scratch --name e2e-b --no-plan-first | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+b="$("$yard_bin" new --json --scratch --name e2e-b | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 wait_for "agent B to run" 30 terminal_is "$b" live
 wait_for "both CLIs" 10 agents_alive_is 2
 open_agent "$b"; sleep 2; click_terminal; press Down Return; sleep 2
@@ -211,9 +197,9 @@ open_agent "$a"; sleep 3
 shot after-crash
 kill -0 "$app_pid" || fail "the app did not start after a crash"
 # Two fresh agents for the rest.
-a="$("$yard_bin" new --json --scratch --name e2e-c --no-plan-first | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+a="$("$yard_bin" new --json --scratch --name e2e-c | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 wait_for "a new agent to run after the crash" 30 terminal_is "$a" live
-b="$("$yard_bin" new --json --scratch --name e2e-d --no-plan-first | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
+b="$("$yard_bin" new --json --scratch --name e2e-d | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
 wait_for "another" 30 terminal_is "$b" live
 wait_for "both CLIs" 20 agents_alive_is 2
 

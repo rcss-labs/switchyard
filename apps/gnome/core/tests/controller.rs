@@ -1,12 +1,13 @@
 mod common;
+use app_core::api_types::Credential;
 use app_core::api_types::CONNECTOR_NAMES;
 use app_core::controller::Change;
-use app_core::state::{Area, Connectors, Programs};
-use app_core::testing::{add_special_folder_approval, sample_data, FakeData};
+use app_core::state::{AppState, Area, Connectors, Programs};
+use app_core::testing::{sample_data, FakeData};
+use app_core::viewmodel::{dismissable_ids, filter_inbox, InboxFilter};
 use app_core::{RpcError, Secret};
 use common::*;
 use serde_json::{json, Value};
-use std::sync::atomic::Ordering;
 use switchyard_proto::*;
 
 #[test]
@@ -15,7 +16,11 @@ fn loads_every_list_when_the_connection_is_ready() {
     start_and_load(&r);
     let s = r.controller.snapshot();
     assert_eq!(s.agents.len(), sample_data().sessions.len());
-    assert!(!s.inbox.is_empty() && !s.policies.is_empty() && !s.repos.is_empty());
+    assert!(!s.inbox.is_empty() && !s.repos.is_empty());
+    let called = r.core.methods_called();
+    assert!(!called
+        .iter()
+        .any(|m| m.starts_with("approvals.") || m.starts_with("policies.")));
     assert_eq!(s.credentials.len(), 1);
     assert_eq!(s.hosts.len(), 3);
     assert!(matches!(s.connectors, Connectors::Loaded(ref l) if l.len() == 4));
@@ -55,7 +60,7 @@ fn relists_everything_after_a_reconnect() {
 }
 
 #[test]
-fn pushed_session_events_reach_the_state_and_approvals_make_notices() {
+fn pushed_session_events_reach_the_state_and_notices_reach_the_listener() {
     let r = rig(FakeData::default());
     let changes = collect_changes(&r.controller);
     start_and_load(&r);
@@ -64,8 +69,12 @@ fn pushed_session_events_reach_the_state_and_approvals_make_notices() {
     wait_for_state(&r.controller, "session pushed", |s| {
         s.agents.contains_key(&session.id)
     });
-    let approval = sample_data().approvals.remove(0);
-    r.core.push_event(&Event::ApprovalRequested(approval));
+    r.core.push_event(&Event::Notice {
+        kind: NoticeKind::AgentFinished,
+        title: "Finished".into(),
+        body: "The agent is done".into(),
+        session_id: Some(session.id.clone()),
+    });
     let notice = loop {
         match changes
             .recv_timeout(std::time::Duration::from_secs(5))
@@ -75,165 +84,18 @@ fn pushed_session_events_reach_the_state_and_approvals_make_notices() {
             Change::State | Change::TerminalWanted(_) => continue,
         }
     };
-    assert_eq!(notice.approval_id.as_deref(), Some("appr-1"));
+    assert_eq!(notice.session_id, Some(session.id));
 }
 
 #[test]
-fn deciding_an_approval_updates_state_and_sends_the_answer_source() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    let result = blocking(|done| {
-        r.controller.decide_approval(
-            "appr-1",
-            ApprovalDecision::Once,
-            AnsweredFrom::App,
-            None,
-            done,
-        )
-    })
-    .expect("decided");
-    assert_eq!(result.decision, Some(ApprovalDecision::Once));
-    let sent = r.core.last_params("approvals.decide").unwrap();
-    assert_eq!(sent["answered_from"], "app");
-    assert!(
-        sent.get("admin_token").is_none(),
-        "allow once must not need admin"
-    );
-    assert_eq!(r.gate.calls.load(Ordering::SeqCst), 0);
-    let pending: Vec<String> = r
-        .controller
-        .snapshot()
-        .pending_approvals()
-        .map(|a| a.id.clone())
-        .collect();
-    assert_eq!(
-        pending,
-        vec!["appr-2".to_string()],
-        "only the one with a warning is left"
-    );
-}
-
-#[test]
-fn always_needs_the_admin_token_and_asks_the_gate_once() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    blocking(|done| {
-        r.controller.decide_approval(
-            "appr-1",
-            ApprovalDecision::Always,
-            AnsweredFrom::App,
-            None,
-            done,
-        )
-    })
-    .expect("decided");
-    assert_eq!(r.gate.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        r.core.last_params("approvals.decide").unwrap()["admin_token"],
-        "fake-admin-token"
-    );
-    assert!(r.controller.admin_unlocked());
-}
-
-#[test]
-fn an_already_decided_approval_reports_a_conflict() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    let err = blocking::<Approval>(|done| {
-        r.controller.decide_approval(
-            "appr-0",
-            ApprovalDecision::Once,
-            AnsweredFrom::App,
-            None,
-            done,
-        )
-    })
-    .unwrap_err();
-    assert!(err.is_conflict());
-}
-
-#[test]
-fn admin_calls_unlock_once_and_reuse_the_token() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    for name in ["a", "b"] {
-        blocking::<Value>(|done| {
-            r.controller.request_admin(
-                method::HOSTS_ADD,
-                json!({"name": name, "ssh_target": "me@x"}),
-                done,
-            )
-        })
-        .expect("added");
-    }
-    assert_eq!(r.gate.calls.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        r.core
-            .methods_called()
-            .iter()
-            .filter(|m| *m == "admin.unlock")
-            .count(),
-        1
-    );
-    assert!(r.controller.snapshot().hosts.iter().any(|h| h.name == "b"));
-}
-
-#[test]
-fn cancelling_the_unlock_fails_the_call_without_touching_core() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    r.gate.allow.store(false, Ordering::SeqCst);
-    let err = blocking::<Value>(|done| {
-        r.controller.request_admin(
-            method::SETTINGS_SAVE,
-            json!({"settings": Settings::default()}),
-            done,
-        )
-    })
-    .unwrap_err();
-    assert!(matches!(err, RpcError::Local(_)));
-    assert!(!r
-        .core
-        .methods_called()
-        .contains(&"admin.unlock".to_string()));
-    assert!(!r
-        .core
-        .methods_called()
-        .contains(&"settings.save".to_string()));
-}
-
-#[test]
-fn a_stale_admin_token_is_replaced_and_the_call_retried_once() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    blocking::<Value>(|done| {
-        r.controller.request_admin(
-            method::HOSTS_ADD,
-            json!({"name": "a", "ssh_target": "me@x"}),
-            done,
-        )
-    })
-    .unwrap();
-    // Core restarts with a new token while the client still holds the old one.
-    r.core.data().admin_token = "second-token".into();
-    blocking::<Value>(|done| {
-        r.controller
-            .request_admin(method::HOSTS_REMOVE, json!({"name": "a"}), done)
-    })
-    .expect("retried");
-    assert_eq!(r.gate.calls.load(Ordering::SeqCst), 2);
-    assert!(!r.controller.snapshot().hosts.iter().any(|h| h.name == "a"));
-}
-
-#[test]
-fn settings_and_policy_saves_update_local_state() {
+fn saving_settings_updates_local_state() {
     let r = rig(sample_data());
     start_and_load(&r);
     let mut settings = r.controller.snapshot().settings.unwrap();
     settings.poll_interval_seconds = 300;
     blocking::<Value>(|done| {
         r.controller
-            .request_admin(method::SETTINGS_SAVE, json!({"settings": settings}), done)
+            .request(method::SETTINGS_SAVE, json!({"settings": settings}), done)
     })
     .unwrap();
     assert_eq!(
@@ -244,17 +106,10 @@ fn settings_and_policy_saves_update_local_state() {
             .poll_interval_seconds,
         300
     );
-
-    blocking::<Value>(|done| {
-        r.controller
-            .request_admin(method::POLICIES_DELETE, json!({"name": "balanced"}), done)
-    })
-    .unwrap();
-    assert!(r.controller.snapshot().policies.is_empty());
 }
 
 #[test]
-fn connector_tokens_go_to_core_with_the_admin_token_and_never_into_state() {
+fn connector_tokens_go_to_core_and_never_into_state() {
     let r = rig(sample_data());
     start_and_load(&r);
     let secret = "tok-1234567890-do-not-print";
@@ -266,7 +121,6 @@ fn connector_tokens_go_to_core_with_the_admin_token_and_never_into_state() {
     let sent = r.core.last_params("connectors.set_token").unwrap();
     assert_eq!(sent["name"], "github");
     assert_eq!(sent["token"], secret);
-    assert_eq!(sent["admin_token"], "fake-admin-token");
     wait_for_state(
         &r.controller,
         "connectors reloaded",
@@ -382,19 +236,14 @@ fn remove(r: &common::Rig, ids: &[&str]) -> RemoveSessionsResult {
 }
 
 #[test]
-fn removing_finished_agents_takes_them_and_their_approvals_off_the_list_and_core_forgets_them() {
+fn removing_finished_agents_takes_them_off_the_list_and_core_forgets_them() {
     let r = rig(sample_data());
     start_and_load(&r);
-    r.core
-        .data()
-        .approvals
-        .push(decided_approval("appr-done", "ag-done"));
     let result = remove(&r, &["ag-done", "ag-failed"]);
     assert_eq!(result.removed, ["ag-done", "ag-failed"]);
     assert!(result.kept.is_empty());
     let s = r.controller.snapshot();
     assert!(!s.agents.contains_key("ag-done") && !s.agents.contains_key("ag-failed"));
-    assert!(s.approvals.iter().all(|a| a.session_id != "ag-done"));
     assert!(r.core.data().sessions.iter().all(|x| x.id != "ag-done"));
     // a re-list (after a reconnect) does not bring them back
     r.core.kick_clients();
@@ -402,13 +251,6 @@ fn removing_finished_agents_takes_them_and_their_approvals_off_the_list_and_core
         s.is_connected() && s.loaded_once && !s.agents.is_empty()
     });
     assert!(!r.controller.snapshot().agents.contains_key("ag-done"));
-}
-
-fn decided_approval(id: &str, session: &str) -> Approval {
-    let mut a = sample_data().approvals.remove(1);
-    a.id = id.into();
-    a.session_id = session.into();
-    a
 }
 
 #[test]
@@ -528,7 +370,7 @@ fn skills_and_plugins_load_change_and_report_unsupported_cores() {
     });
     let id = "skill:terraform-style";
     blocking::<Extension>(|d| {
-        r.controller.request_admin(
+        r.controller.request(
             method::EXTENSIONS_SET_ENABLED,
             json!({"id": id, "enabled": false}),
             d,
@@ -546,7 +388,7 @@ fn skills_and_plugins_load_change_and_report_unsupported_cores() {
     );
     // A skill the CLI cannot toggle is refused by Core and the error is surfaced.
     let err = blocking::<Extension>(|d| {
-        r.controller.request_admin(
+        r.controller.request(
             method::EXTENSIONS_SET_ENABLED,
             json!({"id": "skill:builtin-plan", "enabled": false}),
             d,
@@ -556,7 +398,7 @@ fn skills_and_plugins_load_change_and_report_unsupported_cores() {
     assert!(matches!(err, RpcError::Rpc { .. }));
     blocking::<Value>(|d| {
         r.controller
-            .request_admin(method::EXTENSIONS_REMOVE, json!({"id": id}), d)
+            .request(method::EXTENSIONS_REMOVE, json!({"id": id}), d)
     })
     .unwrap();
     assert!(!r
@@ -596,140 +438,6 @@ fn an_agents_info_lists_only_what_it_sees() {
     })
     .unwrap();
     assert!(other.is_empty());
-}
-
-#[test]
-fn approvals_keep_the_other_gated_parts_and_policies_keep_the_mcp_allowlist() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    wait_for_state(&r.controller, "loaded", |s| {
-        s.approvals.iter().any(|a| !a.also.is_empty())
-            && s.policies.iter().any(|p| !p.mcp_allowlist.is_empty())
-    });
-    let state = r.controller.snapshot();
-    let approval = state.approvals.iter().find(|a| a.id == "appr-1").unwrap();
-    assert_eq!(approval.also.len(), 1);
-    assert_eq!(
-        state.policies[0].mcp_allowlist,
-        vec!["github__*".to_string(), "jira__search".to_string()]
-    );
-}
-
-#[test]
-fn known_gaps_follow_the_chosen_agent_and_a_core_without_the_method_gives_none() {
-    let mut data = sample_data();
-    data.known_gaps.clear();
-    data.known_gaps.insert(
-        "claude".into(),
-        vec!["Outbound traffic is not filtered.".into()],
-    );
-    let r = rig(data);
-    start_and_load(&r);
-    let gaps = blocking_gaps(&r, AgentKind::Claude);
-    assert_eq!(gaps, vec!["Outbound traffic is not filtered.".to_string()]);
-    assert!(blocking_gaps(&r, AgentKind::Codex).is_empty());
-    assert!(r.core.last_params("policies.known_gaps").unwrap()["agent"] == "codex");
-
-    let mut old = sample_data();
-    old.known_gaps_supported = false;
-    let r = rig(old);
-    start_and_load(&r);
-    assert!(blocking_gaps(&r, AgentKind::Claude).is_empty());
-}
-
-fn blocking_gaps(r: &Rig, agent: AgentKind) -> Vec<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
-    r.controller.known_gaps(agent, None, move |gaps| {
-        let _ = tx.send(gaps);
-    });
-    rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap()
-}
-
-#[test]
-fn an_agent_that_needs_consent_is_flagged_from_the_list_and_cleared_after_a_retry() {
-    let data = sample_data();
-    let r = rig(data);
-    start_and_load(&r);
-    wait_for_state(&r.controller, "consent", |s| s.needs_consent("ag-consent"));
-    assert!(!r.controller.snapshot().needs_consent("ag-docdb"));
-    // Without a choice Core refuses; with one the agent starts and the flag goes away.
-    let err = blocking::<Session>(|d| {
-        r.controller
-            .request(method::SESSIONS_RETRY, json!({"id": "ag-consent"}), d)
-    })
-    .unwrap_err();
-    assert!(matches!(err, RpcError::Rpc { .. }));
-    blocking::<Session>(|d| {
-        r.controller
-            .retry_agent("ag-consent", app_core::controller::RetryChoice::Trust, d)
-    })
-    .unwrap();
-    assert_eq!(
-        r.core.last_params("sessions.retry").unwrap()["trust_project_hooks"],
-        true
-    );
-    wait_for_state(&r.controller, "cleared", |s| !s.needs_consent("ag-consent"));
-    blocking::<Session>(|d| {
-        r.controller
-            .retry_agent("ag-consent", app_core::controller::RetryChoice::Isolate, d)
-    })
-    .unwrap();
-    assert_eq!(
-        r.core.last_params("sessions.retry").unwrap()["isolate_project"],
-        true
-    );
-}
-
-#[test]
-fn trusting_a_project_with_unreviewable_files_is_refused_and_isolating_works() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    let err = blocking::<Session>(|d| {
-        r.controller.retry_agent(
-            "ag-unreviewable",
-            app_core::controller::RetryChoice::Trust,
-            d,
-        )
-    })
-    .unwrap_err();
-    assert!(matches!(err, RpcError::Rpc { .. }));
-    assert!(r.controller.snapshot().needs_consent("ag-unreviewable"));
-    blocking::<Session>(|d| {
-        r.controller.retry_agent(
-            "ag-unreviewable",
-            app_core::controller::RetryChoice::Isolate,
-            d,
-        )
-    })
-    .unwrap();
-    wait_for_state(&r.controller, "cleared", |s| {
-        !s.needs_consent("ag-unreviewable")
-    });
-    let state = r.controller.snapshot();
-    assert!(state.agents["ag-unreviewable"]
-        .unreviewable_files
-        .is_empty());
-}
-
-#[test]
-fn approving_the_plan_marks_it_approved_so_the_gate_closes() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    wait_for_state(&r.controller, "gated", |s| {
-        s.agents
-            .get("ag-certs")
-            .is_some_and(app_core::viewmodel::plan_approval_open)
-    });
-    blocking::<Session>(|d| {
-        r.controller
-            .request(method::SESSIONS_APPROVE_PLAN, json!({"id": "ag-certs"}), d)
-    })
-    .unwrap();
-    wait_for_state(&r.controller, "approved", |s| {
-        s.agents
-            .get("ag-certs")
-            .is_some_and(|a| !app_core::viewmodel::plan_approval_open(a))
-    });
 }
 
 fn program(
@@ -805,7 +513,7 @@ fn saving_settings_looks_for_the_programs_again_and_keeps_every_other_setting() 
     settings.claude_path = "~/tools/claude".into();
     blocking::<Settings>(|d| {
         r.controller
-            .request_admin(method::SETTINGS_SAVE, json!({"settings": settings}), d)
+            .request(method::SETTINGS_SAVE, json!({"settings": settings}), d)
     })
     .unwrap();
     wait_until("programs reloaded", || {
@@ -830,7 +538,7 @@ fn the_programs_of_a_host_are_saved_and_an_older_core_is_not_asked() {
     assert_eq!(app_core::forms::host_programs(&host, "", ""), None);
     host.claude_path = Some(String::new());
     let params = app_core::forms::host_programs(&host, " ~/bin/claude ", "").unwrap();
-    blocking::<Host>(|d| r.controller.request_admin(method::HOSTS_ADD, params, d)).unwrap();
+    blocking::<Host>(|d| r.controller.request(method::HOSTS_ADD, params, d)).unwrap();
     let saved = |h: &&Host| h.name == host.name;
     let hosts = r.core.data().hosts.clone();
     let hosts: Vec<&Host> = hosts.iter().filter(saved).collect();
@@ -846,7 +554,7 @@ fn a_path_core_refuses_comes_back_as_its_own_words() {
     settings.codex_path = "codex".into();
     let err = blocking::<Settings>(|d| {
         r.controller
-            .request_admin(method::SETTINGS_SAVE, json!({"settings": settings}), d)
+            .request(method::SETTINGS_SAVE, json!({"settings": settings}), d)
     })
     .unwrap_err();
     assert!(matches!(&err, RpcError::Rpc { code, .. } if *code == error_code::INVALID_PARAMS));
@@ -914,108 +622,6 @@ fn a_core_without_workspace_suggest_answers_method_not_found() {
 }
 
 #[test]
-fn allowing_a_folder_sends_open_folder_and_the_agent_lists_it_afterwards() {
-    let mut data = sample_data();
-    data.approvals[0].folder = Some(ApprovalFolder {
-        path: "/home/dev/code/infra".into(),
-        name: "infra".into(),
-        shown_path: "/home/dev/code/infra".into(),
-        access: "Full access.".into(),
-        about: None,
-        is_repo: true,
-        dirty: false,
-        other_agents: vec![],
-        only_whole_folder: false,
-        no_dialog: false,
-    });
-    let r = rig(data);
-    start_and_load(&r);
-    blocking::<Approval>(|d| {
-        r.controller.decide_approval_opening(
-            "appr-1",
-            ApprovalDecision::Session,
-            AnsweredFrom::App,
-            None,
-            true,
-            d,
-        )
-    })
-    .unwrap();
-    let sent = r.core.last_params("approvals.decide").unwrap();
-    assert_eq!(sent["decision"], "session");
-    assert_eq!(sent["open_folder"], true);
-    wait_for_state(&r.controller, "folder listed", |s| {
-        s.agents["ag-docdb"].extra_folders == vec!["/home/dev/code/infra".to_string()]
-    });
-}
-
-#[test]
-fn the_folder_of_an_approval_arrives_with_everything_the_owner_must_read() {
-    let mut data = sample_data();
-    add_special_folder_approval(&mut data, "whole");
-    let r = rig(data);
-    start_and_load(&r);
-    let state = r.controller.snapshot();
-    let folder = state
-        .approvals
-        .iter()
-        .find(|a| a.id == "appr-folder")
-        .and_then(|a| a.folder.clone())
-        .expect("folder");
-    assert!(folder.only_whole_folder);
-    assert!(!folder.access.is_empty());
-    assert!(!state.answerable_once("appr-folder"));
-
-    let mut data = sample_data();
-    add_special_folder_approval(&mut data, "agents");
-    let r = rig(data);
-    start_and_load(&r);
-    let state = r.controller.snapshot();
-    let folder = state
-        .approvals
-        .iter()
-        .find(|a| a.id == "appr-folder")
-        .and_then(|a| a.folder.clone())
-        .unwrap();
-    assert!(folder.other_agents.len() > 1, "{folder:?}");
-    assert!(!state.agents["ag-flaky"].other_agents.is_empty());
-}
-
-#[test]
-fn the_home_folder_says_what_it_is() {
-    let mut data = sample_data();
-    add_special_folder_approval(&mut data, "home");
-    let r = rig(data);
-    start_and_load(&r);
-    let state = r.controller.snapshot();
-    let folder = state
-        .approvals
-        .iter()
-        .find(|a| a.id == "appr-folder")
-        .and_then(|a| a.folder.clone())
-        .unwrap();
-    assert!(folder.about.is_some());
-    assert!(state.answerable_once("appr-folder"));
-}
-
-#[test]
-fn every_other_decision_sends_no_open_folder() {
-    let r = rig(sample_data());
-    start_and_load(&r);
-    blocking::<Approval>(|d| {
-        r.controller
-            .decide_approval("appr-1", ApprovalDecision::Once, AnsweredFrom::App, None, d)
-    })
-    .unwrap();
-    assert!(r
-        .core
-        .last_params("approvals.decide")
-        .unwrap()
-        .get("open_folder")
-        .is_none());
-}
-
-#[test]
 fn the_suggestion_setting_is_kept_when_settings_are_saved() {
     let r = rig(sample_data());
     start_and_load(&r);
@@ -1024,28 +630,101 @@ fn the_suggestion_setting_is_kept_when_settings_are_saved() {
     settings.suggest_workspace = false;
     blocking::<Settings>(|d| {
         r.controller
-            .request_admin(method::SETTINGS_SAVE, json!({"settings": settings}), d)
+            .request(method::SETTINGS_SAVE, json!({"settings": settings}), d)
     })
     .unwrap();
     assert!(!r.core.data().settings.suggest_workspace);
 }
 
 #[test]
-fn extra_folders_reach_core_when_an_agent_is_created() {
-    let r = rig(FakeData::default());
+fn dismiss_all_sends_exactly_the_shown_ids() {
+    let r = rig(sample_data());
     start_and_load(&r);
-    let form = app_core::forms::NewAgentForm {
-        repo_path: "/home/dev/billing".into(),
-        extra_folders: vec!["/home/dev/docs".into()],
-        ..app_core::forms::NewAgentForm::new(&Settings::default())
+    let state = r.controller.snapshot();
+    let filter = InboxFilter {
+        source: Some(SourceKind::Github),
+        show_dismissed: true,
+        ..InboxFilter::default()
     };
-    let created = blocking::<Session>(|done| {
-        r.controller.request(
-            method::SESSIONS_CREATE,
-            serde_json::to_value(form.to_request().unwrap()).unwrap(),
-            done,
-        )
+    let shown = filter_inbox(&state.inbox, &filter, "");
+    assert!(shown.iter().any(|i| i.dismissed), "one of them is already");
+    let ids = dismissable_ids(&shown);
+    assert_eq!(ids, ["item-gh-218", "item-gh-240"]);
+
+    // It arrives while the question is open.
+    let mut late = shown[0].clone();
+    late.id = "item-gh-late".into();
+    late.dismissed = false;
+    r.core.data().inbox.push(late);
+    let answer = blocking::<Value>(|d| {
+        r.controller
+            .request(method::INBOX_DISMISS_MANY, json!({"ids": ids}), d)
     })
     .unwrap();
-    assert_eq!(created.extra_folders, vec!["/home/dev/docs".to_string()]);
+
+    assert_eq!(answer, json!({"dismissed": 2}));
+    let sent = r.core.last_params("inbox.dismiss_many").unwrap();
+    assert_eq!(sent, json!({"ids": ["item-gh-218", "item-gh-240"]}));
+    wait_for_state(&r.controller, "dismissed, the late one not", |s| {
+        let dismissed = |id: &str| s.inbox.iter().find(|i| i.id == id).map(|i| i.dismissed);
+        dismissed("item-gh-240") == Some(true) && dismissed("item-gh-late") == Some(false)
+    });
+}
+
+#[test]
+fn a_changed_slack_setting_is_followed_by_the_inbox_at_once() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    let listed = |s: &AppState| s.inbox.iter().any(|i| i.id == "item-sl-1");
+    assert!(listed(&r.controller.snapshot()));
+    let mut settings = r.controller.snapshot().settings.unwrap();
+    settings.slack_saved = false;
+    blocking::<Settings>(|d| {
+        r.controller
+            .request(method::SETTINGS_SAVE, json!({"settings": settings}), d)
+    })
+    .unwrap();
+    wait_for_state(&r.controller, "saved item gone", |s| !listed(s));
+}
+
+fn credential(name: &str) -> Credential {
+    Credential {
+        name: name.into(),
+        kind: "secret_service".into(),
+        reference: name.into(),
+        ttl_seconds: 900,
+        env_var: Some("DEPLOY_TOKEN".into()),
+        aws_source_profile: None,
+        aws_region: None,
+    }
+}
+
+#[test]
+fn a_saved_credential_sends_its_value_once_and_never_keeps_it() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    let secret = "value-1234567890-do-not-print";
+    blocking::<Credential>(|d| {
+        r.controller
+            .save_credential(&credential("deploy"), Some(Secret::new(secret)), d)
+    })
+    .unwrap();
+    let sent = r.core.last_params("credentials.save").unwrap();
+    assert_eq!(sent["secret"], secret);
+    assert_eq!(sent["binding"]["kind"], "secret_service");
+    assert_eq!(sent["binding"]["env_var"], "DEPLOY_TOKEN");
+    assert!(sent["binding"].get("visibility").is_none());
+    assert!(sent.get("admin_token").is_none());
+    let state = r.controller.snapshot();
+    assert!(state.credentials.iter().any(|c| c.name == "deploy"));
+    assert!(!format!("{state:?}").contains(secret));
+
+    // Nothing typed: the secret already in the store is left alone.
+    blocking::<Credential>(|d| {
+        r.controller
+            .save_credential(&credential("deploy"), Some(Secret::new("")), d)
+    })
+    .unwrap();
+    let sent = r.core.last_params("credentials.save").unwrap();
+    assert!(sent.get("secret").is_none());
 }

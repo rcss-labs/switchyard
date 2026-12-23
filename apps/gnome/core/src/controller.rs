@@ -1,17 +1,16 @@
-//! Owns the connection and the state. Loads everything when the connection is ready, applies pushed
-//! events, and wraps the admin unlock so a screen can just say "this call needs admin".
+//! Owns the connection and the state. Loads everything when the connection is ready and applies pushed
+//! events.
 //!
 //! Callbacks and the listener run on the connection thread. The GTK app hops them onto the main loop.
 
 use crate::api_types::{
-    AdminUnlock, FinishResult, ToolFile, ToolFileContent, UsageHistory, CONNECTOR_NAMES,
+    Credential, FinishResult, ToolFile, ToolFileContent, UsageHistory, CONNECTOR_NAMES,
 };
 use crate::client::{Client, ClientConfig, ClientEvent};
 use crate::error::{RpcError, RpcResult};
 use crate::secret::Secret;
 use crate::state::{AppState, Area, Connection, Connectors, Notice, Programs, Remote};
 use crate::updates;
-use chrono::{DateTime, Duration, Utc};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use std::sync::{Arc, Mutex, Weak};
@@ -83,45 +82,10 @@ fn new_client_id() -> String {
 
 pub type Listener = Arc<dyn Fn(Change) + Send + Sync>;
 
-/// Asks the person to confirm it is them before admin changes (polkit `auth_self` on GNOME).
-/// How to answer the question about a repository's own Claude hooks when starting an agent again.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RetryChoice {
-    Plain,
-    /// Allow the repository's hooks and MCP servers to run outside the policy.
-    Trust,
-    /// Start without the repository's Claude settings, CLAUDE.md and skills.
-    Isolate,
-}
-
-pub trait AdminGate: Send + Sync {
-    fn authenticate(&self, done: Box<dyn FnOnce(Result<(), String>) + Send>);
-}
-
-type TokenWaiter = Box<dyn FnOnce(RpcResult<String>) + Send>;
-
-#[derive(Default)]
-struct AdminCache {
-    token: Option<(String, DateTime<Utc>)>,
-    unlocking: bool,
-    waiters: Vec<TokenWaiter>,
-}
-
-impl AdminCache {
-    fn valid_token(&self) -> Option<String> {
-        self.token
-            .as_ref()
-            .filter(|(_, expires)| *expires > Utc::now() + Duration::seconds(10))
-            .map(|(t, _)| t.clone())
-    }
-}
-
 struct Inner {
     client: Client,
     state: Mutex<AppState>,
     listener: Mutex<Option<Listener>>,
-    admin: Mutex<AdminCache>,
-    gate: Mutex<Option<Arc<dyn AdminGate>>>,
     /// Names this app to Core as a host of agent terminals.
     client_id: String,
     on_screen: Mutex<Option<String>>,
@@ -145,8 +109,6 @@ impl Controller {
                 client: Client::new(config, handler),
                 state: Mutex::new(AppState::default()),
                 listener: Mutex::new(None),
-                admin: Mutex::new(AdminCache::default()),
-                gate: Mutex::new(None),
                 client_id: new_client_id(),
                 on_screen: Mutex::new(None),
             }
@@ -238,10 +200,6 @@ impl Controller {
         *self.inner.listener.lock().unwrap() = Some(listener);
     }
 
-    pub fn set_admin_gate(&self, gate: Arc<dyn AdminGate>) {
-        *self.inner.gate.lock().unwrap() = Some(gate);
-    }
-
     pub fn start(&self) {
         self.inner.client.start();
     }
@@ -256,11 +214,6 @@ impl Controller {
 
     pub fn snapshot(&self) -> AppState {
         self.inner.state.lock().unwrap().clone()
-    }
-
-    /// True while a fresh admin token is cached, so the UI can show "unlocked".
-    pub fn admin_unlocked(&self) -> bool {
-        self.inner.admin.lock().unwrap().valid_token().is_some()
     }
 
     fn emit(&self, change: Change) {
@@ -478,7 +431,7 @@ impl Controller {
             .call_typed(method::TOOL_FILES_READ, json!({"id": id}), done);
     }
 
-    /// Saves a file of the AI tools. Needs the admin unlock; `revision` is the one that was read (None
+    /// Saves a file of the AI tools. `revision` is the one that was read (None
     /// for a file that did not exist). On success the list is read again, so sizes and dates are current.
     pub fn save_tool_file(
         &self,
@@ -488,7 +441,7 @@ impl Controller {
         done: impl FnOnce(RpcResult<ToolFileContent>) + Send + 'static,
     ) {
         let this = self.clone();
-        self.request_admin::<ToolFileContent>(
+        self.request::<ToolFileContent>(
             method::TOOL_FILES_SAVE,
             json!({"id": id, "content": content, "revision": revision}),
             move |result| {
@@ -668,12 +621,6 @@ impl Controller {
                 s.loaded_once = true;
             },
         );
-        self.load(
-            method::APPROVALS_LIST,
-            json!({}),
-            Area::Approvals,
-            |s, v: Vec<Approval>| s.approvals = v,
-        );
         self.load_inbox();
         self.load(
             method::HOSTS_LIST,
@@ -704,12 +651,6 @@ impl Controller {
             },
         );
         self.load(
-            method::POLICIES_LIST,
-            json!({}),
-            Area::Policies,
-            |s, v: Vec<PolicyProfile>| s.policies = v,
-        );
-        self.load(
             method::REPOS_LIST,
             json!({}),
             Area::Repos,
@@ -719,7 +660,7 @@ impl Controller {
             method::CREDENTIALS_LIST,
             json!({}),
             Area::Credentials,
-            |s, v: Vec<CredentialBinding>| s.credentials = v,
+            |s, v: Vec<Credential>| s.credentials = v,
         );
         self.load_connectors();
         self.load_usage();
@@ -767,7 +708,7 @@ impl Controller {
 
     // ----- calls -----
 
-    /// A call that needs no admin token. On success the local state is updated before `done` runs.
+    /// A call to Core. On success the local state is updated before `done` runs.
     pub fn request<T: DeserializeOwned + Send + 'static>(
         &self,
         method: &str,
@@ -784,6 +725,10 @@ impl Controller {
         self.inner.client.call(method, params, move |result| {
             if let Ok(value) = &result {
                 this.apply_result(&method_name, key.as_deref(), value);
+                // The Slack settings decide what Core lists.
+                if method_name == method::SETTINGS_SAVE {
+                    this.load_inbox();
+                }
             }
             done(result.and_then(|v| {
                 serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()))
@@ -791,109 +736,12 @@ impl Controller {
         });
     }
 
-    /// A call that needs an admin token: unlocks first if needed, retries once if Core says the token
-    /// went stale.
-    pub fn request_admin<T: DeserializeOwned + Send + 'static>(
-        &self,
-        method: &str,
-        params: Value,
-        done: impl FnOnce(RpcResult<T>) + Send + 'static,
-    ) {
-        self.admin_attempt(method.to_string(), params, true, Box::new(done));
-    }
-
-    fn admin_attempt<T: DeserializeOwned + Send + 'static>(
-        &self,
-        method: String,
-        params: Value,
-        may_retry: bool,
-        done: Box<dyn FnOnce(RpcResult<T>) + Send>,
-    ) {
-        let this = self.clone();
-        self.with_admin_token(move |token| {
-            let token = match token {
-                Ok(token) => token,
-                Err(e) => return done(Err(e)),
-            };
-            let mut with_token = params.clone();
-            if let Some(object) = with_token.as_object_mut() {
-                object.insert("admin_token".into(), Value::String(token));
-            }
-            let retry = this.clone();
-            this.request::<Value>(&method.clone(), with_token, move |result| match result {
-                Err(e) if e.is_admin_required() && may_retry => {
-                    retry.inner.admin.lock().unwrap().token = None;
-                    retry.admin_attempt(method, params, false, done);
-                }
-                other => done(other.and_then(|v| {
-                    serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()))
-                })),
-            });
-        });
-    }
-
-    /// Delivers a valid admin token, asking for confirmation first when none is cached.
-    pub fn with_admin_token(&self, done: impl FnOnce(RpcResult<String>) + Send + 'static) {
-        {
-            let mut cache = self.inner.admin.lock().unwrap();
-            if let Some(token) = cache.valid_token() {
-                drop(cache);
-                return done(Ok(token));
-            }
-            cache.waiters.push(Box::new(done));
-            if cache.unlocking {
-                return;
-            }
-            cache.unlocking = true;
-        }
-        let gate = self.inner.gate.lock().unwrap().clone();
-        let this = self.clone();
-        let after_auth = move |auth: Result<(), String>| match auth {
-            Err(message) => this.finish_unlock(Err(RpcError::Local(message))),
-            Ok(()) => {
-                let finisher = this.clone();
-                this.inner.client.call_typed(
-                    method::ADMIN_UNLOCK,
-                    json!({}),
-                    move |r: RpcResult<AdminUnlock>| {
-                        finisher.finish_unlock(r.map(|u| (u.admin_token, u.expires_at)));
-                    },
-                );
-            }
-        };
-        match gate {
-            Some(gate) => gate.authenticate(Box::new(after_auth)),
-            None => after_auth(Ok(())),
-        }
-    }
-
-    fn finish_unlock(&self, result: RpcResult<(String, DateTime<Utc>)>) {
-        let waiters = {
-            let mut cache = self.inner.admin.lock().unwrap();
-            cache.unlocking = false;
-            if let Ok((token, expires)) = &result {
-                cache.token = Some((token.clone(), *expires));
-            }
-            std::mem::take(&mut cache.waiters)
-        };
-        self.emit(Change::State);
-        for waiter in waiters {
-            waiter(result.clone().map(|(token, _)| token));
-        }
-    }
-
     /// Keeps the local lists in step with what Core just confirmed, without waiting for an event.
     fn apply_result(&self, method_name: &str, key: Option<&str>, value: &Value) {
         use method::*;
         let decode = |v: &Value| v.clone();
         self.update(|s| match method_name {
-            SESSIONS_APPROVE_PLAN
-            | SESSIONS_REQUEST_PLAN_CHANGES
-            | SESSIONS_RETRY
-            | SESSIONS_GRADUATE
-            | SESSIONS_LINK_SOURCE
-            | SESSIONS_SET_OVERRIDES
-            | SESSIONS_CREATE => {
+            SESSIONS_RETRY | SESSIONS_GRADUATE | SESSIONS_LINK_SOURCE | SESSIONS_CREATE => {
                 if let Ok(session) = serde_json::from_value::<Session>(decode(value)) {
                     s.agents.insert(session.id.clone(), session);
                 }
@@ -915,13 +763,6 @@ impl Controller {
                     for id in &result.removed {
                         s.agents.remove(id);
                     }
-                    s.approvals
-                        .retain(|a| !result.removed.contains(&a.session_id));
-                }
-            }
-            APPROVALS_DECIDE => {
-                if let Ok(a) = serde_json::from_value::<Approval>(decode(value)) {
-                    s.upsert_approval(a);
                 }
             }
             INBOX_MARK_SEEN | INBOX_DISMISS => {
@@ -934,20 +775,8 @@ impl Controller {
             SETTINGS_SAVE => {
                 let _ = apply_settings(s, decode(value));
             }
-            POLICIES_SAVE => {
-                if let Ok(p) = serde_json::from_value::<PolicyProfile>(decode(value)) {
-                    s.policies.retain(|x| x.name != p.name);
-                    s.policies.push(p);
-                    s.policies.sort_by(|a, b| a.name.cmp(&b.name));
-                }
-            }
-            POLICIES_DELETE => {
-                if let Some(name) = key {
-                    s.policies.retain(|p| p.name != name);
-                }
-            }
             CREDENTIALS_SAVE => {
-                if let Ok(b) = serde_json::from_value::<CredentialBinding>(decode(value)) {
+                if let Ok(b) = serde_json::from_value::<Credential>(decode(value)) {
                     s.credentials.retain(|x| x.name != b.name);
                     s.credentials.push(b);
                     s.credentials.sort_by(|a, b| a.name.cmp(&b.name));
@@ -1002,21 +831,6 @@ impl Controller {
 
     // ----- typed helpers used by several screens -----
 
-    /// What the sandbox cannot cover for this agent (and host), one short sentence each. A Core that
-    /// predates the method, or any failure, gives an empty list: the note is simply not shown.
-    pub fn known_gaps(
-        &self,
-        agent: AgentKind,
-        host: Option<&str>,
-        done: impl FnOnce(Vec<String>) + Send + 'static,
-    ) {
-        self.inner.client.call_typed(
-            "policies.known_gaps",
-            json!({"agent": agent, "host": host}),
-            move |result: RpcResult<Vec<String>>| done(result.unwrap_or_default()),
-        );
-    }
-
     /// Which repository a new agent needs. The caller treats -32601 (an older Core) and any other
     /// failure as "no suggestion", never as an error to show.
     pub fn suggest_workspace(
@@ -1039,59 +853,24 @@ impl Controller {
         self.request(method::WORKSPACE_SUGGEST, params, done);
     }
 
-    /// Starts a stopped agent again. `RetryChoice` answers the repository-hooks question when asked.
-    pub fn retry_agent(
-        &self,
-        id: &str,
-        choice: RetryChoice,
-        done: impl FnOnce(RpcResult<Session>) + Send + 'static,
-    ) {
-        let mut params = json!({"id": id});
-        match choice {
-            RetryChoice::Plain => {}
-            RetryChoice::Trust => params["trust_project_hooks"] = json!(true),
-            RetryChoice::Isolate => params["isolate_project"] = json!(true),
-        }
-        self.request(method::SESSIONS_RETRY, params, done);
+    /// Starts a stopped agent again.
+    pub fn retry_agent(&self, id: &str, done: impl FnOnce(RpcResult<Session>) + Send + 'static) {
+        self.request(method::SESSIONS_RETRY, json!({"id": id}), done);
     }
 
-    pub fn decide_approval(
+    /// `credentials.save`. `credential` is already checked (`forms::credential_to_save`). The value goes
+    /// into the request only, and only when one was typed: it is not kept, logged or echoed anywhere.
+    pub fn save_credential(
         &self,
-        approval_id: &str,
-        decision: ApprovalDecision,
-        answered_from: AnsweredFrom,
-        note: Option<String>,
-        done: impl FnOnce(RpcResult<Approval>) + Send + 'static,
+        credential: &Credential,
+        secret: Option<Secret>,
+        done: impl FnOnce(RpcResult<Credential>) + Send + 'static,
     ) {
-        self.decide_approval_opening(approval_id, decision, answered_from, note, false, done);
-    }
-
-    /// `open_folder` opens the approval's folder for the rest of the session. It is only sent when
-    /// true, so a Core that predates it, and every other decision, see exactly what they always saw.
-    pub fn decide_approval_opening(
-        &self,
-        approval_id: &str,
-        decision: ApprovalDecision,
-        answered_from: AnsweredFrom,
-        note: Option<String>,
-        open_folder: bool,
-        done: impl FnOnce(RpcResult<Approval>) + Send + 'static,
-    ) {
-        let mut params = json!({
-            "id": approval_id,
-            "decision": decision,
-            "answered_from": answered_from,
-            "note": note,
-        });
-        if open_folder {
-            params["open_folder"] = json!(true);
+        let mut params = json!({"binding": credential});
+        if let Some(secret) = secret.filter(|s| !s.is_empty()) {
+            params["secret"] = json!(secret.expose());
         }
-        // "Always" changes the policy, so it needs the admin token (design 8.3).
-        if decision == ApprovalDecision::Always {
-            self.request_admin(method::APPROVALS_DECIDE, params, done);
-        } else {
-            self.request(method::APPROVALS_DECIDE, params, done);
-        }
+        self.request(method::CREDENTIALS_SAVE, params, done);
     }
 
     /// Stores a connector token in Core. The token goes into the request body only; it is not kept,
@@ -1111,7 +890,7 @@ impl Controller {
         let this = self.clone();
         let params = json!({"name": name, "token": token.expose()});
         drop(token);
-        self.request_admin::<Value>("connectors.set_token", params, move |result| {
+        self.request::<Value>("connectors.set_token", params, move |result| {
             if result.is_ok() {
                 this.load_connectors();
             }

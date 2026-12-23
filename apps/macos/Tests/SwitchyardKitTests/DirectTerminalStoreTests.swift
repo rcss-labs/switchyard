@@ -41,7 +41,7 @@ import FakeCoreKit
         }
         defer { core.stop() }
         let client = CoreClient(socketPath: core.socketPath, policy: fastPolicy)
-        let store = AppStore(client: client, authenticator: CountingAuthenticator(), notifier: RecordingNotifier(), terminalClientId: "mac-1")
+        let store = AppStore(client: client, notifier: RecordingNotifier(), terminalClientId: "mac-1")
         store.start(); defer { store.stop() }
         #expect(await waitUntil { store.hasLoaded })
         #expect(store.directTerminal)

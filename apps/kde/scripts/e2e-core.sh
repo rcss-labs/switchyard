@@ -2,7 +2,7 @@
 # Runs the KDE app against the REAL switchyard-core, not the fake one: builds Core and yard (Rust, in a container),
 # starts Core (direct terminal on) with a temporary HOME, data dir and socket and scripts/fake-agent.sh as the agent, then
 # runs tests/tst_e2e_direct.cpp in the app's build container: agents start in real Konsole parts through the real
-# `yard run`, typing, approvals, the diff, quit and reopen, an app crash, a killed Core. Nothing touches your real HOME,
+# `yard run`, typing, the diff, quit and reopen, an app crash, a killed Core. Nothing touches your real HOME,
 # keychain or agents.
 #
 # usage: apps/kde/scripts/e2e-core.sh [--skip-core-build]     (needs docker)

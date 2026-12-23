@@ -1,10 +1,8 @@
-# Builds and install-tests all five release packages after every merge, so a broken one is found
-# before release day. release.yml does the same again and publishes nothing if it fails.
+# Builds and install-tests all five release packages, only when the owner starts it: release.yml does
+# the same and publishes nothing if it fails, and one of them would be built twice for the same files.
 name: packages
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 permissions:

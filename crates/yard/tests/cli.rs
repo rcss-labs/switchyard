@@ -6,14 +6,12 @@ use std::os::unix::net::UnixListener;
 use std::path::PathBuf;
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How the fake Core answers one request.
 enum Reply {
     Result(Value),
     Error(i64, &'static str),
-    Raw(&'static str),
-    Silent,
 }
 
 struct FakeCore {
@@ -47,11 +45,6 @@ fn fake_core(handler: impl Fn(&Value) -> Reply + Send + Sync + 'static) -> FakeC
                     let out = match handler(&req) {
                         Reply::Result(r) => json!({"jsonrpc": "2.0", "id": req["id"], "result": r}).to_string(),
                         Reply::Error(c, m) => json!({"jsonrpc": "2.0", "id": req["id"], "error": {"code": c, "message": m}}).to_string(),
-                        Reply::Raw(s) => s.to_string(),
-                        Reply::Silent => {
-                            std::thread::sleep(Duration::from_secs(30));
-                            return;
-                        }
                     };
                     let _ = writeln!(writer, "{out}");
                 }
@@ -92,208 +85,6 @@ fn stdout_json(out: &Output) -> Value {
             String::from_utf8_lossy(&out.stdout)
         )
     })
-}
-
-fn decision(out: &Output) -> String {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "hook check must exit 0; stderr: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let v = stdout_json(out);
-    assert_eq!(v["hookSpecificOutput"]["hookEventName"], "PreToolUse");
-    v["hookSpecificOutput"]["permissionDecision"]
-        .as_str()
-        .unwrap()
-        .to_string()
-}
-
-const HOOK_STDIN: &str = r#"{"session_id":"claude-own-id","hook_event_name":"PreToolUse","cwd":"/work","tool_name":"Bash","tool_input":{"command":"ls"},"tool_use_id":"t1"}"#;
-
-fn verdict(mode: &str) -> Reply {
-    Reply::Result(json!({"mode": mode, "capability": "local_commands", "reason": "r"}))
-}
-
-#[test]
-fn hook_check_maps_each_verdict_and_sends_the_right_request() {
-    for (mode, want) in [("allow", "allow"), ("ask", "ask"), ("block", "deny")] {
-        let core = fake_core(move |_| verdict(mode));
-        let out = yard(
-            &core.socket,
-            &["hook", "check", "--session", "sy-1"],
-            HOOK_STDIN,
-            &[],
-        );
-        assert_eq!(decision(&out), want);
-        let req = core.requests.lock().unwrap()[0].clone();
-        assert_eq!(req["method"], "hook.check");
-        assert_eq!(
-            req["params"],
-            json!({"session_id": "sy-1", "tool_name": "Bash", "tool_input": {"command": "ls"}, "cwd": "/work"}),
-            "Switchyard's session id is used, not the CLI's"
-        );
-        // stdout is exactly one JSON line.
-        assert_eq!(String::from_utf8_lossy(&out.stdout).lines().count(), 1);
-    }
-}
-
-#[test]
-fn codex_hook_check_allows_silently_denies_asks_and_exits_2_on_every_error() {
-    for (mode, silent, wants) in [
-        ("allow", true, ""),
-        ("ask", false, "retry"),
-        ("block", false, "nope"),
-    ] {
-        let core = fake_core(move |_| {
-            Reply::Result(json!({"mode": mode, "capability": "local_commands", "reason": "nope"}))
-        });
-        let out = yard(
-            &core.socket,
-            &["hook", "check", "--agent", "codex", "--session", "s"],
-            HOOK_STDIN,
-            &[],
-        );
-        assert_eq!(out.status.code(), Some(0), "{mode}");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(stdout.trim().is_empty(), silent, "{mode}: {stdout}");
-        if !silent {
-            let v: Value = serde_json::from_str(stdout.trim()).unwrap();
-            assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
-            assert!(v["hookSpecificOutput"]["permissionDecisionReason"]
-                .as_str()
-                .unwrap()
-                .contains(wants));
-        }
-    }
-    // Unreachable Core, bad stdin and a missing session all exit 2 with nothing on stdout.
-    let gone = PathBuf::from("/tmp/yd-no-such-socket");
-    let cases: [(&PathBuf, &[&str], &str); 3] = [
-        (
-            &gone,
-            &["hook", "check", "--agent", "codex", "--session", "s"],
-            HOOK_STDIN,
-        ),
-        (
-            &gone,
-            &["hook", "check", "--agent", "codex", "--session", "s"],
-            "not json",
-        ),
-        (&gone, &["hook", "check", "--agent", "codex"], HOOK_STDIN),
-    ];
-    for (socket, args, stdin) in cases {
-        let out = yard(socket, args, stdin, &[]);
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert!(out.stdout.is_empty());
-    }
-}
-
-#[test]
-fn hook_check_takes_the_session_from_the_environment() {
-    let core = fake_core(|_| verdict("allow"));
-    let out = yard(
-        &core.socket,
-        &["hook", "check"],
-        HOOK_STDIN,
-        &[("SWITCHYARD_SESSION_ID", "from-env")],
-    );
-    assert_eq!(decision(&out), "allow");
-    assert_eq!(
-        core.requests.lock().unwrap()[0]["params"]["session_id"],
-        "from-env"
-    );
-    let out = yard(
-        &core.socket,
-        &["hook", "check", "--session", "flag"],
-        HOOK_STDIN,
-        &[("SWITCHYARD_SESSION_ID", "from-env")],
-    );
-    assert_eq!(decision(&out), "allow");
-    assert_eq!(
-        core.requests.lock().unwrap()[1]["params"]["session_id"],
-        "flag"
-    );
-}
-
-#[test]
-fn hook_check_denies_without_a_session() {
-    let core = fake_core(|_| verdict("allow"));
-    let out = yard(&core.socket, &["hook", "check"], HOOK_STDIN, &[]);
-    assert_eq!(decision(&out), "deny");
-    assert!(core.requests.lock().unwrap().is_empty());
-}
-
-#[test]
-fn hook_check_denies_when_core_is_unreachable() {
-    let out = yard(
-        &PathBuf::from("/tmp/sy-no-such-socket"),
-        &["hook", "check", "--session", "s"],
-        HOOK_STDIN,
-        &[],
-    );
-    assert_eq!(decision(&out), "deny");
-}
-
-#[test]
-fn hook_check_denies_when_core_times_out() {
-    let core = fake_core(|_| Reply::Silent);
-    let started = Instant::now();
-    let out = yard(
-        &core.socket,
-        &["hook", "check", "--session", "s", "--timeout-secs", "1"],
-        HOOK_STDIN,
-        &[],
-    );
-    assert_eq!(decision(&out), "deny");
-    assert!(
-        started.elapsed() < Duration::from_secs(4),
-        "took {:?}",
-        started.elapsed()
-    );
-}
-
-#[test]
-fn hook_check_denies_garbage_from_core() {
-    let garbage: Vec<Reply> = vec![
-        Reply::Raw("not json at all"),
-        Reply::Raw("[]"),
-        Reply::Raw(r#"{"jsonrpc":"2.0","id":1}"#),
-        Reply::Raw(
-            r#"{"jsonrpc":"2.0","id":99,"result":{"mode":"allow","capability":"aws_read","reason":"x"}}"#,
-        ),
-        Reply::Result(json!({"mode": "yes", "capability": "aws_read", "reason": "x"})),
-        Reply::Result(json!({"mode": "allow"})),
-        Reply::Result(json!("allow")),
-        Reply::Result(json!(null)),
-        Reply::Error(-32603, "not integrated: hook.check"),
-        Reply::Raw(""),
-    ];
-    for reply in garbage {
-        let reply = Mutex::new(Some(reply));
-        let core = fake_core(move |_| reply.lock().unwrap().take().unwrap_or(Reply::Raw("x")));
-        let out = yard(
-            &core.socket,
-            &["hook", "check", "--session", "s"],
-            HOOK_STDIN,
-            &[],
-        );
-        assert_eq!(decision(&out), "deny");
-    }
-}
-
-#[test]
-fn hook_check_denies_bad_stdin_without_calling_core() {
-    let core = fake_core(|_| verdict("allow"));
-    for stdin in ["", "garbage", "[]", "{}", r#"{"tool_name":"Bash"}"#] {
-        let out = yard(
-            &core.socket,
-            &["hook", "check", "--session", "s"],
-            stdin,
-            &[],
-        );
-        assert_eq!(decision(&out), "deny", "stdin {stdin:?}");
-    }
-    assert!(core.requests.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -441,7 +232,7 @@ fn creds_git_relays_input_and_prints_core_output() {
 fn session_json() -> Value {
     json!({
         "id": "sy-1", "name": "fix thing", "agent": "claude", "host": "local", "workspace_kind": "scratch",
-        "path": "/p", "tmux_target": "t", "policy": "balanced", "state": "running",
+        "path": "/p", "tmux_target": "t", "state": "running",
         "created_at": "2026-01-01T00:00:00Z"
     })
 }
@@ -498,20 +289,8 @@ fn new_builds_the_create_request() {
     let out = yard(
         &core.socket,
         &[
-            "new",
-            "--name",
-            "n",
-            "--repo",
-            "/r",
-            "--branch",
-            "b",
-            "--agent",
-            "codex",
-            "--host",
-            "box",
-            "--prompt",
-            "hi",
-            "--no-plan-first",
+            "new", "--name", "n", "--repo", "/r", "--branch", "b", "--agent", "codex", "--host",
+            "box", "--prompt", "hi",
         ],
         "",
         &[],
@@ -530,7 +309,6 @@ fn new_builds_the_create_request() {
     assert_eq!(p["agent"], "codex");
     assert_eq!(p["host"], "box");
     assert_eq!(p["first_prompt"], "hi");
-    assert_eq!(p["plan_first"], false);
 
     yard(&core.socket, &["new"], "", &[]);
     assert_eq!(
@@ -551,49 +329,9 @@ fn new_builds_the_create_request() {
 }
 
 #[test]
-fn approve_and_deny_are_recorded_as_answered_from_the_terminal() {
-    let core = fake_core(|_| Reply::Result(json!({})));
-    yard(&core.socket, &["approve", "ap-1"], "", &[]);
-    yard(&core.socket, &["approve", "ap-2", "--for-session"], "", &[]);
-    yard(
-        &core.socket,
-        &["deny", "ap-3", "--note", "no thanks"],
-        "",
-        &[],
-    );
-    let reqs = core.requests.lock().unwrap().clone();
-    assert_eq!(
-        reqs[0]["params"],
-        json!({"id": "ap-1", "decision": "once", "answered_from": "terminal", "note": null, "admin_token": null})
-    );
-    assert_eq!(reqs[1]["params"]["decision"], "session");
-    assert_eq!(reqs[2]["params"]["decision"], "deny");
-    assert_eq!(reqs[2]["params"]["note"], "no thanks");
-}
-
-#[test]
-fn approve_always_needs_a_terminal() {
-    let core = fake_core(|_| Reply::Result(json!({})));
-    let out = yard(
-        &core.socket,
-        &["approve", "ap-1", "--always"],
-        "always\n",
-        &[],
-    );
-    assert_eq!(out.status.code(), Some(1));
-    assert!(
-        core.requests.lock().unwrap().is_empty(),
-        "no unlock and no decision without a tty"
-    );
-}
-
-#[test]
-fn host_add_unlocks_then_sends_the_token() {
-    let core = fake_core(|req| match req["method"].as_str().unwrap() {
-        "admin.unlock" => {
-            Reply::Result(json!({"admin_token": "tok", "expires_at": "2030-01-01T00:00:00Z"}))
-        }
-        _ => Reply::Result(json!({"name": "box", "ssh_target": "u@box", "status": "connecting"})),
+fn host_add_registers_the_host() {
+    let core = fake_core(|_| {
+        Reply::Result(json!({"name": "box", "ssh_target": "u@box", "status": "connecting"}))
     });
     let out = yard(
         &core.socket,
@@ -609,11 +347,10 @@ fn host_add_unlocks_then_sends_the_token() {
     );
     let reqs = core.requests.lock().unwrap().clone();
     assert_eq!(reqs[0]["method"], "hosts.list");
-    assert_eq!(reqs[1]["method"], "admin.unlock");
-    assert_eq!(reqs[2]["method"], "hosts.add");
+    assert_eq!(reqs[1]["method"], "hosts.add");
     assert_eq!(
-        reqs[2]["params"],
-        json!({"name": "box", "ssh_target": "u@box", "admin_token": "tok"})
+        reqs[1]["params"],
+        json!({"name": "box", "ssh_target": "u@box"})
     );
 }
 
@@ -635,14 +372,11 @@ fn every_command_has_help_text() {
         &["attach"],
         &["new"],
         &["list"],
-        &["approve"],
-        &["deny"],
         &["host"],
         &["host", "add"],
         &["host", "list"],
         &["host", "remove"],
         &["hook"],
-        &["hook", "check"],
         &["hook", "event"],
         &["creds"],
         &["creds", "aws"],
@@ -666,7 +400,6 @@ fn every_command_has_help_text() {
 #[test]
 fn connector_set_reads_the_token_from_stdin_and_never_from_argv() {
     let core = fake_core(|req| match req["method"].as_str().unwrap() {
-        "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
         "connectors.set_token" => Reply::Result(json!({})),
         _ => Reply::Error(-32603, "unexpected"),
     });
@@ -682,10 +415,10 @@ fn connector_set_reads_the_token_from_stdin_and_never_from_argv() {
         String::from_utf8_lossy(&out.stderr)
     );
     let requests = core.requests.lock().unwrap();
-    assert_eq!(requests[1]["method"], "connectors.set_token");
+    assert_eq!(requests[0]["method"], "connectors.set_token");
     assert_eq!(
-        requests[1]["params"],
-        json!({"name": "github", "token": "ghp_secretvalue", "admin_token": "adm"})
+        requests[0]["params"],
+        json!({"name": "github", "token": "ghp_secretvalue"})
     );
     assert!(!String::from_utf8_lossy(&out.stdout).contains("ghp_secretvalue"));
     assert!(!String::from_utf8_lossy(&out.stderr).contains("ghp_secretvalue"));
@@ -777,7 +510,6 @@ fn host_add(core: &FakeCore, fake: &FakeSsh, args: &[&str]) -> Output {
 
 fn host_core() -> FakeCore {
     fake_core(|req| match req["method"].as_str().unwrap() {
-        "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
         "hosts.list" => Reply::Result(json!([])),
         "hosts.add" => {
             Reply::Result(json!({"name": "dev", "ssh_target": "me@dev", "status": "connecting"}))
@@ -790,7 +522,6 @@ fn host_core() -> FakeCore {
 fn host_core_knowing(target: &'static str, add: Reply) -> FakeCore {
     let add = std::sync::Mutex::new(Some(add));
     fake_core(move |req| match req["method"].as_str().unwrap() {
-        "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
         "hosts.list" => {
             Reply::Result(json!([{"name": "dev", "ssh_target": target, "status": "needs_update"}]))
         }
@@ -840,8 +571,8 @@ fn host_add_installs_the_runner_with_strict_ssh_then_registers_the_host() {
         .collect();
     assert_eq!(
         methods,
-        ["hosts.list", "admin.unlock", "hosts.add"],
-        "asks first, registers only after the install"
+        ["hosts.list", "hosts.add"],
+        "registers only after the install"
     );
 }
 
@@ -909,7 +640,6 @@ fn host_set_sends_only_the_named_programs_and_notices_a_core_that_ignores_them()
     for core_knows in [true, false] {
         let core = fake_core(move |req| match req["method"].as_str().unwrap() {
             "hosts.list" => Reply::Result(json!([{"name": "dev", "ssh_target": "me@dev"}])),
-            "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
             "hosts.add" => {
                 let mut host = json!({"name": "dev", "ssh_target": "me@dev"});
                 if core_knows {
@@ -927,8 +657,7 @@ fn host_set_sends_only_the_named_programs_and_notices_a_core_that_ignores_them()
         let sent = core.requests.lock().unwrap().last().unwrap()["params"].clone();
         assert_eq!(
             sent,
-            json!({"name": "dev", "ssh_target": "me@dev", "admin_token": "adm",
-                   "claude_path": "~/bin/claude"})
+            json!({"name": "dev", "ssh_target": "me@dev", "claude_path": "~/bin/claude"})
         );
         let unknown = yard(&core.socket, &["host", "set", "x", "--codex", ""], "", &[]);
         assert!(!unknown.status.success());
@@ -942,7 +671,6 @@ fn host_remove_drops_the_agents_only_when_asked_to() {
     let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let log = seen.clone();
     let core = fake_core(move |req| match req["method"].as_str().unwrap() {
-        "admin.unlock" => Reply::Result(json!({"admin_token": "adm"})),
         "hosts.remove" => {
             log.lock().unwrap().push(req["params"].clone());
             Reply::Result(json!({}))
@@ -1001,312 +729,6 @@ fn plugins_and_skills_list_filter_by_kind_and_mark_code_running_parts() {
     assert_eq!(v[0]["name"], "beta");
 }
 
-// ---- hooks that wait for the owner (docs/direct-terminal.md, sections 3 and 4) ----
-
-const PERMISSION_STDIN: &str = r#"{"session_id":"c","hook_event_name":"PermissionRequest","cwd":"/work","tool_name":"Bash","tool_input":{"command":"ls"}}"#;
-
-fn permission_decision(out: &Output) -> Value {
-    assert_eq!(
-        out.status.code(),
-        Some(0),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    let v = stdout_json(out);
-    assert_eq!(
-        v["hookSpecificOutput"]["hookEventName"],
-        "PermissionRequest"
-    );
-    v["hookSpecificOutput"]["decision"].clone()
-}
-
-#[test]
-fn permission_hook_returns_app_decision() {
-    for (answer, message, behavior) in [("allow", None, "allow"), ("deny", Some("not now"), "deny")]
-    {
-        let core = fake_core(move |_| {
-            let mut v = json!({"answer": answer});
-            if let Some(m) = message {
-                v["message"] = json!(m);
-            }
-            Reply::Result(v)
-        });
-        let out = yard(
-            &core.socket,
-            &[
-                "hook",
-                "permission",
-                "--agent",
-                "claude",
-                "--session",
-                "s",
-                "--wait-seconds",
-                "7",
-            ],
-            PERMISSION_STDIN,
-            &[],
-        );
-        let d = permission_decision(&out);
-        assert_eq!(d["behavior"], behavior);
-        if let Some(m) = message {
-            assert!(d["message"].as_str().unwrap().contains(m), "{d}");
-        }
-        let req = core.requests.lock().unwrap()[0].clone();
-        assert_eq!(req["method"], "hook.permission");
-        assert_eq!(req["params"]["session_id"], "s");
-        assert_eq!(req["params"]["tool_name"], "Bash");
-        assert_eq!(req["params"]["wait_seconds"], 7);
-    }
-}
-
-#[test]
-fn permission_hook_gives_up_before_timeout_without_deciding() {
-    // "undecided" is the owner's own dialog's turn: nothing is printed, and never an allow.
-    let core = fake_core(|_| Reply::Result(json!({"answer": "undecided"})));
-    let out = yard(
-        &core.socket,
-        &["hook", "permission", "--session", "s"],
-        PERMISSION_STDIN,
-        &[],
-    );
-    assert_eq!(out.status.code(), Some(0));
-    assert!(
-        out.stdout.is_empty(),
-        "{}",
-        String::from_utf8_lossy(&out.stdout)
-    );
-    // the default wait leaves a minute of the hook's own hour
-    assert_eq!(
-        core.requests.lock().unwrap()[0]["params"]["wait_seconds"],
-        3540
-    );
-}
-
-#[test]
-fn core_unreachable_denies() {
-    let gone = PathBuf::from("/tmp/yd-no-such-socket");
-    let out = yard(
-        &gone,
-        &["hook", "permission", "--session", "s"],
-        PERMISSION_STDIN,
-        &[],
-    );
-    assert_eq!(permission_decision(&out)["behavior"], "deny");
-    // a Core that stops answering is as good as gone, and the hook ends by itself
-    let core = fake_core(|_| Reply::Silent);
-    let started = Instant::now();
-    let out = yard(
-        &core.socket,
-        &[
-            "hook",
-            "permission",
-            "--session",
-            "s",
-            "--wait-seconds",
-            "1",
-        ],
-        PERMISSION_STDIN,
-        &[],
-    );
-    assert_eq!(permission_decision(&out)["behavior"], "deny");
-    assert!(
-        started.elapsed() < Duration::from_secs(20),
-        "{:?}",
-        started.elapsed()
-    );
-    // no session and bad input are denials too, without asking Core
-    let out = yard(&core.socket, &["hook", "permission"], PERMISSION_STDIN, &[]);
-    assert_eq!(permission_decision(&out)["behavior"], "deny");
-    let out = yard(
-        &core.socket,
-        &["hook", "permission", "--session", "s"],
-        "nope",
-        &[],
-    );
-    assert_eq!(permission_decision(&out)["behavior"], "deny");
-}
-
-#[test]
-fn codex_check_waits_then_allows_or_denies_with_note() {
-    for (answer, message, silent, wants) in [
-        ("allow", None, true, ""),
-        (
-            "deny",
-            Some("use the other one"),
-            false,
-            "use the other one",
-        ),
-        ("undecided", None, false, "has not answered"),
-    ] {
-        let core = fake_core(move |req| {
-            if req["method"] == "hook.check" {
-                return Reply::Result(json!({"mode": "ask", "capability": "local_commands",
-                    "reason": "r", "approval_id": "ap1"}));
-            }
-            let mut v = json!({"answer": answer});
-            if let Some(m) = message {
-                v["message"] = json!(m);
-            }
-            Reply::Result(v)
-        });
-        let out = yard(
-            &core.socket,
-            &[
-                "hook",
-                "check",
-                "--agent",
-                "codex",
-                "--session",
-                "s",
-                "--wait-seconds",
-                "30",
-            ],
-            HOOK_STDIN,
-            &[],
-        );
-        assert_eq!(out.status.code(), Some(0), "{answer}");
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        assert_eq!(stdout.trim().is_empty(), silent, "{answer}: {stdout}");
-        if !silent {
-            let v: Value = serde_json::from_str(stdout.trim()).unwrap();
-            assert_eq!(v["hookSpecificOutput"]["permissionDecision"], "deny");
-            assert!(
-                v["hookSpecificOutput"]["permissionDecisionReason"]
-                    .as_str()
-                    .unwrap()
-                    .contains(wants),
-                "{answer}: {v}"
-            );
-        }
-        let reqs = core.requests.lock().unwrap().clone();
-        assert_eq!(reqs[1]["method"], "hook.permission");
-        assert_eq!(reqs[1]["params"]["approval_id"], "ap1");
-    }
-    // Core vanishing while the hook waits blocks the call (exit 2), it never lets it through.
-    let core = fake_core(|req| {
-        if req["method"] == "hook.check" {
-            Reply::Result(json!({"mode": "ask", "capability": "local_commands",
-                "reason": "r", "approval_id": "ap1"}))
-        } else {
-            Reply::Error(-32603, "gone")
-        }
-    });
-    let out = yard(
-        &core.socket,
-        &[
-            "hook",
-            "check",
-            "--agent",
-            "codex",
-            "--session",
-            "s",
-            "--wait-seconds",
-            "30",
-        ],
-        HOOK_STDIN,
-        &[],
-    );
-    assert_eq!(out.status.code(), Some(2));
-    assert!(out.stdout.is_empty());
-}
-
-#[test]
-fn codex_check_without_wait_still_denies_and_asks_to_retry() {
-    let core = fake_core(|_| {
-        Reply::Result(json!({"mode": "ask", "capability": "local_commands",
-            "reason": "r", "approval_id": "ap1"}))
-    });
-    let out = yard(
-        &core.socket,
-        &["hook", "check", "--agent", "codex", "--session", "s"],
-        HOOK_STDIN,
-        &[],
-    );
-    assert_eq!(out.status.code(), Some(0));
-    assert!(String::from_utf8_lossy(&out.stdout).contains("retry"));
-    assert_eq!(core.requests.lock().unwrap().len(), 1);
-}
-
-/// Codex lets a call go on when its hook is cut off, and the limit goes on while the computer
-/// sleeps: an answer that is found only after waking up is too late, also an "allow".
-#[test]
-fn an_allow_found_after_the_limit_is_a_denial() {
-    let core = fake_core(|req| {
-        if req["method"] == "hook.check" {
-            return Reply::Result(json!({"mode": "ask", "capability": "local_commands",
-                "reason": "r", "approval_id": "ap1"}));
-        }
-        // The owner answers while the hook stands still.
-        std::thread::sleep(Duration::from_secs(2));
-        Reply::Result(json!({"answer": "allow"}))
-    });
-    let run = |stop_for: Option<Duration>| {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_yard"))
-            .arg("--socket")
-            .arg(&core.socket)
-            .args(["hook", "check", "--agent", "codex", "--session", "s"])
-            .args(["--wait-seconds", "3"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(HOOK_STDIN.as_bytes())
-            .unwrap();
-        if let Some(time) = stop_for {
-            std::thread::sleep(Duration::from_secs(1));
-            let pid = child.id() as i32;
-            // SAFETY: stops and continues the child this test started.
-            unsafe { libc::kill(pid, libc::SIGSTOP) };
-            std::thread::sleep(time);
-            // SAFETY: as above.
-            unsafe { libc::kill(pid, libc::SIGCONT) };
-        }
-        child.wait_with_output().unwrap()
-    };
-    let out = run(None);
-    assert_eq!(
-        (out.status.code(), out.stdout.len()),
-        (Some(0), 0),
-        "allowed"
-    );
-    let out = run(Some(Duration::from_secs(14)));
-    let denied =
-        out.status.code() == Some(2) || String::from_utf8_lossy(&out.stdout).contains("\"deny\"");
-    assert!(denied, "{out:?}");
-}
-
-/// A message sent while a host that was open for one call is still open: Core starts the agent
-/// again with it, so the CLI must not take it now.
-#[test]
-fn a_prompt_that_core_holds_is_blocked() {
-    let core = fake_core(|_| Reply::Result(json!({"block": "x.example is closed now"})));
-    let stdin = r#"{"hook_event_name":"UserPromptSubmit","prompt":"next"}"#;
-    let out = yard(
-        &core.socket,
-        &["hook", "event", "--session", "s"],
-        stdin,
-        &[],
-    );
-    assert_eq!(out.status.code(), Some(0));
-    let v = stdout_json(&out);
-    assert_eq!(v["decision"], "block");
-    assert_eq!(v["reason"], "x.example is closed now");
-    // Anything else says nothing.
-    let core = fake_core(|_| Reply::Result(json!({})));
-    let out = yard(
-        &core.socket,
-        &["hook", "event", "--session", "s"],
-        stdin,
-        &[],
-    );
-    assert!(out.stdout.is_empty());
-}
-
 #[test]
 fn host_add_for_a_name_of_another_target_stops_before_the_host_is_touched() {
     let fake = fake_ssh("x86_64");
@@ -1318,19 +740,6 @@ fn host_add_for_a_name_of_another_target_stops_before_the_host_is_touched() {
         err.contains("dev") && err.contains("me@elsewhere") && err.contains("me@dev"),
         "{err}"
     );
-    assert!(fake.log().is_empty(), "ssh was never run: {}", fake.log());
-}
-
-#[test]
-fn host_add_asks_for_the_password_before_the_host_is_touched() {
-    let fake = fake_ssh("x86_64");
-    let core = fake_core(|req| match req["method"].as_str().unwrap() {
-        "hosts.list" => Reply::Result(json!([])),
-        "admin.unlock" => Reply::Error(-32002, "cancelled"),
-        _ => Reply::Error(-32603, "unexpected"),
-    });
-    let out = host_add(&core, &fake, &["host", "add", "dev", "me@dev"]);
-    assert!(!out.status.success());
     assert!(fake.log().is_empty(), "ssh was never run: {}", fake.log());
 }
 

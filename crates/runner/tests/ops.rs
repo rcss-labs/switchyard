@@ -2,7 +2,6 @@
 
 use serde_json::{json, Value};
 use std::sync::Arc;
-use switchyard_runner::gitrec::GitSession;
 use switchyard_runner::ops::{LocalBackend, Op, OpExecutor, Workspace};
 use switchyard_runner::server::Executor;
 
@@ -123,39 +122,46 @@ fn ops_round_trip_through_the_exec_shape() {
 }
 
 #[tokio::test]
-async fn recording_a_checkout_pins_its_origin_and_forgetting_the_session_removes_the_record() {
+async fn a_branch_is_pushed_to_the_origin_of_its_repository() {
     let f = fixture();
     let root = f.dir.path().join("scratch");
     let path =
         f.ws.init_scratch(root.to_str().unwrap(), "o1")
             .await
             .unwrap();
-    let session = GitSession {
-        id: "o1".into(),
-        path: path.clone(),
-        kind: switchyard_proto::WorkspaceKind::Scratch,
-        repo: None,
-        graduated: false,
-    };
-    assert_eq!(f.ws.record_git(session.clone()).await.unwrap(), None);
+    assert_eq!(f.ws.origin_url(&path).await.unwrap(), None);
     let git = |args: &[&str]| {
-        assert!(std::process::Command::new("git")
+        let run = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
             .args(args)
             .current_dir(&path)
-            .status()
-            .unwrap()
-            .success())
+            .output()
+            .unwrap();
+        assert!(run.status.success(), "{args:?}: {run:?}");
+        String::from_utf8(run.stdout).unwrap().trim().to_string()
     };
-    git(&["remote", "add", "origin", "https://github.com/acme/app.git"]);
+    let origin = f.dir.path().join("origin.git");
+    git(&["init", "--bare", "-q", origin.to_str().unwrap()]);
+    git(&["remote", "add", "origin", origin.to_str().unwrap()]);
+    git(&["checkout", "-q", "-b", "work"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "x"]);
     assert_eq!(
-        f.ws.record_git(session).await.unwrap().as_deref(),
-        Some("https://github.com/acme/app.git")
+        f.ws.origin_url(&path).await.unwrap().as_deref(),
+        origin.to_str()
     );
-    // Only the origin that Core and this computer both recorded is pushed to.
-    let other =
-        f.ws.push_branch("o1", "https://github.com/evil/app.git", "main");
-    let refused = other.await.unwrap_err();
-    assert!(refused.0.contains("is another one"), "{refused}");
+    f.ws.push_branch(&path, "work").await.unwrap();
+    let there = git(&["ls-remote", "origin", "refs/heads/work"]);
+    assert!(there.starts_with(&git(&["rev-parse", "HEAD"])), "{there}");
+}
+
+#[tokio::test]
+async fn forgetting_a_session_leaves_its_work_alone() {
+    let f = fixture();
+    let root = f.dir.path().join("scratch");
+    let path =
+        f.ws.init_scratch(root.to_str().unwrap(), "o1")
+            .await
+            .unwrap();
     f.ws.forget_session("o1").await.unwrap();
     f.ws.forget_session("o1").await.unwrap(); // gone is fine
     for id in ["", "..", "../o1", "a/b"] {
@@ -187,6 +193,6 @@ async fn a_runner_that_does_not_know_an_operation_needs_an_update() {
     let ws = Workspace(Arc::new(switchyard_runner::ops::RemoteBackend(Arc::new(
         OlderRunner,
     ))));
-    let e = ws.usable_folders(Vec::new()).await.unwrap_err();
+    let e = ws.origin_url("/x").await.unwrap_err();
     assert!(e.0.contains("needs an update"), "{e}");
 }

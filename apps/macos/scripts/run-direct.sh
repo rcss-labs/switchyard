@@ -37,7 +37,7 @@ SH
 chmod +x "$work/claude"
 export SWITCHYARD_CLAUDE="$work/claude"
 export SWITCHYARD_YARD="$yard_bin"
-export SWITCHYARD_NO_AUTH=1 SWITCHYARD_NO_NOTIFICATIONS=1 SWITCHYARD_NO_SOUND=1
+export SWITCHYARD_NO_NOTIFICATIONS=1 SWITCHYARD_NO_SOUND=1
 export GIT_CONFIG_GLOBAL="$work/gitconfig"
 git config --global user.email run@example.com
 git config --global user.name run

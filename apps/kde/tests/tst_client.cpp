@@ -89,18 +89,18 @@ private slots:
     {
         FakeServer server(sock());
         answerHandshake(server);
-        server.setHandler("policies.save", [](const QJsonObject &) { return FakeReply::error(-32002, "admin token required"); });
+        server.setHandler("repos.save", [](const QJsonObject &) { return FakeReply::error(error_code::InvalidParams, "bad repo"); });
         QVERIFY(server.listen());
         CoreClient client;
         client.setSocketPath(sock());
         client.start();
         QVERIFY(waitFor([&] { return client.state() == CoreClient::State::Connected; }));
         std::optional<RpcResult> got;
-        client.call("policies.save", {}, this, [&](const RpcResult &r) { got = r; });
+        client.call("repos.save", {}, this, [&](const RpcResult &r) { got = r; });
         QVERIFY(waitFor([&] { return got.has_value(); }));
         QVERIFY(!got->ok);
-        QCOMPARE(got->errorCode, error_code::AdminRequired);
-        QCOMPARE(got->errorMessage, QString("admin token required"));
+        QCOMPARE(got->errorCode, error_code::InvalidParams);
+        QCOMPARE(got->errorMessage, QString("bad repo"));
     }
 
     void pushedEventsAreParsedAndEmitted()

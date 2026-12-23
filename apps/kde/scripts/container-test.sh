@@ -39,14 +39,12 @@ if $critical; then
     # A name that is gone makes tst_qml fail, so none is dropped silently.
     functions=(
         everyQmlFileCompiles
-        theApprovalBannerAndCardShowEveryPartOfTheCommand
-        onlyThisFileSendsOnceAndAPlainApprovalKeepsItsButtons
-        projectConsentShowsEveryHookAndOffersThreeChoicesWithoutADefault
-        planApprovalStaysReachableWhilePlanFirstIsNotApproved
-        allowingAllFoldersIsOffAtFirstAndSendsTheRootFolder
+        dismissAllSendsExactlyTheShownIds
         quittingWithWorkingAgentsAsksNamesThemAndOnlyQuitStopsThem
     )
 fi
+# A process without a function name would run every function.
+if ((shards > ${#functions[@]})); then shards=${#functions[@]}; fi
 for ((shard = 0; shard < shards; shard++)); do
     mine=()
     for ((i = shard; i < ${#functions[@]}; i += shards)); do mine+=("${functions[i]}"); done

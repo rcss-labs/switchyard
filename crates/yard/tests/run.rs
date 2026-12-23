@@ -328,9 +328,8 @@ fn app_env(home: &Path) -> Vec<(String, String)> {
         ("COLORTERM", "truecolor"),
         ("LC_ALL", "C"),
         ("LANG", "C"),
-        // things of the app that the agent must never see
-        ("AWS_SECRET_ACCESS_KEY", "app-only-secret"),
-        ("SOME_PERSONAL_TOKEN", "app-only-token"),
+        ("SOME_PERSONAL_TOKEN", "of-the-owner"),
+        ("FOO", "of-the-terminal"),
     ]
     .iter()
     .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -455,7 +454,7 @@ fn started_pid(core: &FakeCore, n: usize) -> i32 {
 // ---------------------------------------------------------------- tests
 
 #[test]
-fn child_gets_only_core_env_plus_terminal_vars() {
+fn child_gets_the_environment_of_its_terminal_and_what_core_adds() {
     let rig = Rig::new();
     let dump = rig.p("env.txt");
     let cli = rig.cli("cli", "/usr/bin/env > \"$1\"");
@@ -468,27 +467,16 @@ fn child_gets_only_core_env_plus_terminal_vars() {
     let mut yard = rig.run("s1");
     assert_eq!(yard.wait(20).code(), Some(0));
     let text = read_file(&dump);
-    let mut keys: Vec<&str> = text
-        .lines()
-        .filter_map(|l| l.split_once('=').map(|(k, _)| k))
-        .filter(|k| !["PWD", "SHLVL", "_", "OLDPWD"].contains(k))
-        .collect();
-    keys.sort();
-    assert_eq!(
-        keys,
-        [
-            "COLORTERM",
-            "FOO",
-            "LANG",
-            "LC_ALL",
-            "PATH",
-            "SECRET_TOKEN",
-            "TERM"
-        ],
-        "{text}"
-    );
-    assert!(text.contains("TERM=xterm-256color"));
-    assert!(!text.contains("app-only"), "the app's own variables leaked");
+    let has = |line: &str| text.lines().any(|l| l == line);
+    for line in [
+        "SOME_PERSONAL_TOKEN=of-the-owner",
+        "SECRET_TOKEN=s3cret",
+        "FOO=bar",
+        "TERM=xterm-256color",
+        "COLORTERM=truecolor",
+    ] {
+        assert!(has(line), "{line}: {text}");
+    }
     let exited = rig.core.wait_request("runs.exited", 1);
     assert_eq!(exited["cause"], "exited");
     assert_eq!(exited["exit_code"], 0);

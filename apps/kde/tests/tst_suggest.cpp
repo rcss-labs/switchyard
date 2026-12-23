@@ -1,5 +1,5 @@
-// The state behind the repository field of "New agent" and "Send to agent": when to ask Core, which answers count,
-// and what ends up in `extra_folders`. Core is a stub whose answers the test gives by hand.
+// The state behind the repository field of "New agent" and "Send to agent": when to ask Core and which answers count.
+// Core is a stub whose answers the test gives by hand.
 #include <QJsonDocument>
 #include <QSignalSpy>
 #include <QtTest>
@@ -45,8 +45,6 @@ private slots:
         QCOMPARE(filled.at(0).at(0).toString(), QString("/r/infra"));
         QCOMPARE(c.reason(), QString("The ticket is about the infra repository"));
         QVERIFY(c.hint().isEmpty());
-        QCOMPARE(c.also().size(), 2);
-        QCOMPARE(c.also().at(0).toMap().value("checked").toBool(), false); // offered, never ticked for the owner
     }
 
     void typedTextIsAskedOnlyAfterThePauseAndWithEnoughText()
@@ -110,20 +108,7 @@ private slots:
         core.answer(0, obj(kTwoRepos));
         QCOMPARE(filled.size(), 0);
         QVERIFY(c.reason().isEmpty());
-        QVERIFY(c.also().isEmpty());
         QVERIFY(!c.looking());
-    }
-
-    void choosingKeepsTheTicksTheOwnerAlreadyMade()
-    {
-        Core core;
-        WorkspaceSuggestController c(core.rpc());
-        c.startForItem("i1", "claude");
-        core.answer(0, obj(kTwoRepos));
-        c.setAlsoChecked(0, true);
-        c.ownerChose(); // the owner picks another main repository
-        QVERIFY(c.reason().isEmpty()); // the reason was for the repository that was filled in
-        QCOMPARE(c.extraFolders("/r/other"), QStringList({"/r/ci"}));
     }
 
     void anAnswerAfterTheWindowClosedChangesNothing()
@@ -135,7 +120,7 @@ private slots:
         c.reset();
         core.answer(0, obj(kTwoRepos));
         QCOMPARE(filled.size(), 0);
-        QVERIFY(c.also().isEmpty());
+        QVERIFY(c.reason().isEmpty());
     }
 
     void aChoiceOfTheOwnerIsNotOverwrittenByALaterQuestionEither()
@@ -166,7 +151,6 @@ private slots:
                                        {"confidence", confidence}, {"reason", "maybe"}, {"method", "agent"}, {"problem", QJsonValue::Null}});
             QCOMPARE(filled.size(), 0);
             QCOMPARE(c.hint(), QString("Not sure which repository this needs. It could be infra or ci."));
-            QVERIFY(c.also().isEmpty()); // other repositories are offered only next to a repository that was filled in
         }
     }
 
@@ -225,75 +209,19 @@ private slots:
         QVERIFY(c.reason().startsWith("first line second <b>line</b>")); // kept as text, never turned into markup
     }
 
-    void theMainRepositoryIsNeverOfferedAsAnExtraOne()
-    {
-        Core core;
-        WorkspaceSuggestController c(core.rpc());
-        c.startForItem("i1", "claude");
-        core.answer(0, obj(R"({"primary":{"path":"/r/infra","name":"infra"},"also":[{"path":"/r/infra","name":"infra"},{"path":"/r/ci","name":"ci"}],
-            "confidence":"high","reason":"","method":"link","problem":null})"));
-        QCOMPARE(c.also().size(), 1);
-        QCOMPARE(c.also().at(0).toMap().value("path").toString(), QString("/r/ci"));
-    }
-
-    void onlyTickedRepositoriesAndAddedFoldersBecomeExtraFolders()
-    {
-        Core core;
-        WorkspaceSuggestController c(core.rpc());
-        c.startForItem("i1", "claude");
-        core.answer(0, obj(kTwoRepos));
-        QCOMPARE(c.extraFolders("/r/infra"), QStringList()); // nothing ticked, nothing sent
-        c.setAlsoChecked(1, true);
-        c.addFolder("/home/me/notes");
-        c.addFolder("/home/me/notes"); // twice is once
-        QCOMPARE(c.extraFolders("/r/infra"), QStringList({"/r/docs", "/home/me/notes"}));
-        // The owner changed the main repository to a ticked one: it cannot be an extra folder of itself.
-        QCOMPARE(c.extraFolders("/r/docs"), QStringList({"/home/me/notes"}));
-        c.setAlsoChecked(1, false);
-        QCOMPARE(c.extraFolders("/r/infra"), QStringList({"/home/me/notes"}));
-        c.removeAdded(0);
-        QCOMPARE(c.extraFolders("/r/infra"), QStringList());
-    }
-
-    void aNewAnswerReplacesTheOfferedRepositoriesButKeepsAddedFolders()
-    {
-        Core core;
-        WorkspaceSuggestController c(core.rpc());
-        c.setPauseMs(10);
-        c.textEdited("Move the dev database to DocumentDB", "claude");
-        QTRY_COMPARE(core.asked.size(), 1);
-        core.answer(0, obj(kTwoRepos));
-        c.setAlsoChecked(0, true);
-        c.addFolder("/home/me/notes");
-        c.textEdited("Rotate the base image of the build agents", "claude");
-        QTRY_COMPARE(core.asked.size(), 2);
-        core.answer(1, obj(R"({"primary":{"path":"/r/ci","name":"ci"},"also":[{"path":"/r/docs","name":"docs"}],"confidence":"high","reason":"","method":"agent","problem":null})"));
-        QCOMPARE(c.also().size(), 1);
-        QCOMPARE(c.also().at(0).toMap().value("checked").toBool(), false);
-        QCOMPARE(c.extraFolders("/r/ci"), QStringList({"/home/me/notes"}));
-    }
-
-    void aRemoteHostAsksForNothingAndSendsOnlyTheFoldersNamedForIt()
+    void aRemoteHostAsksForNothing()
     {
         Core core;
         WorkspaceSuggestController c(core.rpc());
         QSignalSpy filled(&c, &WorkspaceSuggestController::repositorySuggested);
         c.startForItem("i1", "claude");
-        core.answer(0, obj(kTwoRepos));
-        c.setAlsoChecked(0, true);
-        c.addFolder("/home/me/notes");
-        c.startForItem("i1", "claude"); // a second question is on its way when the owner picks the remote host
         c.setHost("build-box");
         QVERIFY(!c.looking());
-        core.answer(1, obj(kTwoRepos)); // dropped
-        QCOMPARE(filled.size(), 1);
-        QVERIFY(c.also().isEmpty() && c.reason().isEmpty());
-        QCOMPARE(c.extraFolders("/r/x"), QStringList()); // what was chosen for this computer stays here
-        c.setTyped("~/other");
-        c.addFolder("/srv/second");
-        QCOMPARE(c.extraFolders("/r/x"), QStringList({"/srv/second", "~/other"}));
+        core.answer(0, obj(kTwoRepos)); // dropped
+        QCOMPARE(filled.size(), 0);
+        QVERIFY(c.reason().isEmpty());
         c.startForItem("i1", "claude");
-        QCOMPARE(core.asked.size(), 2); // nothing asked for another computer
+        QCOMPARE(core.asked.size(), 1); // nothing asked for another computer
     }
 
     void switchingBackToThisComputerAsksAgain()
@@ -306,8 +234,6 @@ private slots:
         c.setHost("local");
         QCOMPARE(core.asked.size(), 1);
         QCOMPARE(core.asked[0].params.value("source_item_id").toString(), QString("i1"));
-        c.addFolder("/home/me/notes");
-        QCOMPARE(c.extraFolders("/r/x"), QStringList({"/home/me/notes"}));
     }
 
     void resettingForgetsEverything()
@@ -316,9 +242,8 @@ private slots:
         WorkspaceSuggestController c(core.rpc());
         c.startForItem("i1", "claude");
         core.answer(0, obj(kTwoRepos));
-        c.addFolder("/home/me/notes");
         c.reset();
-        QVERIFY(c.also().isEmpty() && c.reason().isEmpty() && c.added().isEmpty() && !c.looking());
+        QVERIFY(c.reason().isEmpty() && !c.looking());
         c.startForItem("i2", "claude"); // a new window: a choice made in the old one does not count
         QCOMPARE(core.asked.size(), 2);
     }

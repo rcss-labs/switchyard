@@ -1,6 +1,6 @@
 //! Skills & Plugins (design 12.6): one list for Claude Code and Codex, a detail view, and the
-//! changes Core makes through each CLI's own plugin commands. Every change goes through the admin
-//! unlock, and anything that runs code outside the sandbox is called out before it is confirmed.
+//! changes Core makes through each CLI's own plugin commands. Anything that runs code is called out
+//! before it is confirmed.
 
 use crate::ctx::{signature, Ctx};
 use crate::files::FilesView;
@@ -141,7 +141,7 @@ impl ExtensionsView {
         // What Core could not read when it listed plugins, in its own words, above both tabs.
         let warnings = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         warnings.add_css_class("sy-banner");
-        warnings.add_css_class("approval");
+        warnings.add_css_class("warning");
         warnings.set_visible(false);
         warnings.append(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
         let warnings_label = label("");
@@ -388,10 +388,7 @@ impl ExtensionsView {
             }
             if !ext.runs_code.is_empty() {
                 let warn = gtk::Image::from_icon_name("dialog-warning-symbolic");
-                warn.set_tooltip_text(Some(&format!(
-                    "Runs {} outside the sandbox",
-                    runs_code_phrase(&ext.runs_code)
-                )));
+                warn.set_tooltip_text(Some(&format!("Runs {}", runs_code_phrase(&ext.runs_code))));
                 row.add_suffix(&warn);
             }
             list.append(&row);
@@ -457,10 +454,10 @@ impl ExtensionsView {
         if !ext.runs_code.is_empty() {
             let warn = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             warn.add_css_class("sy-banner");
-            warn.add_css_class("approval");
+            warn.add_css_class("warning");
             warn.append(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
             let text = label(&format!(
-                "Runs {} outside the agent's sandbox, with your access to this computer.",
+                "Runs {} with your access to this computer.",
                 runs_code_phrase(&ext.runs_code)
             ));
             text.set_wrap(true);
@@ -619,7 +616,7 @@ impl ExtensionsView {
         let run = move || {
             let (view2, revert) = (view.clone(), revert.clone());
             let was = !enable;
-            view.ctx.call_admin::<Extension>(
+            view.ctx.call::<Extension>(
                 method::EXTENSIONS_SET_ENABLED,
                 json!({"id": id, "enabled": enable}),
                 move |r| match r {
@@ -658,7 +655,7 @@ impl ExtensionsView {
             false,
             move || {
                 let view2 = view.clone();
-                view.ctx.call_admin::<Extension>(
+                view.ctx.call::<Extension>(
                     method::EXTENSIONS_UPDATE,
                     json!({"id": id}),
                     move |r| {
@@ -682,16 +679,13 @@ impl ExtensionsView {
             true,
             move || {
                 let view2 = view.clone();
-                view.ctx.call_admin::<Value>(
-                    method::EXTENSIONS_REMOVE,
-                    json!({"id": id}),
-                    move |r| {
+                view.ctx
+                    .call::<Value>(method::EXTENSIONS_REMOVE, json!({"id": id}), move |r| {
                         view2.ctx.handle(r, |_| {
                             *view2.selected.borrow_mut() = None;
                             view2.changed_toast(&format!("{name} removed"));
                         })
-                    },
-                );
+                    });
             },
         );
     }
@@ -765,7 +759,7 @@ pub fn install_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
                             subtitle.push('\n');
                             subtitle.push_str(&warning);
                             let icon = gtk::Image::from_icon_name("dialog-warning-symbolic");
-                            icon.set_tooltip_text(Some("Runs code outside the agent's sandbox"));
+                            icon.set_tooltip_text(Some("Runs code on this computer"));
                             row.add_prefix(&icon);
                         }
                     }
@@ -795,7 +789,7 @@ pub fn install_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
                                 let ctx2 = ctx.clone();
                                 let again = again.clone();
                                 let name = p.name.clone();
-                                ctx.call_admin::<Extension>(
+                                ctx.call::<Extension>(
                                     method::EXTENSIONS_INSTALL,
                                     json!({"agent": p.agent, "name": p.name, "marketplace": p.marketplace}),
                                     move |r| match r {
@@ -853,7 +847,7 @@ fn marketplace_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
         let (ctx, m, slot) = (ctx.clone(), m.clone(), dialog_slot.clone());
         remove.connect_clicked(move |_| {
             let (ctx2, slot) = (ctx.clone(), slot.clone());
-            ctx.call_admin::<Value>(
+            ctx.call::<Value>(
                 method::MARKETPLACES_REMOVE,
                 json!({"agent": m.agent, "name": m.name}),
                 move |r| {
@@ -898,7 +892,7 @@ fn marketplace_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
         };
         button.set_sensitive(false);
         let (ctx2, dlg, error, button) = (ctx.clone(), dlg.clone(), error.clone(), button.clone());
-        ctx.call_admin::<Marketplace>(
+        ctx.call::<Marketplace>(
             method::MARKETPLACES_ADD,
             json!({"agent": agent, "source": src}),
             move |r| {

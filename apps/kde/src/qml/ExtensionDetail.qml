@@ -95,7 +95,7 @@ QQC2.ScrollView {
             Layout.rightMargin: Kirigami.Units.largeSpacing
             visible: detail.runsCode.length > 0
             type: Kirigami.MessageType.Warning
-            text: app.plainText("Runs code outside the agent's sandbox, with your access: " + detail.runsCode.join(", ").replace("mcp_servers", "MCP servers"))
+            text: app.plainText("Runs code with your access: " + detail.runsCode.join(", ").replace("mcp_servers", "MCP servers"))
         }
 
         Kirigami.FormLayout {

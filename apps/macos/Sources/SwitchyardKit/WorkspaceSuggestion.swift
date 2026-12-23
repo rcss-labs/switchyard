@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-// docs/workspaces.md, Part 1 and Part 3: the repository an agent needs, found by Core, and the folders it may also write in.
+// docs/workspaces.md, Part 1: the repository an agent needs, found by Core.
 
 public enum SuggestionConfidence: String, Codable, Sendable, Equatable {
     case high, medium, low, none
@@ -77,11 +77,6 @@ public final class WorkspaceSuggester {
     /// "Finding the right repository…"
     public private(set) var isLooking = false
     public private(set) var suggestion: WorkspaceSuggestion?
-    /// Folders the owner added by hand, for each computer its own: a folder picked on this Mac means nothing on another host.
-    private var added: [String: [String]] = [:]
-    /// What stands in the field for a folder on another host. It counts even when the owner did not press Add.
-    private var typed: [String: String] = [:]
-    private var tickedPaths: Set<String> = []
     private var generation = 0
     private var chosen = false
     private var closed = false
@@ -109,7 +104,7 @@ public final class WorkspaceSuggester {
         guard trimmed.count >= minimumLength else {
             invalidate()
             lastAskedText = nil
-            suggestion = nil; tickedPaths = []
+            suggestion = nil
             return
         }
         guard trimmed != lastAskedText else { return }
@@ -128,7 +123,7 @@ public final class WorkspaceSuggester {
         if !keepingGeneration { invalidate() }
         let mine = generation
         isLooking = true
-        suggestion = nil; tickedPaths = []
+        suggestion = nil
         let ask = ask
         Task { [weak self] in
             let answer = await ask(sourceItemId, text, agent)
@@ -147,7 +142,6 @@ public final class WorkspaceSuggester {
         guard mine == generation, !closed, !chosen else { return }
         isLooking = false
         suggestion = answer
-        tickedPaths = []
         if let answer, answer.confidence.fillsTheField, answer.problem == nil, let primary = answer.primary { fill(primary) }
     }
 
@@ -155,7 +149,7 @@ public final class WorkspaceSuggester {
     public func ownerChose() {
         chosen = true
         invalidate()
-        suggestion = nil; tickedPaths = []
+        suggestion = nil
     }
 
     public func close() {
@@ -191,125 +185,10 @@ public final class WorkspaceSuggester {
         guard let p = suggestion?.problem?.trimmingCharacters(in: .whitespacesAndNewlines), !p.isEmpty else { return nil }
         return p
     }
-
-    // MARK: Other folders
-
-    private static func normal(_ path: String) -> String {
-        var p = path
-        while p.count > 1, p.hasSuffix("/") { p.removeLast() }
-        return p
-    }
-
-    /// The suggested other repositories, at most five, without the main one.
-    public var alsoOptions: [RepoCandidate] { alsoOptions(main: suggestion?.primary?.path) }
-    public func alsoOptions(main: String?) -> [RepoCandidate] {
-        guard fills, let s = suggestion else { return [] }
-        var seen: Set<String> = main.map { [Self.normal($0)] } ?? []
-        var out: [RepoCandidate] = []
-        for c in s.also {
-            let p = Self.normal(c.path)
-            if seen.insert(p).inserted { out.append(c) }
-            if out.count == 5 { break }
-        }
-        return out
-    }
-
-    public func isTicked(_ c: RepoCandidate) -> Bool { tickedPaths.contains(Self.normal(c.path)) }
-    public func setTicked(_ c: RepoCandidate, _ on: Bool) {
-        if on { tickedPaths.insert(Self.normal(c.path)) } else { tickedPaths.remove(Self.normal(c.path)) }
-    }
-    public func addedFolders(on host: String = localHostName) -> [String] { added[host] ?? [] }
-    public func addFolder(_ path: String, on host: String = localHostName) {
-        let p = Self.normal(path.trimmingCharacters(in: .whitespacesAndNewlines))
-        if !p.isEmpty, !addedFolders(on: host).contains(p) { added[host, default: []].append(p) }
-    }
-    public func removeFolder(_ path: String, on host: String = localHostName) { added[host]?.removeAll { $0 == Self.normal(path) } }
-
-    public func typedFolder(on host: String) -> String { typed[host] ?? "" }
-    public func setTypedFolder(_ text: String, on host: String) { typed[host] = text }
-    /// Puts what was typed on the list and empties the field.
-    public func addTypedFolder(on host: String) {
-        addFolder(typedFolder(on: host), on: host)
-        typed[host] = nil
-    }
-
-    /// The owner can name folders for an agent on any computer; on another one by typing a path there.
-    public static func canNameFolders(on host: String) -> Bool { true }
-
-    /// What goes into `extra_folders`: ticked suggestions and added folders, never the main repository. For another
-    /// computer only the folders typed for that computer, never what was chosen for this one. Read as it stands: Create does not wait for Core.
-    public func extraFolders(main: String?, host: String = localHostName) -> [String] {
-        let mainPath = main.map(Self.normal)
-        var out: [String] = []
-        if host == localHostName { for c in alsoOptions(main: main) where isTicked(c) { out.append(Self.normal(c.path)) } }
-        out += addedFolders(on: host)
-        let waiting = Self.normal(typedFolder(on: host).trimmingCharacters(in: .whitespacesAndNewlines))
-        if !waiting.isEmpty { out.append(waiting) }
-        var seen: Set<String> = []
-        return out.filter { $0 != mainPath && seen.insert($0).inserted }
-    }
 }
 
-/// The buttons of an approval, the same wherever it can be answered.
-public struct ApprovalChoices: Sendable, Equatable {
-    public struct Choice: Sendable, Equatable {
-        public var decision: ApprovalDecision
-        public var openFolder: Bool
-        public init(decision: ApprovalDecision, openFolder: Bool) { self.decision = decision; self.openFolder = openFolder }
-    }
-
-    public let folder: ApprovalFolder?
-    public init(_ approval: Approval) { folder = approval.folder }
-
-    /// "Allow <name> for this session", the main button when the approval has a folder.
-    public var folderTitle: String? {
-        guard let folder else { return nil }
-        var name = folder.name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.isEmpty { name = (folder.path as NSString).lastPathComponent }
-        if name.isEmpty { name = "this folder" }
-        if name.count > 24 { name = String(name.prefix(23)) + "…" }
-        return "Allow \(name) for this session"
-    }
-    /// The same with the whole name, for what a screen reader says when the button shows it cut.
-    public var folderAccessibilityLabel: String? {
-        guard let folder, !folder.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return folderTitle }
-        return "Allow \(folder.name) for this session"
-    }
-    public var onceTitle: String { folder == nil ? "Allow once" : "Only this file" }
-    /// The old second button; with a folder, the main button takes its place.
-    public var sessionTitle: String? { folder == nil ? "Allow for this agent" : nil }
-
-    public var folderChoice: Choice? { folder == nil ? nil : Choice(decision: .session, openFolder: true) }
-    public var onceChoice: Choice { Choice(decision: .once, openFolder: false) }
-    public var sessionChoice: Choice { Choice(decision: .session, openFolder: false) }
-
-    /// What the owner reads first: the path as Core shows it (never the real one when they differ), else the path.
-    public var pathLine: String? {
-        guard let folder else { return nil }
-        let shown = folder.shownPath?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return shown.isEmpty ? folder.path : shown
-    }
-    /// What opening means, as Core words it. Always shown when Core sent it.
-    public var accessText: String? { Self.text(folder?.access) }
-    /// What a special folder is. Information, not a limit.
-    public var aboutText: String? { Self.text(folder?.about) }
-    /// One line when other running agents have the folder. Nothing is refused.
-    public var otherAgentsNote: String? { folder.flatMap { OtherAgentsNote.approvalLine($0.otherAgents) } }
-    /// False when the tool that asked cannot be allowed one file: only the whole folder, or Deny.
-    public var allowsOnce: Bool { folder?.onlyWholeFolder != true }
-    public var allowsAlways: Bool { folder?.onlyWholeFolder != true }
-    private static func text(_ text: String?) -> String? {
-        let trimmed = text?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? nil : trimmed
-    }
-    public var dirtyNote: String? { folder?.dirty == true ? "It has uncommitted changes" : nil }
-}
-
-/// The one plain line about other agents that have a folder: in an approval, and on the page of a new agent.
+/// The one plain line about other agents that work in an agent's folder.
 public enum OtherAgentsNote {
-    public static func approvalLine(_ names: [String]) -> String? {
-        line(names, one: "Another agent has it open", many: "Other agents have it open")
-    }
     public static func sessionLine(_ names: [String]) -> String? {
         line(names, one: "Another agent works in this folder too", many: "Other agents work in this folder too")
     }

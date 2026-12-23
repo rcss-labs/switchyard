@@ -167,8 +167,6 @@ UsageReport buildUsageReport(const UsageHistory &history, UsageMetric metric)
         ++r.sessionCount;
         if (s.state == SessionState::Done) ++r.finished;
         if (s.pullRequest) ++r.pullRequests;
-        r.approvalsAllowed += s.approvalsAllowed;
-        r.approvalsDenied += s.approvalsDenied;
     }
 
     QSet<QString> unpriced;

@@ -86,19 +86,19 @@ pub fn confirmation_warning(_action: ExtensionAction, runs_code: &[String]) -> O
         return None;
     }
     Some(format!(
-        "This runs {} {SANDBOX_NOTE}. Continue only if you trust it.",
+        "This runs {} {ACCESS_NOTE}. Continue only if you trust it.",
         runs_code_phrase(runs_code)
     ))
 }
 
-const SANDBOX_NOTE: &str = "outside the agent's sandbox, with your access to this computer";
+const ACCESS_NOTE: &str = "with your access to this computer";
 
 /// The confirmation before installing. `None` for `runs_code` means Core cannot tell before the
 /// install, which is said plainly; an empty list means no warning; otherwise the parts are named.
 pub fn install_warning(runs_code: Option<&[String]>) -> Option<String> {
     match runs_code {
         None => Some(
-            "This plugin may run code outside the agent's sandbox. Switchyard can't tell before it's installed."
+            "This plugin may run code on this computer. Switchyard can't tell before it's installed."
                 .to_string(),
         ),
         Some(parts) => confirmation_warning(ExtensionAction::Install, parts),
@@ -180,7 +180,6 @@ mod tests {
         let parts = vec!["hooks".to_string(), "mcp_servers".to_string()];
         let text = confirmation_warning(ExtensionAction::Enable, &parts).unwrap();
         assert!(text.contains("hooks and MCP servers"));
-        assert!(text.contains("outside the agent's sandbox"));
         assert!(text.contains("your access"));
     }
 
@@ -194,11 +193,11 @@ mod tests {
     fn install_warning_follows_what_core_knows_about_the_plugin() {
         assert_eq!(
             install_warning(None).unwrap(),
-            "This plugin may run code outside the agent's sandbox. Switchyard can't tell before it's installed."
+            "This plugin may run code on this computer. Switchyard can't tell before it's installed."
         );
         assert!(install_warning(Some(&[])).is_none());
         let listed = install_warning(Some(&["hooks".to_string()])).unwrap();
-        assert!(listed.contains("hooks") && listed.contains("outside the agent's sandbox"));
+        assert!(listed.contains("hooks") && listed.contains("your access"));
     }
 
     #[test]

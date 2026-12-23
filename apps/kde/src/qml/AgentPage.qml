@@ -12,8 +12,8 @@ Item {
     readonly property string tab: tabs.currentTab
     readonly property bool hasAgent: agent && agent.id !== undefined
 
-    readonly property var tabNames: ["terminal", "brief", "plan", "diff", "approvals", "rules", "info"]
-    readonly property var tabLabels: ["Terminal", "Brief", "Plan", "Diff", "Approvals", "Rules", "Info"]
+    readonly property var tabNames: ["terminal", "brief", "diff", "rules", "info"]
+    readonly property var tabLabels: ["Terminal", "Brief", "Diff", "Rules", "Info"]
 
     function showTab(name) { const i = tabNames.indexOf(name); if (i >= 0) tabs.currentIndex = i }
     Connections {
@@ -62,7 +62,7 @@ Item {
         // The whole reason a failed agent gave, selectable, with Retry.
         Rectangle {
             id: failure
-            visible: page.agent.state === "failed" && !!page.agent.failureReason && page.agent.needsProjectConsent !== true
+            visible: page.agent.state === "failed" && !!page.agent.failureReason
             Layout.fillWidth: true
             implicitHeight: visible ? failureRow.implicitHeight + Kirigami.Units.largeSpacing * 2 : 0
             color: Qt.tint(Kirigami.Theme.backgroundColor, Qt.rgba(Kirigami.Theme.negativeTextColor.r, Kirigami.Theme.negativeTextColor.g, Kirigami.Theme.negativeTextColor.b, 0.10))
@@ -127,8 +127,7 @@ Item {
                     model: page.tabLabels
                     QQC2.TabButton {
                         required property string modelData
-                        required property int index
-                        text: index === 4 && page.agent.pendingApprovalCount > 0 ? modelData + " (" + page.agent.pendingApprovalCount + ")" : modelData
+                        text: modelData
                         width: implicitWidth
                     }
                 }
@@ -160,9 +159,7 @@ Item {
             currentIndex: tabs.currentIndex
             TerminalTab { agent: page.agent; active: page.tab === "terminal" }
             BriefTab { agent: page.agent; active: page.tab === "brief"; onLinkRequested: page.linkRequested() }
-            PlanTab { agent: page.agent; active: page.tab === "plan" }
             DiffTab { agent: page.agent; active: page.tab === "diff" }
-            ApprovalsTab { agent: page.agent }
             RulesTab { agent: page.agent; active: page.tab === "rules" }
             InfoTab { agent: page.agent }
         }

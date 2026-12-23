@@ -13,7 +13,7 @@ use crate::error::IntakeError;
 use crate::http::{send_checked, HttpClient, HttpRequest, RetryPolicy};
 use crate::source::{ensure_kind, truncate_title, Source, Token};
 use async_trait::async_trait;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, Duration, Utc};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -33,7 +33,34 @@ const FEATURE_UNAVAILABLE: &[&str] = &[
     "not_allowed_token_type",
 ];
 
+/// Which kinds of Slack items to fetch, and how old a mention may be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SlackOptions {
+    pub mentions: bool,
+    pub saved: bool,
+    pub reactions: bool,
+    /// Mentions from the last this many days; 0 is no limit.
+    pub mention_days: u32,
+}
+
+impl Default for SlackOptions {
+    fn default() -> Self {
+        Self {
+            mentions: true,
+            saved: true,
+            reactions: true,
+            mention_days: 0,
+        }
+    }
+}
+
+/// The time before which a mention is too old; `None` with no limit.
+pub fn mention_cutoff(days: u32) -> Option<DateTime<Utc>> {
+    (days > 0).then(|| Utc::now() - Duration::days(i64::from(days)))
+}
+
 pub struct SlackSource {
+    options: SlackOptions,
     client: Arc<dyn HttpClient>,
     api_base: String,
     token: Token,
@@ -44,12 +71,18 @@ pub struct SlackSource {
 impl SlackSource {
     pub fn new(client: Arc<dyn HttpClient>, token: Token, trigger_emoji: &str) -> Self {
         Self {
+            options: SlackOptions::default(),
             client,
             api_base: DEFAULT_API_BASE.to_string(),
             token,
             trigger_emoji: trigger_emoji.trim_matches(':').to_string(),
             retry: RetryPolicy::default(),
         }
+    }
+
+    pub fn with_options(mut self, options: SlackOptions) -> Self {
+        self.options = options;
+        self
     }
 
     fn authed(&self, request: HttpRequest) -> HttpRequest {
@@ -86,7 +119,13 @@ impl SlackSource {
     }
 
     async fn mentions(&self, user_id: &str) -> Result<Vec<SourceItem>, IntakeError> {
-        let query = format!("<@{user_id}>");
+        let mut query = format!("<@{user_id}>");
+        let cutoff = mention_cutoff(self.options.mention_days);
+        // Slack's `after:` leaves out the named day, in the user's time zone: two days before the
+        // limit loses nothing anywhere, and the exact limit is applied to each `ts` below.
+        if let Some(day) = cutoff.map(|c| c - Duration::days(2)) {
+            query.push_str(&day.format(" after:%Y-%m-%d").to_string());
+        }
         let mut items = Vec::new();
         for page in 1..=MAX_PAGES {
             let page_text = page.to_string();
@@ -102,6 +141,7 @@ impl SlackSource {
                     ],
                 )
                 .await?;
+            let (mut found_any, mut recent) = (false, false);
             for found in result["messages"]["matches"]
                 .as_array()
                 .into_iter()
@@ -112,16 +152,22 @@ impl SlackSource {
                 else {
                     continue;
                 };
-                items.push(message_item(
+                let item = message_item(
                     channel,
                     ts,
                     found["text"].as_str().unwrap_or(""),
                     found["permalink"].as_str().unwrap_or(""),
                     "mention",
-                ));
+                );
+                found_any = true;
+                if cutoff.is_none_or(|c| item.updated_at >= c) {
+                    recent = true;
+                    items.push(item);
+                }
             }
             let pages = result["messages"]["paging"]["pages"].as_u64().unwrap_or(1);
-            if page as u64 >= pages {
+            // Newest first: after a page of only older ones there is nothing left to find.
+            if page as u64 >= pages || (found_any && !recent) {
                 break;
             }
         }
@@ -249,18 +295,31 @@ impl Source for SlackSource {
     }
 
     async fn poll(&self) -> Result<Vec<SourceItem>, IntakeError> {
-        let auth = self.call_get("auth.test", &[]).await?;
-        let user_id = auth["user_id"]
-            .as_str()
-            .ok_or_else(|| IntakeError::BadResponse {
-                service: SERVICE,
-                message: "auth.test returned no user_id".into(),
-            })?
-            .to_string();
+        let options = self.options;
+        // Saved items are the token owner's anyway; the other two search for the user's id.
+        let user_id = if options.mentions || options.reactions {
+            let auth = self.call_get("auth.test", &[]).await?;
+            let user_id = auth["user_id"]
+                .as_str()
+                .ok_or_else(|| IntakeError::BadResponse {
+                    service: SERVICE,
+                    message: "auth.test returned no user_id".into(),
+                })?;
+            user_id.to_string()
+        } else {
+            String::new()
+        };
 
-        let mut items = self.mentions(&user_id).await?;
-        items.extend(self.saved().await?);
-        items.extend(self.trigger_reactions(&user_id).await?);
+        let mut items = Vec::new();
+        if options.mentions {
+            items.extend(self.mentions(&user_id).await?);
+        }
+        if options.saved {
+            items.extend(self.saved().await?);
+        }
+        if options.reactions {
+            items.extend(self.trigger_reactions(&user_id).await?);
+        }
 
         let mut seen = HashSet::new();
         items.retain(|item| seen.insert(item.external_id.clone()));
@@ -461,5 +520,140 @@ mod tests {
         item.external_id = "todo:Tx2".into();
         assert!(src.comment(&item, "x").await.is_err());
         assert!(fake.requests().is_empty());
+    }
+
+    fn ts_days_ago(days: i64) -> String {
+        format!("{}.000100", Utc::now().timestamp() - days * 86_400)
+    }
+
+    fn matches_page(pages: u64, stamps: &[&str]) -> Value {
+        let matches: Vec<Value> = stamps
+            .iter()
+            .map(|ts| json!({"ts": ts, "text": "<@U1>", "permalink": "", "channel": {"id": "C1"}}))
+            .collect();
+        json!({"ok": true, "messages": {"paging": {"pages": pages}, "matches": matches}})
+    }
+
+    fn options(mentions: bool, saved: bool, reactions: bool, mention_days: u32) -> SlackOptions {
+        SlackOptions {
+            mentions,
+            saved,
+            reactions,
+            mention_days,
+        }
+    }
+
+    fn methods(fake: &FakeHttp) -> Vec<String> {
+        fake.requests()
+            .iter()
+            .map(|r| {
+                let path = r.url.split('?').next().unwrap();
+                path.rsplit('/').next().unwrap().to_string()
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_type_that_is_off_makes_no_request() {
+        for (chosen, expected) in [
+            (options(false, true, false, 7), vec!["todos.list"]),
+            (
+                options(true, false, false, 7),
+                vec!["auth.test", "search.messages"],
+            ),
+            (
+                options(false, false, true, 7),
+                vec!["auth.test", "reactions.list", "chat.getPermalink"],
+            ),
+            (options(false, false, false, 7), vec![]),
+        ] {
+            let fake = Arc::new(FakeHttp::new(router));
+            source(fake.clone())
+                .with_options(chosen)
+                .poll()
+                .await
+                .unwrap();
+            assert_eq!(methods(&fake), expected, "{chosen:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn old_mentions_are_dropped_and_paging_stops_at_them() {
+        let (fresh, old) = (ts_days_ago(1), ts_days_ago(8));
+        let older = ts_days_ago(9);
+        let fake = Arc::new(FakeHttp::new(move |req| {
+            if !req.url.contains("/search.messages") {
+                return router(req);
+            }
+            let page = if req.url.contains("&page=1&") {
+                matches_page(5, &[&fresh, &old])
+            } else {
+                matches_page(5, &[&older])
+            };
+            HttpResponse::json(200, &page)
+        }));
+        let items = source(fake.clone())
+            .with_options(options(true, false, false, 7))
+            .poll()
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1, "{items:?}");
+        assert!(items[0].updated_at > Utc::now() - Duration::days(2));
+        assert_eq!(methods(&fake).len(), 3, "auth.test and two search pages");
+    }
+
+    #[tokio::test]
+    async fn the_mention_search_names_a_day_two_before_the_limit() {
+        let after = |days: i64| {
+            let day = (Utc::now() - Duration::days(days + 2)).format("%Y-%m-%d");
+            format!("after%3A{day}")
+        };
+        let search = |days| async move {
+            let fake = Arc::new(FakeHttp::new(router));
+            source(fake.clone())
+                .with_options(options(true, false, false, days))
+                .poll()
+                .await
+                .unwrap();
+            fake.requests()
+                .into_iter()
+                .find(|r| r.url.contains("search.messages"))
+                .unwrap()
+                .url
+        };
+        let before = after(7);
+        let url = search(7).await;
+        assert!(url.contains(&before) || url.contains(&after(7)), "{url}");
+        let url = search(0).await;
+        assert!(url.contains("query=%3C%40U1%3E&"), "{url}");
+    }
+
+    #[tokio::test]
+    async fn a_message_still_arrives_under_another_type_when_its_mention_does_not_count() {
+        let old = ts_days_ago(30);
+        let both = {
+            let old = old.clone();
+            move |req: &HttpRequest| {
+                if req.url.contains("/search.messages") {
+                    HttpResponse::json(200, &matches_page(1, &[&old]))
+                } else if req.url.contains("/todos.list") {
+                    HttpResponse::json(
+                        200,
+                        &json!({"ok": true, "todos": [{"id": "T", "title": "x", "channel_id": "C1", "message_ts": old}]}),
+                    )
+                } else {
+                    router(req)
+                }
+            }
+        };
+        for chosen in [
+            options(true, true, false, 7),
+            options(false, true, false, 0),
+        ] {
+            let fake = Arc::new(FakeHttp::new(both.clone()));
+            let items = source(fake).with_options(chosen).poll().await.unwrap();
+            assert_eq!(items.len(), 1, "{chosen:?}: {items:?}");
+            assert_eq!(items[0].status, "saved");
+        }
     }
 }

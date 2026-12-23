@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import org.kde.kirigami as Kirigami
 
-/// Neutral label for agent kind, host and policy.
+/// Neutral label for agent kind and host.
 Rectangle {
     property alias text: label.text
     property alias iconName: icon.source

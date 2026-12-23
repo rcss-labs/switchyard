@@ -7,12 +7,12 @@ usage: scripts/default-start.py --bin DIR [--claude FILE] [--codex FILE] [--agen
   --claude FILE  the CLI to start; without it the one on the PATH
   --codex FILE   (same)
 
-The other tests give Core folders of its own, which hid a fault that every owner would have met: the
-default data folder made the Codex profile unreadable. Here only HOME is made up, and what the login
+The other tests give Core folders of its own, which once hid a fault that every owner would have met.
+Here only HOME is made up, and what the login
 makes for each user: TMPDIR on a Mac, XDG_RUNTIME_DIR on Linux. Every SWITCHYARD_* variable is absent. One exception on a
 Mac: SWITCHYARD_SECRET_STORE=none, because the keychain belongs to the login and not to HOME.
-The CLIs talk to scripts/remote-real/stub_api.py with made-up keys. Exit 0: every agent answered,
-wrote in its folder, and nothing of Switchyard lies outside the default places."""
+The CLIs talk to scripts/remote-real/stub_api.py with made-up keys. Exit 0: every agent answered or asked its own question about
+the new folder, and nothing of Switchyard lies outside the default places."""
 import argparse, fcntl, json, os, pty, re, select, shutil, signal, socket, stat, struct, subprocess, sys, tempfile, termios, time
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -106,18 +106,13 @@ def agent(name):
     sid = rpc("sessions.create", {"workspace": {"kind": "scratch"}, "agent": name, "first_prompt": "hello default", "name": name})["id"]
     get = lambda: rpc("sessions.get", {"id": sid})
     until("the preparation", lambda: get()["state"] != "preparing")
-    if name == "codex":
-        profile = f"{data}/sessions/{sid}/.switchyard/switchyard-{sid}.config.toml"
-        if sys.version_info >= (3, 11) and os.path.exists(profile):
-            import tomllib
-            with open(profile, "rb") as f:
-                tomllib.load(f)
     raw = b""
     pid, fd = pty.fork()
     if pid == 0:
         os.execve(f"{bin_dir}/yard", ["yard", "run", sid], {**env, "TERM": "xterm-256color"})
     fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 120, 0, 0))
     seen = [0]
+    asked = []
 
     def pump():
         nonlocal raw
@@ -147,16 +142,16 @@ def agent(name):
             os.write(fd, b"\r")
         if get()["state"] == "failed":
             raise RuntimeError(f"{get().get('failure_reason')}\n{text()[-1500:]}")
+        # Codex's own question about a new folder is the owner's to answer: Core has to tell them.
+        now = get()
+        if "Trust this folder?" in text() and (now["state"], now.get("waiting_reason")) == ("waiting_on_me", "terminal"):
+            asked.append(name)
+            return True
         return "ok: " in text()
 
     try:
         until("the first answer", answered, 60, pump)
-        path = get()["path"]
-        os.write(fd, b"[[run: echo made > made.txt]]")
-        time.sleep(0.5)
-        os.write(fd, b"\r")
-        until("a file made by the agent", lambda: os.path.exists(f"{path}/made.txt"), 40, pump)
-        return get()
+        return get(), "asked about its folder, and Core says it waits," if asked else "answered"
     except RuntimeError as e:
         raise RuntimeError(f"{e}\nscreen: {text()[-1500:]}") from None
     finally:
@@ -183,8 +178,8 @@ try:
     print("PASS core: default folders and socket, lists answer")
     for name in args.agents.split():
         try:
-            s = agent(name)
-            print(f"PASS {name}: started, answered and wrote in {s['path'].replace(home, '~')}")
+            s, did = agent(name)
+            print(f"PASS {name}: started and {did} in {s['path'].replace(home, '~')}")
         except Exception as e:
             failed = True
             print(f"FAIL {name}: {e}")

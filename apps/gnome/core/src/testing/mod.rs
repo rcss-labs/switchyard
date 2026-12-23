@@ -13,7 +13,4 @@ pub use insight_sample::{
     sample_docker, sample_machine, sample_tool_files, sample_usage_history, usage_history_ending,
     FakeToolFile,
 };
-pub use sample::{
-    add_folder_approval, add_special_folder_approval, sample_data, sample_suggestion,
-    whole_folder_only,
-};
+pub use sample::{sample_data, sample_suggestion};

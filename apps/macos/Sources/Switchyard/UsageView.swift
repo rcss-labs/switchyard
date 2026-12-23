@@ -90,8 +90,6 @@ struct UsageView: View {
                     Panel("What was done") {
                         FactRow(name: "Agents finished", value: "\(report.finishedCount)")
                         FactRow(name: "Pull requests opened", value: "\(report.pullRequestCount)")
-                        FactRow(name: "Approvals I answered", value: "\(report.approvalsAnswered)")
-                        FactRow(name: "Denied", value: "\(report.approvalsDenied)")
                         if let cost = report.totalCost {
                             // Part of the cost has no price: every figure made from it is at least that much.
                             let atLeast = report.costIsLowerBound ? "at least " : ""
@@ -120,7 +118,7 @@ struct UsageView: View {
             Figure(label: "Read from cache", value: percentText(model.models?.cacheShare), note: "of what the models read")
             Figure(label: "Agents worked", value: Figures.hours(report.workedSeconds), note: "\(report.sessionCount) agent\(report.sessionCount == 1 ? "" : "s")")
             Figure(label: "Waited for me", value: Figures.hours(report.waitedSeconds),
-                   note: report.waitedSeconds == nil ? "Core records this from the first state change" : "approvals, plans, questions")
+                   note: report.waitedSeconds == nil ? "Core records this from the first state change" : "questions from agents")
         }
     }
 

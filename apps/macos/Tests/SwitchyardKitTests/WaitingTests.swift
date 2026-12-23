@@ -1,0 +1,45 @@
+import Foundation
+import Testing
+import FakeCoreKit
+@testable import SwitchyardKit
+
+/// Sessions stored by an older Core, which still waited for approvals and plans.
+@Suite struct WaitingTests {
+    private func session(state: String, reason: String) throws -> Session {
+        let json = #"{"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","state":"\#(state)","waiting_reason":"\#(reason)","created_at":"2026-01-01T00:00:00Z"}"#
+        return try CoreJSON.decoder.decode(Session.self, from: Data(json.utf8))
+    }
+
+    @Test(arguments: ["approval", "plan_ready", "something_new"]) func anOldReasonIsPlainWaiting(reason: String) throws {
+        let s = try session(state: "waiting_on_me", reason: reason)
+        #expect(s.state == .waitingOnMe && s.waitingReason == .unknown)
+    }
+
+    @Test(arguments: ["planning", "something_new"]) func anOldStateStillLoads(state: String) throws {
+        #expect(try session(state: state, reason: "question").state == .running)
+    }
+
+    @Test func waitingSessionsAreGroupedAsWaitingForYou() {
+        #expect(AgentGroup.waitingOnMe.title == "Waiting for you")
+    }
+
+    @MainActor @Test func theNoticeOfAWaitingSessionOpensItsTerminal() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let notifier = RecordingNotifier()
+        let store = makeStore(server: server, notifier: notifier)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
+
+        server.state.startWaiting("s3", asking: "Which database?")
+        #expect(await waitUntil { notifier.posted.count == 1 })
+        let (kind, _, sessionId) = try #require(notifier.posted.first)
+        #expect(kind == .waitingOnYou && sessionId == "s3")
+
+        var shown = 0
+        store.onShowMainWindow = { shown += 1 }
+        store.tab = .diff
+        store.openFromNotice(kind: kind, sessionId: sessionId)
+        #expect(store.route == .agent("s3") && store.tab == .terminal && shown == 1)
+    }
+}

@@ -2,7 +2,6 @@
 resolver = "2"
 members = [
     "crates/proto",
-    "crates/policies",
     "crates/store",
     "crates/workspace",
     "crates/secrets",
@@ -25,7 +24,7 @@ repository = "https://github.com/rcss-labs/switchyard"
 # Agents: add crate-specific deps in the crate's own Cargo.toml, not here.
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 thiserror = "2"
 anyhow = "1"
 chrono = { version = "0.4", features = ["serde"] }
@@ -35,7 +34,6 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
 switchyard-proto = { path = "crates/proto" }
-switchyard-policies = { path = "crates/policies" }
 switchyard-store = { path = "crates/store" }
 switchyard-workspace = { path = "crates/workspace" }
 switchyard-secrets = { path = "crates/secrets" }

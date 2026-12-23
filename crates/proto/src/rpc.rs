@@ -4,7 +4,6 @@
 use crate::model::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Request {
@@ -72,8 +71,6 @@ pub mod error_code {
     pub const INVALID_PARAMS: i64 = -32602;
     pub const INTERNAL: i64 = -32603;
     pub const NOT_FOUND: i64 = -32001;
-    pub const ADMIN_REQUIRED: i64 = -32002;
-    pub const POLICY_DENIED: i64 = -32003;
     pub const CREDENTIALS_UNAVAILABLE: i64 = -32004;
     pub const CONFLICT: i64 = -32005;
 }
@@ -88,8 +85,6 @@ pub enum Event {
     SessionRemoved {
         id: String,
     },
-    ApprovalRequested(Approval),
-    ApprovalDecided(Approval),
     InboxChanged {
         unseen: u32,
     },
@@ -115,39 +110,31 @@ pub enum Event {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NoticeKind {
-    PlanReady,
-    ApprovalNeeded,
+    /// A session starts to wait for the owner: the title is its name, the body what it asks.
+    WaitingOnYou,
     AgentFinished,
     AgentFailed,
-    CredentialsExpiring,
-    SsoLoginNeeded,
+    /// A stored credential could not be read: the title names it, the body says why.
+    CredentialUnavailable,
     UpdateAvailable,
 }
 
 pub mod method {
     pub const SYSTEM_PING: &str = "system.ping";
     pub const EVENTS_SUBSCRIBE: &str = "events.subscribe";
-    pub const ADMIN_UNLOCK: &str = "admin.unlock";
     pub const SESSIONS_LIST: &str = "sessions.list";
     pub const SESSIONS_GET: &str = "sessions.get";
     pub const SESSIONS_CREATE: &str = "sessions.create";
     pub const SESSIONS_ATTACH_COMMAND: &str = "sessions.attach_command";
-    pub const SESSIONS_APPROVE_PLAN: &str = "sessions.approve_plan";
-    pub const SESSIONS_REQUEST_PLAN_CHANGES: &str = "sessions.request_plan_changes";
     pub const SESSIONS_RETRY: &str = "sessions.retry";
     pub const SESSIONS_FINISH: &str = "sessions.finish";
     pub const SESSIONS_GRADUATE: &str = "sessions.graduate";
     pub const SESSIONS_DISCARD: &str = "sessions.discard";
     pub const SESSIONS_REMOVE: &str = "sessions.remove";
     pub const SESSIONS_LINK_SOURCE: &str = "sessions.link_source";
-    pub const SESSIONS_SET_OVERRIDES: &str = "sessions.set_overrides";
     pub const SESSIONS_BRIEF: &str = "sessions.brief";
-    pub const SESSIONS_PLAN: &str = "sessions.plan";
     pub const SESSIONS_DIFF: &str = "sessions.diff";
     pub const SESSIONS_RULES: &str = "sessions.rules";
-    pub const APPROVALS_LIST: &str = "approvals.list";
-    pub const APPROVALS_DECIDE: &str = "approvals.decide";
-    pub const HOOK_CHECK: &str = "hook.check";
     pub const HOOK_EVENT: &str = "hook.event";
     pub const CREDS_AWS: &str = "creds.aws";
     pub const CREDS_GIT: &str = "creds.git";
@@ -155,9 +142,7 @@ pub mod method {
     pub const INBOX_REFRESH: &str = "inbox.refresh";
     pub const INBOX_MARK_SEEN: &str = "inbox.mark_seen";
     pub const INBOX_DISMISS: &str = "inbox.dismiss";
-    pub const POLICIES_LIST: &str = "policies.list";
-    pub const POLICIES_SAVE: &str = "policies.save";
-    pub const POLICIES_DELETE: &str = "policies.delete";
+    pub const INBOX_DISMISS_MANY: &str = "inbox.dismiss_many";
     pub const SETTINGS_GET: &str = "settings.get";
     pub const SETTINGS_SAVE: &str = "settings.save";
     pub const CREDENTIALS_LIST: &str = "credentials.list";
@@ -200,7 +185,6 @@ pub mod method {
     pub const RUNS_STOP_ALL: &str = "runs.stop_all";
     pub const TERMINALS_REGISTER: &str = "terminals.register";
     pub const SESSIONS_CONTINUE: &str = "sessions.continue";
-    pub const HOOK_PERMISSION: &str = "hook.permission";
     pub const HOSTS_CHECK: &str = "hosts.check";
     pub const WORKSPACE_SUGGEST: &str = "workspace.suggest";
     /// Notifications Core pushes on a run's own connection (no `id`, no answer).
@@ -296,32 +280,6 @@ pub struct RegisterTerminal {
     pub on_screen: Option<String>,
 }
 
-/// `hook.permission`: a `PermissionRequest` hook (Claude, Codex) or a Codex `PreToolUse` check
-/// waits for the owner's decision.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HookPermission {
-    pub session_id: String,
-    pub tool_name: String,
-    pub tool_input: Value,
-    #[serde(default)]
-    pub cwd: Option<String>,
-    /// Wait for this approval (the id `hook.check` returned). Absent: the session's newest pending one.
-    #[serde(default)]
-    pub approval_id: Option<String>,
-    /// The longest the hook can wait. Core waits at most this long, and never longer than 3540 s.
-    #[serde(default)]
-    pub wait_seconds: Option<u32>,
-}
-
-/// Result of `hook.permission`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HookPermissionVerdict {
-    pub answer: PermissionAnswer,
-    /// The owner's note (deny) or the reason for the agent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-}
-
 /// One agent CLI on a host, as `hosts.check` found it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CliCheck {
@@ -375,31 +333,13 @@ pub struct CreateSession {
     #[serde(default)]
     pub agent: Option<AgentKind>,
     #[serde(default)]
-    pub policy: Option<String>,
-    #[serde(default)]
     pub host: Option<String>,
     #[serde(default)]
     pub first_prompt: Option<String>,
-    #[serde(default)]
-    pub plan_first: Option<bool>,
     /// Claude only: let the owner follow and steer this agent from claude.ai or the Claude app.
     /// Absent: the setting `remote_control`. Ignored for Codex, which cannot do it for one agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_control: Option<bool>,
-    #[serde(default)]
-    pub overrides: BTreeMap<Capability, RuleMode>,
-    /// Claude only: load no project settings, CLAUDE.md or skills, so repository hooks cannot
-    /// run. Off by default.
-    #[serde(default)]
-    pub isolate_project: Option<bool>,
-    /// The owner accepts that the repository's own Claude hooks and MCP servers run outside the
-    /// policy. Required when the repository has any.
-    #[serde(default)]
-    pub trust_project_hooks: Option<bool>,
-    /// Folders to open for this session from the start, on the session's host: writes there count
-    /// as inside the workspace. Places that may never be opened are refused (-32602).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub extra_folders: Vec<String>,
 }
 
 /// `updates.install`: the version the owner saw and agreed to.
@@ -410,49 +350,6 @@ pub struct InstallUpdate {
     /// capability `direct_terminal`.
     #[serde(default)]
     pub stop_agents: bool,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct DecideApproval {
-    pub id: String,
-    pub decision: ApprovalDecision,
-    pub answered_from: AnsweredFrom,
-    #[serde(default)]
-    pub note: Option<String>,
-    /// Required for `always`.
-    #[serde(default)]
-    pub admin_token: Option<String>,
-    /// Only with `session` and an approval that has `folder`: open that folder for the rest of
-    /// the session (the agent restarts with its conversation). Without it a decision means
-    /// exactly what it did before.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub open_folder: bool,
-}
-
-/// Tool call reported by an agent's PreToolUse hook.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HookCheck {
-    pub session_id: String,
-    pub tool_name: String,
-    pub tool_input: Value,
-    #[serde(default)]
-    pub cwd: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct HookVerdict {
-    pub mode: RuleMode,
-    pub capability: Capability,
-    pub reason: String,
-    #[serde(default)]
-    pub approval_id: Option<String>,
-    /// Every other gated part of a compound command (capability and detail).
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub also: Vec<crate::model::GatedPart>,
-    /// With `ask`: Claude shows no dialog for this call, so it is told to wait for the owner's
-    /// answer in Switchyard, like Codex.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub no_dialog: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -484,7 +381,7 @@ mod tests {
 
     #[test]
     fn settings_stored_before_the_suggestion_switch_still_load_with_it_on() {
-        let old = json!({"poll_interval_seconds": 300, "sandbox_agents": false});
+        let old = json!({"poll_interval_seconds": 300});
         let settings: Settings = serde_json::from_value(old).unwrap();
         assert!(settings.suggest_workspace);
         assert_eq!(settings.poll_interval_seconds, 300);
@@ -495,47 +392,6 @@ mod tests {
         let parsed: CreateSession =
             serde_json::from_value(json!({"workspace": {"kind": "scratch"}})).unwrap();
         assert_eq!(parsed.workspace, WorkspaceRequest::Scratch);
-        assert!(parsed.overrides.is_empty());
-    }
-
-    #[test]
-    fn stored_sessions_and_approvals_from_before_folders_still_load() {
-        let approval: Approval = serde_json::from_value(json!({
-            "id": "a", "session_id": "s", "capability": "files_outside_workspace",
-            "detail": "write outside workspace: /x", "requested_at": "2026-12-01T00:00:00Z"
-        }))
-        .unwrap();
-        assert_eq!(approval.folder, None);
-        let encoded = serde_json::to_value(&approval).unwrap();
-        assert!(encoded.get("folder").is_none(), "omitted when absent");
-        let decide: DecideApproval = serde_json::from_value(
-            json!({"id": "a", "decision": "session", "answered_from": "app"}),
-        )
-        .unwrap();
-        assert!(
-            !decide.open_folder,
-            "without it a decision means what it always did"
-        );
-        let create: CreateSession =
-            serde_json::from_value(json!({"workspace": {"kind": "scratch"}})).unwrap();
-        assert!(create.extra_folders.is_empty());
-    }
-
-    #[test]
-    fn capability_keyed_maps_round_trip_as_json_objects() {
-        let rules = BTreeMap::from([(Capability::AwsWriteProd, RuleMode::Block)]);
-        let encoded = serde_json::to_value(&rules).unwrap();
-        assert_eq!(encoded, json!({"aws_write_prod": "block"}));
-        assert_eq!(
-            serde_json::from_value::<BTreeMap<Capability, RuleMode>>(encoded).unwrap(),
-            rules
-        );
-    }
-
-    #[test]
-    fn tamper_capability_uses_its_wire_name() {
-        let encoded = serde_json::to_value(Capability::TamperWithGuardrails).unwrap();
-        assert_eq!(encoded, json!("tamper_with_guardrails"));
     }
 
     #[test]
@@ -593,23 +449,6 @@ mod direct_terminal_tests {
     }
 
     #[test]
-    fn permission_hook_answers_have_wire_names() {
-        let v = HookPermissionVerdict {
-            answer: PermissionAnswer::Undecided,
-            message: None,
-        };
-        assert_eq!(
-            serde_json::to_value(&v).unwrap(),
-            json!({"answer": "undecided"})
-        );
-        let p: HookPermission = serde_json::from_value(
-            json!({"session_id": "s", "tool_name": "Bash", "tool_input": {"command": "ls"}}),
-        )
-        .unwrap();
-        assert!(p.approval_id.is_none() && p.wait_seconds.is_none());
-    }
-
-    #[test]
     fn terminal_wanted_is_an_event_and_methods_have_their_names() {
         let encoded = serde_json::to_value(Event::TerminalWanted {
             session_id: "s1".into(),
@@ -626,7 +465,6 @@ mod direct_terminal_tests {
         assert_eq!(method::RUNS_STOP_ALL, "runs.stop_all");
         assert_eq!(method::TERMINALS_REGISTER, "terminals.register");
         assert_eq!(method::SESSIONS_CONTINUE, "sessions.continue");
-        assert_eq!(method::HOOK_PERMISSION, "hook.permission");
         assert_eq!(method::HOSTS_CHECK, "hosts.check");
         assert_eq!(method::RUN_RESTART, "restart");
         assert_eq!(method::RUN_STOP, "stop");

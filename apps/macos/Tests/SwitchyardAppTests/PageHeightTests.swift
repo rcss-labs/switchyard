@@ -22,10 +22,10 @@ import FakeCoreKit
     }
 
     private func withModel(_ body: @MainActor (AppModel) async throws -> Void) async throws {
-        let server = FakeCoreServer(socketPath: "/tmp/sy-height-\(getpid()).sock", state: .sample(warnedApproval: true, gatedCases: true))
+        let server = FakeCoreServer(socketPath: "/tmp/sy-height-\(getpid()).sock", state: .sample(moreCases: true))
         server.state.enableDirectTerminals()
         try server.start(); defer { server.stop() }
-        let store = AppStore(client: CoreClient(socketPath: server.socketPath), authenticator: NoAuth(), notifier: NoNotifier())
+        let store = AppStore(client: CoreClient(socketPath: server.socketPath), notifier: NoNotifier())
         let terminals = TerminalRegistry()
         terminals.locateYard = { nil }
         store.start(); defer { store.stop() }
@@ -62,14 +62,6 @@ import FakeCoreKit
             let store = model.store
             // The longest path macOS allows.
             let path = "/Users/me/" + (0..<4).map { String(repeating: "folder-\($0)-", count: 28) }.joined(separator: "/")
-            var approval = try #require(store.approvals.first { $0.id == "a4" })
-            approval.folder = ApprovalFolder(path: path, name: String(repeating: "folder-3-", count: 28), isRepo: true, dirty: true)
-            approval.warning = store.approvals.first { $0.id == "a3" }?.warning
-            store.apply(.approvalRequested(approval))
-            for tab in [AgentTab.terminal, .approvals] {
-                store.open(agent: "s12", tab: tab)
-                #expect(try await height(of: model) == Self.smallest.height, "folder approval, \(tab)")
-            }
             var failed = try #require(store.session("s7"))
             failed.failureReason = String(repeating: "Could not make \(path). ", count: 5)
             store.apply(.sessionChanged(failed)); store.open(agent: "s7", tab: .terminal)
@@ -79,10 +71,31 @@ import FakeCoreKit
 
     @Test func theNewAgentSheetFitsTheSmallestWindow() async throws {
         try await withModel { model in
-            for allFolders in [false, true] {
-                let sheet = NSHostingView(rootView: NewAgentSheet(allFolders: allFolders).environment(model.store).environment(model))
-                #expect(sheet.fittingSize.height <= Self.smallest.height, "all folders \(allFolders): the sheet is \(sheet.fittingSize.height) high")
-            }
+            let sheet = NSHostingView(rootView: NewAgentSheet().environment(model.store).environment(model))
+            #expect(sheet.fittingSize.height <= Self.smallest.height, "the sheet is \(sheet.fittingSize.height) high")
+        }
+    }
+
+    @Test func theLongestCredentialFormFitsTheSmallestWindow() async throws {
+        try await withModel { model in
+            // AWS Secrets Manager shows the most fields.
+            let form = CredentialForm(binding: CredentialBinding(name: "docdb", kind: .awsSecretsManager, reference: "dev/docdb"))
+            let sheet = NSHostingView(rootView: CredentialEditor(form: form, isNew: true).environment(model.store).environment(model))
+            let height = sheet.fittingSize.height
+            #expect(height > 300 && height <= Self.smallest.height, "the sheet is \(height) high")
+        }
+    }
+
+    @Test func theInboxIsNoWiderThanTheSmallestWindow() async throws {
+        try await withModel { model in
+            model.store.route = .inbox
+            let root = RootView().environment(model.store).environment(model).frame(minWidth: Self.smallest.width, minHeight: Self.smallest.height)
+            let view = NSHostingView(rootView: root)
+            view.sizingOptions = []
+            view.frame = NSRect(origin: .zero, size: Self.smallest)
+            for _ in 0..<8 { try await Task.sleep(for: .milliseconds(50)); view.layoutSubtreeIfNeeded() }
+            func right(_ v: NSView) -> CGFloat { v.subviews.map { max($0.convert($0.bounds, to: view).maxX, right($0)) }.max() ?? 0 }
+            #expect(right(view) <= Self.smallest.width, "something ends at \(right(view))")
         }
     }
 
@@ -112,5 +125,4 @@ import FakeCoreKit
     }
 }
 
-private struct NoAuth: AdminAuthenticating { func authenticate(reason: String) async throws {} }
 private struct NoNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {} }

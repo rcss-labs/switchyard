@@ -3,7 +3,7 @@ import Foundation
 import SwitchyardKit
 
 // Fake Switchyard Core for UI development. Usage: FakeCore [--socket PATH] [--empty]
-let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--docker running|empty|not-installed|not-running|no-access|absent] [--no-remote-control] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs] [--direct]\n  Serves sample agents, inbox items, policies and hosts over the Core socket."
+let usage = "usage: FakeCore [--socket PATH] [--empty] [--machine normal|collecting|sparse] [--docker running|empty|not-installed|not-running|no-access|absent] [--no-remote-control] [--no-insight] [--basic] [--many N] [--update none|available|blocked|cancelled] [--no-claude] [--no-codex] [--no-programs] [--direct]\n  Serves sample agents, inbox items and hosts over the Core socket."
 var socketPath = CoreClient.defaultSocketPath()
 var empty = false
 var missing: [AgentKind] = []
@@ -51,7 +51,7 @@ while let arg = args.popFirst() {
     }
 }
 try FileManager.default.createDirectory(atPath: (socketPath as NSString).deletingLastPathComponent, withIntermediateDirectories: true)
-let server = FakeCoreServer(socketPath: socketPath, state: empty ? .empty() : basic ? .sample() : .sample(warnedApproval: true, gatedCases: true, finishedCases: true))
+let server = FakeCoreServer(socketPath: socketPath, state: empty ? .empty() : basic ? .sample() : .sample(moreCases: true, finishedCases: true))
 server.state.setUpdateScenario(update)
 for agent in missing { server.state.installedPrograms[agent] = nil }
 server.state.programsEnabled = programsEnabled

@@ -6,7 +6,6 @@
 #include <QTimer>
 #include <functional>
 
-#include "adminauth.h"
 #include "appcontroller.h"
 #include "terminalbridge.h"
 #include "terminalhost.h"
@@ -16,7 +15,7 @@ class KNotification;
 class MainWindow : public QMainWindow {
     Q_OBJECT
 public:
-    explicit MainWindow(AppController *controller, AdminAuthenticator *authenticator = nullptr, QWidget *parent = nullptr);
+    explicit MainWindow(AppController *controller, QWidget *parent = nullptr);
     ~MainWindow() override;
     /// Writes window geometry to the saved view. Closing the window to the tray keeps every terminal and agent running.
     void saveGeometryNow();
@@ -25,10 +24,6 @@ public:
     TerminalBridge *terminalBridge() const { return m_bridge; }
     KStatusNotifierItem *tray() const { return m_tray; }
     /// Number of notifications shown so far (for tests).
-    /// False for an approval with a warning: the buttons of a notification would approve what the text cannot explain.
-    bool canAnswerFromNotification(const QString &approvalId) const;
-    /// False when only the whole folder can be allowed: a notification then has no "Allow once".
-    bool canAllowOnceFromNotification(const QString &approvalId) const;
     /// The tray menu, for the tests.
     QMenu *trayMenu() const { return m_trayMenu; }
     int shownNotifications() const { return m_shownNotifications; }
@@ -65,7 +60,7 @@ private:
     void relaunchNow(const QString &version);
     void placeTerminal();
     void updateTray();
-    void showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &approvalId);
+    void showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId);
     void rebuildTrayMenu();
 
     AppController *m_controller;

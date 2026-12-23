@@ -6,7 +6,6 @@ import org.kde.kirigami as Kirigami
 SettingsPane {
     id: pane
     title: "Sources"
-    admin: true
     function load() {
         const enabled = app.settings.enabled_sources || []
         jira.checked = enabled.indexOf("jira") >= 0
@@ -16,6 +15,10 @@ SettingsPane {
         jiraEmail.text = app.settings.jira_email || ""
         jql.text = app.settings.jira_jql || ""
         emoji.text = app.settings.slack_trigger_emoji || ""
+        mentions.checked = app.settings.slack_mentions !== false
+        mentionDays.value = app.settings.slack_mention_days ?? 7
+        savedItems.checked = app.settings.slack_saved !== false
+        reactions.checked = app.settings.slack_reactions !== false
     }
     Component.onCompleted: load()
     Connections { target: app; function onSettingsChanged() { pane.load() } }
@@ -24,7 +27,8 @@ SettingsPane {
         if (jira.checked) enabled.push("jira")
         if (github.checked) enabled.push("github")
         if (slack.checked) enabled.push("slack")
-        saveSettings({ enabled_sources: enabled, jira_base_url: jiraUrl.text, jira_email: jiraEmail.text, jira_jql: jql.text, slack_trigger_emoji: emoji.text })
+        saveSettings({ enabled_sources: enabled, jira_base_url: jiraUrl.text, jira_email: jiraEmail.text, jira_jql: jql.text, slack_trigger_emoji: emoji.text,
+                       slack_mentions: mentions.checked, slack_mention_days: mentionDays.value, slack_saved: savedItems.checked, slack_reactions: reactions.checked })
     }
 
     Kirigami.FormLayout {
@@ -36,6 +40,16 @@ SettingsPane {
         QQC2.TextField { id: jiraEmail; Kirigami.FormData.label: "Jira email:"; Layout.fillWidth: true }
         QQC2.TextField { id: jql; Kirigami.FormData.label: "Jira JQL:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: emoji; Kirigami.FormData.label: "Slack trigger emoji:"; Layout.fillWidth: true; placeholderText: "robot_face" }
+        QQC2.CheckBox { id: mentions; objectName: "slackMentions"; Kirigami.FormData.label: "Slack:"; text: "Mentions" }
+        QQC2.CheckBox { id: savedItems; objectName: "slackSaved"; text: "Saved items" }
+        QQC2.CheckBox { id: reactions; objectName: "slackReactions"; text: "Reactions" }
+        RowLayout {
+            Kirigami.FormData.label: "Mentions from the last:"
+            Kirigami.FormData.buddyFor: mentionDays
+            QQC2.SpinBox { id: mentionDays; objectName: "slackMentionDays"; from: 0; to: 365; editable: true; enabled: mentions.checked; Accessible.name: "Mentions from the last, days" }
+            QQC2.Label { text: "days" }
+        }
+        QQC2.Label { text: "0 means no limit."; opacity: 0.75; font: Kirigami.Theme.smallFont }
     }
 
     Kirigami.Heading { level: 4; text: "Connector tokens" }

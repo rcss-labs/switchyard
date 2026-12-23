@@ -15,7 +15,7 @@ final class MemoryRelaunchRecord: UpdateRelaunchRecording, @unchecked Sendable {
 private func makeUpdateStore(server: FakeCoreServer, appVersion: String? = "0.1.0", record: MemoryRelaunchRecord = MemoryRelaunchRecord(),
                              notifier: RecordingNotifier = RecordingNotifier(), grace: Duration = .seconds(90)) -> AppStore {
     let client = CoreClient(socketPath: server.socketPath, policy: fastPolicy)
-    return AppStore(client: client, authenticator: CountingAuthenticator(), notifier: notifier, appVersion: appVersion, relaunchRecord: record, restartGrace: grace)
+    return AppStore(client: client, notifier: notifier, appVersion: appVersion, relaunchRecord: record, restartGrace: grace)
 }
 
 @MainActor @Suite(.serialized) struct UpdateStoreTests {

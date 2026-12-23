@@ -93,7 +93,7 @@ fn check_identity(what: &str, value: &str) -> Result<(), SecretsError> {
     }
 }
 
-fn is_sso_expired(stderr: &str) -> bool {
+pub(crate) fn is_sso_expired(stderr: &str) -> bool {
     let s = stderr.to_ascii_lowercase();
     s.contains("token has expired")
         || s.contains("sso session")
@@ -102,7 +102,7 @@ fn is_sso_expired(stderr: &str) -> bool {
         || s.contains("the sso session")
 }
 
-fn truncated(stderr: &str) -> String {
+pub(crate) fn truncated(stderr: &str) -> String {
     let t: String = stderr.trim().chars().take(300).collect();
     if t.is_empty() {
         String::new()
@@ -280,8 +280,8 @@ fn shell_quote(value: &str) -> Result<String, SecretsError> {
     }
 }
 
-/// Builds the per-agent `AWS_CONFIG_FILE`. Only AWS role bindings are included and
-/// the source SSO profile is never mentioned, so personal profiles stay unreachable.
+/// The profiles that a session's `AWS_CONFIG_FILE` has besides the owner's own: one for each AWS
+/// role, whose short-lived credentials `yard` gets from Core.
 /// Assumes `yard creds aws --session <id> --binding <name>`.
 pub fn aws_config_file(
     bindings: &[CredentialBinding],

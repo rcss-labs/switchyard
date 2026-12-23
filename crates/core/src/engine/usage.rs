@@ -87,6 +87,12 @@ impl Engine {
         UsageAsk {
             id: s.id.clone(),
             agent: s.agent,
+            conversations: s
+                .earlier_conversations
+                .iter()
+                .chain(&s.conversation_id)
+                .cloned()
+                .collect(),
             seen: self.usage_ingest.seen.lock().unwrap().get(&s.id).cloned(),
         }
     }
@@ -97,7 +103,17 @@ impl Engine {
         }
         let zone = self.zone();
         let (home, data) = (&self.cfg.home, &self.cfg.data_dir);
-        let read = switchyard_runner::usage::read(home, data, &self.ask_for(s), &zone.id(), &*zone);
+        let claude_home = self.cfg.programs.claude_home(home);
+        let codex_home = self.cfg.programs.codex_home(home);
+        let ask = self.ask_for(s);
+        let read = switchyard_runner::usage::read(
+            &claude_home,
+            &codex_home,
+            data,
+            &ask,
+            &zone.id(),
+            &*zone,
+        );
         if let Some(read) = read {
             self.record_usage(s, read);
         }

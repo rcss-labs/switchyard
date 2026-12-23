@@ -20,8 +20,6 @@ struct Spec {
     tokens: u64,
     worked_hours: Option<f64>,
     waited_hours: Option<f64>,
-    allowed: u32,
-    denied: u32,
     pull_request: bool,
 }
 
@@ -39,8 +37,6 @@ const SPECS: &[Spec] = &[
         tokens: 6_200_000,
         worked_hours: Some(16.0),
         waited_hours: Some(4.0),
-        allowed: 14,
-        denied: 1,
         pull_request: false,
     },
     Spec {
@@ -56,8 +52,6 @@ const SPECS: &[Spec] = &[
         tokens: 4_900_000,
         worked_hours: Some(11.0),
         waited_hours: Some(11.2),
-        allowed: 9,
-        denied: 0,
         pull_request: true,
     },
     Spec {
@@ -73,8 +67,6 @@ const SPECS: &[Spec] = &[
         tokens: 5_100_000,
         worked_hours: Some(19.0),
         waited_hours: Some(2.8),
-        allowed: 21,
-        denied: 2,
         pull_request: true,
     },
     Spec {
@@ -90,8 +82,6 @@ const SPECS: &[Spec] = &[
         tokens: 4_400_000,
         worked_hours: Some(8.0),
         waited_hours: Some(0.8),
-        allowed: 5,
-        denied: 0,
         pull_request: false,
     },
     Spec {
@@ -107,8 +97,6 @@ const SPECS: &[Spec] = &[
         tokens: 3_600_000,
         worked_hours: Some(13.0),
         waited_hours: Some(9.6),
-        allowed: 7,
-        denied: 1,
         pull_request: false,
     },
     Spec {
@@ -124,8 +112,6 @@ const SPECS: &[Spec] = &[
         tokens: 2_000_000,
         worked_hours: Some(5.6),
         waited_hours: Some(2.0),
-        allowed: 3,
-        denied: 0,
         pull_request: false,
     },
     Spec {
@@ -141,8 +127,6 @@ const SPECS: &[Spec] = &[
         tokens: 900_000,
         worked_hours: Some(2.4),
         waited_hours: Some(0.6),
-        allowed: 0,
-        denied: 0,
         pull_request: false,
     },
     Spec {
@@ -158,8 +142,6 @@ const SPECS: &[Spec] = &[
         tokens: 6_800_000,
         worked_hours: Some(22.0),
         waited_hours: Some(6.1),
-        allowed: 18,
-        denied: 3,
         pull_request: true,
     },
     Spec {
@@ -175,8 +157,6 @@ const SPECS: &[Spec] = &[
         tokens: 800_000,
         worked_hours: Some(1.5),
         waited_hours: Some(0.2),
-        allowed: 2,
-        denied: 0,
         pull_request: false,
     },
     Spec {
@@ -192,8 +172,6 @@ const SPECS: &[Spec] = &[
         tokens: 8_300_000,
         worked_hours: None,
         waited_hours: None,
-        allowed: 0,
-        denied: 0,
         pull_request: true,
     },
 ];
@@ -266,8 +244,6 @@ pub fn usage_history_ending(today: NaiveDate) -> UsageHistory {
                 .then(|| midnight(today - Duration::days((spec.start - spec.length).max(0)))),
             worked_seconds: spec.worked_hours.map(|h| (h * 3600.0) as u64),
             waited_seconds: spec.waited_hours.map(|h| (h * 3600.0) as u64),
-            approvals_allowed: spec.allowed,
-            approvals_denied: spec.denied,
             pull_request: spec.pull_request,
         });
     }
@@ -339,8 +315,6 @@ struct MockupSample {
     tokens_millions: f64,
     worked: f64,
     waited: f64,
-    allowed: u32,
-    denied: u32,
     pull_request: bool,
 }
 
@@ -355,7 +329,7 @@ const fn mockup(
     (start, days): (i64, i64),
     (cost, tokens_millions): (f64, f64),
     (worked, waited): (f64, f64),
-    (allowed, denied, pull_request): (u32, u32, bool),
+    pull_request: bool,
 ) -> MockupSample {
     MockupSample {
         id,
@@ -370,8 +344,6 @@ const fn mockup(
         tokens_millions,
         worked,
         waited,
-        allowed,
-        denied,
         pull_request,
     }
 }
@@ -387,7 +359,7 @@ const MOCKUP: &[MockupSample] = &[
         (6, 7),
         (31.63, 6.2),
         (16.0, 4.0),
-        (9, 1, true),
+        true,
     ),
     mockup(
         "s5",
@@ -399,7 +371,7 @@ const MOCKUP: &[MockupSample] = &[
         (12, 6),
         (24.84, 4.9),
         (11.0, 11.2),
-        (7, 0, true),
+        true,
     ),
     mockup(
         "s6",
@@ -411,7 +383,7 @@ const MOCKUP: &[MockupSample] = &[
         (20, 8),
         (21.02, 5.1),
         (19.0, 2.8),
-        (12, 1, true),
+        true,
     ),
     mockup(
         "s3",
@@ -423,7 +395,7 @@ const MOCKUP: &[MockupSample] = &[
         (3, 4),
         (16.75, 4.4),
         (8.0, 0.8),
-        (5, 0, false),
+        false,
     ),
     mockup(
         "s2",
@@ -435,7 +407,7 @@ const MOCKUP: &[MockupSample] = &[
         (8, 9),
         (14.20, 3.6),
         (13.0, 9.6),
-        (6, 1, false),
+        false,
     ),
     mockup(
         "s7",
@@ -447,7 +419,7 @@ const MOCKUP: &[MockupSample] = &[
         (26, 5),
         (7.50, 2.0),
         (5.6, 2.0),
-        (3, 2, false),
+        false,
     ),
     mockup(
         "s4",
@@ -459,7 +431,7 @@ const MOCKUP: &[MockupSample] = &[
         (1, 2),
         (1.06, 0.9),
         (2.4, 0.6),
-        (2, 0, false),
+        false,
     ),
     mockup(
         "h3",
@@ -471,7 +443,7 @@ const MOCKUP: &[MockupSample] = &[
         (36, 6),
         (22.30, 5.6),
         (10.0, 1.9),
-        (8, 0, true),
+        true,
     ),
     mockup(
         "h4",
@@ -483,7 +455,7 @@ const MOCKUP: &[MockupSample] = &[
         (47, 9),
         (33.70, 6.4),
         (14.0, 3.3),
-        (11, 3, true),
+        true,
     ),
     mockup(
         "h1",
@@ -495,7 +467,7 @@ const MOCKUP: &[MockupSample] = &[
         (58, 14),
         (28.40, 6.8),
         (22.0, 6.1),
-        (14, 1, true),
+        true,
     ),
     mockup(
         "h2",
@@ -507,7 +479,7 @@ const MOCKUP: &[MockupSample] = &[
         (80, 17),
         (41.10, 8.3),
         (27.0, 5.2),
-        (19, 2, true),
+        true,
     ),
 ];
 
@@ -610,8 +582,6 @@ pub fn mockup_usage_history(today: NaiveDate, days: i64) -> UsageHistory {
             ended_at: None,
             worked_seconds: Some(hours(r.worked)),
             waited_seconds: Some(hours(r.waited)),
-            approvals_allowed: r.allowed,
-            approvals_denied: r.denied,
             pull_request: r.pull_request,
         });
     }
@@ -1003,8 +973,6 @@ pub fn deleted_agent_session(id: &str) -> UsageSession {
         ended_at: None,
         worked_seconds: None,
         waited_seconds: None,
-        approvals_allowed: 0,
-        approvals_denied: 0,
         pull_request: false,
     }
 }

@@ -14,19 +14,12 @@
 using namespace sy;
 
 namespace {
-class AllowAll : public AdminAuthenticator {
-public:
-    void authenticate(Done done) override { done(true, {}); }
-};
-
 // One "run" of the app against a long-lived fake Core: a controller with its saved view, connected.
 struct Run {
-    AllowAll auth;
     ViewState view;
     AppController controller;
     Run(const QString &iniPath, const QString &socket) : view(iniPath)
     {
-        controller.setAuthenticator(&auth);
         controller.setViewState(&view);
         controller.client()->setReconnectDelays(20, 100);
         controller.connectToCore(socket);
@@ -54,7 +47,7 @@ private slots:
             Run first(ini(), sock());
             QVERIFY(first.loaded());
             first.controller.openAgent("s3", "diff");
-            first.controller.openAgent("s1", "plan");
+            first.controller.openAgent("s1", "rules");
             first.controller.openAgent("s3", "diff");
             first.settle();
         }
@@ -62,7 +55,7 @@ private slots:
         QVERIFY(second.loaded());
         QCOMPARE(second.controller.selectedAgentId(), QString("s3"));
         QCOMPARE(second.controller.tabFor("s3"), QString("diff"));
-        QCOMPARE(second.controller.tabFor("s1"), QString("plan")); // each agent keeps its own tab
+        QCOMPARE(second.controller.tabFor("s1"), QString("rules")); // each agent keeps its own tab
         QCOMPARE(second.controller.tabFor("s2"), QString("terminal"));
     }
 
@@ -117,7 +110,7 @@ private slots:
             Run first(ini(), sock());
             QVERIFY(first.loaded());
             first.controller.setSection("skills");
-            first.controller.setSettingsSection("policies");
+            first.controller.setSettingsSection("credentials");
             first.controller.setInboxFilter("github", true, false);
             first.controller.setAgentSearch("jenkins");
             first.controller.setSkillFilters({{"cli", "claude"}, {"kind", "plugin"}, {"scope", "user"}, {"text", "tera"}});
@@ -126,7 +119,7 @@ private slots:
         }
         Run second(ini(), sock());
         QCOMPARE(second.controller.section(), QString("skills"));
-        QCOMPARE(second.controller.settingsSection(), QString("policies"));
+        QCOMPARE(second.controller.settingsSection(), QString("credentials"));
         QCOMPARE(second.controller.inboxFilter().value("source").toString(), QString("github"));
         QVERIFY(second.controller.inboxFilter().value("unseenOnly").toBool());
         QCOMPARE(second.controller.agentSearch(), QString("jenkins"));
@@ -166,13 +159,11 @@ private slots:
         daemon.seedDemo();
         QVERIFY(server.listen());
         {
-            AllowAll auth;
-            ViewState view(ini());
+                    ViewState view(ini());
             AppController controller;
-            controller.setAuthenticator(&auth);
-            controller.setViewState(&view);
+                controller.setViewState(&view);
             controller.client()->setReconnectDelays(20, 100);
-            MainWindow window(&controller, &auth);
+            MainWindow window(&controller);
             window.resize(1200, 800);
             window.show();
             controller.connectToCore(sock());
@@ -198,7 +189,7 @@ private slots:
         int pid = 0;
         {
             Run run(ini(), sock());
-            MainWindow window(&run.controller, &run.auth);
+            MainWindow window(&run.controller);
             window.setTrayAvailable([] { return true; }); // the container has no tray; with none, closing is quitting
             window.show();
             QVERIFY(run.loaded());
@@ -214,7 +205,7 @@ private slots:
             // The app asks whether Core can remove agents with an empty list, which changes nothing.
             if (method == QLatin1String("sessions.remove") && params.value("ids").toArray().isEmpty()) continue;
             static const QRegularExpression changes(
-                R"(^sessions\.(finish|discard|retry|approve_plan|request_plan_changes|graduate|set_overrides|create|link_source)$|^approvals\.decide$|\.(save|delete|add|remove|set_token|set_enabled|install|update)$)");
+                R"(^sessions\.(finish|discard|retry|graduate|create|link_source)$|\.(save|delete|add|remove|set_token|set_enabled|install|update)$)");
             QVERIFY2(!changes.match(method).hasMatch(), qPrintable("quit must not change anything on Core, but sent " + method));
         }
         QCOMPARE(daemon.sessions.size(), before.size());

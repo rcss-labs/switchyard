@@ -261,17 +261,11 @@ impl Engine {
         });
     }
 
-    /// `agent`: the caller is an agent (or cannot be told from one). It gets the machine
-    /// without Docker, and its call does not make Core look at Docker.
-    pub(crate) async fn machine_status(&self, period: MachinePeriod, agent: bool) -> ApiResult {
-        if !agent {
-            self.machine.docker.looked_at();
-        }
+    pub(crate) async fn machine_status(&self, period: MachinePeriod) -> ApiResult {
+        self.machine.docker.looked_at();
         let me = self.arc();
         let disk_free = tokio::task::spawn_blocking(move || {
-            if !agent {
-                me.machine.docker.prime(&me.cfg.home);
-            }
+            me.machine.docker.prime(&me.cfg.home);
             disk_free(&me.cfg.home)
         })
         .await
@@ -281,10 +275,8 @@ impl Engine {
             let inner = self.machine.inner.lock().unwrap();
             build_status(&inner, period, disk_free)
         };
-        if !agent {
-            let points: Vec<DateTime<Utc>> = status.history.iter().map(|p| p.at).collect();
-            status.docker = self.machine.docker.answer(&points, period);
-        }
+        let points: Vec<DateTime<Utc>> = status.history.iter().map(|p| p.at).collect();
+        status.docker = self.machine.docker.answer(&points, period);
         to_value(&status)
     }
 }

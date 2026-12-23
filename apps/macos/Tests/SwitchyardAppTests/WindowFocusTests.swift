@@ -17,7 +17,7 @@ import SwitchyardKit
         defer { try? FileManager.default.removeItem(atPath: yard) }
         // Injected, not set in this process's environment: Ghostty keeps a pointer to that.
         server.state.enableDirectTerminals()
-        let store = AppStore(client: CoreClient(socketPath: server.socketPath), authenticator: NoAuth(), notifier: NoNotifier())
+        let store = AppStore(client: CoreClient(socketPath: server.socketPath), notifier: NoNotifier())
         let registry = TerminalRegistry()
         registry.locateYard = { yard }
         registry.clientId = "c"
@@ -54,5 +54,4 @@ import SwitchyardKit
     }
 }
 
-private struct NoAuth: AdminAuthenticating { func authenticate(reason: String) async throws {} }
 private struct NoNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {} }

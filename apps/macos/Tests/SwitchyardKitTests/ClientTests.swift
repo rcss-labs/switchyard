@@ -29,11 +29,8 @@ import FakeCoreKit
         defer { Task { await client.stop() } }
         _ = await client.states.first { $0 == .connected }
 
-        await #expect(throws: CoreError.self) { _ = try await client.savePolicy(balancedProfile, adminToken: "wrong") }
-        do { _ = try await client.savePolicy(balancedProfile, adminToken: "wrong") }
-        catch let e as CoreError { #expect(e.isAdminRequired) }
-        let grant = try await client.adminUnlock()
-        _ = try await client.savePolicy(balancedProfile, adminToken: grant.adminToken)
+        do { _ = try await client.brief("no-such-session"); Issue.record("expected failure") }
+        catch let e as CoreError { #expect(!e.isMethodNotFound) }
     }
 
     @Test func answersMatchRequestsWhenReturnedOutOfOrder() async throws {

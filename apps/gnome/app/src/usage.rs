@@ -1004,7 +1004,7 @@ impl UsageView {
         });
         let (waited, waited_value, waited_note) = figure("Waited for me");
         waited_value.set_text(&format_hours(report.waited_seconds));
-        waited_note.set_text("approvals, plans, questions");
+        waited_note.set_text("questions and permissions");
         for card in [cost, tokens, cache, worked, waited] {
             self.figures.append(&card);
         }
@@ -1475,8 +1475,6 @@ impl UsageView {
         for (name, value) in [
             ("Agents finished", facts.agents_finished.to_string()),
             ("Pull requests opened", facts.pull_requests.to_string()),
-            ("Approvals I answered", facts.approvals_answered.to_string()),
-            ("Denied", facts.approvals_denied.to_string()),
         ] {
             self.facts.append(&fact_line(name, &value));
         }

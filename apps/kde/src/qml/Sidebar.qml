@@ -141,7 +141,7 @@ Rectangle {
                         radius: width / 2
                         color: row.state === "waiting_on_me" ? Brand.signalOrange
                              : row.state === "failed" ? Kirigami.Theme.negativeTextColor
-                             : row.state === "running" || row.state === "planning" || row.state === "preparing" ? Kirigami.Theme.positiveTextColor
+                             : row.state === "running" || row.state === "preparing" ? Kirigami.Theme.positiveTextColor
                              : row.state === "review" ? Brand.infoBlue : Kirigami.Theme.disabledTextColor
                     }
                     ColumnLayout {
@@ -156,8 +156,8 @@ Rectangle {
                             font: Kirigami.Theme.smallFont
                             text: (row.agent === "codex" ? "Codex" : "Claude")
                                 + (row.host !== "local" ? " @ " + row.host : "")
-                                + (row.state === "failed" ? " - Failed" : row.state === "preparing" ? " - Preparing" : row.state === "planning" ? " - Planning" : "")
-                                + (row.waitingReason === "plan_ready" ? " - Plan ready" : row.waitingReason === "approval" ? " - Approval needed" : row.waitingReason === "question" ? " - Has a question" : row.waitingReason === "credentials_unavailable" ? " - Credentials unavailable" : row.waitingReason === "interrupted" ? " - Stopped in the middle of its work" : row.waitingReason === "terminal" ? " - Asking in the terminal" : "")
+                                + (row.state === "failed" ? " - Failed" : row.state === "preparing" ? " - Preparing" : "")
+                                + (row.waitingReason === "question" ? " - Has a question" : row.waitingReason === "interrupted" ? " - Stopped in the middle of its work" : row.waitingReason === "terminal" ? " - Asking in the terminal" : "")
                         }
                     }
                 }

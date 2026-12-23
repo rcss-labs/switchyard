@@ -7,7 +7,6 @@ import org.kde.kirigami as Kirigami
 SettingsPane {
     id: pane
     title: "Obsidian export"
-    admin: true
     function load() { dir.text = app.settings.obsidian_export_dir || "" }
     Component.onCompleted: load()
     Connections { target: app; function onSettingsChanged() { pane.load() } }

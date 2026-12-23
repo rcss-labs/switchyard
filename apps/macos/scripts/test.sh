@@ -2,9 +2,8 @@
 # Builds and tests the Mac app, with Xcode or only the command line tools.
 set -euo pipefail
 
-# What every pull request has to pass (--critical): talking to Core, approvals, consent, the plan
-# gate. The app itself is built and linked, but its window and terminal tests are not run.
-critical='(ModelsTests|ClientTests|StoreTests|ContractAdditionsTests|RealCoreDifferencesTests|Approval[A-Za-z]*Tests|ConsentAndPlanGate[A-Za-z]*Tests|SessionSafety[A-Za-z]*Tests|ConfirmationTests|WorkspaceModelTests|DirectPaneStateTests|DirectTerminalModelsTests)'
+# What every pull request has to pass (--critical): talking to Core and keeping what is on screen right. The app itself is built and linked, but its window and terminal tests are not run.
+critical='(ModelsTests|ClientTests|StoreTests|ContractAdditionsTests|RealCoreDifferencesTests|SessionSafety[A-Za-z]*Tests|ConfirmationTests|WorkspaceModelTests|DirectPaneStateTests|DirectTerminalModelsTests)'
 only=()
 faster=()
 case "${1:-}" in

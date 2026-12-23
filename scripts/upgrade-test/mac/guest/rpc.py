@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""rpc.py [--admin] METHOD [JSON]: one JSON-RPC call to Core's socket; prints the result (or the error, exit 1)."""
+"""rpc.py [--admin] METHOD [JSON]: one JSON-RPC call to Core's socket; prints the result (or the error, exit 1).
+--admin is for the old version, whose Core asks for a token before it changes anything."""
 import json, os, socket, sys
 
 def default_socket():

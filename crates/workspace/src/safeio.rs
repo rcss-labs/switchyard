@@ -1,30 +1,13 @@
-//! The only way this crate reads or writes files in directories an agent can write.
+//! Reading and replacing the owner's own settings files (`tool_files.*`), and reading rule files.
 //!
-//! Plain `fs::read` / `fs::write` / `fs::copy` follow symlinks and block on
-//! FIFOs. In an agent-writable directory that lets the agent redirect a Core
-//! write onto any file the owner can write, or hang Core. Everything here goes
-//! through a [`Dir`], a directory file descriptor opened without following
-//! symlinks, and then:
-//!
-//! - **reads** `openat` the entry with `O_NOFOLLOW | O_NONBLOCK | O_NOCTTY`,
-//!   `fstat` the *descriptor* (regular file, size cap) and read from that same
-//!   descriptor, so there is no check-then-open window and a FIFO fails the
-//!   `fstat` instead of blocking;
-//! - **writes** create a new file with an unpredictable name using
-//!   `O_CREAT | O_EXCL | O_NOFOLLOW`, then `renameat` it over the target (rename
-//!   replaces the directory entry, it never writes through a symlink);
-//! - lock files that git must also see (`<ref>.lock`) keep git's predictable
-//!   name but are opened `O_CREAT | O_EXCL | O_NOFOLLOW`, which fails on any
-//!   existing entry, including a symlink.
-//!
-//! Paths must be absolute and are walked one component at a time, each opened
-//! with `O_NOFOLLOW | O_DIRECTORY`, so a symlink anywhere on the path is an error
-//! (callers pass canonical paths).
+//! A [`Dir`] is an open directory, so a file is read, compared and replaced in the same place even
+//! when the path changes meanwhile. A read ends at a size, and a pipe or a device is an error
+//! instead of a wait without end. A save writes a new file and renames it over the old one.
 
 use crate::{Result, WorkspaceError};
 use std::ffi::CString;
 use std::fs::File;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path};
@@ -102,37 +85,6 @@ impl Dir {
         Ok(Dir { fd })
     }
 
-    /// A child directory (never through a symlink).
-    pub fn sub(&self, name: &str) -> Result<Dir> {
-        let name = c_name(name)?;
-        let fd = open_at(
-            self.fd.as_raw_fd(),
-            &name,
-            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW,
-            0,
-        )?;
-        Ok(Dir { fd })
-    }
-
-    /// A child directory, created if absent.
-    pub fn sub_or_create(&self, name: &str) -> Result<Dir> {
-        match self.sub(name) {
-            Ok(dir) => Ok(dir),
-            Err(WorkspaceError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
-                self.mkdir(name)?;
-                self.sub(name)
-            }
-            Err(e) => Err(e),
-        }
-    }
-
-    /// Creates a child directory; fails if the name exists (even as a symlink).
-    pub fn mkdir(&self, name: &str) -> Result<()> {
-        let name = c_name(name)?;
-        cvt(unsafe { libc::mkdirat(self.fd.as_raw_fd(), name.as_ptr(), 0o755) })?;
-        Ok(())
-    }
-
     /// Opens a regular file for reading without following a symlink and without
     /// blocking; the caller reads from (and `fstat`s) the returned descriptor.
     pub fn open_regular_for_read(&self, name: &str, max: u64) -> Result<Option<File>> {
@@ -171,20 +123,6 @@ impl Dir {
         Ok(Some(bytes))
     }
 
-    /// Copies a regular file (read from one descriptor) into `destination`, a
-    /// file in a directory Core owns. Returns false if the source is absent.
-    pub fn copy_to(&self, name: &str, destination: &Path, max: u64) -> Result<bool> {
-        let Some(file) = self.open_regular_for_read(name, max)? else {
-            return Ok(false);
-        };
-        let mut out = File::create(destination)?;
-        let copied = std::io::copy(&mut file.take(max + 1), &mut out)?;
-        if copied > max {
-            return Err(refused(name, "file grew past the size cap"));
-        }
-        Ok(true)
-    }
-
     /// Creates a new file that must not exist (`O_EXCL | O_NOFOLLOW`).
     pub fn create_new(&self, name: &str) -> Result<File> {
         let cname = c_name(name)?;
@@ -202,28 +140,6 @@ impl Dir {
             }
         })?;
         Ok(File::from(fd))
-    }
-
-    /// Creates a new file with the given content; fails if the name exists.
-    pub fn write_new(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        let mut file = self.create_new(name)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-        Ok(())
-    }
-
-    /// Replaces `name` with `bytes`: unpredictable temporary name, then rename.
-    pub fn atomic_write(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        c_name(name)?;
-        let temporary = format!(".switchyard-{}.tmp", uuid::Uuid::new_v4().simple());
-        let result = (|| -> Result<()> {
-            self.write_new(&temporary, bytes)?;
-            self.rename(&temporary, name)
-        })();
-        if result.is_err() {
-            let _ = self.unlink(&temporary);
-        }
-        result
     }
 
     /// `renameat` within this directory. Replaces the target entry itself; it
@@ -275,42 +191,6 @@ impl Dir {
         cvt(unsafe { libc::unlinkat(self.fd.as_raw_fd(), name.as_ptr(), 0) })?;
         Ok(())
     }
-}
-
-/// Reads a small file by absolute path through [`Dir`] (no symlinks, no FIFOs).
-pub fn read_file(path: &Path, max: u64) -> Result<Option<Vec<u8>>> {
-    let (parent, name) = split(path)?;
-    match Dir::open(parent) {
-        Ok(dir) => dir.read(&name, max),
-        // A missing parent (or a file where a directory should be) means the
-        // file does not exist; a symlink or FIFO on the way stays an error.
-        Err(WorkspaceError::Io(e))
-            if e.kind() == std::io::ErrorKind::NotFound
-                || e.raw_os_error() == Some(libc::ENOTDIR) =>
-        {
-            Ok(None)
-        }
-        Err(e) => Err(e),
-    }
-}
-
-/// First line of a small file (trimmed), through [`Dir`].
-pub fn read_first_line(path: &Path) -> Result<String> {
-    let bytes =
-        read_file(path, 4096)?.ok_or_else(|| refused(&path.display().to_string(), "missing"))?;
-    let text = String::from_utf8_lossy(&bytes);
-    Ok(text.lines().next().unwrap_or("").trim().to_string())
-}
-
-fn split(path: &Path) -> Result<(&Path, String)> {
-    let parent = path
-        .parent()
-        .ok_or_else(|| refused(&path.display().to_string(), "no parent"))?;
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| refused(&path.display().to_string(), "unusable file name"))?;
-    Ok((parent, name.to_string()))
 }
 
 /// Reads a regular file that may be reached through symlinks (rule files are

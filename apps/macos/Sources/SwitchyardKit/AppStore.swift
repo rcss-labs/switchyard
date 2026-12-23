@@ -1,21 +1,8 @@
 import Foundation
 import Observation
 
-public protocol AdminAuthenticating: Sendable {
-    /// Local re-authentication (Touch ID). Throws `CoreError.cancelledByUser` when declined.
-    func authenticate(reason: String) async throws
-}
-
 public protocol Notifying: Sendable {
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?)
-    /// `allowsOnce` is false for an approval that can only be allowed for the whole folder: its notification has no "Allow once".
-    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, allowsOnce: Bool)
-}
-
-public extension Notifying {
-    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, allowsOnce: Bool) {
-        post(kind: kind, title: title, body: body, sessionId: sessionId)
-    }
 }
 
 public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
@@ -23,7 +10,7 @@ public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
     public var id: String { rawValue }
     public var title: String {
         switch self {
-        case .waitingOnMe: return "Waiting on me"
+        case .waitingOnMe: return "Waiting for you"
         case .running: return "Running"
         case .review: return "Review"
         case .done: return "Done"
@@ -33,7 +20,7 @@ public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
     public init(_ state: SessionState) {
         switch state {
         case .waitingOnMe: self = .waitingOnMe
-        case .preparing, .planning, .running: self = .running
+        case .preparing, .running: self = .running
         case .review: self = .review
         case .done: self = .done
         case .failed: self = .failed
@@ -74,7 +61,7 @@ public enum ToolsSection: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum AgentTab: String, CaseIterable, Identifiable, Sendable {
-    case terminal, brief, plan, diff, approvals, rules, info
+    case terminal, brief, diff, rules, info
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
 }
@@ -100,10 +87,8 @@ public final class AppStore {
     public private(set) var hasLoaded = false
     private var extensionsLoad: Task<Void, Never>?
     public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames() } }
-    public private(set) var approvals: [Approval] = []
     public private(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
     public private(set) var hosts: [AgentHost] = []
-    public private(set) var policies: [PolicyProfile] = []
     public private(set) var credentials: [CredentialBinding] = []
     public private(set) var repos: [RepoConfig] = []
     public private(set) var settings = CoreSettings()
@@ -265,7 +250,7 @@ public final class AppStore {
     /// The agents whose work a quit or an update interrupts. Wherever its terminal is: Core stops every run.
     public var workingAgents: [Session] {
         guard directTerminal else { return [] }
-        return sessions.filter { [.running, .planning, .preparing].contains($0.state) }
+        return sessions.filter { [.running, .preparing].contains($0.state) }
     }
 
     /// What to ask before the app goes away; nil when nothing would be lost.
@@ -324,9 +309,7 @@ public final class AppStore {
     public func continueSession(_ id: String) async { apply(await run { try await client.continueSession(id) }) }
 
     public let client: CoreClient
-    private let authenticator: any AdminAuthenticating
     private let notifier: any Notifying
-    private var grant: AdminGrant?
     private var tasks: [Task<Void, Never>] = []
     private var toastTask: Task<Void, Never>?
 
@@ -334,7 +317,7 @@ public final class AppStore {
     private var restoring = false
     private var routeNeedsCheck = false
 
-    public init(client: CoreClient, authenticator: any AdminAuthenticating, notifier: any Notifying, viewState: (any ViewStateStoring)? = nil,
+    public init(client: CoreClient, notifier: any Notifying, viewState: (any ViewStateStoring)? = nil,
                 appVersion: String? = nil, relaunchRecord: (any UpdateRelaunchRecording)? = nil, restartGrace: Duration = .seconds(90),
                 terminalClientId: String = UUID().uuidString) {
         self.terminalClientId = terminalClientId
@@ -345,12 +328,10 @@ public final class AppStore {
         self.usage = UsageModel(client: client)
         self.machine = MachineModel(client: client)
         self.toolFiles = ToolFilesModel(client: client)
-        self.authenticator = authenticator
         self.notifier = notifier
         self.viewStateStore = viewState
         usage.changed = { [unowned self] in persist() }
         machine.changed = { [unowned self] in persist() }
-        toolFiles.runAdmin = { [unowned self] reason, operation in try await withAdmin(reason: reason, operation) }
         if let saved = viewState?.load() { apply(saved) }
     }
 
@@ -454,12 +435,9 @@ public final class AppStore {
 
     public var unseenCount: Int { inbox.filter { !$0.seen && !$0.dismissed }.count }
     public var waitingCount: Int { sessions.filter { $0.state == .waitingOnMe }.count }
-    public var pendingApprovals: [Approval] { approvals.filter(\.isPending) }
 
     public func session(_ id: String) -> Session? { sessions.first { $0.id == id } }
-    public func pendingApprovals(for sessionId: String) -> [Approval] { pendingApprovals.filter { $0.sessionId == sessionId } }
     public func sourceItem(_ id: String?) -> SourceItem? { id.flatMap { id in inbox.first { $0.id == id } } }
-    public func policy(named name: String) -> PolicyProfile? { policies.first { $0.name == name } }
 
     public func agents(in group: AgentGroup) -> [Session] {
         sessions.filter { AgentGroup($0.state) == group && matchesSearch($0) }
@@ -477,6 +455,26 @@ public final class AppStore {
         return q.isEmpty || [i.title, i.externalId, i.body].contains { $0.lowercased().contains(q) }
     }
 
+    /// The items the inbox page lists: its source and unseen filters and the search applied.
+    public var shownInbox: [SourceItem] {
+        inbox.filter { (inboxSource == nil || $0.source == inboxSource) && (!inboxUnseenOnly || !$0.seen) && matchesSearch($0) }
+    }
+
+    /// "Dismiss all". The ids are taken now, so an item that arrives while the question is open is not dismissed.
+    /// `nil` when nothing shown can be dismissed.
+    public func dismissAllQuestion() -> ConfirmationQuestion? {
+        let ids = shownInbox.filter { !$0.dismissed }.map(\.id)
+        guard !ids.isEmpty else { return nil }
+        return ConfirmationQuestion(
+            title: "Dismiss \(ids.count) \(ids.count == 1 ? "item" : "items")?",
+            message: "Only the items shown now are dismissed. You can still see them with Show dismissed.",
+            buttons: [
+                // Destructive: Return does not press it, Escape cancels.
+                ConfirmationButton(title: "Dismiss", role: .destructive) { [weak self] in Task { await self?.dismissAll(ids) } },
+                ConfirmationButton(title: "Cancel", role: .cancel) {},
+            ])
+    }
+
     /// Short label for an agent: the ticket key when sourced, else the id.
     public func key(for s: Session) -> String { sourceItem(s.sourceItemId)?.externalId ?? AgentKey.fallback(forId: s.id) }
 
@@ -487,19 +485,15 @@ public final class AppStore {
 
     public func reloadAll() async {
         async let s = try? client.listSessions()
-        async let a = try? client.listApprovals()
         async let i = try? client.listInbox(includeDismissed: includeDismissed)
         async let h = try? client.listHosts()
-        async let p = try? client.listPolicies()
         async let c = try? client.listCredentials()
         async let r = try? client.listRepos()
         async let st = try? client.getSettings()
-        let (sv, av, iv, hv, pv, cv, rv, stv) = await (s, a, i, h, p, c, r, st)
+        let (sv, iv, hv, cv, rv, stv) = await (s, i, h, c, r, st)
         if let sv { sessions = sv }
-        if let av { approvals = av }
         if let iv { inbox = iv }
         if let hv { hosts = hv }
-        if let pv { policies = pv }
         if let cv { credentials = cv }
         if let rv { repos = rv }
         if let stv { settings = stv }
@@ -534,41 +528,41 @@ public final class AppStore {
     }
 
     public func setExtensionEnabled(_ e: Extension, enabled: Bool) async -> Bool {
-        let updated = await run { try await withAdmin(reason: "\(enabled ? "Turn on" : "Turn off") \(e.name)") { try await client.setExtensionEnabled(e.id, enabled: enabled, adminToken: $0) } }
+        let updated = await run { try await client.setExtensionEnabled(e.id, enabled: enabled) }
         guard let updated else { return false }
         if let i = extensions.firstIndex(where: { $0.id == updated.id }) { extensions[i] = updated }
         extensionChanged("\(e.name) turned \(enabled ? "on" : "off")")
         return true
     }
     public func installPlugin(_ p: AvailablePlugin) async -> Bool {
-        let installed = await run { try await withAdmin(reason: "Install \(p.name)") { try await client.installPlugin(agent: p.agent, name: p.name, marketplace: p.marketplace, adminToken: $0) } }
+        let installed = await run { try await client.installPlugin(agent: p.agent, name: p.name, marketplace: p.marketplace) }
         guard installed != nil else { return false }
         await reloadExtensions()
         extensionChanged("\(p.name) installed")
         return true
     }
     public func updateExtension(_ e: Extension) async -> Bool {
-        let updated = await run { try await withAdmin(reason: "Update \(e.name)") { try await client.updateExtension(e.id, adminToken: $0) } }
+        let updated = await run { try await client.updateExtension(e.id) }
         guard let updated else { return false }
         if let i = extensions.firstIndex(where: { $0.id == updated.id }) { extensions[i] = updated }
         extensionChanged("\(e.name) updated")
         return true
     }
     public func removeExtension(_ e: Extension) async -> Bool {
-        let ok: Void? = await run { try await withAdmin(reason: "Remove \(e.name)") { try await client.removeExtension(e.id, adminToken: $0) } }
+        let ok: Void? = await run { try await client.removeExtension(e.id) }
         guard ok != nil else { return false }
         await reloadExtensions()
         extensionChanged("\(e.name) removed")
         return true
     }
     public func addMarketplace(agent: AgentKind, source: String) async -> Bool {
-        let m = await run { try await withAdmin(reason: "Add marketplace \(source)") { try await client.addMarketplace(agent: agent, source: source, adminToken: $0) } }
+        let m = await run { try await client.addMarketplace(agent: agent, source: source) }
         guard m != nil else { return false }
         await reloadExtensions()
         return true
     }
     public func removeMarketplace(_ m: Marketplace) async -> Bool {
-        let ok: Void? = await run { try await withAdmin(reason: "Remove marketplace \(m.name)") { try await client.removeMarketplace(agent: m.agent, name: m.name, adminToken: $0) } }
+        let ok: Void? = await run { try await client.removeMarketplace(agent: m.agent, name: m.name) }
         guard ok != nil else { return false }
         await reloadExtensions()
         return true
@@ -732,7 +726,6 @@ public final class AppStore {
         case .sessionRemoved(let id):
             if directTerminal { terminalEnded(id) }
             dropFromList([id])
-        case .approvalRequested(let a), .approvalDecided(let a): upsert(a)
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
         case .hostChanged(let h):
@@ -740,9 +733,7 @@ public final class AppStore {
         case .updateChanged(let status):
             if updatesSupported != false { updatesSupported = true; updateStatus = status; updateEvents += 1 }
         case .notice(let kind, let title, let body, let sessionId):
-            let wholeFolderOnly = kind == .approvalNeeded
-                && sessionId.flatMap { pendingApprovals(for: $0).first }.map { !ApprovalChoices($0).allowsOnce } == true
-            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId, allowsOnce: !wholeFolderOnly)
+            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId)
         }
     }
 
@@ -759,31 +750,6 @@ public final class AppStore {
     /// When the agent last did anything, and what it said, without being observed (see `upsert`).
     @ObservationIgnored private var activity: [String: (at: Date?, message: String?)] = [:]
     public func lastActivity(of id: String) -> Date? { activity[id]?.at ?? session(id)?.lastEventAt }
-    private func upsert(_ a: Approval) {
-        if let i = approvals.firstIndex(where: { $0.id == a.id }) {
-            approvals[i] = a
-        } else { approvals.append(a) }
-    }
-
-    /// Answers the first pending approval of an agent from a notification button. An approval with a
-    /// warning is never approved from a notification, which cannot show the warning, and neither is one
-    /// that can only be allowed for the whole folder: the app opens on it instead. Returns whether the approval was answered.
-    @discardableResult
-    public func answerFromNotification(sessionId: String, decision: ApprovalDecision) async -> Bool {
-        guard let approval = pendingApprovals(for: sessionId).first else { return false }
-        if approval.warning != nil && decision != .deny {
-            open(agent: sessionId, tab: .approvals)
-            return false
-        }
-        // The tool that asked cannot be allowed one file: only the app, which shows the folder, can allow it.
-        if decision != .deny && !ApprovalChoices(approval).allowsOnce {
-            open(agent: sessionId, tab: .approvals)
-            return false
-        }
-        await self.decide(approvalId: approval.id, decision: decision)
-        return true
-    }
-
     // MARK: Navigation
 
     /// Without a tab, the agent opens on the tab it was last left on.
@@ -792,7 +758,14 @@ public final class AppStore {
         if let tab { self.tab = tab }
     }
 
-    // MARK: Errors and admin
+    /// What a click on a notification shows.
+    public func openFromNotice(kind: NoticeKind, sessionId: String?) {
+        if let sessionId { open(agent: sessionId, tab: kind == .waitingOnYou ? .terminal : nil) }
+        else if kind != .updateAvailable { route = kind == .credentialUnavailable ? .settings : .inbox }
+        onShowMainWindow?()
+    }
+
+    // MARK: Errors
 
     public func showToast(_ message: String, isError: Bool) {
         let t = Toast(message: message, isError: isError)
@@ -804,47 +777,12 @@ public final class AppStore {
         }
     }
 
-    /// Runs an operation; failures become a toast (a cancelled unlock stays silent).
+    /// Runs an operation; failures become a toast (a cancellation stays silent).
     @discardableResult
     public func run<T>(_ operation: () async throws -> T) async -> T? {
         do { return try await operation() }
         catch CoreError.cancelledByUser { return nil }
         catch { showToast(error.localizedDescription, isError: true); return nil }
-    }
-
-    public func withAdmin<T>(reason: String, _ operation: (String) async throws -> T) async throws -> T {
-        func token() async throws -> String {
-            if let g = grant, g.expiresAt.timeIntervalSinceNow > 15 { return g.adminToken }
-            try await authenticator.authenticate(reason: reason)
-            let g = try await client.adminUnlock()
-            grant = g
-            return g.adminToken
-        }
-        do { return try await operation(try await token()) }
-        catch let e as CoreError where e.isAdminRequired {
-            grant = nil
-            return try await operation(try await token())
-        }
-    }
-
-    // MARK: Actions
-
-    public func decide(approvalId: String, decision: ApprovalDecision, note: String? = nil, openFolder: Bool = false) async {
-        await run {
-            let updated: Approval
-            if decision == .always {
-                updated = try await withAdmin(reason: "Always allow this action in the policy profile") { token in
-                    try await client.decide(DecideApproval(id: approvalId, decision: decision, note: note, adminToken: token))
-                }
-            } else {
-                updated = try await client.decide(DecideApproval(id: approvalId, decision: decision, note: note, openFolder: openFolder))
-            }
-            upsert(updated)
-        }
-    }
-
-    public func decide(approvalId: String, choice: ApprovalChoices.Choice, note: String? = nil) async {
-        await decide(approvalId: approvalId, decision: choice.decision, note: note, openFolder: choice.openFolder)
     }
 
     /// nil until asked; false when Core does not know `workspace.suggest` (an older Core): no suggestion, no message.
@@ -882,17 +820,8 @@ public final class AppStore {
 
     private func apply(_ s: Session?) { if let s { upsert(s) } }
 
-    public func approvePlan(_ id: String) async { apply(await run { try await client.approvePlan(id) }) }
-    public func requestPlanChanges(_ id: String, note: String) async { apply(await run { try await client.requestPlanChanges(id, note: note) }) }
-    public func retry(_ id: String, trustProjectHooks: Bool = false, isolateProject: Bool = false) async {
-        apply(await run { try await client.retrySession(id, trustProjectHooks: trustProjectHooks, isolateProject: isolateProject) })
-    }
+    public func retry(_ id: String) async { apply(await run { try await client.retrySession(id) }) }
 
-    /// Gaps shown before an agent starts; empty when Core can't say.
-    public func knownGaps(agent: AgentKind, host: String?) async -> [String] {
-        (try? await client.knownGaps(agent: agent, host: host)) ?? []
-    }
-    public func setOverrides(_ id: String, _ overrides: CapabilityMap<RuleMode>) async { apply(await run { try await client.setOverrides(id, overrides: overrides) }) }
     public func linkSource(_ id: String, itemId: String) async { apply(await run { try await client.linkSource(id, sourceItemId: itemId) }) }
     public func graduate(_ id: String, destination: String?) async -> Bool {
         let s = await run { try await client.graduateSession(id, destination: destination) }
@@ -919,6 +848,10 @@ public final class AppStore {
         if includeDismissed, let i = inbox.firstIndex(where: { $0.id == item.id }) { inbox[i] = updated }
         else { inbox.removeAll { $0.id == item.id } }
     }
+    public func dismissAll(_ ids: [String]) async {
+        guard await run({ try await client.dismissItems(ids) }) != nil else { return }
+        await reloadInbox()
+    }
     /// Returns per-source errors from the refresh.
     public func refreshInbox() async -> [String] {
         let errors = await run { try await client.refreshInbox() } ?? []
@@ -926,21 +859,10 @@ public final class AppStore {
         return errors
     }
 
-    public func savePolicy(_ profile: PolicyProfile) async -> Bool {
-        let saved = await run { try await withAdmin(reason: "Change policy profile \(profile.name)") { try await client.savePolicy(profile, adminToken: $0) } }
-        guard let saved else { return false }
-        if let i = policies.firstIndex(where: { $0.name == saved.name }) { policies[i] = saved } else { policies.append(saved) }
-        return true
-    }
-    public func deletePolicy(_ name: String) async {
-        let ok: Void? = await run { try await withAdmin(reason: "Delete policy profile \(name)") { try await client.deletePolicy(name, adminToken: $0) } }
-        if ok != nil { policies.removeAll { $0.name == name } }
-    }
     public func saveSettings(_ new: CoreSettings) async -> Bool {
         var refusal: String?
         let saved = await run {
-            do { return try await withAdmin(reason: "Change Switchyard settings") { try await client.saveSettings(new, adminToken: $0) } }
-            catch CoreError.cancelledByUser { throw CoreError.cancelledByUser }
+            do { return try await client.saveSettings(new) }
             catch { refusal = error.localizedDescription; throw error }
         }
         if let saved {
@@ -965,35 +887,38 @@ public final class AppStore {
             programs = []   // not worth a message: the status line is only a help
         }
     }
-    public func saveCredential(_ b: CredentialBinding) async -> Bool {
-        let saved = await run { try await withAdmin(reason: "Change credential binding \(b.name)") { try await client.saveCredential(b, adminToken: $0) } }
-        guard let saved else { return false }
-        if let i = credentials.firstIndex(where: { $0.name == saved.name }) { credentials[i] = saved } else { credentials.append(saved) }
-        return true
+    /// The refusal to show in the form, or nil when it was saved.
+    public func saveCredential(_ form: CredentialForm) async -> String? {
+        do {
+            let saved = try await client.saveCredential(form.toSave, secret: form.secretToSend)
+            if let i = credentials.firstIndex(where: { $0.name == saved.name }) { credentials[i] = saved } else { credentials.append(saved) }
+            showToast("Agents get it when they are started or resumed.", isError: false)
+            return nil
+        } catch { return error.localizedDescription }
     }
     public func deleteCredential(_ name: String) async {
-        let ok: Void? = await run { try await withAdmin(reason: "Delete credential binding \(name)") { try await client.deleteCredential(name, adminToken: $0) } }
+        let ok: Void? = await run { try await client.deleteCredential(name) }
         if ok != nil { credentials.removeAll { $0.name == name } }
     }
     public func addHost(name: String, sshTarget: String) async -> Bool {
-        let h = await run { try await withAdmin(reason: "Add host \(name)") { try await client.addHost(name: name, sshTarget: sshTarget, adminToken: $0) } }
+        let h = await run { try await client.addHost(name: name, sshTarget: sshTarget) }
         guard let h else { return false }
         if !hosts.contains(where: { $0.name == h.name }) { hosts.append(h) }
         return true
     }
     public func saveHostPrograms(_ host: AgentHost) async -> Bool {
-        let h = await run { try await withAdmin(reason: "Change the programs of \(host.name)") { try await client.saveHostPrograms(host, adminToken: $0) } }
+        let h = await run { try await client.saveHostPrograms(host) }
         guard let h else { return false }
         if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h }
         return true
     }
     public func removeHost(_ name: String) async {
-        let ok: Void? = await run { try await withAdmin(reason: "Remove host \(name)") { try await client.removeHost(name, adminToken: $0) } }
+        let ok: Void? = await run { try await client.removeHost(name) }
         if ok != nil { hosts.removeAll { $0.name == name } }
     }
-    /// Saves a connector token after Touch ID. The token is passed straight to Core and not stored.
+    /// The token is passed straight to Core and not stored.
     public func setConnectorToken(_ name: String, token: String) async -> Bool {
-        let ok: Void? = await run { try await withAdmin(reason: "Set the \(name) token") { try await client.setConnectorToken(name, token: token, adminToken: $0) } }
+        let ok: Void? = await run { try await client.setConnectorToken(name, token: token) }
         if ok != nil { await reloadConnectors() }
         return ok != nil
     }

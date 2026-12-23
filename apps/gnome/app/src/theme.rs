@@ -37,7 +37,7 @@ fn stylesheet(dark: bool) -> String {
   background: alpha(currentColor, 0.10);
 }}
 .sy-chip.state-waiting {{ background: {SIGNAL_ORANGE}; color: {CARBON_BLACK}; }}
-.sy-chip.state-running, .sy-chip.state-planning, .sy-chip.state-preparing {{ background: alpha({INFO_BLUE}, 0.25); }}
+.sy-chip.state-running, .sy-chip.state-preparing {{ background: alpha({INFO_BLUE}, 0.25); }}
 .sy-chip.state-review {{ background: alpha(@success_bg_color, 0.30); }}
 .sy-chip.state-done {{ opacity: 0.7; }}
 .sy-chip.state-failed {{ background: @error_bg_color; color: @error_fg_color; }}
@@ -53,7 +53,7 @@ fn stylesheet(dark: bool) -> String {
 }}
 .sy-dot {{ min-width: 9px; min-height: 9px; border-radius: 999px; background: alpha(currentColor, 0.35); }}
 .sy-dot.state-waiting {{ background: {SIGNAL_ORANGE}; }}
-.sy-dot.state-running, .sy-dot.state-planning, .sy-dot.state-preparing {{ background: {INFO_BLUE}; }}
+.sy-dot.state-running, .sy-dot.state-preparing {{ background: {INFO_BLUE}; }}
 .sy-dot.state-review {{ background: @success_color; }}
 .sy-dot.state-failed {{ background: @error_color; }}
 
@@ -61,7 +61,7 @@ fn stylesheet(dark: bool) -> String {
 .sy-group-header.waiting {{ color: {accent_text}; opacity: 1; }}
 
 .sy-banner {{ padding: 4px 12px; min-height: 40px; }}
-.sy-banner.approval {{ background: alpha({SIGNAL_ORANGE}, 0.20); border-bottom: 2px solid {SIGNAL_ORANGE}; }}
+.sy-banner.warning {{ background: alpha({SIGNAL_ORANGE}, 0.20); border-bottom: 2px solid {SIGNAL_ORANGE}; }}
 .sy-banner.info {{ background: alpha({INFO_BLUE}, 0.18); }}
 .sy-banner.error {{ background: alpha(@error_bg_color, 0.30); }}
 
@@ -138,11 +138,10 @@ pub fn state_css(state: switchyard_proto::SessionState) -> &'static str {
     use switchyard_proto::SessionState::*;
     match state {
         Preparing => "state-preparing",
-        Planning => "state-planning",
         WaitingOnMe => "state-waiting",
-        Running => "state-running",
         Review => "state-review",
         Done => "state-done",
         Failed => "state-failed",
+        _ => "state-running",
     }
 }

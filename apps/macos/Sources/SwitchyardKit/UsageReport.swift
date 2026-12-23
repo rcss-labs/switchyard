@@ -161,8 +161,6 @@ public struct UsageReport: Equatable, Sendable {
     public let sessionCount: Int
     public let finishedCount: Int
     public let pullRequestCount: Int
-    public let approvalsAnswered: Int
-    public let approvalsDenied: Int
     public var costIsLowerBound: Bool { !unpricedModels.isEmpty }
     /// Nothing happened in the period.
     public var isEmpty: Bool { rows.isEmpty }
@@ -231,8 +229,6 @@ public struct UsageReport: Equatable, Sendable {
         sessionCount = history.sessions.count
         finishedCount = history.sessions.filter { $0.state == .done }.count
         pullRequestCount = history.sessions.filter(\.pullRequest).count
-        approvalsAnswered = history.sessions.reduce(0) { $0 + Int($1.approvalsAllowed) + Int($1.approvalsDenied) }
-        approvalsDenied = history.sessions.reduce(0) { $0 + Int($1.approvalsDenied) }
     }
 
     /// The period's figure for one bucket, or all together when `bucket` is nil. nil when no entry could give it.
@@ -320,7 +316,6 @@ extension SessionState {
     public var title: String {
         switch self {
         case .preparing: return "Preparing"
-        case .planning: return "Planning"
         case .waitingOnMe: return "Waiting on me"
         case .running: return "Running"
         case .review: return "Review"

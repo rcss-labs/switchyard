@@ -76,23 +76,13 @@ impl Engine {
             read.map_err(|e| format!("its usage could not be read on {}: {e}", session.host))?;
         }
 
-        // Before the row goes: a Core that stops in between still knows the repository.
-        if session.host == LOCAL_HOST && !session.path.is_empty() {
-            self.release_git_of(&session);
-        }
         {
             let _guard = self.session_lock.lock().unwrap();
             self.store
                 .delete_session(id)
                 .map_err(|e| format!("it could not be removed: {e}"))?;
         }
-        // The usage history keeps what it needs (the store's delete_session sees to that); a
-        // question nobody can answer any more goes with the session.
-        if let Ok(pending) = self.store.list_pending_approvals() {
-            for approval in pending.into_iter().filter(|a| a.session_id == id) {
-                let _ = self.store.delete_approval(&approval.id);
-            }
-        }
+        // The usage history keeps what it needs: the store's delete_session sees to that.
         let freed = self.free_inbox_item(&session);
         self.bus
             .publish(&Event::SessionRemoved { id: id.to_string() });
@@ -113,11 +103,6 @@ impl Engine {
                 let _guard = self.session_lock.lock().unwrap();
                 if self.store.delete_session(&id).is_err() {
                     continue;
-                }
-            }
-            if let Ok(pending) = self.store.list_pending_approvals() {
-                for approval in pending.into_iter().filter(|a| a.session_id == id) {
-                    let _ = self.store.delete_approval(&approval.id);
                 }
             }
             let freed = self.free_inbox_item(&session);
@@ -146,16 +131,13 @@ impl Engine {
     /// workspace.
     async fn forget_session(&self, session: &Session, ws: Option<&Workspace>) {
         let id = session.id.as_str();
-        self.close_session_socket(session);
         self.last_events.lock().unwrap().remove(id);
         self.resume_log.lock().unwrap().remove(id);
         self.resume_notes.lock().unwrap().remove(id);
-        self.refusing.lock().unwrap().remove(id);
-        for set in [&self.keeping_once, &self.watching] {
-            set.lock().unwrap().remove(id);
-        }
-        self.armed.lock().unwrap().retain(|a| a.session_id != id);
-        self.forget_asked(id);
+        self.told_credentials
+            .lock()
+            .unwrap()
+            .retain(|(session, _)| session != id);
         self.forget_watch(id);
         self.forget_run(id);
 
@@ -164,7 +146,6 @@ impl Engine {
                 tracing::warn!(session = %id, "files left on {}: {}", session.host, e.0);
             }
         }
-        let _ = std::fs::remove_file(self.agent_socket_path(id));
         let _ = std::fs::remove_file(self.cfg.requests_dir().join(format!("{id}.json")));
         // Ids Core made are plain; anything that could leave the folder is not touched.
         if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {

@@ -72,7 +72,6 @@ struct UsageReport {
     std::optional<double> cost, tokens; // none without any entry (cost: without any priced entry); a recorded 0 stays 0
     std::optional<quint64> workedSeconds, waitedSeconds; // sum of the sessions that have a figure; none when none has
     int sessionCount = 0, finished = 0, pullRequests = 0;
-    quint32 approvalsAllowed = 0, approvalsDenied = 0;
     QStringList unpricedModels; // their cost counts as 0: the cost is a lower bound, and unknown when nothing else was priced
     QDate from, to;
     QDateTime timesSince;

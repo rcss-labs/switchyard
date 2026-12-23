@@ -53,7 +53,6 @@ pub async fn start(
         program: config.ssh_binary.to_string_lossy().into_owned(),
         ..SshOptions::default()
     };
-    engine.set_dispatcher(server.dispatcher());
     engine.set_links(Arc::new(
         HostLinks::new(server.dispatcher(), LinkTimings::default(), ssh)
             .with_key_dir(config.data_dir.join("hosts"))

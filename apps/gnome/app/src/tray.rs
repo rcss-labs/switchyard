@@ -1,37 +1,23 @@
-//! StatusNotifierItem tray icon with the "Waiting on me" count and pending approvals (design 12.4).
+//! StatusNotifierItem tray icon with the "Waiting on me" count (design 12.4).
 //! Where no host exists (stock Debian GNOME without the AppIndicator extension) it degrades silently:
 //! the sidebar count and the notifications carry the waiting count instead.
 
 use app_core::updates::{UpdateMenuAction, UpdateMenuEntry};
 use ksni::blocking::{Handle, TrayMethods};
-use ksni::menu::{StandardItem, SubMenu};
+use ksni::menu::StandardItem;
 use ksni::{MenuItem, Status, ToolTip, Tray};
-use switchyard_proto::ApprovalDecision;
 
 #[derive(Debug, Clone)]
 pub enum TrayCommand {
     ShowWindow,
-    OpenAgent(String),
-    Decide(String, ApprovalDecision),
     /// Raise the window on the update message.
     ShowUpdate,
     RestartApp,
     Quit,
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct TrayApproval {
-    pub approval_id: String,
-    pub session_id: String,
-    pub text: String,
-    /// The approval carries a warning, or can only be allowed for a whole folder: it is read and
-    /// answered in the app, and "Allow once" is not offered here.
-    pub needs_reading: bool,
-}
-
 pub struct SwitchyardTray {
     waiting: usize,
-    approvals: Vec<TrayApproval>,
     update: Option<UpdateMenuEntry>,
     commands: async_channel::Sender<TrayCommand>,
 }
@@ -82,57 +68,6 @@ impl Tray for SwitchyardTray {
             ..Default::default()
         }
         .into()];
-        for approval in self.approvals.iter().take(6) {
-            let (open, once, deny) = (
-                approval.session_id.clone(),
-                approval.approval_id.clone(),
-                approval.approval_id.clone(),
-            );
-            let mut submenu: Vec<MenuItem<Self>> = vec![
-                StandardItem {
-                    label: "Allow once".into(),
-                    activate: Box::new(move |t: &mut Self| {
-                        send(
-                            &t.commands,
-                            TrayCommand::Decide(once.clone(), ApprovalDecision::Once),
-                        )
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-                StandardItem {
-                    label: "Deny".into(),
-                    activate: Box::new(move |t: &mut Self| {
-                        send(
-                            &t.commands,
-                            TrayCommand::Decide(deny.clone(), ApprovalDecision::Deny),
-                        )
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-                StandardItem {
-                    label: "Open agent".into(),
-                    activate: Box::new(move |t: &mut Self| {
-                        send(&t.commands, TrayCommand::OpenAgent(open.clone()))
-                    }),
-                    ..Default::default()
-                }
-                .into(),
-            ];
-            if approval.needs_reading {
-                // It has a warning to read first: only the app can allow it.
-                submenu.remove(0);
-            }
-            items.push(
-                SubMenu {
-                    label: approval.text.clone(),
-                    submenu,
-                    ..Default::default()
-                }
-                .into(),
-            );
-        }
         if let Some(update) = &self.update {
             items.push(MenuItem::Separator);
             let command = match update.action {
@@ -179,15 +114,9 @@ impl Tray for SwitchyardTray {
 pub struct TrayHandle(Handle<SwitchyardTray>);
 
 impl TrayHandle {
-    pub fn update(
-        &self,
-        waiting: usize,
-        approvals: Vec<TrayApproval>,
-        update: Option<UpdateMenuEntry>,
-    ) {
+    pub fn update(&self, waiting: usize, update: Option<UpdateMenuEntry>) {
         self.0.update(|t| {
             t.waiting = waiting;
-            t.approvals = approvals;
             t.update = update;
         });
     }
@@ -204,7 +133,6 @@ pub fn start(
         .spawn(move || {
             let tray = SwitchyardTray {
                 waiting: 0,
-                approvals: vec![],
                 update: None,
                 commands,
             };
