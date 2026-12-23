@@ -21,6 +21,7 @@ const TOKEN: &str = "jira-token-5e0f";
 #[derive(Default)]
 struct Jira {
     down: AtomicBool,
+    silent: AtomicBool,
     reads: AtomicUsize,
 }
 
@@ -34,8 +35,15 @@ impl HttpClient for Jira {
         if request.url.ends_with("/approximate-count") {
             return ok(json!({"count": 1}));
         }
+        // A test with a paused clock reaches the poll.
+        if request.url.ends_with("/search/jql") {
+            return ok(json!({"issues": [], "isLast": true}));
+        }
         assert!(request.url.contains("/issue/DO-7?"), "{}", request.url);
         self.reads.fetch_add(1, Ordering::SeqCst);
+        if self.silent.load(Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         if self.down.load(Ordering::SeqCst) {
             return Err(IntakeError::Transport(format!("no route with {TOKEN}")));
         }
@@ -212,6 +220,20 @@ async fn a_source_that_does_not_answer_gives_the_stored_item_and_says_why() {
         .call(2, "inbox.open", json!({"id": "nope"}))
         .await;
     assert!(unknown.get("error").is_some(), "{unknown}");
+}
+
+#[tokio::test]
+async fn a_source_that_stays_silent_is_given_up_after_15_seconds() {
+    let mut rig = rig().await;
+    rig.put(&item("DO-7", SourceKind::Jira, "To Do"));
+    rig.jira.silent.store(true, Ordering::SeqCst);
+    // The clock jumps to the next timer whenever nothing else is left to do.
+    tokio::time::pause();
+    let asked = tokio::time::Instant::now();
+    let opened = rig.ok("inbox.open", json!({"id": "item:DO-7"})).await;
+    let waited = asked.elapsed().as_secs();
+    assert_eq!(opened["detail_error"], "Jira did not answer in time");
+    assert!((15..20).contains(&waited), "{waited}");
 }
 
 #[tokio::test]

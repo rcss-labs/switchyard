@@ -97,39 +97,50 @@ impl GithubSource {
         Ok(out)
     }
 
+    /// One part of an own pull request. A part that is refused or fails is `None`, so that the
+    /// rest of the poll stands; a refused login fails the whole.
+    async fn part(&self, path: &str) -> Result<Option<Value>, IntakeError> {
+        let answer = self.get(&format!("{}/{path}", self.api_base)).await;
+        match answer.and_then(|response| response.parse_json(SERVICE)) {
+            Ok(value) => Ok(Some(value)),
+            Err(
+                error @ (IntakeError::Status { status: 401, .. }
+                | IntakeError::Refused { status: 401, .. }),
+            ) => Err(error),
+            Err(error) => {
+                tracing::debug!("{path} was not read: {error}");
+                Ok(None)
+            }
+        }
+    }
+
     async fn own_pr_item(&self, issue: &Value) -> Result<Option<SourceItem>, IntakeError> {
         let Some((repo, number)) = repo_and_number(issue, &self.api_base) else {
             return Ok(None);
         };
-        let pull = self
-            .get(&format!("{}/repos/{repo}/pulls/{number}", self.api_base))
-            .await?
-            .parse_json(SERVICE)?;
+        let Some(pull) = self.part(&format!("repos/{repo}/pulls/{number}")).await? else {
+            return Ok(None);
+        };
         let review_comments = pull["review_comments"].as_u64().unwrap_or(0);
         let mut failing = false;
         if let Some(sha) = pull["head"]["sha"].as_str().filter(|s| is_hex(s)) {
             let runs = self
-                .get(&format!(
-                    "{}/repos/{repo}/commits/{sha}/check-runs?per_page=100",
-                    self.api_base
+                .part(&format!(
+                    "repos/{repo}/commits/{sha}/check-runs?per_page=100"
                 ))
-                .await?
-                .parse_json(SERVICE)?;
-            failing = runs["check_runs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|run| matches!(run["conclusion"].as_str(), Some("failure" | "timed_out")));
+                .await?;
+            failing = runs.iter().any(|runs| {
+                let mut runs = runs["check_runs"].as_array().into_iter().flatten();
+                runs.any(|run| matches!(run["conclusion"].as_str(), Some("failure" | "timed_out")))
+            });
             if !failing {
                 // Legacy commit statuses (external CI) are not check runs.
                 let combined = self
-                    .get(&format!(
-                        "{}/repos/{repo}/commits/{sha}/status",
-                        self.api_base
-                    ))
-                    .await?
-                    .parse_json(SERVICE)?;
-                failing = matches!(combined["state"].as_str(), Some("failure" | "error"));
+                    .part(&format!("repos/{repo}/commits/{sha}/status"))
+                    .await?;
+                failing = combined.is_some_and(|combined| {
+                    matches!(combined["state"].as_str(), Some("failure" | "error"))
+                });
             }
         }
         if !failing && review_comments == 0 {
@@ -1106,6 +1117,57 @@ mod tests {
                 ("Review requested", Tone::Attention),
                 ("Draft", Tone::Neutral)
             ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_part_of_an_own_pull_request_that_fails_does_not_fail_the_poll() {
+        for status in [403, 404, 500] {
+            let fake = Arc::new(FakeHttp::new(move |req| {
+                let url = req.url.as_str();
+                // #10: check runs and commit status refused; #11: the pull request itself;
+                // #12: check runs only, so the commit status still says it fails.
+                if url.contains("/abc123/")
+                    || url.ends_with("/pulls/11")
+                    || url.contains("/feed01/check-runs")
+                {
+                    HttpResponse::json(status, &json!({}))
+                } else {
+                    router(req)
+                }
+            }));
+            let items = source(fake).poll().await.unwrap();
+            let found: Vec<_> = items
+                .iter()
+                .map(|i| (i.external_id.as_str(), i.status.as_str()))
+                .collect();
+            assert_eq!(
+                found,
+                [
+                    ("o/r#1", "review requested"),
+                    ("o/r#2", "review requested"),
+                    ("o/r#10", "2 review comments"),
+                    ("o/r#12", "checks failing"),
+                    ("o/r#20", "assigned"),
+                ],
+                "HTTP {status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_on_a_part_still_fails_the_poll() {
+        let fake = Arc::new(FakeHttp::new(|req| {
+            if req.url.contains("/check-runs") {
+                HttpResponse::json(401, &json!({}))
+            } else {
+                router(req)
+            }
+        }));
+        let error = source(fake).poll().await.unwrap_err();
+        assert!(
+            matches!(error, IntakeError::Status { status: 401, .. }),
+            "{error}"
         );
     }
 
