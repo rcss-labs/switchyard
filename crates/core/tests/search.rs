@@ -73,3 +73,17 @@ async fn a_conversation_from_outside_is_found_read_and_continued_in_another_fold
     let status = rig.ok("search.status", Value::Null).await;
     assert_eq!(status["projects"], json!(["gone"]), "{status}");
 }
+
+#[tokio::test]
+async fn a_broken_index_is_made_anew_by_rebuild() {
+    let mut rig = rig().await;
+    conversation(&rig, "/work/shop");
+    std::fs::create_dir_all(&rig.cfg.data_dir).unwrap();
+    for name in ["search.db", "search.db-wal", "search.db-shm"] {
+        std::fs::write(rig.cfg.data_dir.join(name), "not a database ".repeat(100)).unwrap();
+    }
+    let (code, _) = rig.err("search.query", json!({"words": "invoice"})).await;
+    assert_eq!(code, -32603);
+    rig.ok("search.rebuild", Value::Null).await;
+    hit(&mut rig).await;
+}

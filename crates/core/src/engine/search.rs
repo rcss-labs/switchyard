@@ -208,7 +208,10 @@ impl Engine {
         tokio::task::spawn_blocking(move || work(&index))
             .await
             .map_err(failed)?
-            .map_err(failed)
+            .map_err(|e| match e {
+                SearchError::TooManyWords => invalid(e.to_string()),
+                e => failed(e),
+            })
     }
 
     pub(super) async fn search_query(&self, query: SearchQuery) -> ApiResult {
@@ -250,13 +253,17 @@ impl Engine {
     }
 
     pub(super) async fn search_rebuild(&self) -> ApiResult {
-        let index = self.search.open().map_err(failed)?;
+        // One that cannot be opened is broken: it is only an index, and goes.
+        let index = self.search.open().ok();
         self.search.stop();
         let engine = self.arc();
         tokio::task::spawn_blocking(move || {
             let _pass = engine.search.pass.lock().unwrap_or_else(|e| e.into_inner());
             *engine.search.progress.lock().unwrap() = Default::default();
-            index.clear()
+            match index {
+                Some(index) => index.clear(),
+                None => Index::remove(&engine.search.file),
+            }
         })
         .await
         .map_err(failed)?
