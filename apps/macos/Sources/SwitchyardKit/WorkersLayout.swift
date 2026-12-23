@@ -30,10 +30,11 @@ public struct WorkersLayout: Equatable, Sendable {
     public static let rail: CGFloat = 16
     public static let columns = 3
     public static let margin: CGFloat = 20
-    /// With more workers than this under the main agent, finished ones fold away,
-    public static let limit = 60
-    /// until this many are left (more only where running work needs them): six rows of three are still read at once.
-    public static let kept = 18
+    /// With more workers than this under the main agent, finished ones fold away: six rows of three are still
+    /// read at once. More stay only where running work needs them.
+    public static let limit = 18
+    /// They fold this many at a time, so the picture moves once for them and not for each.
+    public static let step = 6
 
     public let boxes: [Box]
     public let lines: [Line]
@@ -114,10 +115,11 @@ public struct WorkersLayout: Equatable, Sendable {
     }
 
     /// With more than `limit` workers under the main agent, the oldest finished ones whose whole subtree is
-    /// finished are hidden, until `kept` are left.
+    /// finished are hidden, `step` at a time, until at most `limit` are left.
     private static func folded(_ all: [Worker], main: String, parents: [String: String], children: [String: [Worker]]) -> Set<String> {
-        var shown = all.count - 1
-        guard shown > limit else { return [] }
+        let workers = all.count - 1
+        guard workers > limit else { return [] }
+        var excess = (workers - limit + step - 1) / step * step
         var busy = Set<String>()
         for w in all where w.state == .running || w.state == .waiting {
             var at: String? = w.id
@@ -125,7 +127,6 @@ public struct WorkersLayout: Equatable, Sendable {
         }
         var hidden = Set<String>()
         for w in all where w.id != main && !busy.contains(w.id) && !hidden.contains(w.id) {
-            let excess = shown - kept
             if excess <= 0 { break }
             // What is still shown of its subtree, parents before children.
             var subtree = [w.id], next = 0
@@ -136,7 +137,7 @@ public struct WorkersLayout: Equatable, Sendable {
             // A subtree larger than what is still too many goes from its youngest, deepest end.
             for id in subtree.reversed().filter({ !hidden.contains($0) }).prefix(excess) {
                 hidden.insert(id)
-                shown -= 1
+                excess -= 1
             }
         }
         return hidden
@@ -242,6 +243,8 @@ public struct WorkersViewport: Equatable, Sendable {
     public static let largest: CGFloat = 2
     /// The smallest zoom by hand; a picture too large for it can still be shown whole.
     public static let smallest: CGFloat = 0.3
+    /// The diagram does not open smaller than this: its words could not be read.
+    public static let readable: CGFloat = 0.7
 
     /// Everything, centred, and never larger than it is.
     public static func fit(_ layout: WorkersLayout, in view: CGSize) -> WorkersViewport {
@@ -250,6 +253,14 @@ public struct WorkersViewport: Equatable, Sendable {
         let left = (view.width - layout.size.width * scale) / 2
         let main = layout.boxes.first?.frame.origin ?? .zero
         return .init(scale: scale, anchor: CGPoint(x: left + main.x * scale, y: main.y * scale))
+    }
+
+    /// How the diagram opens: fitted, but a picture too large to read that way starts at the main box, centred
+    /// at the top.
+    public static func opening(_ layout: WorkersLayout, in view: CGSize) -> WorkersViewport {
+        let whole = fit(layout, in: view)
+        guard whole.scale < readable, let main = layout.boxes.first?.frame else { return whole }
+        return .init(scale: readable, anchor: CGPoint(x: view.width / 2 - main.width * readable / 2, y: main.minY * readable))
     }
 
     /// Zoomed with `point` of the view staying where it is.

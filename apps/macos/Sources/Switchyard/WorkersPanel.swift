@@ -29,15 +29,17 @@ struct WorkersTab: View {
 private struct WorkersDiagram: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let model: WorkersModel
-    /// Set once the owner has moved or zoomed; until then the picture is kept fitted.
+    /// Set once the owner has moved or zoomed; until then the picture follows the work.
     @State private var moved: WorkersViewport?
     @State private var gestureStart: WorkersViewport?
+    /// "Fit" was pressed: everything, however small.
+    @State private var showsAll = false
 
     var body: some View {
         GeometryReader { area in
             let layout = model.layout
             let fit = WorkersViewport.fit(layout, in: area.size)
-            let viewport = moved ?? fit
+            let viewport = moved ?? (showsAll ? fit : WorkersViewport.opening(layout, in: area.size))
             let chosen = model.selected.flatMap { id in model.workers.first { $0.id == id } }
             ZStack(alignment: .bottom) {
                 picture(layout, viewport)
@@ -128,7 +130,7 @@ private struct WorkersDiagram: View {
             Divider().frame(height: 14)
             control("Zoom in", symbol: "plus") { moved = viewport.zoomed(by: 1.25, around: middle, fit: fit) }
             Divider().frame(height: 14)
-            Button { moved = nil } label: {
+            Button { moved = nil; showsAll = true } label: {
                 Text("Fit").font(.system(size: 12, weight: .medium)).padding(.horizontal, 10).frame(height: 26).contentShape(Rectangle())
             }
             .buttonStyle(.plain)

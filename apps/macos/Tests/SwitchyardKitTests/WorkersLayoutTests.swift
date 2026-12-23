@@ -29,8 +29,9 @@ import Testing
         for count in [1, 2, 4, 5, 6, 13, 41, 60] {
             for spread in [1, 3, 9] {
                 let layout = WorkersLayout(tree(count, spread: spread))
-                #expect(layout.boxes.count == count, "\(count) workers, spread \(spread)")
-                #expect(layout.lines.count == count - 1)
+                let workerBoxes = layout.boxes.filter { if case .worker = $0.content { true } else { false } }.count
+                #expect(workerBoxes + finished(layout).values.reduce(0, +) == count, "\(count) workers, spread \(spread)")
+                #expect(layout.lines.count == layout.boxes.count - 1)
                 for (i, a) in layout.boxes.enumerated() {
                     #expect(CGRect(origin: .zero, size: layout.size).contains(a.frame), "\(a.id) is inside the picture")
                     for b in layout.boxes[(i + 1)...] { #expect(!a.frame.intersects(b.frame), "\(a.id) and \(b.id), \(count)/\(spread)") }
@@ -85,22 +86,21 @@ import Testing
         return out
     }
 
-    @Test func finishedOnesFoldAboveSixty() {
-        let sixty = [main()] + (1...60).map { sub("w\($0)", "main", .done) }
-        #expect(finished(WorkersLayout(sixty)).isEmpty)
+    @Test func finishedOnesFoldAboveEighteenInStepsOfSix() {
+        func done(_ count: Int) -> WorkersLayout { WorkersLayout([main()] + (1...count).map { sub("w\($0)", "main", .done) }) }
+        #expect(finished(done(18)).isEmpty)
+        // Six go at once, so the picture moves once for six finished ones and not for each: 13 to 18 stay.
+        for (count, folded) in [(19, 6), (20, 6), (24, 6), (25, 12), (30, 12), (31, 18), (61, 48)] {
+            #expect(finished(done(count)) == ["main": folded], "\(count) workers")
+        }
+        let shown = Set(done(19).boxes.map(\.id))
+        #expect((1...6).allSatisfy { !shown.contains("w\($0)") }, "the oldest")
+        #expect((7...19).allSatisfy { shown.contains("w\($0)") })
 
-        // One more, and the oldest fold until 18 boxes are left under main: a picture that is still read at once.
-        let many = [main()] + (1...61).map { sub("w\($0)", "main", .done) }
-        let folded = WorkersLayout(many)
-        #expect(finished(folded) == ["main": 43])
-        let shown = Set(folded.boxes.map(\.id))
-        #expect((1...43).allSatisfy { !shown.contains("w\($0)") })
-        #expect((44...61).allSatisfy { shown.contains("w\($0)") })
-
-        var more = [main()] + (1...10).map { sub("r\($0)") }
-        more += (1...30).map { sub("a\($0)", "main", [.done, .failed, .stopped][$0 % 3]) }
-        more += (1...25).map { sub("b\($0)", "r1", .done) }
-        #expect(finished(WorkersLayout(more)) == ["main": 30, "r1": 17], "each parent has its own box")
+        var more = [main()] + (1...3).map { sub("r\($0)") }
+        more += (1...10).map { sub("a\($0)", "main", [.done, .failed, .stopped][$0 % 3]) }
+        more += (1...12).map { sub("b\($0)", "r1", .done) }  // 25 workers: 12 fold
+        #expect(finished(WorkersLayout(more)) == ["main": 10, "r1": 2], "each parent has its own box")
     }
 
     @Test func aRunningDescendantIsNeverFolded() {
@@ -110,7 +110,7 @@ import Testing
         let layout = WorkersLayout(workers)
         let shown = Set(layout.boxes.map(\.id))
         for id in ["old", "middle", "busy", "asking", "waits"] { #expect(shown.contains(id), "\(id)") }
-        #expect(finished(layout)["main"] == 67)
+        #expect(finished(layout)["main"] == 72)
     }
 
     /// What Core should not send must not lose a box.
@@ -192,6 +192,21 @@ import Testing
         #expect(mainOnScreen([main(), sub("a")], kept) == mainOnScreen([main(), sub("a"), sub("b")], kept))
         #expect(kept.zoomed(by: 100, around: .zero, fit: fit.scale).scale == 2)
         #expect(kept.zoomed(by: 0.001, around: .zero, fit: 0.2).scale == 0.2)
+    }
+
+    @Test func itOpensNoSmallerThanSevenTenthsAndFitStillShowsEverything() {
+        let view = CGSize(width: 719, height: 600)
+        let small = WorkersLayout([main(), sub("a"), sub("b")])
+        #expect(WorkersViewport.opening(small, in: view) == WorkersViewport.fit(small, in: view))
+
+        let large = WorkersLayout([main()] + (1...60).map { sub("w\($0)") })
+        #expect(WorkersViewport.fit(large, in: view).scale < 0.7)
+        let opened = WorkersViewport.opening(large, in: view)
+        #expect(opened.scale == 0.7)
+        let box = large.boxes.first?.frame ?? .zero
+        let offset = opened.offset(for: large)
+        #expect(abs(box.midX * 0.7 + offset.x - view.width / 2) < 0.5, "the main box is in the middle")
+        #expect(abs(box.minY * 0.7 + offset.y - WorkersLayout.margin * 0.7) < 0.5, "and at the top")
     }
 
     @Test func aBoxSaysItsJobStateTimeAndParent() {
