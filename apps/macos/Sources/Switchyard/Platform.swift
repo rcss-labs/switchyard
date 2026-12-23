@@ -8,7 +8,7 @@ enum NotificationAction: Sendable {
     case open(sessionId: String?, kind: NoticeKind, connector: String?)
 }
 
-/// The red number on the app's icon in the Dock: how many agents wait for the owner.
+/// The red number on the app's icon in the Dock: how many agents ask the owner something.
 @MainActor
 enum IconBadge {
     static func show(waiting: Int) { NSApp.dockTile.badgeLabel = waiting > 0 ? "\(waiting)" : nil }

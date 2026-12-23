@@ -23,7 +23,10 @@ struct AgentView: View {
             // The dropdown hangs from the bar as one piece: no line between them, and the same height as the line,
             // so that the terminal keeps its size.
             Divider().opacity(store.questionOpen ? 0 : 1)
-                .background { if store.questionOpen { Brand.askFill.overlay(alignment: .leading) { Rectangle().fill(Brand.signalOrange).frame(width: 3) } } }
+                .background {
+                    let palette = AskPalette.of(session)
+                    if store.questionOpen { palette.fill.overlay(alignment: .leading) { Rectangle().fill(palette.accent).frame(width: 3) } }
+                }
             HStack(spacing: 0) {
                 DirectTerminalPane(session: session, panel: store.panel)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -114,9 +117,9 @@ private struct BannerRow: View {
             // The terminal area says it itself, with the same button.
             EmptyView()
         } else if session.state == .waitingOnMe, store.questions.supported, let ask = store.ask(for: session.id) {
-            QuestionBar(ask: ask)
+            QuestionBar(ask: ask, palette: .of(session))
         } else if session.state == .waitingOnMe {
-            row(tint: Brand.signalOrange, icon: "questionmark.bubble.fill") {
+            row(tint: AskPalette.of(session).accent, icon: session.isFinishedTurn ? "checkmark.bubble.fill" : "questionmark.bubble.fill") {
                 Text(verbatim: AgentAsk.words(for: session)).fontWeight(.semibold)
                 Text(session.waitingReason == .terminal ? DirectWording.answerInTerminal(session.agent.label)
                      : session.waitingReason == .interrupted ? DirectWording.interrupted : "Answer in the terminal.")

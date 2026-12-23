@@ -22,6 +22,13 @@ enum Brand {
     static let askQuietText = dynamic(light: 0x5A4636, dark: 0xD3C2AF)
     static let askAccentText = dynamic(light: 0x8F4300, dark: 0xFFA14D)
     static let askEdge = dynamic(light: 0xE8CDB0, dark: 0x5A4531)
+    // The same for a finished turn, which asks nothing: teal.
+    static let teal = Color(red: 0x14 / 255, green: 0xB8 / 255, blue: 0xA6 / 255)
+    static let tealText = dynamic(light: 0x0F766E, dark: 0x2DD4BF)
+    static let finishedFill = dynamic(light: 0xE3F6F3, dark: 0x15302C)
+    static let finishedBox = dynamic(light: 0xFFFFFF, dark: 0x0E1F1C)
+    static let finishedQuietText = dynamic(light: 0x35524E, dark: 0xB5D3CE)
+    static let finishedEdge = dynamic(light: 0xB4DED8, dark: 0x2C554E)
 
     static func dynamic(light: Int, dark: Int) -> Color {
         func color(_ rgb: Int) -> NSColor {
@@ -37,6 +44,7 @@ enum Brand {
 /// Primary action: Signal Orange fill, Carbon Black label.
 struct SignalButtonStyle: ButtonStyle {
     var compact = false
+    var tint = Brand.signalOrange
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
@@ -44,9 +52,19 @@ struct SignalButtonStyle: ButtonStyle {
             .foregroundStyle(Brand.carbonBlack)
             .padding(.horizontal, compact ? 9 : 14)
             .padding(.vertical, compact ? 3 : 6)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Brand.signalOrange.opacity(configuration.isPressed ? 0.75 : 1)))
+            .background(RoundedRectangle(cornerRadius: 6).fill(tint.opacity(configuration.isPressed ? 0.75 : 1)))
             .opacity(isEnabled ? 1 : 0.4)
     }
+}
+
+/// The colours of a waiting agent: orange when it asks, teal when it only finished its turn.
+struct AskPalette {
+    var accent, fill, box, text, quietText, accentText, edge: Color
+    static let asking = AskPalette(accent: Brand.signalOrange, fill: Brand.askFill, box: Brand.askBox, text: Brand.askText,
+                                   quietText: Brand.askQuietText, accentText: Brand.askAccentText, edge: Brand.askEdge)
+    static let finished = AskPalette(accent: Brand.teal, fill: Brand.finishedFill, box: Brand.finishedBox, text: Brand.askText,
+                                     quietText: Brand.finishedQuietText, accentText: Brand.tealText, edge: Brand.finishedEdge)
+    static func of(_ session: Session) -> AskPalette { session.isFinishedTurn ? finished : asking }
 }
 
 extension SessionState {
@@ -93,7 +111,7 @@ struct StateChip: View {
         .font(.caption.weight(.semibold))
         .foregroundStyle(waiting ? Brand.carbonBlack : .primary)
         .padding(.horizontal, 8).padding(.vertical, 2)
-        .background(Capsule().fill(waiting ? Brand.signalOrange : session.state.color.opacity(0.16)))
+        .background(Capsule().fill(waiting ? AskPalette.of(session).accent : session.state.color.opacity(0.16)))
         .accessibilityLabel("State: \(session.state.label)")
     }
 }
@@ -115,12 +133,13 @@ struct Badge: View {
 struct CountBadge: View {
     let count: Int
     var highlighted = false
+    var tint = Brand.signalOrange
     var body: some View {
         Text("\(count)")
             .font(.caption.weight(.semibold).monospacedDigit())
             .foregroundStyle(highlighted ? Brand.carbonBlack : .secondary)
             .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(Capsule().fill(highlighted ? AnyShapeStyle(Brand.signalOrange) : AnyShapeStyle(.quaternary)))
+            .background(Capsule().fill(highlighted ? AnyShapeStyle(tint) : AnyShapeStyle(.quaternary)))
     }
 }
 
