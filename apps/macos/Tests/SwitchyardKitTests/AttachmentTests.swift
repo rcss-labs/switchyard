@@ -36,6 +36,16 @@ import FakeCoreKit
         #expect(PasteContent.of(files: [], text: nil, picture: { nil }) == .nothing)
     }
 
+    @Test func inADropAPictureWinsOverItsAddress() {
+        let picture = Data([1, 2])
+        for address in ["https://example.com/a.png", "data:image/png;base64,AQI="] {
+            #expect(PasteContent.of(files: [], text: address, dropped: true, picture: { picture }) == .picture(picture))
+            #expect(PasteContent.of(files: [], text: address, picture: { picture }) == .text)
+            #expect(PasteContent.of(files: [], text: address, dropped: true, picture: { nil }) == .text)
+        }
+        #expect(PasteContent.of(files: [], text: "see https://example.com", dropped: true, picture: { picture }) == .text)
+    }
+
     @Test func whatIsOverALimitSaysSoAndIsNotSent() throws {
         let files = AttachedFiles(cache: folder)
         let small = try file("notes.txt")
@@ -128,6 +138,60 @@ import FakeCoreKit
         #expect(count(server, "sessions.attach") == 1)
         let left = FileManager.default.enumerator(atPath: folder.path)?.compactMap { $0 as? String }.filter { $0.hasSuffix(".png") }
         #expect(left == [])
+    }
+
+    @Test func filesCopiedWhileADialogOpenedAreSaidSoAndNotCopiedAgain() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let terminal = RecordingTerminal()
+        store.questions.terminal = { _ in terminal }
+        let path = try file("a.txt")
+        let picture = PasteContent.picture(Data([137, 80, 78, 71]))
+        for (content, name) in [(PasteContent.files([path]), "a.txt"), (picture, "Picture 1.png")] {
+            server.delays = ["sessions.attach": .milliseconds(200)]
+            let before = count(server, "sessions.attach")
+            let first = Task { await store.give(content, to: "s1", cache: folder) }
+            #expect(await waitUntil { count(server, "sessions.attach") == before + 1 })
+            server.state.ask("s1", Question(id: "p-\(name)", kind: .permission, title: "Wants to run a command", text: "t", detail: "ls", yesNo: true))
+            #expect(await waitUntil { store.session("s1")?.question != nil })
+            await first.value
+            #expect(store.toast?.message.contains("copied to the agent") == true)
+            #expect(store.toast?.copy == "'/agent/\(name)'")
+            // Dropped again while the dialog is still there, and after it.
+            await store.give(content, to: "s1", cache: folder)
+            #expect(store.toast?.copy == "'/agent/\(name)'")
+            server.state.finishTurn("s1", saying: "done")
+            #expect(await waitUntil { store.session("s1")?.question?.kind.isDialog != true })
+            terminal.typed = []
+            await store.give(content, to: "s1", cache: folder)
+            #expect(terminal.typed == [.paste("'/agent/\(name)'")])
+            #expect(count(server, "sessions.attach") == before + 1)
+        }
+    }
+
+    @Test func theFolderOfADiscardedPictureGoesAndLaunchEmptiesOnlyThePastedFolder() throws {
+        let manager = FileManager.default
+        let root = folder.appendingPathComponent("Switchyard-pasted")
+        let files = AttachedFiles(cache: folder)
+        files.addPicture(Data([137, 80, 78, 71]))
+        files.remove(try #require(files.paths.first))
+        files.discard()
+        #expect(try manager.contentsOfDirectory(atPath: root.path) == [])
+
+        let kept = try file("kept.txt")
+        let outside = folder.appendingPathComponent("outside")
+        try manager.createDirectory(at: outside, withIntermediateDirectories: true)
+        try Data("x".utf8).write(to: outside.appendingPathComponent("mine.txt"))
+        try manager.createDirectory(at: root.appendingPathComponent("left"), withIntermediateDirectories: true)
+        try manager.createSymbolicLink(at: root.appendingPathComponent("link"), withDestinationURL: outside)
+        try manager.createSymbolicLink(at: root.appendingPathComponent("left/link"), withDestinationURL: outside)
+        AttachedFiles.emptyPasted(cache: folder)
+        #expect(try manager.contentsOfDirectory(atPath: root.path) == [])
+        #expect(manager.fileExists(atPath: kept) && manager.fileExists(atPath: outside.appendingPathComponent("mine.txt").path))
+
+        try manager.removeItem(at: root)
+        try manager.createSymbolicLink(at: root, withDestinationURL: outside)
+        AttachedFiles.emptyPasted(cache: folder)
+        #expect(manager.fileExists(atPath: outside.appendingPathComponent("mine.txt").path))
     }
 
     @Test func nothingIsCopiedWhileADialogIsOpenOrForAnOlderCore() async throws {

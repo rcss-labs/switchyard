@@ -118,6 +118,10 @@ public final class TeachModel {
     private func take(_ list: TeachList, _ project: String, at number: Int) {
         guard number > taken[project] ?? 0 else { return }
         taken[project] = number
+        // What was typed for an entry that is gone can go nowhere.
+        for old in lists[project]?.entries ?? [] where !list.entries.contains(where: { $0.id == old.id }) {
+            drafts[old.id] = nil; problems[old.id] = nil
+        }
         lists[project] = list
         counts[project] = list.entries.filter { $0.state == .open }.count
         // A note about an entry that was decided has no cause any more.
@@ -144,7 +148,9 @@ public final class TeachModel {
 
     func changed(_ project: String, open: Int) {
         counts[project] = open
-        if shown == project { Task { await ask("list", project) } }
+        // Also a closed panel with a typed line: the entry may be gone.
+        let typed = lists[project]?.entries.contains { drafts[$0.id] != nil } == true
+        if shown == project || typed { Task { await ask("list", project) } }
     }
 
     /// After a new connection: the open panel is listed again.

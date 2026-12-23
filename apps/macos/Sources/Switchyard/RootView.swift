@@ -104,6 +104,10 @@ struct ToastView: View {
                 Image(systemName: toast.isError ? "exclamationmark.octagon.fill" : "checkmark.circle.fill")
                     .foregroundStyle(toast.isError ? .red : .green)
                 Text(toast.message).textSelection(.enabled).lineLimit(4)
+                if let copy = toast.copy {
+                    Button("Copy path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(copy, forType: .string) }
+                        .controlSize(.small).fixedSize()
+                }
                 Button { store.toast = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
             }
             .padding(10)

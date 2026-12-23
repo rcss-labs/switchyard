@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import ImageIO
 import Observation
@@ -36,11 +37,20 @@ public enum PasteContent: Equatable, Sendable {
     case picture(Data)
     case nothing
 
-    public static func of(files: [URL], text: String?, picture: () -> Data?) -> PasteContent {
+    /// A drop is different in one thing: a picture dragged from a browser comes with its address, and is the picture.
+    public static func of(files: [URL], text: String?, dropped: Bool = false, picture: () -> Data?) -> PasteContent {
         let paths = files.filter(\.isFileURL).map(\.path)
         if !paths.isEmpty { return .files(paths) }
-        if text?.isEmpty == false { return .text }
+        if let text, !text.isEmpty {
+            if dropped, isAddress(text), let data = picture() { return .picture(data) }
+            return .text
+        }
         return picture().map(PasteContent.picture) ?? .nothing
+    }
+
+    private static func isAddress(_ text: String) -> Bool {
+        let one = text.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return ["http://", "https://", "data:", "blob:"].contains { one.hasPrefix($0) } && !one.contains(where: \.isWhitespace)
     }
 }
 
@@ -71,8 +81,21 @@ public final class AttachedFiles {
     @ObservationIgnored private var inFlight = 0
     @ObservationIgnored private var isDiscarded = false
 
-    public init(cache: URL = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]) {
-        folder = cache.appendingPathComponent("Switchyard-pasted/\(UUID().uuidString)", isDirectory: true)
+    public static var caches: URL { FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0] }
+    private static let pasted = "Switchyard-pasted"
+
+    public init(cache: URL = AttachedFiles.caches) {
+        folder = cache.appendingPathComponent("\(Self.pasted)/\(UUID().uuidString)", isDirectory: true)
+    }
+
+    /// At launch: what an app that did not end properly left. Only what is in this folder, and no link is followed.
+    public static func emptyPasted(cache: URL = AttachedFiles.caches) {
+        let root = cache.appendingPathComponent(pasted)
+        var info = stat()
+        guard lstat(root.path, &info) == 0, info.st_mode & S_IFMT == S_IFDIR else { return }
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: root.path)) ?? [] {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(name))
+        }
     }
 
     public var paths: [String] { chips.filter { $0.problem == nil }.map(\.path) }
@@ -145,7 +168,6 @@ public final class AttachedFiles {
     }
 
     private func removeWritten() {
-        guard !written.isEmpty else { return }
         written = []
         try? FileManager.default.removeItem(at: folder)
     }
@@ -192,10 +214,14 @@ extension AppStore {
     }
 
     /// Files dropped or pasted on a running agent: copied, their paths pasted into its input, nothing sent.
+    /// A file whose path could not be pasted is not copied a second time.
     public func attach(_ paths: [String], to id: String) async {
         guard attachmentsSupported, !paths.isEmpty, let terminal = questions.terminal?(id), let session = session(id) else { return }
+        let keys = paths.map { Self.copyKey(id, $0) }
+        let known = keys.map { key in key.flatMap { copiedNotPasted[$0] } }
+        let fresh = zip(paths, known).filter { $0.1 == nil }.map(\.0)
         // Nothing is pasted into a dialog, so nothing is copied for one.
-        if session.question?.kind.isDialog == true {
+        if !fresh.isEmpty, session.question?.kind.isDialog == true {
             return showToast("The files were not copied: answer the agent's question first.", isError: true)
         }
         let call = "\(id)\n\(paths.joined(separator: "\n"))"
@@ -206,10 +232,25 @@ extension AppStore {
             if !attachingNow.contains(where: { $0.hasPrefix("\(id)\n") }) { attaching.remove(id) }
         }
         do {
-            let answer = try await client.attach(id, paths: paths)
-            let steps = answer.type.filter { if case .paste = $0 { true } else { false } }
+            var steps: [TerminalStep] = []
+            var made: [String] = []
+            if !fresh.isEmpty {
+                let answer = try await client.attach(id, paths: fresh)
+                steps = answer.type.filter { if case .paste = $0 { true } else { false } }
+                made = answer.files.map(\.path)
+            }
+            var next = made.makeIterator()
+            let copies = known.map { $0 ?? next.next() }
+            let there = copies.compactMap { $0 }
+            // Core's own paste, unless some of the files were there already.
+            if fresh.count < paths.count { steps = [.paste(Self.quoted(there))] }
             if let why = await type(steps, into: terminal, session: id) {
-                showToast("\(title(for: session)): the paths were not pasted. \(why)", isError: true)
+                for (key, copy) in zip(keys, copies) { if let key, let copy { copiedNotPasted[key] = copy } }
+                let one = there.count == 1
+                showToast("\(title(for: session)): \(one ? "the file was" : "the files were") copied to the agent, but not pasted. \(why)",
+                          isError: true, copy: Self.quoted(there))
+            } else {
+                for case let key? in keys { copiedNotPasted[key] = nil }
             }
         } catch CoreError.rpc(_, let message) {
             // Core's own words: "Update Switchyard on HOST", the session is over.
@@ -217,5 +258,17 @@ extension AppStore {
         } catch {
             showToast(error.localizedDescription, isError: true)
         }
+    }
+
+    /// The same file for the same agent: its name and what is in it, so that a picture pasted again is one.
+    private static func copyKey(_ id: String, _ path: String) -> String? {
+        guard let data = try? Data(contentsOf: URL(fileURLWithPath: path), options: .mappedIfSafe) else { return nil }
+        let digest = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        return "\(id)\n\((path as NSString).lastPathComponent)\n\(digest)"
+    }
+
+    /// As Core quotes the paths it pastes.
+    private static func quoted(_ paths: [String]) -> String {
+        paths.map { "'" + $0.replacingOccurrences(of: "'", with: "'\\''") + "'" }.joined(separator: " ")
     }
 }

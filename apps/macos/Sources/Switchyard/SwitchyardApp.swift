@@ -39,6 +39,8 @@ final class AppModel {
         // Snapshot tours must not touch the real saved view. A scenario run names its own throwaway
         // defaults suite so quit-and-reopen can be checked without polluting it.
         let suite = ProcessInfo.processInfo.environment["SWITCHYARD_DEFAULTS_SUITE"].flatMap { UserDefaults(suiteName: $0) }
+        // Pictures an earlier run left. Not for a tour or a scenario, which run beside the owner's app.
+        if suite == nil, Snapshotter.directory == nil { AttachedFiles.emptyPasted() }
         let viewState: (any ViewStateStoring)? = suite.map { UserDefaultsViewStateStore(defaults: $0) }
             ?? (Snapshotter.directory != nil ? nil : UserDefaultsViewStateStore())
         store = AppStore(client: client, notifier: notifier, viewState: viewState,

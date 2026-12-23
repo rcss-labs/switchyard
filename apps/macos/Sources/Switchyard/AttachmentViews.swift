@@ -5,12 +5,25 @@ import SwitchyardKit
 // Pictures and files for an agent (design 31).
 
 extension NSPasteboard {
-    /// What a drop or a paste from here gives an agent.
-    var agentContent: PasteContent {
-        PasteContent.of(files: readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [],
-                        text: string(forType: .string)) {
-            data(forType: .png) ?? data(forType: .tiff).flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+    /// What a paste from here gives an agent.
+    var agentContent: PasteContent { content(dropped: false) { pictureData } }
+    /// What a drop gives an agent.
+    var dropContent: PasteContent { content(dropped: true) { pictureData } }
+    /// Whether a drop would be taken, without reading the picture.
+    var takesDrop: Bool {
+        switch content(dropped: true, picture: { availableType(from: [.png, .tiff]) == nil ? nil : Data() }) {
+        case .files, .picture: true
+        case .text, .nothing: false
         }
+    }
+
+    private var pictureData: Data? {
+        data(forType: .png) ?? data(forType: .tiff).flatMap { NSBitmapImageRep(data: $0)?.representation(using: .png, properties: [:]) }
+    }
+
+    private func content(dropped: Bool, picture: () -> Data?) -> PasteContent {
+        PasteContent.of(files: readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? [],
+                        text: string(forType: .string), dropped: dropped, picture: picture)
     }
 
     static let agentDragTypes: [PasteboardType] = [.fileURL, .png, .tiff]
@@ -117,8 +130,8 @@ private struct FileCatcher: NSViewRepresentable {
         required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
         override func hitTest(_ point: NSPoint) -> NSView? { nil }
-        override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { .copy }
-        override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { files.take(sender.draggingPasteboard.agentContent) }
+        override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation { sender.draggingPasteboard.takesDrop ? .copy : [] }
+        override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { files.take(sender.draggingPasteboard.dropContent) }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

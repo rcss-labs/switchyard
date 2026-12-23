@@ -67,6 +67,34 @@ import FakeCoreKit
         #expect(store.unsavedWork.isEmpty)
     }
 
+    @Test func aQuestionThatCanNoLongerBeSentIsNotUnsavedWork() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        var asked = missing, complete = missing
+        asked.askedAt = Date()
+        complete.missing = []
+        for later in [asked, complete] {
+            store.ticketChecks.take(missing)
+            store.ticketChecks.setQuestion("Mine", for: "i6")
+            #expect(store.unsavedWork.count == 1)
+            // Asked elsewhere, or ready now.
+            store.ticketChecks.take(later)
+            #expect(store.unsavedWork.isEmpty)
+            #expect(store.ticketChecks.question("i6") == later.question)
+        }
+        // A new connection forgets the checks, never the typed words.
+        store.ticketChecks.take(missing)
+        store.ticketChecks.setQuestion("Mine", for: "i6")
+        store.ticketChecks.reset()
+        #expect(store.ticketChecks.question("i6") == "Mine" && store.unsavedWork.count == 1)
+        // An item that is gone.
+        store.ticketChecks.setQuestion("", for: "i6")
+        var gone = missing
+        gone.itemId = "gone"
+        store.ticketChecks.take(gone)
+        store.ticketChecks.setQuestion("Mine", for: "gone")
+        #expect(store.unsavedWork.isEmpty)
+    }
+
     @Test func aRefusedQuestionStaysInTheFieldWithTheReason() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
         server.state.checks["i6"] = missing

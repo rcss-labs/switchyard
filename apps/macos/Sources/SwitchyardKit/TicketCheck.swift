@@ -106,6 +106,7 @@ public final class TicketChecks {
             guard changed[id] == mine else { return }
             checks[id] = answer
             problems[id] = nil
+            dropIfOver(answer)
         } catch let e as CoreError where e.isMethodNotFound {
             supported = false
         } catch {
@@ -119,6 +120,16 @@ public final class TicketChecks {
         changed[check.itemId] = (changed[check.itemId] ?? 0) + 1
         checks[check.itemId] = check
         problems[check.itemId] = nil
+        dropIfOver(check)
+    }
+
+    /// No question can go any more: asked already, nothing missing, or no way to send it.
+    private static func isOver(_ check: TicketCheck) -> Bool {
+        check.state == .off || (check.state == .ready && (check.missing.isEmpty || check.askedAt != nil || check.ask?.action == nil))
+    }
+
+    private func dropIfOver(_ check: TicketCheck) {
+        if Self.isOver(check) { drafts[check.itemId] = nil }
     }
 
     /// After a new connection events may be missing: what is on screen asks again. Typed words stay.
@@ -163,6 +174,9 @@ public final class TicketChecks {
 
     /// The items with a question that the owner changed and has not sent.
     var typed: [String] {
-        drafts.keys.filter { drafts[$0]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false }
+        guard store?.settings.ticketCheck != false else { return [] }
+        return drafts.keys.filter { id in
+            drafts[id]?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false && !(checks[id].map(Self.isOver) ?? false)
+        }
     }
 }

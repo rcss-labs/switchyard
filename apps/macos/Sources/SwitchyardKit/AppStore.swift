@@ -105,6 +105,8 @@ public struct Toast: Identifiable, Equatable, Sendable {
     public let id = UUID()
     public var message: String
     public var isError: Bool
+    /// Offered as "Copy path".
+    public var copy: String? = nil
 }
 
 /// Lets whoever answers first win a race.
@@ -224,6 +226,8 @@ public final class AppStore {
     /// The agents to which files are being copied.
     public internal(set) var attaching: Set<String> = []
     @ObservationIgnored var attachingNow: Set<String> = []
+    /// Where the copies are of the files whose path could not be pasted.
+    @ObservationIgnored var copiedNotPasted: [String: String] = [:]
     /// Read one by one, never observed as a whole: see `AgentProgress`.
     @ObservationIgnored private var progressByAgent: [String: AgentProgress] = [:]
     private(set) var agentsWithList: Set<String> = []
@@ -603,7 +607,7 @@ public final class AppStore {
             out.append(row.template.name.isEmpty ? "A new template is not saved." : "The template “\(row.template.name)” is not saved.")
         }
         if itemActions.hasTypedText { out.append("A comment you typed is not sent.") }
-        if !ticketChecks.typed.isEmpty { out.append("A question for a ticket is not sent.") }
+        if ticketChecks.typed.contains(where: { sourceItem($0) != nil }) { out.append("A question for a ticket is not sent.") }
         if teach.hasTypedLines { out.append("A line for your agents is not added.") }
         return out
     }
@@ -1154,12 +1158,12 @@ public final class AppStore {
 
     // MARK: Errors
 
-    public func showToast(_ message: String, isError: Bool) {
-        let t = Toast(message: message, isError: isError)
+    public func showToast(_ message: String, isError: Bool, copy: String? = nil) {
+        let t = Toast(message: message, isError: isError, copy: copy)
         toast = t
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: .seconds(copy == nil ? 5 : 20))
             if self?.toast?.id == t.id { self?.toast = nil }
         }
     }

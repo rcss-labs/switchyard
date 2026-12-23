@@ -403,25 +403,25 @@ final class GhosttyTerminalView: NSView {
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
     }
 
-    private func files(on pasteboard: NSPasteboard) -> PasteContent? {
+    private func files(on pasteboard: NSPasteboard, dropped: Bool = false) -> PasteContent? {
         guard takesFiles?() == true else { return nil }
-        switch pasteboard.agentContent {
+        switch dropped ? pasteboard.dropContent : pasteboard.agentContent {
         case .text, .nothing: return nil
         case let content: return content
         }
     }
 
-    private func takeFiles(from pasteboard: NSPasteboard) -> Bool {
-        guard let content = files(on: pasteboard) else { return false }
+    private func takeFiles(from pasteboard: NSPasteboard, dropped: Bool = false) -> Bool {
+        guard let content = files(on: pasteboard, dropped: dropped) else { return false }
         onFiles?(content)
         return true
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
-        files(on: sender.draggingPasteboard) == nil ? [] : .copy
+        takesFiles?() == true && sender.draggingPasteboard.takesDrop ? .copy : []
     }
 
-    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { takeFiles(from: sender.draggingPasteboard) }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { takeFiles(from: sender.draggingPasteboard, dropped: true) }
 
     // MARK: Keyboard
 

@@ -53,6 +53,20 @@ import FakeCoreKit
         #expect(store.unsavedWork.isEmpty)
     }
 
+    @Test func theLineOfAnEntryThatIsGoneIsNotUnsavedWork() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        await store.teach.open(infra)
+        for panelOpen in [true, false] {
+            server.state.teach[infra] = TeachList(project: infra, entries: [entry])
+            await store.teach.open(infra)
+            store.teach.setLine("Mine", for: entry)
+            if !panelOpen { store.teach.shown = nil }
+            server.state.teach[infra] = TeachList(project: infra, entries: [])
+            server.broadcast(.teachChanged(project: infra, open: 0))
+            #expect(await waitUntil { store.unsavedWork.isEmpty }, "panel open: \(panelOpen)")
+        }
+    }
+
     @Test func aRefusedCommitSaysWhyAndKeepsTheLine() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
         await store.teach.open(infra)

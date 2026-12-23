@@ -3,6 +3,59 @@ import Foundation
 import Testing
 import FakeCoreKit
 import SwitchyardKit
+@testable import Switchyard
+
+/// A quit while a sheet is open, in windows that nobody sees.
+@MainActor @Suite(.serialized) struct QuitSheetTests {
+    private func window() -> NSWindow {
+        _ = NSApplication.shared
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.orderFrontRegardless()
+        window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        return window
+    }
+
+    private func sheet() -> NSWindow {
+        let sheet = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled], backing: .buffered, defer: false)
+        sheet.isReleasedWhenClosed = false
+        return sheet
+    }
+
+    @Test func aQuestionIsShownOnTheSheetThatIsOpen() async throws {
+        let window = window(); defer { window.orderOut(nil) }
+        let open = sheet()
+        window.beginSheet(open, completionHandler: nil)
+        defer { window.endSheet(open) }
+        let presenter = SheetPresenter()
+        presenter.view = window.contentView
+        let question = ConfirmationQuestion(title: "Quit?", message: "", buttons: [ConfirmationButton(title: "Cancel", role: .cancel) {}])
+        await presenter.present(question) {}
+        try await Task.sleep(for: .milliseconds(500))
+        let alert = try #require(SheetPresenter.current)
+        #expect(open.attachedSheet === alert.window && alert.window.isVisible)
+        #expect(question.isShown)
+        presenter.closeByCode()
+    }
+
+    /// AppKit does not even ask the app to quit while a window of it has a sheet that says so, which they all do.
+    @Test func aSheetDoesNotKeepTheAppFromBeingAskedToQuit() async throws {
+        AppQuit.quitThroughSheets()
+        let window = window(); defer { window.orderOut(nil) }
+        let open = sheet()
+        #expect(open.preventsApplicationTerminationWhenModal)
+        window.beginSheet(open, completionHandler: nil)
+        defer { window.endSheet(open) }
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!open.preventsApplicationTerminationWhenModal)
+    }
+
+    @Test func stoppingBeforeARestartIsNotWaitedForForEver() async {
+        let began = ContinuousClock.now
+        await AppQuit.within(.milliseconds(200)) { try? await Task.sleep(for: .seconds(20)) }
+        #expect(ContinuousClock.now - began < .seconds(10))
+    }
+}
 
 /// Quits that code starts, in the real program as a process of its own: only there can AppKit wait for an answer
 /// that never comes. It runs without a window, focus or sound, from a throwaway bundle, against a fake Core.

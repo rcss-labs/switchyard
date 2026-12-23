@@ -24,6 +24,29 @@ enum AppQuit {
         CFRunLoopWakeUp(CFRunLoopGetMain())
     }
 
+    /// Waits for `work`, at most `limit`. What is not done by then is left running.
+    static func within(_ limit: Duration, _ work: @escaping @MainActor () async -> Void) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            var waiting: CheckedContinuation<Void, Never>? = continuation
+            let finish = { @MainActor in waiting?.resume(); waiting = nil }
+            Task { await work(); finish() }
+            Task { try? await Task.sleep(for: limit); finish() }
+        }
+    }
+
+    private static var sheets: (any NSObjectProtocol)?
+
+    /// AppKit does not even ask the app to quit (Cmd+Q, the menu, logging out) while a sheet that says so is open,
+    /// as every sheet does.
+    static func quitThroughSheets() {
+        guard sheets == nil else { return }
+        sheets = NotificationCenter.default.addObserver(forName: NSWindow.willBeginSheetNotification, object: nil, queue: .main) { note in
+            guard let window = note.object as? NSWindow else { return }
+            // The sheet is not yet the window's when this is told.
+            Task { @MainActor in window.attachedSheet?.preventsApplicationTerminationWhenModal = false }
+        }
+    }
+
     /// Everything is stopped: the logout that waited for it goes on, or else the app quits as asked.
     static func finish() {
         phase = .ready
@@ -73,8 +96,11 @@ enum AppRelauncher {
               UnsavedEdits.mayQuit(verb: "Restart", gerund: "Restarting") else { model.store.restartDidNotHappen(); return }
         AppQuit.phase = .leaving
         Task {
-            await model.store.stopForRestart()
-            await model.terminals.endAll()
+            // What hangs is left behind: its terminals close when this app goes, and `yard run` stops its agent then.
+            await AppQuit.within(.seconds(AppQuit.limit)) {
+                await model.store.stopForRestart()
+                await model.terminals.endAll()
+            }
             let configuration = NSWorkspace.OpenConfiguration()
             configuration.createsNewApplicationInstance = true
             configuration.activates = !BackgroundRun.isOn
@@ -105,6 +131,7 @@ enum QuitCause {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppQuit.quitThroughSheets()
         guard !BackgroundRun.isOn else { NSApp.setActivationPolicy(.prohibited); return }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
