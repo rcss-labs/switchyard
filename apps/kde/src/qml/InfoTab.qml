@@ -37,6 +37,13 @@ QQC2.ScrollView {
         width: tab.availableWidth
         spacing: Kirigami.Units.largeSpacing
 
+        ProgressList {
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.largeSpacing
+            Layout.bottomMargin: 0
+            agent: tab.agent
+        }
+
         Kirigami.FormLayout {
             Layout.fillWidth: true
             Layout.margins: Kirigami.Units.largeSpacing

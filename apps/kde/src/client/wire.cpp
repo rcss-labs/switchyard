@@ -155,6 +155,29 @@ QJsonObject Question::toJson() const
     return o;
 }
 
+RunProgress RunProgress::fromJson(const QJsonObject &o)
+{
+    RunProgress p;
+    p.workingSince = QDateTime::fromString(o.value("working_since").toString(), Qt::ISODateWithMs);
+    p.activityAt = QDateTime::fromString(o.value("activity_at").toString(), Qt::ISODateWithMs);
+    p.done = o.value("done").toInt();
+    p.total = o.value("total").toInt();
+    p.current = o.value("current").toString();
+    p.activity = o.value("activity").toString();
+    p.hasList = o.value("has_list").toBool();
+    return p;
+}
+
+QJsonObject RunProgress::toJson() const
+{
+    QJsonObject o{{"done", done}, {"total", total}, {"has_list", hasList}};
+    if (workingSince.isValid()) o.insert("working_since", workingSince.toString(Qt::ISODateWithMs));
+    if (activityAt.isValid()) o.insert("activity_at", activityAt.toString(Qt::ISODateWithMs));
+    if (!current.isEmpty()) o.insert("current", current);
+    if (!activity.isEmpty()) o.insert("activity", activity);
+    return o;
+}
+
 std::optional<Session> Session::fromJson(const QJsonObject &o)
 {
     if (str(o, "id").isEmpty()) return std::nullopt;
@@ -174,6 +197,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.waitingReason = fromWire<WaitingReason>(str(o, "waiting_reason"));
     s.prUrl = str(o, "pr_url");
     s.pullNeedsYou = flag(o, "pull_needs_you", false);
+    if (const auto progress = o.value("progress"); progress.isObject()) s.progress = RunProgress::fromJson(progress.toObject());
     s.createdAt = parseTime(o.value("created_at"));
     s.endedAt = parseTime(o.value("ended_at"));
     s.usage = TokenUsage::fromJson(o.value("usage").toObject());
@@ -202,6 +226,7 @@ QJsonObject Session::toJson() const
     putIf(o, "graduated_to", graduatedTo);
     putIf(o, "pr_url", prUrl);
     if (pullNeedsYou) o.insert("pull_needs_you", true);
+    if (progress) o.insert("progress", progress->toJson());
     if (waitingReason) o.insert("waiting_reason", toWire(*waitingReason));
     putTime(o, "created_at", createdAt);
     putTime(o, "ended_at", endedAt);

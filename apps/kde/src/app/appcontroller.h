@@ -14,6 +14,7 @@
 #include "themeapplier.h"
 #include "client/coreclient.h"
 #include "client/links.h"
+#include "models/progress.h"
 #include "models/inboxreader.h"
 #include "models/connectorscontroller.h"
 #include "models/questionscontroller.h"
@@ -327,6 +328,8 @@ public:
     /// The owner puts these away: they may leave the list.
     /// What leaving now would lose besides the global files, in words; empty when nothing.
     Q_INVOKABLE QString unsavedWork() const;
+    Q_PROPERTY(sy::ProgressController *progress READ progress CONSTANT)
+    sy::ProgressController *progress() { return &m_progress; }
     Q_INVOKABLE void putAway(const QStringList &ids) { m_putAway.unite(QSet<QString>(ids.begin(), ids.end())); }
     Q_INVOKABLE void setAgentSearch(const QString &text);
     Q_INVOKABLE QString formatTime(const QVariant &time) const;
@@ -411,6 +414,7 @@ private:
     sy::ItemActions m_itemActions;
     sy::TemplatesController m_templates;
     sy::StartPlan m_startPlan;
+    sy::ProgressController m_progress;
     sy::PullsController m_pulls;
     sy::SearchController m_search;
     std::function<void()> m_leaveProceed, m_leaveCancelled;

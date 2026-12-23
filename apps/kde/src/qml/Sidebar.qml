@@ -193,6 +193,11 @@ Rectangle {
                 required property bool pinned
                 required property string repoPath
                 required property string projectColor
+                required property string progressLine
+                required property int progressDone
+                required property int progressTotal
+                required property double workingSince
+                readonly property bool reports: app.progress.supported && (state === "running" || (state === "waiting_on_me" && !finishedTurn))
                 objectName: "row_" + agentId
                 width: ListView.view.width
                 highlighted: app.selectedAgentId === agentId
@@ -255,7 +260,18 @@ Rectangle {
                     ColumnLayout {
                         spacing: 0
                         Layout.fillWidth: true
-                        QQC2.Label { textFormat: Text.PlainText; text: row.name; elide: Text.ElideRight; Layout.fillWidth: true; font.bold: row.state === "waiting_on_me" }
+                        RowLayout {
+                            Layout.fillWidth: true
+                            QQC2.Label { textFormat: Text.PlainText; text: row.name; elide: Text.ElideRight; Layout.fillWidth: true; font.bold: row.state === "waiting_on_me" }
+                            QQC2.Label {
+                                objectName: "progressTime_" + row.agentId
+                                visible: row.reports && row.state === "running" && text !== ""
+                                textFormat: Text.PlainText
+                                text: app.progress.elapsed(row.workingSince, app.progress.now)
+                                font: Kirigami.Theme.smallFont
+                                opacity: 0.6
+                            }
+                        }
                         QQC2.Label {
                             textFormat: Text.PlainText
                             Layout.fillWidth: true
@@ -266,6 +282,24 @@ Rectangle {
                                 + (row.host !== "local" ? " @ " + row.host : "")
                                 + (row.state === "failed" ? " - Failed" : row.state === "preparing" ? " - Preparing" : "")
                                 + (row.waitingWords ? " - " + row.waitingWords : "")
+                        }
+                        // One that waits shows its question in the line above instead.
+                        QQC2.Label {
+                            objectName: "progressLine_" + row.agentId
+                            visible: row.reports && row.state === "running" && row.progressLine !== ""
+                            textFormat: Text.PlainText
+                            Layout.fillWidth: true
+                            elide: Text.ElideRight
+                            text: row.progressLine
+                            font: Kirigami.Theme.smallFont
+                        }
+                        ProgressBar {
+                            objectName: "progressBar_" + row.agentId
+                            countName: "progressCount_" + row.agentId
+                            visible: row.reports && row.progressTotal > 0
+                            Layout.fillWidth: true
+                            done: row.progressDone
+                            total: row.progressTotal
                         }
                     }
                 }
@@ -279,6 +313,17 @@ Rectangle {
             }
         }
 
+        QQC2.Label {
+            objectName: "stepListsHint"
+            visible: app.progress.supported && app.progress.offHint
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.smallSpacing * 2
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: "No agent keeps a step list. Turn it on in Settings."
+            font: Kirigami.Theme.smallFont
+            opacity: 0.7
+        }
         Kirigami.Separator { Layout.fillWidth: true }
         QQC2.ItemDelegate {
             objectName: "usageRow"

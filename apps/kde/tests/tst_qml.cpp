@@ -4938,6 +4938,66 @@ private slots:
         QTRY_COMPARE(s.daemon.acts.size(), 1);
         QCOMPARE(s.daemon.acts[0].value("id").toString(), QString("i1"));
     }
+
+    // ---- 0.1.12: how far each agent is ----
+
+    void aRunningAgentShowsItsStepAndItsListInThePanel()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        QVERIFY(s.waitConnected());
+        s.settle(300);
+        QTRY_VERIFY(shown(s, "progressLine_s3") && shown(s, "progressBar_s3") && shown(s, "progressTime_s3"));
+        QCOMPARE(::textOf(s, "progressTime_s3"), QString("18 min"));
+        QCOMPARE(::textOf(s, "progressCount_s3"), QString("2 of 4"));
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "stepsCard") && shown(s, "step_main_3"));
+        QCOMPARE(s.itemNamed("step_main_0")->property("plain").toString(), QString("Find where the upload breaks"));
+        s.settle(500);
+        s.shot("progress");
+        // No list: one line, no bar and no "0 of 0".
+        RunProgress run;
+        run.activity = "Runs: <b>cargo</b> test **upload**";
+        s.daemon.progressLists.remove("s3");
+        s.daemon.report("s3", run);
+        QTRY_VERIFY(!shown(s, "progressBar_s3") && !shown(s, "progressCount_s3"));
+        QCOMPARE(::textOf(s, "progressLine_s3"), run.activity);
+        QCOMPARE(s.itemNamed("progressLine_s3")->property("textFormat").toInt(), int(Qt::PlainText));
+        QTRY_VERIFY(!shown(s, "step_main_0"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theStepListSettingIsSwitchedByTheOwnerOnly()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        QVERIFY(s.waitConnected());
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QVariant("agents")));
+        QTRY_VERIFY(shown(s, "settingStepLists"));
+        QVERIFY(s.itemNamed("settingStepLists")->property("checked").toBool()); // on until switched off
+        QCOMPARE(s.server.countOf("settings.save"), 0);
+        click(s, "settingStepLists");
+        QTRY_COMPARE(s.server.countOf("settings.save"), 1);
+        QTRY_VERIFY(!s.itemNamed("settingStepLists")->property("checked").toBool());
+        RunProgress none;
+        none.activity = "Reads README.md";
+        s.daemon.report("s3", none);
+        QTRY_VERIFY(shown(s, "stepListsHint"));
+    }
+
+    void anOlderCoreShowsNoProgressAndNoSetting()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.capabilities.removeAll("progress");
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "info");
+        s.settle(500);
+        QVERIFY(!shown(s, "progressLine_s3") && !shown(s, "progressTime_s3") && !shown(s, "stepsCard"));
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QVariant("agents")));
+        s.settle(400);
+        QVERIFY(!shown(s, "settingStepLists"));
+    }
 };
 
 int main(int argc, char **argv)

@@ -60,10 +60,24 @@ AppController::AppController(QObject *parent)
                    },
                    [this] { return m_repos.values(); }, [this] { return m_settings; }},
                   &m_templates),
+      m_progress([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                 {[this](const QString &id) { return m_agents.find(id); },
+                  [this] {
+                      bool running = false;
+                      for (const Session &s : m_agents.all()) {
+                          if (s.state != SessionState::Running && s.state != SessionState::WaitingOnMe) continue;
+                          if (s.progress && s.progress->hasList) return false;
+                          running = true;
+                      }
+                      return running;
+                  },
+                  [this] { return !m_settings.received.value("step_lists").toBool(true); }}),
       m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
               [this](const QString &id) { return m_agents.find(id); }, &m_questions),
       m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
 {
+    connect(this, &AppController::countsChanged, &m_progress, &ProgressController::refresh);
+    connect(this, &AppController::settingsChanged, &m_progress, &ProgressController::refresh);
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
     connect(this, &AppController::windowShownChanged, this, [this] { m_workers.setPaused(!m_windowShown); });
@@ -137,6 +151,7 @@ AppController::AppController(QObject *parent)
         m_templates.reload();
         m_pulls.setSupported(m_client.hasCapability(QStringLiteral("pulls")));
         m_search.setSupported(m_client.hasCapability(QStringLiteral("search")));
+        m_progress.setSupported(m_client.hasCapability(QStringLiteral("progress")));
     });
     // The pull request panel asks only while somebody can see it.
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
@@ -558,11 +573,24 @@ QVariantMap AppController::groupCounts() const
 void AppController::onEvent(const Event &event)
 {
     switch (event.type) {
-    case Event::Type::SessionChanged:
+    case Event::Type::SessionChanged: {
+        // Progress alone moves one row and the step list: agents report often.
+        auto withoutProgress = [](Session s) {
+            s.progress.reset();
+            return s.toJson();
+        };
+        const auto before = m_agents.find(event.session.id);
+        const bool onlyProgress = before && before->progress != event.session.progress && withoutProgress(*before) == withoutProgress(event.session);
         m_agents.upsert(event.session);
+        m_progress.took(event.session);
+        if (onlyProgress) {
+            m_progress.refresh();
+            break;
+        }
         emitCounts();
         if (event.session.id == m_selected) Q_EMIT selectedAgentChanged();
         break;
+    }
     case Event::Type::SessionRemoved:
         dropAgent(event.id);
         break;
@@ -797,6 +825,8 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["stateLabel"] = stateLabel(s.state);
     m["group"] = stateGroup(s.state);
     m["waitingReason"] = s.waitingReason ? toWire(*s.waitingReason) : QString();
+    m["waitingWords"] = s.state == SessionState::WaitingOnMe ? waitingWords(s) : QString();
+    m["workingSince"] = s.progress && s.progress->workingSince.isValid() ? double(s.progress->workingSince.toMSecsSinceEpoch()) : 0.0;
     m["waitingShortWords"] = s.state == SessionState::WaitingOnMe ? waitingShortWords(s) : QString();
     m["finishedTurn"] = isFinishedTurn(s);
     m["terminal"] = toWire(s.terminal);

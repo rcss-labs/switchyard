@@ -122,6 +122,17 @@ struct Question {
     bool operator==(const Question &) const = default;
 };
 
+/// `Session.progress` (docs/api.md, "Progress"): the agent's own account of how far it is.
+struct RunProgress {
+    QDateTime workingSince, activityAt;
+    int done = 0, total = 0;
+    QString current, activity;
+    bool hasList = false;
+    static RunProgress fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+    bool operator==(const RunProgress &) const = default;
+};
+
 struct Session {
     QString id, name, sourceItemId;
     AgentKind agent = AgentKind::Claude;
@@ -142,6 +153,7 @@ struct Session {
     std::optional<Question> question;  // what the agent asks; none from a Core that does not say
     QStringList otherAgents;          // other running agents that already had this agent's folder; information only
     bool pinned = false;              // pinned by the owner (sessions.pin)
+    std::optional<RunProgress> progress; // none from a Core without the capability
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -387,6 +399,7 @@ struct UpdateStatus {
 
 namespace method {
 inline constexpr auto SessionsPin = "sessions.pin";
+inline constexpr auto SessionsProgress = "sessions.progress";
 inline constexpr auto ProjectsList = "projects.list";
 inline constexpr auto ProjectsSetColor = "projects.set_color";
 inline constexpr auto ExtensionsList = "extensions.list";

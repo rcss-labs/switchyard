@@ -132,6 +132,13 @@ public:
     bool createSilent = false;    // the agent is made and no answer comes
     QString actDetailError;       // the change is made, and the item cannot be read after it
     QString draftFailure, peopleFailure;
+    // 0.1.12 (fake012.cpp). `seedCare` adds its capabilities; without it nothing of 0.1.12 is offered.
+    void installCare();
+    void seedCare();
+    QMap<QString, QJsonObject> progressLists; // session id -> SessionProgress
+    bool progressDeferred = false;
+    /// Sets the session's progress and pushes session_changed.
+    void report(const QString &session, const sy::RunProgress &progress);
 
     // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core
     // (tests clear it for that),
