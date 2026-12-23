@@ -12,8 +12,8 @@ Item {
     readonly property string tab: tabs.currentTab
     readonly property bool hasAgent: agent && agent.id !== undefined
 
-    readonly property var tabNames: ["terminal", "brief", "plan", "diff", "rules", "info"]
-    readonly property var tabLabels: ["Terminal", "Brief", "Plan", "Diff", "Rules", "Info"]
+    readonly property var tabNames: ["terminal", "brief", "diff", "rules", "info"]
+    readonly property var tabLabels: ["Terminal", "Brief", "Diff", "Rules", "Info"]
 
     function showTab(name) { const i = tabNames.indexOf(name); if (i >= 0) tabs.currentIndex = i }
     Connections {
@@ -159,7 +159,6 @@ Item {
             currentIndex: tabs.currentIndex
             TerminalTab { agent: page.agent; active: page.tab === "terminal" }
             BriefTab { agent: page.agent; active: page.tab === "brief"; onLinkRequested: page.linkRequested() }
-            PlanTab { agent: page.agent; active: page.tab === "plan" }
             DiffTab { agent: page.agent; active: page.tab === "diff" }
             RulesTab { agent: page.agent; active: page.tab === "rules" }
             InfoTab { agent: page.agent }

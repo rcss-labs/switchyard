@@ -344,10 +344,6 @@ pub fn sample_data() -> FakeData {
         "ag-docdb".into(),
         "# DO-4631 Move dev Mongo to DocumentDB\n\nSource: Jira DO-4631\n\n## Acceptance criteria\n- dev cluster is DocumentDB 5.0\n- connection string stored in Secrets Manager\n- rollback documented\n".into(),
     );
-    data.plans.insert(
-        "ag-flaky".into(),
-        "# Plan\n\n1. Reproduce the failure with `cargo test retry -- --nocapture`.\n2. Replace the sleep with a paused clock.\n3. Run the suite ten times.\n".into(),
-    );
     data.diffs.insert(
         "ag-docdb".into(),
         "diff --git a/dev/docdb.tf b/dev/docdb.tf\nnew file mode 100644\n--- /dev/null\n+++ b/dev/docdb.tf\n@@ -0,0 +1,6 @@\n+resource \"aws_docdb_cluster\" \"dev\" {\n+  cluster_identifier = \"dev-docdb\"\n+  engine             = \"docdb\"\n+  engine_version     = \"5.0.0\"\n+  master_username    = \"admin\"\n+}\n".into(),

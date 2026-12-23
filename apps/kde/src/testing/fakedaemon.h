@@ -25,7 +25,7 @@ public:
     QMap<QString, sy::RepoConfig> repos;
     QList<sy::Note> notes;
     sy::Settings settings;
-    QMap<QString, QString> briefs, plans, diffs;
+    QMap<QString, QString> briefs, diffs;
     QList<sy::RuleFile> rules;
     /// Like Core offering a resume to a registered client: the session a client says is on screen gets `terminal_wanted`
     /// (once) when it is running or waiting on the owner. Tests turn it off to start terminals themselves.

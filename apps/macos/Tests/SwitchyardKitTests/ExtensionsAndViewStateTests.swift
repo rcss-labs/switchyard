@@ -140,7 +140,7 @@ func freshDefaults() -> UserDefaults {
         first.start()
         #expect(await waitUntil { first.hasLoaded })
         first.open(agent: "s3", tab: .diff)
-        first.open(agent: "s2", tab: .plan)
+        first.open(agent: "s2", tab: .rules)
         first.inboxSource = .github
         first.inboxUnseenOnly = true
         first.extensionFilter.agent = .codex
@@ -149,7 +149,7 @@ func freshDefaults() -> UserDefaults {
 
         let second = makeStore(server: server, viewState: UserDefaultsViewStateStore(defaults: defaults))
         #expect(second.route == .agent("s2"))
-        #expect(second.tab == .plan)
+        #expect(second.tab == .rules)
         second.open(agent: "s3")
         #expect(second.tab == .diff)  // tab is remembered per agent
         second.open(agent: "s2")

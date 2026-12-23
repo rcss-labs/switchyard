@@ -151,7 +151,6 @@ extension CoreClient {
         try await call("sessions.link_source", params: idParams(id, ["source_item_id": .string(sourceItemId)]))
     }
     public func brief(_ id: String) async throws -> String? { (try await call("sessions.brief", params: idParams(id)) as Markdown).markdown }
-    public func plan(_ id: String) async throws -> String? { (try await call("sessions.plan", params: idParams(id)) as Markdown).markdown }
     public func diff(_ id: String) async throws -> DiffResult { try await call("sessions.diff", params: idParams(id)) }
     public func rules(_ id: String) async throws -> [RuleFile] { try await lossyList("sessions.rules", params: idParams(id)) }
 

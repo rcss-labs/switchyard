@@ -310,9 +310,6 @@ public final class FakeCoreState: @unchecked Sendable {
         case "sessions.brief":
             let s = try find(try str("id"))
             return s.sourceItemId == nil ? ["markdown": nil] : ["markdown": .string("# Task brief\n\nSource: \(s.sourceItemId ?? "")\n\n## Acceptance criteria\n\n- Dev workloads read from DocumentDB\n- No change to prod\n- Rollback documented\n\n## Related\n\n- `DO-4590` network peering")]
-        case "sessions.plan":
-            let s = try find(try str("id"))
-            return s.state == .preparing ? ["markdown": nil] : ["markdown": "# Plan\n\n1. Inspect the current `mongo` module and its variables.\n2. Add a `docdb` module with the same outputs.\n3. Switch the dev stack and run `terraform plan` in TerraDuckTel.\n\n```hcl\nmodule \"docdb\" {\n  source = \"../modules/docdb\"\n}\n```\n\nRisk: connection string format differs."]
         case "sessions.diff":
             // Like the real Core: a scratch folder diffs against git's empty tree, a repo against its base branch.
             let scratch = (try? find(try str("id")))?.workspaceKind == .scratch

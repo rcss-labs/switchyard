@@ -16,26 +16,17 @@ use std::path::PathBuf;
 pub enum Tab {
     Terminal,
     Brief,
-    Plan,
     Diff,
     Rules,
     Info,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 6] = [
-        Tab::Terminal,
-        Tab::Brief,
-        Tab::Plan,
-        Tab::Diff,
-        Tab::Rules,
-        Tab::Info,
-    ];
+    pub const ALL: [Tab; 5] = [Tab::Terminal, Tab::Brief, Tab::Diff, Tab::Rules, Tab::Info];
     pub fn name(self) -> &'static str {
         match self {
             Tab::Terminal => "terminal",
             Tab::Brief => "brief",
-            Tab::Plan => "plan",
             Tab::Diff => "diff",
             Tab::Rules => "rules",
             Tab::Info => "info",
@@ -45,7 +36,6 @@ impl Tab {
         match self {
             Tab::Terminal => "Terminal",
             Tab::Brief => "Brief",
-            Tab::Plan => "Plan",
             Tab::Diff => "Diff",
             Tab::Rules => "Rules",
             Tab::Info => "Info",

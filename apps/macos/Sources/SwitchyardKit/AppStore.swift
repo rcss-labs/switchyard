@@ -61,7 +61,7 @@ public enum ToolsSection: String, CaseIterable, Identifiable, Sendable {
 }
 
 public enum AgentTab: String, CaseIterable, Identifiable, Sendable {
-    case terminal, brief, plan, diff, rules, info
+    case terminal, brief, diff, rules, info
     public var id: String { rawValue }
     public var title: String { rawValue.capitalized }
 }

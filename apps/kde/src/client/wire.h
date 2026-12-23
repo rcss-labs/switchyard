@@ -380,7 +380,6 @@ inline constexpr auto SessionsDiscard = "sessions.discard";
 inline constexpr auto SessionsRemove = "sessions.remove";
 inline constexpr auto SessionsLinkSource = "sessions.link_source";
 inline constexpr auto SessionsBrief = "sessions.brief";
-inline constexpr auto SessionsPlan = "sessions.plan";
 inline constexpr auto SessionsDiff = "sessions.diff";
 inline constexpr auto SessionsRules = "sessions.rules";
 inline constexpr auto InboxList = "inbox.list";

@@ -159,7 +159,7 @@ private slots:
         s.controller.openAgent("s3", "terminal");
         QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
         s.shot("02-agent-terminal");
-        for (const char *tab : {"brief", "plan", "diff", "rules", "info"}) {
+        for (const char *tab : {"brief", "diff", "rules", "info"}) {
             s.controller.openAgent("s1", tab);
             s.settle(400);
             s.shot(QString("03-agent-%1").arg(tab));

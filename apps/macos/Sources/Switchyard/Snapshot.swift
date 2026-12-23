@@ -33,7 +33,6 @@ enum Snapshotter {
             steps = [
                 Step(name: "inbox") { store.route = .inbox },
                 Step(name: "agent-terminal-waiting") { store.open(agent: "s1") },
-                Step(name: "agent-plan") { store.open(agent: "s2", tab: .plan) },
                 Step(name: "agent-diff") { store.open(agent: "s1", tab: .diff) },
                 Step(name: "agent-rules") { store.open(agent: "s1", tab: .rules) },
                 Step(name: "agent-info") { store.open(agent: "s1", tab: .info) },
@@ -109,7 +108,6 @@ enum Snapshotter {
                 Step(name: "empty-skills-no-match") { store.route = .extensions },
                 Step(name: "empty-search-cleared") { store.searchText = ""; store.route = .inbox },
                 Step(name: "empty-brief") { store.open(agent: "s4", tab: .brief) },
-                Step(name: "empty-plan") { store.open(agent: "s4", tab: .plan) },
                 Step(name: "empty-diff") { store.open(agent: "s4", tab: .diff) },
                 Step(name: "empty-rules") { store.open(agent: "s4", tab: .rules) },
                 Step(name: "empty-info") { store.open(agent: "s4", tab: .info) },

@@ -29,7 +29,7 @@ import FakeCoreKit
         defer { Task { await client.stop() } }
         _ = await client.states.first { $0 == .connected }
 
-        do { _ = try await client.plan("no-such-session"); Issue.record("expected failure") }
+        do { _ = try await client.brief("no-such-session"); Issue.record("expected failure") }
         catch let e as CoreError { #expect(!e.isMethodNotFound) }
     }
 

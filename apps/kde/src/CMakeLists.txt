@@ -106,7 +106,6 @@ qt_add_qml_module(switchyard_ui
         qml/MainView.qml
         qml/MarkdownPane.qml
         qml/ObsidianPane.qml
-        qml/PlanTab.qml
         qml/PrimaryButton.qml
         qml/RemoteText.qml
         qml/RulesTab.qml

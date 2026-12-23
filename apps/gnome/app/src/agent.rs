@@ -70,7 +70,6 @@ pub struct AgentView {
     stack: gtk::Stack,
     source: gtk::Box,
     brief: MarkdownPane,
-    plan: MarkdownPane,
     diff_summary: gtk::Label,
     diff_view: gtk::TextView,
     rules: gtk::Box,
@@ -142,7 +141,6 @@ impl AgentView {
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
 
         let brief = MarkdownPane::new();
-        let plan = MarkdownPane::new();
 
         let diff_view = gtk::TextView::new();
         diff_view.set_editable(false);
@@ -182,11 +180,6 @@ impl AgentView {
             Some(Tab::Brief.name()),
             Tab::Brief.label(),
         );
-        stack.add_titled(
-            &tab_page(&plan.root),
-            Some(Tab::Plan.name()),
-            Tab::Plan.label(),
-        );
         stack.add_titled(&diff_column, Some(Tab::Diff.name()), Tab::Diff.label());
         stack.add_titled(
             &scrolled(&clamped(&rules, 900)),
@@ -210,7 +203,6 @@ impl AgentView {
             stack,
             source,
             brief,
-            plan,
             diff_summary,
             diff_view,
             rules,
@@ -282,7 +274,6 @@ impl AgentView {
             self.notes.borrow_mut().clear();
             *self.seen_extensions.borrow_mut() = None;
             self.brief.show(None, "Loading the brief...");
-            self.plan.show(None, "Loading the plan...");
             self.stack.set_visible_child_name(Tab::Terminal.name());
         }
         if let Some(tab) = tab {
@@ -311,7 +302,7 @@ impl AgentView {
         self.refresh_banner(&session);
         self.refresh_tab_row(state, &session);
 
-        // Reload the read-only tabs when the agent moved to another state: the plan appears, the diff grows.
+        // Reload the read-only tabs when the agent moved to another state: the diff grows.
         let data_sig = signature(&(session.state, session.waiting_reason, &session.pr_url));
         let usage_sig = signature(&(
             &session.usage,
@@ -616,21 +607,6 @@ impl AgentView {
                     }
                 },
             ),
-            Tab::Plan => self.ctx.call::<MarkdownResult>(
-                method::SESSIONS_PLAN,
-                json!({"id": id}),
-                move |r| {
-                    if let Some(v) = still_current(&this) {
-                        match r {
-                            Ok(m) => v.plan.show(
-                                m.markdown.as_deref(),
-                                "The agent has not written a plan yet.",
-                            ),
-                            Err(e) => v.plan.show(None, &e.user_message()),
-                        }
-                    }
-                },
-            ),
             Tab::Diff => {
                 self.ctx
                     .call::<DiffResult>(method::SESSIONS_DIFF, json!({"id": id}), move |r| {
@@ -832,15 +808,6 @@ impl AgentView {
             &relative_time(session.created_at, chrono::Utc::now()),
         ));
         self.info.append(&facts);
-        if session.uses_lfs {
-            let note = dim_label(
-                "This repository uses Git LFS. Large files are placeholders in this workspace.",
-            );
-            note.set_wrap(true);
-            note.set_xalign(0.0);
-            note.add_css_class("sy-secondary");
-            self.info.append(&note);
-        }
 
         let creds = group(
             "Credentials",

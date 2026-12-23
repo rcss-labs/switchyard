@@ -46,25 +46,6 @@ struct BriefTab: View {
     }
 }
 
-// MARK: Plan
-
-struct PlanTab: View {
-    @Environment(AppStore.self) private var store
-    let session: Session
-
-    var body: some View {
-        let client = store.client
-        let id = session.id
-        Remote(id: "plan-\(id)-\(session.state.rawValue)", load: { try await client.plan(id) }) { markdown in
-            if let markdown, !markdown.isEmpty {
-                TabScroll { MarkdownView(text: markdown) }
-            } else {
-                EmptyState(title: "No plan", symbol: "list.bullet.clipboard", message: "This agent has not written a plan.")
-            }
-        }
-    }
-}
-
 // MARK: Diff
 
 struct DiffTab: View {

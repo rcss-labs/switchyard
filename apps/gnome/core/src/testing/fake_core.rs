@@ -134,7 +134,6 @@ pub struct FakeData {
     pub notes: Vec<Note>,
     pub rules: Vec<RuleFile>,
     pub briefs: HashMap<String, String>,
-    pub plans: HashMap<String, String>,
     pub diffs: HashMap<String, String>,
     /// `None` makes `connectors.*` answer method-not-found, like a Core that predates them.
     pub connectors: Option<Vec<ConnectorStatus>>,
@@ -208,7 +207,6 @@ impl Default for FakeData {
             notes: vec![],
             rules: vec![],
             briefs: HashMap::new(),
-            plans: HashMap::new(),
             diffs: HashMap::new(),
             connectors: None,
             extensions: vec![],

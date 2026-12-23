@@ -295,7 +295,6 @@ void FakeDaemon::install()
         };
     };
     s.setHandler("sessions.brief", markdown(&FakeDaemon::briefs));
-    s.setHandler("sessions.plan", markdown(&FakeDaemon::plans));
     s.setHandler("sessions.diff", [this](const QJsonObject &p) {
         const QString id = p.value("id").toString();
         if (!sessions.contains(id)) return notFound("agent");
@@ -801,12 +800,11 @@ void FakeDaemon::seedDemo()
                               {"method", "agent"}, {"problem", QJsonValue::Null}};
 
     briefs["s1"] = "# DO-4631: Move dev Mongo to DocumentDB\n\nSource: https://example.atlassian.net/browse/DO-4631\n\n- Terraform module for the cluster\n- Connection string in Secrets Manager\n";
-    plans["s1"] = "# Plan\n\n1. Add `modules/docdb` with a 2-node cluster\n2. Wire the dev environment to it\n3. Write the connection string to Secrets Manager\n4. Open a draft PR\n";
     diffs["s3"] = "diff --git a/images/agent/Dockerfile b/images/agent/Dockerfile\n--- a/images/agent/Dockerfile\n+++ b/images/agent/Dockerfile\n@@ -1,3 +1,4 @@\n-FROM jenkins/inbound-agent:3206.vb_15dcf73f6a_9-3\n+FROM jenkins/inbound-agent:3283.v92c105e0f819-1\n RUN apt-get update\n+COPY certs/ /usr/local/share/ca-certificates/\n";
     rules = {{RuleScope::Global, "/home/sam/.claude/CLAUDE.md", AgentKind::Claude, "# Global rules\n- Conventional commits\n"},
              {RuleScope::Repo, "/home/sam/IdeaProjects/infra/CLAUDE.md", AgentKind::Claude, "# infra\n- terraform fmt before commit\n"},
              {RuleScope::Global, "/home/sam/.codex/AGENTS.md", AgentKind::Codex, "# Global rules (Codex)\n"}};
-    Note n; n.id = "n1"; n.sessionId = "s1"; n.kind = NoteKind::Plan; n.body = plans["s1"]; n.createdAt = now.addSecs(-600);
+    Note n; n.id = "n1"; n.sessionId = "s1"; n.kind = NoteKind::Plan; n.body = "# Plan\n\n1. Add `modules/docdb` with a 2-node cluster\n2. Wire the dev environment to it\n3. Write the connection string to Secrets Manager\n4. Open a draft PR\n"; n.createdAt = now.addSecs(-600);
     notes << n;
 
     // ---- usage history: three months of sample entries, a few unknowns on purpose ----

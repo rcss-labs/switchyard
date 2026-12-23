@@ -24,7 +24,6 @@ struct AgentView: View {
                 switch store.tab {
                 case .terminal: DirectTerminalPane(session: session)
                 case .brief: BriefTab(session: session)
-                case .plan: PlanTab(session: session)
                 case .diff: DiffTab(session: session)
                 case .rules: RulesTab(session: session)
                 case .info: InfoTab(session: session)

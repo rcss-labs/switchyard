@@ -47,7 +47,7 @@ private slots:
             Run first(ini(), sock());
             QVERIFY(first.loaded());
             first.controller.openAgent("s3", "diff");
-            first.controller.openAgent("s1", "plan");
+            first.controller.openAgent("s1", "rules");
             first.controller.openAgent("s3", "diff");
             first.settle();
         }
@@ -55,7 +55,7 @@ private slots:
         QVERIFY(second.loaded());
         QCOMPARE(second.controller.selectedAgentId(), QString("s3"));
         QCOMPARE(second.controller.tabFor("s3"), QString("diff"));
-        QCOMPARE(second.controller.tabFor("s1"), QString("plan")); // each agent keeps its own tab
+        QCOMPARE(second.controller.tabFor("s1"), QString("rules")); // each agent keeps its own tab
         QCOMPARE(second.controller.tabFor("s2"), QString("terminal"));
     }
 
