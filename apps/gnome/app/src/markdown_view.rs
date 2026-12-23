@@ -29,6 +29,9 @@ fn open_from_text(uri: &str) {
 /// How much of a long text one part shows.
 const PART_ITEMS: usize = 125;
 const PART_ROWS: usize = 80;
+/// Cells of a table in one part, and the columns that are drawn at all.
+const PART_CELLS: usize = 4_000;
+const COLUMNS: usize = 60;
 const PART_CHARS: usize = 50_000;
 
 /// Fills `holder` with the first part of `total` things; a button under it brings the next part.
@@ -351,12 +354,24 @@ fn table(aligns: &[Align], rows: &[Vec<String>], rtl: bool) -> gtk::Box {
     frame.add_css_class("sy-table-frame");
     frame.append(&fitted(sideways(&grid)));
     let (rows, aligns) = (rows.to_vec(), aligns.to_vec());
+    let width = rows.iter().map(Vec::len).max().unwrap_or(0);
+    if width > COLUMNS {
+        let more = dim_label(&format!("+{} columns", width - COLUMNS));
+        more.set_xalign(0.0);
+        frame.append(&more);
+    }
+    let most = PART_ROWS.min(PART_CELLS / width.clamp(1, COLUMNS));
+    let sizes: Vec<usize> = rows
+        .iter()
+        .skip(1)
+        .map(|row| row.iter().take(COLUMNS).map(String::len).sum())
+        .collect();
     // The header is not one of the rows that are counted.
     in_parts(&frame, rows.len().saturating_sub(1), move |from| {
-        let end = rows.len().saturating_sub(1).min(from + PART_ROWS);
+        let end = part_end(&sizes, from, most);
         let first = if from == 0 { 0 } else { from + 1 };
         for (r, row) in rows.iter().enumerate().take(end + 1).skip(first) {
-            for (c, markup) in row.iter().enumerate() {
+            for (c, markup) in row.iter().take(COLUMNS).enumerate() {
                 let cell = prose(markup, rtl);
                 // Words stay whole: a table that does not fit scrolls.
                 cell.set_wrap_mode(pango::WrapMode::Word);

@@ -59,6 +59,7 @@ impl Rig {
             self.sidebar.refresh(&self.controller.snapshot());
             done(self)
         });
+        self.sidebar.refresh(&self.controller.snapshot());
         pump_until_idle();
     }
 
@@ -124,6 +125,44 @@ pub(crate) fn the_sidebar() {
     a_menu_pins_an_agent_and_colours_its_project();
     an_older_core_offers_neither();
     questions_has_an_entry_above_the_inbox_while_something_is_open();
+    an_open_menu_stays_while_agents_change();
+}
+
+fn an_open_menu_stays_while_agents_change() {
+    let rig = Rig::new(|_| {});
+    let change = |id: &str, edit: fn(&mut switchyard_proto::Session)| {
+        let mut data = rig.core.data();
+        let session = data.sessions.iter_mut().find(|s| s.id == id).unwrap();
+        edit(session);
+        let event = switchyard_proto::Event::SessionChanged(session.clone());
+        rig.core.push_event(&event);
+    };
+    let row = rig.row("ag-docdb");
+    let menu = rig.menu_of(&row).expect("a menu");
+    // What no row shows.
+    change("ag-flaky", |s| s.last_event_at = Some(chrono::Utc::now()));
+    rig.follow("the change", |r| {
+        r.controller.snapshot().agents["ag-flaky"]
+            .last_event_at
+            .is_some()
+    });
+    assert!(menu.is_visible() && rig.row("ag-docdb") == row);
+    // What a row shows waits for the menu.
+    change("ag-flaky", |s| s.name = "Renamed meanwhile".into());
+    rig.follow("the change", |r| {
+        r.controller.snapshot().agents["ag-flaky"].name == "Renamed meanwhile"
+    });
+    assert!(menu.is_visible() && rig.row("ag-docdb") == row);
+    menu.popdown();
+    pump_until("the rows to follow", || {
+        all(&rig.row("ag-flaky"), &|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == "Renamed meanwhile")
+        })
+        .len()
+            == 1
+    });
+    rig.close();
 }
 
 fn questions_has_an_entry_above_the_inbox_while_something_is_open() {

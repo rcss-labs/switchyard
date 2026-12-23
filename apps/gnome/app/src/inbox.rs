@@ -47,6 +47,10 @@ pub struct InboxView {
     /// What "Dismiss all" would dismiss: the listed items that are not dismissed yet.
     dismissable: RefCell<Vec<String>>,
     filter: RefCell<InboxFilter>,
+    /// The toggles that are undone when they hide an item that is asked for.
+    all_sources: gtk::ToggleButton,
+    unseen_only: gtk::CheckButton,
+    show_dismissed: gtk::CheckButton,
     refresh_errors: RefCell<Vec<String>>,
     /// What the list shows, and what the page shows: each is rebuilt only when it changes.
     last_signature: Cell<u64>,
@@ -179,6 +183,9 @@ impl InboxView {
             empty,
             refresh_button,
             dismiss_all,
+            all_sources: buttons[0].1.clone(),
+            unseen_only: unseen.clone(),
+            show_dismissed: dismissed.clone(),
             dismissable: RefCell::new(vec![]),
             filter: RefCell::new(saved_filter),
             refresh_errors: RefCell::new(vec![]),
@@ -306,7 +313,21 @@ impl InboxView {
         self.by_itself.set(false);
         self.last_signature.set(0);
         self.split.set_show_content(true);
-        self.refresh(&self.ctx.controller.snapshot());
+        let state = self.ctx.controller.snapshot();
+        if let Some(item) = state.inbox.iter().find(|i| i.id == id) {
+            let filter = self.filter.borrow().clone();
+            // Each toggle draws again by itself.
+            if filter.source.is_some_and(|source| source != item.source) {
+                self.all_sources.set_active(true);
+            }
+            if filter.unseen_only && item.seen {
+                self.unseen_only.set_active(false);
+            }
+            if item.dismissed && !filter.show_dismissed {
+                self.show_dismissed.set_active(true);
+            }
+        }
+        self.refresh(&state);
     }
 
     /// For screenshots: one item, its page scrolled down.

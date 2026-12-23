@@ -93,4 +93,47 @@ pub fn the_jump_field() {
     );
     window.destroy();
     controller.stop();
+    a_terminal_that_starts_under_the_field_does_not_take_the_keyboard();
+}
+
+fn a_terminal_that_starts_under_the_field_does_not_take_the_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_core, controller, ctx, _) = rig_with_agent(dir.path(), |data| {
+        enable_questions(data);
+        data.wanted_on_register = vec![];
+    });
+    let terminals = Terminals::new(ctx.clone());
+    let answering = Answering::new(ctx.clone(), terminals.clone());
+    let jump = Jump::new(ctx, answering, |_| {});
+    let overlay = gtk::Overlay::new();
+    overlay.set_child(Some(&terminals.root));
+    overlay.add_overlay(&jump.root);
+    let window = gtk::Window::new();
+    window.set_default_size(900, 700);
+    window.set_child(Some(&overlay));
+    window.present();
+    let session = controller.snapshot().agents["q-command"].clone();
+    terminals.show(&session, true);
+    jump.open();
+    pump_until_idle();
+    let field = named(jump.root.upcast_ref(), "sy-jump-field");
+    let focused = || gtk::prelude::GtkWindowExt::focus(&window);
+    let in_field = || focused().is_some_and(|f| f.is_ancestor(&field));
+    assert!(in_field());
+    let start = || {
+        terminals.run_for_test("q-command", vec!["cat".into()]);
+        pump_until("the program", || terminals.typable("q-command").is_some());
+        pump_until_idle();
+    };
+    start();
+    assert!(in_field(), "the words and Return stay out of the agent");
+
+    // With the keyboard nowhere, the terminal takes it.
+    jump.close();
+    gtk::prelude::GtkWindowExt::set_focus(&window, gtk::Widget::NONE);
+    start();
+    let terminal = terminals.typable("q-command").unwrap();
+    assert!(focused().is_some_and(|f| f == *terminal.upcast_ref::<gtk::Widget>()));
+    window.destroy();
+    controller.stop();
 }
