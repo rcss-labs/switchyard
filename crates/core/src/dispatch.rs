@@ -54,6 +54,7 @@ fn rpc(code: i64, message: impl Into<String>) -> RpcError {
     RpcError {
         code,
         message: message.into(),
+        data: None,
     }
 }
 
@@ -108,7 +109,7 @@ impl Dispatcher {
     pub async fn handle(&self, scope: &Scope, conn: Option<&Conn>, req: Request) -> Response {
         match self.call(scope, conn, &req.method, req.params).await {
             Ok(result) => Response::ok(req.id, result),
-            Err(e) => Response::err(Some(req.id), e.code, e.message),
+            Err(e) => Response::failure(Some(req.id), e),
         }
     }
 

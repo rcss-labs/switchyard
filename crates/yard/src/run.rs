@@ -342,6 +342,7 @@ impl Link {
                         Some(e) => Err(serde_json::from_value(e.clone()).unwrap_or(RpcError {
                             code: error_code::INTERNAL,
                             message: "malformed error".into(),
+                            data: None,
                         })),
                         None => Ok(value.get("result").cloned().unwrap_or(Value::Null)),
                     };

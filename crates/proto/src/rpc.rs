@@ -46,10 +46,17 @@ impl Response {
         }
     }
     pub fn err(id: Option<u64>, code: i64, message: impl Into<String>) -> Self {
-        let error = RpcError {
-            code,
-            message: message.into(),
-        };
+        Self::failure(
+            id,
+            RpcError {
+                code,
+                message: message.into(),
+                data: None,
+            },
+        )
+    }
+
+    pub fn failure(id: Option<u64>, error: RpcError) -> Self {
         Self {
             jsonrpc: "2.0".into(),
             id,
@@ -63,6 +70,9 @@ impl Response {
 pub struct RpcError {
     pub code: i64,
     pub message: String,
+    /// What a program needs to act on the error, when the method documents it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 pub mod error_code {
@@ -77,6 +87,11 @@ pub mod error_code {
     pub const QUESTION_GONE: i64 = -32009;
     /// `sessions.answer`: no hook of the agent waits; only its terminal can take the answer.
     pub const NO_WAITING_HOOK: i64 = -32010;
+    /// A connector: the service or Core does not accept what was entered; `data` is
+    /// `{field, reason}`.
+    pub const CONNECTOR_REFUSED: i64 = -32011;
+    /// A connector: the service cannot be reached.
+    pub const CONNECTOR_UNREACHABLE: i64 = -32012;
 }
 
 /// Server push, sent as a JSON-RPC notification with method `event`.
@@ -98,6 +113,8 @@ pub enum Event {
     TerminalWanted {
         session_id: String,
     },
+    /// An entry of `connectors.list` changed; clients re-list.
+    ConnectorsChanged {},
     /// Skills, plugins or marketplaces changed; clients re-list.
     ExtensionsChanged {},
     /// The updater moved on: found a release, made progress, or failed.
@@ -121,6 +138,8 @@ pub enum NoticeKind {
     /// A stored credential could not be read: the title names it, the body says why.
     CredentialUnavailable,
     UpdateAvailable,
+    /// A source's login is no longer accepted.
+    ConnectorRefused,
 }
 
 pub mod method {
@@ -182,6 +201,10 @@ pub mod method {
     pub const TOOL_FILES_SAVE: &str = "tool_files.save";
     pub const CONNECTORS_LIST: &str = "connectors.list";
     pub const CONNECTORS_SET_TOKEN: &str = "connectors.set_token";
+    pub const CONNECTORS_CONNECT: &str = "connectors.connect";
+    pub const CONNECTORS_CHECK: &str = "connectors.check";
+    pub const CONNECTORS_DISCONNECT: &str = "connectors.disconnect";
+    pub const CONNECTORS_TEST_QUERY: &str = "connectors.test_query";
     pub const AGENTS_PROGRAMS: &str = "agents.programs";
     pub const UPDATES_STATUS: &str = "updates.status";
     pub const UPDATES_CHECK: &str = "updates.check";

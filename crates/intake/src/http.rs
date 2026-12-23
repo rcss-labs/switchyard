@@ -121,10 +121,31 @@ impl ReqwestClient {
         let inner = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .user_agent("switchyard-intake")
+            .redirect(same_origin())
             .build()
             .map_err(|e| IntakeError::Transport(e.without_url().to_string()))?;
         Ok(Self { inner })
     }
+}
+
+/// A request carries a token, which goes to the host it was sent to and no other. A redirect
+/// elsewhere is not followed: its answer is returned as it is.
+fn same_origin() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let origin = |u: &reqwest::Url| {
+            (
+                u.scheme().to_string(),
+                u.host_str().map(str::to_string),
+                u.port_or_known_default(),
+            )
+        };
+        let first = attempt.previous().first().map(origin);
+        if attempt.previous().len() < 10 && first == Some(origin(attempt.url())) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
 }
 
 #[async_trait]

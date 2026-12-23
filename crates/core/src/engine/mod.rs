@@ -2,6 +2,7 @@
 //! secrets broker and intake. Split by concern; this file holds shared state and helpers.
 
 mod admin;
+mod connectors;
 mod creds;
 mod ext;
 mod hooks;
@@ -48,6 +49,7 @@ pub(crate) fn rpc(code: i64, message: impl Into<String>) -> RpcError {
     RpcError {
         code,
         message: message.into(),
+        data: None,
     }
 }
 pub(crate) fn internal(e: impl std::fmt::Display) -> RpcError {
@@ -110,6 +112,10 @@ pub struct Engine {
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
     /// What the agents ask and the owner has not answered.
     questions: questions::Questions,
+    /// What each connector's service last said.
+    connectors: connectors::Connectors,
+    /// Serialises read-modify-write of the settings.
+    settings_lock: Mutex<()>,
     /// Serialises read-modify-write of session rows.
     pub(crate) session_lock: Mutex<()>,
     pub(crate) stop: watch::Sender<bool>,
@@ -139,6 +145,7 @@ impl Engine {
         ));
         let machine = machine::MachineState::new(cfg.machine_interval, cfg.docker.clone());
         let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
+        let connectors = connectors::Connectors::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
@@ -163,6 +170,8 @@ impl Engine {
             resume_notes: Mutex::new(HashMap::new()),
             questions: Default::default(),
             session_lock: Mutex::new(()),
+            connectors,
+            settings_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
             updates: Default::default(),
@@ -335,7 +344,10 @@ impl Api for Engine {
     }
 
     async fn connection_call(&self, conn: &crate::dispatch::Conn, call: Call) -> ApiResult {
-        self.runs_call(conn, call).await
+        match call {
+            Call::ConnectorsConnect(p) => self.connectors_connect(conn, p).await,
+            call => self.runs_call(conn, call).await,
+        }
     }
 
     fn disconnected(&self, conn: &crate::dispatch::Conn, core_is_stopping: bool) {
@@ -369,9 +381,10 @@ impl Api for Engine {
                 self.runs_adopt_on_host(p)
             }
             Call::HostsCheck(p) => self.hosts_check(&p.name).await,
-            Call::RunsClaim(_) | Call::RunsStopAll(_) | Call::TerminalsRegister(_) => {
-                Err(unknown_method(&call))
-            }
+            Call::RunsClaim(_)
+            | Call::RunsStopAll(_)
+            | Call::TerminalsRegister(_)
+            | Call::ConnectorsConnect(_) => Err(unknown_method(&call)),
             Call::SessionsRetry(p) => self.sessions_retry(p).await,
             Call::SessionsFinish(p) => self.sessions_finish(&p.id, p.steps).await,
             Call::SessionsGraduate(p) => self.sessions_graduate(&p.id, p.destination).await,
@@ -413,6 +426,9 @@ impl Api for Engine {
             Call::ToolFilesSave(p) => self.tool_files_save(p).await,
             Call::ConnectorsList => self.connectors_list().await,
             Call::ConnectorsSetToken(p) => self.connectors_set_token(p).await,
+            Call::ConnectorsCheck(p) => self.connectors_check(&p.name).await,
+            Call::ConnectorsDisconnect(p) => self.connectors_disconnect(&p.name).await,
+            Call::ConnectorsTestQuery(p) => self.connectors_test_query(&p.jql).await,
             Call::ExtensionsList(p) => self.extensions_list(p).await,
             Call::ExtensionsWarnings => self.extensions_warnings().await,
             Call::ExtensionsGet(p) => self.extensions_call(move |x| x.get(&p.id)).await,

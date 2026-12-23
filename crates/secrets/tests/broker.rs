@@ -48,6 +48,14 @@ impl KeychainBackend for FakeKeychain {
         self.put(service, account, value.expose());
         Ok(())
     }
+    fn delete(&self, service: &str, account: &str) -> Result<(), KeychainError> {
+        if let Some(m) = self.fail.lock().unwrap().clone() {
+            return Err(KeychainError(m));
+        }
+        let key = (service.to_string(), account.to_string());
+        self.items.lock().unwrap().remove(&key);
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -1129,4 +1137,131 @@ fn other_kinds_cannot_have_a_value_saved() {
         ));
     }
     assert!(fake.calls().is_empty());
+}
+
+// ---- deleting connector tokens ----
+
+#[test]
+fn deleting_a_connector_token_on_macos_removes_the_keychain_item() {
+    let (fake, broker, _) = setup();
+    fake.keychain
+        .put("switchyard-connector", "github", SECRET_TOKEN);
+    fake.keychain
+        .put("switchyard-connector", "op-service-account", SECRET_TOKEN);
+    broker.delete_connector_token(SourceKind::Github).unwrap();
+    assert!(broker
+        .connector_token(SourceKind::Github)
+        .unwrap()
+        .is_none());
+    broker.delete_op_service_account_token().unwrap();
+    assert!(broker.op_service_account_token().unwrap().is_none());
+    fake.keychain.fail_with("denied");
+    assert!(broker.delete_connector_token(SourceKind::Github).is_err());
+}
+
+#[test]
+fn deleting_from_the_secret_service_clears_it_and_the_wallet() {
+    let (fake, broker) = ss_broker();
+    fake.reply(0, SECRET_TOKEN, ""); // lookup: there
+    fake.reply(0, "", ""); // clear
+    fake.reply(0, &format!("{SECRET_TOKEN}\n"), ""); // fallback wallet has an older one
+    fake.reply(0, "", ""); // wallet overwritten with nothing
+    broker.delete_connector_token(SourceKind::Jira).unwrap();
+    let calls = fake.calls();
+    assert_eq!(
+        calls[1].args,
+        [
+            "clear",
+            "service",
+            "switchyard-connector",
+            "account",
+            "jira"
+        ]
+    );
+    assert_eq!(calls[3].program, "kwallet-query");
+    assert!(calls[3].stdin.as_ref().unwrap().is_empty());
+}
+
+#[test]
+fn a_secret_service_that_does_not_clear_is_an_error() {
+    let (fake, broker) = ss_broker();
+    fake.reply(0, SECRET_TOKEN, "");
+    fake.reply(1, "", "cannot reach the keyring");
+    let error = broker.delete_connector_token(SourceKind::Jira).unwrap_err();
+    assert!(!error.to_string().contains(SECRET_TOKEN));
+}
+
+/// `kwallet-query` cannot remove an entry: its value is erased, and an empty one is no token.
+#[test]
+fn deleting_from_kwallet_erases_the_value() {
+    let (fake, broker, _) = setup();
+    let broker = broker.with_platform(Platform::KWallet);
+    fake.reply(0, "", ""); // write
+    fake.reply(1, "", "Failed"); // fallback store has nothing to say
+    broker.delete_connector_token(SourceKind::Jira).unwrap();
+    let write = &fake.calls()[0];
+    assert_eq!(
+        write.args,
+        ["-f", "switchyard-connector", "-w", "jira", "kdewallet"]
+    );
+    assert!(write.stdin.as_ref().unwrap().is_empty());
+    fake.reply(0, "\n", ""); // read: the empty entry
+    fake.reply(1, "", ""); // fallback lookup
+    fake.reply(0, "b false\n", "");
+    assert!(broker.connector_token(SourceKind::Jira).unwrap().is_none());
+}
+
+// ---- checking a 1Password service account token ----
+
+const VAULTS: &str = r#"[{"id":"a","name":"Agents"},{"id":"b","name":"Other"}]"#;
+
+fn op_check(broker: &Broker) -> Result<usize, OpCheckError> {
+    broker.op_vault_count(
+        &Secret::new(SECRET_TOKEN.into()),
+        std::time::Duration::from_secs(7),
+    )
+}
+
+#[test]
+fn op_is_asked_for_the_vaults_with_the_token_in_its_environment() {
+    let (fake, broker, _) = setup();
+    fake.reply(0, VAULTS, "");
+    assert_eq!(op_check(&broker), Ok(2));
+    let call = &fake.calls()[0];
+    assert_eq!(call.program, "op");
+    assert_eq!(call.args, ["vault", "list", "--format", "json"]);
+    assert_eq!(call.env_set[0].0, "OP_SERVICE_ACCOUNT_TOKEN");
+    assert_eq!(call.env_set[0].1.expose(), SECRET_TOKEN);
+    assert_eq!(call.timeout, std::time::Duration::from_secs(7));
+    assert!(call.env_remove_prefixes.iter().any(|p| p == "OP_SESSION_"));
+}
+
+#[test]
+fn op_tells_a_refused_token_from_a_service_it_cannot_reach() {
+    let (fake, broker, _) = setup();
+    fake.reply(1, "", &format!("[ERROR] 401: Unauthorized {SECRET_TOKEN}"));
+    assert_eq!(op_check(&broker), Err(OpCheckError::Refused));
+    fake.reply(
+        1,
+        "",
+        "Get \"https://x.1password.com\": dial tcp: lookup x: no such host",
+    );
+    assert_eq!(op_check(&broker), Err(OpCheckError::Unreachable));
+    fake.reply(0, "not json", "");
+    assert_eq!(op_check(&broker), Err(OpCheckError::Unreachable));
+}
+
+struct Failing(std::io::ErrorKind);
+impl CommandRunner for Failing {
+    fn run(&self, _: &CommandSpec) -> std::io::Result<CommandOutput> {
+        Err(self.0.into())
+    }
+}
+
+#[test]
+fn a_missing_op_is_no_refusal() {
+    let broker = Broker::new(Arc::new(Failing(std::io::ErrorKind::NotFound)));
+    assert_eq!(op_check(&broker), Err(OpCheckError::NotInstalled));
+    let broker = Broker::new(Arc::new(Failing(std::io::ErrorKind::TimedOut)));
+    assert_eq!(op_check(&broker), Err(OpCheckError::Unreachable));
 }

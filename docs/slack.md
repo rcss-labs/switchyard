@@ -30,6 +30,8 @@ With a day limit the query also carries `after:YYYY-MM-DD`. Slack leaves the nam
 
 `search:read`, `todos:read`, `reactions:read`, `chat:write`. Add `channels:history`/`groups:history`/`im:history` only if the app later fetches whole threads.
 
+Connecting checks the token with `auth.test`, whose `x-oauth-scopes` header lists its scopes. The entry is `incomplete` when a type that is on lacks its scope (`search:read`, `todos:read`, `reactions:read`); `chat:write` is only for comments and is not reported. A bot token (`xoxb-`) is refused: it cannot search.
+
 ## Not verified here
 
 No live workspace was available. Response field names for `todos.list` come from the docs, not from a real call; verify with the owner's token before relying on them.

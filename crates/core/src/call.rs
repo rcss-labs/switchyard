@@ -111,6 +111,24 @@ impl<'de> Deserialize<'de> for SaveSettingsParams {
         Ok(Self { settings, sent })
     }
 }
+/// `connectors.connect`. `Secret` never prints the token.
+#[derive(Debug, Clone, Deserialize)]
+pub struct ConnectParams {
+    pub name: String,
+    #[serde(default, deserialize_with = "secret_text")]
+    pub token: Option<Secret>,
+    #[serde(default)]
+    pub site: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    /// Save without asking the service.
+    #[serde(default)]
+    pub unchecked: bool,
+}
+#[derive(Debug, Clone, Deserialize)]
+pub struct TestQueryParams {
+    pub jql: String,
+}
 #[derive(Debug, Clone, Deserialize)]
 pub struct SaveBindingParams {
     pub binding: CredentialBinding,
@@ -348,6 +366,10 @@ calls! {
         ToolFilesRead(IdParams) = "tool_files.read",
         ToolFilesSave(ToolFileSaveParams) = "tool_files.save",
         ConnectorsSetToken(SetTokenParams) = "connectors.set_token",
+        ConnectorsConnect(ConnectParams) = "connectors.connect",
+        ConnectorsCheck(NameParams) = "connectors.check",
+        ConnectorsDisconnect(NameParams) = "connectors.disconnect",
+        ConnectorsTestQuery(TestQueryParams) = "connectors.test_query",
         ExtensionsList(ExtensionsListParams) = "extensions.list",
         ExtensionsGet(IdParams) = "extensions.get",
         ExtensionsSetEnabled(ExtensionEnableParams) = "extensions.set_enabled",
@@ -366,6 +388,7 @@ fn err(code: i64, message: impl Into<String>) -> RpcError {
     RpcError {
         code,
         message: message.into(),
+        data: None,
     }
 }
 
@@ -392,6 +415,8 @@ impl Call {
                 | Call::RunsAdopt(_)
                 | Call::RunsStopAll(_)
                 | Call::TerminalsRegister(_)
+                // It saves nothing when its connection closes during the check.
+                | Call::ConnectorsConnect(_)
         )
     }
 
@@ -497,8 +522,30 @@ impl Call {
                 switchyard_runner::ssh::validate_target(&h.ssh_target)
                     .map_err(|e| err(error_code::INVALID_PARAMS, e.to_string()))
             }
+            Call::ConnectorsCheck(p) | Call::ConnectorsDisconnect(p) if !is_connector(&p.name) => {
+                bad("name must be jira, github, slack or onepassword")
+            }
+            Call::ConnectorsConnect(c) => {
+                if !is_connector(&c.name) {
+                    return bad("name must be jira, github, slack or onepassword");
+                }
+                if c.token
+                    .as_ref()
+                    .is_some_and(|t| bare_token(t.expose()).len() > 8192)
+                {
+                    return bad("the token is longer than 8192 characters");
+                }
+                let mut typed = c.site.iter().chain(&c.email);
+                if typed.any(|v| v.len() > 2048) {
+                    return bad("the site and the email are at most 2048 characters");
+                }
+                Ok(())
+            }
+            Call::ConnectorsTestQuery(q) if q.jql.len() > 8192 => {
+                bad("the query is longer than 8192 characters")
+            }
             Call::ConnectorsSetToken(t) => {
-                if !matches!(t.name.as_str(), "jira" | "github" | "slack" | "onepassword") {
+                if !is_connector(&t.name) {
                     return bad("name must be jira, github, slack or onepassword");
                 }
                 let length = bare_token(&t.token).len();
@@ -534,6 +581,10 @@ pub fn valid_host_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+fn is_connector(name: &str) -> bool {
+    matches!(name, "jira" | "github" | "slack" | "onepassword")
 }
 
 /// A token holds no white space: what a paste brought along is left out.
@@ -641,6 +692,13 @@ mod tests {
                 json!({"agent": "claude", "name": "m"}),
             ),
             ("connectors.list", Value::Null),
+            (
+                "connectors.connect",
+                json!({"name": "github", "token": "t"}),
+            ),
+            ("connectors.check", json!({"name": "github"})),
+            ("connectors.disconnect", json!({"name": "github"})),
+            ("connectors.test_query", json!({"jql": "project = X"})),
             (
                 "connectors.set_token",
                 json!({"name": "github", "token": "t"}),
