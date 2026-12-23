@@ -174,6 +174,22 @@ pub fn file(s: &Value, name: &str) -> String {
     .unwrap_or_default()
 }
 
+/// The bodies of the notices of one kind. It waits long for the `expected` ones, so that a busy
+/// computer does not fail a test, and then a moment for one too many.
+pub async fn notices(listener: &mut Client, kind: &str, expected: usize) -> Vec<String> {
+    let mut said = Vec::new();
+    loop {
+        let wait = Duration::from_millis(if said.len() < expected { 20_000 } else { 500 });
+        let Ok(Some(line)) = tokio::time::timeout(wait, listener.recv_forever()).await else {
+            return said;
+        };
+        let data = &line["params"]["data"];
+        if data["kind"] == kind {
+            said.push(data["body"].as_str().unwrap().to_string());
+        }
+    }
+}
+
 pub async fn until(what: &str, mut check: impl FnMut() -> bool) {
     for _ in 0..POLLS {
         if check() {

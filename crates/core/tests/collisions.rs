@@ -2,7 +2,7 @@
 //! clock of Core is moved forward instead of waiting.
 
 mod common;
-use common::direct::{id_of, rig, Rig};
+use common::direct::{id_of, notices, rig, Rig};
 use common::Client;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
@@ -65,8 +65,6 @@ async fn edited(rig: &mut Rig, ids: &[&str]) {
         let payload = json!({"tool_name": "Edit", "tool_input": {}});
         rig.event(id, "PostToolUse", payload).await;
     }
-    // Core has seen the writes, or the agents for the first time, before the time passes.
-    tokio::time::sleep(Duration::from_millis(400)).await;
     later(rig, 3);
 }
 
@@ -101,19 +99,6 @@ async fn listener(rig: &Rig) -> Client {
     client
 }
 
-/// The paths of the `agents_same_file` notices that arrive within a moment.
-async fn said(listener: &mut Client) -> Vec<String> {
-    let mut said = Vec::new();
-    let wait = Duration::from_millis(500);
-    while let Ok(Some(line)) = tokio::time::timeout(wait, listener.recv_forever()).await {
-        let data = &line["params"]["data"];
-        if data["kind"] == "agents_same_file" {
-            said.push(data["body"].as_str().unwrap().to_string());
-        }
-    }
-    said
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn touching_ranges_collide_and_distant_ones_are_apart() {
     let mut rig = rig().await;
@@ -131,14 +116,16 @@ async fn touching_ranges_collide_and_distant_ones_are_apart() {
     assert_eq!(card["sides"][0]["ranges"], json!([[5, 5]]));
     assert_eq!(card["sides"][1]["branch"], "feat/two");
     assert_eq!(rig.session(&a).await["collisions"], 1);
-    assert!(said(&mut listener).await.is_empty());
+    assert!(notices(&mut listener, "agents_same_file", 0)
+        .await
+        .is_empty());
 
     // The next line: git cannot merge changes that touch.
     change(&b_tree, "code.rs", 6);
     edited(&mut rig, &[&b]).await;
     cards(&mut rig, "colliding", |c| c[0]["lines"] == "collide").await;
     assert_eq!(
-        said(&mut listener).await,
+        notices(&mut listener, "agents_same_file", 1).await,
         ["code.rs is changed by one and two"]
     );
 
@@ -206,7 +193,9 @@ async fn lock_files_make_no_notice() {
     edited(&mut rig, &[&a, &b]).await;
     let found = cards(&mut rig, "a card", count(1)).await;
     assert_eq!(of(&found, "Cargo.lock")["generated"], true);
-    assert!(said(&mut listener).await.is_empty());
+    assert!(notices(&mut listener, "agents_same_file", 0)
+        .await
+        .is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -240,8 +229,7 @@ async fn quiet_for_a_pair_and_for_a_file() {
     // Also after a restart of Core.
     rig.stop_core().await;
     rig.start_core().await;
-    tokio::time::sleep(Duration::from_millis(400)).await;
-    later(&rig, 3);
+    edited(&mut rig, &[&a, &b, &c]).await;
     let found = cards(&mut rig, "the card again", count(1)).await;
     assert_eq!(found[0]["quiet"], true);
     let now = rig.ok("collisions.quiet", quiet("undo")).await;

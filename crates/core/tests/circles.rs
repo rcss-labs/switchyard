@@ -2,7 +2,7 @@
 //! git folders. The clock of Core is moved forward instead of waiting.
 
 mod common;
-use common::direct::{id_of, rig, Rig};
+use common::direct::{id_of, notices, rig, Rig};
 use common::Client;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -49,19 +49,6 @@ async fn listener(rig: &Rig) -> Client {
     client
 }
 
-/// The `agent_in_circles` notices that arrive within a moment.
-async fn said(listener: &mut Client) -> Vec<String> {
-    let mut said = Vec::new();
-    let wait = Duration::from_millis(500);
-    while let Ok(Some(line)) = tokio::time::timeout(wait, listener.recv_forever()).await {
-        let data = &line["params"]["data"];
-        if data["kind"] == "agent_in_circles" {
-            said.push(data["body"].as_str().unwrap().to_string());
-        }
-    }
-    said
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn the_same_error_four_times_in_ten_minutes_is_said_once() {
     let mut rig = rig().await;
@@ -84,7 +71,7 @@ async fn the_same_error_four_times_in_ten_minutes_is_said_once() {
     assert_eq!(circles["command"], "make test");
     fails(&mut rig, &id, "assertion failed: left == right").await;
     assert_eq!(
-        said(&mut listener).await,
+        notices(&mut listener, "agent_in_circles", 1).await,
         ["The same command failed 42 times with the same error."]
     );
     let tries = rig.ok("sessions.circles", json!({"id": id})).await["tries"].clone();
@@ -136,7 +123,7 @@ async fn a_change_of_a_file_ends_it() {
         fails(&mut rig, &id, "boom").await;
     }
     goes_in_circles(&mut rig, &id).await;
-    assert_eq!(said(&mut listener).await.len(), 1);
+    assert_eq!(notices(&mut listener, "agent_in_circles", 1).await.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]

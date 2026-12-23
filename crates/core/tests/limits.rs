@@ -3,7 +3,7 @@
 
 mod common;
 use chrono::{DateTime, TimeDelta, Utc};
-use common::direct::{id_of, rig, Rig, Yard};
+use common::direct::{id_of, notices, rig, Rig, Yard};
 use common::Client;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -167,18 +167,29 @@ async fn switch_on(rig: &mut Rig) {
     rig.ok("settings.save", settings).await;
 }
 
-/// The next `terminal_type` the app gets within a moment.
-async fn typed(app: &mut Client) -> Option<Value> {
-    let wait = Duration::from_millis(700);
-    let find = async {
-        loop {
-            let line = app.recv_forever().await.expect("Core");
-            if line["params"]["type"] == "terminal_type" {
-                return line["params"]["data"].clone();
-            }
+/// The `terminal_type` events the app gets, as they come.
+async fn next_typed(app: &mut Client) -> Value {
+    loop {
+        let line = app.recv_forever().await.expect("Core");
+        if line["params"]["type"] == "terminal_type" {
+            return line["params"]["data"].clone();
         }
-    };
-    tokio::time::timeout(wait, find).await.ok()
+    }
+}
+
+/// What Switchyard types; a busy computer is waited for.
+async fn typed(app: &mut Client) -> Value {
+    let wait = Duration::from_secs(20);
+    tokio::time::timeout(wait, next_typed(app))
+        .await
+        .expect("typed")
+}
+
+/// Nothing is typed: there is nothing to wait for but time.
+async fn nothing_typed(app: &mut Client, why: &str) {
+    let wait = Duration::from_millis(700);
+    let typed = tokio::time::timeout(wait, next_typed(app)).await;
+    assert!(typed.is_err(), "{why}: {typed:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -193,7 +204,7 @@ async fn continue_is_off_at_first_and_types_nothing() {
     assert_eq!(limits["tools"][0]["windows"][0]["reached"], true);
     assert_eq!(limits["tools"][0]["continues_itself"], true);
     later(&rig, (resets - now(&rig)).num_seconds() + 10 * MINUTE);
-    assert_eq!(typed(&mut app).await, None);
+    nothing_typed(&mut app, "nothing").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -203,9 +214,9 @@ async fn continue_waits_for_claudes_own() {
     let (id, mut app, _yard, _) = stopped(&mut rig).await;
     // Two minutes after the reset Claude Code may still go on by itself.
     later(&rig, 7 * MINUTE);
-    assert_eq!(typed(&mut app).await, None);
+    nothing_typed(&mut app, "nothing").await;
     later(&rig, 2 * MINUTE);
-    let told = typed(&mut app).await.expect("typed");
+    let told = typed(&mut app).await;
     assert_eq!(told["session_id"], id.as_str());
     assert_eq!(told["client_id"], "app");
     assert_eq!(told["reason"], "limit_reset");
@@ -213,7 +224,7 @@ async fn continue_waits_for_claudes_own() {
         told["steps"],
         json!([{"paste": "Continue where you stopped."}, {"key": "enter"}])
     );
-    assert_eq!(typed(&mut app).await, None, "once");
+    nothing_typed(&mut app, "once").await;
 
     // Claude Code said that it goes on: its own message is no message of the owner, and it
     // types first.
@@ -228,7 +239,7 @@ async fn continue_waits_for_claudes_own() {
     .await;
     assert!(rig.session(&id).await.get("limit_stop").is_none());
     later(&rig, 10 * MINUTE);
-    assert_eq!(typed(&mut app).await, None);
+    nothing_typed(&mut app, "nothing").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -241,11 +252,11 @@ async fn continue_stops_after_three() {
         let stale = json!({"notification_type": "quota_auto_resume_stale"});
         rig.event(&id, "Notification", stale).await;
         later(&rig, 7 * MINUTE);
-        let told = typed(&mut app).await;
-        assert_eq!(told.is_some(), round <= 3, "round {round}");
         if round > 3 {
+            nothing_typed(&mut app, "not a fourth time").await;
             break;
         }
+        typed(&mut app).await;
         assert_eq!(rig.session(&id).await["limit_stop"]["continued"], round);
         let prompt = json!({"prompt": "Continue where you stopped."});
         rig.event(&id, "UserPromptSubmit", prompt).await;
@@ -267,7 +278,7 @@ async fn an_owners_message_ends_the_mark() {
     assert!(rig.session(&id).await.get("limit_stop").is_none());
     rig.event(&id, "Stop", json!({})).await;
     later(&rig, 10 * MINUTE);
-    assert_eq!(typed(&mut app).await, None);
+    nothing_typed(&mut app, "nothing").await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -280,13 +291,7 @@ async fn a_nearly_full_window_is_said_once_and_the_other_tool_suggested() {
     for used in [91.0, 91.0, 93.0] {
         reads(&mut rig, &id, used, resets).await;
     }
-    let mut said = Vec::new();
-    let wait = Duration::from_millis(500);
-    while let Ok(Some(line)) = tokio::time::timeout(wait, listener.recv_forever()).await {
-        if line["params"]["data"]["kind"] == "limit_near" {
-            said.push(line["params"]["data"]["body"].as_str().unwrap().to_string());
-        }
-    }
+    let said = notices(&mut listener, "limit_near", 1).await;
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].starts_with("Claude Code, 5 hours"), "{said:?}");
 
@@ -341,6 +346,6 @@ async fn a_file_given_to_a_stopped_agent_keeps_switchyard_from_typing() {
     rig.ok("sessions.attach", json!({"id": id, "paths": [file]}))
         .await;
     later(&rig, 10 * MINUTE);
-    assert_eq!(typed(&mut app).await, None);
+    nothing_typed(&mut app, "nothing").await;
     assert!(rig.session(&id).await.get("limit_stop").is_some());
 }

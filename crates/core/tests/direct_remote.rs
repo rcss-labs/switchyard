@@ -919,3 +919,146 @@ async fn an_older_runner_is_said() {
         assert!(message.contains("Update Switchyard on box"), "{message}");
     }
 }
+
+/// Puts a Runner that does not know these operations in front of the real one, as one of an
+/// earlier version: it speaks the same protocol, so it stays connected.
+fn without_ops(host: &RemoteHost, ops: &'static [&'static str]) {
+    let socket = host.run_dir.join("control.sock");
+    let real = host.run_dir.join("real.sock");
+    std::fs::rename(&socket, &real).unwrap();
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    tokio::spawn(async move {
+        while let Ok((core, _)) = listener.accept().await {
+            let runner = tokio::net::UnixStream::connect(&real).await.unwrap();
+            let (from_core, to_core) = core.into_split();
+            let (mut from_runner, mut to_runner) = runner.into_split();
+            let to_core = std::sync::Arc::new(tokio::sync::Mutex::new(to_core));
+            let answers = to_core.clone();
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(&mut from_runner).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let line = format!("{line}\n");
+                    let _ = answers.lock().await.write_all(line.as_bytes()).await;
+                }
+            });
+            tokio::spawn(async move {
+                let mut lines = BufReader::new(from_core).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    let req: Value = serde_json::from_str(&line).unwrap();
+                    let op = req["params"]["op"].as_str().unwrap_or_default();
+                    if req["method"] == "runner.exec" && ops.contains(&op) {
+                        let message = format!("bad op {op}: unknown variant `{op}`");
+                        let answer = json!({"jsonrpc": "2.0", "id": req["id"],
+                            "error": {"code": -32602, "message": message}});
+                        let answer = format!("{answer}\n");
+                        let _ = to_core.lock().await.write_all(answer.as_bytes()).await;
+                    } else {
+                        let line = format!("{line}\n");
+                        let _ = to_runner.write_all(line.as_bytes()).await;
+                    }
+                }
+            });
+        }
+    });
+}
+
+fn later(rig: &Rig, minutes: i64) {
+    rig.cfg
+        .clock_ahead
+        .fetch_add(minutes * 60, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// What needs a new operation is left out or said; the rest of 0.1.13 goes on.
+#[tokio::test]
+async fn an_older_runner_leaves_out_what_it_cannot_tell() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    let host = host.unwrap();
+    without_ops(&host, &["folder_mark", "changed_lines", "limits"]);
+    rig.add_host("box").await;
+    let repo = repo_there(&host, "app");
+    let mut ids = Vec::new();
+    // Only a host with Codex agents has its Codex logs read.
+    for (name, agent) in [("one", "claude"), ("two", "codex")] {
+        let workspace = json!({"kind": "worktree", "repo_path": repo,
+            "branch": format!("feat/{name}"), "base_branch": "main"});
+        let s = rig
+            .create(
+                workspace,
+                json!({"host": "box", "name": name, "agent": agent}),
+            )
+            .await;
+        assert_ne!(s["state"], "failed", "{s}");
+        ids.push(id_of(&s));
+    }
+    for id in &ids {
+        rig.event(id, "UserPromptSubmit", json!({})).await;
+        let payload = json!({"tool_name": "Edit", "tool_input": {}});
+        rig.event(id, "PostToolUse", payload).await;
+    }
+    for _ in 0..4 {
+        later(&rig, 4);
+        let payload = json!({"tool_name": "Bash", "tool_input": {"command": "make"},
+            "error": "Exit code 2\nboom"});
+        rig.event(&ids[0], "PostToolUseFailure", payload).await;
+    }
+
+    // Circles: the repeated error is said, without what only the folder could tell.
+    let s = rig
+        .wait_for(&ids[0], "going in circles", |s| s.get("circles").is_some())
+        .await;
+    assert_eq!(s["circles"]["kind"], "same_error", "{s}");
+    assert!(s["circles"]["changed_after_try"].is_null(), "{s}");
+
+    // Collisions and limits: the panel says why something is missing.
+    let old = "older than this version";
+    let mut notes = Value::Null;
+    let mut problem = Value::Null;
+    for _ in 0..200 {
+        notes = rig.ok("collisions.notes", Value::Null).await;
+        let limits = rig.ok("limits.get", Value::Null).await;
+        let mut tools = limits["tools"].as_array().unwrap().iter();
+        problem = tools
+            .find(|t| t["agent"] == "codex" && t["host"] == "box")
+            .map_or(Value::Null, |t| t["problem"].clone());
+        if notes.as_array().unwrap().len() == 2 && problem.is_string() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    for (note, name) in [(&notes[0], "one"), (&notes[1], "two")] {
+        let note = note.as_str().unwrap_or_default();
+        assert!(note.starts_with(name) && note.contains(old), "{notes}");
+    }
+    assert!(
+        problem.as_str().unwrap_or_default().contains(old),
+        "{problem}"
+    );
+}
+
+/// Claude Code on a host runs the status line there; what it reads comes over the link.
+#[tokio::test]
+async fn the_status_line_on_a_host_tells_the_limits_of_that_host() {
+    let (mut rig, host) = remote().await;
+    let run = running(&mut rig, &host).await;
+    let argv = run.launch["argv"].as_array().unwrap();
+    let at = argv.iter().position(|a| a == "--settings").unwrap();
+    let settings = std::fs::read_to_string(argv[at + 1].as_str().unwrap()).unwrap();
+    let settings: Value = serde_json::from_str(&settings).unwrap();
+    let line = settings["statusLine"]["command"].as_str().unwrap();
+    assert!(line.contains("statusline --session"), "{line}");
+
+    let mut yard = Client::connect(&host.run_dir.join("agent.sock")).await;
+    let report = json!({"session_id": run.id, "auto_continue": true,
+        "rate_limits": {"five_hour": {"used_percentage": 40.0}}});
+    ok(&mut yard, "hook.status_line", report).await;
+    let limits = rig.ok("limits.get", Value::Null).await;
+    let mut tools = limits["tools"].as_array().unwrap().iter();
+    let there = tools.find(|t| t["host"] == "box").expect("the host's row");
+    assert_eq!(there["windows"][0]["used_percent"], 40.0, "{limits}");
+}
