@@ -121,3 +121,20 @@ private func links(_ text: String, allowLinks: Bool = true) -> [String] {
         }
     }
 }
+
+/// Text from GitHub, Jira and Slack can be made to hurt.
+@Suite struct HostileMarkdownTests {
+    /// The regular expression that dropped comments needed half a minute for this.
+    @Test func manyUnclosedCommentsAreReadQuickly() {
+        let text = String(repeating: "<!--", count: 35_000)
+        let began = Date()
+        _ = MarkdownDocument.parse(text)
+        #expect(Date().timeIntervalSince(began) < 5, "it took \(Date().timeIntervalSince(began)) s")
+    }
+
+    @Test func onlyClosedCommentsAreDropped() {
+        #expect(parsed("a <!-- one --> b <!--> c <!-- two") == ["p a  b <!--> c <!-- two"])
+        #expect(parsed("<!-- a\nb --> <!-- c -->d") == ["p  d"] || parsed("<!-- a\nb --> <!-- c -->d") == ["p d"])
+    }
+
+}

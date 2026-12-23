@@ -151,7 +151,7 @@ private struct MarkdownBuilder {
         if inline.contains(.inlineHTML) || inline.contains(.blockHTML) {
             let raw = String(source.characters).trimmingCharacters(in: .newlines)
             if raw.lowercased().hasPrefix("<br") { return AttributedString("\n") }
-            let shown = raw.replacingOccurrences(of: "<!--[\\s\\S]*?-->", with: "", options: .regularExpression)
+            let shown = Self.withoutComments(raw)
             return shown.isEmpty ? nil : AttributedString(shown)
         }
         var link = run.link
@@ -163,6 +163,19 @@ private struct MarkdownBuilder {
         // Text from outside: only links that pass the same check as every other link stay.
         text.link = allowLinks ? link.flatMap { ExternalLinks.safeURL($0.absoluteString) } : nil
         return text
+    }
+
+    /// A plain search: a regular expression tries every `<!--` to the end of the text, and takes half a minute
+    /// for 140 KB of them.
+    private static func withoutComments(_ text: String) -> String {
+        var shown = ""
+        var rest = text[...]
+        while let open = rest.range(of: "<!--", options: .literal),
+              let close = rest[open.upperBound...].range(of: "-->", options: .literal) {
+            shown += rest[..<open.lowerBound]
+            rest = rest[close.upperBound...]
+        }
+        return shown + rest
     }
 
     private func direction(_ blocks: [MarkdownBlock]) -> Bool {
