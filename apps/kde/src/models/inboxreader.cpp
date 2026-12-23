@@ -238,7 +238,11 @@ void InboxReader::took(const QJsonObject &answer)
     m_answerStamps.insert(item->id, stampOf(*item));
     const QString error = answer.value("detail_error").toString();
     if (error.isEmpty()) m_errors.remove(item->id);
-    else m_errors.insert(item->id, error);
+    else {
+        m_errors.insert(item->id, error);
+        // Changed, but its source did not say how it stands now: asked once more a little later.
+        QTimer::singleShot(3000, this, [this, id = item->id] { read(id); });
+    }
     refresh();
 }
 
@@ -274,6 +278,9 @@ void InboxReader::setOnScreen(bool onScreen)
 {
     if (onScreen == m_onScreen) return;
     m_onScreen = onScreen;
+    // A change that came while nobody looked dropped what was read: without it there are no actions and no comment.
+    const auto item = m_inbox->find(m_id);
+    if (onScreen && item && item->seen && !m_read.contains(m_id) && !m_loading.contains(m_id) && !m_errors.contains(m_id)) read(m_id);
     startDwell();
 }
 

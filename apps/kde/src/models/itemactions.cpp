@@ -17,6 +17,11 @@ const QString kLook = QStringLiteral(" Look at the item before you try again.");
 
 ItemActions::ItemActions(RpcFunction rpc, InboxReader *reader, QObject *parent) : QObject(parent), m_rpc(std::move(rpc)), m_reader(reader) {}
 
+bool ItemActions::hasDrafts() const
+{
+    return std::any_of(m_drafts.begin(), m_drafts.end(), [](const QString &text) { return !text.trimmed().isEmpty(); });
+}
+
 void ItemActions::setDraft(const QString &item, const QString &text)
 {
     if (m_drafts.value(item) == text) return;
@@ -37,6 +42,7 @@ void ItemActions::act(const QString &item, const QString &action, const QString 
     const QString input = m_reader->inputOf(item, action);
     const bool typed = input == QLatin1String("text") || input == QLatin1String("optional_text");
     const QString draft = m_drafts.value(item);
+    if (typed && m_drafting.contains(item)) return; // the text is still being written
     if (input.isEmpty() || (input == QLatin1String("text") && draft.trimmed().isEmpty())) return;
     QJsonObject params{{"id", item}, {"action", action}};
     if (typed && !draft.trimmed().isEmpty()) params.insert("value", draft);
@@ -76,14 +82,14 @@ void ItemActions::act(const QString &item, const QString &action, const QString 
 
 void ItemActions::draftComment(const QString &item)
 {
-    if (item.isEmpty() || m_drafting.contains(item)) return;
+    if (item.isEmpty() || m_drafting.contains(item) || m_busy.contains(item)) return;
     m_drafting.insert(item);
     m_errors.remove(item);
     bump();
     m_rpc(QStringLiteral("inbox.draft_comment"), {{"id", item}}, [this, item](const RpcResult &r) {
         m_drafting.remove(item);
         if (!r.ok) {
-            m_errors.insert(item, r.errorMessage);
+            m_errors.insert(item, "No draft was written. " + r.errorMessage);
         } else if (const QString text = r.result.toObject().value("text").toString(); !text.isEmpty()) {
             // Never in the place of what was typed.
             const QString typed = m_drafts.value(item);
@@ -96,14 +102,19 @@ void ItemActions::draftComment(const QString &item)
 void ItemActions::searchPeople(const QString &item, const QString &query)
 {
     const int search = ++m_search;
-    if (!m_people.isEmpty()) {
+    if (!m_people.isEmpty() || !m_peopleError.isEmpty()) {
         m_people.clear();
+        m_peopleError.clear();
         emit peopleChanged();
     }
     if (query.trimmed().isEmpty()) return;
     m_rpc(QStringLiteral("inbox.people"), {{"id", item}, {"query", query.trimmed()}}, [this, search](const RpcResult &r) {
         if (search != m_search) return; // an answer for what was typed before
-        if (!r.ok) return;
+        if (!r.ok) {
+            m_peopleError = "Could not search. " + r.errorMessage;
+            emit peopleChanged();
+            return;
+        }
         m_people.clear();
         for (const auto &value : r.result.toArray()) {
             const QJsonObject one = value.toObject();

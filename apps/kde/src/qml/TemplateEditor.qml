@@ -83,7 +83,7 @@ ColumnLayout {
             // A computer that is gone stays in the list, so that the template says what it says.
             readonly property var paths: [""].concat(app.hostNames.filter(h => h !== "local"))
                 .concat(editor.values.host && app.hostNames.indexOf(editor.values.host) < 0 ? [editor.values.host] : [])
-            model: paths.map(h => h === "" ? "This computer" : h)
+            model: paths.map(h => h === "" ? "This computer" : app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h)
             onActivated: editor.set("host", paths[currentIndex])
         }
         QQC2.ComboBox {

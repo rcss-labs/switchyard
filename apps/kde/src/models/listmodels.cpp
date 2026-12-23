@@ -219,7 +219,8 @@ bool ListFilterModel::filterAcceptsRow(int row, const QModelIndex &parent) const
     const auto roles = source->roleNames();
     for (auto it = m_filters.cbegin(); it != m_filters.cend(); ++it) {
         const int role = roles.key(it.key().toUtf8(), -1);
-        if (role < 0 || index.data(role).toString() != it.value().toString()) return false;
+        if (role >= 0 && index.data(role).toString() == it.value().toString()) continue;
+        if (role < 0 || !m_exempt || !m_exempt(index.data(roles.key("itemId", -1)).toString(), it.key())) return false;
     }
     if (m_search.isEmpty()) return true;
     for (const auto &name : m_searchRoles) {
