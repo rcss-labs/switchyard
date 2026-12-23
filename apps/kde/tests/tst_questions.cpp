@@ -640,6 +640,7 @@ private slots:
         // The text could not be typed over the next dialog; it is not put into that question's field either.
         QVERIFY(t.c.phaseSentence("s2", "p2").contains("The text was not sent"));
         QCOMPARE(t.c.draftText(), QString());
+        QCOMPARE(t.c.draft("s2", "finished").text, QString("use find")); // it waits for the finished turn
     }
 
     void aQuestionThatComesAfterTheDropdownClosedDoesNotOpenIt()

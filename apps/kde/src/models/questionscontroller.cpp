@@ -314,8 +314,7 @@ void QuestionsController::awaitDialog(std::shared_ptr<Typing> typing)
     if (m_clock() >= typing->dialogDeadline) {
         m_waits.remove(id);
         ended(id, key, {ready, {}});
-        return report(QStringLiteral("The question has not appeared in the terminal yet. Nothing was sent."), id, key, typing->questionId,
-                      typing->answer);
+        return report(QStringLiteral("The question has not appeared in the terminal yet. Nothing was sent."), id, key, typing->answer);
     }
     QTimer::singleShot(50, this, [this, typing] { awaitDialog(typing); });
 }
@@ -344,7 +343,7 @@ void QuestionsController::deliver(std::shared_ptr<Typing> typing)
             ended(id, key, {QStringLiteral("terminalOnly"), QStringLiteral("Switchyard can no longer answer this one. Answer it in the terminal.")});
         } else if (!r.ok) {
             ended(id, key, {ready, {}});
-            report("The answer was not sent: " + r.errorMessage, id, key, typing->questionId, typing->answer);
+            report("The answer was not sent: " + r.errorMessage, id, key, typing->answer);
         } else if (const auto steps = stepsFromJson(r.result.toObject().value("type").toArray())) {
             typing->steps = *steps;
             typeNext(typing);
@@ -355,13 +354,12 @@ void QuestionsController::deliver(std::shared_ptr<Typing> typing)
 }
 
 /// Says so where the owner looks, and keeps what was typed.
-void QuestionsController::report(const QString &sentence, const QString &id, const QString &sentKey, const QString &questionId,
-                                 const QJsonObject &unsent)
+void QuestionsController::report(const QString &sentence, const QString &id, const QString &sentKey, const QJsonObject &unsent)
 {
     const auto a = ask(id);
     if (const QString text = unsent.value("text").toString(); !text.isEmpty()) {
-        // A finished turn's field takes the text back; another question never does.
-        const QString key = !a ? QStringLiteral("finished") : a->kind == AgentAsk::Kind::Finished || a->questionId == questionId ? a->key : sentKey;
+        // Never under another question: then it waits for the finished turn.
+        const QString key = a && a->key == sentKey ? sentKey : QStringLiteral("finished");
         AnswerDraft d = draft(id, key);
         if (d.text.isEmpty()) d.text = text;
         setDraft(d, id, key);
@@ -426,7 +424,7 @@ void QuestionsController::typed(std::shared_ptr<Typing> typing, const QString &p
 {
     if (!problem.isEmpty()) {
         ended(typing->id, typing->key, {ready, {}});
-        report(problem, typing->id, typing->key, typing->questionId, typing->answer);
+        report(problem, typing->id, typing->key, typing->answer);
         return;
     }
     m_drafts.remove({typing->id, typing->key});

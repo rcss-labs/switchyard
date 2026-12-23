@@ -128,7 +128,7 @@ private:
     AnswerControls controlsFor(const AgentAsk &ask, const Session &session) const;
     void began(const QString &id, const QString &key);
     void ended(const QString &id, const QString &key, const Phase &phase);
-    void report(const QString &sentence, const QString &id, const QString &sentKey, const QString &questionId, const QJsonObject &unsent);
+    void report(const QString &sentence, const QString &id, const QString &sentKey, const QJsonObject &unsent);
     void awaitDialog(std::shared_ptr<Typing> typing);
     void stopWaiting(const QString &id);
     void deliver(std::shared_ptr<Typing> typing);
