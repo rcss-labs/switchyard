@@ -26,6 +26,10 @@ Item {
     Component { id: infoPanel; InfoTab { agent: page.agent; onLinkRequested: page.linkRequested() } }
     Component { id: workersPanel; WorkersTab {} }
 
+    // Where the keyboard goes when the dropdown closes by itself: typing here does nothing, and Return opens nothing.
+    Item { id: keyboardRest; objectName: "keyboardRest"; activeFocusOnTab: false }
+    Connections { target: app.question; function onClosedByItself() { keyboardRest.forceActiveFocus() } }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0

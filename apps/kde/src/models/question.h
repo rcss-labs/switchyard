@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QStringList>
+#include <functional>
 #include <optional>
 
 #include "client/wire.h"
@@ -92,12 +93,14 @@ struct AnswerControls {
 
 /// Whether `text` is in the last five lines of a screen that are not empty, joined over line ends; only letters and
 /// digits count, in any case. Codex may ask for several commands at once and shows their dialogs in its own order:
-/// with a `dialogCommand`, the last command line ("$ ...") of the screen has to be that command, wrapped or not;
-/// without one, the dialog must not be a command's.
+/// the last header ("Would you like to ...") has to be a command's with a `dialogCommand` and not without one, and
+/// the last command line ("$ ...") below it has to be that command, wrapped or not, but for white space.
 bool showsDialog(const QStringList &screen, const QString &text, const QString &dialogCommand = {});
 
 /// The row of a terminal where `needle` begins, the last time it shows. A CLI wraps and indents what it prints and
 /// draws Markdown its own way, so only letters and digits are compared.
 std::optional<int> findRow(const QString &needle, const QStringList &rows);
+/// The same over `count` rows that are costly to read: blocks from the bottom, until one of them has it.
+std::optional<int> findRowFromBottom(const QString &needle, int count, const std::function<QStringList(int first, int end)> &read, int block = 2000);
 
 } // namespace sy

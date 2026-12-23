@@ -21,6 +21,15 @@ QString printable(const QString &text)
     return out;
 }
 
+QString withoutSpace(const QString &text)
+{
+    QString out;
+    out.reserve(text.size());
+    for (const QChar c : text)
+        if (!c.isSpace()) out += c;
+    return out;
+}
+
 QString lettersAndDigits(const QString &text)
 {
     QString out;
@@ -220,32 +229,36 @@ AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool can
 bool showsDialog(const QStringList &screen, const QString &text, const QString &dialogCommand)
 {
     const QString wanted = lettersAndDigits(text);
-    QString last, lastTwelve;
+    QString last;
     int lines = 0;
-    for (auto row = screen.crbegin(); row != screen.crend() && lines < 12; ++row) {
+    for (auto row = screen.crbegin(); row != screen.crend() && lines < 5; ++row) {
         if (row->trimmed().isEmpty()) continue;
-        const QString letters = lettersAndDigits(*row);
-        if (lines < 5) last.prepend(letters);
-        lastTwelve.prepend(letters);
+        last.prepend(lettersAndDigits(*row));
         ++lines;
     }
     if (wanted.isEmpty() || !last.contains(wanted)) return false;
-    // An edit or another tool: a dialog that asks about a command is another question's.
-    if (dialogCommand.isEmpty()) return !lastTwelve.contains(QLatin1String("runthefollowingcommand"));
-    const QString command = lettersAndDigits(dialogCommand);
+    // The last header says which dialog is up; a long command may have pushed it off the screen.
+    qsizetype header = screen.size() - 1;
+    while (header >= 0 && !screen[header].trimmed().startsWith(QLatin1String("Would you like to"))) --header;
+    if (header >= 0) {
+        QString question = screen[header].trimmed();
+        if (!question.endsWith(QLatin1Char('?')) && header + 1 < screen.size()) question += screen[header + 1]; // wrapped
+        if (lettersAndDigits(question).contains(QLatin1String("runthefollowingcommand")) == dialogCommand.isEmpty()) return false;
+    }
+    const QString command = withoutSpace(dialogCommand);
     if (command.isEmpty()) return true;
-    for (qsizetype i = screen.size() - 1; i >= 0; --i) {
+    for (qsizetype i = screen.size() - 1; i > header; --i) {
         const QString line = screen[i].trimmed();
         if (!line.startsWith(QLatin1String("$ "))) continue;
         // The line is no more than the command, and with what it wraps into it is all of it.
-        const QString shown = lettersAndDigits(line.mid(2));
+        const QString shown = withoutSpace(line.mid(2));
         if (!command.startsWith(shown)) return false;
         const QString start = command.left(120);
         QString joined = shown;
-        for (qsizetype below = i + 1; below < screen.size() && joined.size() < start.size(); ++below) joined += lettersAndDigits(screen[below]);
+        for (qsizetype below = i + 1; below < screen.size() && joined.size() < start.size(); ++below) joined += withoutSpace(screen[below]);
         return joined.startsWith(start);
     }
-    return true;
+    return header < 0;
 }
 
 std::optional<int> findRow(const QString &needle, const QStringList &rows)
@@ -264,6 +277,17 @@ std::optional<int> findRow(const QString &needle, const QStringList &rows)
         if (length != wanted.size() && (length < 12 || length >= wanted.size())) continue;
         const qsizetype at = all.lastIndexOf(wanted.left(length));
         if (at >= 0) return int(std::upper_bound(ends.cbegin(), ends.cend(), at) - ends.cbegin());
+    }
+    return std::nullopt;
+}
+
+std::optional<int> findRowFromBottom(const QString &needle, int count, const std::function<QStringList(int first, int end)> &read, int block)
+{
+    if (lettersAndDigits(needle).size() < 4) return std::nullopt;
+    constexpr int overlap = 50; // what begins in one block may end in the next
+    for (int end = count; end > 0; end -= block) {
+        const int first = std::max(0, end - block);
+        if (const auto row = findRow(needle, read(first, std::min(count, end + overlap)))) return first + *row;
     }
     return std::nullopt;
 }

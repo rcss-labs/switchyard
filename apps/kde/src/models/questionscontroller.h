@@ -55,6 +55,8 @@ public:
     void setAnswerLimit(int ms) { m_answerLimit = ms; }
     /// The session is gone: what was typed for it goes too.
     void forget(const QString &id);
+    /// The list of agents was read anew: what belongs to any other is forgotten.
+    void keepOnly(const QSet<QString> &ids);
     /// Enter follows pasted text after this: a CLI may take an Enter that comes at once for a part of the paste.
     void setEnterDelay(int ms) { m_enterDelay = ms; }
 
@@ -73,6 +75,9 @@ public:
 
     bool supported() const { return m_supported; }
     bool open() const { return m_open; }
+    /// Whether the owner closed the dropdown (or answered the last of it); false when it went by itself, and what
+    /// they type must then not move on to the terminal.
+    bool closedByOwner() const { return m_closedByOwner; }
     QVariantMap bar() const;
     QVariantMap card() const { return m_card; }
     QVariantMap controls() const;
@@ -112,6 +117,8 @@ signals:
     void changed();
     void cardChanged();
     void openChanged();
+    /// The dropdown went without the owner's doing: the keyboard needs a place where typing does nothing.
+    void closedByItself();
     /// Something was not delivered, or was too late. `onScreen` says whether its agent is the one looked at.
     void failed(const QString &id, const QString &sentence, bool onScreen);
 
@@ -128,7 +135,7 @@ private:
         QString dialog, command; // to be seen on the screen before anything is sent
         qint64 deadline = 0, dialogDeadline = 0;
     };
-    void setOpen(bool open);
+    void setOpen(bool open, bool byOwner = true);
     void refresh();
     bool isStale(const QString &clicked) const;
     void dropDrafts(const QString &id);
@@ -148,14 +155,14 @@ private:
     SessionLookup m_session;
     AnswerTerminals *m_terminals = nullptr;
     int m_promptLimit = 5000, m_enterDelay = 120, m_answerLimit = 30000, m_revision = 0;
-    bool m_supported = false, m_open = false;
+    bool m_supported = false, m_open = false, m_closedByOwner = true;
     std::function<qint64()> m_clock;
     QTimer m_settle; // runs while the next question takes no answer yet
     QString m_agent;
     QVariantMap m_card;
     QHash<Place, AnswerDraft> m_drafts;
     QHash<Place, Phase> m_phases;
-    QSet<QString> m_busy, m_reported;
+    QSet<QString> m_busy, m_reported, m_withdrawn; // withdrawn: the question went while its answer was on the way
     QHash<QString, QString> m_failures, m_keys;
     QHash<QString, std::shared_ptr<Typing>> m_waits; // answers that wait for their dialog, by agent
 };

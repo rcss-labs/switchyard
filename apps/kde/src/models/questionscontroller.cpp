@@ -10,6 +10,7 @@ namespace sy {
 namespace {
 const QString ready = QStringLiteral("ready");
 const QString kAnswer = QStringLiteral("sessions.answer");
+const QString kUnknown = QStringLiteral("It is not known whether the answer arrived.");
 constexpr qint64 kDialogLimit = 15000;
 QString kindName(AgentAsk::Kind kind)
 {
@@ -56,12 +57,14 @@ void QuestionsController::refresh()
     emit changed();
 }
 
-void QuestionsController::setOpen(bool open)
+void QuestionsController::setOpen(bool open, bool byOwner)
 {
     if (open == m_open) return;
     m_open = open;
+    m_closedByOwner = byOwner;
     m_settle.stop();
     emit openChanged();
+    if (!open && !byOwner) emit closedByItself();
 }
 
 void QuestionsController::setAgent(const QString &id)
@@ -82,16 +85,20 @@ void QuestionsController::sessionChanged(const Session &session)
     m_keys.insert(session.id, key);
     if (changedQuestion) {
         stopWaiting(session.id);
+        // Should Core ask it again under the same id, nothing that was said about it before counts.
+        m_reported.remove(before);
+        if (m_busy.contains(session.id)) m_withdrawn.insert(session.id);
         // Answered from the dropdown, and the next question is there with it: it takes the old one's place.
         const QString was = m_phases.value({session.id, before}).name; // empty for one that still waited
-        const bool follows = (was == QLatin1String("sending") || was == QLatin1String("sent")) && a && !a->questionId.isEmpty();
+        const bool answeredHere = was == QLatin1String("sending") || was == QLatin1String("sent");
+        const bool follows = answeredHere && a && !a->questionId.isEmpty();
         // What was sent or refused belongs to the old question.
         m_phases.removeIf([&](auto it) { return it.key().first == session.id && it.value().name != QLatin1String("sending"); });
         // Not `close`: a failure that the owner has not seen stays. One in the open dropdown was seen.
         if (session.id == m_agent && m_open) {
             m_failures.remove(session.id);
             if (follows) m_settle.start(); // a double click must not answer it
-            else setOpen(false);
+            else setOpen(false, answeredHere);
         }
     }
     if (hasEnded(session)) dropDrafts(session.id);
@@ -111,7 +118,10 @@ QVariantMap QuestionsController::bar() const
 {
     const auto a = ask(m_agent);
     if (!a) return {{"visible", false}};
-    return {{"visible", true}, {"title", a->title}, {"place", a->place}, {"finished", a->kind == AgentAsk::Kind::Finished}};
+    QString title = a->title;
+    if (const QString failure = m_failures.value(m_agent); !m_open && !failure.isEmpty())
+        title = failure.endsWith(kUnknown) ? kUnknown.left(kUnknown.size() - 1) : QStringLiteral("The answer was not sent");
+    return {{"visible", true}, {"title", title}, {"place", a->place}, {"finished", a->kind == AgentAsk::Kind::Finished}};
 }
 
 QString QuestionsController::phase(const QString &id, const QString &key) const
@@ -171,10 +181,20 @@ void QuestionsController::forget(const QString &id)
 {
     stopWaiting(id);
     dropDrafts(id);
+    m_reported.remove(m_keys.value(id));
     m_phases.removeIf([&](auto it) { return it.key().first == id; });
     m_failures.remove(id);
     m_keys.remove(id);
     m_busy.remove(id);
+}
+
+void QuestionsController::keepOnly(const QSet<QString> &ids)
+{
+    QSet<QString> known(m_keys.keyBegin(), m_keys.keyEnd());
+    for (auto it = m_drafts.keyBegin(); it != m_drafts.keyEnd(); ++it) known.insert(it->first);
+    known.unite(QSet<QString>(m_failures.keyBegin(), m_failures.keyEnd()));
+    for (const QString &id : std::as_const(known))
+        if (!ids.contains(id)) forget(id);
 }
 
 void QuestionsController::dropDrafts(const QString &id)
@@ -288,6 +308,7 @@ void QuestionsController::showInTerminal()
 void QuestionsController::began(const QString &id, const QString &key)
 {
     m_busy.insert(id);
+    m_withdrawn.remove(id);
     m_failures.remove(id);
     m_phases.insert({id, key}, {QStringLiteral("sending"), {}});
     refresh();
@@ -364,7 +385,7 @@ void QuestionsController::deliver(std::shared_ptr<Typing> typing)
     const QJsonObject params{{"id", id}, {"question_id", question}, {"answer", typing->answer}};
     auto unknown = [this, typing](const QString &why) {
         ended(typing->id, typing->key, {ready, {}});
-        report(why + " It is not known whether the answer arrived.", typing->id, typing->key, typing->answer);
+        report(why + ' ' + kUnknown, typing->id, typing->key, typing->answer);
     };
     // One of the two counts: the reply, or the time that ran out.
     auto *limit = new QTimer(this);
@@ -385,7 +406,7 @@ void QuestionsController::deliver(std::shared_ptr<Typing> typing)
             unknown(QStringLiteral("The connection to Switchyard Core was lost."));
         } else if (!r.ok && r.errorCode == error_code::QuestionGone) {
             ended(id, key, {ready, {}});
-            if (m_agent == id) close();
+            if (m_agent == id) setOpen(false, false);
             const QString sentence = QStringLiteral("That question was already answered. Nothing was sent.");
             m_failures.insert(id, sentence);
             refresh();
@@ -417,8 +438,8 @@ void QuestionsController::report(const QString &sentence, const QString &id, con
         setDraft(d, id, key);
     }
     m_failures.insert(id, sentence);
+    // A dropdown the owner closed stays closed; the bar says it.
     const bool onScreen = m_agent == id;
-    if (a && onScreen) setOpen(true);
     refresh();
     emit failed(id, sentence, onScreen);
 }
@@ -460,9 +481,9 @@ void QuestionsController::typeNext(std::shared_ptr<Typing> typing)
             m_terminals->type(typing->id, pasteInput(step.value));
             break;
         case TerminalStep::Type::WaitForPrompt:
-            if (!typing->deadline) typing->deadline = QDateTime::currentMSecsSinceEpoch() + m_promptLimit;
+            if (!typing->deadline) typing->deadline = m_clock() + m_promptLimit;
             if (atPrompt(typing->id)) break;
-            if (QDateTime::currentMSecsSinceEpoch() >= typing->deadline)
+            if (m_clock() >= typing->deadline)
                 return typed(typing, what + " was not sent. The agent did not come back to its prompt.");
             QTimer::singleShot(50, this, [this, typing] { typeNext(typing); });
             return;
@@ -482,7 +503,7 @@ void QuestionsController::typed(std::shared_ptr<Typing> typing, const QString &p
     m_drafts.remove({typing->id, typing->key});
     // A finished turn has no question that would go away.
     const auto a = ask(typing->id);
-    const bool over = typing->questionId.isEmpty() || !a || a->key != typing->key;
+    const bool over = m_withdrawn.remove(typing->id) || typing->questionId.isEmpty() || !a || a->key != typing->key;
     ended(typing->id, typing->key, {over ? ready : QStringLiteral("sent"), {}});
 }
 
@@ -495,7 +516,9 @@ void QuestionsController::ownerAnsweredInTerminal(const QString &id)
     if (!q.dialog.isEmpty() && !(m_terminals && showsDialog(m_terminals->screen(id), q.dialog, q.dialogCommand))) return;
     if ((q.kind != QLatin1String("permission") && q.kind != QLatin1String("plan")) || m_reported.contains(q.id)) return;
     m_reported.insert(q.id);
-    m_rpc(kAnswer, {{"id", id}, {"question_id", q.id}, {"answer", answer::inTerminal()}}, [](const RpcResult &) {});
+    // Not told, so the owner's next key tells it again.
+    m_rpc(kAnswer, {{"id", id}, {"question_id", q.id}, {"answer", answer::inTerminal()}},
+          [this, question = q.id](const RpcResult &r) { if (!r.ok) m_reported.remove(question); });
 }
 
 } // namespace sy

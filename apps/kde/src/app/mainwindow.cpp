@@ -282,9 +282,11 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
 {
     ++m_shownNotifications;
     auto *n = new KNotification(QStringLiteral("agent-event"), KNotification::CloseOnTimeout);
+    m_lastNotification = n;
     n->setComponentName(QStringLiteral("switchyard"));
-    n->setTitle(title);
-    n->setText(body);
+    // Plasma reads markup, and these are an agent's words.
+    n->setTitle(title.toHtmlEscaped());
+    n->setText(body.toHtmlEscaped());
     n->setIconName(QStringLiteral("com.rcsslabs.switchyard"));
     n->setUrgency(kind == QLatin1String("waiting_on_you") ? KNotification::HighUrgency : KNotification::DefaultUrgency);
     if (!sessionId.isEmpty()) {

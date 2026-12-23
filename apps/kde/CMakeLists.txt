@@ -35,7 +35,7 @@ set(CMAKE_AUTOMOC ON)
 
 find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Core Network Gui Widgets Qml Quick QuickWidgets QuickControls2 DBus)
 if(BUILD_TESTING)
-    find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Test)
+    find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Test QuickTest)
 endif()
 find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS CoreAddons I18n Notifications StatusNotifierItem Parts Kirigami ColorScheme)
 

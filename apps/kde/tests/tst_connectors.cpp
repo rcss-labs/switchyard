@@ -513,6 +513,8 @@ private Q_SLOTS:
     {
         Core core;
         core.daemon.connectMethod = false;
+        core.daemon.settings.jiraJql = "project = DO";
+        core.daemon.settings.pollIntervalSeconds = 600;
         QVERIFY(core.start());
         QCOMPARE(core.words("jira"), "Not connected");
         core.fill("jira");
@@ -524,6 +526,9 @@ private Q_SLOTS:
         QCOMPARE(core.daemon.settings.jiraBaseUrl, "https://acme.atlassian.net");
         QCOMPARE(core.daemon.settings.jiraEmail, "sam@acme.example");
         QVERIFY(core.daemon.settings.enabledSources.contains(sy::SourceKind::Jira));
+        // Such a Core may store what it is sent as the whole of the settings.
+        QCOMPARE(core.daemon.settings.jiraJql, "project = DO");
+        QCOMPARE(core.daemon.settings.pollIntervalSeconds, 600u);
         QCOMPARE(core.words("jira"), "Saved, not checked");
         core.c.open("jira");
         QCOMPARE(core.c.submitTitle(), "Save");

@@ -609,7 +609,8 @@ void FakeDaemon::install()
             if (brokenPrograms.contains(path))
                 return FakeReply::error(error_code::InvalidParams, QString("%1 is not an executable file").arg(path));
         }
-        QJsonObject merged = settings.toJson(); // what is not sent stays as it is stored
+        // What is not sent stays as it is stored; a Core without connectors.connect stores the object whole (0.1.2 did).
+        QJsonObject merged = connectMethod ? settings.toJson() : QJsonObject();
         for (auto it = incoming.begin(); it != incoming.end(); ++it) merged.insert(it.key(), it.value());
         const auto before = settings;
         settings = Settings::fromJson(merged);

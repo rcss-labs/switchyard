@@ -52,8 +52,8 @@ Rectangle {
         leftPadding: Kirigami.Units.largeSpacing
         rightPadding: Kirigami.Units.largeSpacing
         readonly property string verb: app.question.open ? "Hide" : banner.bar.finished ? "Reply" : "Answer"
-        text: banner.bar.title || ""
-        Accessible.name: text + (banner.bar.place ? ", " + banner.bar.place : "") + (banner.clickable ? ". " + verb : "")
+        readonly property string title: banner.bar.title || "" // not `text`: "&" there makes an Alt shortcut
+        Accessible.name: title + (banner.bar.place ? ", " + banner.bar.place : "") + (banner.clickable ? ". " + verb : "")
         onClicked: app.question.toggle()
         HoverHandler { id: askHover; cursorShape: banner.clickable ? Qt.PointingHandCursor : Qt.ArrowCursor }
         background: Rectangle {
@@ -76,7 +76,7 @@ Rectangle {
                 objectName: "askTitle"
                 Layout.fillWidth: true
                 textFormat: Text.PlainText
-                text: askButton.text
+                text: askButton.title
                 color: banner.ink
                 font.bold: true
                 elide: Text.ElideRight

@@ -55,6 +55,7 @@ private:
     AppController *m_controller;
     TerminalHost *m_host;
     QRect m_rect;
+    bool m_holding = false;
     bool m_visible = false;
     int m_covered = 0, m_coveredTop = 0;
     QSet<QString> m_attaching;

@@ -748,7 +748,7 @@ private slots:
         QTest::newRow("another") << QStringList{"  $ rm -r build"} << "ls -la" << false;
         QTest::newRow("cut short") << QStringList{"  $ aws s3 sync ./build/site s3://acme-st\u2026"} << "aws s3 sync ./build/site s3://acme-static.example.com --delete" << false;
         const QString longer = "echo " + QString("abcdefghij").repeated(20);
-        QTest::newRow("cut after 120") << QStringList{"  $ " + longer.left(150) + "\u2026"} << longer << true;
+        QTest::newRow("its first 120 characters") << QStringList{"  $ " + longer.left(90), "    " + longer.mid(90, 50)} << longer << true;
         QTest::newRow("longer on the screen") << QStringList{"  $ rm -rf build/cache"} << "rm -rf build" << false;
         QTest::newRow("shorter on the screen") << QStringList{"  $ rm -rf build"} << "rm -rf build/cache" << false;
         QTest::newRow("its own only further up") << QStringList{"  $ ls -la", "  total 0", "  $ rm -r build"} << "ls -la" << false;
@@ -756,7 +756,10 @@ private slots:
         QTest::newRow("several lines") << QStringList{"  $ set -e", "    make clean", "    make"} << "set -e" << true;
         QTest::newRow("several lines of another") << QStringList{"  $ set -x", "    make"} << "set -e" << false;
         QTest::newRow("one of two") << QStringList{"  $ cat notes", "  $ ls -la"} << "ls -la" << true;
-        QTest::newRow("no command line") << QStringList{"  envs/dev/eks.tf (+2 -1)"} << "ls -la" << true;
+        QTest::newRow("no command line") << QStringList{"  envs/dev/eks.tf (+2 -1)"} << "ls -la" << false;
+        QTest::newRow("another directory") << QStringList{"  $ ./tmp/clean"} << "/tmp/clean" << false;
+        QTest::newRow("its own directory") << QStringList{"  $ ./tmp/clean"} << "./tmp/clean" << true;
+        QTest::newRow("another flag sign") << QStringList{"  $ ls -la"} << "ls +la" << false;
         QTest::newRow("an edit while a command's dialog is up") << QStringList{"  $ rm -r build"} << "" << false;
         QTest::newRow("a command without words") << QStringList{"  $ :"} << "ls -la" << false;
     }
@@ -774,15 +777,22 @@ private slots:
                 "  envs/dev/eks.tf (+2 -1)", "", "  Press enter to confirm or esc to cancel"};
     }
 
-    void anOldCommandDialogFarUpDoesNotHoldAnEditBack()
+    void theHeaderSaysWhichDialogIsUp()
     {
-        QStringList screen{"  Would you like to run the following command?"};
-        for (int i = 0; i < 11; ++i) screen << QString("  line %1").arg(i) << "";
-        screen << "  Press enter to confirm or esc to cancel";
-        QVERIFY(showsDialog(screen, "esc to cancel"));
-        screen.removeAt(1);
-        screen.removeAt(1);
-        QVERIFY(!showsDialog(screen, "esc to cancel"));
+        const QString edit = "  Would you like to make the following edits?", run = "  Would you like to run the following command?";
+        const QString confirm = "  Press enter to confirm or esc to cancel";
+        // A command's question while an edit's dialog is up, also with the same command further up.
+        QVERIFY(!showsDialog({run, "  $ ls -la", "  done", edit, "  a.tf (+1 -1)", confirm}, "esc to cancel", "ls -la"));
+        QVERIFY(!showsDialog({"  $ ls -la", edit, "  a.tf (+1 -1)", confirm}, "esc to cancel", "ls -la"));
+        // An older line of the same command above the header of another one.
+        QVERIFY(!showsDialog({"  $ ls -la", run, "  Reason: look around", confirm}, "esc to cancel", "ls -la"));
+        // An edit's question while a command's dialog is up, and the other way round after an old command.
+        QVERIFY(!showsDialog({edit, "  a.tf", run, "  $ ls -la", confirm}, "esc to cancel", ""));
+        QVERIFY(showsDialog({run, "  $ ls -la", "  done", edit, "  a.tf (+1 -1)", confirm}, "esc to cancel", ""));
+        // A long command pushed the header and its "$ " line off the screen.
+        QVERIFY(showsDialog({"    --include=build --delete", "    --exclude=cache", confirm}, "esc to cancel", "aws s3 sync . s3://acme"));
+        // A header that a narrow terminal wrapped.
+        QVERIFY(showsDialog({"  Would you like to run the following", "  command?", "  $ ls -la", confirm}, "esc to cancel", "ls -la"));
     }
 
     /// Its detail is a path, and Core names no command for it.
@@ -865,6 +875,114 @@ private slots:
             QCOMPARE(t.c.phaseSentence("s1", "p1"),
                      QString("The connection to Switchyard Core was lost. It is not known whether the answer arrived."));
         }
+    }
+
+    /// Core took an answer, could not hand it out and asks again under the same id.
+    void aQuestionThatComesBackCanBeAnsweredAgain()
+    {
+        {
+            Setup t;
+            t.c.setEnterDelay(300);
+            t.core.ask("s1", message());
+            t.open("s1");
+            t.c.setText("apply it");
+            t.c.send();
+            QVERIFY(t.c.busy("s1"));
+            t.core.ask("s1", message()); // back before the typing has ended
+            QTRY_VERIFY(!t.c.busy("s1"));
+            QCOMPARE(t.c.phase("s1", "m1"), QString("ready"));
+        }
+        {
+            Setup t;
+            t.core.ask("s1", permission("p1"));
+            t.c.ownerAnsweredInTerminal("s1");
+            t.core.ask("s1", permission("p1"));
+            t.c.ownerAnsweredInTerminal("s1");
+            QCOMPARE(t.core.answers.size(), 2);
+        }
+    }
+
+    /// The dropdown the owner closed stays closed: the bar says that something was not sent.
+    void aFailureDoesNotOpenTheDropdownAgain()
+    {
+        Setup t;
+        t.core.ask("s1", message());
+        t.open("s1");
+        t.c.setText("apply it");
+        t.core.silent = true;
+        t.c.send();
+        t.c.close();
+        t.core.silent = false;
+        RpcResult refused;
+        refused.errorCode = error_code::Internal;
+        refused.errorMessage = "boom";
+        t.core.held.takeFirst()(refused);
+        QVERIFY(!t.c.open());
+        QCOMPARE(t.c.bar().value("title").toString(), QString("The answer was not sent"));
+        t.c.toggle();
+        QCOMPARE(t.c.controls().value("note").toString(), QString("The answer was not sent: boom"));
+        QCOMPARE(t.c.draftText(), QString("apply it"));
+        t.c.close();
+        QCOMPARE(t.c.bar().value("title").toString(), QString("Should I apply it?"));
+    }
+
+    void aFailedReportOfAKeyInTheTerminalIsTriedAgain()
+    {
+        Setup t;
+        t.core.ask("s1", permission("p1"));
+        t.core.failure = {error_code::Internal, "boom"};
+        t.c.ownerAnsweredInTerminal("s1");
+        t.c.ownerAnsweredInTerminal("s1");
+        QCOMPARE(t.core.answers.size(), 1);
+    }
+
+    void whatBelongsToASessionThatIsGoneIsForgotten()
+    {
+        Setup t;
+        for (const QString id : {"s1", "s2"}) {
+            t.core.ask(id, message());
+            t.open(id);
+            t.c.setText("half");
+        }
+        t.c.keepOnly({"s2"}); // the list after a reconnect
+        QVERIFY(t.c.draft("s1", "m1").isEmpty());
+        QVERIFY(!t.c.draft("s2", "m1").isEmpty());
+    }
+
+    void theWaitForThePromptIsOnTheSameClock()
+    {
+        Setup t;
+        qint64 now = 1000;
+        t.c.setClock([&] { return now; });
+        t.c.setPromptLimit(60000);
+        t.core.holdsPrompt = true;
+        t.core.ask("s1", permission("p1"), {permission("p2")});
+        t.open("s1");
+        t.c.setText("use find");
+        t.c.send();
+        QTest::qWait(150);
+        QVERIFY(t.c.busy("s1"));
+        now += 61000;
+        QTRY_VERIFY_WITH_TIMEOUT(!t.c.busy("s1"), 2000);
+    }
+
+    void theAskedPlaceIsReadFromTheBottom()
+    {
+        QStringList rows;
+        for (int i = 0; i < 10000; ++i) rows << QString("line %1 of the output").arg(i);
+        rows[9700] = "Should I apply it to the dev account?";
+        rows[30] = "Which region should it be in?";
+        rows[7999] = "Is the name of the";
+        rows[8000] = "cluster right?";
+        QList<QPair<int, int>> read;
+        auto range = [&](int first, int end) { read << qMakePair(first, end); return rows.mid(first, end - first); };
+        QCOMPARE(findRowFromBottom("Should I apply it to the dev account?", int(rows.size()), range, 1000), std::optional<int>(9700));
+        QCOMPARE(read.size(), 1);
+        QCOMPARE(read[0], qMakePair(9000, 10000));
+        QCOMPARE(findRowFromBottom("Is the name of the cluster right?", int(rows.size()), range, 1000), std::optional<int>(7999));
+        QCOMPARE(findRowFromBottom("Which region should it be in?", int(rows.size()), range, 1000), std::optional<int>(30));
+        QCOMPARE(findRowFromBottom("nothing that was ever printed here", int(rows.size()), range, 1000), std::optional<int>());
+        QCOMPARE(findRowFromBottom("abc", int(rows.size()), range, 1000), std::optional<int>());
     }
 
     void theDraftsOfAnEndedSessionAreDropped()

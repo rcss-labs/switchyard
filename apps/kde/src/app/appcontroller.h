@@ -329,6 +329,7 @@ private:
     void probeRemoveSupport();
     QVariantMap agentMap(const sy::Session &session) const;
     void loadSettings();
+    void applySettings(const QJsonObject &stored);
     void setLoadError(const QString &area, const QString &message);
     static QJsonObject objectFromVariant(const QVariantMap &map);
 

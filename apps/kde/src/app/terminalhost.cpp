@@ -215,8 +215,8 @@ quint64 TerminalHost::typable(const QString &agentId) const
 }
 
 namespace {
-/// The rows from the `first` on, the scrollback counted; the screen begins at the scroll bar's maximum.
-QStringList readRows(QWidget *view, const QScrollBar *bar, int first)
+/// The rows from `first` to before `end`, the scrollback counted; the screen begins at the scroll bar's maximum.
+QStringList readRows(QWidget *view, const QScrollBar *bar, int first, int end)
 {
     // Konsole's view offers its text to screen readers, the scrollback included, by line and column.
     auto *accessible = view ? QAccessible::queryAccessibleInterface(view) : nullptr;
@@ -225,7 +225,7 @@ QStringList readRows(QWidget *view, const QScrollBar *bar, int first)
     const int columns = text->characterCount() / bar->pageStep();
     if (columns <= 0) return {};
     QStringList out;
-    const int count = bar->maximum() + bar->pageStep();
+    const int count = std::min(end, bar->maximum() + bar->pageStep());
     out.reserve(count - first);
     for (int row = first; row < count; ++row) out << text->text(row * columns, (row + 1) * columns - 1);
     return out;
@@ -234,13 +234,13 @@ QStringList readRows(QWidget *view, const QScrollBar *bar, int first)
 
 QStringList TerminalHost::rows(const QString &agentId) const
 {
-    return readRows(display(agentId), scrollBar(agentId), 0);
+    return readRows(display(agentId), scrollBar(agentId), 0, INT_MAX);
 }
 
 QStringList TerminalHost::screen(const QString &agentId) const
 {
     const QScrollBar *bar = scrollBar(agentId);
-    return bar ? readRows(display(agentId), bar, bar->maximum()) : QStringList();
+    return bar ? readRows(display(agentId), bar, bar->maximum(), INT_MAX) : QStringList();
 }
 
 void TerminalHost::showAsked(const QString &agentId, const QString &needle)
@@ -250,6 +250,9 @@ void TerminalHost::showAsked(const QString &agentId, const QString &needle)
     if (!bar) return;
     // A dialog is at the bottom; a question in a message is where its words are, with a line above it.
     std::optional<int> row;
-    if (!needle.isEmpty()) row = sy::findRow(needle, rows(agentId));
+    // From the bottom: a long scrollback is read only as far up as the question is.
+    if (!needle.isEmpty())
+        row = sy::findRowFromBottom(needle, bar->maximum() + bar->pageStep(),
+                                    [this, &agentId, bar](int first, int end) { return readRows(display(agentId), bar, first, end); });
     bar->setValue(row ? qMax(0, *row - 1) : bar->maximum());
 }

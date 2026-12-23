@@ -6,30 +6,36 @@ import org.kde.kirigami as Kirigami
 SettingsPane {
     id: pane
     title: "General"
-    function load() {
-        poll.value = app.settings.poll_interval_seconds || 120
-        agent.currentIndex = Math.max(0, ["claude", "codex"].indexOf(app.settings.default_agent || "claude"))
-        remoteControl.checked = app.settings.remote_control !== false
-        scratch.text = app.settings.scratch_root || ""
-        graduate.text = app.settings.graduate_root || ""
-        checkUpdates.checked = app.settings.check_for_updates !== false
-        suggestWorkspace.checked = app.settings.suggest_workspace !== false
+    function fill(settings) {
+        poll.value = settings.poll_interval_seconds || 120
+        agent.currentIndex = Math.max(0, ["claude", "codex"].indexOf(settings.default_agent || "claude"))
+        remoteControl.checked = settings.remote_control !== false
+        scratch.text = settings.scratch_root || ""
+        graduate.text = settings.graduate_root || ""
+        checkUpdates.checked = settings.check_for_updates !== false
+        suggestWorkspace.checked = settings.suggest_workspace !== false
     }
+    // A Core without remote_control is not given one: saving keeps every field Core sent.
+    function collect() {
+        return Object.assign({
+            poll_interval_seconds: poll.value, default_agent: agent.currentIndex === 1 ? "codex" : "claude",
+            scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked, suggest_workspace: suggestWorkspace.checked },
+            app.settings.remote_control !== undefined ? { remote_control: remoteControl.checked } : {})
+    }
+    function load() { keepingEdits(fill, collect) }
     // Kept apart from load(): configChanged fires for unrelated loads and must not wipe a path being typed.
+    property var programs: ({ claude_path: "", codex_path: "" })
     function loadPrograms() {
-        claudeProgram.text = app.settings.claude_path || ""
-        codexProgram.text = app.settings.codex_path || ""
+        const stored = { claude_path: app.settings.claude_path || "", codex_path: app.settings.codex_path || "" }
+        if (claudeProgram.text === programs.claude_path) claudeProgram.text = stored.claude_path
+        if (codexProgram.text === programs.codex_path) codexProgram.text = stored.codex_path
+        programs = stored
     }
     // The first lookup can take seconds, so ask when the pane is shown, not at start-up.
     onVisibleChanged: if (visible) app.refreshPrograms()
     Component.onCompleted: { load(); loadPrograms(); if (visible) app.refreshPrograms() }
     Connections { target: app; function onSettingsChanged() { pane.loadPrograms(); pane.load() } function onConfigChanged() { pane.load() } }
-    // A Core without the setting is not given one: saving keeps every field Core sent, and adds this one only when there is a row for it.
-    onSaveRequested: saveSettings(Object.assign({
-        poll_interval_seconds: poll.value, default_agent: agent.currentIndex === 1 ? "codex" : "claude",
-        scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked, suggest_workspace: suggestWorkspace.checked,
-        claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() },
-        remoteControl.visible ? { remote_control: remoteControl.checked } : {}))
+    onSaveRequested: saveSettings(Object.assign(collect(), { claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() }))
 
     // Two columns when there is room, one when there is not.
     GridLayout {
@@ -83,7 +89,7 @@ SettingsPane {
                 Layout.fillWidth: true
                 Kirigami.FormLayout {
                     Layout.fillWidth: true
-        QQC2.SpinBox { id: poll; Kirigami.FormData.label: "Check sources every (seconds):"; from: 30; to: 3600; stepSize: 30; editable: true }
+        QQC2.SpinBox { id: poll; objectName: "settingPoll"; Kirigami.FormData.label: "Check sources every (seconds):"; from: 30; to: 3600; stepSize: 30; editable: true }
         QQC2.ComboBox { id: agent; Kirigami.FormData.label: "Default agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
         QQC2.CheckBox {
             id: remoteControl
@@ -107,7 +113,7 @@ SettingsPane {
             opacity: 0.8
             text: "Sends the ticket's text and the names, origins and short descriptions of your repositories to Claude Code or Codex"
         }
-        QQC2.TextField { id: scratch; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
+        QQC2.TextField { id: scratch; objectName: "scratchFolders"; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }
                 }
             }

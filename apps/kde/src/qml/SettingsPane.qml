@@ -16,6 +16,17 @@ ColumnLayout {
     default property alias content: body.data
     signal saveRequested()
 
+    /// What `collect` read from the fields when they were last filled.
+    property var shownAs: null
+    /// Fills the fields from the settings with `fill`; what the owner changed and has not saved stays.
+    function keepingEdits(fill, collect) {
+        const mine = shownAs ? collect() : null
+        fill(app.settings)
+        const stored = collect()
+        if (mine) fill(app.rebasedSettings(mine, shownAs, stored))
+        shownAs = stored
+    }
+
     function report(ok, text) { saving = false; failed = !ok; message = text }
     function saveSettings(patch, done) {
         saving = true

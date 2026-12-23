@@ -1,5 +1,7 @@
 #pragma once
 
+#include <KNotification>
+#include <QPointer>
 #include <KStatusNotifierItem>
 #include <QMainWindow>
 #include <QQuickWidget>
@@ -27,6 +29,8 @@ public:
     /// The tray menu, for the tests.
     QMenu *trayMenu() const { return m_trayMenu; }
     int shownNotifications() const { return m_shownNotifications; }
+    /// The last one, while it is there.
+    KNotification *lastNotification() const { return m_lastNotification; }
     void showAgent(const QString &id, const QString &tab);
     /// Brings the window back from the tray and in front: what activating a notification or the tray entry does.
     void showMainWindow();
@@ -77,6 +81,7 @@ private:
     int m_slotCovered = 0, m_slotCoveredTop = 0;
     bool m_pressedOnTerminal = false;
     int m_shownNotifications = 0;
+    QPointer<KNotification> m_lastNotification;
     bool m_quitting = false;
     bool m_relaunchStopped = false;
     Launcher m_launcher;
