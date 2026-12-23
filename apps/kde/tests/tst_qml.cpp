@@ -20,6 +20,7 @@
 #include <QTemporaryDir>
 #include <QTextDocument>
 #include <QClipboard>
+#include <QtQuickTest/quicktest.h>
 #include <QtTest>
 
 #include "app/appcontroller.h"
@@ -141,6 +142,8 @@ static void click(Harness &s, const QString &name)
 {
     auto *item = s.itemNamed(name);
     QVERIFY2(item && item->isVisible(), qPrintable(name + " is not on screen"));
+    // An item is visible before the layouts have given it its place: a click would go where it is not yet.
+    QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
     QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(item).center());
     s.settle(400);
 }
@@ -3087,6 +3090,7 @@ private slots:
         QTRY_COMPARE(::textOf(s, "askPlace"), QString("2 of 3"));
         QVERIFY(shown(s, "questionDropdown"));
         QCOMPARE(::textOf(s, "answerField"), QString());
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
         // The second of a double click, and a press that is held until the question takes answers.
         QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(s.itemNamed("answer_0")).center());
         QTest::mousePress(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(s.itemNamed("answer_0")).center());
@@ -3104,6 +3108,36 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    /// Click, then the next question is drawn, then the click is handled: the button was pressed for the one before.
+    void aButtonAnswersTheQuestionItWasPressedFor()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        Question first = messageQuestion(), second = messageQuestion();
+        second.id = "m2";
+        first.count = second.count = 2;
+        second.position = 2;
+        s.daemon.ask("s3", first, {second});
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        QTest::keyClick(s.window->quickWidget(), 'a');
+        QQuickItem *send = s.itemNamed("answerSend");
+        QTRY_VERIFY(send->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(send, "pressed"));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        QTRY_COMPARE(::textOf(s, "askPlace"), QString("2 of 2"));
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus()); // the next one takes an answer
+        QTest::keyClick(s.window->quickWidget(), 'b');
+        QCOMPARE(s.itemNamed("answerSend"), send);
+        QTRY_VERIFY(send->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(send, "clicked"));
+        s.settle(200);
+        QCOMPARE(s.daemon.answers.size(), 1);
+        QCOMPARE(::textOf(s, "answerField"), QString("b"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void whatIsTypedInTheDropdownReachesTheTerminalAsOnePaste()
     {
         Harness s;
@@ -3114,6 +3148,7 @@ private slots:
         QTRY_VERIFY(shown(s, "askBar"));
         click(s, "askBar");
         QWidget *scene = s.window->quickWidget();
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
         for (const char c : QByteArray("use find")) QTest::keyClick(scene, c);
         QTest::keyClick(scene, Qt::Key_Return, Qt::ShiftModifier); // a new line, not "send"
         for (const char c : QByteArray("instead")) QTest::keyClick(scene, c);
