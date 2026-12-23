@@ -2,6 +2,7 @@
 
 mod common;
 use common::direct::{rig, Rig};
+use common::Client;
 use serde_json::{json, Value};
 use std::time::Duration;
 
@@ -86,4 +87,38 @@ async fn a_broken_index_is_made_anew_by_rebuild() {
     assert_eq!(code, -32603);
     rig.ok("search.rebuild", Value::Null).await;
     hit(&mut rig).await;
+}
+
+/// An app searches again when it hears that the index changed, and every search wakes a look over
+/// the files: a slow look that found nothing new must not be told, or the two never end.
+#[tokio::test]
+async fn a_slow_look_that_changed_nothing_is_not_announced() {
+    let mut rig = rig().await;
+    conversation(&rig, "/work/shop");
+    hit(&mut rig).await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    // Whatever the first filling still says.
+    told(&mut listener).await;
+
+    // Another writer holds the index, so the next look takes more than a second.
+    let other = rusqlite::Connection::open(rig.cfg.data_dir.join("search.db")).unwrap();
+    other.execute_batch("BEGIN IMMEDIATE").unwrap();
+    rig.ok("search.query", json!({"words": "invoice"})).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    other.execute_batch("COMMIT").unwrap();
+    assert_eq!(told(&mut listener).await, Vec::<Value>::new());
+}
+
+/// The `search_index_changed` events of the next second.
+async fn told(listener: &mut Client) -> Vec<Value> {
+    let mut events = Vec::new();
+    while let Ok(Some(line)) =
+        tokio::time::timeout(Duration::from_secs(1), listener.recv_forever()).await
+    {
+        if line["params"]["type"] == "search_index_changed" {
+            events.push(line["params"]["data"].clone());
+        }
+    }
+    events
 }
