@@ -20,6 +20,7 @@ add_library(switchyard_client STATIC
     models/pulls.cpp models/pulls.h
     models/search.cpp models/search.h
     models/progress.cpp models/progress.h
+    models/teach.cpp models/teach.h
     models/ticketcheck.cpp models/ticketcheck.h
     models/markdownblocks.cpp models/markdownblocks.h models/inboxreader.cpp models/inboxreader.h
     models/connectors.cpp models/connectors.h models/connectorscontroller.cpp models/connectorscontroller.h
@@ -107,7 +108,7 @@ qt_add_qml_module(switchyard_ui
         qml/InboxRow.qml
         qml/ItemActionButton.qml
         qml/ItemComment.qml
-        qml/PullTab.qml qml/ProgressBar.qml qml/ProgressList.qml qml/ReadyCard.qml
+        qml/PullTab.qml qml/ProgressBar.qml qml/ProgressList.qml qml/ReadyCard.qml qml/TeachPage.qml
         qml/ContinueButtons.qml
         qml/SearchIndexDialog.qml
         qml/SearchPage.qml

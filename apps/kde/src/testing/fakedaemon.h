@@ -139,6 +139,10 @@ public:
     bool progressDeferred = false;
     QMap<QString, QJsonObject> checks; // item id -> TicketCheck
     bool readyDeferred = false;
+    QMap<QString, QJsonObject> teachViews; // project -> TeachView
+    std::optional<QPair<int, QString>> teachFailure;
+    bool teachDeferred = false;
+    QList<QJsonObject> teachCalls;         // params of teach.add
     /// Sets the session's progress and pushes session_changed.
     void report(const QString &session, const sy::RunProgress &progress);
 

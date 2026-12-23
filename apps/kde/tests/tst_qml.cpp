@@ -5040,6 +5040,38 @@ private slots:
         s.shot("ready-asked");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
+
+    // ---- 0.1.12: say it once ----
+
+    void theOwnersRepeatedWordsBecomeALineOnTheClick()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        const QString repo = "/home/sam/IdeaProjects/infra";
+        s.daemon.teachViews[repo] = QJsonObject{{"project", repo}, {"state", "idle"}, {"days", 30}, {"entries", QJsonArray{
+            QJsonObject{{"id", "e1"}, {"said", "use pnpm, <b>not</b> npm"}, {"conversations", 4}, {"line", "Use pnpm for every package command."}, {"state", "open"}},
+            QJsonObject{{"id", "e2"}, {"said", "run the linter first"}, {"conversations", 2}, {"line", "Run the linter before a commit."}, {"state", "merged"}}}}};
+        QVERIFY(s.waitConnected());
+        QMetaObject::invokeMethod(s.mainView(), "openTeach", Q_ARG(QVariant, QVariant(repo)));
+        QTRY_VERIFY(shown(s, "teachAdd_0"));
+        QCOMPARE(::textOf(s, "teachTitle"), QString("What agents should know: infra"));
+        QCOMPARE(::textOf(s, "teachSaid_0"), QString("\u201cuse pnpm, <b>not</b> npm\u201d"));
+        QCOMPARE(::textOf(s, "teachState_1"), QString("Agents know it"));
+        QVERIFY(!shown(s, "teachAdd_1"));
+        s.settle(500);
+        s.shot("teach");
+        QCOMPARE(s.server.countOf("teach.add"), 0);
+        click(s, "teachEditButton_0");
+        QTRY_VERIFY(shown(s, "teachEdit_0"));
+        QCOMPARE(::textOf(s, "teachEdit_0"), QString("Use pnpm for every package command."));
+        click(s, "teachAdd_0");
+        QTRY_COMPARE(::textOf(s, "teachState_0"), QString("In pull request #7"));
+        QCOMPARE(s.daemon.teachCalls.size(), 1);
+        QVERIFY(!s.daemon.teachCalls[0].contains("line")); // not changed
+        s.settle(300);
+        s.shot("teach-added");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
 };
 
 int main(int argc, char **argv)

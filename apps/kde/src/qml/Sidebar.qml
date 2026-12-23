@@ -12,6 +12,7 @@ Rectangle {
     signal usageRequested()
     signal machineRequested()
     signal searchRequested()
+    signal teachRequested(string project)
     signal agentRequested(string id)
     signal settingsRequested(string name)
     signal newAgentRequested()
@@ -134,16 +135,19 @@ Rectangle {
                 id: header
                 // Not a required property: a reused header would keep the section it was made for.
                 readonly property var info: app.agents.revision >= 0 ? app.agents.group(section) : ({})
+                readonly property bool local: info.kind === "project" && app.teach.revision >= 0 && app.isLocalProject(info.path)
+                readonly property int toSay: local ? app.teach.count(info.path) : 0
                 width: ListView.view ? ListView.view.width : 0
                 height: Kirigami.Units.gridUnit * 1.6
                 spacing: Kirigami.Units.smallSpacing
                 // The Done group: right click offers to remove every finished agent shown. A project: its colour.
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    enabled: (section === "Done" && app.removeSupported) || (header.info.kind === "project" && app.projectsSupported)
+                    enabled: (section === "Done" && app.removeSupported) || (header.info.kind === "project" && (app.projectsSupported || app.teach.supported))
                     onTapped: {
                         if (header.info.kind !== "project") groupMenu.popup()
-                        else { colourMenu.path = header.info.path; colourMenu.popup() }
+                        else if (app.teach.supported && header.local) { projectMenu.path = header.info.path; projectMenu.popup() }
+                        else if (app.projectsSupported) { colourMenu.path = header.info.path; colourMenu.popup() }
                     }
                 }
                 Rectangle {
@@ -166,8 +170,32 @@ Rectangle {
                     color: section === "Waiting on me" ? (app.waitingCount === 0 ? Brand.tealInk(dark) : dark ? Brand.signalOrange : Brand.orangeText)
                          : section === "Failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                 }
+                // What the owner keeps saying to this project's agents.
+                QQC2.ToolButton {
+                    objectName: "teachCount_" + header.info.title
+                    visible: header.toSay > 0
+                    Layout.rightMargin: Kirigami.Units.smallSpacing
+                    implicitHeight: header.height
+                    icon.name: "documentinfo"
+                    text: header.toSay
+                    font: Kirigami.Theme.smallFont
+                    Accessible.name: "What agents should know: " + header.toSay
+                    QQC2.ToolTip.visible: hovered
+                    QQC2.ToolTip.text: "What agents should know"
+                    onClicked: sidebar.teachRequested(header.info.path)
+                }
             }
             ColourMenu { id: colourMenu; title: "Colour" }
+            QQC2.Menu {
+                id: projectMenu
+                property string path: ""
+                QQC2.MenuItem {
+                    objectName: "projectTeach"
+                    text: "What agents should know"
+                    onTriggered: sidebar.teachRequested(projectMenu.path)
+                }
+                ColourMenu { title: "Colour"; path: projectMenu.path; enabled: app.projectsSupported }
+            }
             QQC2.Menu {
                 id: groupMenu
                 QQC2.MenuItem {
@@ -191,8 +219,8 @@ Rectangle {
                 required property string waitingWords
                 required property bool finishedTurn
                 required property bool pinned
-                required property string repoPath
                 required property string projectColor
+                required property string repoPath
                 required property string progressLine
                 required property int progressDone
                 required property int progressTotal
@@ -206,7 +234,7 @@ Rectangle {
                 Keys.onDeletePressed: if (app.canRemove(agentId)) sidebar.askRemove([agentId])
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    enabled: app.projectsSupported || app.templates.supported || app.canRemove(row.agentId)
+                    enabled: app.projectsSupported || app.templates.supported || app.teach.supported || app.canRemove(row.agentId)
                     onTapped: rowMenu.popup()
                 }
                 QQC2.Menu {
@@ -220,6 +248,13 @@ Rectangle {
                         onTriggered: app.setPinned(row.agentId, !row.pinned)
                     }
                     ColourMenu { title: "Project colour"; path: row.repoPath; enabled: app.projectsSupported }
+                    QQC2.MenuItem {
+                        objectName: "rowTeach"
+                        visible: app.teach.supported && row.repoPath !== "" && (row.host === "" || row.host === "local")
+                        height: visible ? implicitHeight : 0
+                        text: "What agents should know"
+                        onTriggered: sidebar.teachRequested(row.repoPath)
+                    }
                     QQC2.MenuItem {
                         objectName: "saveAgentAsTemplate"
                         visible: app.templates.supported

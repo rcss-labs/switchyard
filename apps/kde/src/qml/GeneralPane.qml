@@ -15,6 +15,7 @@ SettingsPane {
         checkUpdates.checked = settings.check_for_updates !== false
         suggestWorkspace.checked = settings.suggest_workspace !== false
         ticketCheck.checked = settings.ticket_check !== false
+        teachSuggestions.checked = settings.teach_suggestions !== false
     }
     // A Core without remote_control is not given one: saving keeps every field Core sent.
     function collect() {
@@ -22,7 +23,8 @@ SettingsPane {
             poll_interval_seconds: poll.value, default_agent: agent.currentIndex === 1 ? "codex" : "claude",
             scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked, suggest_workspace: suggestWorkspace.checked },
             app.settings.remote_control !== undefined ? { remote_control: remoteControl.checked } : {},
-            app.ticketCheck.supported ? { ticket_check: ticketCheck.checked } : {})
+            app.ticketCheck.supported ? { ticket_check: ticketCheck.checked } : {},
+            app.teach.supported ? { teach_suggestions: teachSuggestions.checked } : {})
     }
     function load() { keepingEdits(fill, collect) }
     // Kept apart from load(): configChanged fires for unrelated loads and must not wipe a path being typed.
@@ -129,6 +131,12 @@ SettingsPane {
             wrapMode: Text.Wrap
             opacity: 0.8
             text: "Sends the text of a ticket you open, with its comments, to Claude Code or Codex through your own login."
+        }
+        QQC2.CheckBox {
+            id: teachSuggestions
+            objectName: "teachSuggestionsBox"
+            visible: app.teach.supported
+            text: "Look each week for what agents should know"
         }
         QQC2.TextField { id: scratch; objectName: "scratchFolders"; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }

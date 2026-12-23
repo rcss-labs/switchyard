@@ -73,6 +73,7 @@ AppController::AppController(QObject *parent)
                       return running;
                   },
                   [this] { return !m_settings.received.value("step_lists").toBool(true); }}),
+      m_teach([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
               [this](const QString &id) { return m_agents.find(id); }, &m_questions),
       m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
@@ -155,6 +156,7 @@ AppController::AppController(QObject *parent)
         m_search.setSupported(m_client.hasCapability(QStringLiteral("search")));
         m_progress.setSupported(m_client.hasCapability(QStringLiteral("progress")));
         m_ticketCheck.setSupported(m_client.hasCapability(QStringLiteral("ticket_check")));
+        m_teach.setSupported(m_client.hasCapability(QStringLiteral("teach")));
     });
     // The pull request panel asks only while somebody can see it.
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
@@ -254,6 +256,13 @@ void AppController::refreshAll()
                    {"unpricedModels", unpriced}};
         Q_EMIT configChanged();
     });
+}
+
+bool AppController::isLocalProject(const QString &path) const
+{
+    for (const Session &s : m_agents.all())
+        if (s.repoPath == path && !isLocalHost(s.host)) return false;
+    return !path.isEmpty();
 }
 
 void AppController::loadProjects()
@@ -533,6 +542,15 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     create->id = typed;
     create->shortcut = QStringLiteral("Ctrl+N");
     action("questions", "Questions");
+    if (m_teach.supported()) {
+        // The projects of this computer: the repos and the folders agents came from.
+        QSet<QString> projects;
+        for (const RepoConfig &r : m_repos) projects.insert(r.path);
+        for (const Session &s : m_agents.all())
+            if (isLocalHost(s.host) && !s.repoPath.isEmpty()) projects.insert(s.repoPath);
+        for (const QString &path : std::as_const(projects))
+            add("Do", "teach", path, QStringLiteral("What agents should know: %1").arg(path.section('/', -1))).note = path;
+    }
     action("refresh", "Refresh Inbox");
     if (m_search.supported()) action("search", "Search old work");
     if (m_updateSupported) action("update", "Check for updates");
@@ -602,6 +620,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::TicketCheckChanged:
         m_ticketCheck.take(event.data);
+        break;
+    case Event::Type::TeachChanged:
+        m_teach.projectChanged(event.data.value("project").toString(), event.data.value("open").toInt());
         break;
     case Event::Type::PullRequestChanged:
         m_pulls.take(event.data);
@@ -998,7 +1019,8 @@ void AppController::setSection(const QString &section)
 {
     if (m_section == section) return;
     m_section = section;
-    if (m_view) m_view->setSection(section);
+    // A project's panel is not opened again at the next start: the project was chosen for that moment.
+    if (m_view && section != QLatin1String("teach")) m_view->setSection(section);
     Q_EMIT viewChanged();
 }
 void AppController::setSettingsSection(const QString &section)
