@@ -184,14 +184,15 @@ struct TerminalHost: NSViewRepresentable {
 
 /// The terminal plus an overlay for the case where it could not be started.
 struct TerminalPane: View {
-    @Environment(AppStore.self) private var store
+    /// Optional: a terminal is also shown without the app's store.
+    @Environment(AppStore.self) private var store: AppStore?
     let terminal: AgentTerminal
     let session: Session
     var takesKeyboard = true
     var body: some View {
         ZStack {
             TerminalHost(terminal: terminal, focus: takesKeyboard)
-            if store.attaching.contains(session.id) { copying }
+            if store?.attaching.contains(session.id) == true { copying }
             if let failure = terminal.failure { notice(icon: "exclamationmark.triangle", title: "Cannot open the agent terminal", detail: failure, action: nil) }
         }
     }
