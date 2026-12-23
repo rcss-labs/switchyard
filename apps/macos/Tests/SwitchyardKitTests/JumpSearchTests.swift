@@ -56,7 +56,7 @@ import FakeCoreKit
             #expect(chosen != nil && chosen?.action != .newAgent(task: typed), "\(typed)")
         }
         #expect(store.jumpResults("refresh").first { $0.group == .act }?.action == .refreshInbox)
-        #expect(JumpSearch.preferred(store.jumpResults("write tests"))?.action == .newAgent(task: "write tests"))
+        #expect(JumpSearch.preferred(store.jumpResults("paint the shed"))?.action == .newAgent(task: "paint the shed"))
 
         // Slack's ids mean nothing to anyone.
         let slack = store.jumpResults("cert").filter { $0.group == .inbox && $0.title.contains("staging cert") }

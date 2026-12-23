@@ -124,6 +124,45 @@ public struct Digest: Codable, Sendable, Equatable, Hashable {
     }
 }
 
+public enum ActionInput: String, Codable, Sendable, Equatable, Hashable {
+    case none, text, optionalText = "optional_text", choice, person
+}
+
+public struct ActionOption: Codable, Sendable, Equatable, Hashable {
+    public var value: String
+    public var label: String
+    /// Opened instead of calling: a status that needs more fields than the app can ask for.
+    public var url: String?
+    public init(_ value: String, _ label: String, url: String? = nil) { self.value = value; self.label = label; self.url = url }
+}
+
+/// Something the owner can do to an item, as Core offers it (docs/api.md, "Changing an item").
+public struct ItemAction: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    public var label: String
+    public var input: ActionInput
+    public var options: [ActionOption]
+    /// Why it cannot be done: the action is shown disabled with this sentence.
+    public var blocked: String?
+    public init(_ id: String, _ label: String, _ input: ActionInput, options: [ActionOption] = [], blocked: String? = nil) {
+        self.id = id; self.label = label; self.input = input; self.options = options; self.blocked = blocked
+    }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        label = try c.decode(String.self, forKey: .label)
+        input = try c.decode(ActionInput.self, forKey: .input)
+        options = try c.decodeIfPresent([ActionOption].self, forKey: .options) ?? []
+        blocked = try c.decodeIfPresent(String.self, forKey: .blocked)
+    }
+}
+
+public struct Person: Codable, Sendable, Equatable, Hashable, Identifiable {
+    public var id: String
+    public var name: String
+    public init(_ id: String, _ name: String) { self.id = id; self.name = name }
+}
+
 /// An item laid out as at its source. `inbox.list` sends only the type, the chips and the digest of it.
 public struct ItemDetail: Codable, Sendable, Equatable, Hashable {
     public var typeLabel: String
@@ -133,14 +172,16 @@ public struct ItemDetail: Codable, Sendable, Equatable, Hashable {
     public var sections: [ItemSection]
     public var digest: Digest?
     public var fetchedAt: Date?
+    public var actions: [ItemAction]
 
     public init(typeLabel: String, subtitle: String? = nil, chips: [ItemChip] = [], facts: [ItemFact] = [],
-                sections: [ItemSection] = [], digest: Digest? = nil, fetchedAt: Date? = nil) {
+                sections: [ItemSection] = [], digest: Digest? = nil, fetchedAt: Date? = nil,
+                actions: [ItemAction] = []) {
         self.typeLabel = typeLabel; self.subtitle = subtitle; self.chips = chips; self.facts = facts
-        self.sections = sections; self.digest = digest; self.fetchedAt = fetchedAt
+        self.sections = sections; self.digest = digest; self.fetchedAt = fetchedAt; self.actions = actions
     }
     enum CodingKeys: String, CodingKey {
-        case typeLabel = "type_label", subtitle, chips, facts, sections, digest, fetchedAt = "fetched_at"
+        case typeLabel = "type_label", subtitle, chips, facts, sections, digest, fetchedAt = "fetched_at", actions
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -151,6 +192,8 @@ public struct ItemDetail: Codable, Sendable, Equatable, Hashable {
         sections = try c.decodeIfPresent([ItemSection].self, forKey: .sections) ?? []
         digest = try c.decodeIfPresent(Digest.self, forKey: .digest)
         fetchedAt = try c.decodeIfPresent(Date.self, forKey: .fetchedAt)
+        // One that this app cannot ask for is left out; the others stay.
+        actions = (try c.decodeIfPresent([Lossy<ItemAction>].self, forKey: .actions) ?? []).compactMap(\.value)
     }
 }
 

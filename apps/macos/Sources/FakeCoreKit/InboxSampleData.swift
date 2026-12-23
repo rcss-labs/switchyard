@@ -90,7 +90,15 @@ public enum InboxSamples {
                     ItemComment("Dana Levi", "Agreed. Sam, can you take the alarm this week?\n\n> The nightly rebuild is back on Monday.\n\nPlease use the thresholds in the table.", at: ago(3)),
                 ], note: "20 older comments are in Jira"),
             ],
-            fetchedAt: now)
+            fetchedAt: now,
+            actions: [
+                ItemAction("status", "Status", .choice, options: [
+                    ActionOption("11", "To Do"), ActionOption("21", "In Progress"), ActionOption("31", "In Review"), ActionOption("41", "Done"),
+                    ActionOption("51", "Released", url: "https://acme.atlassian.net/browse/DO-4750"),
+                ]),
+                ItemAction("assign", "Assign", .person, options: [ActionOption("me", "Assign to me"), ActionOption("nobody", "Nobody")]),
+                ItemAction("comment", "Comment", .text),
+            ])
         return (description, detail)
     }
 
@@ -141,7 +149,9 @@ public enum InboxSamples {
                     ItemComment("ci-bot", "Plan for **staging** is ready: 14 to add, 6 to change, 3 to destroy.", at: ago(1), chip: ItemChip("Commented")),
                 ], note: "8 older comments are on GitHub"),
             ],
-            fetchedAt: now)
+            fetchedAt: now,
+            actions: [ItemAction("approve", "Approve", .optionalText), ItemAction("request_changes", "Request changes", .text),
+                      ItemAction("comment", "Comment", .text)])
         return (description, detail)
     }
 
@@ -167,9 +177,12 @@ public enum InboxSamples {
                     ItemComment("sam-example", "I can reproduce it. The header is read as milliseconds.", at: now.addingTimeInterval(-7200)),
                 ]),
             ],
-            fetchedAt: now)
+            fetchedAt: now,
+            actions: [ItemAction("assign_me", "Assign me", .none), ItemAction("close", "Close issue", .none), ItemAction("comment", "Comment", .text)])
         return (description, detail)
     }
+
+    static let slackActions = [ItemAction("reply", "Reply in thread", .text), ItemAction("done", "Done", .none)]
 
     static let conversation: [(String, Double, String, Bool)] = [
         ("Noa Cohen", 260, "The staging certificate expires on **Monday**. Did the renewal job run?", false),
@@ -204,17 +217,17 @@ public enum InboxSamples {
                     ItemSection("Links", links: [ItemLink("Staging certificate expires Monday", key: "DO-4790", url: "https://acme.atlassian.net/browse/DO-4790")]),
                     ItemSection("Original conversation", count: "\(messages.count)", collapsed: true, comments: messages),
                 ],
-                digest: Digest(.ready), fetchedAt: now)
+                digest: Digest(.ready), fetchedAt: now, actions: slackActions)
             return ("Renew the staging certificate before Monday", "## What is asked\n\n\(asked)\n\n## Context\n\n\(context)", detail)
         case .working:
             let detail = ItemDetail(typeLabel: "Message", facts: facts,
                                     sections: [ItemSection("Original conversation", count: "\(messages.count)", comments: messages)],
-                                    digest: Digest(.working), fetchedAt: now)
+                                    digest: Digest(.working), fetchedAt: now, actions: slackActions)
             return (title, marked, detail)
         case .failed:
             let detail = ItemDetail(typeLabel: "Message", facts: facts,
                                     sections: [ItemSection("Original conversation", count: "\(messages.count)", comments: messages)],
-                                    digest: Digest(.failed, problem: "Claude Code did not answer in 90 seconds."), fetchedAt: now)
+                                    digest: Digest(.failed, problem: "Claude Code did not answer in 90 seconds."), fetchedAt: now, actions: slackActions)
             return (title, marked, detail)
         }
     }

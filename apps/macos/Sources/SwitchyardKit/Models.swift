@@ -711,6 +711,7 @@ public enum Event: Codable, Sendable, Equatable {
     case updateChanged(UpdateStatus)
     /// A connector's state, account or settings changed; clients re-list.
     case connectorsChanged
+    case templatesChanged
     /// Core offers a launch: create a terminal for this agent, shown or not, and run `yard run`.
     case terminalWanted(sessionId: String)
 
@@ -736,6 +737,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "search_index_changed": self = .searchIndexChanged(try c.decode(SearchStatus.self, forKey: .data))
         case "pull_request_changed": self = .pullRequestChanged(try c.decode(PullView.self, forKey: .data))
         case "connectors_changed": self = .connectorsChanged
+        case "templates_changed": self = .templatesChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
         case "update_changed": self = .updateChanged(try c.decode(UpdateStatus.self, forKey: .data))
         case "notice":
@@ -758,6 +760,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .templatesChanged: try c.encode("templates_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .terminalWanted(let id): try c.encode("terminal_wanted", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .updateChanged(let u): try c.encode("update_changed", forKey: .type); try c.encode(u, forKey: .data)
         case .notice(let kind, let title, let body, let sid, let connector, let questionId):

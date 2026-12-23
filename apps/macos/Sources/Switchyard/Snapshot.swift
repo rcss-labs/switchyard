@@ -390,6 +390,29 @@ enum Snapshotter {
         if let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) { try? data.write(to: URL(fileURLWithPath: path)) }
     }
 
+    /// A popover is a window of its own: it is drawn over the picture of the window it belongs to.
+    /// The system keeps a popover on a screen, and these windows are on none: `at` is where the owner sees it, from
+    /// the top left of the window's picture.
+    static func shootWithPopovers(_ window: NSWindow, to path: String, at place: CGPoint? = nil) {
+        typealias F = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { print("no symbol"); return }
+        let capture = { (w: NSWindow) in unsafeBitCast(sym, to: F.self)(.null, 8, UInt32(w.windowNumber), 1)?.takeRetainedValue() }
+        guard let base = capture(window) else { print("no image"); return }
+        let scale = CGFloat(base.width) / window.frame.width
+        guard let context = CGContext(data: nil, width: base.width, height: base.height, bitsPerComponent: 8, bytesPerRow: 0,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return }
+        context.draw(base, in: CGRect(x: 0, y: 0, width: base.width, height: base.height))
+        for child in window.childWindows ?? [] where child.isVisible {
+            guard let image = capture(child) else { continue }
+            var frame = child.frame
+            if let place { frame.origin = CGPoint(x: window.frame.minX + place.x, y: window.frame.maxY - place.y - frame.height) }
+            context.draw(image, in: CGRect(x: (frame.minX - window.frame.minX) * scale, y: (frame.minY - window.frame.minY) * scale,
+                                           width: CGFloat(image.width), height: CGFloat(image.height)))
+        }
+        guard let image = context.makeImage(), let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return }
+        try? data.write(to: URL(fileURLWithPath: path))
+    }
+
     private static func write(_ view: NSView, to path: String) {
         guard let rep = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
         // The window background is drawn by the window server, so paint it first.
