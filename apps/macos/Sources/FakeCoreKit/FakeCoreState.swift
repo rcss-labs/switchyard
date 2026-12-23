@@ -16,6 +16,14 @@ public final class FakeCoreState: @unchecked Sendable {
     public var openSupported = true
     /// When set for an item, `inbox.open` answers the stored item with this `detail_error`.
     public var openProblems: [String: String] = [:]
+    /// False: like a Core up to 0.1.9, which says nothing about what can be changed.
+    public var actionsSupported = true
+    /// Every `inbox.act` that was made.
+    public internal(set) var actRequests: [FakeAct] = []
+    /// What the next changes answer as `detail_error`: made, but not read back.
+    public var actDetailError: String?
+    /// How long the fake takes to write a comment.
+    public var draftDelay: Duration = .zero
     /// How long the fake summary of a conversation takes.
     public var digestDelay: Duration = .milliseconds(300)
     public private(set) var credentials: [CredentialBinding]
@@ -382,6 +390,8 @@ public final class FakeCoreState: @unchecked Sendable {
         case "workspace.suggest":
             guard suggestEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
             return try enc(try suggestion(params))
+        case "inbox.act", "inbox.people", "inbox.draft_comment":
+            return try handleActions(method: method, params: params)
         case "inbox.list":
             var includeDismissed = false
             if case .bool(true)? = params["include_dismissed"] { includeDismissed = true }
@@ -389,7 +399,9 @@ public final class FakeCoreState: @unchecked Sendable {
         case "inbox.open":
             guard openSupported else { throw RPCFailure(-32601, "method not found: \(method)") }
             let id = try str("id")
-            var item = try enc(try mutateItem(id) { $0.seen = true; $0.changes = [] })
+            var opened = try mutateItem(id) { $0.seen = true; $0.changes = [] }
+            if !actionsSupported { opened.detail?.actions = [] }
+            var item = try enc(opened)
             if let problem = openProblems[id], case .object(var fields) = item {
                 fields["detail_error"] = .string(problem)
                 item = .object(fields)
@@ -644,7 +656,7 @@ public final class FakeCoreState: @unchecked Sendable {
         return working
     }
 
-    private func mutateItem(_ id: String, _ change: (inout SourceItem) -> Void) throws -> SourceItem {
+    func mutateItem(_ id: String, _ change: (inout SourceItem) -> Void) throws -> SourceItem {
         let (item, unseen): (SourceItem, UInt32) = try lock.withLock {
             guard let i = inbox.firstIndex(where: { $0.id == id }) else { throw RPCFailure(CoreError.notFoundCode, "no such item") }
             change(&inbox[i])
@@ -669,6 +681,7 @@ public final class FakeCoreState: @unchecked Sendable {
         }) { return late.delay }
         // A check that takes long enough to be seen.
         if method == "connectors.connect", params["token"]?.stringValue?.contains("slow") == true { return .seconds(20) }
+        if method == "inbox.draft_comment" { return lock.withLock { draftDelay } }
         guard method == "workspace.suggest" else { return nil }
         if params["source_item_id"]?.stringValue == "i8" { return .seconds(20) }
         if params["text"]?.stringValue?.lowercased().contains("slow") == true { return .seconds(20) }

@@ -1,0 +1,103 @@
+import Foundation
+import Observation
+
+// docs/api.md, "Changing an item".
+
+extension CoreClient {
+    /// Sent once. Whoever calls never calls it again by itself.
+    public func actOnItem(_ id: String, action: String, value: String?) async throws -> OpenedItem {
+        var o: [String: JSONValue] = ["id": .string(id), "action": .string(action)]
+        if let value { o["value"] = .string(value) }
+        return try await call("inbox.act", params: .object(o))
+    }
+
+    public func people(_ id: String, query: String) async throws -> [Person] {
+        try await lossyList("inbox.people", params: .object(["id": .string(id), "query": .string(query)]))
+    }
+
+    public func draftComment(_ id: String) async throws -> String {
+        struct Draft: Decodable, Sendable { var text: String }
+        let draft: Draft = try await call("inbox.draft_comment", params: .object(["id": .string(id)]))
+        return draft.text
+    }
+}
+
+/// What the owner is changing on items: what is typed, what is being sent, and what went wrong. It is kept by
+/// item, so that another item chosen, a failure or a refresh never takes typed text away.
+@MainActor @Observable
+public final class ItemActions {
+    @ObservationIgnored weak var store: AppStore?
+    private var texts: [String: String] = [:]
+    /// The action being sent, by item. One at a time: a click sends once.
+    public private(set) var sending: [String: String] = [:]
+    public private(set) var problems: [String: String] = [:]
+    /// The list of choices that is open: the item and the action. One at most, and pictures of it can be taken.
+    public var openList: String?
+    public func isOpen(_ action: ItemAction, on item: String) -> Bool { openList == "\(item) \(action.id)" }
+    public func setOpen(_ open: Bool, _ action: ItemAction, on item: String) {
+        if open { openList = "\(item) \(action.id)" } else if isOpen(action, on: item) { openList = nil }
+    }
+    /// Items for which a comment is being drafted.
+    public private(set) var drafting: Set<String> = []
+
+    public func text(_ item: String) -> String { texts[item] ?? "" }
+    public func setText(_ text: String, for item: String) { texts[item] = text.isEmpty ? nil : text }
+    public func dismissProblem(_ item: String) { problems[item] = nil }
+
+    /// A `text` action needs words.
+    public func canSend(_ action: ItemAction, on item: String) -> Bool {
+        guard action.blocked == nil, sending[item] == nil else { return false }
+        return action.input != .text || !text(item).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// `value` is for `choice` and `person`; the text actions take what is typed for the item.
+    public func send(_ action: ItemAction, value: String? = nil, on item: String) async {
+        guard let store, canSend(action, on: item) else { return }
+        let typed = action.input == .text || action.input == .optionalText
+        let sent = text(item)
+        let words = sent.trimmingCharacters(in: .whitespacesAndNewlines)
+        sending[item] = action.id
+        problems[item] = nil
+        defer { sending[item] = nil }
+        do {
+            let answer = try await store.client.actOnItem(item, action: action.id, value: typed ? (words.isEmpty ? nil : sent) : value)
+            // What was typed while it was on its way stays.
+            if typed, text(item) == sent { texts[item] = nil }
+            store.applyActed(answer)
+        } catch {
+            problems[item] = Self.words(for: error)
+            await store.readAgain(item)
+        }
+    }
+
+    private static func words(for error: Error) -> String {
+        switch error as? CoreError {
+        case .timeout, .notConnected: return "Not sure whether it was done. Look at the item before you try again."
+        default: return error.localizedDescription
+        }
+    }
+
+    public func people(_ item: String, query: String) async -> [Person] {
+        guard let store else { return [] }
+        do { return try await store.client.people(item, query: query) }
+        catch {
+            problems[item] = Self.words(for: error)
+            return []
+        }
+    }
+
+    /// Writes a comment into the field, after what is there. It is never sent by itself.
+    public func draft(_ item: String) async {
+        guard let store, !drafting.contains(item) else { return }
+        drafting.insert(item)
+        problems[item] = nil
+        defer { drafting.remove(item) }
+        do {
+            let draft = try await store.client.draftComment(item)
+            let before = text(item)
+            setText(before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? draft : before + "\n\n" + draft, for: item)
+        } catch {
+            problems[item] = Self.words(for: error)
+        }
+    }
+}

@@ -61,15 +61,8 @@ struct InboxDetail: View {
                 }
                 if let facts = item.detail?.facts, !facts.isEmpty { InboxFacts(facts: facts) }
                 if let changes = store.openedChanges[item.id] ?? (item.changes.isEmpty ? nil : item.changes) { InboxChanges(changes: changes) }
-                HStack {
-                    if let sid = item.sessionId, store.session(sid) != nil {
-                        Button("Open agent") { store.open(agent: sid) }.buttonStyle(SignalButtonStyle())
-                    } else {
-                        Button("Send to agent") { send() }.buttonStyle(SignalButtonStyle()).disabled(store.connection != .connected)
-                    }
-                    Button("Dismiss") { Task { await store.dismiss(item) } }.disabled(item.dismissed)
-                }
-                .padding(.top, 2)
+                InboxActionBar(item: item, send: send).id(item.id).padding(.top, 2)
+                InboxWriting(item: item).id(item.id)
                 Divider()
                 if let problem = store.openErrors[item.id] { problemLine(problem) }
                 if let digest = item.detail?.digest, digest.state != .ready { InboxDigestBanner(digest: digest) { Task { await store.retrySummary(item.id) } } }

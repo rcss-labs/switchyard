@@ -203,6 +203,7 @@ public final class AppStore {
     public private(set) var panelFilled = false
     public let workers: WorkersModel
     public let questions = QuestionsModel()
+    public let itemActions = ItemActions()
     /// The question notifications that are out, by agent.
     @ObservationIgnored var askNotices: [String: AskNotice] = [:]
     /// The dropdown of the orange bar is open, for the agent on screen.
@@ -428,6 +429,7 @@ public final class AppStore {
         usage.changed = { [unowned self] in persist() }
         machine.changed = { [unowned self] in persist() }
         if let saved = viewState?.load() { apply(saved) }
+        itemActions.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -1032,6 +1034,17 @@ public final class AppStore {
         watchedItem = (id, ItemSignature(item))
         setSeen(id)
         guard openSupported else { return await markSeenOnly(item) }
+        await read(item)
+    }
+
+    /// Reads an item without saying that the owner looks at it, after a change of it that failed.
+    func readAgain(_ id: String) async {
+        guard openSupported, let item = sourceItem(id) else { return }
+        await read(item)
+    }
+
+    private func read(_ item: SourceItem) async {
+        let id = item.id
         let request = (openRequests[id] ?? 0) + 1
         openRequests[id] = request
         openingItems.insert(id)
@@ -1049,6 +1062,18 @@ public final class AppStore {
             openErrors[id] = error.localizedDescription
         }
         openingItems.remove(id)
+    }
+
+    /// An item as its service returned it after a change.
+    func applyActed(_ answer: OpenedItem) {
+        let id = answer.item.id
+        // An item that was asked for before the change must not come back over it.
+        openRequests[id] = (openRequests[id] ?? 0) + 1
+        openingItems.remove(id)
+        openErrors[id] = answer.detailError
+        keep(answer.item)
+        if watchedItem?.id == id { watchedItem = (id, ItemSignature(answer.item)) }
+        if answer.item.dismissed, !includeDismissed { inbox.removeAll { $0.id == id } }
     }
 
     /// The detail of no item is on screen.
@@ -1073,7 +1098,7 @@ public final class AppStore {
         var item = answer
         item.dismissed = item.dismissed || inbox[i].dismissed
         // The short form of the answer has no sections: what was read before is not thrown away for it.
-        if let detail = item.detail, !detail.sections.isEmpty || openedDetails[item.id] == nil { openedDetails[item.id] = detail }
+        if let detail = item.detail, !detail.sections.isEmpty || !detail.actions.isEmpty || openedDetails[item.id] == nil { openedDetails[item.id] = detail }
         inbox[i] = item
     }
 
