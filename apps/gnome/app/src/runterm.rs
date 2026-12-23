@@ -285,6 +285,7 @@ echo THE-LAST-LINE
         // 10. The panels of the agent page lie over the terminal, which never changes size.
         crate::panel_tests::a_panel_lies_over_the_terminal_which_never_changes_size();
         crate::panel_tests::the_agent_page_without_a_tab_row();
+        crate::panel_tests::the_workers_panel();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

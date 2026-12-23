@@ -177,6 +177,11 @@ pub struct FakeData {
     /// Agents whose process is still alive: `sessions.remove` keeps them.
     pub live_agents: Vec<String>,
     pub inbox_refresh_errors: Vec<String>,
+    /// False makes `sessions.workers` and `sessions.worker` answer method-not-found, like an older Core.
+    pub workers_supported: bool,
+    /// What `sessions.workers` answers for an agent. Made on the first question, so that asked again
+    /// it is the same; a test changes it here.
+    pub workers: BTreeMap<String, Workers>,
     /// Every request seen, in order. Parameters are kept so tests can check what was sent.
     pub requests: Vec<(String, Value)>,
     /// Methods that answer with an internal error, to exercise error states.
@@ -222,6 +227,8 @@ impl Default for FakeData {
             docker: FakeDocker::Absent,
             settings_without_remote_control: false,
             tool_files_supported: true,
+            workers_supported: true,
+            workers: BTreeMap::new(),
             tool_files: vec![],
             extension_warnings: Some(vec![]),
             update: FakeUpdate::default(),
@@ -1046,6 +1053,29 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             )
         }
         SESSIONS_RULES => ok(json!(data.rules)),
+        SESSIONS_WORKERS | SESSIONS_WORKER => {
+            if !data.workers_supported {
+                return Err((error_code::METHOD_NOT_FOUND, "method not found".into()));
+            }
+            let id = str_param(params, "id")?.to_string();
+            let session = data.sessions.iter().find(|s| s.id == id);
+            let session = session.ok_or_else(|| not_found("session"))?;
+            let answer = data
+                .workers
+                .entry(id)
+                .or_insert_with(|| super::sample_workers(session, chrono::Utc::now()));
+            if name == SESSIONS_WORKERS {
+                return ok(json!(answer));
+            }
+            let wanted = str_param(params, "worker")?;
+            // Like Core: a worker that is not there has no task and no steps.
+            ok(json!(answer
+                .workers
+                .iter()
+                .find(|w| w.id == wanted)
+                .map(super::sample_worker_detail)
+                .unwrap_or_default()))
+        }
         INBOX_LIST => {
             let include = params
                 .get("include_dismissed")

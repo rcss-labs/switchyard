@@ -69,6 +69,17 @@ for scheme in ${SCHEMES:-light dark}; do
     shot agent-rules "$scheme" "agent:ag-docdb:rules"
     shot agent-info "$scheme" "agent:ag-docdb:info" --unpriced gpt-9-codex
     shot agent-info-bottom "$scheme" "agent:ag-docdb:info:bottom"
+    # The workers diagram: 1, 5, 40 and 1000 workers, a box's details, filled, and the two sentences.
+    shot agent-workers-alone "$scheme" "agent:ag-scratch:workers"
+    shot agent-workers "$scheme" "agent:ag-docdb:workers"
+    shot agent-workers-details "$scheme" "agent:ag-docdb:workers:a1"
+    shot agent-workers-many "$scheme" "agent:ag-certs:workers"
+    shot agent-workers-many-fit "$scheme" "agent:ag-certs:workers:fit"
+    shot agent-workers-many-details "$scheme" "agent:ag-certs:workers:w3"
+    shot agent-workers-filled "$scheme" "agent:ag-certs:workers:filled"
+    shot agent-workers-thousand "$scheme" "agent:ag-flaky:workers"
+    shot agent-workers-unsupported "$scheme" "agent:ag-done:workers"
+    shot agent-workers-old-core "$scheme" "agent:ag-docdb:workers" --no-workers
     shot agent-failed "$scheme" "agent:ag-failed"
     shot agent-failed-program "$scheme" "agent:ag-failed" --no-claude --program-failure
     shot agent-scratch "$scheme" "agent:ag-scratch"
