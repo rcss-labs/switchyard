@@ -151,7 +151,11 @@ fn press_escape(card: &gtk::Widget, modifiers: gdk::ModifierType) -> bool {
 }
 
 pub(crate) fn a_panel_lies_over_the_terminal_which_never_changes_size() {
-    let page = Page::new(1200, |_| {});
+    // With an agent that has a pull request, so the strip has every icon.
+    let page = Page::new(1200, |data| {
+        data.sessions[0].pr_url = Some("https://github.com/acme/shop-api/pull/415".into());
+        data.pulls = Some(app_core::testing::FakePulls::default());
+    });
     let terminal = running_terminal(&page);
     let size = || {
         (

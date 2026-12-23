@@ -26,6 +26,10 @@ mod panel;
 #[cfg(test)]
 mod panel_tests;
 mod programs;
+mod pull_notices;
+mod pull_panel;
+#[cfg(test)]
+mod pull_tests;
 mod question;
 mod question_card;
 #[cfg(test)]
@@ -235,6 +239,21 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
             .and_then(|name| app_core::connectors::Service::from_name(&name));
         if let (Some(win), Some(service)) = (weak.upgrade(), service) {
             win.command(UiCommand::OpenConnector(service));
+            win.window.present();
+        }
+    });
+    app.add_action(&open);
+    let open = gio::SimpleAction::new("open-pull", Some(glib::VariantTy::STRING));
+    let weak = w.clone();
+    open.connect_activate(move |_, parameter| {
+        let Some(id) = parameter.and_then(|p| p.get::<String>()) else {
+            return;
+        };
+        if let Some(win) = weak.upgrade() {
+            win.command(UiCommand::OpenAgent(
+                id,
+                Some(app_core::panel::Panel::PullRequest),
+            ));
             win.window.present();
         }
     });

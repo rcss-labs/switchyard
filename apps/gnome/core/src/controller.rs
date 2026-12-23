@@ -95,6 +95,7 @@ struct Inner {
     /// How long `connectors.connect` may take before this app gives up.
     connect_timeout: Mutex<Duration>,
     answer_timeout: Mutex<Duration>,
+    write_timeout: Mutex<Duration>,
     /// Numbers the questions about connectors: an older answer does not win over a newer one.
     connectors_asked: AtomicU64,
 }
@@ -147,6 +148,7 @@ impl Controller {
                 on_screen: Mutex::new(None),
                 connect_timeout: Mutex::new(Duration::from_secs(90)),
                 answer_timeout: Mutex::new(Duration::from_secs(30)),
+                write_timeout: Mutex::new(Duration::from_secs(90)),
                 connectors_asked: AtomicU64::new(0),
             }
         });
@@ -247,6 +249,15 @@ impl Controller {
 
     pub fn socket_path(&self) -> std::path::PathBuf {
         self.inner.client.socket_path().to_path_buf()
+    }
+
+    /// One agent, without a copy of the whole state.
+    pub fn agent(&self, id: &str) -> Option<Session> {
+        self.inner.state.lock().unwrap().agents.get(id).cloned()
+    }
+
+    pub fn pull_view(&self, id: &str) -> Option<PullView> {
+        self.inner.state.lock().unwrap().pulls.get(id).cloned()
     }
 
     pub fn snapshot(&self) -> AppState {
@@ -466,6 +477,10 @@ impl Controller {
     }
 
     /// How long `sessions.answer` may take.
+    pub fn set_write_timeout(&self, limit: Duration) {
+        *self.inner.write_timeout.lock().unwrap() = limit;
+    }
+
     pub fn set_answer_timeout(&self, limit: Duration) {
         *self.inner.answer_timeout.lock().unwrap() = limit;
     }
@@ -1215,8 +1230,14 @@ impl Controller {
             .or_else(|| params.get("id"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        let limit =
-            (method == method::SESSIONS_ANSWER).then(|| *self.inner.answer_timeout.lock().unwrap());
+        let limit = match method {
+            method::SESSIONS_ANSWER => Some(*self.inner.answer_timeout.lock().unwrap()),
+            // Sent to GitHub once: without an answer the owner is told to look, not left waiting.
+            method::PULLS_SEND | method::PULLS_READY | method::PULLS_MERGE => {
+                Some(*self.inner.write_timeout.lock().unwrap())
+            }
+            _ => None,
+        };
         let done = move |result: RpcResult<Value>| {
             if let Ok(value) = &result {
                 this.apply_result(&method_name, key.as_deref(), value);
@@ -1244,6 +1265,11 @@ impl Controller {
             | SESSIONS_PIN => {
                 if let Ok(session) = serde_json::from_value::<Session>(decode(value)) {
                     s.agents.insert(session.id.clone(), session);
+                }
+            }
+            PULLS_GET | PULLS_SET_URL | PULLS_READY | PULLS_MERGE => {
+                if let Ok(view) = serde_json::from_value::<PullView>(decode(value)) {
+                    s.take_pull(view);
                 }
             }
             PROJECTS_SET_COLOR => {

@@ -195,6 +195,10 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=7 shot jql-error "$scheme" "jql:assignee === me" --connectors connected
     shot sources-old-core "$scheme" "settings:sources" --no-connect
 
+    # The pull request of an agent: a failed check with its log, and ready to merge.
+    WAIT=7 shot pull-failed "$scheme" "agent:ag-docdb:pull:log" --pulls failing
+    WAIT=7 shot pull-ready "$scheme" "agent:ag-docdb:pull" --pulls ready
+
     shot update-available "$scheme" inbox --update
     shot update-downloading "$scheme" inbox --update-downloading
     shot update-failed "$scheme" inbox --update-failed

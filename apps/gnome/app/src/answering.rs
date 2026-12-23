@@ -331,14 +331,39 @@ impl Answering {
         (sending.done)(Outcome::Failed(sentence.into()));
     }
 
-    fn type_steps(self: &Rc<Self>, sending: Sending, mut typing: Typing, started: Instant) {
-        let session = self.session(&sending.id);
-        let terminal = sending
-            .terminal
+    fn type_steps(self: &Rc<Self>, sending: Sending, typing: Typing, started: Instant) {
+        let (id, terminal) = (sending.id.clone(), sending.terminal.clone());
+        let weak = Rc::downgrade(self);
+        let done = Box::new(move |typed: Result<(), String>| {
+            let Some(this) = weak.upgrade() else { return };
+            match typed {
+                Ok(()) => this.sent(sending),
+                Err(why) => this.report(sending, &why),
+            }
+        });
+        self.type_into(id, terminal, typing, started, done);
+    }
+
+    pub fn terminals(&self) -> &Rc<Terminals> {
+        &self.terminals
+    }
+
+    /// Types Core's steps into the terminal the agent had at the click, or says why not. The one
+    /// way text reaches an agent: answers, and the messages of its pull request.
+    pub fn type_into(
+        self: &Rc<Self>,
+        id: String,
+        terminal: Option<vte::Terminal>,
+        mut typing: Typing,
+        started: Instant,
+        done: Box<dyn FnOnce(Result<(), String>)>,
+    ) {
+        let session = self.session(&id);
+        let here = terminal
             .clone()
-            .filter(|t| self.terminals.typable(&sending.id).as_ref() == Some(t));
+            .filter(|t| self.terminals.typable(&id).as_ref() == Some(t));
         let facts = Facts {
-            here: terminal.is_some() && session.is_some(),
+            here: here.is_some() && session.is_some(),
             dialog: session.as_ref().is_some_and(dialog_open),
             at_prompt: session.as_ref().is_some_and(at_prompt),
         };
@@ -346,24 +371,25 @@ impl Answering {
         match typing.next(started.elapsed(), facts) {
             // `here` was true, so there is a terminal.
             Act::Press(key) => {
-                if let Some(t) = &terminal {
-                    t.feed_child(key.bytes());
+                if let Some(t) = &here {
+                    self.terminals
+                        .typing_for_the_agent(|| t.feed_child(key.bytes()));
                 }
             }
             // A bracketed paste: a line break in it does not send.
             Act::Paste(text) => {
-                if let Some(t) = &terminal {
-                    t.paste_text(&text);
+                if let Some(t) = &here {
+                    self.terminals.typing_for_the_agent(|| t.paste_text(&text));
                 }
             }
             Act::Sleep(long) => wait = long,
-            Act::Done => return self.sent(sending),
-            Act::Failed(why) => return self.report(sending, &why),
+            Act::Done => return done(Ok(())),
+            Act::Failed(why) => return done(Err(why)),
         }
         let weak = Rc::downgrade(self);
         glib::timeout_add_local_once(wait, move || {
             if let Some(this) = weak.upgrade() {
-                this.type_steps(sending, typing, started);
+                this.type_into(id, terminal, typing, started, done);
             }
         });
     }
@@ -423,7 +449,7 @@ impl Answering {
 }
 
 /// What the program's screen holds, wherever the owner has scrolled to.
-fn screen_of(terminal: &vte::Terminal) -> String {
+pub(crate) fn screen_of(terminal: &vte::Terminal) -> String {
     let Some(adjustment) = terminal.vadjustment() else {
         return String::new();
     };

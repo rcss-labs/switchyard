@@ -189,6 +189,8 @@ pub struct AppState {
     pub projects_supported: bool,
     /// The colour of each project that has one, by `repo_path`; "" is Scratch.
     pub project_colors: BTreeMap<String, ProjectColor>,
+    /// What Core said last about the pull request of each agent (`pulls.*`).
+    pub pulls: BTreeMap<String, PullView>,
 }
 
 /// Something worth a native notification, produced while applying an event.
@@ -242,6 +244,7 @@ impl Default for AppState {
             remove_supported: None,
             projects_supported: false,
             project_colors: BTreeMap::new(),
+            pulls: BTreeMap::new(),
         }
     }
 }
@@ -417,6 +420,13 @@ impl AppState {
         }
     }
 
+    /// An answer of `pulls.*` or the event: kept unless what is shown was read later.
+    pub fn take_pull(&mut self, view: PullView) {
+        if crate::pulls::replaces(self.pulls.get(&view.session_id), &view) {
+            self.pulls.insert(view.session_id.clone(), view);
+        }
+    }
+
     /// Applies a pushed event. Returns a notification when the event deserves one.
     /// The answer to question `ticket`, unless a newer one is shown already.
     pub fn take_connectors(&mut self, ticket: u64, connectors: Connectors) {
@@ -447,6 +457,7 @@ impl AppState {
             Event::ConnectorsChanged {} => None,
             Event::SessionRemoved { id } => {
                 self.agents.remove(&id);
+                self.pulls.remove(&id);
                 None
             }
             // The controller hands this to the window, which owns the terminals.
@@ -463,6 +474,13 @@ impl AppState {
                 self.upsert_host(host);
                 None
             }
+            Event::PullRequestChanged(view) => {
+                self.take_pull(*view);
+                None
+            }
+            Event::SearchIndexChanged(_) => None,
+            // Templates are 0.1.10's: not listed here yet.
+            Event::TemplatesChanged {} => None,
             Event::Notice {
                 kind,
                 title,

@@ -6,6 +6,7 @@ use crate::answering::Answering;
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::dialogs;
 use crate::panel::PanelHost;
+use crate::pull_panel::PullPane;
 use crate::question::QuestionView;
 use crate::terminal::Terminals;
 use crate::theme::state_css;
@@ -15,6 +16,7 @@ use adw::prelude::*;
 use app_core::api_types::{DiffResult, ExportResult, MarkdownResult};
 use app_core::markdown::{classify_diff_line, diff_summary, DiffLine};
 use app_core::panel::Panel;
+use app_core::pulls;
 use app_core::state::AppState;
 use app_core::terminalhost::{banner_offers_continue, wording};
 use app_core::viewmodel::agent_title;
@@ -65,6 +67,7 @@ pub struct AgentView {
     folder_note: gtk::Label,
     panels: Rc<PanelHost>,
     workers: Rc<WorkersPane>,
+    pull: Rc<PullPane>,
     question: Rc<QuestionView>,
     /// The line under the header, which the orange bar takes the place of.
     divider: gtk::Separator,
@@ -108,7 +111,7 @@ impl AgentView {
         folder_note.set_margin_bottom(4);
         root.append(&folder_note);
         root.append(&banner);
-        let question = QuestionView::new(answering);
+        let question = QuestionView::new(answering.clone());
         root.append(&question.bar);
 
         let divider = gtk::Separator::new(gtk::Orientation::Horizontal);
@@ -149,6 +152,7 @@ impl AgentView {
 
         let info_scroller = scrolled(&clamped(&info, 760));
         let workers = WorkersPane::new(ctx.clone());
+        let pull = PullPane::new(ctx.clone(), answering);
         let panels = PanelHost::new(
             &question.area,
             &[
@@ -157,10 +161,12 @@ impl AgentView {
                 (Panel::Rules, scrolled(&clamped(&rules, 900)).upcast()),
                 (Panel::Info, info_scroller.clone().upcast()),
                 (Panel::Workers, workers.root.clone().upcast()),
+                (Panel::PullRequest, pull.root.clone().upcast()),
             ],
         );
         root.append(&panels.root);
 
+        panels.set_offered(Panel::PullRequest, false);
         let view = Rc::new(AgentView {
             root,
             header,
@@ -173,6 +179,7 @@ impl AgentView {
             folder_note,
             panels,
             workers,
+            pull,
             question,
             divider,
             brief,
@@ -208,6 +215,12 @@ impl AgentView {
         view.panels.set_on_changed(move |panel| {
             if let Some(v) = weak.upgrade() {
                 v.panel_changed(panel);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.pull.set_on_close(move || {
+            if let Some(v) = weak.upgrade() {
+                v.panels.set_open(None);
             }
         });
         let workers = view.workers.clone();
@@ -257,6 +270,7 @@ impl AgentView {
             self.question.set_agent(id);
             // Whatever was open belonged to the agent before.
             self.panels.set_open(None);
+            self.pull.set_agent(id);
         }
         self.panels.set_open(panel);
         self.refresh(state);
@@ -282,6 +296,7 @@ impl AgentView {
         self.refresh_folder_note(&session);
         self.refresh_banner(&session);
         self.question.refresh();
+        self.refresh_pull(state, &session);
         self.workers
             .set_finished(app_core::questions::finished_turn(&session));
 
@@ -294,6 +309,7 @@ impl AgentView {
             (&session.branch, &session.path),
             source_label(&session, state),
             agent_links(&session, state),
+            (pulls::supported(state), pulls::offered(state, &session)),
         ));
         if data_sig != self.data_sig.get() {
             let first = self.data_sig.get() == 0;
@@ -309,11 +325,45 @@ impl AgentView {
         self.terminals.show(&session, false);
     }
 
+    /// The strip has "Pull request" once one is known, marked while it waits for the owner.
+    fn refresh_pull(&self, state: &AppState, session: &Session) {
+        let offered = pulls::offered(state, session);
+        let waits = state
+            .pulls
+            .get(&session.id)
+            .and_then(|v| v.pull.as_ref())
+            .is_some_and(pulls::needs_owner);
+        self.panels.set_offered(Panel::PullRequest, offered);
+        self.panels.set_marked(Panel::PullRequest, offered && waits);
+        if self.panels.open() == Some(Panel::PullRequest) {
+            if offered {
+                self.pull.render();
+            } else {
+                self.panels.set_open(None);
+            }
+        }
+    }
+
+    /// Whether the pull request of this agent is what is being looked at.
+    pub fn open_first_log(&self) {
+        self.pull.open_first_log();
+    }
+
+    pub fn shows_pull_of(&self, id: &str) -> bool {
+        self.panels.open() == Some(Panel::PullRequest)
+            && self.current.borrow().as_deref() == Some(id)
+    }
+
     fn panel_changed(self: &Rc<Self>, panel: Option<Panel>) {
         if panel.is_some() {
             self.question.close(false);
         }
         self.cover();
+        if panel == Some(Panel::PullRequest) {
+            if let Some(id) = self.current.borrow().clone() {
+                self.ctx.command(UiCommand::PullShown(id));
+            }
+        }
         match panel {
             Some(panel) => self.load_panel(panel),
             // However the panel was closed, typing goes to the agent again.
@@ -348,6 +398,11 @@ impl AgentView {
             "filled" => self.panels.toggle_fill(),
             what => self.workers.open_for_screen(what),
         }
+    }
+
+    #[cfg(test)]
+    pub fn pull_pane(&self) -> Rc<PullPane> {
+        self.pull.clone()
     }
 
     #[cfg(test)]
@@ -604,8 +659,8 @@ impl AgentView {
                     }
                 },
             ),
-            // It asks Core itself, for as long as it is on screen.
-            Panel::Workers => {}
+            // These ask Core themselves, for as long as they are on screen.
+            Panel::Workers | Panel::PullRequest => {}
             Panel::Info => {
                 let (this2, id2) = (this.clone(), id.clone());
                 let session = self.session(&self.ctx.controller.snapshot());
@@ -769,6 +824,19 @@ impl AgentView {
             None => place.add(&fact("Folder", &session.path)),
         }
         place.add(&self.source_row(state, session));
+        if pulls::supported(state) && !pulls::offered(state, session) {
+            let weak = Rc::downgrade(self);
+            place.add(&crate::pull_panel::address_row(
+                &self.ctx,
+                &session.id,
+                move || {
+                    if let Some(view) = weak.upgrade() {
+                        view.refresh(&view.ctx.controller.snapshot());
+                        view.panels.set_open(Some(Panel::PullRequest));
+                    }
+                },
+            ));
+        }
         self.info.append(&place);
 
         facts.add(&fact("Agent", agent_kind_label(session.agent)));

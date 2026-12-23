@@ -64,6 +64,8 @@ impl SettingsPage {
 #[derive(Debug, Clone)]
 pub enum UiCommand {
     OpenInbox,
+    /// The pull request panel of this agent was opened.
+    PullShown(String),
     OpenQuestions,
     /// The agent with the dropdown of its question open.
     AskAgent(String),

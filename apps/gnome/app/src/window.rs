@@ -32,6 +32,7 @@ use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
+use switchyard_proto::NoticeKind;
 
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
@@ -364,6 +365,7 @@ impl MainWindow {
 
     fn handle(self: &Rc<Self>, command: UiCommand) {
         match command {
+            UiCommand::PullShown(id) => self.notifications.pull_opened(&id),
             UiCommand::OpenInbox => self.select(Selection::Inbox, None),
             UiCommand::OpenQuestions => self.select(Selection::Questions, None),
             UiCommand::AskAgent(id) => {
@@ -547,6 +549,7 @@ impl MainWindow {
                         move || match then.as_str() {
                             "bottom" => agent.scroll_info_to_end(),
                             "ask" => agent.open_question(),
+                            "log" => agent.open_first_log(),
                             // Only against the fake Core: a command line must not answer a
                             // real agent.
                             "answer" => {
@@ -833,8 +836,21 @@ impl MainWindow {
 
     fn on_notice(self: &Rc<Self>, notice: &app_core::state::Notice) {
         // The person is already looking at that agent: the banner says it.
-        let looking = self.window.is_active()
+        let mut looking = self.window.is_active()
             && matches!((&self.selected(), &notice.session_id), (Selection::Agent(a), Some(b)) if a == b);
+        // The banner does not say what became of its pull request: only the open panel does.
+        if matches!(
+            notice.kind,
+            NoticeKind::PullRequestChecks
+                | NoticeKind::PullRequestReview
+                | NoticeKind::PullRequestReady
+                | NoticeKind::PullRequestMerged
+        ) {
+            looking &= notice
+                .session_id
+                .as_ref()
+                .is_some_and(|id| self.agent.shows_pull_of(id));
+        }
         if looking {
             return;
         }

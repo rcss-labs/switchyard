@@ -2,6 +2,7 @@
 //! `switchyard-fake-core` binary that feeds the screenshots.
 
 mod fake_core;
+mod fake_pulls;
 mod inbox_sample;
 mod insight_sample;
 mod questions_sample;
@@ -11,6 +12,7 @@ mod workers_sample;
 pub use fake_core::{
     FakeCore, FakeData, FakeDocker, FakeSuggest, FakeUpdate, Insight, InstallOutcome,
 };
+pub use fake_pulls::{sample_pull, FakePulls};
 pub use inbox_sample::slack_detail;
 pub use insight_sample::{
     cut_usage_history, deleted_agent_entry, deleted_agent_session, mockup_usage_history,

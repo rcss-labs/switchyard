@@ -225,7 +225,12 @@ button.sy-q-finished {{ color: {teal_text}; }}
 .sy-ask-footer {{ padding: 8px 14px 12px 14px; }}
 {orange_ask}{teal_ask}.sy-side-strip {{ padding: 8px 4px; border-left: 1px solid alpha(currentColor, 0.15); }}
 .sy-side-strip button {{ min-width: 30px; min-height: 30px; padding: 2px; }}
+.sy-pull-list {{ background: transparent; }}
+.sy-pull-list > row {{ padding: 0; background: transparent; }}
+.sy-pull-thread {{ background: alpha(currentColor, 0.05); border-radius: 8px; padding: 10px; }}
+.sy-log, .sy-log textview, .sy-log text {{ background: alpha(#e01b24, 0.07); border-radius: 6px; }}
 .sy-side-strip button:checked {{ background: alpha({SIGNAL_ORANGE}, 0.16); color: {accent_text}; }}
+.sy-side-strip button.sy-needs-you {{ background-image: radial-gradient(circle at 78% 22%, {SIGNAL_ORANGE} 4px, transparent 5px); }}
 .sy-side-panel {{
   background-color: @window_bg_color;
   color: @window_fg_color;
