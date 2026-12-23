@@ -446,6 +446,13 @@ public struct AgentHost: Codable, Sendable, Equatable, Hashable, Identifiable {
     }
 }
 
+public extension AgentHost {
+    /// Where an agent can run. Core lists the other computers only, so this one is added.
+    static func choices(_ hosts: [AgentHost]) -> [String] { [localHostName] + hosts.map(\.name).filter { $0 != localHostName } }
+
+    static func label(_ name: String) -> String { name == localHostName ? "This Mac" : name }
+}
+
 public struct RepoConfig: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var path: String
     public var defaultBaseBranch: String

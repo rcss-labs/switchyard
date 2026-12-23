@@ -199,7 +199,7 @@ struct SendToAgentSheet: View {
                 TextField("Branch", text: $branch).font(.system(.body, design: .monospaced))
                 TextField("Base branch", text: $baseBranch).font(.system(.body, design: .monospaced))
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
@@ -337,7 +337,7 @@ struct NewAgentSheet: View {
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)

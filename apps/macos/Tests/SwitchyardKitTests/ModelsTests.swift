@@ -100,3 +100,16 @@ import Testing
         #expect(detail.digest == Digest(.failed, problem: "No answer."))
     }
 }
+
+/// Core lists the other computers only; this one is always a place to run an agent.
+@Suite struct HostChoiceTests {
+    private func host(_ name: String) -> AgentHost { AgentHost(name: name, sshTarget: name, status: .connected) }
+
+    @Test func thisMacIsAlwaysAChoiceAndComesFirst() {
+        #expect(AgentHost.choices([]) == ["local"])
+        #expect(AgentHost.choices([host("box"), host("attic")]) == ["local", "box", "attic"])
+        #expect(AgentHost.choices([host("box"), host("local")]) == ["local", "box"])
+        #expect(AgentHost.label("local") == "This Mac")
+        #expect(AgentHost.label("box") == "box")
+    }
+}
