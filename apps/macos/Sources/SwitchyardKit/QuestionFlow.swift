@@ -55,6 +55,18 @@ extension AppStore {
         // Before the call: the steps go to the terminal that was there at the click, or nowhere.
         let terminal = questions.terminal?(id)
         questions.began(id, ask.key)
+        if let question = session(id)?.question, question.id == ask.questionId, let dialog = question.dialog {
+            switch await waitForDialog(dialog, question: question.id, terminal: terminal, session: id) {
+            case .shown: break
+            case .over:
+                questions.ended(id, ask.key, .ready)
+                return
+            case .failed(let sentence):
+                questions.ended(id, ask.key, .ready)
+                report(sentence, session: id, asked: ask.key, unsent: answer)
+                return
+            }
+        }
         questions.answering[id] = ask.questionId
         let steps: [TerminalStep]
         do {
@@ -84,6 +96,23 @@ extension AppStore {
             questions.setDraft(AnswerDraft(), id, ask.key)
             // A finished turn has no question that would go away.
             questions.ended(id, ask.key, ask.questionId == nil || self.ask(for: id)?.key != ask.key ? .ready : .sent)
+        }
+    }
+
+    private enum DialogWait { case shown, over, failed(String) }
+
+    /// Waits until the CLI has its dialog on the screen: a key typed before that is lost. Over when the question
+    /// ends or the owner leaves this agent meanwhile.
+    private func waitForDialog(_ text: String, question: String, terminal: (any AnswerTerminal)?, session id: String) async -> DialogWait {
+        let deadline = questions.now() + questions.dialogLimit
+        while true {
+            guard session(id)?.question?.id == question, onScreenAgent == id else { return .over }
+            guard let terminal, terminal.canType, questions.terminal?(id) === terminal else {
+                return .failed("The answer was not sent. This agent's terminal is not the one it was.")
+            }
+            if DialogText.isOn(terminal.activeScreen, text: text) { return .shown }
+            guard questions.now() < deadline else { return .failed("The question has not appeared in the terminal yet. Nothing was sent.") }
+            await questions.pause(.milliseconds(100))
         }
     }
 
@@ -148,10 +177,17 @@ extension AppStore {
     }
 
     /// Enter, `y` or a digit was pressed in this agent's terminal: Core cannot see that a permission or a plan
-    /// was answered there.
-    public func ownerAnsweredInTerminal(_ id: String) async {
-        guard questions.supported, let question = session(id)?.question, question.kind == .permission || question.kind == .plan,
-              questions.reported.insert(question.id).inserted else { return }
-        _ = try? await client.answerQuestion(id, questionId: question.id, answer: .inTerminal)
+    /// was answered there. Before the CLI shows its dialog the key answers nothing.
+    public func ownerAnsweredInTerminal(_ id: String) async { await ownerPressedAnswerKey(id)?.value }
+
+    /// The same, looking at the screen at once: before the program has heard of the key.
+    @discardableResult
+    public func ownerPressedAnswerKey(_ id: String) -> Task<Void, Never>? {
+        guard questions.supported, let question = session(id)?.question, question.kind == .permission || question.kind == .plan else { return nil }
+        if let dialog = question.dialog {
+            guard let terminal = questions.terminal?(id), DialogText.isOn(terminal.activeScreen, text: dialog) else { return nil }
+        }
+        guard questions.reported.insert(question.id).inserted else { return nil }
+        return Task { _ = try? await client.answerQuestion(id, questionId: question.id, answer: .inTerminal) }
     }
 }

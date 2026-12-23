@@ -39,7 +39,12 @@ if [[ "$id" == q-* ]]; then
   printf '\n  \033[33m?\033[0m Waiting for your answer\n\n'
 fi
 
-( while true; do
+# Codex shows its dialog only after all its hooks: a few seconds after the question is in the bar.
+if [[ "$id" == "q-codex" ]]; then
+  ( sleep 4; printf '\n  Press enter to confirm or esc to cancel\n' ) &
+fi
+
+( while [[ "$id" != "q-codex" ]]; do
     sleep 5
     printf '\r\033[2m  [%s] uptime %ss\033[0m\n' "$id" "$(( $(date +%s) - start ))"
   done ) &

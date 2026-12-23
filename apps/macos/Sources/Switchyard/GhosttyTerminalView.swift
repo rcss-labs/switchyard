@@ -129,7 +129,10 @@ final class GhosttyTerminalView: NSView {
     /// The visible screen as plain text.
     var screenText: String { text(GHOSTTY_POINT_VIEWPORT, rows: nil) }
 
-    /// The screen (`VIEWPORT`) or all of it with the scrollback (`SCREEN`), or the first `rows` rows of the screen.
+    /// What the program shows now, wherever the owner has scrolled to.
+    var activeScreen: String { text(GHOSTTY_POINT_ACTIVE, rows: nil) }
+
+    /// The screen (`VIEWPORT`), the program's own (`ACTIVE`) or all of it with the scrollback (`SCREEN`), or the first `rows` rows of the screen.
     private func text(_ tag: ghostty_point_tag_e, rows: Int?) -> String {
         guard let surface else { return "" }
         func corner(_ coordinate: ghostty_point_coord_e, x: UInt32 = 0, y: UInt32 = 0) -> ghostty_point_s { ghostty_point_s(tag: tag, coord: coordinate, x: x, y: y) }

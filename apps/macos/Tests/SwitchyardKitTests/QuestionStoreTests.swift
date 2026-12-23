@@ -6,6 +6,8 @@ import FakeCoreKit
 /// Records what would be typed into one agent's terminal.
 @MainActor final class RecordingTerminal: AnswerTerminal {
     var canType = true
+    var screen = ""
+    var activeScreen: String { screen }
     var typed: [TerminalStep] = []
     var onType: (() -> Void)?
     func press(_ key: TerminalKey) { typed.append(.key(key)); onType?() }

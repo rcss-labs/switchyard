@@ -5,6 +5,8 @@ import Observation
 @MainActor public protocol AnswerTerminal: AnyObject {
     /// It runs here and takes input.
     var canType: Bool { get }
+    /// What the program shows now, wherever the owner has scrolled.
+    var activeScreen: String { get }
     func press(_ key: TerminalKey)
     func paste(_ text: String)
 }
@@ -29,6 +31,11 @@ public final class QuestionsModel {
     @ObservationIgnored public var enterDelay: Duration = .milliseconds(120)
 
     public init() {}
+
+    /// How long an answer waits for a dialog that is not on the screen yet, and the clock that says so.
+    @ObservationIgnored public var dialogLimit: TimeInterval = 15
+    @ObservationIgnored public var now: @MainActor () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    @ObservationIgnored public var pause: @MainActor (Duration) async -> Void = { try? await Task.sleep(for: $0) }
 
     /// A mouse button or key that is down, as the window saw it.
     public struct Press: Equatable, Sendable {
