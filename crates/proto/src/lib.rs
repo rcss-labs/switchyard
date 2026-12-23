@@ -10,9 +10,13 @@ pub mod linkkey;
 pub mod model;
 pub mod oldtmux;
 pub mod process;
+pub mod pulls;
 pub mod rpc;
+pub mod search;
 pub mod sweep;
 
 pub use insight::*;
 pub use model::*;
+pub use pulls::*;
 pub use rpc::*;
+pub use search::*;
