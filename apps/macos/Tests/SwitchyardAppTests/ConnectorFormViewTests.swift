@@ -94,7 +94,7 @@ import FakeCoreKit
         }
     }
 
-    @Test func returnChecksAndARefusalLeavesWhatWasTypedAndTheKeyboardWhereTheyWere() async throws {
+    @Test func returnChecksAndARefusalPutsTheKeyboardOnThatFieldWithItsTextSelected() async throws {
         try await withForm(.jira) { shown in
             try await shown.type("https://acme.atlassian.net/jira/your-work")
             shown.model?.form.email = "sam@acme.example"
@@ -104,8 +104,84 @@ import FakeCoreKit
             #expect(shown.server.receivedMethods.contains("connectors.connect"))
             guard case .field(.token, _) = shown.model?.failure else { Issue.record("\(String(describing: shown.model?.failure))"); return }
             #expect(shown.model?.form.token == "bad-made-up" && shown.model?.form.site == "acme.atlassian.net")
-            #expect(shown.focused?.placeholderString == "team.atlassian.net")
+            #expect(shown.focused is NSSecureTextField, "the token was refused: \(String(describing: shown.focused?.placeholderString)) \(String(describing: shown.focused?.stringValue)) \(String(describing: shown.sheet?.firstResponder))")
+            // A paste replaces what was refused.
+            try await shown.type("better-made-up")
+            #expect(shown.model?.form.token == "better-made-up")
         }
+    }
+
+    /// Also when the keyboard is on that field already, and for a field that is not the token.
+    @Test func aRefusedSiteIsSelectedToo() async throws {
+        try await withForm(.jira) { shown in
+            try await shown.type("nosuch")
+            shown.model?.form.email = "sam@acme.example"
+            shown.model?.form.token = "made-up"
+            try await shown.settle()
+            try await shown.pressReturn()
+            guard case .field(.site, _) = shown.model?.failure else { Issue.record("\(String(describing: shown.model?.failure))"); return }
+            #expect(shown.focused?.placeholderString == "team.atlassian.net")
+            try await shown.type("acme")
+            #expect(shown.model?.form.site.hasPrefix("acme") == true && shown.model?.form.site.contains("nosuch") == false)
+        }
+    }
+
+    /// With other fields above it, the keyboard stays on the token, after what is typed.
+    @Test func showKeepsTheKeyboardOnTheTokenOfAFormWithSeveralFields() async throws {
+        try await withForm(.jira, saved: ("acme.atlassian.net", "sam@acme.example")) { shown in
+            try await shown.type("made-up")
+            let field = try #require(shown.fields().first { $0 is NSSecureTextField })
+            let frame = field.convert(field.bounds, to: nil)
+            try shown.click(NSPoint(x: frame.maxX + 32, y: frame.midY))
+            try await shown.settle()
+            #expect(shown.focused?.stringValue == "made-up", "\(shown.focused?.stringValue ?? "nothing")")
+            try await shown.type("-token")
+            #expect(shown.model?.form.token == "made-up-token")
+        }
+    }
+
+    @Test func showIsOffWhileNothingIsTyped() async throws {
+        try await withForm(.github) { shown in
+            let field = try #require(shown.fields().first)
+            let frame = field.convert(field.bounds, to: nil)
+            try shown.click(NSPoint(x: frame.maxX + 32, y: frame.midY))
+            try await shown.settle()
+            #expect(shown.fields().first is NSSecureTextField)
+        }
+    }
+
+    /// The value under Credentials: the same field, with Show, and a key keeps its lines.
+    @Test func theValueOfACredentialCanBeShownAndKeepsItsLines() async throws {
+        _ = NSApplication.shared
+        let store = AppStore(client: CoreClient(socketPath: "/tmp/sy-none-\(getpid()).sock"), notifier: NoConnectorNotifier())
+        var form = CredentialForm()
+        form.binding.kind = .keychain
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 700), styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: CredentialEditor(form: form, isNew: true).environment(store))
+        window.orderFrontRegardless()
+        window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        defer { window.close() }
+        let shown = Shown(store: store, window: window, server: FakeCoreServer(socketPath: "/tmp/sy-unused-\(getpid()).sock"))
+        try await shown.settle()
+        let value = try #require(shown.fields(window.contentView).first { $0 is NSSecureTextField })
+        #expect(window.makeFirstResponder(value))
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText("first line\nsecond line", replacementRange: editor.selectedRange())
+        try await shown.settle()
+        let frame = value.convert(value.bounds, to: nil)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            NSApp.sendEvent(try #require(NSEvent.mouseEvent(with: type, location: NSPoint(x: frame.maxX + 32, y: frame.midY), modifierFlags: [],
+                                                            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+        }
+        try await shown.settle()
+        // Readable now, not only hidden dots.
+        #expect(shown.fields(window.contentView).filter { !($0 is NSSecureTextField) }.map(\.stringValue).contains("first line\nsecond line"))
+        // And the keyboard is still there, after the value.
+        let after = try #require(window.firstResponder as? NSTextView)
+        #expect(after.string == "first line\nsecond line")
+        #expect(after.selectedRange() == NSRange(location: (after.string as NSString).length, length: 0))
     }
 
     @Test func aPasteLosesWhiteSpaceInTheFieldToo() async throws {
@@ -154,7 +230,9 @@ import FakeCoreKit
             shown.window.setContentSize(NSSize(width: 800, height: 420))
             try await shown.settle()
             shown.store.focusedConnector = .slack
-            try await shown.settle(1500)
+            // A busy machine needs longer to lay the page out.
+            for _ in 0..<60 where shown.store.focusedConnector != nil { try await shown.settle(100) }
+            try await shown.settle()
             #expect(shown.store.focusedConnector == nil)
             #expect(UserDefaults.standard.string(forKey: "settings.pane") == "Sources")
             let offset = scrollViews(shown.window.contentView!).map(\.contentView.bounds.origin.y).max() ?? 0
@@ -167,4 +245,4 @@ import FakeCoreKit
     }
 }
 
-private struct NoConnectorNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {} }
+private struct NoConnectorNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {} }

@@ -14,6 +14,8 @@ enum Brand {
             : NSColor(srgbRed: 0xA8 / 255, green: 0x4F / 255, blue: 0, alpha: 1)
     })
     // The bar of a waiting agent and its dropdown: its own light or dark orange, with text that reads on it.
+    /// The border of a text field: at least 3:1 against the field and the sheet.
+    static let fieldEdge = dynamic(light: 0x85858A, dark: 0x808085)
     static let askFill = dynamic(light: 0xFDEEDF, dark: 0x34261A)
     static let askBox = dynamic(light: 0xFFFFFF, dark: 0x1F1812)
     static let askText = dynamic(light: 0x111111, dark: 0xFAF9F6)

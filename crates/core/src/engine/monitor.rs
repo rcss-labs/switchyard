@@ -72,6 +72,7 @@ impl Engine {
             title: session.name.clone(),
             body: shortened(&body),
             session_id: Some(session.id.clone()),
+            connector: None,
         });
     }
 

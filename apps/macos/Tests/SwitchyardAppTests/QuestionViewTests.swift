@@ -291,7 +291,7 @@ import FakeCoreKit
     }
 }
 
-private struct NoQuestionNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {} }
+private struct NoQuestionNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {} }
 
 @MainActor
 private func waitUntil(_ condition: @MainActor () -> Bool) async -> Bool {

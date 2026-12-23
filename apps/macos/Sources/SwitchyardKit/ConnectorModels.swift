@@ -25,6 +25,8 @@ public final class ConnectorFormModel: Identifiable {
     private var typed: ConnectorForm
     public private(set) var checking = false
     public private(set) var failure: ConnectorFailure?
+    /// Counts the refusals of a field, so that the form can go there again for the same one.
+    public private(set) var refusals = 0
     public private(set) var finished = false
     /// Cancelled or gone: an answer that still arrives changes nothing.
     @ObservationIgnored private var closed = false
@@ -61,7 +63,9 @@ public final class ConnectorFormModel: Identifiable {
             checking = false
             let words = ConnectorInput.withoutToken(error.localizedDescription, request.token ?? "")
             switch error {
-            case CoreError.refused(let field, _): failure = .field(form.service.field(of: field), words)
+            case CoreError.refused(let field, _):
+                failure = .field(form.service.field(of: field), words)
+                refusals += 1
             case CoreError.rpc(CoreError.unreachableCode, _): failure = .unreachable(words)
             default: failure = .other(words)
             }

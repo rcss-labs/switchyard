@@ -16,10 +16,10 @@ checked with the service before it is saved.
 |---|---|---|
 | `not_set` | ○ Not connected | Connect… |
 | `connected` | ● Connected as NAME · PLACE | Edit, Disconnect |
-| `refused` | ▲ the reason, for example "GitHub no longer accepts this token." | Replace token |
-| `incomplete` | ▲ "Connected as NAME, but it may not read SCOPES." | Replace token |
-| `unreachable` | ▲ "Slack cannot be reached. Last worked 14:05." | Check again, Edit |
-| `unchecked` | ○ Saved, not checked yet | Check now, Edit |
+| `refused` | ▲ the reason, for example "GitHub no longer accepts this token." | Replace token, Disconnect |
+| `incomplete` | ▲ "Connected as NAME, but it may not read SCOPES." | Replace token, Disconnect |
+| `unreachable` | ▲ "Slack cannot be reached. Last worked 14:05." | Check again, Edit, Disconnect |
+| `unchecked` | ○ Saved, not checked yet | Check now, Edit, Disconnect |
 
 The state is told by shape and words, not by colour alone. The switch that turns a source on is on its card, and so are its other options
 (Jira: JQL; Slack: what is shown). Connecting a source turns it on.
@@ -86,7 +86,7 @@ Settled while Core was built:
 - `missing` is `repo` for GitHub, and for Slack `search:read`, `todos:read`, `reactions:read` for the types that are on.
   `chat:write` is not reported.
 - `account` and `place` of 1Password: `service account` and `N vaults`.
-- The notice has the kind `connector_refused`. `connectors_changed` follows a change of anything but the two times.
+- The notice has the kind `connector_refused` and `connector`, the name of the connector. `connectors_changed` follows a change of anything but the two times.
 - `connectors.check` and an entry that is not `connected` turn `unreachable` at the first failure.
 - `connectors.test_query` without a connected Jira: -32011 with `field` `token`, `site` or `email`.
 - A change of `jira_base_url` or `jira_email` by `settings.save` makes the `jira` entry `unchecked`.

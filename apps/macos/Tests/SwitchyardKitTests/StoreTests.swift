@@ -7,7 +7,7 @@ final class RecordingNotifier: Notifying, @unchecked Sendable {
     private let lock = NSLock()
     private var _posted: [(NoticeKind, String, String?)] = []
     var posted: [(NoticeKind, String, String?)] { lock.withLock { _posted } }
-    func post(kind: NoticeKind, title: String, body: String, sessionId: String?) { lock.withLock { _posted.append((kind, title, sessionId)) } }
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) { lock.withLock { _posted.append((kind, title, sessionId)) } }
 }
 
 @MainActor

@@ -46,6 +46,14 @@ import FakeCoreKit
         #expect(form(.onePassword, secret: "typed before the store was changed").secretToSend == nil)
     }
 
+    /// A key has lines: only the breaks that came along at the ends are cut.
+    @Test func lineBreaksAtTheEndsOfAValueAreCutAndNothingInside() {
+        let key = "-----BEGIN KEY-----\n  abc \n-----END KEY-----"
+        #expect(form(.keychain, secret: "\r\n\n" + key + "\n\r\n").secretToSend == key)
+        #expect(form(.keychain, secret: " spaced ").secretToSend == " spaced ")
+        #expect(form(.keychain, secret: "\n\n").secretToSend == nil)
+    }
+
     @Test func theSecretIsSentOnceAndKeptNowhere() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
         #expect(await store.saveCredential(form(.keychain, secret: "s3cret")) == nil)
