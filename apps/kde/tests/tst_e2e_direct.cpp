@@ -17,6 +17,7 @@
 
 #include "app/appcontroller.h"
 #include "app/mainwindow.h"
+#include "app/terminalhost.h"
 #include "app/terminalslot.h"
 #include "app/viewstate.h"
 
@@ -218,6 +219,90 @@ private slots:
         } else {
             qInfo() << "creating a bad worktree is refused up front:" << js.globalObject().property("bad").property("message").toString();
         }
+    }
+
+    // The orange bar against the real Core, by real clicks: the stand-in raises the hooks Claude raises, the real
+    // `yard hook event` carries them and waits for the click, and what Core says to type reaches the program.
+    void theOrangeBarIsAnsweredByRealClicks()
+    {
+        const QString socket = qEnvironmentVariable("SWITCHYARD_SOCKET");
+        if (socket.isEmpty() || qEnvironmentVariable("SY_CORE_BIN").isEmpty()) QSKIP("run scripts/e2e-core.sh");
+        if (m_core.state() == QProcess::NotRunning) startCore();
+        if (QTest::currentTestFailed()) return;
+        AppRun run(m_dir.filePath("view-state-3.ini"), socket);
+        QVERIFY(run.connected());
+        const QString id = run.create("e2e-bar");
+        QVERIFY(!id.isEmpty());
+        run.controller.openAgent(id, "terminal");
+        TerminalHost *terminal = run.window->terminalHost();
+        QVERIFY2(run.waitFor([&] { return terminal->hasTerminal(id) && run.session(id) && run.session(id)->terminal == TerminalStatus::Live; }),
+                 qPrintable("did not start: " + describe(run, id)));
+        run.answerTrust(id);
+        auto screen = [&] { return terminal->screen(id).join('\n'); };
+        auto say = [&](const QString &line) { QVERIFY(terminal->sendInput(id, line + "\r")); };
+        auto shown = [&](const QString &name) { auto *item = run.itemNamed(name); return item && item->isVisible(); };
+        auto text = [&](const QString &name) { auto *item = run.itemNamed(name); return item ? item->property("text").toString() : QString(); };
+        auto click = [&](const QString &name) {
+            if (QTest::currentTestFailed()) return;
+            QVERIFY2(run.waitFor([&] { return shown(name) && run.itemNamed(name)->isEnabled(); }, 10000),
+                     qPrintable(name + " cannot be clicked: " + text("questionNote") + " / " + describe(run, id) + "\n" + screen()));
+            QTest::qWait(300);
+            auto *item = run.itemNamed(name);
+            QTest::mouseClick(run.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, item->mapRectToScene(QRectF(0, 0, item->width(), item->height())).center().toPoint());
+            QTest::qWait(300);
+        };
+        auto asks = [&](const QString &words) {
+            if (QTest::currentTestFailed()) return;
+            QVERIFY2(run.waitFor([&] { return shown("askBar") && text("askTitle") == words; }, 15000),
+                     qPrintable("the bar says: " + text("askTitle") + " / " + describe(run, id) + "\n" + screen()));
+        };
+        auto reads = [&](const QString &words) {
+            if (QTest::currentTestFailed()) return;
+            QVERIFY2(run.waitFor([&] { return screen().remove('\n').contains(words); }, 15000), qPrintable("no '" + words + "' in:\n" + screen()));
+        };
+
+        // Yes to a permission: the waiting hook prints it, and nothing is typed.
+        say("permit ls -la");
+        asks("Wants to run a command");
+        click("askBar");
+        click("answer_0");
+        reads("hook: ");
+        reads("allow");
+        QVERIFY(run.waitFor([&] { return !shown("askBar"); }, 10000));
+        QVERIFY2(!screen().section("permit ls -la", 1).contains("got: "), qPrintable(screen()));
+
+        // Text to a permission: refused through the hook, then typed once the agent is at its prompt.
+        say("permit rm -r build");
+        asks("Wants to run a command");
+        click("askBar");
+        click("answerField");
+        for (const char c : QByteArray("use make clean")) QTest::keyClick(run.window->quickWidget(), c);
+        QTest::keyClick(run.window->quickWidget(), Qt::Key_Return, Qt::ControlModifier);
+        reads("deny");
+        QVERIFY2(run.waitFor([&] { return screen().contains("got: $'\\E[200~use make clean\\E[201~'"); }, 15000),
+                 qPrintable("the text did not arrive: " + text("questionNote") + " / " + text("bannerMessage") + " / " + describe(run, id) + "\n" + screen()));
+
+        // A question at the end of a message: Yes is pasted and entered.
+        say("finish Should I apply it to dev now?");
+        asks("Should I apply it to dev now?");
+        click("askBar");
+        click("answer_0");
+        reads("got: $'\\E[200~yes\\E[201~'");
+
+        // A finished turn takes the next message.
+        say("finish All done.");
+        asks("Finished, your turn");
+        click("askBar");
+        click("answerField");
+        for (const char c : QByteArray("now the tests")) QTest::keyClick(run.window->quickWidget(), c);
+        click("answerSend");
+        reads("got: $'\\E[200~now the tests\\E[201~'");
+
+        // Answered in the terminal by the owner's own key: Core is told and the bar goes.
+        say("permit make");
+        asks("Wants to run a command");
+        QTest::keyClick(terminal->display(id), Qt::Key_1);
+        QVERIFY2(run.waitFor([&] { return !shown("askBar"); }, 10000), qPrintable(describe(run, id)));
     }
 
     void agentsStartTypeSwitchQuitComeBackAfterACrashAndACoreRestart()
