@@ -161,3 +161,8 @@ func costText(_ usage: UsageSummary) -> String {
         ? "\(formatCost(usage.total.estimatedCostUsd)) + cost unknown for \(names)"
         : "cost unknown for \(names)"
 }
+
+extension View {
+    /// The thin bar of the project's colour, at the left of its agents.
+    func projectBar(_ session: Session) -> some View { self }
+}

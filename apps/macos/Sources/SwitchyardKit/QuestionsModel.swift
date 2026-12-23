@@ -61,6 +61,15 @@ public final class QuestionsModel {
         return now - moved.at >= Self.settleTime
     }
 
+    // The Questions screen: what was skipped, the line the owner opened, and when the open one was drawn.
+    var skipped: [String] = []
+    var chosen: String?
+    @ObservationIgnored var ownerChose: String?
+    @ObservationIgnored var drawn: [String: TimeInterval] = [:]
+    /// The last key a text field of the screen got. The rest of a sentence must not answer the next question.
+    @ObservationIgnored var typedAt: TimeInterval?
+    static let typingPause: TimeInterval = 2
+
     /// Kept for the window's event handling.
     @ObservationIgnored public var dropdownHeight: CGFloat = 0
     @ObservationIgnored public var keyboardInDropdown = false

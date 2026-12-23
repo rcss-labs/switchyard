@@ -133,6 +133,7 @@ struct DetailView: View {
     @ViewBuilder private var screen: some View {
         Group {
             switch store.route {
+            case .questions: QuestionsScreen()
             case .inbox: InboxView()
             case .agent(let id):
                 if let session = store.session(id) { AgentView(session: session) }
@@ -241,6 +242,10 @@ struct SidebarView: View {
     var body: some View {
         @Bindable var store = store
         List(selection: Binding(get: { store.route }, set: { if let r = $0 { go(to: r) } })) {
+            // Only while something is open, or while it is the screen shown.
+            if !store.openQuestions.isEmpty || store.route == .questions {
+                QuestionsRow().tag(Route.questions)
+            }
             Label("Inbox", systemImage: "tray.full")
                 .badge(store.unseenCount)
                 .tag(Route.inbox)
@@ -304,6 +309,18 @@ struct SidebarView: View {
     }
     private var connectionText: String {
         switch store.connection { case .connected: return "Core connected"; case .connecting: return "Connecting"; case .disconnected: return "Core offline" }
+    }
+}
+
+private struct QuestionsRow: View {
+    @Environment(AppStore.self) private var store
+    var body: some View {
+        let count = store.openQuestions.count
+        HStack {
+            Label("Questions", systemImage: "questionmark.bubble")
+            Spacer()
+            if count > 0 { CountBadge(count: count, highlighted: true) }
+        }
     }
 }
 

@@ -67,8 +67,10 @@ extension AppStore {
         // Before the call: the steps go to the terminal that was there at the click, or nowhere.
         let terminal = questions.terminal?(id)
         questions.began(id, ask.key)
+        // Only an agent the owner was looking at can be left before the key is typed.
+        let watched = onScreenAgent == id
         if let question = session(id)?.question, question.id == ask.questionId, let dialog = question.dialog {
-            switch await waitForDialog(dialog, of: question.dialogCommand, question: question.id, terminal: terminal, session: id) {
+            switch await waitForDialog(dialog, of: question.dialogCommand, question: question.id, terminal: terminal, session: id, watched: watched) {
             case .shown: break
             case .over:
                 questions.ended(id, ask.key, .ready)
@@ -123,11 +125,11 @@ extension AppStore {
     private enum DialogWait { case shown, over, failed(String) }
 
     /// Waits until the CLI has its dialog on the screen: a key typed before that is lost. Over when the question
-    /// ends or the owner leaves this agent meanwhile.
-    private func waitForDialog(_ text: String, of command: String?, question: String, terminal: (any AnswerTerminal)?, session id: String) async -> DialogWait {
+    /// ends or the owner leaves this agent meanwhile. An agent that was not on screen is not left.
+    private func waitForDialog(_ text: String, of command: String?, question: String, terminal: (any AnswerTerminal)?, session id: String, watched: Bool) async -> DialogWait {
         let deadline = questions.now() + questions.dialogLimit
         while true {
-            guard session(id)?.question?.id == question, onScreenAgent == id else { return .over }
+            guard session(id)?.question?.id == question, !watched || onScreenAgent == id else { return .over }
             guard let terminal, terminal.canType, questions.terminal?(id) === terminal else {
                 return .failed("The answer was not sent. This agent's terminal is not the one it was.")
             }

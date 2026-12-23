@@ -70,12 +70,39 @@ struct QuestionOverlay: View {
 
 private enum Spot: Hashable { case field, own(Int), option(Int, Int), button(String) }
 
-private struct QuestionCard: View {
+/// What differs when the card is a part of the Questions screen and not the dropdown.
+struct InlineQuestion {
+    /// Counts the presses of T and Tab: the text field takes the keyboard.
+    var focusField = 0
+    /// Its terminal runs here.
+    var answerable = true
+    /// Skip is offered for the open question of the screen.
+    var skip: (() -> Void)?
+    var open: () -> Void
+    /// False for a press that was meant for the question before this one.
+    var takesPress: () -> Bool = { true }
+}
+
+/// The key of a button, drawn on it.
+struct KeyHint: View {
+    let key: String
+    var body: some View {
+        Text(verbatim: key).font(.caption.weight(.semibold).monospaced())
+            .padding(.horizontal, 4).padding(.vertical, 0.5)
+            .background(RoundedRectangle(cornerRadius: 4).fill(.black.opacity(0.16)))
+            .fixedSize()
+            .accessibilityHidden(true)
+    }
+}
+
+/// What a waiting agent asks and the ways to answer: the dropdown of the bar, and each card of the Questions screen.
+struct QuestionCard: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
     let session: Session
     let ask: AgentAsk
     let maxHeight: CGFloat
+    var inline: InlineQuestion?
     private var palette: AskPalette { .of(session) }
     @FocusState private var focus: Spot?
     @State private var contentHeight: CGFloat = 0
@@ -92,7 +119,7 @@ private struct QuestionCard: View {
     }
 
     /// False for a click or key that was meant for the question before this one.
-    private var takesPress: Bool { store.questions.accepts(session.id, ask.key) }
+    private var takesPress: Bool { inline?.takesPress() ?? store.questions.accepts(session.id, ask.key) }
 
     private func change(_ edit: (inout AnswerDraft) -> Void) {
         var new = draft
@@ -113,7 +140,7 @@ private struct QuestionCard: View {
                 ScrollView {
                     content(controls)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 10)
+                        .padding(.horizontal, 14).padding(.top, inline == nil ? 8 : 2).padding(.bottom, inline == nil ? 10 : 8)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
                 }
                 // The end of a message is where it asks.
@@ -124,27 +151,41 @@ private struct QuestionCard: View {
                 if contentHeight > maxHeight - footerHeight { Rectangle().fill(palette.edge).frame(height: 1) }
             }
             footer(controls)
-                .padding(.horizontal, 14).padding(.top, hasContent ? 4 : 10).padding(.bottom, 12)
+                .padding(.horizontal, 14).padding(.top, hasContent ? 4 : inline == nil ? 10 : 4).padding(.bottom, 12)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
         .foregroundStyle(palette.text)
-        .background {
-            Rectangle().fill(palette.fill)
-                .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
-        }
-        .overlay(alignment: .leading) { Rectangle().fill(palette.accent).frame(width: 3) }
-        .overlay(alignment: .bottom) { Rectangle().fill(palette.accent).frame(height: 2) }
-        .background { KeyboardHolder(questions: store.questions, windowBox: windowBox) }
-        .contentShape(Rectangle())
-        // Not the terminal's text cursor, which its view below would ask for.
-        .pointerStyle(.default)
-        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { store.questions.dropdownHeight = $0 }
-        .onAppear {
-            guard controls.field?.enabled == true else { return }
-            DispatchQueue.main.async { focus = .field }
-        }
+        .modifier(CardFrame(card: self))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Question of \(store.title(for: session))")
+    }
+
+    /// The dropdown hangs over the terminal and takes the keyboard; a card of the screen does neither.
+    private struct CardFrame: ViewModifier {
+        let card: QuestionCard
+        func body(content: Content) -> some View {
+            if let inline = card.inline {
+                content.background { WindowFinder(box: card.windowBox) }
+                    .onChange(of: inline.focusField) { _, _ in card.focus = card.controls.field == nil ? .own(0) : .field }
+            } else {
+                content
+                    .background {
+                        Rectangle().fill(card.palette.fill)
+                            .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+                    }
+                    .overlay(alignment: .leading) { Rectangle().fill(card.palette.accent).frame(width: 3) }
+                    .overlay(alignment: .bottom) { Rectangle().fill(card.palette.accent).frame(height: 2) }
+                    .background { KeyboardHolder(questions: card.store.questions, windowBox: card.windowBox) }
+                    .contentShape(Rectangle())
+                    // Not the terminal's text cursor, which its view below would ask for.
+                    .pointerStyle(.default)
+                    .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { card.store.questions.dropdownHeight = $0 }
+                    .onAppear {
+                        guard card.controls.field?.enabled == true else { return }
+                        DispatchQueue.main.async { card.focus = .field }
+                    }
+            }
+        }
     }
 
     // MARK: What is asked
@@ -178,14 +219,16 @@ private struct QuestionCard: View {
     }
 
     private func choice(_ question: ChoiceQuestion, at index: Int, controls: AnswerControls) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            if !question.header.isEmpty || question.multi {
+        // A card of the screen has one question as its heading already.
+        let isHeading = inline != nil && ask.questions.count == 1 && question.question == ask.title
+        return VStack(alignment: .leading, spacing: 6) {
+            if (!question.header.isEmpty && !isHeading) || question.multi {
                 HStack(spacing: 6) {
-                    if !question.header.isEmpty { Text(verbatim: question.header).font(.caption.weight(.bold)).foregroundStyle(palette.accentText) }
+                    if !question.header.isEmpty, !isHeading { Text(verbatim: question.header).font(.caption.weight(.bold)).foregroundStyle(palette.accentText) }
                     if question.multi { Text("Pick any number").font(.caption).foregroundStyle(palette.quietText) }
                 }
             }
-            plain(question.question).font(.callout.weight(.semibold))
+            if !isHeading { plain(question.question).font(.callout.weight(.semibold)) }
             ForEach(Array(question.options.enumerated()), id: \.offset) { position, option in
                 let picked = draft.picked[index]?.contains(option.label) == true
                 let click = {
@@ -203,22 +246,25 @@ private struct QuestionCard: View {
                             if !option.description.isEmpty { Text(verbatim: option.description).font(.caption).foregroundStyle(palette.quietText) }
                         }
                         Spacer(minLength: 0)
-                        if controls.sendsOnPick { Image(systemName: "arrow.right").font(.caption.weight(.bold)).foregroundStyle(palette.accentText) }
+                        if let inline, inline.answerable, inline.skip != nil, index == digitsFor, position < 9 { KeyHint(key: "\(position + 1)") }
+                        else if controls.sendsOnPick { Image(systemName: "arrow.right").font(.caption.weight(.bold)).foregroundStyle(palette.accentText) }
                     }
                     .font(.callout)
                     .multilineTextAlignment(.leading)
                 }
                 .buttonStyle(OptionButtonStyle(picked: picked, palette: palette))
                 .keyboardReachable(.option(index, position), focus: $focus, action: click)
-                .disabled(!controls.choicesEnabled)
+                .disabled(!controls.choicesEnabled || inline?.answerable == false)
                 .accessibilityLabel(option.description.isEmpty ? option.label : "\(option.label), \(option.description)")
                 .accessibilityAddTraits(picked ? .isSelected : [])
             }
-            field("Or type your own answer…", spot: .own(index), enabled: controls.choicesEnabled,
+            if inline?.answerable != false { field("Or type your own answer…", spot: .own(index), enabled: controls.choicesEnabled,
                   text: Binding(get: { draft.own[index] ?? "" }, set: { text in change { $0.setOwn(text, question: index, multi: question.multi) } }))
-                .accessibilityLabel("Your own answer to: \(question.question)")
+                .accessibilityLabel("Your own answer to: \(question.question)") }
         }
     }
+
+    private var digitsFor: Int { ask.questions.indices.first { draft.picked[$0]?.isEmpty != false } ?? 0 }
 
     // MARK: The answers, which stay in view
 
@@ -230,7 +276,9 @@ private struct QuestionCard: View {
             case .sent: note("checkmark", "Sent. Waiting for the agent…").foregroundStyle(palette.quietText)
             case .ready: if let reason = controls.reason { note("macwindow.on.rectangle", reason).foregroundStyle(palette.quietText) }
             }
-            if let field = controls.field {
+            if let inline {
+                inlineAnswers(controls, inline)
+            } else if let field = controls.field {
                 if !controls.buttons.isEmpty { HStack(spacing: 8) { answers(controls) } }
                 HStack(alignment: .bottom, spacing: 8) {
                     self.field(field.placeholder, spot: .field, enabled: field.enabled,
@@ -246,6 +294,54 @@ private struct QuestionCard: View {
                     showButton
                 }
             }
+        }
+    }
+
+    /// One row where it fits, as drawn: the buttons, Skip and the field.
+    @ViewBuilder private func inlineAnswers(_ controls: AnswerControls, _ inline: InlineQuestion) -> some View {
+        if !inline.answerable {
+            HStack(spacing: 8) {
+                answerButton("Open agent", primary: true, spot: .button("open"), action: inline.open)
+                skipButton(inline)
+                Spacer(minLength: 0)
+            }
+        } else {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .bottom, spacing: 8) { inlineButtons(controls, inline); inlineField(controls).frame(minWidth: 220) }
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) { inlineButtons(controls, inline) }
+                    if controls.field != nil { HStack(alignment: .bottom, spacing: 8) { inlineField(controls) } }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func inlineButtons(_ controls: AnswerControls, _ inline: InlineQuestion) -> some View {
+        let yes = controls.buttons.first { $0.answer == .yes(auto: false) }, no = controls.buttons.first { $0.answer == .no }
+        ForEach(controls.buttons, id: \.title) { button in
+            let key = inline.skip == nil ? nil : button.title == yes?.title ? "Y" : button.title == no?.title ? "N" : nil
+            answerButton(button.title, key: key, primary: button.primary, spot: .button(button.title)) { send(button.answer) }
+                .disabled(!button.enabled)
+        }
+        // A plan has no No in the dropdown, and the screen's N needs one.
+        if ask.kind == .plan, let yes {
+            answerButton("No", key: inline.skip == nil ? nil : "N", primary: false, spot: .button("No")) { send(.no) }.disabled(!yes.enabled)
+        }
+        if controls.field == nil, let button = controls.send, button.enabled || !controls.sendsOnPick { sendButton(button) }
+        skipButton(inline)
+        if controls.field == nil { Spacer(minLength: 0) }
+    }
+
+    @ViewBuilder private func skipButton(_ inline: InlineQuestion) -> some View {
+        if let skip = inline.skip { answerButton("Skip", key: "↓", primary: false, spot: .button("skip"), action: skip) }
+    }
+
+    @ViewBuilder private func inlineField(_ controls: AnswerControls) -> some View {
+        if let field = controls.field {
+            self.field(field.placeholder, spot: .field, enabled: field.enabled,
+                       text: Binding(get: { draft.text }, set: { text in change { $0.text = text } }))
+                .accessibilityLabel(field.placeholder)
+            if let button = controls.send, !draft.text.isEmpty { sendButton(button) }
         }
     }
 
@@ -274,8 +370,13 @@ private struct QuestionCard: View {
             .keyboardReachable(.button("show"), focus: $focus, action: show)
     }
 
-    @ViewBuilder private func answerButton(_ title: String, primary: Bool, spot: Spot, action: @escaping () -> Void) -> some View {
-        let button = Button(title, action: action)
+    @ViewBuilder private func answerButton(_ title: String, key: String? = nil, primary: Bool, spot: Spot, action: @escaping () -> Void) -> some View {
+        let button = Button(action: action) {
+            HStack(spacing: 6) {
+                Text(title).fixedSize()
+                if let key { KeyHint(key: key) }
+            }
+        }
         if primary { button.buttonStyle(SignalButtonStyle(compact: true, tint: palette.accent)).keyboardReachable(spot, focus: $focus, action: action) }
         else { button.buttonStyle(OutlineButtonStyle(palette: palette)).keyboardReachable(spot, focus: $focus, action: action) }
     }
@@ -356,6 +457,20 @@ private struct OptionButtonStyle: ButtonStyle {
 
 /// The window the card is in, for its field editor.
 private final class WindowBox { weak var window: NSWindow? }
+
+/// The window of a card that does not take the keyboard.
+private struct WindowFinder: NSViewRepresentable {
+    let box: WindowBox
+    func makeNSView(context: Context) -> Anchor { Anchor(box: box) }
+    func updateNSView(_ view: Anchor, context: Context) {}
+    final class Anchor: NSView {
+        private let box: WindowBox
+        init(box: WindowBox) { self.box = box; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if let window { box.window = window } }
+    }
+}
 
 /// Takes the keyboard from the terminal when the dropdown opens, so that Escape and Tab are the dropdown's.
 private struct KeyboardHolder: NSViewRepresentable {

@@ -29,6 +29,7 @@ public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
 }
 
 public enum Route: Hashable, Sendable {
+    case questions
     case inbox
     case agent(String)
     case usage
@@ -39,6 +40,7 @@ public enum Route: Hashable, Sendable {
 
     public var saved: String {
         switch self {
+        case .questions: return "questions"
         case .inbox: return "inbox"
         case .agent(let id): return "agent:\(id)"
         case .usage: return "usage"
@@ -50,7 +52,7 @@ public enum Route: Hashable, Sendable {
     }
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
-        else { self = [Route.usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
+        else { self = [Route.questions, .usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
     }
 }
 
@@ -179,7 +181,7 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() } }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
@@ -197,6 +199,8 @@ public final class AppStore {
     public let questions = QuestionsModel()
     /// The dropdown of the orange bar is open, for the agent on screen.
     public internal(set) var questionOpen = false
+    /// The "Finished, your turn" group of the Questions screen is open.
+    public var finishedTurnsShown = false
     public var searchText = ""
     public var showNewAgent = false
     public var includeDismissed = false { didSet { persist() } }
@@ -436,7 +440,8 @@ public final class AppStore {
         guard routeNeedsCheck else { return }
         routeNeedsCheck = false
         if case .agent(let id) = route, session(id) == nil {
-            route = sessions.first { $0.state == .waitingOnMe }.map { .agent($0.id) } ?? .inbox
+            // One that asks before one that only finished its turn.
+            route = waitingSessions.first.map { .agent($0.id) } ?? .inbox
         }
     }
 
