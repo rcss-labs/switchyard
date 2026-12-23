@@ -78,15 +78,21 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     connect(controller, &AppController::agentRemoved, this, &MainWindow::withdrawNotices);
     connect(controller, &AppController::updateChanged, this, &MainWindow::rebuildTrayMenu);
     connect(controller, &AppController::relaunchRequested, this, &MainWindow::relaunch);
+    m_restoreJump.setSingleShot(true);
+    m_restoreJump.setInterval(50); // after the terminal is on screen again: it hides while the field is open
+    connect(&m_restoreJump, &QTimer::timeout, this, [this] {
+        const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
+        if (before && before->isVisible()) before->setFocus();
+    });
     connect(controller, &AppController::jumpRequested, this, [this] {
+        m_restoreJump.stop(); // the keyboard stays with the field; where it was before is still to be given back
         QWidget *focus = QApplication::focusWidget();
         if (focus && focus != m_quick) m_beforeJump = focus;
         m_quick->setFocus();
     });
     connect(controller, &AppController::jumpFinished, this, [this](bool restore) {
-        const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
-        // After the terminal is on screen again: it hides while the field is open.
-        if (restore && before) QTimer::singleShot(50, this, [before] { if (before && before->isVisible()) before->setFocus(); });
+        if (restore && m_beforeJump) m_restoreJump.start();
+        else m_beforeJump = nullptr;
     });
     // Every other way out, a window hidden in the tray when the desktop ends the session included.
     connect(qApp, &QCoreApplication::aboutToQuit, this, &MainWindow::closeNotices);
