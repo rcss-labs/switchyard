@@ -9,10 +9,15 @@ mod dialogs;
 mod disconnected;
 mod extensions;
 mod files;
+mod fit;
 mod graph;
 mod icon_count;
 mod inbox;
+mod item_view;
+#[cfg(test)]
+mod item_view_tests;
 mod machine;
+mod markdown_view;
 mod notify;
 mod panel;
 #[cfg(test)]
@@ -55,7 +60,7 @@ fn main() -> glib::ExitCode {
         glib::Char::from(0u8),
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
-        "Open straight to a screen: inbox, usage, machine, files, agent:ID[:PANEL[:bottom|filled|fit|WORKER]|::ask|::answer], settings[:PAGE], new-agent, send:ITEM",
+        "Open straight to a screen: inbox[:ITEM[:PIXELS]], usage, machine, files, agent:ID[:PANEL[:bottom|filled|fit|WORKER]|::ask|::answer], settings[:PAGE], new-agent, send:ITEM",
         Some("SCREEN"),
     );
     let screen: Rc<RefCell<Option<String>>> = Rc::default();

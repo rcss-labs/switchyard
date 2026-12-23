@@ -135,6 +135,7 @@ fn stylesheet(dark: bool) -> String {
     } else {
         TEAL_TEXT_ON_LIGHT
     };
+    let inbox = inbox_css(dark);
     format!(
         r#"
 @define-color accent_bg_color {SIGNAL_ORANGE};
@@ -181,6 +182,7 @@ fn stylesheet(dark: bool) -> String {
 .sy-banner.error {{ background: alpha(@error_bg_color, 0.30); }}
 
 .sy-key {{ font-family: monospace; opacity: 0.7; }}
+{inbox}
 .sy-title {{ font-weight: 700; }}
 .sy-terminal-frame {{ background: {CARBON_BLACK}; }}
 .sy-mono {{ font-family: monospace; }}
@@ -268,6 +270,92 @@ columnview.sy-table > listview > row {{ min-height: 30px; }}
 
 "#
     )
+}
+
+/// The fill and the text of a chip of each tone: info, good, bad, attention.
+pub fn tone_colours(dark: bool) -> [(&'static str, &'static str); 4] {
+    if dark {
+        [
+            ("#1F3350", "#A6C8FA"),
+            ("#1C3D2A", "#8FF0A4"),
+            ("#4A2325", "#FFB1A8"),
+            ("#4A2F0E", "#FFC27A"),
+        ]
+    } else {
+        [
+            ("#DCEAFB", "#14539E"),
+            ("#D5F0DC", "#17602F"),
+            ("#FBDEDD", "#A11921"),
+            ("#FFE4C4", "#833F00"),
+        ]
+    }
+}
+
+/// The inbox: chips by tone, the facts, the sections and what Markdown is drawn with.
+fn inbox_css(dark: bool) -> String {
+    let [info, good, bad, attention] = tone_colours(dark);
+    let mut css: String = [
+        ("info", info),
+        ("good", good),
+        ("bad", bad),
+        ("attention", attention),
+    ]
+    .iter()
+    .map(|(tone, (fill, text))| {
+        format!(".sy-chip.sy-tone-{tone} {{ background: {fill}; color: {text}; }}\n")
+    })
+    .collect();
+    css.push_str(&format!(
+        r#"
+.sy-info-text {{ color: {info_text}; }}
+.sy-bad-text {{ color: {bad_text}; }}
+.sy-inbox-row {{ padding: 4px 0; }}
+button.sy-row-link {{ min-height: 0; min-width: 0; padding: 2px; margin: -3px -2px -3px 0; -gtk-icon-size: 13px; opacity: 0.55; }}
+button.sy-row-link:hover, button.sy-row-link:focus-visible {{ opacity: 1; }}
+.sy-item-title {{ font-size: 1.55em; font-weight: 800; line-height: 1.2; }}
+.sy-facts {{ padding: 12px 16px; border-radius: 12px; background: alpha(currentColor, 0.05); }}
+.sy-quiet-line {{ color: alpha(currentColor, 0.75); }}
+.sy-changes {{ padding: 8px 14px; border-radius: 9px; background: alpha({SIGNAL_ORANGE}, 0.10); }}
+.sy-digest {{ padding: 10px 14px; border-radius: 9px; }}
+.sy-digest.working {{ background: {info_fill}; color: {info_text}; }}
+.sy-digest.failed {{ background: {bad_fill}; color: {bad_text}; }}
+.sy-section {{ margin-top: 14px; padding-top: 16px; border-top: 1px solid alpha(currentColor, 0.14); }}
+.sy-section-title {{ font-size: 1.2em; font-weight: 800; }}
+button.sy-section-toggle {{ padding: 4px 8px; margin-left: -8px; min-height: 0; }}
+/* Open is the normal state of a section: no pressed-in look. */
+button.sy-section-toggle:checked {{ background: transparent; }}
+button.sy-section-toggle:checked:hover {{ background: alpha(currentColor, 0.07); }}
+.sy-link-row {{ padding: 9px 12px; }}
+.sy-comment {{ padding: 12px 0 12px 9px; border-left: 3px solid transparent; }}
+.sy-comment.sy-marked {{ border-left-color: {SIGNAL_ORANGE}; background: alpha({SIGNAL_ORANGE}, 0.09); border-radius: 0 9px 9px 0; padding-right: 12px; }}
+.sy-md label {{ line-height: 1.4; }}
+.sy-md label.sy-h1 {{ font-size: 1.3em; font-weight: 800; margin-top: 8px; }}
+.sy-md label.sy-h2 {{ font-size: 1.15em; font-weight: 800; margin-top: 8px; }}
+.sy-md label.sy-h3 {{ font-size: 1em; font-weight: 800; margin-top: 4px; }}
+.sy-md label.sy-h4 {{ font-weight: 700; opacity: 0.8; }}
+.sy-md label.sy-code-text {{ line-height: 1.35; font-size: 0.92em; }}
+.sy-code {{ padding: 10px 14px; border-radius: 9px; background: alpha(currentColor, 0.06); border: 1px solid alpha(currentColor, 0.08); }}
+.sy-code-language {{ font-size: 0.8em; margin-bottom: 4px; }}
+.sy-quote {{ padding: 2px 14px; border-left: 3px solid alpha(currentColor, 0.25); }}
+.sy-quote:dir(rtl) {{ border-left: none; border-right: 3px solid alpha(currentColor, 0.25); }}
+.sy-callout {{ padding: 10px 14px; border-radius: 0 9px 9px 0; }}
+.sy-callout-title {{ font-weight: 700; }}
+.sy-callout.sy-info, .sy-callout.sy-note {{ background: alpha({INFO_BLUE}, 0.12); border-color: {INFO_BLUE}; }}
+.sy-callout.sy-warning {{ background: alpha({SIGNAL_ORANGE}, 0.13); border-color: {SIGNAL_ORANGE}; }}
+.sy-callout.sy-success {{ background: alpha(@success_color, 0.12); border-color: @success_color; }}
+.sy-callout.sy-error {{ background: alpha(@error_color, 0.12); border-color: @error_color; }}
+.sy-task {{ min-width: 14px; min-height: 14px; margin-top: 3px; margin-left: 2px; margin-right: 2px; border-radius: 4px; border: 1.5px solid alpha(currentColor, 0.45); }}
+.sy-task.done {{ background: {SIGNAL_ORANGE}; border-color: {SIGNAL_ORANGE}; color: {CARBON_BLACK}; }}
+.sy-table-frame {{ border: 1px solid alpha(currentColor, 0.15); border-radius: 9px; }}
+.sy-md label.sy-cell {{ padding: 7px 11px; border-bottom: 1px solid alpha(currentColor, 0.10); }}
+.sy-md label.sy-cell.sy-head {{ font-weight: 700; background: alpha(currentColor, 0.06); border-bottom-color: alpha(currentColor, 0.2); }}
+"#,
+        info_fill = info.0,
+        info_text = info.1,
+        bad_fill = bad.0,
+        bad_text = bad.1,
+    ));
+    css
 }
 
 /// Installs the stylesheet and swaps it when the system switches between light and dark.
@@ -360,6 +448,16 @@ mod tests {
         }
         for surface in [GRAPHITE, "#2E2E32"] {
             assert!(contrast(TEAL_TEXT_ON_DARK, surface) >= 4.5, "{surface}");
+        }
+    }
+
+    #[test]
+    fn the_coloured_chips_can_be_read_light_and_dark() {
+        for dark in [false, true] {
+            for (fill, text) in tone_colours(dark) {
+                let ratio = contrast(text, fill);
+                assert!(ratio >= 4.5, "{text} on {fill}: {ratio:.2}");
+            }
         }
     }
 

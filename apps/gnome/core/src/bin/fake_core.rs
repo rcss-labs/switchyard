@@ -1,5 +1,5 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down]
 
 use app_core::testing::{
     enable_questions, sample_data, sample_suggestion, FakeCore, FakeData, FakeDocker, FakeSuggest,
@@ -58,7 +58,7 @@ fn connectors(data: &mut FakeData, set: &str) {
             jira.problem = Some("Jira no longer accepts this email and token.".into());
             github = entry("github", Unchecked);
             slack = entry("slack", Incomplete);
-            slack.missing = vec!["search:read".into(), "todos:read".into()];
+            slack.missing = vec!["channels:history".into(), "users:read".into()];
         }
         "no-onepassword" => one = entry("onepassword", NotSet),
         "form" => {
@@ -76,7 +76,7 @@ fn connectors(data: &mut FakeData, set: &str) {
             github = entry("github", Refused);
             github.problem = Some("GitHub no longer accepts this token.".into());
             slack = entry("slack", Incomplete);
-            slack.missing = vec!["todos:read".into()];
+            slack.missing = vec!["users:read".into()];
         }
         _ => {}
     }
@@ -133,6 +133,15 @@ fn main() {
     }
     if flags.iter().any(|f| f == "--no-connect") {
         data.connect_supported = false;
+    }
+    // The sources of these items do not answer when they are opened.
+    if flags.iter().any(|f| f == "--source-down") {
+        for item in &data.inbox {
+            data.open_errors.insert(
+                item.id.clone(),
+                "The source did not answer in 15 seconds. This is what was read before.".into(),
+            );
+        }
     }
     if flags.iter().any(|f| f == "--empty-inbox") {
         data.inbox.clear();

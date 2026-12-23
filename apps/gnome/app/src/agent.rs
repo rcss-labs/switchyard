@@ -12,7 +12,7 @@ use crate::util::*;
 use crate::workers_panel::WorkersPane;
 use adw::prelude::*;
 use app_core::api_types::{DiffResult, ExportResult, MarkdownResult};
-use app_core::markdown::{classify_diff_line, diff_summary, to_pango, DiffLine};
+use app_core::markdown::{classify_diff_line, diff_summary, DiffLine};
 use app_core::panel::Panel;
 use app_core::state::AppState;
 use app_core::terminalhost::{banner_offers_continue, wording};
@@ -24,36 +24,26 @@ use switchyard_proto::*;
 
 struct MarkdownPane {
     root: gtk::ScrolledWindow,
-    label: gtk::Label,
+    column: gtk::Box,
 }
 
 impl MarkdownPane {
     fn new() -> MarkdownPane {
-        let label = gtk::Label::new(None);
-        label.set_xalign(0.0);
-        label.set_yalign(0.0);
-        label.set_wrap(true);
-        label.set_selectable(true);
-        label.set_use_markup(true);
-        label.connect_activate_link(|_, uri| {
-            // Markdown comes from third parties: links open only after a click, and only web links.
-            open_uri(uri);
-            gtk::glib::Propagation::Stop
-        });
         let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        column.append(&label);
         MarkdownPane {
-            root: scrolled(&clamped(&column, 900)),
-            label,
+            root: scrolled(&clamped(&column, 760)),
+            column,
         }
     }
     fn show(&self, markdown: Option<&str>, placeholder: &str) {
+        clear_box(&self.column);
         match markdown.filter(|m| !m.trim().is_empty()) {
-            Some(text) => self.label.set_markup(&to_pango(text)),
-            None => self.label.set_markup(&format!(
-                "<i>{}</i>",
-                app_core::markdown::escape(placeholder)
-            )),
+            Some(text) => self.column.append(&crate::markdown_view::view(text)),
+            None => {
+                let quiet = dim_label(placeholder);
+                quiet.set_wrap(true);
+                self.column.append(&quiet);
+            }
         }
     }
 }

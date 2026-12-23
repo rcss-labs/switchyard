@@ -28,7 +28,7 @@ pub enum Field {
 }
 
 /// A Slack app with the user scopes intake needs (docs/slack.md).
-const SLACK_MANIFEST: &str = "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - search:read\n      - todos:read\n      - reactions:read\n      - chat:write\n";
+const SLACK_MANIFEST: &str = "display_information:\n  name: Switchyard\noauth_config:\n  scopes:\n    user:\n      - reactions:read\n      - channels:history\n      - groups:history\n      - im:history\n      - mpim:history\n      - users:read\n      - channels:read\n      - groups:read\n      - chat:write\n";
 
 impl Service {
     pub const ALL: [Service; 4] = [
@@ -131,7 +131,7 @@ impl Service {
         match self {
             Service::Jira => "Choose \"Create API token\", not the one with scopes. It can do what your account can.",
             Service::Github => "Needs the repo scope.",
-            Service::Slack => "Needs search:read, todos:read, reactions:read and chat:write. Choose \"Install to workspace\", then copy the User OAuth Token.",
+            Service::Slack => "Needs reactions:read, users:read, the four history scopes (channels, groups, im, mpim) and chat:write; channels:read and groups:read add channel names. Choose \"Install to workspace\", then copy the User OAuth Token.",
             Service::Onepassword => "A service account that may read the vaults your credentials are in.",
         }
     }
@@ -185,9 +185,12 @@ fn filled(text: &Option<String>) -> Option<&str> {
 fn permission(scope: &str) -> &str {
     match scope {
         "repo" => "your private repositories (repo)",
-        "search:read" => "your mentions (search:read)",
-        "todos:read" => "your saved items (todos:read)",
         "reactions:read" => "your reactions (reactions:read)",
+        "channels:history" => "messages in public channels (channels:history)",
+        "groups:history" => "messages in private channels (groups:history)",
+        "im:history" => "direct messages (im:history)",
+        "mpim:history" => "group messages (mpim:history)",
+        "users:read" => "people's names (users:read)",
         other => other,
     }
 }

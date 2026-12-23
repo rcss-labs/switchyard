@@ -24,6 +24,8 @@ serde_json.workspace = true
 chrono.workspace = true
 thiserror.workspace = true
 switchyard-proto.workspace = true
+# CommonMark with tables and task lists; MIT, no default features (no HTML writer, no CLI).
+pulldown-cmark = { version = "0.13", default-features = false }
 
 [dev-dependencies]
 switchyard-app-core = { path = ".", features = ["testing"] }
