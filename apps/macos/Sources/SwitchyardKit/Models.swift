@@ -67,7 +67,7 @@ public enum Capabilities {
     /// `system.ping` names it when Core offers launches and serves `runs.*`.
     public static let directTerminal = "direct_terminal"
     public static let pulls = "pulls", search = "search"
-    public static let progress = "progress"
+    public static let progress = "progress", ticketCheck = "ticket_check"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
     case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet
@@ -554,6 +554,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var remoteControl: Bool?
     /// Agents keep a list of their steps. nil from an older Core, as `remoteControl`.
     public var stepLists: Bool?
+    /// An opened ticket is checked for what an agent would miss. nil from an older Core.
+    public var ticketCheck: Bool?
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -562,7 +564,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
         case obsidianExportDir = "obsidian_export_dir", checkForUpdates = "check_for_updates"
         case claudePath = "claude_path", codexPath = "codex_path", suggestWorkspace = "suggest_workspace"
-        case remoteControl = "remote_control", stepLists = "step_lists"
+        case remoteControl = "remote_control", stepLists = "step_lists", ticketCheck = "ticket_check"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -584,6 +586,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         suggestWorkspace = (try? c.decodeIfPresent(Bool.self, forKey: .suggestWorkspace)) ?? def.suggestWorkspace
         remoteControl = (try? c.decodeIfPresent(Bool.self, forKey: .remoteControl)) ?? nil
         stepLists = (try? c.decodeIfPresent(Bool.self, forKey: .stepLists)) ?? nil
+        ticketCheck = (try? c.decodeIfPresent(Bool.self, forKey: .ticketCheck)) ?? nil
     }
 }
 
@@ -727,6 +730,7 @@ public enum Event: Codable, Sendable, Equatable {
     /// A connector's state, account or settings changed; clients re-list.
     case connectorsChanged
     case templatesChanged
+    case ticketCheckChanged(TicketCheck)
     /// Core offers a launch: create a terminal for this agent, shown or not, and run `yard run`.
     case terminalWanted(sessionId: String)
 
@@ -751,6 +755,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "projects_changed": self = .projectsChanged
         case "search_index_changed": self = .searchIndexChanged(try c.decode(SearchStatus.self, forKey: .data))
         case "pull_request_changed": self = .pullRequestChanged(try c.decode(PullView.self, forKey: .data))
+        case "ticket_check_changed": self = .ticketCheckChanged(try c.decode(TicketCheck.self, forKey: .data))
         case "connectors_changed": self = .connectorsChanged
         case "templates_changed": self = .templatesChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
@@ -775,6 +780,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .ticketCheckChanged(let check): try c.encode("ticket_check_changed", forKey: .type); try c.encode(check, forKey: .data)
         case .templatesChanged: try c.encode("templates_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .terminalWanted(let id): try c.encode("terminal_wanted", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .updateChanged(let u): try c.encode("update_changed", forKey: .type); try c.encode(u, forKey: .data)

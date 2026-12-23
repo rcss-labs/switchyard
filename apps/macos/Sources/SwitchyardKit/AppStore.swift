@@ -218,6 +218,7 @@ public final class AppStore {
     public let templates = TemplatesModel()
     /// Core has `progress`.
     public internal(set) var progressSupported = false
+    public let ticketChecks = TicketChecks()
     /// Read one by one, never observed as a whole: see `AgentProgress`.
     @ObservationIgnored private var progressByAgent: [String: AgentProgress] = [:]
     private(set) var agentsWithList: Set<String> = []
@@ -339,6 +340,7 @@ public final class AppStore {
         pulls.supported = caps.contains(Capabilities.pulls)
         search.supported = caps.contains(Capabilities.search)
         progressSupported = caps.contains(Capabilities.progress)
+        ticketChecks.supported = caps.contains(Capabilities.ticketCheck)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -470,6 +472,7 @@ public final class AppStore {
         if let saved = viewState?.load() { apply(saved) }
         itemActions.store = self
         templates.store = self
+        ticketChecks.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -592,6 +595,7 @@ public final class AppStore {
             out.append(row.template.name.isEmpty ? "A new template is not saved." : "The template “\(row.template.name)” is not saved.")
         }
         if itemActions.hasTypedText { out.append("A comment you typed is not sent.") }
+        if !ticketChecks.typed.isEmpty { out.append("A question for a ticket is not sent.") }
         return out
     }
 
@@ -668,6 +672,7 @@ public final class AppStore {
         if let stv { settings = stv }
         await reloadProjects()
         await templates.reload()
+        ticketChecks.reset()
         await reloadConnectors()
         await reloadUpdates()
         await probeRemoveSupport()
@@ -956,6 +961,7 @@ public final class AppStore {
             withdrawPullNotices(view.sessionId)
         case .searchIndexChanged(let status): searchIndexChanged(status)
         case .templatesChanged: Task { await templates.reload() }
+        case .ticketCheckChanged(let check): ticketChecks.take(check)
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
@@ -1052,6 +1058,7 @@ public final class AppStore {
     /// Typed, on its way, or being drafted: the app does not take the selection away from it.
     private func hasUnsent(_ id: String) -> Bool {
         !itemActions.text(id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || itemActions.sending[id] != nil || itemActions.drafting.contains(id)
+            || ticketChecks.typed.contains(id) || ticketChecks.isSending(id)
     }
 
     private func holdIfTyping(_ before: [SourceItem]) {
