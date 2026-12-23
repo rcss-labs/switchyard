@@ -2,6 +2,7 @@
 //! The UI says "agent", never "session" (design 0); every user-facing string lives here or in the views.
 
 use crate::api_types::Credential;
+use crate::grouping::{sections, Grouping};
 use crate::questions::finished_turn;
 use crate::state::{AppState, Programs};
 use chrono::{DateTime, Utc};
@@ -242,10 +243,15 @@ pub fn finished_agent_ids(state: &AppState, search: &str) -> Vec<String> {
 
 /// Which agent to show after `removed` went off the list while `selected` was open: the next one
 /// below in the sidebar, else the one above. None when nothing is left.
-pub fn next_after_removal(state: &AppState, selected: &str, removed: &[String]) -> Option<String> {
-    let order: Vec<&str> = sidebar_groups(state, "")
+pub fn next_after_removal(
+    state: &AppState,
+    grouping: Grouping,
+    selected: &str,
+    removed: &[String],
+) -> Option<String> {
+    let order: Vec<&str> = sections(state, "", grouping)
         .into_iter()
-        .flat_map(|(_, agents)| agents.into_iter().map(|s| s.id.as_str()))
+        .flat_map(|section| section.agents.into_iter().map(|s| s.id.as_str()))
         .collect();
     let index = order.iter().position(|id| *id == selected)?;
     let kept = |id: &str| !removed.iter().any(|r| r == id);
@@ -1272,12 +1278,12 @@ mod tests {
         let ids = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
         // Done is the last group: its first agent is followed by the second
         assert_eq!(
-            next_after_removal(&state, "ag-done", &ids(&["ag-done"])),
+            next_after_removal(&state, Grouping::State, "ag-done", &ids(&["ag-done"])),
             Some("ag-done-2".to_string())
         );
         // the last one of all: the one above
         assert_eq!(
-            next_after_removal(&state, "ag-done-2", &ids(&["ag-done-2"])),
+            next_after_removal(&state, Grouping::State, "ag-done-2", &ids(&["ag-done-2"])),
             Some("ag-done".to_string())
         );
         // everything below goes too: the last agent of the group above
@@ -1287,13 +1293,18 @@ mod tests {
             .and_then(|(_, agents)| agents.last().map(|s| s.id.clone()));
         assert!(last_failed.is_some());
         assert_eq!(
-            next_after_removal(&state, "ag-done", &ids(&["ag-done", "ag-done-2"])),
+            next_after_removal(
+                &state,
+                Grouping::State,
+                "ag-done",
+                &ids(&["ag-done", "ag-done-2"])
+            ),
             last_failed
         );
         let mut alone = AppState::default();
         alone.set_agents(vec![state.agents["ag-done"].clone()]);
         assert_eq!(
-            next_after_removal(&alone, "ag-done", &ids(&["ag-done"])),
+            next_after_removal(&alone, Grouping::State, "ag-done", &ids(&["ag-done"])),
             None
         );
     }

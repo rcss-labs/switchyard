@@ -30,6 +30,8 @@ mod quit;
 mod runterm;
 mod settings;
 mod sidebar;
+#[cfg(test)]
+mod sidebar_tests;
 mod suggest_ui;
 mod terminal;
 mod terminal_look;

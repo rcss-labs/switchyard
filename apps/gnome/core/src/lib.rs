@@ -9,6 +9,7 @@ pub mod controller;
 pub mod error;
 pub mod extensions;
 pub mod forms;
+pub mod grouping;
 pub mod machine;
 pub mod markdown;
 pub mod modelusage;

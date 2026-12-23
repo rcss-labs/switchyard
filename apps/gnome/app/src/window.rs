@@ -441,6 +441,8 @@ impl MainWindow {
         self.remember_selection(&selection);
         self.sidebar.set_selection(&selection);
         if let Selection::Agent(id) = &selection {
+            self.ctx.view.borrow_mut().looked_at(id);
+            self.ctx.save_view();
             let state = self.ctx.controller.snapshot();
             self.agent.select(id, panel, &state);
         }

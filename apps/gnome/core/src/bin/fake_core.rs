@@ -2,8 +2,8 @@
 //! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down]
 
 use app_core::testing::{
-    enable_questions, sample_data, sample_suggestion, FakeCore, FakeData, FakeDocker, FakeSuggest,
-    Insight,
+    enable_projects, enable_questions, sample_data, sample_suggestion, FakeCore, FakeData,
+    FakeDocker, FakeSuggest, Insight,
 };
 use std::path::PathBuf;
 use switchyard_proto::{
@@ -91,7 +91,7 @@ fn connectors(data: &mut FakeData, set: &str) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -205,6 +205,10 @@ fn main() {
     // One agent for each thing the orange dropdown can show.
     if flags.iter().any(|f| f == "--questions") {
         enable_questions(&mut data);
+    }
+    // Several projects, with pins and colours.
+    if flags.iter().any(|f| f == "--projects") {
+        enable_projects(&mut data);
     }
     if flags.iter().any(|f| f == "--no-answers") {
         data.answers_supported = false;

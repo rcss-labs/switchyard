@@ -185,6 +185,10 @@ pub struct AppState {
     pub loaded_once: bool,
     /// None until asked; Some(false) when Core predates `sessions.remove`: nothing is offered.
     pub remove_supported: Option<bool>,
+    /// Core knows `projects.*` and `sessions.pin`: pin and colour are offered.
+    pub projects_supported: bool,
+    /// The colour of each project that has one, by `repo_path`; "" is Scratch.
+    pub project_colors: BTreeMap<String, ProjectColor>,
 }
 
 /// Something worth a native notification, produced while applying an event.
@@ -234,6 +238,8 @@ impl Default for AppState {
             update_ui: UpdateUi::default(),
             loaded_once: false,
             remove_supported: None,
+            projects_supported: false,
+            project_colors: BTreeMap::new(),
         }
     }
 }
@@ -320,6 +326,12 @@ impl AppState {
             }
         }
         *slot = item;
+    }
+
+    /// Takes what Core says the projects' colours are.
+    pub(crate) fn take_projects(&mut self, list: Vec<Project>) {
+        self.projects_supported = true;
+        self.project_colors = list.into_iter().map(|p| (p.path, p.color)).collect();
     }
 
     pub fn upsert_host(&mut self, host: Host) {
@@ -439,7 +451,7 @@ impl AppState {
             Event::TerminalWanted { .. } => None,
             // The controller re-lists the inbox and the extensions.
             Event::InboxChanged { .. } | Event::ExtensionsChanged {} => None,
-            // Project colours are not shown yet.
+            // The controller lists them again.
             Event::ProjectsChanged {} => None,
             Event::UpdateChanged(status) => {
                 self.apply_update_status(status);

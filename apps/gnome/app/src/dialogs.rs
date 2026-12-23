@@ -646,7 +646,9 @@ pub fn remove_agents(
                 Err(e) => ctx2.report(&e),
                 Ok(result) => {
                     if let Some(open) = selected.filter(|id| result.removed.contains(id)) {
-                        ctx2.command(match next_after_removal(&before, &open, &result.removed) {
+                        let grouping = ctx2.view.borrow().grouping();
+                        let next = next_after_removal(&before, grouping, &open, &result.removed);
+                        ctx2.command(match next {
                             Some(next) => UiCommand::OpenAgent(next, None),
                             None => UiCommand::OpenInbox,
                         });
