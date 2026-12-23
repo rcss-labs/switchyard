@@ -175,7 +175,7 @@ A marked message is listed at once, with `digest.state` `working`, its text as t
 - The brief of a session on a Slack item that is not `ready` reads the conversation first (at most 10 s) and stores it.
 - Work that a stop of Core cut off starts again after the next start. Another poll changes neither the summary nor `seen`.
 
-**The call.** One headless `claude` (model `sonnet`) or `codex` of the default agent, or the other when that is not installed, run as for `workspace.suggest` below: no tools, an empty private folder under `<data>/digest`, a small environment, limited to 90 seconds. What is sent to the AI provider: the channel name and the conversation (names, times, texts, names of files), cut at 32 KB keeping the marked message and the newest text, and marked with a code that is new for each request. No token. Of the links it answers only those that stand in the conversation are kept, and of its text only lines and lists stay Markdown.
+**The call.** One headless `claude` (model `sonnet`) or `codex` of the default agent, or the other when that is not installed, run as for `workspace.suggest` below: no tools, an empty private folder under `<data>/digest`, a small environment, limited to 90 seconds. What is sent to the AI provider: the channel name and the conversation (names, times, texts, names of files), cut at 32 KB keeping the marked message and the newest text, and marked with a code that is new for each request. No token. Of the links it answers only those that stand in the conversation are kept, and of its text only lines, lists, bold, code and links to those addresses stay Markdown; the title is plain text.
 
 ## Suggested repository
 

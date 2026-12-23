@@ -118,8 +118,8 @@ fn script(path: &Path, body: &str) -> String {
 
 fn good_answer() -> Value {
     json!({
-        "title": "Restore the export permission\nfor the billing bucket",
-        "asked": format!("Restore the permission and rerun the export. See https://evil.example.com/x now\n[click](javascript:alert) www.evil.example.com HTTPS://evil.example.com ftp://evil.example.com {LOG}|/../../evil"),
+        "title": "Restore the **export** permission\nfor the `billing` bucket",
+        "asked": format!("Restore the permission and rerun the export. See https://evil.example.com/x now\n[click](javascript:alert) www.evil.example.com HTTPS://evil.example.com ftp://evil.example.com {LOG}|/../../evil\n- then run `make export_all`\n- tell **Dana**"),
         "context": "The export failed again.\n# not a heading",
         "links": [TICKET, "https://evil.example.com/x", LOG, "file:///etc/passwd", TICKET]
     })
@@ -290,6 +290,10 @@ async fn a_marked_message_becomes_a_summary_with_its_conversation() {
     let asked = detail.sections[0].markdown.as_deref().unwrap();
     assert!(!asked.to_lowercase().contains("evil"), "{asked}");
     assert!(asked.contains("\\[click\\]"), "{asked}");
+    assert!(
+        asked.ends_with("\n- then run `make export_all`\n- tell **Dana**"),
+        "{asked}"
+    );
     let context = detail.sections[1].markdown.as_deref().unwrap();
     assert!(context.ends_with("\\# not a heading"), "{context}");
     let links: Vec<&str> = detail.sections[2]
