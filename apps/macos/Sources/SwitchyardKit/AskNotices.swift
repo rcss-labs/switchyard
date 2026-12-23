@@ -22,7 +22,7 @@ public struct AskNotice: Equatable, Sendable {
     var replyQuestion: String?
     /// An "Open" button, where the buttons cannot say everything.
     public var open = false
-    /// Until the question ends; anything else goes after a few seconds.
+    /// Until the question ends, or the agent of a finished turn works again; anything else goes after a few seconds.
     public var stays = false
 
     public func answer(reply text: String) -> QuestionAnswer {
@@ -39,7 +39,7 @@ public struct AskNotice: Equatable, Sendable {
         }
         // A choice and a message say what they ask themselves.
         let body = (ask.kind == .choice || ask.kind == .message) ? what ?? ask.title : [ask.title, what].compactMap { $0 }.joined(separator: ": ")
-        var notice = AskNotice(id: id, sessionId: session.id, key: ask.key, title: name, body: body, stays: ask.kind != .finished)
+        var notice = AskNotice(id: id, sessionId: session.id, key: ask.key, title: name, body: body)
         let typed = AnswerControls.needsTyping(.choices([:]), kind: ask.kind, agent: session.agent)
         guard canType || !typed, ask.kind != .terminal, ask.kind != .unknown else { notice.open = true; return notice }
         let yesNo = [Choice(title: "Yes", answer: .yes(auto: false)), Choice(title: "No", answer: .no)]
@@ -56,6 +56,8 @@ public struct AskNotice: Equatable, Sendable {
             notice.replyQuestion = question.question
         case .terminal, .unknown: break
         }
+        // A finished turn too: its Reply must not go while the owner types in it.
+        notice.stays = ask.kind != .finished || notice.reply
         return notice
     }
 }
@@ -103,9 +105,14 @@ extension AppStore {
         // The app may have been started by this click.
         for _ in 0..<100 where !hasLoaded { try? await Task.sleep(for: .milliseconds(100)) }
         func tell(_ sentence: String) { notifier.tell(notice.id, title: notice.title, body: sentence, sessionId: id) }
+        /// What was typed for a question that is over waits in the agent's field for the next message.
+        func over() {
+            if case .text(let text) = reply, !plainAnswer(text).isEmpty { keepForNextMessage(plainAnswer(text), session: id) }
+            tell(Self.alreadyAnswered)
+        }
         // A finished turn has no id of its own: only the notification that is still out is for this one.
         guard let ask = ask(for: id), ask.key == notice.key, ask.kind != .finished || askNotices[id]?.id == notice.id,
-              !questions.isBusy(id) else { return tell(Self.alreadyAnswered) }
+              !questions.isBusy(id) else { return over() }
         let answer: QuestionAnswer
         switch reply {
         case .button(let index):
@@ -119,7 +126,7 @@ extension AppStore {
         askNotices[id] = nil
         switch await self.answer(answer, session: id, question: notice.key) {
         case .sent: notifier.withdraw(notice.id)
-        case .over: tell(Self.alreadyAnswered)
+        case .over: over()
         case .failed(let sentence): tell(sentence)
         }
     }

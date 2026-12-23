@@ -108,7 +108,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard !BackgroundRun.isOn else { NSApp.setActivationPolicy(.prohibited); return }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        clearOldQuestions?()
     }
+
+    func applicationWillTerminate(_ notification: Notification) { MainActor.assumeIsolated { withdrawQuestions?() } }
+
+    /// The notifications of questions: an earlier run's at start, this one's at quit.
+    var clearOldQuestions: (@MainActor () -> Void)?
+    var withdrawQuestions: (@MainActor () -> Void)?
 
     /// Stops the agents and closes the terminals before the app goes away, so that their programs can end properly.
     var stopAgents: (@MainActor (QuitCause) async -> Void)?
@@ -122,6 +129,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @MainActor func connect(to model: AppModel) {
         AppDelegate.current = self
+        clearOldQuestions = { model.notifier.withdrawLeftOver() }
+        withdrawQuestions = { model.notifier.withdrawAll() }
         mustAsk = { model.store.quitQuestion(reason: .quit) != nil }
         askToStop = { await model.store.askToStop(for: .quit) }
         // Agents first stop the way their CLI expects (Core waits at most 10 s), then the terminals close.

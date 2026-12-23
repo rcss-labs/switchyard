@@ -61,6 +61,9 @@ public final class QuestionsModel {
         return now - moved.at >= Self.settleTime
     }
 
+    /// The card of the Questions screen that has the keyboard: Command-Return sends only that one.
+    public var focusedCard: String?
+
     // The Questions screen: what was skipped, the line the owner opened, and when the open one was drawn.
     var skipped: [String] = []
     var chosen: String?
