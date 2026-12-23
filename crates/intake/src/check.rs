@@ -86,7 +86,11 @@ pub fn poll_failure(service: &str, error: &IntakeError) -> PollFailure {
 
 fn cannot_reach(service: &str, why: &str) -> String {
     match why {
-        "" => format!("{service} cannot be reached."),
+        "" if service == "Jira" => cannot_reach(
+            service,
+            "no answer from the site. Check its address and your network",
+        ),
+        "" => cannot_reach(service, "no answer. Check your network"),
         why => format!("{service} cannot be reached: {why}."),
     }
 }
