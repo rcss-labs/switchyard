@@ -4183,6 +4183,126 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void thePullRequestPanelFollowsAnotherOrNoneAndMarksWhatNeedsTheOwner()
+    {
+        Harness s;
+        s.daemon.seedPulls();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.pulls()->supported());
+        s.controller.openAgent("s3", "pull");
+        QTRY_VERIFY(shown(s, "panelMark-pull"));
+        s.settle(600);
+        click(s, "pullFollowOther");
+        s.settle(600);
+        s.itemNamed("pullUrlField")->setProperty("text", "https://github.com/example/shop-api/pull/77");
+        click(s, "followButtonsAccept");
+        QTRY_COMPARE(s.daemon.pullCalls.size(), 1);
+        QCOMPARE(s.daemon.pullCalls.last().value("url").toString(), QString("https://github.com/example/shop-api/pull/77"));
+        s.settle(600);
+        click(s, "pullStop");
+        QTRY_COMPARE(s.daemon.pullCalls.size(), 2);
+        QCOMPARE(s.daemon.pullCalls.last().value("url").toString(), QString());
+        QTRY_VERIFY(!s.controller.pulls()->has("s3"));
+        QTRY_VERIFY(!shown(s, "panelButton-pull"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aPullRequestNotificationStaysUntilOpenedOrOutOfDate()
+    {
+        QList<KNotification *> closed;
+        Harness s;
+        QList<KNotification *> sent;
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; }, [&](KNotification *n) { closed << n; });
+        s.daemon.seedPulls();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.pulls()->supported());
+        auto notice = [&](const char *kind) {
+            const int before = int(sent.size());
+            s.daemon.pushNotice(kind, "Jenkins agent image", "Lint", "s3", {});
+            QTRY_COMPARE(sent.size(), before + 1);
+        };
+        notice("pull_request_checks");
+        notice("pull_request_review");
+        QVERIFY(sent[0]->flags() & KNotification::Persistent);
+        // The checks pass now; the comment is still there.
+        QJsonObject pull = s.daemon.pulls.value("s3");
+        pull.insert("checks", QJsonArray());
+        pull.insert("fetched_at", "2026-12-23T12:00:00Z");
+        s.daemon.pulls["s3"] = pull;
+        s.daemon.pushPull("s3");
+        QTRY_COMPARE(closed.size(), 1);
+        QCOMPARE(closed.first(), sent[0]);
+        // Looking at the pull request takes the rest.
+        s.controller.openAgent("s3", "pull");
+        QTRY_COMPARE(closed.size(), 2);
+        QCOMPARE(closed.last(), sent[1]);
+    }
+
+    void aThousandChecksAndCommentsAreDrawnQuickly()
+    {
+        Harness s;
+        s.daemon.seedPulls();
+        QJsonObject pull = s.daemon.pulls.value("s3");
+        QJsonArray checks, threads;
+        for (int n = 0; n < 1000; ++n) {
+            checks << QJsonObject{{"id", QString("x%1").arg(n)}, {"name", QString("Check %1").arg(n)}, {"state", "failed"}};
+            threads << QJsonObject{{"id", QString("y%1").arg(n)}, {"path", "src/upload.rs"}, {"comments", QJsonArray{QJsonObject{{"author", "dana-levi"}, {"body", "Again."}}}}};
+        }
+        pull.insert("checks", checks);
+        pull.insert("threads", threads);
+        s.daemon.pulls["s3"] = pull;
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.pulls()->supported());
+        QElapsedTimer took;
+        took.start();
+        s.controller.openAgent("s3", "pull");
+        QTRY_VERIFY(s.itemNamed("pullMark_x0"));
+        QVERIFY2(took.elapsed() < 4000, qPrintable(QString::number(took.elapsed())));
+        QVERIFY(!s.itemNamed("pullMark_x999") && !s.itemNamed("pullMark_y999"));
+        s.settle(600);
+        click(s, "moreChecks");
+        QTRY_VERIFY(s.itemNamed("pullMark_x120"));
+    }
+
+    void backFromAConversationTheResultsAreWhereTheyWere()
+    {
+        Harness s;
+        s.daemon.seedSearch();
+        for (int n = 0; n < 40; ++n) {
+            auto c = s.daemon.conversations[2];
+            c.key = QString("m%1").arg(n);
+            s.daemon.conversations << c;
+        }
+        s.daemon.moreHits = true;
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.search()->supported());
+        QMetaObject::invokeMethod(s.mainView(), "openSearch");
+        s.controller.search()->setPauseMs(20);
+        s.controller.search()->setWords("multipart");
+        QTRY_VERIFY(shown(s, "read_k3"));
+        s.settle(400);
+        QQuickItem *results = s.itemNamed("searchResults");
+        results->setProperty("contentY", 1500.0);
+        s.settle(200);
+        const double at = results->property("contentY").toDouble();
+        s.controller.search()->read("m10", 1);
+        QTRY_VERIFY(shown(s, "searchBack"));
+        s.settle(300);
+        click(s, "searchBack");
+        s.settle(300);
+        QCOMPARE(results->property("contentY").toDouble(), at);
+        // More results are added below what is looked at.
+        const int queries = int(s.daemon.searches.size());
+        auto extra = s.daemon.conversations[2];
+        extra.key = "m99";
+        s.daemon.conversations << extra;
+        s.controller.search()->moreResults();
+        QTRY_COMPARE(s.daemon.searches.size(), queries + 1);
+        QTRY_COMPARE(results->property("count").toInt(), 44);
+        s.settle(400);
+        QCOMPARE(results->property("contentY").toDouble(), at);
+    }
+
     // ---- templates (0.1.10, section 12) ----
 
     void aTemplateFillsTheFormAndStartWaitsForItsBlanks()

@@ -39,6 +39,8 @@ public:
     QList<Conversation> conversations;
     QList<QJsonObject> searches, conversationCalls, continues;
     bool searchDeferred = false, continueRefused = false, indexing = false;
+    bool moreHits = false, conversationDeferred = false;
+    QString pullGetFails; // the reason `pulls.get` is refused with
     int rebuilds = 0;
     QJsonObject searchResults(const QJsonObject &params) const;
 

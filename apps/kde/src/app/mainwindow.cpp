@@ -96,10 +96,30 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
         if (restore) m_jumpReturn.start();
         else m_beforeJump = nullptr;
     });
+    connect(controller->pulls(), &sy::PullsController::opened, this, [this](const QString &opened) {
+        withdrawPullNotices([&](const QString &id, const QString &) { return id == opened; });
+    });
+    connect(controller->pulls(), &sy::PullsController::viewChanged, this, [this](const QString &changed) {
+        withdrawPullNotices([&](const QString &id, const QString &kind) { return id == changed && !m_controller->pulls()->stillTrue(id, kind); });
+    });
     updateTray();
 }
 
-MainWindow::~MainWindow() { saveGeometryNow(); }
+MainWindow::~MainWindow()
+{
+    withdrawPullNotices([](const QString &, const QString &) { return true; });
+    saveGeometryNow();
+}
+
+void MainWindow::withdrawPullNotices(const std::function<bool(const QString &, const QString &)> &over)
+{
+    for (auto it = m_pullNotices.begin(); it != m_pullNotices.end();) {
+        const bool gone = !it.value() || over(it.key().first, it.key().second);
+        if (gone && it.value()) m_closer(it.value());
+        if (gone) it = m_pullNotices.erase(it);
+        else ++it;
+    }
+}
 
 void MainWindow::saveGeometryNow()
 {
@@ -324,7 +344,8 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     sy::NoticePlan plan;
     plan.body = body;
     if (waiting) plan = sy::noticePlan(m_controller->session(sessionId), questionId, body, m_controller->question()->canType(sessionId));
-    auto *n = new KNotification(QStringLiteral("agent-event"), plan.stays ? KNotification::Persistent : KNotification::CloseOnTimeout);
+    const bool pull = kind.startsWith(QLatin1String("pull_request_")) && !sessionId.isEmpty();
+    auto *n = new KNotification(QStringLiteral("agent-event"), plan.stays || pull ? KNotification::Persistent : KNotification::CloseOnTimeout);
     m_lastNotification = n;
     n->setComponentName(QStringLiteral("switchyard"));
     // Plasma reads markup, and these are an agent's words.
@@ -334,8 +355,9 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     n->setUrgency(kind == QLatin1String("waiting_on_you") ? KNotification::HighUrgency : KNotification::DefaultUrgency);
     if (!sessionId.isEmpty()) {
         auto *open = n->addDefaultAction(QStringLiteral("Open"));
-        connect(open, &KNotificationAction::activated, this, [this, sessionId, waiting] {
+        connect(open, &KNotificationAction::activated, this, [this, sessionId, waiting, pull] {
             if (waiting) openAsked(sessionId);
+            else if (pull) showAgent(sessionId, QStringLiteral("pull"));
             else showAgent(sessionId, QStringLiteral("terminal"));
         });
     }
@@ -375,7 +397,12 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         m_notices.insert(sessionId, notice);
     }
     // Design 13: notifications never sit on top of the controls for long. One with a question stays until it ends.
-    if (!plan.stays) QTimer::singleShot(5000, n, [this, n] { m_closer(n); });
+    if (pull) {
+        if (const auto old = m_pullNotices.value({sessionId, kind})) m_closer(old);
+        m_pullNotices.insert({sessionId, kind}, n);
+    } else if (!plan.stays) {
+        QTimer::singleShot(5000, n, [this, n] { m_closer(n); });
+    }
     m_sender(n);
 }
 
@@ -404,4 +431,5 @@ void MainWindow::withdrawNotices()
         if (over || !it->notification) it = m_notices.erase(it);
         else ++it;
     }
+    withdrawPullNotices([this](const QString &id, const QString &) { return !m_controller->session(id); });
 }

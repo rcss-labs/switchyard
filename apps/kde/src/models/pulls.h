@@ -37,8 +37,12 @@ public:
     /// Whether the strip of this agent has "Pull request".
     Q_INVOKABLE bool has(const QString &id) const;
     QVariantMap card() const;
+    /// Failed checks, comments that ask for something, or ready to merge.
+    Q_INVOKABLE bool needsOwner(const QString &id) const;
+    /// Whether what a `pull_request_*` notice said still holds.
+    bool stillTrue(const QString &id, const QString &kind) const;
     /// What did not work for this agent, shown or not.
-    Q_INVOKABLE QString noteOf(const QString &id) const { return m_notes.value(id); }
+    Q_INVOKABLE QString noteOf(const QString &id) const { return m_notes.value(id).isEmpty() ? m_getNotes.value(id) : m_notes.value(id); }
     /// The panel of this agent is there; it is asked about only while it is, and the window is shown.
     Q_INVOKABLE void watch(const QString &id);
     Q_INVOKABLE void unwatch(const QString &id);
@@ -66,6 +70,10 @@ signals:
     void changed();
     /// The agent's pull request is the one that was given: open its panel.
     void urlSet(const QString &id);
+    /// What is known of this agent's pull request changed.
+    void viewChanged(const QString &id);
+    /// Its panel was opened.
+    void opened(const QString &id);
 
 private:
     struct Log { QString state, text, step; bool truncated = false; };
@@ -87,6 +95,7 @@ private:
     QHash<QString, Log> m_logs;
     QSet<QString> m_open, m_marked, m_busy;
     QHash<QString, QString> m_notes;
+    QHash<QString, QString> m_getNotes; // why reading failed; gone with the next read that works
     QTimer m_poll;
 };
 

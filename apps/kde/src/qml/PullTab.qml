@@ -25,6 +25,10 @@ ColumnLayout {
         if (id !== "") app.pulls.watch(id)
     }
     onAgentChanged: watch()
+    onWatchedChanged: { checksShown = 50; threadsShown = 50 }
+    // Rows are made as they are asked for: a thousand of them take seconds.
+    property int checksShown: 50
+    property int threadsShown: 50
     Component.onCompleted: watch()
     Component.onDestruction: if (watched !== "") app.pulls.unwatch(watched)
 
@@ -43,6 +47,12 @@ ColumnLayout {
         QQC2.Label { text: parent.title; font.bold: true; Accessible.role: Accessible.Heading }
         QQC2.Label { visible: parent.count > 0; text: parent.count; opacity: 0.6 }
         Item { Layout.fillWidth: true }
+    }
+    component ShowMore: QQC2.Button {
+        property int hidden
+        visible: hidden > 0
+        flat: true
+        text: "Show more (" + hidden + " hidden)"
     }
     component Open: QQC2.ToolButton {
         property string url
@@ -103,11 +113,15 @@ ColumnLayout {
                 ColumnLayout {
                     Layout.fillWidth: true
                     spacing: 2
-                    Section { title: "Checks"; count: tab.checks.length }
+                    Section {
+                        title: "Checks"
+                        count: tab.checks.length
+                        ShowMore { objectName: "moreChecks"; hidden: tab.checks.length - tab.checksShown; onClicked: tab.checksShown += 100 }
+                    }
                     QQC2.Label { visible: tab.checks.length === 0; text: "This pull request has no checks."; opacity: 0.7 }
                     Repeater {
                         // By count, so that an open log keeps its place while the checks are read again.
-                        model: tab.checks.length
+                        model: Math.min(tab.checks.length, tab.checksShown)
                         ColumnLayout {
                             id: checkRow
                             required property int index
@@ -187,9 +201,13 @@ ColumnLayout {
                     visible: tab.threads.length > 0
                     Layout.fillWidth: true
                     spacing: Kirigami.Units.smallSpacing
-                    Section { title: "Comments not resolved"; count: tab.threads.length }
+                    Section {
+                        title: "Comments not resolved"
+                        count: tab.threads.length
+                        ShowMore { objectName: "moreThreads"; hidden: tab.threads.length - tab.threadsShown; onClicked: tab.threadsShown += 100 }
+                    }
                     Repeater {
-                        model: tab.threads.length
+                        model: Math.min(tab.threads.length, tab.threadsShown)
                         ColumnLayout {
                             id: threadRow
                             required property int index
@@ -275,6 +293,31 @@ ColumnLayout {
             }
             PrimaryButton { objectName: "pullFinish"; visible: tab.card.canFinish === true; text: "Finish agent"; onClicked: tab.finishRequested() }
             QQC2.BusyIndicator { visible: tab.card.busy === true; implicitHeight: Kirigami.Units.gridUnit * 1.5; implicitWidth: implicitHeight }
+        }
+    }
+
+    // A pull request that was pasted wrong, or found wrong, can be changed or forgotten.
+    RowLayout {
+        visible: tab.card.known === true
+        Layout.margins: Kirigami.Units.smallSpacing
+        QQC2.Button { objectName: "pullFollowOther"; flat: true; text: "Follow another\u2026"; enabled: !tab.card.busy; onClicked: { url.text = ""; follow.open() } }
+        QQC2.Button { objectName: "pullStop"; flat: true; text: "Stop following"; enabled: !tab.card.busy; onClicked: app.pulls.setUrl(tab.watched, "") }
+    }
+    SyDialog {
+        id: follow
+        title: "Follow another pull request"
+        ColumnLayout {
+            QQC2.TextField { id: url; objectName: "pullUrlField"; Layout.fillWidth: true; placeholderText: "https://github.com/owner/repository/pull/1" }
+        }
+        footer: DialogButtons {
+            objectName: "followButtons"
+            acceptText: "Follow"
+            onRejected: follow.close()
+            onAccepted: {
+                if (url.text.trim() === "") return
+                follow.close()
+                app.pulls.setUrl(tab.watched, url.text)
+            }
         }
     }
 

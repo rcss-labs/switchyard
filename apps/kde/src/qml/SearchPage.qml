@@ -13,6 +13,8 @@ Item {
     readonly property var search: app.search
     readonly property var conversation: search.conversation
     readonly property bool reading: conversation.open === true
+    readonly property bool listShown: visible && !reading
+    onListShownChanged: search.setListShown(listShown)
     onVisibleChanged: if (visible) { search.loadStatus(); if (!reading) words.forceActiveFocus() }
 
     Kirigami.PlaceholderMessage {
@@ -84,7 +86,7 @@ Item {
             bottomMargin: Kirigami.Units.largeSpacing
             boundsBehavior: Flickable.StopAtBounds
             QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
-            model: page.search.hits
+            model: page.search.results
             header: ColumnLayout {
                 width: results.width
                 Repeater {
@@ -108,8 +110,8 @@ Item {
                 }
             }
             delegate: Item {
-                id: hit
-                required property var modelData
+                id: row
+                required property var hit
                 width: results.width
                 implicitHeight: card.implicitHeight
                 Rectangle {
@@ -125,25 +127,25 @@ Item {
                         y: Kirigami.Units.largeSpacing
                         width: parent.width - Kirigami.Units.largeSpacing * 2
                         QQC2.Label {
-                            objectName: "hitTitle_" + hit.modelData.key
+                            objectName: "hitTitle_" + row.hit.key
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
-                            text: hit.modelData.title
+                            text: row.hit.title
                             font.bold: true
                             elide: Text.ElideRight
-                            horizontalAlignment: hit.modelData.rtl ? Text.AlignRight : Text.AlignLeft
+                            horizontalAlignment: row.hit.rtl ? Text.AlignRight : Text.AlignLeft
                         }
                         QQC2.Label {
                             Layout.fillWidth: true
                             textFormat: Text.PlainText
-                            text: hit.modelData.about
+                            text: row.hit.about
                             opacity: 0.6
                             font: Kirigami.Theme.smallFont
                             elide: Text.ElideRight
-                            horizontalAlignment: hit.modelData.rtl ? Text.AlignRight : Text.AlignLeft
+                            horizontalAlignment: row.hit.rtl ? Text.AlignRight : Text.AlignLeft
                         }
                         Repeater {
-                            model: hit.modelData.lines
+                            model: row.hit.lines
                             Text {
                                 required property var modelData
                                 Layout.fillWidth: true
@@ -159,17 +161,17 @@ Item {
                         }
                         RowLayout {
                             QQC2.Button {
-                                objectName: "read_" + hit.modelData.key
+                                objectName: "read_" + row.hit.key
                                 text: "Read conversation"
                                 icon.name: "document-preview"
-                                onClicked: page.search.read(hit.modelData.key, hit.modelData.message)
+                                onClicked: page.search.read(row.hit.key, row.hit.message)
                             }
                             ContinueButtons {
-                                key: hit.modelData.key
-                                sessionId: hit.modelData.sessionId
-                                gone: hit.modelData.gone
-                                folderExists: hit.modelData.folderExists
-                                folder: hit.modelData.folder
+                                key: row.hit.key
+                                sessionId: row.hit.sessionId
+                                gone: row.hit.gone
+                                folderExists: row.hit.folderExists
+                                folder: row.hit.folder
                                 onOpenAgent: (id) => page.openAgent(id)
                             }
                         }

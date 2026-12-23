@@ -36,6 +36,20 @@ private:
     QList<QJsonObject> m_rows;
 };
 
+/// The results. A further page is added below what is shown, so that the list keeps its place.
+class HitsModel : public QAbstractListModel {
+    Q_OBJECT
+public:
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override { return {{Qt::UserRole + 1, "hit"}}; }
+    void assign(const QVariantList &rows);
+
+private:
+    QVariantList m_rows;
+};
+
 class SearchController : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool supported READ supported NOTIFY changed)
@@ -61,6 +75,8 @@ class SearchController : public QObject {
     /// {open, key, title, about, gone, folderExists, folder, sessionId, earlier, later}
     Q_PROPERTY(QVariantMap conversation READ conversation NOTIFY conversationChanged)
     Q_PROPERTY(sy::MessagesModel *messages READ messages CONSTANT)
+    /// `hits` as a model, role "hit".
+    Q_PROPERTY(sy::HitsModel *results READ results CONSTANT)
     /// The message that is the current match, and which one of how many it is (0: none).
     Q_PROPERTY(int current READ current NOTIFY matchChanged)
     Q_PROPERTY(int match READ match NOTIFY matchChanged)
@@ -97,11 +113,14 @@ public:
     QString indexLine() const;
     QVariantMap conversation() const;
     MessagesModel *messages() { return &m_messages; }
+    HitsModel *results() { return &m_results; }
     int current() const { return m_match >= 0 && m_match < m_matches.size() ? m_matches[m_match] : -1; }
     int match() const { return m_match + 1; }
     int matchCount() const { return int(m_matches.size()); }
     bool continuing() const { return m_continuing; }
 
+    /// Whether the list of results is on screen.
+    Q_INVOKABLE void setListShown(bool shown);
     Q_INVOKABLE void moreResults();
     /// Opens a conversation at a message.
     Q_INVOKABLE void read(const QString &key, int at);
@@ -138,6 +157,7 @@ private:
     void takeStatus(const QJsonObject &status);
     QJsonObject conversationQuery(const QString &key) const;
     void page(bool before);
+    void rerun();
 
     RpcFunction m_rpc;
     QTimer m_pause;
@@ -149,6 +169,12 @@ private:
     QJsonObject m_status, m_view;
     QList<int> m_matches;
     MessagesModel m_messages;
+    HitsModel m_results;
+    bool m_listShown = false, m_stale = false;
+    /// The index has been read whole once: what is added after that does not search again.
+    bool m_filled = false;
+    bool m_jumping = false; // a conversation is being read
+    int m_onScreen = -1;    // the match that is on screen
 };
 
 } // namespace sy

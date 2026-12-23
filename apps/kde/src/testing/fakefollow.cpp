@@ -83,12 +83,20 @@ void FakeDaemon::installFollow()
     auto &s = m_server;
     s.setHandler("pulls.get", [this](const QJsonObject &p) {
         ++pullGets;
+        if (!pullGetFails.isEmpty()) return FakeReply::error(error_code::ConnectorRefused, pullGetFails);
         return FakeReply::ok(pullView(p.value("id").toString()));
     });
     s.setHandler("pulls.set_url", [this](const QJsonObject &p) {
         const QString id = p.value("id").toString(), url = p.value("url").toString();
         pullCalls << p;
-        if (url.isEmpty()) { pulls.remove(id); if (sessions.contains(id)) sessions[id].prUrl.clear(); }
+        if (url.isEmpty()) {
+            pulls.remove(id);
+            if (sessions.contains(id)) {
+                Session x = sessions.value(id);
+                x.prUrl.clear();
+                pushSession(x);
+            }
+        }
         else if (!url.startsWith("https://github.com/") || !url.contains("/pull/")) return FakeReply::error(error_code::InvalidParams, "not a pull request");
         else {
             QJsonObject pull = QJsonDocument::fromJson(kPullView).object();
@@ -140,6 +148,7 @@ void FakeDaemon::installFollow()
     });
     s.setHandler("search.conversation", [this](const QJsonObject &p) {
         conversationCalls << p;
+        if (conversationDeferred) return FakeReply::defer();
         for (const Conversation &c : std::as_const(conversations)) {
             if (c.key != p.value("key").toString()) continue;
             const QStringList words = p.value("words").toString().split(' ', Qt::SkipEmptyParts);
@@ -211,7 +220,7 @@ QJsonObject FakeDaemon::searchResults(const QJsonObject &p) const
         if (!c.sessionId.isEmpty()) hit.insert("session_id", c.sessionId);
         hits << hit;
     }
-    return {{"hits", hits}, {"more", false}, {"not_searched", QJsonArray{"build-mini"}},
+    return {{"hits", hits}, {"more", moreHits}, {"not_searched", QJsonArray{"build-mini"}},
             {"status", QJsonObject{{"indexing", indexing}, {"conversations", int(conversations.size())}, {"index_bytes", 40960},
                                    {"files_done", 480}, {"files_total", 480}, {"bytes_done", 1}, {"bytes_total", 1}}}};
 }

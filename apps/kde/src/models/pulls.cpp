@@ -10,6 +10,7 @@
 namespace sy {
 
 namespace {
+const QString kAnswerFirst = QStringLiteral("The agent asks something. Answer that first.");
 const QString kLost = QStringLiteral("No answer arrived. Look at the pull request before trying again.");
 constexpr int kLimitMs = 90000, kLogLines = 200, kLineLength = 2000;
 
@@ -94,6 +95,25 @@ void PullsController::poll()
     }
 }
 
+bool PullsController::needsOwner(const QString &id) const
+{
+    const QJsonObject pull = pullOf(id);
+    const QString state = pull.value("state").toString();
+    if (state != "open" && state != "draft") return false;
+    return !ids(pull.value("checks"), "failed").isEmpty() || !ids(pull.value("threads")).isEmpty() || pull.value("merge_state").toString() == "ready";
+}
+
+bool PullsController::stillTrue(const QString &id, const QString &kind) const
+{
+    if (!m_views.contains(id) || kind == "pull_request_merged") return true;
+    const QJsonObject pull = pullOf(id);
+    const QString state = pull.value("state").toString();
+    if (state != "open" && state != "draft") return false;
+    if (kind == "pull_request_checks") return !ids(pull.value("checks"), "failed").isEmpty();
+    if (kind == "pull_request_ready") return pull.value("merge_state").toString() == "ready";
+    return true; // a review need not leave a comment to resolve
+}
+
 void PullsController::watch(const QString &id)
 {
     if (m_id != id) {
@@ -106,6 +126,7 @@ void PullsController::watch(const QString &id)
     }
     bump();
     poll();
+    emit opened(id);
 }
 
 void PullsController::unwatch(const QString &id)
@@ -128,9 +149,11 @@ void PullsController::load(bool refresh)
     QJsonObject params{{"id", id}};
     if (refresh) params.insert("refresh", true);
     m_rpc(QStringLiteral("pulls.get"), params, [this, id](const RpcResult &r) {
-        if (r.ok) take(r.result.toObject());
-        else if (!r.sent) {
-            m_notes.insert(id, r.errorMessage);
+        if (r.ok) {
+            if (m_getNotes.remove(id)) bump();
+            take(r.result.toObject());
+        } else if (!r.sent) {
+            m_getNotes.insert(id, r.errorMessage);
             bump();
         }
     });
@@ -148,10 +171,17 @@ void PullsController::take(const QJsonObject &view)
     if (m_views.value(id) == view) return;
     m_views.insert(id, view);
     bump();
+    emit viewChanged(id);
 }
 
 void PullsController::sessionsChanged()
 {
+    m_notes.removeIf([this](QHash<QString, QString>::iterator note) {
+        if (note.value() != kAnswerFirst) return false;
+        const auto session = m_session(note.key());
+        const auto ask = session ? askOf(*session) : std::nullopt;
+        return !ask || ask->kind == AgentAsk::Kind::Finished;
+    });
     if (!m_id.isEmpty() || m_supported) bump();
 }
 
@@ -162,7 +192,7 @@ QVariantMap PullsController::card() const
     if (m_id.isEmpty()) return {};
     const QJsonObject view = m_views.value(m_id), pull = pullOf(m_id);
     QVariantMap out{{"known", !view.isEmpty()}, {"pull", !pull.isEmpty()}, {"problem", view.value("problem").toString()},
-                    {"note", m_notes.value(m_id)}, {"busy", m_busy.contains(m_id)}};
+                    {"note", noteOf(m_id)}, {"busy", m_busy.contains(m_id)}};
     if (pull.isEmpty()) return out;
     const QString state = pull.value("state").toString(), merge = pull.value("merge_state").toString(), base = pull.value("base_branch").toString();
     QString chip, tone = QStringLiteral("neutral");
@@ -288,7 +318,7 @@ void PullsController::send(const QStringList &checks, const QStringList &threads
     if (!ended) {
         const auto ask = askOf(*session);
         if (ask && ask->kind != AgentAsk::Kind::Finished) {
-            m_notes.insert(id, QStringLiteral("The agent asks something. Answer that first."));
+            m_notes.insert(id, kAnswerFirst);
             return bump();
         }
         // Before the call: Core's message must have somewhere to go.
@@ -357,6 +387,12 @@ void PullsController::request(const QString &method, const QJsonObject &params, 
         if (r.ok && url) {
             // Another pull request, or none, whatever was shown.
             m_views.insert(id, r.result.toObject());
+            m_getNotes.remove(id);
+            if (m_id == id) {
+                m_open.clear();
+                m_marked.clear();
+            }
+            emit viewChanged(id);
             if (!params.value("url").toString().isEmpty()) emit urlSet(id);
         } else if (r.ok) {
             take(r.result.toObject());

@@ -108,8 +108,37 @@ int MessagesModel::rowOf(int n) const
     return -1;
 }
 
+QVariant HitsModel::data(const QModelIndex &index, int role) const
+{
+    if (role != Qt::UserRole + 1 || index.row() < 0 || index.row() >= m_rows.size()) return {};
+    return m_rows[index.row()];
+}
+
+void HitsModel::assign(const QVariantList &rows)
+{
+    bool added = !m_rows.isEmpty() && rows.size() >= m_rows.size();
+    for (qsizetype i = 0; added && i < m_rows.size(); ++i) added = rows[i].toMap().value("key") == m_rows[i].toMap().value("key");
+    if (!added) {
+        if (rows == m_rows) return;
+        beginResetModel();
+        m_rows = rows;
+        endResetModel();
+        return;
+    }
+    for (qsizetype i = 0; i < m_rows.size(); ++i) {
+        if (m_rows[i] == rows[i]) continue;
+        m_rows[i] = rows[i];
+        emit dataChanged(index(int(i)), index(int(i)));
+    }
+    if (rows.size() == m_rows.size()) return;
+    beginInsertRows({}, int(m_rows.size()), int(rows.size()) - 1);
+    m_rows = rows;
+    endInsertRows();
+}
+
 SearchController::SearchController(RpcFunction rpc, QObject *parent) : QObject(parent), m_rpc(std::move(rpc))
 {
+    connect(this, &SearchController::resultsChanged, this, [this] { m_results.assign(hits()); });
     m_pause.setSingleShot(true);
     m_pause.setInterval(250);
     connect(&m_pause, &QTimer::timeout, this, [this] { run(0); });
@@ -170,6 +199,7 @@ void SearchController::run(int offset)
         for (const auto &value : found.value("not_searched").toArray()) others << value.toString();
         m_notSearched = others.join(QStringLiteral(", "));
         takeStatus(found.value("status").toObject());
+        if (!indexing() && m_status.value("conversations").toInt() > 0) m_filled = true;
         emit resultsChanged();
         emit changed();
     });
@@ -177,7 +207,8 @@ void SearchController::run(int offset)
 
 void SearchController::moreResults()
 {
-    if (m_more && !m_searching) run(int(m_hits.size()));
+    // While new words wait for the pause, what is shown is for the old ones.
+    if (m_more && !m_searching && !m_pause.isActive()) run(int(m_hits.size()));
 }
 
 QVariantList SearchController::hits() const
@@ -227,7 +258,9 @@ void SearchController::loadStatus()
 {
     if (!m_supported) return;
     m_rpc(QStringLiteral("search.status"), {}, [this](const RpcResult &r) {
-        if (r.ok) takeStatus(r.result.toObject());
+        if (!r.ok) return;
+        takeStatus(r.result.toObject());
+        if (!indexing() && m_status.value("conversations").toInt() > 0) m_filled = true;
     });
 }
 
@@ -236,8 +269,26 @@ void SearchController::indexChanged(const QJsonObject &status)
     const bool ended = indexing() && !status.value("indexing").toBool();
     takeStatus(status);
     if (!ended) return;
+    const bool first = !m_filled; // the first fill, or a rebuild
     loadStatus();
-    if (!m_words.trimmed().isEmpty()) queryChanged_();
+    m_filled = true;
+    if (!first) return;
+    if (m_listShown) rerun();
+    else m_stale = true;
+}
+
+void SearchController::rerun()
+{
+    m_stale = false;
+    if (m_words.trimmed().isEmpty() || m_pause.isActive()) return;
+    ++m_asked;
+    run(0);
+}
+
+void SearchController::setListShown(bool shown)
+{
+    m_listShown = shown;
+    if (shown && m_stale) rerun();
 }
 
 void SearchController::rebuild()
@@ -249,7 +300,7 @@ void SearchController::rebuild()
             return;
         }
         takeStatus(r.result.toObject());
-        if (!m_words.trimmed().isEmpty()) queryChanged_();
+        m_filled = false; // searched again when it is built
     });
 }
 
@@ -279,12 +330,15 @@ void SearchController::read(const QString &key, int at)
     QJsonObject params = conversationQuery(key);
     params.insert("around", at);
     m_problem.clear();
+    m_jumping = true;
     emit changed();
     m_rpc(QStringLiteral("search.conversation"), params, [this, at, opened = ++m_opened](const RpcResult &r) {
         if (opened != m_opened) return;
-        m_paging = false;
+        m_paging = m_jumping = false;
         if (!r.ok) {
             m_problem = r.errorMessage;
+            m_match = m_onScreen;
+            emit matchChanged();
             emit changed();
             return;
         }
@@ -297,6 +351,7 @@ void SearchController::read(const QString &key, int at)
         for (int i = 0; i < m_matches.size() && m_match < 0; ++i)
             if (m_matches[i] >= at) m_match = i;
         if (m_match < 0) m_match = int(m_matches.size()) - 1;
+        m_onScreen = m_match;
         emit conversationChanged();
         emit matchChanged();
         emit changed();
@@ -310,9 +365,9 @@ void SearchController::closeConversation()
     m_view = {};
     m_messages.reset({});
     m_matches.clear();
-    m_match = -1;
+    m_match = m_onScreen = -1;
     m_problem.clear();
-    m_paging = false;
+    m_paging = m_jumping = false;
     emit conversationChanged();
     emit matchChanged();
     emit changed();
@@ -325,8 +380,14 @@ void SearchController::step(int by)
     m_match = next;
     emit matchChanged();
     const int row = m_messages.rowOf(current());
-    if (row >= 0) emit scrollTo(row);
-    else read(m_view.value("key").toString(), current());
+    if (row < 0) return read(m_view.value("key").toString(), current());
+    // The last choice wins: a match still being read for an earlier one is not gone to.
+    if (m_jumping) {
+        ++m_opened;
+        m_jumping = m_paging = false;
+    }
+    m_onScreen = m_match;
+    emit scrollTo(row);
 }
 
 void SearchController::page(bool before)
@@ -372,6 +433,13 @@ void SearchController::continueFrom(const QString &key, const QString &folder)
     m_rpc(QStringLiteral("search.continue"), params, [this, key](const RpcResult &r) {
         m_continuing = false;
         if (r.ok) {
+            // From now on the agent that has it is offered.
+            const QString session = r.result.toObject().value("id").toString();
+            for (QJsonObject &hit : m_hits)
+                if (hit.value("key").toString() == key) hit.insert("session_id", session);
+            if (m_view.value("key").toString() == key) m_view.insert("session_id", session);
+            emit resultsChanged();
+            emit conversationChanged();
             emit changed();
             return;
         }

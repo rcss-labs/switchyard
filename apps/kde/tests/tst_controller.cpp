@@ -1770,6 +1770,113 @@ private slots:
         QCOMPARE(env.daemon.continues.last().value("folder").toString(), QString("/home/sam/IdeaProjects/infra"));
     }
 
+    void aNewIndexIsSearchedAgainOnceAndOnlyForAListThatIsShown()
+    {
+        Env env;
+        env.daemon.seedSearch();
+        env.daemon.indexing = true;
+        QVERIFY(env.connected());
+        SearchController *search = env.controller.search();
+        QTRY_VERIFY(search->supported());
+        search->setListShown(true);
+        search->setPauseMs(1);
+        search->setWords("multipart");
+        QTRY_VERIFY(search->answered());
+        auto index = [&](bool reading) {
+            env.server.pushEvent({{"type", "search_index_changed"}, {"data", QJsonObject{{"indexing", reading}, {"conversations", 3}}}});
+            QTest::qWait(60);
+        };
+        env.daemon.indexing = false;
+        index(false); // the first fill ended
+        QCOMPARE(env.daemon.searches.size(), 2);
+        index(true); // a conversation grew
+        index(false);
+        QCOMPARE(env.daemon.searches.size(), 2);
+        search->setListShown(false);
+        env.daemon.indexing = true;
+        search->rebuild();
+        QTRY_VERIFY(search->indexing());
+        env.daemon.indexing = false;
+        index(false);
+        QCOMPARE(env.daemon.searches.size(), 2); // nobody looks
+        search->setListShown(true);
+        QTRY_COMPARE(env.daemon.searches.size(), 3);
+    }
+
+    void theLastChosenMatchWinsAndMoreResultsAreNotMixedIntoNewWords()
+    {
+        Env env;
+        env.daemon.seedSearch();
+        env.daemon.moreHits = true;
+        auto &long_ = env.daemon.conversations[2];
+        long_.messages.clear();
+        for (int n = 0; n < 5000; ++n) long_.messages << QPair<QString, QString>{"agent", n == 700 || n == 4200 ? "multipart" : "line"};
+        QVERIFY(env.connected());
+        SearchController *search = env.controller.search();
+        QTRY_VERIFY(search->supported());
+        search->setPauseMs(1);
+        search->setWords("multipart");
+        QTRY_VERIFY(search->answered());
+        search->read("k3", 700);
+        QTRY_COMPARE(search->messages()->rowCount(), 100);
+        env.daemon.conversationDeferred = true;
+        const QJsonObject far{{"key", "k3"}, {"matches", QJsonArray{700, 4200}}, {"messages", QJsonArray{QJsonObject{{"n", 4200}, {"kind", "agent"}}}}};
+        // Next and at once Previous: what was asked for the next one does not take the owner there.
+        search->step(1);
+        search->step(-1);
+        QTRY_COMPARE(env.daemon.conversationCalls.size(), 2);
+        QVERIFY(env.server.release("search.conversation", FakeReply::ok(far)));
+        QTest::qWait(100);
+        QCOMPARE(search->current(), 700);
+        QVERIFY(search->messages()->rowOf(700) >= 0);
+        // A page that could not be read leaves the counter at what is on screen.
+        search->step(1);
+        QTRY_COMPARE(env.daemon.conversationCalls.size(), 3);
+        QVERIFY(env.server.release("search.conversation", FakeReply::error(error_code::Internal, "disk")));
+        QTRY_COMPARE(search->problem(), QString("disk"));
+        QCOMPARE(search->match(), 1);
+        // "Continue from here" made an agent: that one is offered from now on.
+        search->closeConversation();
+        search->continueFrom("k3");
+        QTRY_VERIFY(!env.controller.selectedAgentId().isEmpty());
+        QTRY_COMPARE(search->hits().last().toMap().value("sessionId").toString(), env.controller.selectedAgentId());
+        // "More results" while new words wait for the pause.
+        search->setPauseMs(300);
+        const int asked = int(env.daemon.searches.size());
+        search->setWords("nginx");
+        search->moreResults();
+        QTest::qWait(100);
+        QCOMPARE(env.daemon.searches.size(), asked);
+    }
+
+    void aPullRequestPanelsNotesGoWithTheirCauses()
+    {
+        Env env;
+        env.daemon.seedPulls();
+        env.daemon.pullGetFails = "GitHub is not connected.";
+        QVERIFY(env.connected());
+        PullsController *pulls = env.controller.pulls();
+        QTRY_VERIFY(pulls->supported());
+        pulls->setPollInterval(40);
+        pulls->watch("s3");
+        QTRY_COMPARE(pulls->card().value("note").toString(), QString("GitHub is not connected."));
+        env.daemon.pullGetFails.clear();
+        QTRY_COMPARE(pulls->card().value("note").toString(), QString());
+        QVERIFY(pulls->needsOwner("s3")); // a check failed
+        // "Answer that first" goes when the question is over.
+        Session asking = env.daemon.sessions.value("s3");
+        asking.state = SessionState::WaitingOnMe;
+        asking.waitingReason = WaitingReason::Terminal;
+        env.daemon.pushSession(asking);
+        QTRY_COMPARE(env.controller.session("s3")->state, SessionState::WaitingOnMe);
+        pulls->sendOne("c1");
+        QVERIFY(pulls->card().value("note").toString().contains("Answer that first"));
+        asking.state = SessionState::Running;
+        asking.waitingReason.reset();
+        env.daemon.pushSession(asking);
+        QTRY_COMPARE(pulls->card().value("note").toString(), QString());
+    }
+
     void aCoreWithoutTheCapabilitiesOffersNeitherPullRequestsNorSearch()
     {
         Env env(true);
