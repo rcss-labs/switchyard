@@ -498,7 +498,7 @@ async fn a_session_that_starts_to_wait_says_once_what_it_asks() {
     ] {
         rig.event(&id, event, payload).await;
     }
-    let bodies: Vec<String> = asked_until(&mut listener, "last")
+    let bodies: Vec<String> = asked_until(&mut listener, "Finished, your turn")
         .await
         .into_iter()
         .map(|(title, body)| {
@@ -509,11 +509,11 @@ async fn a_session_that_starts_to_wait_says_once_what_it_asks() {
     assert_eq!(
         bodies,
         [
-            "May I run ls?",
+            "Asks something in its terminal",
             "Shall I push it?",
-            "Which account?",
+            "Asks something in its terminal",
             "The turn ended with an error: overloaded",
-            "last"
+            "Finished, your turn"
         ]
     );
 }
@@ -534,6 +534,7 @@ async fn a_codex_that_asks_in_its_terminal_says_what_it_wants_to_run() {
         ("PermissionRequest", call(json!({"command": "make test"}))),
         ("PermissionRequest", call(json!({"command": "make lint"}))),
         ("PostToolUse", call(json!({"command": "make test"}))),
+        ("PostToolUse", call(json!({"command": "make lint"}))),
         (
             "PermissionRequest",
             call(json!({"command": "curl x", "description": "Download x?"})),
@@ -541,8 +542,12 @@ async fn a_codex_that_asks_in_its_terminal_says_what_it_wants_to_run() {
     ] {
         rig.event(&id, event, payload).await;
     }
-    let asked = asked_until(&mut listener, "Download x?").await;
-    let expected = ["make test", "Download x?"].map(|body| ("Tests".to_string(), body.to_string()));
+    let asked = asked_until(&mut listener, "Wants to run a command: Download x?").await;
+    let expected = [
+        "Wants to run a command: make test",
+        "Wants to run a command: Download x?",
+    ]
+    .map(|body| ("Tests".to_string(), body.to_string()));
     assert_eq!(asked, expected);
 }
 

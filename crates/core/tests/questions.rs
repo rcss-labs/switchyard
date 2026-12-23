@@ -1,0 +1,579 @@
+//! The open questions of a session: what the orange bar shows, and how the owner's answer gets to
+//! the agent (docs/api.md, "Questions"). Real Core behind its socket, made-up hook payloads.
+
+mod common;
+use common::direct::{id_of, rig, Rig};
+use common::{Client, PATIENCE};
+use serde_json::{json, Value};
+use std::time::Duration;
+
+async fn agent(rig: &mut Rig, kind: &str) -> String {
+    id_of(&rig.scratch(json!({"agent": kind})).await)
+}
+
+fn call_of(tool: &str, input: Value) -> Value {
+    json!({"tool_name": tool, "tool_input": input})
+}
+
+fn bash(command: &str) -> Value {
+    call_of("Bash", json!({"command": command}))
+}
+
+fn by(mut payload: Value, agent_id: &str) -> Value {
+    payload["agent_id"] = json!(agent_id);
+    payload["agent_type"] = json!(format!("{agent_id}-kind"));
+    payload
+}
+
+/// The agent's permission hook reports; the id its waiting part asks for.
+async fn ask(rig: &mut Rig, id: &str, payload: Value) -> String {
+    let answer = rig.event(id, "PermissionRequest", payload).await;
+    answer["question_id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("no question id: {answer}"))
+        .to_string()
+}
+
+/// The waiting part of a hook: one held `hook.answer`, on a connection of its own.
+struct Hook(Client);
+
+impl Hook {
+    async fn wait(rig: &Rig, id: &str, question: &str) -> Hook {
+        let mut client = Client::connect(&rig.cfg.socket_path).await;
+        client
+            .send(
+                1,
+                "hook.answer",
+                json!({"session_id": id, "question_id": question}),
+            )
+            .await;
+        Hook(client)
+    }
+
+    async fn told(mut self) -> Value {
+        let line = self.0.recv().await.expect("no answer");
+        assert!(line.get("error").is_none(), "{line}");
+        line["result"].clone()
+    }
+}
+
+/// `sessions.answer`, once Core has seen the hook that waits (it refuses with -32010 before).
+async fn answer(rig: &mut Rig, id: &str, question: &str, answer: Value) -> Value {
+    let params = json!({"id": id, "question_id": question, "answer": answer});
+    let until = std::time::Instant::now() + PATIENCE;
+    loop {
+        let r = rig.client.call(1, "sessions.answer", params.clone()).await;
+        if r["error"]["code"] != -32010 || std::time::Instant::now() > until {
+            assert!(r.get("error").is_none(), "{r}");
+            return r["result"]["type"].clone();
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn refused(rig: &mut Rig, id: &str, question: Value, answer: Value) -> i64 {
+    let params = json!({"id": id, "question_id": question, "answer": answer});
+    rig.err("sessions.answer", params).await.0
+}
+
+/// The bodies of the next `count` notices that a session waits.
+async fn notices(listener: &mut Client, count: usize) -> Vec<String> {
+    let mut said = Vec::new();
+    while said.len() < count {
+        let line = listener.recv().await.unwrap();
+        let data = &line["params"]["data"];
+        if data["kind"] == "waiting_on_you" {
+            said.push(data["body"].as_str().unwrap().to_string());
+        }
+    }
+    said
+}
+
+fn waits(s: &Value, reason: &str) -> bool {
+    s["state"] == "waiting_on_me" && s["waiting_reason"] == reason
+}
+
+fn runs_again(s: &Value) -> bool {
+    s["state"] == "running" && s.get("question").is_none()
+}
+
+fn decision(told: &Value) -> Value {
+    let output = &told["output"]["hookSpecificOutput"];
+    assert_eq!(output["hookEventName"], "PermissionRequest", "{told}");
+    output["decision"].clone()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_permission_is_shown_and_answered_through_the_waiting_hook() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let payload = call_of(
+        "Bash",
+        json!({"command": "rm -r build", "description": "Remove the build folder"}),
+    );
+    let q = ask(&mut rig, &id, payload).await;
+
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "terminal"), "{s}");
+    let shown = &s["question"];
+    assert_eq!(shown["id"], q.as_str());
+    assert_eq!(shown["kind"], "permission");
+    assert_eq!(shown["title"], "Wants to run a command");
+    assert_eq!(shown["text"], "Remove the build folder");
+    assert_eq!(shown["detail"], "rm -r build");
+    assert_eq!(shown["yes_no"], true);
+    assert_eq!(
+        (shown["position"].clone(), shown["count"].clone()),
+        (json!(1), json!(1))
+    );
+    assert!(shown["asked_at"].is_string() && shown.get("from").is_none());
+    // Lists carry it too, and nothing of it is stored.
+    let list = rig.ok("sessions.list", Value::Null).await;
+    assert_eq!(list[0]["question"]["id"], q.as_str());
+    let stored = rig.store().get_session(&id).unwrap().unwrap();
+    assert!(serde_json::to_value(stored)
+        .unwrap()
+        .get("question")
+        .is_none());
+
+    // No hook waits yet, as with a Runner that does not know `hook.answer`: not answerable.
+    assert_eq!(
+        refused(&mut rig, &id, json!(q), json!({"yes": {}})).await,
+        -32010
+    );
+
+    let hook = Hook::wait(&rig, &id, &q).await;
+    let steps = answer(&mut rig, &id, &q, json!({"yes": {}})).await;
+    assert_eq!(steps, json!([]));
+    assert_eq!(decision(&hook.told().await), json!({"behavior": "allow"}));
+    let s = rig.session(&id).await;
+    assert!(runs_again(&s), "{s}");
+    assert_eq!(
+        refused(&mut rig, &id, json!(q), json!({"yes": {}})).await,
+        -32009
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn no_and_text_deny_with_interrupt_and_the_text_is_typed() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let q = ask(&mut rig, &id, bash("make")).await;
+    let hook = Hook::wait(&rig, &id, &q).await;
+    let steps = answer(&mut rig, &id, &q, json!({"no": {}})).await;
+    assert_eq!(steps, json!([]));
+    let deny = json!({"behavior": "deny", "interrupt": true});
+    assert_eq!(decision(&hook.told().await), deny);
+
+    let q = ask(&mut rig, &id, bash("make")).await;
+    let hook = Hook::wait(&rig, &id, &q).await;
+    let text = "use \"ninja\"\r\ninstead\u{1b}[201~\u{7}\tplease 🚂";
+    let steps = answer(&mut rig, &id, &q, json!({"text": text})).await;
+    assert_eq!(
+        steps,
+        json!([{"wait": "prompt"},
+            {"paste": "use \"ninja\"\ninstead[201~\tplease 🚂"}, {"key": "enter"}])
+    );
+    assert_eq!(decision(&hook.told().await), deny);
+    // Claude then says that it was interrupted: the prompt the app waits for.
+    rig.event(&id, "Interrupt", json!({})).await;
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "question") && s.get("question").is_none(), "{s}");
+    // The owner said no: that the agent stopped is no news.
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    rig.event(&id, "Stop", json!({})).await;
+    let said = notices(&mut listener, 3).await;
+    assert_eq!(
+        said,
+        [
+            "Wants to run a command: make",
+            "Wants to run a command: make",
+            "Finished, your turn",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_choices_of_claude_go_back_with_its_own_input() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let input = json!({"questions": [
+        {"question": "Which database?", "header": "DB", "multiSelect": false,
+         "options": [{"label": "SQLite", "description": "one file"}, {"label": "Postgres"}]},
+        {"question": "Which parts?", "header": "Parts", "multiSelect": true,
+         "options": [{"label": "api", "description": "a"}, {"label": "app", "description": "b"}]},
+    ]});
+    let q = ask(&mut rig, &id, call_of("AskUserQuestion", input.clone())).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["kind"], "choice");
+    assert_eq!(shown["title"], "Which database?");
+    assert_eq!(shown["text"], "Which database?");
+    assert_eq!(shown["yes_no"], false);
+    assert_eq!(
+        shown["questions"][0],
+        json!({"question": "Which database?", "header": "DB", "multi": false, "options": [
+            {"label": "SQLite", "description": "one file"},
+            {"label": "Postgres", "description": ""}]})
+    );
+    assert_eq!(shown["questions"][1]["multi"], true);
+
+    let hook = Hook::wait(&rig, &id, &q).await;
+    // An answer that does not fit is refused and the question stays.
+    for wrong in [
+        json!({"yes": {}}),
+        json!({"text": "SQLite"}),
+        json!({"choices": {"Which database?": "SQLite"}}),
+        json!({"choices": {"Which database?": "SQLite", "Which parts?": "api", "Other?": "x"}}),
+    ] {
+        assert_eq!(refused(&mut rig, &id, json!(q), wrong).await, -32602);
+    }
+    let chosen = json!({"Which database?": "a \"file\", my own", "Which parts?": "api, app"});
+    let steps = answer(&mut rig, &id, &q, json!({"choices": chosen})).await;
+    assert_eq!(steps, json!([]));
+    let mut updated = input;
+    updated["answers"] = chosen.clone();
+    assert_eq!(
+        decision(&hook.told().await),
+        json!({"behavior": "allow", "updatedInput": updated})
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_plan_is_approved_with_or_without_auto_mode() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let input = json!({"plan": "1. Do it.\n2. Check it."});
+    for auto in [true, false] {
+        let q = ask(&mut rig, &id, call_of("ExitPlanMode", input.clone())).await;
+        let shown = rig.session(&id).await["question"].clone();
+        assert_eq!(shown["kind"], "plan");
+        assert_eq!(shown["title"], "Has a plan for you");
+        assert_eq!(shown["text"], "1. Do it.\n2. Check it.");
+        let hook = Hook::wait(&rig, &id, &q).await;
+        let yes = if auto {
+            json!({"yes": {"mode": "auto"}})
+        } else {
+            json!({"yes": {}})
+        };
+        assert_eq!(answer(&mut rig, &id, &q, yes).await, json!([]));
+        let mut expected = json!({"behavior": "allow", "updatedInput": input});
+        if auto {
+            expected["updatedPermissions"] =
+                json!([{"type": "setMode", "mode": "auto", "destination": "session"}]);
+        }
+        assert_eq!(decision(&hook.told().await), expected);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_subagents_ask_at_once_and_are_answered_in_either_order() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let first = ask(&mut rig, &id, by(bash("one"), "a1")).await;
+    let second = ask(&mut rig, &id, by(bash("two"), "a2")).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(shown["id"], first.as_str());
+    assert_eq!(shown["from"], "a1-kind");
+    assert_eq!(
+        (shown["position"].clone(), shown["count"].clone()),
+        (json!(1), json!(2))
+    );
+
+    let hook_one = Hook::wait(&rig, &id, &first).await;
+    let hook_two = Hook::wait(&rig, &id, &second).await;
+    answer(&mut rig, &id, &second, json!({"no": {}})).await;
+    assert_eq!(decision(&hook_two.told().await)["behavior"], "deny");
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "terminal"), "one is still open: {s}");
+    assert_eq!(s["question"]["id"], first.as_str());
+    assert_eq!(
+        (
+            s["question"]["position"].clone(),
+            s["question"]["count"].clone()
+        ),
+        (json!(2), json!(2))
+    );
+    answer(&mut rig, &id, &first, json!({"yes": {}})).await;
+    assert_eq!(decision(&hook_one.told().await)["behavior"], "allow");
+    let s = rig.session(&id).await;
+    assert!(runs_again(&s), "{s}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_late_answer_is_refused_and_never_applies_to_the_next_question() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let first = ask(&mut rig, &id, bash("one")).await;
+    let hook = Hook::wait(&rig, &id, &first).await;
+    // The owner said yes in the terminal: the command ran.
+    rig.event(&id, "PostToolUse", bash("one")).await;
+    assert_eq!(hook.told().await, json!({"gone": true}));
+    let second = ask(&mut rig, &id, bash("two")).await;
+    assert_ne!(first, second);
+    let next = Hook::wait(&rig, &id, &second).await;
+    assert_eq!(
+        refused(&mut rig, &id, json!(first), json!({"yes": {}})).await,
+        -32009
+    );
+    answer(&mut rig, &id, &second, json!({"no": {}})).await;
+    assert_eq!(decision(&next.told().await)["behavior"], "deny");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_finished_tool_call_ends_one_question_about_the_same_call() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let first = ask(&mut rig, &id, bash("same")).await;
+    let second = ask(&mut rig, &id, bash("same")).await;
+    // Another call, and the same call of another agent, end nothing.
+    rig.event(&id, "PostToolUse", bash("other")).await;
+    rig.event(&id, "PostToolUse", by(bash("same"), "a1")).await;
+    let shown = rig.session(&id).await["question"].clone();
+    assert_eq!(
+        (shown["id"].clone(), shown["count"].clone()),
+        (json!(first), json!(2))
+    );
+    rig.event(&id, "PostToolUseFailure", bash("same")).await;
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "terminal"), "{s}");
+    assert_eq!(s["question"]["id"], second.as_str());
+    rig.event(&id, "PostToolUse", bash("same")).await;
+    let s = rig.session(&id).await;
+    assert!(runs_again(&s), "{s}");
+
+    // One of two identical calls is answered in the app: its own end must not take the other's.
+    let first = ask(&mut rig, &id, bash("twin")).await;
+    let second = ask(&mut rig, &id, bash("twin")).await;
+    let hook = Hook::wait(&rig, &id, &first).await;
+    answer(&mut rig, &id, &first, json!({"yes": {}})).await;
+    hook.told().await;
+    rig.event(&id, "PostToolUse", bash("twin")).await;
+    assert_eq!(rig.session(&id).await["question"]["id"], second.as_str());
+
+    // What Claude adds to its own question is not part of the call.
+    let asks = json!({"questions": [{"question": "Go?", "header": "h", "options": []}]});
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    ask(&mut rig, &id, call_of("AskUserQuestion", asks.clone())).await;
+    let mut done = asks;
+    done["answers"] = json!({"Go?": "yes"});
+    rig.event(&id, "PostToolUse", call_of("AskUserQuestion", done))
+        .await;
+    let s = rig.session(&id).await;
+    assert!(runs_again(&s), "{s}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_end_of_a_turn_ends_the_questions_of_the_agent_that_ended_it() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    for event in ["UserPromptSubmit", "Stop", "Interrupt", "SessionEnd"] {
+        rig.event(&id, "UserPromptSubmit", json!({})).await;
+        ask(&mut rig, &id, bash("main")).await;
+        let sub = ask(&mut rig, &id, by(bash("sub"), "a1")).await;
+        ask(&mut rig, &id, by(bash("other"), "a2")).await;
+        rig.event(&id, event, json!({"agent_id": "a2"})).await;
+        rig.event(&id, "UserPromptSubmit", json!({"agent_id": "none"}))
+            .await;
+        let shown = rig.session(&id).await["question"].clone();
+        assert_eq!(shown["count"], 2 + 1, "{event}: {shown}");
+        rig.event(&id, event, json!({})).await;
+        let s = rig.session(&id).await;
+        assert!(s.get("question").is_none(), "{event}: {s}");
+        assert_eq!(
+            refused(&mut rig, &id, json!(sub), json!({"yes": {}})).await,
+            -32009
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_that_was_ended_and_an_answer_given_in_the_terminal_end_the_question() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let q = ask(&mut rig, &id, bash("one")).await;
+    let hook = Hook::wait(&rig, &id, &q).await;
+    // Its hook got SIGTERM: the owner said no in the terminal.
+    rig.ok(
+        "hook.answer",
+        json!({"session_id": id, "question_id": q, "over": true}),
+    )
+    .await;
+    assert_eq!(hook.told().await, json!({"gone": true}));
+    let s = rig.session(&id).await;
+    assert!(runs_again(&s), "{s}");
+
+    let q = ask(&mut rig, &id, bash("two")).await;
+    let steps = answer(&mut rig, &id, &q, json!({"in_terminal": {}})).await;
+    assert_eq!(steps, json!([]));
+    let s = rig.session(&id).await;
+    assert!(runs_again(&s), "{s}");
+    let params = json!({"session_id": id, "question_id": q});
+    assert_eq!(rig.ok("hook.answer", params).await, json!({"gone": true}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_is_answered_with_keys_in_its_terminal() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "codex").await;
+    for (given, steps) in [
+        (json!({"yes": {}}), json!([{"key": "y"}])),
+        (json!({"no": {}}), json!([{"key": "escape"}])),
+        (
+            json!({"text": "not that"}),
+            json!([{"key": "escape"}, {"wait": "prompt"}, {"paste": "not that"}, {"key": "enter"}]),
+        ),
+    ] {
+        let reply = rig
+            .event(
+                &id,
+                "PermissionRequest",
+                call_of(
+                    "Bash",
+                    json!({"command": "curl x", "description": "Download x?"}),
+                ),
+            )
+            .await;
+        // Codex's hook returns at once: nothing to wait for.
+        assert_eq!(reply, json!({}));
+        let s = rig.session(&id).await;
+        assert!(waits(&s, "terminal"), "{s}");
+        assert_eq!(s["question"]["text"], "Download x?");
+        assert_eq!(s["question"]["detail"], "curl x");
+        let q = s["question"]["id"].as_str().unwrap().to_string();
+        assert_eq!(answer(&mut rig, &id, &q, given).await, steps);
+        let s = rig.session(&id).await;
+        assert!(runs_again(&s), "{s}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_turn_that_ends_with_a_question_shows_it_and_one_without_takes_a_text() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "codex").await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let message = "I changed the parser.\n\nShould I push it?";
+    rig.event(&id, "Stop", json!({"last_assistant_message": message}))
+        .await;
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "question"), "{s}");
+    assert_eq!(s["last_message"], message);
+    let shown = &s["question"];
+    assert_eq!(shown["kind"], "message");
+    assert_eq!(shown["title"], "Should I push it?");
+    assert_eq!(shown["text"], "Should I push it?");
+    assert_eq!(shown["yes_no"], true);
+    let q = shown["id"].as_str().unwrap().to_string();
+    let null = refused(&mut rig, &id, Value::Null, json!({"text": "x"})).await;
+    assert_eq!(null, -32009, "a question is open");
+    let steps = answer(&mut rig, &id, &q, json!({"yes": {}})).await;
+    assert_eq!(steps, json!([{"paste": "yes"}, {"key": "enter"}]));
+    let s = rig.session(&id).await;
+    assert!(runs_again(&s), "{s}");
+
+    rig.event(&id, "Stop", json!({"last_assistant_message": "Pushed."}))
+        .await;
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "question") && s.get("question").is_none(), "{s}");
+    let no = refused(&mut rig, &id, Value::Null, json!({"no": {}})).await;
+    assert_eq!(no, -32602);
+    let params = json!({"id": id, "question_id": null, "answer": {"text": "now\ntag it"}});
+    let steps = rig.ok("sessions.answer", params).await["type"].clone();
+    assert_eq!(steps, json!([{"paste": "now\ntag it"}, {"key": "enter"}]));
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let params = json!({"text": "again"});
+    assert_eq!(refused(&mut rig, &id, Value::Null, params).await, -32009);
+
+    // One notice for each time it starts to wait, in the bar's words.
+    let said = notices(&mut listener, 2).await;
+    assert_eq!(said, ["Should I push it?", "Finished, your turn"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claudes_notification_neither_replaces_nor_repeats_a_known_question() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+    let q = ask(&mut rig, &id, bash("make")).await;
+    let before = rig.session(&id).await;
+    for kind in [
+        "permission_prompt",
+        "elicitation_dialog",
+        "agent_needs_input",
+        "idle_prompt",
+    ] {
+        let payload = json!({"notification_type": kind, "message": "needs you"});
+        rig.event(&id, "Notification", payload).await;
+    }
+    let after = rig.session(&id).await;
+    assert_eq!(after["question"]["id"], q.as_str());
+    assert_eq!(after["waiting_reason"], before["waiting_reason"]);
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    // Something without text of ours, such as a login.
+    rig.event(
+        &id,
+        "Notification",
+        json!({"notification_type": "permission_prompt", "message": "log in"}),
+    )
+    .await;
+    let said = notices(&mut listener, 2).await;
+    assert_eq!(
+        said,
+        [
+            "Wants to run a command: make",
+            "Asks something in its terminal"
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_is_over_with_the_run_and_after_a_restart_of_core() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let yard = rig.yard(&id).await;
+    let q = ask(&mut rig, &id, bash("make")).await;
+    let hook = Hook::wait(&rig, &id, &q).await;
+    yard.close_terminal();
+    assert_eq!(hook.told().await, json!({"gone": true}));
+    yard.ended().await;
+    let s = rig.wait_terminal(&id, "none").await;
+    assert!(s.get("question").is_none(), "{s}");
+
+    let id = agent(&mut rig, "claude").await;
+    let q = ask(&mut rig, &id, bash("make")).await;
+    rig.stop_core().await;
+    rig.start_core().await;
+    let s = rig.session(&id).await;
+    assert!(s.get("question").is_none(), "{s}");
+    let params = json!({"session_id": id, "question_id": q});
+    assert_eq!(rig.ok("hook.answer", params).await, json!({"gone": true}));
+    assert_eq!(
+        refused(&mut rig, &id, json!(q), json!({"yes": {}})).await,
+        -32009
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn many_hooks_wait_without_delaying_anything_else() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let mut hooks = Vec::new();
+    for n in 0..40 {
+        let q = ask(&mut rig, &id, by(bash(&format!("c{n}")), &format!("a{n}"))).await;
+        hooks.push((q.clone(), Hook::wait(&rig, &id, &q).await));
+    }
+    let started = std::time::Instant::now();
+    rig.event(&id, "PostToolUse", bash("unrelated")).await;
+    for (q, hook) in hooks.into_iter().rev() {
+        answer(&mut rig, &id, &q, json!({"yes": {}})).await;
+        hook.told().await;
+    }
+    assert!(started.elapsed() < Duration::from_secs(15));
+    let s = rig.session(&id).await;
+    assert!(runs_again(&s), "{s}");
+}

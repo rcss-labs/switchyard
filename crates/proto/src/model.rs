@@ -251,6 +251,9 @@ pub struct Session {
     pub state: SessionState,
     #[serde(default)]
     pub waiting_reason: Option<WaitingReason>,
+    /// The oldest open question of the agent. Core keeps it in memory; it is not stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub question: Option<Question>,
     #[serde(default)]
     pub pr_url: Option<String>,
     /// Why the session is `failed`; absent otherwise.
@@ -293,6 +296,54 @@ pub struct Session {
     pub ended_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub usage: TokenUsage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionKind {
+    Permission,
+    Choice,
+    Plan,
+    /// The turn ended with a question.
+    Message,
+}
+
+/// What an agent asks its owner. Every text is plain text of at most 16 KB.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    /// New for every question.
+    pub id: String,
+    pub kind: QuestionKind,
+    /// The words of the bar.
+    pub title: String,
+    /// What is asked, shown whole.
+    pub text: String,
+    /// The command, the path or the like.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub yes_no: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<AskedQuestion>,
+    /// The kind of subagent that asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    pub position: u32,
+    pub count: u32,
+    pub asked_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedQuestion {
+    pub question: String,
+    pub header: String,
+    pub multi: bool,
+    pub options: Vec<QuestionOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
 }
 
 impl TerminalStatus {

@@ -187,6 +187,7 @@ mod tests {
             terminal: Default::default(),
             interruption: None,
             last_message: None,
+            question: None,
             last_event_at: None,
             created_at: Utc.with_ymd_and_hms(2026, 3, 4, 10, 0, 0).unwrap(),
             ended_at: None,

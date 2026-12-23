@@ -9,7 +9,10 @@ use switchyard_proto::{
     error_code, AgentKind, CreateSession, CredentialBinding, FinishSteps, HookEvent, InstallUpdate,
     RepoConfig, RpcError, Settings,
 };
-use switchyard_proto::{AdoptRun, ClaimRun, RegisterTerminal, RunExited, RunStarted, StopAll};
+use switchyard_proto::{
+    AdoptRun, AnswerQuestion, ClaimRun, HookAnswer, RegisterTerminal, RunExited, RunStarted,
+    StopAll,
+};
 use switchyard_secrets::Secret;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -315,6 +318,8 @@ calls! {
         SessionsWorkers(IdParams) = "sessions.workers",
         SessionsWorker(WorkerParams) = "sessions.worker",
         HookEvent(HookEvent) = "hook.event",
+        HookAnswer(HookAnswer) = "hook.answer",
+        SessionsAnswer(AnswerQuestion) = "sessions.answer",
         SessionsContinue(IdParams) = "sessions.continue",
         RunsClaim(ClaimRun) = "runs.claim",
         RunsStarted(RunStarted) = "runs.started",
@@ -394,6 +399,7 @@ impl Call {
     pub fn session_id(&self) -> Option<&str> {
         match self {
             Call::HookEvent(h) => Some(&h.session_id),
+            Call::HookAnswer(h) => Some(&h.session_id),
             Call::RunsExited(r) => Some(&r.session_id),
             Call::RunsAdopt(a) => Some(&a.session_id),
             Call::CredsAws(c) => Some(&c.session_id),
@@ -428,6 +434,10 @@ impl Call {
             Call::SessionsWorker(p) if !id_ok(&p.id) || !id_ok(&p.worker) => {
                 bad("id and worker must be 1 to 256 characters")
             }
+            Call::HookAnswer(h) if !id_ok(&h.session_id) || !id_ok(&h.question_id) => {
+                bad("session_id and question_id are required")
+            }
+            Call::SessionsAnswer(a) if !id_ok(&a.id) => bad("id must be 1 to 256 characters"),
             Call::RunsClaim(c)
                 if !id_ok(&c.session_id) || c.client_id.as_deref().is_some_and(|id| !id_ok(id)) =>
             {
@@ -556,6 +566,14 @@ mod tests {
             ("sessions.workers", id.clone()),
             ("sessions.worker", json!({"id": "s", "worker": "main"})),
             ("hook.event", json!({"session_id": "s", "event": "Stop"})),
+            (
+                "hook.answer",
+                json!({"session_id": "s", "question_id": "q"}),
+            ),
+            (
+                "sessions.answer",
+                json!({"id": "s", "question_id": null, "answer": {"in_terminal": {}}}),
+            ),
             ("creds.aws", json!({"session_id": "s", "binding": "b"})),
             (
                 "creds.git",

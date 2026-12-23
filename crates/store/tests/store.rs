@@ -50,6 +50,7 @@ fn session(id: &str, state: SessionState) -> Session {
         terminal: Default::default(),
         interruption: None,
         last_message: None,
+        question: None,
         last_event_at: None,
         created_at: ts(),
         ended_at: None,

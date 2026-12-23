@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use switchyard_core::api::Scope;
 use switchyard_core::bus::EventBus;
+use switchyard_core::dispatch::Dispatcher;
 use switchyard_core::server::{Server, ServerConfig};
 use switchyard_proto::{error_code, Event};
 use switchyard_runner::secure_socket::{current_uid, BindError};
@@ -240,5 +241,29 @@ async fn local_scope_reaches_the_api_with_local_scope() {
     assert_eq!(
         h.api.calls.lock().unwrap()[0],
         (Scope::Local, "sessions.list".to_string())
+    );
+}
+
+#[tokio::test]
+async fn a_hosts_link_asks_for_answers_of_its_own_sessions_and_gives_none() {
+    let h = start();
+    h.api
+        .hosts
+        .lock()
+        .unwrap()
+        .insert("there".into(), "box".into());
+    let dispatcher = Dispatcher::new(h.api.clone(), h.bus.clone(), "1".into());
+    let host = Scope::Host("box".into());
+    let call = |method: &'static str, params: Value| dispatcher.call(&host, None, method, params);
+    let answer = json!({"id": "there", "question_id": "q", "answer": {"yes": {}}});
+    let refused = call("sessions.answer", answer).await.unwrap_err();
+    assert_eq!(refused.code, error_code::METHOD_NOT_FOUND);
+    let params = |session: &str| json!({"session_id": session, "question_id": "q"});
+    let other = call("hook.answer", params("here")).await.unwrap_err();
+    assert_eq!(other.code, error_code::NOT_FOUND);
+    let _ = call("hook.answer", params("there")).await;
+    assert_eq!(
+        *h.api.calls.lock().unwrap(),
+        [(host.clone(), "hook.answer".to_string())]
     );
 }

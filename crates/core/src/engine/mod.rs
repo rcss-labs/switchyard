@@ -11,6 +11,7 @@ mod monitor;
 mod oldtmux;
 mod procs;
 mod programs;
+mod questions;
 mod remove;
 pub(crate) mod runs;
 mod sessions;
@@ -107,6 +108,8 @@ pub struct Engine {
     host_clis: Mutex<HashMap<String, Vec<switchyard_proto::CliCheck>>>,
     pub(crate) resume_log: Mutex<HashMap<String, Vec<std::time::Instant>>>,
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
+    /// What the agents ask and the owner has not answered.
+    questions: questions::Questions,
     /// Serialises read-modify-write of session rows.
     pub(crate) session_lock: Mutex<()>,
     pub(crate) stop: watch::Sender<bool>,
@@ -158,6 +161,7 @@ impl Engine {
             host_clis: Mutex::new(HashMap::new()),
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
+            questions: Default::default(),
             session_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
@@ -256,7 +260,8 @@ impl Engine {
     }
 
     pub(crate) fn emit_session(&self, session: &Session) {
-        self.bus.publish(&Event::SessionChanged(session.clone()));
+        let session = self.shown(session.clone());
+        self.bus.publish(&Event::SessionChanged(session));
     }
 
     /// Read-modify-write of a session row, then publish. `change` returns false for "no change".
@@ -341,7 +346,9 @@ impl Api for Engine {
         // A remote link only reaches its own methods (the dispatcher sees to it).
         match call {
             Call::SessionsList => self.sessions_list(),
-            Call::SessionsGet(p) => to_value(&self.session(&p.id)?),
+            Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
+            Call::SessionsAnswer(p) => self.sessions_answer(p),
+            Call::HookAnswer(p) => self.hook_answer(p).await,
             Call::SessionsCreate(req) => self.sessions_create(req).await,
             Call::SessionsAttachCommand(p) => self.sessions_attach_command(&p.id),
             Call::SessionsContinue(p) => self.sessions_continue(&p.id).await,
