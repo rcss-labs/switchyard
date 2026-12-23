@@ -18,6 +18,7 @@ mod progress;
 mod projects;
 mod pulls;
 mod questions;
+mod ready;
 mod remove;
 pub(crate) mod runs;
 mod search;
@@ -146,6 +147,7 @@ pub struct Engine {
     suggest: suggest::Suggester,
     /// The summaries of marked Slack conversations.
     digests: digest::Digests,
+    checks: ready::Checks,
     /// What is known of the agents' pull requests.
     pulls: pulls::Pulls,
     /// The index of old conversations.
@@ -169,6 +171,7 @@ impl Engine {
         let machine = machine::MachineState::new(cfg.machine_interval, cfg.docker.clone());
         let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
         let digests = digest::Digests::new(cfg.data_dir.join("digest"));
+        let checks = ready::Checks::load(&cfg.data_dir);
         let connectors = connectors::Connectors::load(&cfg.data_dir);
         let pulls = pulls::Pulls::load(&cfg.data_dir);
         let search = search::Searcher::new(&cfg.data_dir);
@@ -179,6 +182,7 @@ impl Engine {
             machine,
             suggest,
             digests,
+            checks,
             pulls,
             search,
             workers: Arc::default(),
@@ -254,6 +258,7 @@ impl Engine {
         self.seed().map_err(store_err)?;
         self.suggest.clear_leftovers();
         self.digests.clear_leftovers();
+        self.checks.headless.clear_leftovers();
         if let Some(links) = self.links.get() {
             for host in self.store.list_hosts().map_err(store_err)? {
                 links.set_programs(&host);
@@ -397,6 +402,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_PULLS,
             switchyard_proto::CAPABILITY_SEARCH,
             switchyard_proto::CAPABILITY_PROGRESS,
+            switchyard_proto::CAPABILITY_TICKET_CHECK,
         ]
         .map(str::to_string)
         .to_vec()
@@ -465,6 +471,7 @@ impl Api for Engine {
             Call::InboxList(p) => self.inbox_list(p.include_dismissed.unwrap_or(false)),
             Call::InboxRefresh => self.inbox_refresh().await,
             Call::InboxDigest(p) => self.inbox_digest(&p.id),
+            Call::InboxReady(p) => self.inbox_ready(p),
             Call::InboxOpen(p) => self.inbox_open(&p.id).await,
             Call::InboxAct(p) => self.inbox_act(p).await,
             Call::InboxPeople(p) => self.inbox_people(p).await,
@@ -562,6 +569,7 @@ impl Api for Engine {
     async fn shutdown(&self) {
         self.suggest.stop();
         self.digests.stop();
+        self.checks.headless.stop();
         self.search.stop();
         self.stop_background();
     }

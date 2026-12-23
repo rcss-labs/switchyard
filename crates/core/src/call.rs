@@ -373,6 +373,7 @@ calls! {
         InboxDigest(IdParams) = "inbox.digest",
         InboxOpen(IdParams) = "inbox.open",
         InboxAct(InboxAct) = "inbox.act",
+        InboxReady(switchyard_proto::InboxReady) = "inbox.ready",
         InboxPeople(InboxPeople) = "inbox.people",
         InboxDraftComment(IdParams) = "inbox.draft_comment",
         TemplatesSave(SaveTemplate) = "templates.save",
@@ -500,6 +501,7 @@ impl Call {
             {
                 bad("id must be 1 to 256 characters")
             }
+            Call::InboxReady(r) if !id_ok(&r.id) => bad("id must be 1 to 256 characters"),
             Call::InboxAct(a) if !id_ok(&a.id) || !id_ok(&a.action) => {
                 bad("id and action must be 1 to 256 characters")
             }
@@ -830,6 +832,7 @@ mod tests {
             SEARCH_STATUS,
             SEARCH_REBUILD,
             SESSIONS_PROGRESS,
+            INBOX_READY,
             SYSTEM_PING,
             EVENTS_SUBSCRIBE,
             SESSIONS_LIST,
