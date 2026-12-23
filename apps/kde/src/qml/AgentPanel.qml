@@ -23,7 +23,11 @@ Item {
         enabled: layer.slideDuration > 0
         NumberAnimation { duration: layer.slideDuration; easing.type: Easing.OutCubic }
     }
-    readonly property real panelWidth: shown ? Math.min(shown.width, width) : 0
+    /// The panel takes the whole terminal area. Every opening starts at the side again.
+    property bool filled: false
+    readonly property string openName: current ? current.name : ""
+    onOpenNameChanged: if (openName !== "") filled = false
+    readonly property real panelWidth: shown ? (filled && shown.fills === true ? width : Math.min(shown.width, width)) : 0
     /// How much of the area the panel covers now, from the right.
     readonly property real covered: Math.round(reveal * panelWidth)
 
@@ -37,7 +41,8 @@ Item {
         width: layer.panelWidth
         height: layer.height
         // Only reached while the keyboard is in the panel; in the terminal, Escape is the agent's.
-        Keys.onEscapePressed: app.closePanel()
+        // The details of a worker's box close first.
+        Keys.onEscapePressed: app.panel === "workers" && app.workers.selected !== "" ? app.workers.select("") : app.closePanel()
 
         Kirigami.Theme.colorSet: Kirigami.Theme.Window
         Kirigami.Theme.inherit: false
@@ -61,6 +66,18 @@ Item {
                     elide: Text.ElideRight
                     Layout.fillWidth: true
                     Accessible.role: Accessible.Heading
+                }
+                QQC2.ToolButton {
+                    objectName: "panelFill"
+                    // Only where there is something left to fill.
+                    visible: !!layer.shown && layer.shown.fills === true && layer.width > layer.shown.width
+                    icon.name: layer.filled ? "view-restore" : "view-fullscreen"
+                    text: layer.filled ? "Back to the side" : "Fill the terminal area"
+                    Accessible.name: text
+                    display: QQC2.AbstractButton.IconOnly
+                    onClicked: layer.filled = !layer.filled
+                    QQC2.ToolTip.text: text
+                    QQC2.ToolTip.visible: hovered
                 }
                 QQC2.ToolButton {
                     objectName: "panelClose"

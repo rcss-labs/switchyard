@@ -8,6 +8,7 @@ use crate::panel::PanelHost;
 use crate::terminal::Terminals;
 use crate::theme::state_css;
 use crate::util::*;
+use crate::workers_panel::WorkersPane;
 use adw::prelude::*;
 use app_core::api_types::{DiffResult, ExportResult, MarkdownResult};
 use app_core::markdown::{classify_diff_line, diff_summary, to_pango, DiffLine};
@@ -70,6 +71,7 @@ pub struct AgentView {
     /// One quiet line when other agents already work in this agent's folder. Nothing is blocked.
     folder_note: gtk::Label,
     panels: Rc<PanelHost>,
+    workers: Rc<WorkersPane>,
     brief: MarkdownPane,
     diff_summary: gtk::Label,
     diff_view: gtk::TextView,
@@ -146,6 +148,7 @@ impl AgentView {
         let info = gtk::Box::new(gtk::Orientation::Vertical, 18);
 
         let info_scroller = scrolled(&clamped(&info, 760));
+        let workers = WorkersPane::new(ctx.clone());
         let panels = PanelHost::new(
             &terminals.root,
             &[
@@ -153,6 +156,7 @@ impl AgentView {
                 (Panel::Diff, diff_column.upcast()),
                 (Panel::Rules, scrolled(&clamped(&rules, 900)).upcast()),
                 (Panel::Info, info_scroller.clone().upcast()),
+                (Panel::Workers, workers.root.clone().upcast()),
             ],
         );
         root.append(&panels.root);
@@ -168,6 +172,7 @@ impl AgentView {
             banner,
             folder_note,
             panels,
+            workers,
             brief,
             diff_summary,
             diff_view,
@@ -202,6 +207,9 @@ impl AgentView {
                 v.panel_changed(panel);
             }
         });
+        let workers = view.workers.clone();
+        view.panels
+            .set_on_escape(move |panel| panel == Panel::Workers && workers.escape());
         let terminals = view.terminals.clone();
         view.panels
             .set_on_inset(move |inset| terminals.set_inset(inset));
@@ -233,6 +241,7 @@ impl AgentView {
             self.diff_summary.set_text("");
             set_text(&self.diff_view, "");
             clear_box(&self.rules);
+            self.workers.set_agent(id);
             // Whatever was open belonged to the agent before.
             self.panels.set_open(None);
         }
@@ -296,6 +305,24 @@ impl AgentView {
                 }
             }
         }
+    }
+
+    /// For screenshots: `filled`, `fit` or the id of a box of the Workers panel.
+    pub fn workers_screen(&self, what: &str) {
+        match what {
+            "filled" => self.panels.toggle_fill(),
+            what => self.workers.open_for_screen(what),
+        }
+    }
+
+    #[cfg(test)]
+    pub fn workers_redraws(&self) -> u64 {
+        self.workers.redraws()
+    }
+
+    #[cfg(test)]
+    pub fn set_workers_interval(&self, interval: std::time::Duration) {
+        self.workers.set_interval(interval)
     }
 
     // ----- header -----
@@ -532,6 +559,8 @@ impl AgentView {
                     }
                 },
             ),
+            // It asks Core itself, for as long as it is on screen.
+            Panel::Workers => {}
             Panel::Info => {
                 let (this2, id2) = (this.clone(), id.clone());
                 let session = self.session(&self.ctx.controller.snapshot());

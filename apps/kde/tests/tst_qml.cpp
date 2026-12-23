@@ -1,5 +1,7 @@
 // Loads every QML file and drives the whole window against the fake Core. Any QML warning (missing property,
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
+#include <QQmlContext>
+#include <QQmlExpression>
 #include <QAccessible>
 #include <QApplication>
 #include <csignal>
@@ -126,7 +128,7 @@ static bool shown(Harness &s, const char *name)
 
 // ---- the panel over the terminal (docs/superpowers/specs/2026-12-23-agent-side-panel-design.md) ---------
 
-static const char *const kPanels[] = {"brief", "diff", "rules", "info"};
+static const char *const kPanels[] = {"brief", "diff", "rules", "info", "workers"};
 
 static QRect sceneRect(QQuickItem *item) { return item->mapRectToScene(QRectF(0, 0, item->width(), item->height())).toAlignedRect(); }
 
@@ -2162,7 +2164,7 @@ private slots:
         for (auto *item : visualItems(s.window->quickWidget()->rootObject()))
             QVERIFY2(!item->isVisible() || item->property("text").toString() != "Terminal", "there is still a tab for the terminal");
         const QRect terminal = s.window->terminalHost()->geometry();
-        const QStringList titles{"Brief", "Diff", "Rules", "Info"};
+        const QStringList titles{"Brief", "Diff", "Rules", "Info", "Workers"};
         for (int i = 0; i < titles.size(); ++i) {
             auto *button = s.itemNamed(QString("panelButton-") + kPanels[i]);
             QVERIFY2(button && button->isVisible(), kPanels[i]);
@@ -2191,7 +2193,7 @@ private slots:
         QWidget *view = s.window->terminalHost()->currentWidget()->layout()->itemAt(0)->widget();
         const QRect viewGeometry = view->geometry();
 
-        int widthOfOthers = 0;
+        int widthOfOthers = 0, diffWidth = 0;
         for (const char *panel : kPanels) {
             click(s, QString("panelButton-") + panel);
             const QRect p = panelRect(s);
@@ -2205,12 +2207,27 @@ private slots:
             QVERIFY2(!terminalAt(s, p.center()), panel);
             QVERIFY2(!terminalAt(s, p.topLeft() + QPoint(3, 3)), panel);
             if (p.left() - host.left() > 10) QVERIFY2(terminalAt(s, QPoint(p.left() - 5, p.center().y())), panel);
-            if (QString(panel) == "diff") QVERIFY2(p.width() > widthOfOthers + 100, qPrintable(QString("diff is %1 wide, brief %2").arg(p.width()).arg(widthOfOthers)));
+            if (QString(panel) == "workers") QCOMPARE(p.width(), diffWidth);
+            if (QString(panel) == "diff") diffWidth = p.width();
+            if (QString(panel) == "workers") {}
+            else if (QString(panel) == "diff") QVERIFY2(p.width() > widthOfOthers + 100, qPrintable(QString("diff is %1 wide, brief %2").arg(p.width()).arg(widthOfOthers)));
             else if (!widthOfOthers) widthOfOthers = p.width();
             else QCOMPARE(p.width(), widthOfOthers);
             s.shot(QString("panel-%1").arg(panel));
         }
-        click(s, "panelButton-info"); // the same icon closes
+        // Workers is the last one open; its button fills the terminal area, and gives it back.
+        const int narrow = panelRect(s).width();
+        click(s, "panelFill");
+        QCOMPARE(s.window->terminalHost()->geometry(), host);
+        QCOMPARE(view->geometry(), viewGeometry);
+        QVERIFY2(qAbs(panelRect(s).left() - host.left()) <= 1 && qAbs(panelRect(s).width() - host.width()) <= 1, "the panel does not fill the terminal area");
+        QVERIFY(!terminalAt(s, host.topLeft() + QPoint(5, 5)));
+        QVERIFY(!terminalAt(s, host.center()));
+        s.shot("panel-workers-filled");
+        click(s, "panelFill");
+        QCOMPARE(panelRect(s).width(), narrow);
+        QCOMPARE(s.window->terminalHost()->geometry(), host);
+        click(s, "panelButton-workers"); // the same icon closes
         QVERIFY(panelRect(s).isEmpty());
         QVERIFY(terminalAt(s, QPoint(host.right() - 5, host.center().y())));
         QCOMPARE(s.window->terminalHost()->geometry(), host);
@@ -2351,6 +2368,207 @@ private slots:
         QVERIFY(!shown(s, "infoBranch"));
         QVERIFY(shown(s, "infoLinkButton"));
         QVERIFY(!shown(s, "infoSourceLink"));
+    }
+
+    // ---- the workers diagram (docs/superpowers/specs/2026-12-23-workers-diagram-design.md) ----------
+
+    static QStringList workerBoxes(Harness &s)
+    {
+        QStringList out;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->objectName().startsWith("workerBox-") && item->isVisible()) out << item->objectName().mid(10);
+        out.sort();
+        return out;
+    }
+    static QString visibleText(Harness &s)
+    {
+        QStringList out;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->isVisible() && item->property("text").isValid()) out << item->property("text").toString();
+        return out.join('\n');
+    }
+
+    void theWorkersPanelDrawsBoxesAndAsksCoreOnlyWhileItIsOpen()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        s.settle(400);
+        QCOMPARE(s.server.countOf("sessions.workers"), 0);
+        click(s, "panelButton-workers");
+        QTRY_COMPARE(workerBoxes(s).size(), 6); // the agent and five
+        auto *main = s.itemNamed("workerBox-main");
+        QVERIFY(main);
+        auto *accessible = QAccessible::queryAccessibleInterface(main);
+        QVERIFY(accessible);
+        QVERIFY2(accessible->text(QAccessible::Name).startsWith("Main agent, running"), qPrintable(accessible->text(QAccessible::Name)));
+        const int asked = s.server.countOf("sessions.workers");
+        QTRY_VERIFY_WITH_TIMEOUT(s.server.countOf("sessions.workers") > asked, 4000); // every two seconds
+        click(s, "panelClose");
+        const int after = s.server.countOf("sessions.workers");
+        s.settle(2500);
+        QCOMPARE(s.server.countOf("sessions.workers"), after);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aClickOnAWorkerShowsItsTaskAndStepsAndADragMovesThePicture()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "workers");
+        QTRY_COMPARE(workerBoxes(s).size(), 6);
+        s.settle(400);
+        const QString second = workerBoxes(s).first();
+        click(s, "workerBox-" + second);
+        QTRY_VERIFY(shown(s, "workerDetails"));
+        QTRY_VERIFY2(visibleText(s).contains("Latest steps") && s.server.countOf("sessions.worker") >= 1, qPrintable(visibleText(s)));
+        QTRY_VERIFY(visibleText(s).contains(s.daemon.workerTask(second)));
+        s.shot("panel-workers-details");
+        // The details lie under the diagram, which keeps the upper part of the panel.
+        const QRect details = sceneRect(s.itemNamed("workerDetails")), panel = panelRect(s);
+        QVERIFY2(details.height() <= 362 && details.height() <= panel.height() * 6 / 10, qPrintable(QString("details are %1 of %2 high").arg(details.height()).arg(panel.height())));
+        QVERIFY(details.top() > sceneRect(s.itemNamed("workerBox-main")).bottom());
+        click(s, "workerDetailsClose");
+        QVERIFY(!shown(s, "workerDetails"));
+        // Escape closes the details first, then the panel.
+        click(s, "workerBox-" + second);
+        QTRY_VERIFY(shown(s, "workerDetails"));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        s.settle(400);
+        QVERIFY(!shown(s, "workerDetails"));
+        QVERIFY(shown(s, "agentPanel"));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        s.settle(400);
+        QVERIFY(!shown(s, "agentPanel"));
+        click(s, "panelButton-workers");
+        QTRY_COMPARE(workerBoxes(s).size(), 6);
+        // No box lies under the zoom buttons.
+        for (const auto &id : workerBoxes(s))
+            QVERIFY2(!sceneRect(s.itemNamed("workerBox-" + id)).intersects(sceneRect(s.itemNamed("workerZoomBar"))), qPrintable(id));
+
+        // A drag that starts on a box moves the picture and opens nothing.
+        auto *box = s.itemNamed("workerBox-main");
+        const QPoint from = sceneRect(box).center(), by(-60, 40);
+        auto *quick = s.window->quickWidget();
+        QTest::mousePress(quick, Qt::LeftButton, Qt::NoModifier, from);
+        QTest::mouseMove(quick, from + by / 2);
+        QTest::mouseMove(quick, from + by);
+        QTest::mouseRelease(quick, Qt::LeftButton, Qt::NoModifier, from + by);
+        s.settle(300);
+        QVERIFY(!shown(s, "workerDetails"));
+        QVERIFY2((sceneRect(box).center() - from - by).manhattanLength() <= 2, qPrintable(QString("moved by %1,%2").arg(sceneRect(box).center().x() - from.x()).arg(sceneRect(box).center().y() - from.y())));
+
+        const int width = sceneRect(box).width();
+        click(s, "workerZoomIn");
+        QVERIFY(sceneRect(box).width() > width);
+        click(s, "workerZoomOut");
+        click(s, "workerFit");
+        QCOMPARE(sceneRect(box).width(), width);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theWorkersPanelSaysWhenThereIsNothingToDraw()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s4", "workers"); // the agent alone
+        QTRY_VERIFY(visibleText(s).contains("No subagents or background work yet."));
+        QCOMPARE(workerBoxes(s), QStringList{"main"});
+        s.shot("panel-workers-alone");
+        s.daemon.workersSupported = false;
+        s.controller.openAgent("s6", "workers");
+        QTRY_VERIFY(visibleText(s).contains("its logs are missing or in a format it does not know."));
+        QVERIFY(workerBoxes(s).isEmpty());
+        s.daemon.workersMethod = false;
+        s.controller.openAgent("s2", "workers");
+        QTRY_VERIFY(visibleText(s).contains("This version of Core does not report workers. Update Switchyard to see them."));
+        s.shot("panel-workers-old-core");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// The demo agents with 5, 40 and 1000 workers, for the pictures; the longest the window stood still is measured.
+    void aThousandWorkersStaySmooth()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        for (const auto &[agent, name] : {std::pair<QString, QString>{"s3", "5"}, {"s1", "40"}, {"s5", "1000"}}) {
+            s.controller.openAgent(agent, "terminal");
+            s.settle(500);
+            QElapsedTimer gap;
+            qint64 longest = 0;
+            QTimer beat;
+            beat.setTimerType(Qt::PreciseTimer);
+            connect(&beat, &QTimer::timeout, this, [&] { longest = qMax(longest, gap.restart()); });
+            gap.start();
+            beat.start(2);
+            s.controller.openAgent(agent, "workers");
+            QVERIFY(QTest::qWaitFor([&] { return !workerBoxes(s).isEmpty(); }, 5000));
+            s.settle(2500); // one more answer arrives
+            beat.stop();
+            qInfo() << name << "workers: the window stood still for at most" << longest << "ms;" << workerBoxes(s).size() << "boxes";
+            QVERIFY2(longest < 500, qPrintable(QString::number(longest))); // a shared CI machine draws slowly
+            s.shot("panel-workers-" + name);
+            if (name != "5") {
+                click(s, "workerFit");
+                s.shot("panel-workers-" + name + "-fit");
+            }
+        }
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aWorkersTitleIsNeverReadAsRichTextByItsTooltip()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        const QString title = "<b>bold</b> &amp; more";
+        QJsonArray all = s.daemon.workers.value("s3");
+        QJsonObject main = all.at(0).toObject();
+        main["title"] = title;
+        all[0] = main;
+        s.daemon.workers["s3"] = all;
+        s.controller.openAgent("s3", "workers");
+        QTRY_COMPARE(workerBoxes(s).size(), 6);
+        // Read from the box itself: a tooltip reads "<b>" as markup unless the text is made safe.
+        auto *box = s.itemNamed("workerBox-main");
+        QQmlExpression tip(qmlContext(box), box, "QQC2.ToolTip.text");
+        QCOMPARE(tip.evaluate().toString(), AppController::plainText(title));
+    }
+
+    void newStepsDoNotScrollTheOpenDetailsAway()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.workerSteps = 40;
+        s.controller.openAgent("s3", "workers");
+        QTRY_COMPARE(workerBoxes(s).size(), 6);
+        s.settle(400);
+        click(s, "workerBox-main");
+        QTRY_VERIFY(visibleText(s).contains("Step 40"));
+        s.settle(400);
+        auto *flick = s.itemNamed("workerDetailsScroll")->property("contentItem").value<QQuickItem *>();
+        QVERIFY(flick);
+        flick->setProperty("contentY", 200.0);
+        s.daemon.workerSteps = 41;
+        QTRY_VERIFY_WITH_TIMEOUT(visibleText(s).contains("Step 41"), 5000);
+        s.settle(400);
+        QCOMPARE(flick->property("contentY").toDouble(), 200.0);
+        // Another box starts at its top.
+        click(s, "workerBox-" + workerBoxes(s).last());
+        s.settle(400);
+        QCOMPARE(flick->property("contentY").toDouble(), 0.0);
+    }
+
+    void infoShowsWhenAnAgentEndedOnlyWhenItHas()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.sessions["s6"].endedAt = QDateTime::currentDateTimeUtc().addSecs(-600);
+        s.daemon.pushSession(s.daemon.sessions["s6"]);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoAgent"));
+        QVERIFY(!shown(s, "infoEnded"));
+        s.controller.openAgent("s6", "info");
+        QTRY_VERIFY(shown(s, "infoEnded"));
     }
 
     void loadErrorsAreShownNotSwallowed()

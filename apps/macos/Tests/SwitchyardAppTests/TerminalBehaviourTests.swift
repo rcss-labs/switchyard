@@ -87,6 +87,22 @@ import SwitchyardKit
         #expect(terminal.view.screenText.contains("answer=[Gi=31;OK]"), "\(terminal.view.screenText)")
     }
 
+    /// The program ends with its newest copy on the clipboard, however many it made, and not each one is written.
+    @Test func ofManyCopiesTheNewestStays() async throws {
+        let before = GhosttyRuntime.shared.pasteboard.changeCount
+        let terminal = try terminal("""
+        i=0; while [ $i -lt 2000 ]; do printf '\\033]52;c;b2xk\\007'; i=$((i+1)); done
+        printf '\\033]52;c;bmV3ZXN0\\007'; echo finished; sleep 30
+        """)
+        defer { terminal.terminate() }
+        #expect(try await shows("finished", terminal))
+        for _ in 0..<100 where GhosttyRuntime.shared.pasteboard.string(forType: .string) != "newest" {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(GhosttyRuntime.shared.pasteboard.string(forType: .string) == "newest")
+        #expect(GhosttyRuntime.shared.pasteboard.changeCount - before < 1500)
+    }
+
     @Test func selectingCopiesAndPastingReachesTheProgram() async throws {
         let terminal = try terminal("echo copy-me; read line; echo \"got <$line>\"; sleep 30")
         defer { terminal.terminate() }

@@ -9,6 +9,7 @@ add_library(switchyard_client STATIC
     models/insight.cpp models/insight.h models/rowsmodel.cpp models/rowsmodel.h
     models/insightcontrollers.cpp models/insightcontrollers.h
     models/suggest.cpp models/suggest.h
+    models/workerslayout.cpp models/workerslayout.h models/workerscontroller.cpp models/workerscontroller.h
 )
 target_include_directories(switchyard_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(switchyard_client PUBLIC Qt6::Core Qt6::Network Qt6::Gui)
@@ -103,6 +104,8 @@ qt_add_qml_module(switchyard_ui
         qml/ToolFilesPane.qml
         qml/InboxPage.qml
         qml/InfoTab.qml
+        qml/WorkersTab.qml
+        qml/WorkerDetails.qml
         qml/LinkTicketDialog.qml
         qml/Main.qml
         qml/MainView.qml

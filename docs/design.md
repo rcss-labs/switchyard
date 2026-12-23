@@ -310,12 +310,13 @@ Both apps have the same structure and differ only in platform conventions.
   - Hosts
   - Settings
 - **Toolbar**: search, **New agent**.
-- **Focus pane** for the selected agent: its terminal, and four views of it. The terminal is always there at its full size, and a thin strip of icons on its right opens Brief, Diff, Rules or Info in a panel laid over it (`docs/superpowers/specs/2026-12-23-agent-side-panel-design.md`).
+- **Focus pane** for the selected agent: its terminal, four views of it, and a diagram of who works inside it. The terminal is always there at its full size, and a thin strip of icons on its right opens Brief, Diff, Rules, Info or Workers in a panel laid over it (`docs/superpowers/specs/2026-12-23-agent-side-panel-design.md`, `docs/superpowers/specs/2026-12-23-workers-diagram-design.md`).
   - **Terminal** — the agent's own CLI (Claude Code or Codex), live and interactive
   - **Brief** — the task brief and source link
   - **Diff** — changes in the worktree vs base branch
   - **Rules** — effective CLAUDE.md / AGENTS.md
   - **Info** — agent, host, branch, tokens and cost
+  - **Workers** — the agent, its subagents, theirs and its background commands as boxes joined by lines, live (`docs/superpowers/specs/2026-12-23-workers-diagram-design.md`)
 - **Header** of the focus pane: task title, source link (or "Manual" + Link to ticket…), agent badge, host, state. Scratch agents also show **Graduate to repo…** and **Finish & discard**.
 
 **Terminal first.** The live terminal takes most of the window. Everything else is compressed above it: one header row (key, title, agent, host, state) and a banner of one row only when needed. The branch (or folder) and the source are at the top of Info. Notifications auto-dismiss after a few seconds so they never sit on top of the controls.

@@ -188,20 +188,12 @@ sleep 20
 kill -9 "$app_pid"; wait "$app_pid" 2>/dev/null || true
 wait_for "agents stopped after the app was killed" 20 agents_alive_is 0
 start_app
-sleep 8
-# What Core makes of a killed app depends on how the CLI dies when its terminal hangs up (the stand-in
-# ends cleanly, so its sessions read "done"); only the app's own part is checked: it starts, shows
-# the agent, and leaves nothing running.
-echo "after the crash: A=$(get "$a" state) B=$(get "$b" state)"
+wait_for "A back after the crash" 40 terminal_is "$a" live
+wait_for "B back after the crash" 40 terminal_is "$b" live
+wait_for "both CLIs" 20 agents_alive_is 2
 open_agent "$a"; sleep 3
 shot after-crash
 kill -0 "$app_pid" || fail "the app did not start after a crash"
-# Two fresh agents for the rest.
-a="$("$yard_bin" new --json --scratch --name e2e-c | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
-wait_for "a new agent to run after the crash" 30 terminal_is "$a" live
-b="$("$yard_bin" new --json --scratch --name e2e-d | python3 -c 'import json,sys; print(json.load(sys.stdin)["id"])')"
-wait_for "another" 30 terminal_is "$b" live
-wait_for "both CLIs" 20 agents_alive_is 2
 
 step "kill Core: agents keep running; Core comes back and the app reconnects"
 kill -9 "$core_pid"; wait "$core_pid" 2>/dev/null || true

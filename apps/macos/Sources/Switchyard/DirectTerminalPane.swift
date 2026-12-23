@@ -18,7 +18,7 @@ struct DirectTerminalPane: View {
             if let terminal { TerminalPane(terminal: terminal, session: session, takesKeyboard: panel == nil) } else { Color.clear }
         } else {
             GeometryReader { area in
-                content(state).padding(.trailing, AgentPanel.cardInset(for: panel, available: area.size.width))
+                content(state).padding(.trailing, AgentPanel.cardInset(for: panel, available: area.size.width, filled: store.panelFilled))
             }
         }
     }

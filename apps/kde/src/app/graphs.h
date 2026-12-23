@@ -4,8 +4,11 @@
 #pragma once
 
 #include <QColor>
+#include <QPointer>
 #include <QQuickPaintedItem>
 #include <QVariantList>
+
+#include "models/workerscontroller.h"
 
 class LineGraph : public QQuickPaintedItem {
     Q_OBJECT
@@ -81,4 +84,45 @@ signals:
 private:
     double m_fraction = -1, m_thickness = 5;
     QColor m_track{128, 128, 128, 70}, m_fill{245, 116, 0};
+};
+
+/// The lines of the workers diagram: from parent to child in right angles with small round corners, those to a
+/// running box highlighted and drawn last. It covers the view and follows the controller's scale and offset.
+class WorkerLines : public QQuickPaintedItem {
+    Q_OBJECT
+    Q_PROPERTY(sy::WorkersController *source READ source WRITE setSource NOTIFY sourceChanged)
+    Q_PROPERTY(QColor color MEMBER m_color NOTIFY styleChanged)
+    Q_PROPERTY(QColor runningColor MEMBER m_runningColor NOTIFY styleChanged)
+public:
+    explicit WorkerLines(QQuickItem *parent = nullptr);
+    void paint(QPainter *painter) override;
+    sy::WorkersController *source() const { return m_source; }
+    void setSource(sy::WorkersController *source);
+signals:
+    void sourceChanged();
+    void styleChanged();
+
+private:
+    QPointer<sy::WorkersController> m_source;
+    QColor m_color, m_runningColor;
+};
+
+/// The state of a worker, told by a shape of its own as well as by its colour: a filled dot (a gear for a command)
+/// while running, a question mark, a check, a crossed octagon, a square in a circle.
+class WorkerMark : public QQuickPaintedItem {
+    Q_OBJECT
+    Q_PROPERTY(QString workerState MEMBER m_state NOTIFY styleChanged)
+    Q_PROPERTY(QString kind MEMBER m_kind NOTIFY styleChanged)
+    // One signal each: a colour that is bound to the state must not look like a change of the state.
+    Q_PROPERTY(QColor color MEMBER m_color NOTIFY colorChanged)
+public:
+    explicit WorkerMark(QQuickItem *parent = nullptr);
+    void paint(QPainter *painter) override;
+signals:
+    void styleChanged();
+    void colorChanged();
+
+private:
+    QString m_state, m_kind;
+    QColor m_color;
 };

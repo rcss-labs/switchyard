@@ -66,7 +66,7 @@ QQC2.ScrollView {
             QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.repoPath; Kirigami.FormData.label: "Repo:"; text: tab.agent.repoPath || ""; font.family: "monospace"; wrapMode: Text.WrapAnywhere; Layout.fillWidth: true }
             QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.graduatedTo; Kirigami.FormData.label: "Graduated to:"; text: tab.agent.graduatedTo || ""; font.family: "monospace" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Started:"; text: app.formatTime(tab.agent.createdAt) }
-            QQC2.Label { textFormat: Text.PlainText; visible: !!tab.agent.endedAt && tab.agent.endedAt.toString() !== ""; Kirigami.FormData.label: "Ended:"; text: app.formatTime(tab.agent.endedAt) }
+            QQC2.Label { objectName: "infoEnded"; textFormat: Text.PlainText; visible: !!tab.agent.endedAt && !isNaN(tab.agent.endedAt.getTime()); Kirigami.FormData.label: "Ended:"; text: app.formatTime(tab.agent.endedAt) }
 
             Kirigami.Separator { Kirigami.FormData.isSection: true; Kirigami.FormData.label: "Tokens and cost" }
             QQC2.Label { textFormat: Text.PlainText; Kirigami.FormData.label: "Input / output:"; text: app.formatTokens(tab.agent.usage ? tab.agent.usage.inputTokens : 0) + " / " + app.formatTokens(tab.agent.usage ? tab.agent.usage.outputTokens : 0) }

@@ -12,6 +12,8 @@ const SLIDE_MILLISECONDS: u32 = 200;
 
 type Changed = Box<dyn Fn(Option<Panel>)>;
 type Inset = Rc<dyn Fn(i32)>;
+/// True when the open panel used Escape for something of its own.
+type Escape = Rc<dyn Fn(Panel) -> bool>;
 
 pub struct PanelHost {
     /// The terminal area with the panel over it, and the strip.
@@ -19,6 +21,9 @@ pub struct PanelHost {
     overlay: gtk::Overlay,
     card: gtk::Box,
     title: gtk::Label,
+    /// Lets the Workers panel cover the whole terminal area.
+    fill: gtk::Button,
+    filled: Cell<bool>,
     pages: gtk::Stack,
     buttons: Vec<(Panel, gtk::ToggleButton)>,
     open: Cell<Option<Panel>>,
@@ -30,6 +35,7 @@ pub struct PanelHost {
     changed: RefCell<Option<Changed>>,
     /// Told how far a card on the terminal area has to move aside.
     inset: RefCell<Option<Inset>>,
+    escape: RefCell<Option<Escape>>,
 }
 
 impl PanelHost {
@@ -54,6 +60,12 @@ impl PanelHost {
         title.set_xalign(0.0);
         title.set_hexpand(true);
         head.append(&title);
+        let fill = gtk::Button::new();
+        fill.set_widget_name("sy-panel-fill");
+        fill.add_css_class("flat");
+        fill.set_focus_on_click(false);
+        fill.set_visible(false);
+        head.append(&fill);
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.set_widget_name("sy-panel-close");
         close.add_css_class("flat");
@@ -114,6 +126,8 @@ impl PanelHost {
             overlay,
             card,
             title,
+            fill,
+            filled: Cell::new(false),
             pages: stack,
             buttons,
             open: Cell::new(None),
@@ -122,6 +136,7 @@ impl PanelHost {
             slide,
             changed: RefCell::new(None),
             inset: RefCell::new(None),
+            escape: RefCell::new(None),
         });
         this.connect(area.upcast_ref(), &close);
         this
@@ -136,6 +151,12 @@ impl PanelHost {
                 }
             });
         }
+        let weak = Rc::downgrade(self);
+        self.fill.connect_clicked(move |_| {
+            if let Some(this) = weak.upgrade() {
+                this.toggle_fill();
+            }
+        });
         let weak = Rc::downgrade(self);
         close.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -156,7 +177,7 @@ impl PanelHost {
         self.overlay
             .connect_get_child_position(move |overlay, child| {
                 let this = weak.upgrade()?;
-                let width = this.last.get().width(overlay.width());
+                let width = this.width(overlay.width());
                 // GTK wants a widget measured before it is given a size.
                 let (min, ..) = child.measure(gtk::Orientation::Horizontal, -1);
                 let width = width.max(min);
@@ -228,7 +249,11 @@ impl PanelHost {
                 | gdk::ModifierType::META_MASK;
             match weak.upgrade() {
                 Some(this) if key == gdk::Key::Escape && !modifiers.intersects(held) => {
-                    this.set_open(None);
+                    let used = this.escape.borrow().clone();
+                    let open = this.open();
+                    if !used.zip(open).is_some_and(|(used, panel)| used(panel)) {
+                        this.set_open(None);
+                    }
                     glib::Propagation::Stop
                 }
                 _ => glib::Propagation::Proceed,
@@ -250,6 +275,47 @@ impl PanelHost {
         *self.inset.borrow_mut() = Some(Rc::new(f));
     }
 
+    pub fn set_on_escape(&self, f: impl Fn(Panel) -> bool + 'static) {
+        *self.escape.borrow_mut() = Some(Rc::new(f));
+    }
+
+    fn width(&self, area: i32) -> i32 {
+        if self.filled.get() {
+            area
+        } else {
+            self.last.get().width(area)
+        }
+    }
+
+    pub fn toggle_fill(&self) {
+        if self.open() == Some(Panel::Workers) {
+            self.filled.set(!self.filled.get());
+            self.overlay.queue_allocate();
+            self.tell_inset();
+        }
+    }
+
+    /// The button that fills the terminal area: only for the workers, and only where there is something
+    /// left to fill.
+    fn show_fill(&self) {
+        let area = self.overlay.width();
+        let offered = self.open() == Some(Panel::Workers) && area > Panel::Workers.width(area);
+        if self.fill.is_visible() != offered {
+            self.fill.set_visible(offered);
+        }
+        let (icon, title) = if self.filled.get() {
+            ("view-restore-symbolic", "Back to the side")
+        } else {
+            ("view-fullscreen-symbolic", "Fill the terminal area")
+        };
+        if self.fill.icon_name().as_deref() != Some(icon) {
+            self.fill.set_icon_name(icon);
+            self.fill.set_tooltip_text(Some(title));
+            self.fill
+                .update_property(&[gtk::accessible::Property::Label(title)]);
+        }
+    }
+
     fn has_keyboard(&self) -> bool {
         let focus = self.card.root().and_then(|root| root.focus());
         focus.is_some_and(|f| {
@@ -258,8 +324,11 @@ impl PanelHost {
     }
 
     fn tell_inset(&self) {
+        self.show_fill();
+        // Filled, nothing is left beside the panel for a card to move to.
         let inset = self
             .open()
+            .filter(|_| !self.filled.get())
             .map_or(0, |panel| panel.card_inset(self.overlay.width()));
         let tell = self.inset.borrow().clone();
         if let Some(tell) = tell {
@@ -278,6 +347,7 @@ impl PanelHost {
         if let Some(panel) = panel {
             let had_keyboard = self.has_keyboard();
             self.last.set(panel);
+            self.filled.set(false);
             self.title.set_label(panel.title());
             self.card
                 .update_property(&[gtk::accessible::Property::Label(panel.title())]);

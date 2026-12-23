@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """rpc.py [--admin] METHOD [JSON]: one JSON-RPC call to Core's socket; prints the result (or the error, exit 1).
---admin is for the old version, whose Core asks for a token before it changes anything."""
+--admin is for versions before 0.1.6, whose Core asks for a token before it changes anything."""
 import json, os, socket, sys
 
 def default_socket():
@@ -18,7 +18,9 @@ def call(method, params=None, admin=False, sock=None):
             buf += c
         return json.loads(buf)
     if admin:
-        params = dict(params or {}); params["admin_token"] = one("admin.unlock", None)["result"]["admin_token"]
+        unlocked = one("admin.unlock", None)
+        if "result" in unlocked:  # versions from 0.1.6 have no such call and ask for no token
+            params = dict(params or {}); params["admin_token"] = unlocked["result"]["admin_token"]
     return one(method, params if params is not None else None)
 
 if __name__ == "__main__":
