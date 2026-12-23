@@ -35,5 +35,7 @@ fi
 swift build --build-tests ${options[@]+"${options[@]}"}
 # No test may be heard on the Mac it runs on.
 export SWITCHYARD_NO_SOUND=1
+# One test at a time: nearly all of them need the main thread, and started together they wait for each
+# other until their time limits pass on a slow Mac, such as GitHub's Intel ones.
 # Freed memory is overwritten, so that using it afterwards fails here and not on somebody's Mac.
-MallocScribble=1 swift test --skip-build ${options[@]+"${options[@]}"}
+MallocScribble=1 swift test --skip-build --no-parallel ${options[@]+"${options[@]}"}
