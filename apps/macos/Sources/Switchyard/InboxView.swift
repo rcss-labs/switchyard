@@ -215,6 +215,7 @@ struct SendToAgentSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Send to agent").font(.title3.weight(.semibold))
+            SheetBody(height: fill == nil ? nil : 450) {
             Form {
                 if store.templates.supported == true, !store.templates.list.isEmpty {
                     Picker("Template", selection: Binding(get: { fill?.template.id ?? "" }, set: { use($0) })) {
@@ -240,6 +241,7 @@ struct SendToAgentSheet: View {
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: fill != nil)
             if fill != nil {
                 TemplateFillView(fill: Binding(get: { fill ?? TemplateFill(AgentTemplate(name: "", firstPrompt: ""), item: nil) }, set: { fill = $0 }))
                 Text("The ticket goes to the agent too, as its brief.").font(.caption).foregroundStyle(.secondary)
@@ -255,6 +257,7 @@ struct SendToAgentSheet: View {
                 }
                 .frame(height: 110)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
+            }
             }
             }
             HStack {
@@ -379,9 +382,9 @@ struct NewAgentSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("New agent").font(.title3.weight(.semibold)).onAppear(perform: takeTask)
+            SheetBody(height: offersTemplates ? 480 : nil) {
             if offersTemplates {
-                ScrollView { TemplateCards(templates: store.templates.list, selected: fill?.template.id) { use($0) }.padding(2) }
-                    .frame(height: min(CGFloat((store.templates.list.count + 3) / 3) * 56, 118))
+                TemplateCards(templates: store.templates.list, selected: fill?.template.id) { use($0) }
             }
             if fill != nil {
                 TemplateFillView(fill: Binding(get: { fill ?? TemplateFill(AgentTemplate(name: "", firstPrompt: ""), item: nil) }, set: { fill = $0 }))
@@ -425,6 +428,7 @@ struct NewAgentSheet: View {
             .formStyle(.grouped)
             // With cards and blanks above it, the form keeps its own height instead of scrolling in a slit.
             .fixedSize(horizontal: false, vertical: offersTemplates)
+            }
             HStack {
                 if store.templates.supported == true {
                     Button("Save as template…") { saving = asTemplate() }

@@ -87,10 +87,14 @@ struct StartAgentsSheet: View {
                     }.fixedSize()
                 }
             }
-            ForEach(plan.blanks, id: \.self) { blank in
-                TextField(blank.prefix(1).uppercased() + blank.dropFirst(),
-                          text: Binding(get: { plan.values[blank] ?? "" }, set: { plan.values[blank] = $0 }), prompt: Text("{\(blank)}"))
-                    .textFieldStyle(.roundedBorder)
+            if !plan.blanks.isEmpty {
+                SheetBody(height: plan.blanks.count > 3 ? 110 : nil) {
+                    ForEach(plan.blanks, id: \.self) { blank in
+                        TextField(blank.prefix(1).uppercased() + blank.dropFirst(),
+                                  text: Binding(get: { plan.values[blank] ?? "" }, set: { plan.values[blank] = $0 }), prompt: Text("{\(blank)}"))
+                            .textFieldStyle(.roundedBorder)
+                    }
+                }
             }
             VStack(alignment: .leading, spacing: 0) {
                 header
@@ -103,7 +107,7 @@ struct StartAgentsSheet: View {
                         }
                     }
                 }
-                .frame(height: min(CGFloat(plan.lines.count) * 62, 372))
+                .frame(height: min(CGFloat(plan.lines.count) * 62, plan.blanks.isEmpty ? 372 : 248))
             }
             .padding(.horizontal, 10)
             .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.035)))

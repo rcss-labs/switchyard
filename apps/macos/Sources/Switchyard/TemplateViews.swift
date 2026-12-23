@@ -276,7 +276,20 @@ struct SaveTemplateSheet: View {
             }
             .padding(12)
         }
-        .frame(width: 620, height: 640)
+        .frame(width: 620, height: 580)
         .onAppear { store.templates.dismissProblem() }
+    }
+}
+
+/// The middle of a sheet: as it is, or scrolling at a set height when it can grow past the smallest window.
+struct SheetBody<Content: View>: View {
+    let height: CGFloat?
+    @ViewBuilder let content: Content
+    var body: some View {
+        if let height {
+            ScrollView { VStack(alignment: .leading, spacing: 10) { content }.padding(2) }.frame(height: height)
+        } else {
+            content
+        }
     }
 }

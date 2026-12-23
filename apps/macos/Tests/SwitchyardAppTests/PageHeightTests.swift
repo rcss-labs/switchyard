@@ -108,6 +108,24 @@ import FakeCoreKit
         }
     }
 
+    /// The sheets that 0.1.10 adds or makes longer.
+    @Test func theSheetsOfTemplatesAndSeveralAgentsFitTheSmallestWindow() async throws {
+        try await withModel { model in
+            let store = model.store
+            let long = AgentTemplate(name: "Fix", firstPrompt: (1...8).map { "Step \($0): look at {blank \($0)} and say what you find there." }.joined(separator: "\n\n"))
+            let save = NSHostingView(rootView: SaveTemplateSheet(template: long).environment(store).environment(model))
+            #expect(save.fittingSize.height <= Self.smallest.height, "save as template is \(save.fittingSize.height) high")
+            let plan = store.makeStartPlan(store.inbox.map(\.id))
+            plan.use(long)
+            let start = NSHostingView(rootView: StartAgentsSheet(plan: plan).environment(store).environment(model))
+            #expect(start.fittingSize.height <= Self.smallest.height, "start agents is \(start.fittingSize.height) high")
+            #expect(await store.templates.write(long) != nil)
+            store.newAgentTemplate = store.templates.list.last?.id
+            let new = NSHostingView(rootView: NewAgentSheet().environment(store).environment(model))
+            #expect(new.fittingSize.height <= Self.smallest.height, "new agent from a long template is \(new.fittingSize.height) high")
+        }
+    }
+
     @Test func theLongestCredentialFormFitsTheSmallestWindow() async throws {
         try await withModel { model in
             // AWS Secrets Manager shows the most fields.
