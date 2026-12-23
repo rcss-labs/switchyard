@@ -240,7 +240,7 @@ On your own pull request there is no `approve` and no `request_changes`. `inbox.
 
 ## Pull requests
 
-A Core with `pulls` in its `capabilities` follows the pull request of each agent. It learns it from `Session.pr_url`, which is set by "Finish" with a draft pull request, by `pulls.set_url`, or by Core itself, which looks for a pull request of the pushed branch of the agent's worktree. Core asks GitHub with the saved token, also for an agent on another computer. Nothing is followed without a GitHub connection.
+A Core with `pulls` in its `capabilities` follows the pull request of each agent. It learns it from `Session.pr_url`, which is set by "Finish" with a draft pull request, by `pulls.set_url`, or by Core itself, which looks for a pull request of the pushed branch of the agent's worktree. Core asks GitHub with the saved token, also for an agent on another computer. Nothing is followed without a GitHub connection. A pull request is followed until it is merged or closed, also when its agent is done. A branch that has none is asked about less and less often and then no more, until the agent does something or a panel is opened.
 
 ```
 PullView    {session_id, pull?: PullRequest, problem?}
@@ -258,6 +258,9 @@ PullSend    {text, type: Step[], continued}
 - `threads` holds only conversations that are not resolved, by file and line.
 - `merge_methods` (`merge`, `squash`, `rebase`) is what the repository allows; offer the first.
 - While a panel is open, call `pulls.get` every 30 s: that keeps Core asking GitHub every 30 s, as it also does while checks run. Otherwise it asks every 5 minutes, and stops when the pull request is merged or closed. `refresh: true` asks now. `pull_request_changed` follows every change.
+- While GitHub limits requests nothing is asked of it; `problem` says for how long. Up to 1000 checks and 1000 review conversations are read; `notes` says what is left out.
+- A second `pulls.send` while an ended agent is being continued is -32005.
+- There is no `pull_request_merged` notice for a merge made with `pulls.merge`.
 - `pulls.log` gives the lines around the error of the failed step, at most 200.
 - `pulls.send` writes the message for the agent: what failed, file, line, the part of the log. Type `type` into the agent's terminal as for `sessions.answer`. An agent that had ended is continued with the message instead: `type` is then empty and `continued` true.
 - `pulls.ready` and `pulls.merge` are sent to GitHub once. When no answer arrives, `problem` says so; look at the pull request before trying again. Confirm a merge with what is merged into what (`branch`, `base_branch`, `repo`), and send back the `head_sha` shown. After `merged`, offer "Finish agent".

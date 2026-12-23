@@ -19,6 +19,11 @@ const TICK: Duration = Duration::from_secs(5);
 /// Between two reads while the panel is open or checks run, and otherwise.
 const OFTEN: Duration = Duration::from_secs(30);
 const RARELY: Duration = Duration::from_secs(300);
+/// Looks for a pull request of a branch that found none, before Core stops asking.
+const LOOKS: u32 = 8;
+const LONGEST_BETWEEN_LOOKS: Duration = Duration::from_secs(3600);
+/// Agents whose pull requests are asked for at the same time.
+const AT_ONCE: usize = 4;
 /// An open panel asks every 30 s; this long after the last time it counts as open.
 const WATCHED_FOR: Duration = Duration::from_secs(70);
 /// A merge or "ready for review" that was sent is not sent again within this.
@@ -33,6 +38,9 @@ struct Followed {
     asked: Option<Instant>,
     /// When a pull request of its branch was last looked for.
     looked: Option<Instant>,
+    /// Looks that found none since the agent last did something.
+    looks: u32,
+    active: Option<chrono::DateTime<chrono::Utc>>,
     watched: Option<Instant>,
     /// The write that was sent last, and when.
     sent: Option<(String, Instant)>,
@@ -51,14 +59,20 @@ struct Mark {
     review: String,
     ready: String,
     reviews_seen: BTreeSet<String>,
+    /// The merge was sent from here: the owner knows of it.
+    merged_here: bool,
 }
 
 pub(crate) struct Pulls {
     followed: Mutex<HashMap<String, Followed>>,
     marks: Mutex<HashMap<String, Mark>>,
     file: PathBuf,
-    /// One read or write of GitHub at a time, as GitHub asks.
-    busy: tokio::sync::Mutex<()>,
+    /// One read or write at a time for each agent; one agent never waits for another.
+    gates: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Few reads in the background at once, as GitHub asks.
+    background: Arc<tokio::sync::Semaphore>,
+    /// GitHub limits requests until then.
+    limited: Mutex<Option<Instant>>,
 }
 
 impl Pulls {
@@ -72,7 +86,43 @@ impl Pulls {
             followed: Mutex::default(),
             marks: Mutex::new(marks),
             file,
-            busy: tokio::sync::Mutex::default(),
+            gates: Mutex::default(),
+            background: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
+            limited: Mutex::default(),
+        }
+    }
+
+    fn gate(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut gates = self.gates.lock().unwrap();
+        gates.entry(id.to_string()).or_default().clone()
+    }
+
+    /// Why nothing is asked of GitHub now, in words.
+    fn limit(&self) -> Option<IntakeError> {
+        let until = (*self.limited.lock().unwrap())?;
+        let left = until.checked_duration_since(Instant::now())?;
+        Some(IntakeError::RateLimited {
+            service: "github",
+            // To the whole minute above, as it is said.
+            retry_after: Duration::from_secs(left.as_secs().div_ceil(60) * 60),
+        })
+    }
+
+    fn note_limit(&self, error: &IntakeError) {
+        if let IntakeError::RateLimited { retry_after, .. } = error {
+            *self.limited.lock().unwrap() = Some(Instant::now() + *retry_after);
+        }
+    }
+
+    /// Drops what is kept of agents that are gone.
+    pub(crate) fn forget(&self, keep: impl Fn(&str) -> bool) {
+        self.followed.lock().unwrap().retain(|id, _| keep(id));
+        self.gates.lock().unwrap().retain(|id, _| keep(id));
+        let mut marks = self.marks.lock().unwrap();
+        let before = marks.len();
+        marks.retain(|id, _| keep(id));
+        if marks.len() != before {
+            self.save(&marks);
         }
     }
 
@@ -84,7 +134,11 @@ impl Pulls {
     fn set_mark(&self, id: &str, mark: Mark) {
         let mut marks = self.marks.lock().unwrap();
         marks.insert(id.to_string(), mark);
-        let text = serde_json::to_string(&*marks).unwrap_or_default();
+        self.save(&marks);
+    }
+
+    fn save(&self, marks: &HashMap<String, Mark>) {
+        let text = serde_json::to_string(marks).unwrap_or_default();
         let next = self.file.with_extension("json.next");
         if let Err(e) =
             std::fs::write(&next, text).and_then(|()| std::fs::rename(&next, &self.file))
@@ -152,6 +206,16 @@ fn busy_checks(read: &Option<PullRead>) -> bool {
     })
 }
 
+/// How long after the last look for a pull request of a branch the next one is due, after
+/// `looks` that found none; `None` once Core has stopped looking by itself.
+fn next_look(looks: u32) -> Option<Duration> {
+    match looks {
+        0 => Some(Duration::ZERO),
+        n if n < LOOKS => Some((RARELY * 2u32.pow(n - 1)).min(LONGEST_BETWEEN_LOOKS)),
+        _ => None,
+    }
+}
+
 fn over(state: Option<PullState>) -> bool {
     matches!(state, Some(PullState::Merged | PullState::Closed))
 }
@@ -165,51 +229,76 @@ impl Engine {
         ))
     }
 
-    /// Everything that is due now.
+    /// Starts everything that is due now, each agent for itself.
     async fn follow_due(&self) {
         let Ok(sessions) = self.store.list_sessions() else {
             return;
         };
+        self.pulls.forget(|id| sessions.iter().any(|s| s.id == id));
+        if self.pulls.limit().is_some() {
+            return;
+        }
         for session in sessions {
             if session.state == SessionState::Preparing {
                 continue;
             }
             let mark = self.pulls.mark(&session.id);
-            let (watched, due, find) = self.pulls.with(&session.id, |f| {
+            // Still at work from the last time.
+            if self.pulls.gate(&session.id).try_lock().is_err() {
+                continue;
+            }
+            let (due, find) = self.pulls.with(&session.id, |f| {
                 let watched = f.watched.is_some_and(|at| at.elapsed() < WATCHED_FOR);
                 let every = match watched || busy_checks(&f.read) {
                     true => OFTEN,
                     false => RARELY,
                 };
                 let due = f.asked.is_none_or(|at| at.elapsed() >= every);
-                let find = f.looked.is_none_or(|at| at.elapsed() >= RARELY);
-                (watched, due, find)
+                if f.active != session.last_event_at {
+                    f.active = session.last_event_at;
+                    f.looks = f.looks.min(1);
+                }
+                let find = next_look(f.looks)
+                    .is_some_and(|wait| f.looked.is_none_or(|at| at.elapsed() >= wait));
+                (due, find)
             });
-            // A finished agent is only followed while its pull request is looked at.
-            if session.state == SessionState::Done && !watched {
+            let wanted = match &session.pr_url {
+                // Followed to the end, finished agent or not.
+                Some(url) => due && !(mark.url == *url && over(mark.state)),
+                None => {
+                    find && session.state != SessionState::Done
+                        && session.workspace_kind != WorkspaceKind::Scratch
+                        && !mark.forgotten
+                }
+            };
+            if !wanted {
                 continue;
             }
-            match &session.pr_url {
-                Some(url) => {
-                    let done = mark.url == *url && over(mark.state);
-                    if due && !done {
-                        self.follow(&session.id, false).await;
-                    }
+            // Not started twice while it waits for its turn.
+            self.pulls.with(&session.id, |f| match session.pr_url {
+                Some(_) => f.asked = Some(Instant::now()),
+                None => f.looked = Some(Instant::now()),
+            });
+            let engine = self.arc();
+            tokio::spawn(async move {
+                let Ok(_turn) = engine.pulls.background.clone().acquire_owned().await else {
+                    return;
+                };
+                if session.pr_url.is_some() {
+                    engine.follow(&session.id, false).await;
+                } else if engine.discover(&session).await {
+                    engine.follow(&session.id, true).await;
                 }
-                None => {
-                    let branch = session.workspace_kind != WorkspaceKind::Scratch;
-                    if find && branch && !mark.forgotten && self.discover(&session).await {
-                        self.follow(&session.id, true).await;
-                    }
-                }
-            }
+            });
         }
     }
 
     /// Looks for a pull request of the branch that the agent pushed. True when one was found.
     async fn discover(&self, session: &Session) -> bool {
-        self.pulls
-            .with(&session.id, |f| f.looked = Some(Instant::now()));
+        self.pulls.with(&session.id, |f| {
+            f.looked = Some(Instant::now());
+            f.looks = f.looks.saturating_add(1);
+        });
         let Ok(ws) = self.workspace(&session.host) else {
             return false;
         };
@@ -226,8 +315,12 @@ impl Engine {
         let Ok(github) = self.github_pulls().await else {
             return false;
         };
+        if self.pulls.limit().is_some() {
+            return false;
+        }
         let found = {
-            let _one = self.pulls.busy.lock().await;
+            let gate = self.pulls.gate(&session.id);
+            let _one = gate.lock().await;
             github.find(&repo, &branch, session.created_at).await
         };
         match found {
@@ -244,6 +337,7 @@ impl Engine {
             }
             Ok(None) => false,
             Err(e) => {
+                self.pulls.note_limit(&e);
                 tracing::debug!(session = %session.id, "no pull request looked up: {e}");
                 false
             }
@@ -258,7 +352,8 @@ impl Engine {
         let Some(pr) = session.pr_url.as_deref().and_then(PullRef::from_url) else {
             return;
         };
-        let _one = self.pulls.busy.lock().await;
+        let gate = self.pulls.gate(id);
+        let _one = gate.lock().await;
         let mut seen = self.pulls.with(id, |f| {
             f.asked = Some(Instant::now());
             // What was read of another pull request says nothing of this one.
@@ -268,12 +363,13 @@ impl Engine {
             }
             f.seen.clone()
         });
-        let read = match self.github_pulls().await {
-            Ok(github) => github
-                .read(&pr, &mut seen, full)
-                .await
-                .map_err(|e| problem_of(&e)),
-            Err(e) => Err(e),
+        let read = match (self.pulls.limit(), self.github_pulls().await) {
+            (Some(limit), _) => Err(problem_of(&limit)),
+            (None, Ok(github)) => github.read(&pr, &mut seen, full).await.map_err(|e| {
+                self.pulls.note_limit(&e);
+                problem_of(&self.pulls.limit().unwrap_or(e))
+            }),
+            (None, Err(e)) => Err(e),
         };
         let changed = self.pulls.with(id, |f| {
             f.seen = seen;
@@ -358,7 +454,7 @@ impl Engine {
             }
         }
         let was_open = matches!(mark.state, Some(PullState::Open | PullState::Draft));
-        if pull.state == PullState::Merged && was_open {
+        if pull.state == PullState::Merged && was_open && !mark.merged_here {
             self.notice(
                 NoticeKind::PullRequestMerged,
                 session,
@@ -460,18 +556,12 @@ impl Engine {
             .and_then(|j| j.parse::<u64>().ok())
             .ok_or_else(|| invalid("only a check of GitHub Actions has a log"))?;
         let github = self.github_pulls().await.map_err(conflict)?;
-        let log = github.log(repo, job).await.map_err(|e| match e {
-            IntakeError::Status {
-                status: 401 | 403, ..
-            } => RpcError {
-                code: error_code::CONNECTOR_REFUSED,
-                message: "the GitHub token may not read the logs of this repository".into(),
-                data: None,
-            },
-            IntakeError::Status {
-                status: 404 | 410, ..
-            } => conflict("GitHub has no log of this check any more"),
-            other => conflict(other.to_string()),
+        if let Some(limit) = self.pulls.limit() {
+            return Err(conflict(limit.to_string()));
+        }
+        let log = github.log(repo, job).await.map_err(|e| {
+            self.pulls.note_limit(&e);
+            log_error(e)
         })?;
         Ok(CheckLog {
             check_id: check.id.clone(),
@@ -612,6 +702,17 @@ impl Engine {
             .wait_until_free(id)
             .await
             .map_err(|_| conflict("the agent is busy"))?;
+        // Another may have continued it while this one waited.
+        let session = self.session(id)?;
+        let live = matches!(
+            session.state,
+            SessionState::Running | SessionState::WaitingOnMe
+        );
+        if live && session.waiting_reason != Some(WaitingReason::Interrupted) {
+            return Err(conflict(
+                "the agent was just continued; send again once it is ready",
+            ));
+        }
         self.wanted_again(id);
         self.resume_with(id, false, Some(prompt))
             .await
@@ -632,6 +733,7 @@ impl Engine {
         &self,
         id: &str,
         what: String,
+        merge: bool,
         write: impl std::future::Future<Output = Result<(), IntakeError>>,
     ) -> ApiResult {
         let first = self.pulls.with(id, |f| {
@@ -647,12 +749,35 @@ impl Engine {
         if !first {
             return Err(conflict("that was already sent to GitHub"));
         }
+        if let Some(limit) = self.pulls.limit() {
+            self.pulls.with(id, |f| f.sent = None);
+            return Err(conflict(limit.to_string()));
+        }
+        let merged_here = |here: bool| {
+            if merge {
+                let mut mark = self.pulls.mark(id);
+                mark.merged_here = here;
+                self.pulls.set_mark(id, mark);
+            }
+        };
         let outcome = {
-            let _one = self.pulls.busy.lock().await;
-            write.await
+            let gate = self.pulls.gate(id);
+            let _one = gate.lock().await;
+            // Before it is sent: a read right after may already see it merged.
+            merged_here(true);
+            let outcome = write.await;
+            if outcome.is_err() {
+                merged_here(false);
+            }
+            outcome
         };
         let problem = match outcome {
             Ok(()) => None,
+            Err(e @ IntakeError::RateLimited { .. }) => {
+                self.pulls.note_limit(&e);
+                self.pulls.with(id, |f| f.sent = None);
+                return Err(conflict(e.to_string()));
+            }
             // GitHub said no: nothing happened, and it may be asked again.
             Err(IntakeError::Refused { reason, .. }) => {
                 self.pulls.with(id, |f| f.sent = None);
@@ -681,7 +806,8 @@ impl Engine {
         }
         let github = self.github_pulls().await.map_err(conflict)?;
         let what = format!("ready {}", read.pull.url);
-        self.write_once(id, what, github.ready(&read.node_id)).await
+        self.write_once(id, what, false, github.ready(&read.node_id))
+            .await
     }
 
     pub(super) async fn pulls_merge(&self, p: PullsMerge) -> ApiResult {
@@ -704,7 +830,25 @@ impl Engine {
         let github = self.github_pulls().await.map_err(conflict)?;
         let what = format!("merge {} {}", pull.url, pull.head_sha);
         let write = github.merge(&read.node_id, &pull.head_sha, p.method);
-        self.write_once(&p.id, what, write).await
+        self.write_once(&p.id, what, true, write).await
+    }
+}
+
+/// Why a log could not be read, with what GitHub says.
+fn log_error(error: IntakeError) -> RpcError {
+    let (status, said) = match &error {
+        IntakeError::Status { status, .. } => (*status, String::new()),
+        IntakeError::Refused { status, reason, .. } => (*status, format!(": {reason}")),
+        _ => return conflict(error.to_string()),
+    };
+    match status {
+        401 | 403 => RpcError {
+            code: error_code::CONNECTOR_REFUSED,
+            message: format!("GitHub does not let the saved token read this log{said}"),
+            data: None,
+        },
+        404 | 410 => conflict(format!("GitHub has no log of this check any more{said}")),
+        _ => conflict(format!("{error}{said}")),
     }
 }
 
@@ -713,5 +857,23 @@ fn conflict(message: impl Into<String>) -> RpcError {
         code: error_code::CONFLICT,
         message: message.into(),
         data: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_branch_without_a_pull_request_is_asked_about_less_and_less_and_then_not() {
+        let minutes = |m: u64| Some(Duration::from_secs(60 * m));
+        let waits: Vec<_> = (0..=LOOKS).map(next_look).collect();
+        assert_eq!(waits[0], Some(Duration::ZERO));
+        assert_eq!(
+            waits[1..5],
+            [minutes(5), minutes(10), minutes(20), minutes(40)]
+        );
+        assert_eq!(waits[5..8], [minutes(60), minutes(60), minutes(60)]);
+        assert_eq!(waits[8], None);
     }
 }
