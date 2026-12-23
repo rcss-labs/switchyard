@@ -20,6 +20,7 @@ struct AgentView: View {
             }
             // Its text is read in full before the page below gets its share of a small window.
             BannerRow(session: session).layoutPriority(1)
+            CirclesBar(session: session).id(session.id).layoutPriority(1)
             // The dropdown hangs from the bar as one piece: no line between them, and the same height as the line,
             // so that the terminal keeps its size.
             Divider().opacity(store.questionOpen ? 0 : 1)

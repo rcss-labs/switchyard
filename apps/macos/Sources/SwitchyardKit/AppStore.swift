@@ -221,6 +221,8 @@ public final class AppStore {
     public let ticketChecks = TicketChecks()
     public let teach = TeachModel()
     public internal(set) var attachmentsSupported = false
+    public internal(set) var circlesSupported = false
+    public let tells = TellModel()
     /// The agents to which files are being copied.
     public internal(set) var attaching: Set<String> = []
     @ObservationIgnored var attachingNow: Set<String> = []
@@ -348,6 +350,7 @@ public final class AppStore {
         ticketChecks.supported = caps.contains(Capabilities.ticketCheck)
         teach.supported = caps.contains(Capabilities.teach)
         attachmentsSupported = caps.contains(Capabilities.attachments)
+        circlesSupported = caps.contains(Capabilities.circles)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -481,6 +484,7 @@ public final class AppStore {
         templates.store = self
         ticketChecks.store = self
         teach.store = self
+        tells.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -604,6 +608,7 @@ public final class AppStore {
         }
         if itemActions.hasTypedText { out.append("A comment you typed is not sent.") }
         if !ticketChecks.typed.isEmpty { out.append("A question for a ticket is not sent.") }
+        if tells.hasTyped { out.append("Words for an agent are not sent.") }
         if teach.hasTypedLines { out.append("A line for your agents is not added.") }
         return out
     }

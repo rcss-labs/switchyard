@@ -404,6 +404,12 @@ private struct AgentRow: View {
             }
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             RowProgress(session: session)
+            if store.shownCircles(session) != nil {
+                Label("Seems to go in circles", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption2.weight(.semibold)).foregroundStyle(ItemTone.attention.ink)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.yellow.opacity(0.18)))
+            }
         }
         .padding(.vertical, 1)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -415,6 +421,9 @@ private struct AgentRow: View {
                 Menu("Project Colour") { ProjectColorMenu(path: session.projectPath) }
             }
             if let path = session.repoPath, store.teachProjects.contains(path) { TeachMenuButton(project: path) }
+            if store.circlesSupported && session.circlesQuiet {
+                Button("Watch for circles again") { Task { await store.setCirclesQuiet(session.id, false) } }
+            }
             if store.templates.supported == true {
                 Button("Save as template…") { Task { store.templates.proposal = await store.templates.fromSession(session.id) } }
             }

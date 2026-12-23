@@ -208,6 +208,11 @@ private struct AgentsPane: View {
                         Text("Applies to agents started or continued from now on. Nothing is written into the settings of Claude Code or Codex.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
+                    if draft.wrappedValue.noticeCircles != nil {
+                        Toggle("Notify when an agent seems to go in circles", isOn: Binding(get: { draft.wrappedValue.noticeCircles ?? true }, set: { draft.wrappedValue.noticeCircles = $0 }))
+                        Text("Off: the bar is shown all the same. Nothing ever stops an agent.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     // An older Core does not know the setting: the switch is not shown, and nothing is saved for it.
                     if draft.wrappedValue.remoteControl != nil {
                         Toggle("Remote control for new Claude Code agents", isOn: Binding(get: { draft.wrappedValue.remoteControl ?? true }, set: { draft.wrappedValue.remoteControl = $0 }))
