@@ -1567,10 +1567,10 @@ fn answer_question(
                 steps.push(key("escape"));
             }
             steps.push(Step::Wait("prompt".into()));
-            steps.extend(typed(&text));
+            steps.extend(typed(text));
             stops = true;
         }
-        Answer::Text(text) => steps = typed(&text),
+        Answer::Text(text) => steps = typed(text),
         Answer::Yes { .. } if !dialog => steps = typed(&"yes".into()),
         Answer::No {} if !dialog => steps = typed(&"no".into()),
         Answer::Yes { .. } if codex => steps.push(key("y")),
