@@ -3799,6 +3799,114 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+
+    // ---- the Questions page (docs/superpowers/specs/2026-12-23-answer-and-find-design.md, section 1) ----
+
+    static void openQuestions(Harness &s)
+    {
+        QMetaObject::invokeMethod(s.mainView(), "openQuestions");
+        QTRY_VERIFY(shown(s, "questionsPage"));
+        QTRY_VERIFY(s.itemNamed("questionsPage")->property("armed").toBool());
+    }
+    static void key(Harness &s, Qt::Key k, bool repeat = false)
+    {
+        QKeyEvent press(QEvent::KeyPress, k, Qt::NoModifier, QKeySequence(k).toString().toLower(), repeat);
+        QApplication::sendEvent(s.window->quickWidget(), &press);
+        s.settle(50);
+    }
+
+    void theQuestionsPageAnswersByKeyAndAHeldKeyNeverAnswersTheNext()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        QTRY_COMPARE(s.controller.questions()->count(), 0);
+        QVERIFY(!shown(s, "questionsRow"));
+        s.daemon.seedQuestions();
+        // Terminals run in this app for the two that are answered.
+        s.daemon.wantTerminal("q-command");
+        s.daemon.wantTerminal("q-edit");
+        for (const auto &session : std::as_const(s.daemon.sessions)) s.daemon.pushSession(session);
+        QTRY_VERIFY(s.window->terminalHost()->typable("q-command") != 0 && s.window->terminalHost()->typable("q-edit") != 0);
+        // The oldest first: ages of the demo grow with each agent.
+        for (const char *id : {"q-choice", "q-choices", "q-plan", "q-message", "q-long", "q-many", "q-failed", "q-elsewhere", "s2"})
+            s.daemon.setState(id, SessionState::Running);
+        QTRY_COMPARE(s.controller.questions()->count(), 2);
+        QTRY_VERIFY(shown(s, "questionsRow"));
+        openQuestions(s);
+        QCOMPARE(s.controller.questions()->current().value("agentId").toString(), QString("q-edit"));
+        QTRY_VERIFY(shown(s, "page_questionDetail"));
+        key(s, Qt::Key_Y);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        QTRY_COMPARE(s.controller.questions()->current().value("agentId").toString(), QString("q-command"));
+        // At once, and held: nothing is sent.
+        key(s, Qt::Key_Y);
+        key(s, Qt::Key_Y, true);
+        s.settle(600);
+        key(s, Qt::Key_Y, true);
+        QCOMPARE(s.daemon.answers.size(), 1);
+        key(s, Qt::Key_N);
+        QTRY_COMPARE(s.daemon.answers.size(), 2);
+        QVERIFY(s.daemon.answers[1].value("answer").toObject().contains("no"));
+        QTRY_VERIFY(shown(s, "noQuestions"));
+        // Finished turns: closed at first, and not counted.
+        QVERIFY(shown(s, "finishedToggle"));
+        QVERIFY(!shown(s, "finishedField_q-finished"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aQuestionThatEndsWhileItsAnswerIsTypedLeavesTheKeysOff()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_COMPARE(s.controller.questions()->count(), 1);
+        openQuestions(s);
+        key(s, Qt::Key_T);
+        QQuickItem *field = s.itemNamed("page_field");
+        QVERIFY(field->hasActiveFocus());
+        field->setProperty("text", "wait, ");
+        s.daemon.ask("s3", commandQuestion("p2", "rm -r build"));
+        QTRY_COMPARE(s.controller.questions()->card().value("detail").toString(), QString("rm -r build"));
+        s.settle(600);
+        QCOMPARE(field->property("text").toString(), QString()); // the next question has its own
+        key(s, Qt::Key_Y);
+        QVERIFY(s.daemon.answers.isEmpty());
+        key(s, Qt::Key_Escape);
+        key(s, Qt::Key_Y);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("p2"));
+    }
+
+    /// Codex takes no key before its dialog shows: it is read from a terminal that is not on screen.
+    void theQuestionsPageTypesIntoATerminalThatIsNotShown()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        s.daemon.attachArgv = {"sh", "-c", QString("printf '  Would you like to run the following command?\\n\\n  $ ls -la\\n\\n  Press enter to confirm or esc to cancel\\n'; stty raw -echo; exec dd bs=1 count=1 of=%1").arg(typed)};
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        Session codex = s.daemon.sessions.value("s3");
+        codex.agent = AgentKind::Codex;
+        s.daemon.pushSession(codex);
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        Question q = commandQuestion();
+        q.dialog = "esc to cancel";
+        q.dialogCommand = "ls -la";
+        s.daemon.ask("s3", q);
+        QTRY_COMPARE(s.controller.questions()->count(), 1);
+        openQuestions(s);
+        QVERIFY(!s.window->terminalHost()->isVisible());
+        key(s, Qt::Key_Y);
+        s.settle(500);
+        QTRY_COMPARE_WITH_TIMEOUT(fileContent(typed), QByteArray("y"), 8000);
+    }
+
 };
 
 int main(int argc, char **argv)

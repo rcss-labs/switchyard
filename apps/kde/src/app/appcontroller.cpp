@@ -37,6 +37,7 @@ AppController::AppController(QObject *parent)
       m_workers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_questions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                   [this](const QString &id) { return m_agents.find(id); }),
+      m_questionsPage(m_questions, [this] { return m_agents.all(); }, [this](const Session &s) { return aboutAgent(s); }),
       m_toolFiles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_reader([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_inbox)
@@ -66,8 +67,14 @@ AppController::AppController(QObject *parent)
     connect(&m_questions, &QuestionsController::openChanged, this, [this] { if (m_questions.open()) closePanel(); });
     connect(this, &AppController::panelChanged, this, [this] { if (!m_panel.isEmpty()) m_questions.close(); });
     connect(&m_questions, &QuestionsController::failed, this, [this](const QString &id, const QString &sentence, bool onScreen) {
-        if (const auto s = m_agents.find(id); s && !onScreen) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
+        const auto s = m_agents.find(id);
+        if (s && m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("questions")) m_questionsPage.report(s->name + ": " + sentence);
+        else if (s && !onScreen) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
     });
+    // The Questions page follows the agents, what is sent for them, and their terminals.
+    connect(this, &AppController::countsChanged, &m_questionsPage, &QuestionsPage::refresh);
+    connect(&m_questions, &QuestionsController::changed, &m_questionsPage, &QuestionsPage::refresh);
+    connect(&m_agentsFiltered, &AgentListModel::groupsChanged, &m_questionsPage, &QuestionsPage::refresh);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
     m_inboxFiltered.setSourceModel(&m_inbox);
     m_inboxFiltered.setSearchRoles({"title", "externalId", "status"});
@@ -387,6 +394,15 @@ void AppController::dropAgent(const QString &id)
     m_questions.forget(id);
     emitCounts();
     Q_EMIT agentRemoved(id);
+}
+
+QVariantMap AppController::aboutAgent(const Session &s) const
+{
+    QStringList meta;
+    if (const auto item = m_inbox.find(s.sourceItemId)) meta << item->externalId;
+    if (!s.repoPath.isEmpty()) meta << m_agentsFiltered.projectOf(s);
+    if (!s.host.isEmpty() && s.host != QLatin1String("local")) meta << s.host;
+    return {{"name", s.name}, {"meta", meta.join(QStringLiteral(" \u00b7 "))}, {"color", m_agentsFiltered.colorOf(s.repoPath)}};
 }
 
 QVariantMap AppController::groupCounts() const

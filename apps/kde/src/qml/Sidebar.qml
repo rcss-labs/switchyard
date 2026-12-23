@@ -7,6 +7,7 @@ Rectangle {
     id: sidebar
     property string section: "inbox"
     signal inboxRequested()
+    signal questionsRequested()
     signal skillsRequested()
     signal usageRequested()
     signal machineRequested()
@@ -45,6 +46,19 @@ Rectangle {
             onTextChanged: app.setAgentSearch(text)
         }
 
+        QQC2.ItemDelegate {
+            objectName: "questionsRow"
+            visible: app.questions.count > 0 || highlighted
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "questions" && app.selectedAgentId === ""
+            onClicked: sidebar.questionsRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "help-contextual"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Questions"; Layout.fillWidth: true; font.bold: app.questions.count > 0 }
+                Badge { objectName: "questionsCount"; visible: app.questions.count > 0; text: app.questions.count }
+            }
+        }
         QQC2.ItemDelegate {
             id: inboxRow
             font: Kirigami.Theme.defaultFont

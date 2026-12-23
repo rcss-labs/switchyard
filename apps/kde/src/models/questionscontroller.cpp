@@ -36,20 +36,24 @@ std::optional<AgentAsk> QuestionsController::ask(const QString &id) const
     return s ? askOf(*s) : std::nullopt;
 }
 
+QVariantMap QuestionsController::cardOf(const QString &id) const
+{
+    const auto a = ask(id);
+    if (!a) return {};
+    QVariantList questions;
+    for (const auto &c : a->questions) {
+        QVariantList options;
+        for (const auto &o : c.options) options << QVariantMap{{"label", o.label}, {"description", o.description}};
+        questions << QVariantMap{{"question", c.question}, {"header", c.header}, {"multi", c.multi}, {"options", options}};
+    }
+    return {{"key", id + "/" + a->key}, {"kind", kindName(a->kind)}, {"title", a->title}, {"text", a->text}, {"detail", a->detail},
+            {"asker", a->asker}, {"questions", questions}};
+}
+
 void QuestionsController::refresh()
 {
     ++m_revision;
-    QVariantMap card;
-    if (const auto a = ask(m_agent)) {
-        QVariantList questions;
-        for (const auto &c : a->questions) {
-            QVariantList options;
-            for (const auto &o : c.options) options << QVariantMap{{"label", o.label}, {"description", o.description}};
-            questions << QVariantMap{{"question", c.question}, {"header", c.header}, {"multi", c.multi}, {"options", options}};
-        }
-        card = {{"key", m_agent + "/" + a->key}, {"kind", kindName(a->kind)}, {"text", a->text}, {"detail", a->detail},
-                {"asker", a->asker}, {"questions", questions}};
-    }
+    const QVariantMap card = cardOf(m_agent);
     if (card != m_card) {
         m_card = card;
         emit cardChanged();
@@ -143,17 +147,19 @@ AnswerControls QuestionsController::controlsFor(const AgentAsk &a, const Session
                               m_busy.contains(session.id) || now == QLatin1String("sent") || (m_settle.isActive() && session.id == m_agent), draft(session.id, a.key));
 }
 
-QVariantMap QuestionsController::controls() const
+QVariantMap QuestionsController::controls() const { return controlsOf(m_agent); }
+
+QVariantMap QuestionsController::controlsOf(const QString &id) const
 {
-    const auto s = m_session(m_agent);
+    const auto s = m_session(id);
     const auto a = s ? askOf(*s) : std::nullopt;
     if (!a) return {};
     const AnswerControls c = controlsFor(*a, *s);
     QVariantList buttons;
     for (const auto &b : c.buttons) buttons << QVariantMap{{"title", b.title}, {"primary", b.primary}, {"enabled", b.enabled}};
-    const QString now = phase(m_agent, a->key);
+    const QString now = phase(id, a->key);
     QString note, noteKind = now;
-    if (now == QLatin1String("failed") || now == QLatin1String("terminalOnly")) note = phaseSentence(m_agent, a->key);
+    if (now == QLatin1String("failed") || now == QLatin1String("terminalOnly")) note = phaseSentence(id, a->key);
     else if (now == QLatin1String("sending") || now == QLatin1String("waiting")) note = QStringLiteral("Sending\u2026");
     else if (now == QLatin1String("sent")) note = QStringLiteral("Sent. Waiting for the agent\u2026");
     else if (!c.reason.isEmpty()) { note = c.reason; noteKind = QStringLiteral("reason"); }
@@ -175,6 +181,7 @@ void QuestionsController::setDraft(const AnswerDraft &draft, const QString &id, 
     if (draft.isEmpty()) m_drafts.remove({id, key});
     else m_drafts.insert({id, key}, draft);
     if (id == m_agent) refresh();
+    else { ++m_revision; emit changed(); }
 }
 
 void QuestionsController::forget(const QString &id)
@@ -218,83 +225,94 @@ void QuestionsController::close()
     refresh();
 }
 
-QString QuestionsController::draftText() const
+QString QuestionsController::draftTextFor(const QString &id) const
 {
-    const auto a = ask(m_agent);
-    return a ? draft(m_agent, a->key).text : QString();
+    const auto a = ask(id);
+    return a ? draft(id, a->key).text : QString();
 }
 
-QString QuestionsController::draftOwn(int question) const
+QString QuestionsController::draftOwnFor(const QString &id, int question) const
 {
-    const auto a = ask(m_agent);
-    return a ? draft(m_agent, a->key).own.value(question) : QString();
+    const auto a = ask(id);
+    return a ? draft(id, a->key).own.value(question) : QString();
 }
 
-bool QuestionsController::picked(int question, const QString &label) const
+bool QuestionsController::pickedFor(const QString &id, int question, const QString &label) const
 {
-    const auto a = ask(m_agent);
-    return a && draft(m_agent, a->key).picked.value(question).contains(label);
+    const auto a = ask(id);
+    return a && draft(id, a->key).picked.value(question).contains(label);
 }
 
-void QuestionsController::editDraft(const std::function<void(AnswerDraft &, const AgentAsk &)> &edit)
+QString QuestionsController::draftText() const { return draftTextFor(m_agent); }
+QString QuestionsController::draftOwn(int question) const { return draftOwnFor(m_agent, question); }
+bool QuestionsController::picked(int question, const QString &label) const { return pickedFor(m_agent, question, label); }
+
+void QuestionsController::editDraft(const QString &id, const std::function<void(AnswerDraft &, const AgentAsk &)> &edit)
 {
-    const auto a = ask(m_agent);
+    const auto a = ask(id);
     if (!a) return;
-    AnswerDraft d = draft(m_agent, a->key);
+    AnswerDraft d = draft(id, a->key);
     edit(d, *a);
-    setDraft(d, m_agent, a->key);
+    setDraft(d, id, a->key);
 }
 
-void QuestionsController::setText(const QString &text)
+void QuestionsController::setTextFor(const QString &id, const QString &text)
 {
-    editDraft([&](AnswerDraft &d, const AgentAsk &) { d.text = text; });
+    editDraft(id, [&](AnswerDraft &d, const AgentAsk &) { d.text = text; });
 }
 
-void QuestionsController::setOwn(int question, const QString &text)
+void QuestionsController::setOwnFor(const QString &id, int question, const QString &text)
 {
-    editDraft([&](AnswerDraft &d, const AgentAsk &a) {
+    editDraft(id, [&](AnswerDraft &d, const AgentAsk &a) {
         if (question >= 0 && question < a.questions.size()) d.setOwn(text, question, a.questions[question].multi);
     });
 }
 
-bool QuestionsController::isStale(const QString &clicked) const
+void QuestionsController::setText(const QString &text) { setTextFor(m_agent, text); }
+void QuestionsController::setOwn(int question, const QString &text) { setOwnFor(m_agent, question, text); }
+
+bool QuestionsController::isStale(const QString &id, const QString &clicked) const
 {
-    return !clicked.isEmpty() && clicked != m_card.value("key").toString();
+    return !clicked.isEmpty() && clicked != cardOf(id).value("key").toString();
 }
 
-void QuestionsController::pickOption(int question, int option, const QString &clicked)
+void QuestionsController::pickFor(const QString &id, int question, int option, const QString &clicked)
 {
-    if (isStale(clicked)) return;
-    const auto s = m_session(m_agent);
+    if (isStale(id, clicked)) return;
+    const auto s = m_session(id);
     const auto a = s ? askOf(*s) : std::nullopt;
     if (!a || question < 0 || question >= a->questions.size() || option < 0 || option >= a->questions[question].options.size()) return;
     const AnswerControls c = controlsFor(*a, *s);
     if (!c.choicesEnabled) return;
     const ChoiceQuestion &q = a->questions[question];
     const QString label = q.options[option].label;
-    if (c.sendsOnPick) answerAgent(answer::choices({{q.question, label}}), m_agent);
-    else editDraft([&](AnswerDraft &d, const AgentAsk &) { d.pick(label, question, q.multi); });
+    if (c.sendsOnPick) answerAgent(answer::choices({{q.question, label}}), id);
+    else editDraft(id, [&](AnswerDraft &d, const AgentAsk &) { d.pick(label, question, q.multi); });
 }
 
-void QuestionsController::clickButton(int index, const QString &clicked)
+void QuestionsController::clickFor(const QString &id, int index, const QString &clicked)
 {
-    if (isStale(clicked)) return;
-    const auto s = m_session(m_agent);
+    if (isStale(id, clicked)) return;
+    const auto s = m_session(id);
     const auto a = s ? askOf(*s) : std::nullopt;
     if (!a) return;
     const AnswerControls c = controlsFor(*a, *s);
-    if (index >= 0 && index < c.buttons.size() && c.buttons[index].enabled) answerAgent(c.buttons[index].answer, m_agent);
+    if (index >= 0 && index < c.buttons.size() && c.buttons[index].enabled) answerAgent(c.buttons[index].answer, id);
 }
 
-void QuestionsController::send(const QString &clicked)
+void QuestionsController::sendFor(const QString &id, const QString &clicked)
 {
-    if (isStale(clicked)) return;
-    const auto s = m_session(m_agent);
+    if (isStale(id, clicked)) return;
+    const auto s = m_session(id);
     const auto a = s ? askOf(*s) : std::nullopt;
     if (!a) return;
     const AnswerControls c = controlsFor(*a, *s);
-    if (c.send && c.send->enabled) answerAgent(c.send->answer, m_agent);
+    if (c.send && c.send->enabled) answerAgent(c.send->answer, id);
 }
+
+void QuestionsController::pickOption(int question, int option, const QString &clicked) { pickFor(m_agent, question, option, clicked); }
+void QuestionsController::clickButton(int index, const QString &clicked) { clickFor(m_agent, index, clicked); }
+void QuestionsController::send(const QString &clicked) { sendFor(m_agent, clicked); }
 
 void QuestionsController::showInTerminal()
 {

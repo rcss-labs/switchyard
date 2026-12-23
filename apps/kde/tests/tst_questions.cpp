@@ -7,6 +7,7 @@
 
 #include "models/question.h"
 #include "models/questionscontroller.h"
+#include "models/questionspage.h"
 
 using namespace sy;
 
@@ -1178,6 +1179,75 @@ private slots:
         t.c.showInTerminal();
         QCOMPARE(t.terminals.shown, (QStringList{"s1:Should I apply it?", "s2:"}));
     }
+
+    void thePageListsWhatIsOpenOldestFirstAndAnswersThroughTheSamePath()
+    {
+        Setup t;
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        QuestionsPage page(t.c, [&] { return t.core.sessions.values(); }, [](const Session &s) { return QVariantMap{{"name", s.name}}; });
+        QObject::connect(&t.c, &QuestionsController::changed, &page, &QuestionsPage::refresh);
+        auto at = [&](Question q, int age) { q.askedAt = now.addSecs(-age); return q; };
+        auto open = [&] { return page.current().value("agentId").toString(); };
+        auto lines = [&] { QStringList out; for (const auto &l : page.lines()) out << l.toMap().value("agentId").toString(); return out; };
+        auto titles = [&] { QStringList out; for (const auto &b : page.buttons()) out << b.toMap().value("title").toString() + ":" + b.toMap().value("hint").toString(); return out; };
+        t.core.ask("s1", at(permission("p1"), 10));
+        t.core.ask("s2", at(plan(), 60));
+        t.core.finishTurn("s3", "Done.");
+        page.refresh();
+        QCOMPARE(page.count(), 2);
+        QCOMPARE(open(), QString("s2"));
+        QCOMPARE(lines(), QStringList{"s1"});
+        QCOMPARE(page.finished(), QStringList{"s3"});
+        QCOMPARE(titles(), QStringList({"Yes, auto mode:", "Yes, ask me about edits:Y", "No:N"}));
+        const QString stale = page.card().value("key").toString();
+
+        // Skipped: to the end, nothing sent.
+        page.skip();
+        QCOMPARE(open(), QString("s1"));
+        QCOMPARE(lines(), QStringList{"s2"});
+        QVERIFY(t.core.answers.isEmpty());
+        page.press(true, stale); // pressed for the question that was there before
+        QVERIFY(t.core.answers.isEmpty());
+
+        page.press(true, page.card().value("key").toString());
+        QCOMPARE(t.core.answers.size(), 1);
+        QCOMPARE(t.core.answers[0].first, QString("s1/p1"));
+        page.refresh(); // the app does it when a session changes
+        QCOMPARE(open(), QString("s2"));
+        page.press(false);
+        QCOMPARE(t.core.answers[1].first, QString("s2/q2"));
+        QVERIFY(t.core.answers[1].second.contains("no"));
+        page.refresh();
+        QCOMPARE(page.count(), 0);
+        QVERIFY(page.current().isEmpty());
+
+        // Without its terminal here there is only "Open agent", and no key answers.
+        t.terminals.here.remove("s1");
+        t.core.ask("s1", at(permission("p9"), 1));
+        page.refresh();
+        QVERIFY(page.openOnly());
+        QVERIFY(page.buttons().isEmpty());
+        page.press(true);
+        QCOMPARE(t.core.answers.size(), 2);
+    }
+
+    void digitsPickOptionsOfAChoice()
+    {
+        Setup t;
+        QuestionsPage page(t.c, [&] { return t.core.sessions.values(); }, [](const Session &) { return QVariantMap{}; });
+        QObject::connect(&t.c, &QuestionsController::changed, &page, &QuestionsPage::refresh);
+        t.core.ask("s1", twoChoices());
+        page.refresh();
+        page.pick(1);
+        page.pick(2);
+        QVERIFY(t.core.answers.isEmpty());
+        QVERIFY(page.controls().value("sendEnabled").toBool());
+        t.c.sendFor("s1", page.card().value("key").toString());
+        const auto chosen = t.core.answers.value(0).second.value("choices").toObject();
+        QCOMPARE(chosen.value("Which region?").toString(), QString("us-east-1"));
+        QCOMPARE(chosen.value("What to add?").toString(), QString("Logs"));
+    }
+
 };
 
 QTEST_GUILESS_MAIN(TstQuestions)

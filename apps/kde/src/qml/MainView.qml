@@ -18,6 +18,7 @@ Item {
         if (view.section === "skills" && !view.agentSelected && skills.tab === "files") unsaved.run(step); else step()
     }
     function openSettings(name) { leave(function() { if (name) app.settingsSection = name; app.selectAgent(""); app.section = "settings" }) }
+    function openQuestions() { leave(function() { app.selectAgent(""); app.section = "questions" }) }
     function openInbox() { leave(function() { app.selectAgent(""); app.section = "inbox" }) }
     function openSkills() { leave(function() { app.selectAgent(""); app.section = "skills" }) }
     function openUsage() { leave(function() { app.selectAgent(""); app.section = "usage" }) }
@@ -46,6 +47,7 @@ Item {
             Layout.fillHeight: true
             section: view.section
             onInboxRequested: view.openInbox()
+            onQuestionsRequested: view.openQuestions()
             onSkillsRequested: view.openSkills()
             onUsageRequested: view.openUsage()
             onMachineRequested: view.openMachine()
@@ -80,6 +82,11 @@ Item {
             // Core is not reachable: nothing else can work, so say so and offer to start it.
             DisconnectedPane { anchors.fill: parent; visible: !view.connected; z: 2 }
 
+            QuestionsPage {
+                anchors.fill: parent
+                visible: view.connected && !view.agentSelected && view.section === "questions"
+                onOpenAgent: (id) => view.openAgentPage(id)
+            }
             InboxPage {
                 anchors.fill: parent
                 visible: view.connected && !view.agentSelected && view.section === "inbox"

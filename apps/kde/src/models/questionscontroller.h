@@ -84,6 +84,20 @@ public:
     QString notice() const;
     int revision() const { return m_revision; }
 
+    // The same for any agent, shown or not: the Questions page and the notifications use these.
+    QVariantMap cardOf(const QString &id) const;
+    QVariantMap controlsOf(const QString &id) const;
+    /// Whether this app runs a terminal of the agent that takes input.
+    bool canType(const QString &id) const { return m_terminals && m_terminals->typable(id) != 0; }
+    Q_INVOKABLE QString draftTextFor(const QString &id) const;
+    Q_INVOKABLE QString draftOwnFor(const QString &id, int question) const;
+    Q_INVOKABLE bool pickedFor(const QString &id, int question, const QString &label) const;
+    Q_INVOKABLE void setTextFor(const QString &id, const QString &text);
+    Q_INVOKABLE void setOwnFor(const QString &id, int question, const QString &text);
+    Q_INVOKABLE void pickFor(const QString &id, int question, int option, const QString &clicked = {});
+    Q_INVOKABLE void clickFor(const QString &id, int index, const QString &clicked = {});
+    Q_INVOKABLE void sendFor(const QString &id, const QString &clicked = {});
+
     std::optional<AgentAsk> ask(const QString &id) const;
     bool busy(const QString &id) const { return m_busy.contains(id); }
     /// "ready", "sending", "sent", "failed" or "terminalOnly", and the sentence of the last two.
@@ -137,7 +151,7 @@ private:
     };
     void setOpen(bool open, bool byOwner = true);
     void refresh();
-    bool isStale(const QString &clicked) const;
+    bool isStale(const QString &id, const QString &clicked) const;
     void dropDrafts(const QString &id);
     AnswerControls controlsFor(const AgentAsk &ask, const Session &session) const;
     void began(const QString &id, const QString &key);
@@ -149,7 +163,7 @@ private:
     void typeNext(std::shared_ptr<Typing> typing);
     void typed(std::shared_ptr<Typing> typing, const QString &problem);
     bool atPrompt(const QString &id) const;
-    void editDraft(const std::function<void(AnswerDraft &, const AgentAsk &)> &edit);
+    void editDraft(const QString &id, const std::function<void(AnswerDraft &, const AgentAsk &)> &edit);
 
     RpcFunction m_rpc;
     SessionLookup m_session;

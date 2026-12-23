@@ -240,7 +240,13 @@ QStringList TerminalHost::rows(const QString &agentId) const
 QStringList TerminalHost::screen(const QString &agentId) const
 {
     const QScrollBar *bar = scrollBar(agentId);
-    return bar ? readRows(display(agentId), bar, bar->maximum(), INT_MAX) : QStringList();
+    if (!bar) return {};
+    QWidget *view = display(agentId);
+    if (view && view->isVisible()) return readRows(view, bar, bar->maximum(), INT_MAX);
+    // Not on screen, its view need not have the size the program draws for: what was last written is what counts.
+    QStringList rows = readRows(view, bar, 0, INT_MAX);
+    while (!rows.isEmpty() && rows.last().trimmed().isEmpty()) rows.removeLast();
+    return rows.mid(qMax(qsizetype(0), rows.size() - bar->pageStep()));
 }
 
 void TerminalHost::showAsked(const QString &agentId, const QString &needle)
