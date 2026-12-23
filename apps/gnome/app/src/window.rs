@@ -501,14 +501,19 @@ impl MainWindow {
                 self.select(Selection::Agent(id), panel);
                 if let Some(then) = parts.next().map(str::to_string) {
                     let agent = self.agent.clone();
+                    let ctx = self.ctx.clone();
                     gtk::glib::timeout_add_local_once(
                         std::time::Duration::from_secs(3),
                         move || match then.as_str() {
                             "bottom" => agent.scroll_info_to_end(),
                             "ask" => agent.open_question(),
+                            // Only against the fake Core: a command line must not answer a
+                            // real agent.
                             "answer" => {
                                 agent.open_question();
-                                agent.answer_question();
+                                if ctx.controller.snapshot().demo_core() {
+                                    agent.answer_question();
+                                }
                             }
                             what => agent.workers_screen(what),
                         },
@@ -598,7 +603,8 @@ impl MainWindow {
                                 entry.set_text(value);
                             }
                         }
-                        if submit {
+                        // Only against the fake Core: a command line must not store a login.
+                        if submit && win.ctx.controller.snapshot().demo_core() {
                             later(300, move || click(&root, "sy-connect-submit"));
                         }
                     });

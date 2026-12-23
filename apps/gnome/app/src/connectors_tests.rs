@@ -298,7 +298,148 @@ fn a_credential_value_keeps_its_lines() {
     host.close();
 }
 
+/// The focus is in the field when the form goes insensitive, and the field is left with it.
+fn return_in_the_site_field_reduces_the_address_and_connects() {
+    let host = Host::new(|_| {});
+    host.open(Service::Jira);
+    let (site, email, token) = (
+        host.entry("sy-field-site"),
+        host.entry("sy-field-email"),
+        host.entry("sy-field-token"),
+    );
+    email.set_text("sam@example.com");
+    token.set_text("good-token");
+    site.grab_focus();
+    // Typed, not pasted: it is cut only when the field is left or sent.
+    let mut at = 0;
+    for letter in ["a", "c", "m", "e"] {
+        site.insert_text(letter, &mut at);
+    }
+    pump_until_idle();
+    assert_eq!(site.text(), "acme");
+    assert!(host.focus_is_in(&site));
+    // GTK 4.14 moves the focus later; newer ones leave the field from within set_sensitive, which
+    // is done here for it.
+    let form = site
+        .parent()
+        .and_then(|column| column.parent())
+        .expect("the form");
+    let left = site.downgrade();
+    form.connect_sensitive_notify(move |form| {
+        let Some(site) = left.upgrade().filter(|_| !form.is_sensitive()) else {
+            return;
+        };
+        let controllers = site.observe_controllers();
+        for leave in (0..controllers.n_items())
+            .filter_map(|i| controllers.item(i))
+            .filter_map(|c| c.downcast::<gtk::EventControllerFocus>().ok())
+        {
+            leave.emit_by_name::<()>("leave", &[]);
+        }
+    });
+    // What Return does: the text inside the entry activates the default button.
+    site.delegate()
+        .and_downcast::<gtk::Text>()
+        .expect("the text")
+        .emit_by_name::<()>("activate", &[]);
+    pump_until("the form to close", || host.form_is_closed());
+    let sent = host.core.data().settings.jira_base_url.clone();
+    assert_eq!(sent, "https://acme.atlassian.net");
+    host.close();
+}
+
+/// The offer to save without checking must not leave the form under the click that takes it: the
+/// click takes the keyboard from the Site field, which must have nothing left to cut.
+fn the_offer_to_save_unchecked_stays_when_the_site_field_is_left() {
+    let host = Host::new(|_| {});
+    host.open(Service::Jira);
+    let (site, email, token) = (
+        host.entry("sy-field-site"),
+        host.entry("sy-field-email"),
+        host.entry("sy-field-token"),
+    );
+    email.set_text("sam@example.com");
+    token.set_text("offline");
+    site.grab_focus();
+    let mut at = 0;
+    for letter in ["a", "c", "m", "e"] {
+        site.insert_text(letter, &mut at);
+    }
+    site.delegate()
+        .and_downcast::<gtk::Text>()
+        .expect("the text")
+        .emit_by_name::<()>("activate", &[]);
+    let offer = host.button("sy-connect-unchecked");
+    pump_until("the offer", || offer.is_mapped());
+    assert_eq!(site.text(), "acme.atlassian.net", "what was sent is shown");
+    host.close();
+}
+
+/// Connecting and disconnecting reload the connectors and the settings; no page is filled anew for
+/// that.
+fn unsaved_edits_survive_a_change_of_the_connectors() {
+    let host = Host::new(|data| {
+        data.connectors.as_mut().unwrap()[1].is_set = true;
+    });
+    let view = crate::settings::SettingsView::new(host.ctx.clone());
+    host.window.set_content(Some(&view.root));
+    for page in [
+        SettingsPage::General,
+        SettingsPage::Sources,
+        SettingsPage::Agents,
+        SettingsPage::FinishDefaults,
+        SettingsPage::Obsidian,
+    ] {
+        view.show_page(page);
+        pump_until_idle();
+        let rows = |root: &gtk::Widget| {
+            all(root, &|w| {
+                w.is_mapped() && (w.is::<adw::EntryRow>() || w.is::<adw::SwitchRow>())
+            })
+        };
+        let row = rows(&host.root()).into_iter().next().expect("a row");
+        let edit = |row: &gtk::Widget| match row.downcast_ref::<adw::EntryRow>() {
+            Some(entry) => entry.text().to_string(),
+            None => row
+                .downcast_ref::<adw::SwitchRow>()
+                .unwrap()
+                .is_active()
+                .to_string(),
+        };
+        match row.downcast_ref::<adw::EntryRow>() {
+            Some(entry) => entry.set_text("typed and not saved"),
+            None => {
+                let switch = row.downcast_ref::<adw::SwitchRow>().unwrap();
+                switch.set_active(!switch.is_active());
+            }
+        }
+        let typed = edit(&row);
+        let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let told = done.clone();
+        host.controller
+            .disconnect_connector(Service::Github, move |_| {
+                told.store(true, std::sync::atomic::Ordering::SeqCst)
+            });
+        host.core
+            .push_event(&switchyard_proto::Event::ConnectorsChanged {});
+        pump_until("the change", || {
+            done.load(std::sync::atomic::Ordering::SeqCst)
+        });
+        let end = std::time::Instant::now() + Duration::from_millis(300);
+        pump_until("what follows", || {
+            view.refresh(&host.controller.snapshot());
+            std::time::Instant::now() >= end
+        });
+        assert!(row.is_mapped(), "{page:?} was filled anew");
+        assert_eq!(edit(&row), typed, "{page:?}");
+    }
+    host.close();
+}
+
 pub(crate) fn the_connector_screens() {
+    unsaved_edits_survive_a_change_of_the_connectors();
+    the_offer_to_save_unchecked_stays_when_the_site_field_is_left();
+    return_in_the_site_field_reduces_the_address_and_connects();
     a_credential_value_keeps_its_lines();
     the_form_is_filled_refused_and_saved();
     an_unreachable_service_offers_to_save_without_checking_and_cancel_drops_a_check();

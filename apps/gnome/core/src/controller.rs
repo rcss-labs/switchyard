@@ -534,10 +534,13 @@ impl Controller {
             method::SETTINGS_GET,
             json!({}),
             move |result: RpcResult<Value>| {
-                let fresh: Settings = match result.and_then(|v| {
-                    serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()))
-                }) {
-                    Ok(fresh) => fresh,
+                let read = result.and_then(|v| {
+                    let fresh: Settings = serde_json::from_value(v.clone())
+                        .map_err(|e| RpcError::Decode(e.to_string()))?;
+                    Ok((v, fresh))
+                });
+                let (mut stored, fresh) = match read {
+                    Ok(read) => read,
                     Err(e) => return done(Err(e)),
                 };
                 let changes = settings_to_save(&draft, &base, &fresh);
@@ -545,9 +548,18 @@ impl Controller {
                     this.load_settings();
                     return done(Ok(()));
                 }
+                // A Core without `connectors.connect` may store what it is sent as all of the
+                // settings (0.1.2 did), so it gets what it has with the changes on top.
+                let settings = match stored.as_object_mut() {
+                    Some(all) if !this.snapshot().connect_supported => {
+                        all.extend(changes);
+                        stored
+                    }
+                    _ => Value::Object(changes),
+                };
                 this.request(
                     method::SETTINGS_SAVE,
-                    json!({"settings": changes}),
+                    json!({"settings": settings}),
                     move |result: RpcResult<Value>| done(result.map(|_| ())),
                 );
             },

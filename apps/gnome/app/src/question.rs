@@ -115,6 +115,17 @@ impl QuestionView {
     }
 
     fn connect(self: &Rc<Self>) {
+        // It takes the keyboard only for `close_by_itself`, and only until it is left.
+        let left = gtk::EventControllerFocus::new();
+        let bar = self.bar.downgrade();
+        left.connect_leave(move |_| {
+            if let Some(bar) = bar.upgrade() {
+                bar.set_focusable(false);
+                bar.set_widget_name("");
+                bar.set_visible(bar.first_child().is_some());
+            }
+        });
+        self.bar.add_controller(left);
         // As high as what it says, at most 60 % of the area.
         self.area.connect_get_child_position(|area, child| {
             let (width, height) = (area.width(), area.height());
@@ -236,10 +247,11 @@ impl QuestionView {
         let id = self.agent.borrow().clone();
         let session = id.as_ref().and_then(|id| state.agents.get(id));
         let ask = session.and_then(AgentAsk::of);
-        let (advances, changed) = {
+        let (advances, given, changed) = {
             let mut questions = self.questions.borrow_mut();
             let advances = session.is_some_and(|s| questions.advances(s));
-            (advances, questions.note(&sessions))
+            let given = id.as_ref().is_some_and(|id| questions.answered_here(id));
+            (advances, given, questions.note(&sessions))
         };
         // What ends a question closes it, unless that was an answer from here and the next one
         // waits. A failure that was read in the dropdown goes; one not yet seen stays.
@@ -247,12 +259,14 @@ impl QuestionView {
             self.questions.borrow_mut().seen(&id);
             match ask.clone().filter(|_| advances) {
                 Some(next) => self.advance(&id, next),
-                None => {
+                // The last answer was given here: back to the agent.
+                None if given => {
                     let had_keyboard = self.has_keyboard();
                     if self.hide() && had_keyboard {
                         self.give_keyboard_back();
                     }
                 }
+                None => self.close_by_itself(),
             }
         }
         self.show_bar(ask.as_ref(), state.answers_supported);
@@ -277,23 +291,43 @@ impl QuestionView {
         self.bar_sig.set(0);
     }
 
+    /// The question ended elsewhere, maybe in the middle of a sentence: the rest of it, and its
+    /// Return, must not reach the terminal or press a button. The bar itself takes the keyboard.
+    fn close_by_itself(self: &Rc<Self>) {
+        if self.has_keyboard() {
+            self.bar.set_visible(true);
+            self.bar.set_focusable(true);
+            self.bar.set_widget_name("sy-ask-parked");
+            self.bar.grab_focus();
+        }
+        self.hide();
+    }
+
     fn armed(&self) -> bool {
         self.armed_at.get().is_none_or(|at| Instant::now() >= at)
     }
 
     fn show_bar(self: &Rc<Self>, ask: Option<&AgentAsk>, supported: bool) {
         let open = self.open.get();
+        let failed = !open
+            && self
+                .agent
+                .borrow()
+                .as_ref()
+                .is_some_and(|id| self.questions.borrow().failed(id));
         let sig = crate::ctx::signature(&(
             ask.map(|a| (&a.key, &a.title, &a.place, a.kind)),
             supported,
             open,
+            failed,
         ));
         if sig == self.bar_sig.get() {
             return;
         }
         self.bar_sig.set(sig);
         clear_box(&self.bar);
-        self.bar.set_visible(ask.is_some());
+        // While it holds the keyboard it stays, empty or not.
+        self.bar.set_visible(ask.is_some() || self.bar.is_focus());
         let Some(ask) = ask else { return };
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let icon = gtk::Image::from_icon_name("dialog-question-symbolic");
@@ -310,7 +344,13 @@ impl QuestionView {
             place.add_css_class("sy-ask-accent");
             row.append(&place);
         }
-        let spoken = [Some(ask.title.as_str()), ask.place.as_deref()]
+        let failed = failed.then_some("The answer was not sent");
+        if let Some(failed) = failed {
+            let failed = gtk::Label::new(Some(failed));
+            failed.add_css_class("sy-ask-accent");
+            row.append(&failed);
+        }
+        let spoken = [Some(ask.title.as_str()), ask.place.as_deref(), failed]
             .into_iter()
             .flatten()
             .collect::<Vec<_>>()
@@ -731,10 +771,15 @@ impl QuestionView {
             .connect_changed(move |b| shown.set_visible(b.char_count() == 0));
         // A field that grew can be left scrolled as when it was lower, with its first line cut:
         // laid out once more, it is right.
-        let grown = view.clone();
+        // Weakly: the view holds its buffer, which holds this.
+        let grown = view.downgrade();
         view.buffer().connect_changed(move |_| {
             let view = grown.clone();
-            glib::timeout_add_local_once(Duration::from_millis(100), move || view.queue_allocate());
+            glib::timeout_add_local_once(Duration::from_millis(100), move || {
+                if let Some(view) = view.upgrade() {
+                    view.queue_allocate();
+                }
+            });
         });
         let keys = gtk::EventControllerKey::new();
         keys.set_name(Some("sy-ask-send-keys"));
@@ -945,10 +990,7 @@ impl QuestionView {
                     Err(error) => this.refused(sending, refusal(&error)),
                     Ok(typed) => match terminal_steps(&typed.steps) {
                         Some(steps) => this.type_steps(sending, Typing::new(steps), Instant::now()),
-                        None => this.refused(
-                            sending,
-                            Refusal::Failed("The answer was not sent: this app does not know what Core asks it to type. Update Switchyard.".into()),
-                        ),
+                        None => this.refused(sending, unknown_step()),
                     },
                 }
             });
@@ -960,7 +1002,7 @@ impl QuestionView {
             Refusal::Gone(sentence) => {
                 self.questions.borrow_mut().ended(id, key, Phase::Ready);
                 if self.agent.borrow().as_deref() == Some(id.as_str()) {
-                    self.close(true);
+                    self.close_by_itself();
                 }
                 self.ctx.toast(sentence);
             }
@@ -991,9 +1033,9 @@ impl QuestionView {
         let on_screen = self.bar.is_mapped() || self.area.is_mapped();
         if now.is_some() && on_screen && self.agent.borrow().as_deref() == Some(sending.id.as_str())
         {
+            // Not opened again: the dropdown says it if it is open, else the bar does.
+            self.bar_sig.set(0);
             self.refresh();
-            self.open();
-            self.update_card();
         } else {
             self.ctx.toast(&format!("{}: {sentence}", sending.name));
         }
@@ -1059,7 +1101,7 @@ impl QuestionView {
     }
 
     /// Core cannot see that a permission or a plan was answered in the terminal.
-    fn answered_in_terminal(&self, id: &str) {
+    fn answered_in_terminal(self: &Rc<Self>, id: &str) {
         if !self.ctx.controller.snapshot().answers_supported {
             return;
         }
@@ -1079,9 +1121,15 @@ impl QuestionView {
             return;
         };
         let params = json!({"id": id, "question_id": question, "answer": Answer::InTerminal {}});
-        // What went wrong with it is nothing the owner can do anything about.
+        // What went wrong with it is nothing the owner can do anything about; the next key tries
+        // again.
+        let weak = Rc::downgrade(self);
         self.ctx
-            .call::<serde_json::Value>(method::SESSIONS_ANSWER, params, |_| {});
+            .call::<serde_json::Value>(method::SESSIONS_ANSWER, params, move |result| {
+                if let (Err(_), Some(this)) = (result, weak.upgrade()) {
+                    this.questions.borrow_mut().not_told(&question);
+                }
+            });
     }
 
     /// The terminal with the keyboard, at the question.
