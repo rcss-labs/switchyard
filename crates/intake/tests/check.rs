@@ -365,3 +365,25 @@ async fn a_redirect_to_another_host_is_not_followed() {
     );
     assert_eq!(response.unwrap().status, 307);
 }
+
+/// What a server says a name is goes onto a card: one line, and not a long one.
+#[tokio::test]
+async fn names_from_a_server_are_cut_and_have_no_control_characters() {
+    let name = format!("Ann\u{1b}[31m\r\n{}", "x".repeat(500));
+    let jira_fake = answering(200, json!({"displayName": name}));
+    let github = answering(200, json!({"login": name}));
+    let slack = answering(200, json!({"ok": true, "user": name, "team": name}));
+    let slack = check::slack(&slack, &token()).await.unwrap();
+    for text in [
+        jira(&jira_fake).await.unwrap().account,
+        check::github(&github, &token()).await.unwrap().account,
+        slack.account,
+        slack.place,
+    ] {
+        assert!(
+            text.starts_with("Ann") && !text.chars().any(char::is_control),
+            "{text:?}"
+        );
+        assert_eq!(text.chars().count(), 200);
+    }
+}

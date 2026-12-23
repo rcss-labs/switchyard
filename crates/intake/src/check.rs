@@ -107,6 +107,15 @@ fn scrubbed(text: &str, token: &Token) -> String {
     }
 }
 
+const LONGEST_NAME: usize = 200;
+
+/// A name from a server, as a card can show it.
+fn shown(text: &str, token: &Token) -> String {
+    let text = scrubbed(text, token);
+    let printable = text.chars().filter(|c| !c.is_control());
+    printable.take(LONGEST_NAME).collect()
+}
+
 /// The base URL of the site in what was pasted: always https, and only the host of an address.
 pub fn jira_site(pasted: &str) -> Option<String> {
     let pasted = pasted.trim();
@@ -218,7 +227,7 @@ pub async fn jira(
         .find_map(|k| me[*k].as_str().filter(|v| !v.is_empty()));
     match (response.status, name) {
         (200, Some(name)) => Ok(Identity {
-            account: scrubbed(name, token),
+            account: shown(name, token),
             place: jira_place(base),
             scopes: None,
         }),
@@ -286,7 +295,7 @@ pub async fn github(client: &dyn HttpClient, token: &Token) -> Result<Identity, 
         return Err(CheckError::Unreachable(cannot_reach("GitHub", &why)));
     };
     Ok(Identity {
-        account: scrubbed(&login, token),
+        account: shown(&login, token),
         place: "github.com".into(),
         scopes: scopes(&response, token),
     })
@@ -315,7 +324,7 @@ pub async fn slack(client: &dyn HttpClient, token: &Token) -> Result<Identity, C
     let response = ask(client, "Slack", request).await?;
     let answer = body(&response);
     if response.status == 200 && answer["ok"] == true {
-        let text = |k: &str| scrubbed(answer[k].as_str().unwrap_or(""), token);
+        let text = |k: &str| shown(answer[k].as_str().unwrap_or(""), token);
         return Ok(Identity {
             account: text("user"),
             place: text("team"),

@@ -142,8 +142,20 @@ impl Record {
                 self.problem = Some(reason.clone());
                 self.failures = 0;
             }
-            Some(PollFailure::Other) => {}
+            // It answered, so the failures to reach it are not in a row any more.
+            Some(PollFailure::Other) => self.failures = 0,
         }
+    }
+}
+
+/// What has to be entered before Jira can be asked at all.
+pub(super) fn jira_lacks(settings: &Settings) -> Option<&'static str> {
+    if settings.jira_base_url.trim().is_empty() {
+        Some("Enter the Jira site.")
+    } else if settings.jira_email.trim().is_empty() {
+        Some("Enter your email.")
+    } else {
+        None
     }
 }
 
@@ -174,6 +186,8 @@ struct Table {
     records: HashMap<String, Record>,
     /// Counts the changes of each login, so an answer about an earlier one is dropped.
     generations: HashMap<String, u64>,
+    /// Counts the tokens written for each, to tell a late write from a newer one.
+    writes: HashMap<String, u64>,
 }
 
 pub(super) struct Connectors {
@@ -195,6 +209,7 @@ impl Connectors {
             table: Mutex::new(Table {
                 records,
                 generations: HashMap::new(),
+                writes: HashMap::new(),
             }),
             change: Default::default(),
         }
@@ -345,6 +360,7 @@ impl Engine {
         .await
     }
 
+    /// Writes a token without undoing anything; see `write_token`.
     async fn store_token(&self, name: &str, token: Secret) -> Result<(), RpcError> {
         let kind = source_kind(name);
         self.secrets(move |b| match kind {
@@ -370,6 +386,7 @@ impl Engine {
             None => self.delete_token(name).await,
         };
         if let Err(e) = restored {
+            self.forget(name);
             tracing::warn!(
                 connector = name,
                 "the previous token is lost: {}",
@@ -378,14 +395,74 @@ impl Engine {
         }
     }
 
-    /// Stores a token; when that fails, the previous one is stored again.
-    async fn replace_token(&self, name: &str, token: Secret) -> Result<(), RpcError> {
-        let previous = self.saved_token(name).await;
-        let stored = self.store_token(name, token).await;
-        if let (Err(_), Ok(previous @ Some(_))) = (&stored, previous) {
+    fn writes_of(&self, name: &str) -> u64 {
+        let table = self.connectors.table.lock().unwrap();
+        table.writes.get(name).copied().unwrap_or(0)
+    }
+
+    /// Stores a new token; when that fails, the previous one is stored again. `previous` is
+    /// `None` when it could not be read.
+    ///
+    /// The store can answer after Core has stopped waiting and said "not saved" (macOS asking the
+    /// owner): what it did then is undone when it answers.
+    async fn write_token(
+        &self,
+        name: &str,
+        token: Secret,
+        previous: Option<Option<Secret>>,
+    ) -> Result<(), RpcError> {
+        let write = {
+            let mut table = self.connectors.table.lock().unwrap();
+            let count = table.writes.entry(name.to_string()).or_default();
+            *count += 1;
+            *count
+        };
+        let (broker, kind) = (self.broker.clone(), source_kind(name));
+        let mut running = tokio::task::spawn_blocking(move || match kind {
+            Some(kind) => broker.set_connector_token(kind, token),
+            None => broker.set_op_service_account_token(token),
+        });
+        let Ok(done) = tokio::time::timeout(self.cfg.secret_timeout, &mut running).await else {
+            let (engine, name) = (self.arc(), name.to_string());
+            tokio::spawn(async move {
+                let stored = matches!(running.await, Ok(Ok(())));
+                engine.undo_late_write(&name, write, stored, previous).await;
+            });
+            return Err(store_unavailable("the secret store did not answer in time"));
+        };
+        let stored = done.map_err(store_unavailable)?.map_err(store_unavailable);
+        if let (Err(_), Some(previous @ Some(_))) = (&stored, previous) {
             self.restore_token(name, previous).await;
         }
         stored
+    }
+
+    async fn undo_late_write(
+        &self,
+        name: &str,
+        write: u64,
+        stored: bool,
+        previous: Option<Option<Secret>>,
+    ) {
+        let _change = self.connectors.change.lock().await;
+        // A token written since is the one to keep, and it may be under the late one now.
+        if self.writes_of(name) != write {
+            self.forget(name);
+            return;
+        }
+        match previous {
+            // A write that failed can have removed the old one, too.
+            Some(Some(token)) => self.restore_token(name, Some(token)).await,
+            Some(None) if stored => self.restore_token(name, None).await,
+            None if stored => self.forget(name),
+            _ => {}
+        }
+    }
+
+    /// The token stored may not be the one that was checked: nothing is known of it.
+    fn forget(&self, name: &str) {
+        self.new_generation(name);
+        self.update_record(name, None, |record| *record = Record::default());
     }
 
     async fn is_set(&self, names: &'static [&'static str]) -> Result<Vec<bool>, RpcError> {
@@ -468,7 +545,9 @@ impl Engine {
             Err(OpCheckError::NotInstalled) => Err(CheckError::Unreachable(
                 "The 1Password command line tool (op) is not installed on this computer.".into(),
             )),
-            Err(OpCheckError::Unreachable) => Err(unreachable()),
+            Err(OpCheckError::Unreachable(why)) => Err(CheckError::Unreachable(format!(
+                "1Password cannot be reached: {why}."
+            ))),
         }
     }
 
@@ -510,7 +589,9 @@ impl Engine {
                 })?,
                 None => settings.jira_base_url.trim().to_string(),
             };
-            email = given_email.unwrap_or_else(|| settings.jira_email.trim().to_string());
+            email = given_email
+                .clone()
+                .unwrap_or_else(|| settings.jira_email.trim().to_string());
             if site.is_empty() {
                 return Err(refused(Field::Site, "Enter the Jira site."));
             }
@@ -538,8 +619,10 @@ impl Engine {
                 return Err(refused(Field::Token, "Paste a token first."));
             }
         }
+        // Only what this call gave is written: the rest may have been saved anew meanwhile.
+        let site = given_site.is_some().then_some(site);
         self.new_generation(name);
-        let saved = self.save_login(name, given, &site, &email).await;
+        let saved = self.save_login(name, given, site, given_email).await;
         if saved.is_ok() {
             let now = self.now();
             self.update_record(name, None, |record| {
@@ -561,18 +644,13 @@ impl Engine {
         &self,
         name: &str,
         token: Option<Secret>,
-        site: &str,
-        email: &str,
+        site: Option<String>,
+        email: Option<String>,
     ) -> Result<(), RpcError> {
         let replaced = match token {
             Some(token) => {
-                let previous = self.saved_token(name).await;
-                if let Err(e) = self.store_token(name, token).await {
-                    if let Ok(previous @ Some(_)) = previous {
-                        self.restore_token(name, previous).await;
-                    }
-                    return Err(e);
-                }
+                let previous = self.saved_token(name).await.ok();
+                self.write_token(name, token, previous.clone()).await?;
                 Some(previous)
             }
             None => None,
@@ -582,8 +660,12 @@ impl Engine {
         };
         let saved = self.change_settings(|settings| {
             if kind == SourceKind::Jira {
-                settings.jira_base_url = site.to_string();
-                settings.jira_email = email.to_string();
+                if let Some(site) = site {
+                    settings.jira_base_url = site;
+                }
+                if let Some(email) = email {
+                    settings.jira_email = email;
+                }
             }
             if !settings.enabled_sources.contains(&kind) {
                 settings.enabled_sources.push(kind);
@@ -593,7 +675,7 @@ impl Engine {
             if let Some(previous) = replaced {
                 // One that could not be read is not there to keep: the new one must not stay
                 // with the old site.
-                self.restore_token(name, previous.ok().flatten()).await;
+                self.restore_token(name, previous.flatten()).await;
             }
         }
         saved
@@ -631,7 +713,8 @@ impl Engine {
         let token = Secret::new(crate::call::bare_token(pasted.expose()));
         let _change = self.connectors.change.lock().await;
         self.new_generation(name);
-        let stored = self.replace_token(name, token).await;
+        let previous = self.saved_token(name).await.ok();
+        let stored = self.write_token(name, token, previous).await;
         if stored.is_ok() {
             self.update_record(name, None, |record| *record = Record::default());
         }
@@ -641,10 +724,24 @@ impl Engine {
         empty()
     }
 
+    /// Something that was not entered is not the service refusing: nothing was asked.
+    pub(super) fn lacking(&self, name: &str, generation: u64, what: &str) {
+        self.update_record(name, Some(generation), |record| {
+            *record = Record {
+                problem: Some(what.to_string()),
+                ..Record::default()
+            };
+        });
+    }
+
     pub(crate) async fn connectors_check(&self, name: &str) -> ApiResult {
         let generation = self.connector_generation(name);
         if let Some(token) = self.saved_token(name).await? {
             let settings = self.settings();
+            if let Some(lacks) = jira_lacks(&settings).filter(|_| name == "jira") {
+                self.lacking(name, generation, lacks);
+                return to_value(&self.status(name).await?);
+            }
             let answer = self
                 .ask_service(name, &token, &settings.jira_base_url, &settings.jira_email)
                 .await;

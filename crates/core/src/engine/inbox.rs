@@ -1,6 +1,6 @@
 //! Inbox: sources, polling and the finish-time comment.
 
-use super::connectors::{no_longer_accepted, service_name};
+use super::connectors::{jira_lacks, no_longer_accepted, service_name};
 use super::*;
 use std::time::Duration;
 use switchyard_intake::check::{poll_failure, PollFailure};
@@ -142,6 +142,13 @@ impl Engine {
         for kind in self.settings().enabled_sources {
             let name = kind_name(kind);
             let generation = self.connector_generation(name);
+            if kind == SourceKind::Jira {
+                if let Some(lacks) = jira_lacks(&self.settings()) {
+                    errors.push(format!("Jira: {lacks}"));
+                    self.lacking(name, generation, lacks);
+                    continue;
+                }
+            }
             let (source, token) = match self.source_for(kind).await {
                 Ok(made) => made,
                 Err(e) => {

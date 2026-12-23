@@ -300,8 +300,12 @@ impl Broker {
     fn remove(&self, account: &str) -> Result<(), SecretsError> {
         self.remove_from(self.primary_store(), account)?;
         if let Some(other) = self.fallback_store() {
-            // As on reads, a second store that is not there is not an error.
-            let _ = self.remove_from(other, account);
+            // As on reads, a second store that is not there is not an error. A token that is
+            // there and stays is one. A wallet that is only the second store gets no entry it did
+            // not have.
+            if let Ok(Some(_)) = self.lookup_in(other, CONNECTOR_SERVICE, account) {
+                self.remove_from(other, account)?;
+            }
         }
         Ok(())
     }
@@ -313,14 +317,8 @@ impl Broker {
                 .keychain
                 .delete(CONNECTOR_SERVICE, account)
                 .map_err(|e| keychain_unavailable(&e)),
-            // `kwallet-query` cannot remove an entry, so its value is erased. A wallet that is
-            // only the second store gets no entry it did not have.
+            // `kwallet-query` cannot remove an entry, so its value is erased.
             Store::KWallet => {
-                if store != self.primary_store()
-                    && self.lookup_in(store, CONNECTOR_SERVICE, account)?.is_none()
-                {
-                    return Ok(());
-                }
                 let nothing = Secret::new(String::new());
                 self.store_in(store, CONNECTOR_SERVICE, account, nothing)
             }

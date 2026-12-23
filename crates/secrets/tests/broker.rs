@@ -1237,18 +1237,42 @@ fn op_is_asked_for_the_vaults_with_the_token_in_its_environment() {
 }
 
 #[test]
-fn op_tells_a_refused_token_from_a_service_it_cannot_reach() {
+fn only_what_1password_says_about_the_token_is_a_refusal() {
     let (fake, broker, _) = setup();
-    fake.reply(1, "", &format!("[ERROR] 401: Unauthorized {SECRET_TOKEN}"));
-    assert_eq!(op_check(&broker), Err(OpCheckError::Refused));
-    fake.reply(
-        1,
-        "",
-        "Get \"https://x.1password.com\": dial tcp: lookup x: no such host",
-    );
-    assert_eq!(op_check(&broker), Err(OpCheckError::Unreachable));
-    fake.reply(0, "not json", "");
-    assert_eq!(op_check(&broker), Err(OpCheckError::Unreachable));
+    for said in [
+        "failed to DecodeSACredentials: illegal base64 data",
+        "failed to DeserializeServiceAccountAuthToken, unrecognized auth type",
+        "invalid service account token, please make sure you provide a valid one",
+        "service account token is invalid: it did not contain device uuid",
+        "Signin credentials are not compatible with the provided user auth from server",
+        "error initializing client: Service Account Deleted",
+        "[ERROR] (401) Unauthorized",
+    ] {
+        fake.reply(1, "", &format!("[ERROR] {said} {SECRET_TOKEN}"));
+        assert_eq!(op_check(&broker), Err(OpCheckError::Refused), "{said}");
+    }
+}
+
+#[test]
+fn any_other_failure_of_op_is_unreachable_with_a_short_reason() {
+    let (fake, broker, _) = setup();
+    for (code, out, err) in [
+        (
+            1,
+            "",
+            "Get \"https://x.1password.com\": dial tcp: lookup x: no such host",
+        ),
+        (1, "", "[ERROR] (500) Internal Server Error, vault Payroll"),
+        (6, "", "something new"),
+        (0, "not json", ""),
+    ] {
+        fake.reply(code, out, err);
+        let Err(OpCheckError::Unreachable(why)) = op_check(&broker) else {
+            panic!("{err}{out}");
+        };
+        assert!(!why.is_empty() && why.len() < 80, "{why}");
+        assert!(!why.contains("Payroll"), "{why}");
+    }
 }
 
 struct Failing(std::io::ErrorKind);
@@ -1263,5 +1287,19 @@ fn a_missing_op_is_no_refusal() {
     let broker = Broker::new(Arc::new(Failing(std::io::ErrorKind::NotFound)));
     assert_eq!(op_check(&broker), Err(OpCheckError::NotInstalled));
     let broker = Broker::new(Arc::new(Failing(std::io::ErrorKind::TimedOut)));
-    assert_eq!(op_check(&broker), Err(OpCheckError::Unreachable));
+    assert!(matches!(
+        op_check(&broker),
+        Err(OpCheckError::Unreachable(_))
+    ));
+}
+
+#[test]
+fn a_token_left_in_the_second_store_is_reported() {
+    let (fake, broker) = ss_broker();
+    fake.reply(0, SECRET_TOKEN, ""); // lookup: there
+    fake.reply(0, "", ""); // clear
+    fake.reply(0, &format!("{SECRET_TOKEN}\n"), ""); // the wallet has one too
+    fake.reply(1, "", "Failed to write"); // and cannot be written
+    let error = broker.delete_connector_token(SourceKind::Jira).unwrap_err();
+    assert!(!error.to_string().contains(SECRET_TOKEN));
 }

@@ -32,6 +32,10 @@ struct World {
     github_scopes: Option<String>,
     slack_scopes: Option<String>,
     wrong_query: bool,
+    /// The service answers 403: reached, and nothing learnt about the login.
+    forbidden: bool,
+    /// Jira's complaint about a query repeats the token.
+    echo_token: bool,
     /// Requests that hold this text in their URL wait here for a permit.
     hold: Option<(String, Arc<Semaphore>)>,
 }
@@ -67,7 +71,15 @@ impl HttpClient for Services {
             let world = self.world.lock().unwrap();
             let hold = world.hold.clone().filter(|(part, _)| url.contains(part));
             let good = token.starts_with("good") && !world.revoked.contains(&token);
-            (answer(&world, &url, good), hold)
+            let echoed = world.echo_token && url.ends_with("/search/jql");
+            let answered = match echoed {
+                true => Ok(HttpResponse::json(
+                    400,
+                    &json!({"errorMessages": [format!("no field {token}")]}),
+                )),
+                false => answer(&world, &url, good),
+            };
+            (answered, hold)
         };
         if let Some((_, gate)) = hold {
             self.held.fetch_add(1, Ordering::SeqCst);
@@ -80,6 +92,9 @@ impl HttpClient for Services {
 fn answer(world: &World, url: &str, good: bool) -> Result<HttpResponse, IntakeError> {
     if world.down {
         return Err(IntakeError::Transport("connection refused".into()));
+    }
+    if world.forbidden {
+        return Ok(HttpResponse::json(403, &json!({})));
     }
     let ok = |body: Value| Ok(HttpResponse::json(200, &body));
     let no = || {
@@ -142,6 +157,10 @@ struct Keychain {
     items: Mutex<HashMap<String, Secret>>,
     /// The next save fails after the old value is gone, as a replaced Keychain item can.
     fail_next_set: AtomicBool,
+    /// The next save waits this long for the owner, then succeeds.
+    slow_next_set: Mutex<Option<Duration>>,
+    /// Saves fail and leave what is stored.
+    refuse_sets: AtomicBool,
 }
 
 impl KeychainBackend for Keychain {
@@ -152,6 +171,13 @@ impl KeychainBackend for Keychain {
         self.get(s, account).map(|v| v.is_some())
     }
     fn set(&self, _: &str, account: &str, value: &Secret) -> Result<(), KeychainError> {
+        if self.refuse_sets.load(Ordering::SeqCst) {
+            return Err(KeychainError("the keychain is locked".into()));
+        }
+        let slow = self.slow_next_set.lock().unwrap().take();
+        if let Some(wait) = slow {
+            std::thread::sleep(wait);
+        }
         let mut items = self.items.lock().unwrap();
         if self.fail_next_set.swap(false, Ordering::SeqCst) {
             items.remove(account);
@@ -913,4 +939,154 @@ async fn a_check_of_the_saved_token_does_not_undo_what_another_app_did_meanwhile
             assert_eq!(rig.token("jira").as_deref(), Some(NEWER));
         }
     }
+}
+
+#[tokio::test]
+async fn a_jira_check_without_a_site_or_email_is_no_refusal() {
+    let mut rig = rig().await;
+    rig.ok(
+        "connectors.set_token",
+        json!({"name": "jira", "token": GOOD}),
+    )
+    .await;
+    for (settings, missing) in [
+        (json!({}), "Enter the Jira site."),
+        (
+            json!({"jira_base_url": "https://team.atlassian.net"}),
+            "Enter your email.",
+        ),
+    ] {
+        rig.ok("settings.save", json!({"settings": settings})).await;
+        let entry = rig.ok("connectors.check", json!({"name": "jira"})).await;
+        assert_eq!(entry["state"], "unchecked", "{entry}");
+        assert_eq!(entry["problem"], missing);
+    }
+    // The poll of the inbox does not ask Jira either.
+    rig.ok(
+        "settings.save",
+        json!({"settings": {"enabled_sources": ["jira"]}}),
+    )
+    .await;
+    assert_eq!(rig.refresh().await, ["Jira: Enter your email."]);
+    assert_eq!(rig.entry("jira").await["state"], "unchecked");
+    assert_eq!(rig.services.requests.load(Ordering::SeqCst), 0);
+    assert!(rig.notices().await.is_empty());
+}
+
+#[tokio::test]
+async fn connect_writes_only_the_site_and_email_it_was_given() {
+    let mut rig = rig().await;
+    rig.connect_jira(GOOD).await;
+    let gate = rig.hold("/myself");
+    let mut form = Client::connect(&rig.cfg.socket_path).await;
+    let params = json!({"name": "jira", "token": NEWER});
+    form.send(1, "connectors.connect", params).await;
+    rig.wait_held().await;
+    let change = json!({"settings": {"jira_base_url": "https://moved.atlassian.net",
+        "jira_email": "bo@x.io"}});
+    rig.ok("settings.save", change).await;
+    gate.add_permits(10);
+    let answer = form.recv().await.unwrap();
+    assert_eq!(answer["result"]["state"], "unchecked", "{answer}");
+    let settings = rig.settings().await;
+    assert_eq!(settings["jira_base_url"], "https://moved.atlassian.net");
+    assert_eq!(settings["jira_email"], "bo@x.io");
+}
+
+/// macOS waiting for the owner can outlast Core's own wait.
+#[tokio::test]
+async fn a_token_stored_after_core_gave_up_is_taken_back() {
+    let mut rig = rig().await;
+    let before = rig.connect_jira(GOOD).await;
+    let late = Duration::from_millis(1500);
+    for method in ["connectors.connect", "connectors.set_token"] {
+        *rig.keychain.slow_next_set.lock().unwrap() = Some(late);
+        let error = rig
+            .err(method, json!({"name": "jira", "token": NEWER}))
+            .await;
+        assert_eq!(error["code"], -32004, "{error}");
+        tokio::time::sleep(late).await;
+        assert_eq!(rig.token("jira").as_deref(), Some(GOOD), "{method}");
+        assert_eq!(rig.entry("jira").await, before);
+    }
+    // With no token before, none stays.
+    *rig.keychain.slow_next_set.lock().unwrap() = Some(late);
+    rig.err(
+        "connectors.connect",
+        json!({"name": "github", "token": GOOD}),
+    )
+    .await;
+    tokio::time::sleep(late).await;
+    assert_eq!(rig.token("github"), None);
+}
+
+#[tokio::test]
+async fn a_late_token_that_cannot_be_taken_back_is_not_shown_as_the_old_account() {
+    let mut rig = rig().await;
+    rig.connect_jira(GOOD).await;
+    let late = Duration::from_millis(1500);
+    *rig.keychain.slow_next_set.lock().unwrap() = Some(late);
+    rig.err(
+        "connectors.connect",
+        json!({"name": "jira", "token": NEWER}),
+    )
+    .await;
+    rig.keychain.refuse_sets.store(true, Ordering::SeqCst);
+    rig.events().await;
+    tokio::time::sleep(late).await;
+    assert_eq!(rig.token("jira").as_deref(), Some(NEWER));
+    let entry = rig.entry("jira").await;
+    assert_eq!(entry["state"], "unchecked", "{entry}");
+    assert_eq!(entry.get("account"), None);
+}
+
+#[tokio::test]
+async fn an_answer_that_is_no_failure_to_reach_ends_the_count() {
+    let mut rig = rig().await;
+    rig.connect("github", GOOD).await;
+    for (down, forbidden) in [
+        (true, false),
+        (true, false),
+        (false, true),
+        (true, false),
+        (true, false),
+    ] {
+        rig.world().down = down;
+        rig.world().forbidden = forbidden;
+        rig.refresh().await;
+    }
+    assert_eq!(rig.entry("github").await["state"], "connected");
+}
+
+#[tokio::test]
+async fn a_token_that_a_service_repeats_is_not_in_an_error_of_the_inbox() {
+    let mut rig = rig().await;
+    rig.connect_jira(GOOD).await;
+    rig.world().echo_token = true;
+    let errors = rig.refresh().await;
+    assert!(errors[0].contains("no field"), "{errors:?}");
+    let entry = rig.entry("jira").await;
+    assert!(
+        !format!("{errors:?}{entry}").contains(GOOD),
+        "{errors:?} {entry}"
+    );
+}
+
+/// The late token lands over a newer one, which Core does not keep to store it again.
+#[tokio::test]
+async fn a_late_token_over_a_newer_one_is_not_shown_as_the_newer_account() {
+    let mut rig = rig().await;
+    let late = Duration::from_millis(2000);
+    *rig.keychain.slow_next_set.lock().unwrap() = Some(late);
+    rig.err(
+        "connectors.connect",
+        json!({"name": "github", "token": GOOD}),
+    )
+    .await;
+    assert_eq!(rig.connect("github", NEWER).await["state"], "connected");
+    tokio::time::sleep(late).await;
+    assert_eq!(rig.token("github").as_deref(), Some(GOOD));
+    let entry = rig.entry("github").await;
+    assert_eq!(entry["state"], "unchecked", "{entry}");
+    assert_eq!(entry.get("account"), None);
 }
