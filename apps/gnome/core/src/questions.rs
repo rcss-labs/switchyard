@@ -502,6 +502,8 @@ pub fn at_prompt(session: &Session) -> bool {
 pub enum Phase {
     #[default]
     Ready,
+    /// For the agent's dialog, before anything is sent.
+    Waiting,
     Sending,
     Sent,
     Failed(String),
@@ -597,6 +599,12 @@ impl Questions {
         self.failures.remove(session);
     }
 
+    /// The key of an answer waits for the agent's dialog; nothing is sent yet.
+    pub fn wait(&mut self, session: &str, key: &str) {
+        self.began(session, key);
+        self.phases.insert(place(session, key), Phase::Waiting);
+    }
+
     /// An answer from the dropdown ends the question it was about, and the agent has another one
     /// waiting: the dropdown stays for it. Asked before `note`, which forgets what was sent.
     pub fn advances(&self, session: &Session) -> bool {
@@ -642,8 +650,12 @@ impl Questions {
 
     /// Enter, `y` or a digit was pressed in this agent's terminal. The question to report to Core,
     /// once: it cannot see that a permission or a plan was answered there.
-    pub fn answered_in_terminal(&mut self, session: &Session) -> Option<String> {
+    pub fn answered_in_terminal(&mut self, session: &Session, screen: &str) -> Option<String> {
         let question = session.question.as_ref()?;
+        // A key before the dialog is up answers nothing.
+        if question.dialog.as_ref().is_some_and(|d| !screen_shows(screen, d)) {
+            return None;
+        }
         let unseen = matches!(question.kind, QuestionKind::Permission | QuestionKind::Plan);
         (unseen && self.reported.insert(question.id.clone())).then(|| question.id.clone())
     }
@@ -694,6 +706,54 @@ fn plain(text: &str) -> String {
         .filter(|c| c.is_alphanumeric())
         .flat_map(char::to_lowercase)
         .collect()
+}
+
+/// What is seen while a key waits for the agent's dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Waiting {
+    /// The question is still the one that was answered.
+    pub open: bool,
+    /// The agent is still the one on screen, with the same terminal.
+    pub here: bool,
+    /// The dialog is on the screen.
+    pub up: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wait {
+    Go,
+    Sleep(Duration),
+    /// Nothing is sent, and the owner knows why.
+    Drop,
+    GiveUp(&'static str),
+}
+
+/// The last five lines of `screen` that are not empty hold `needle`, over line ends too.
+pub fn screen_shows(screen: &str, needle: &str) -> bool {
+    let mut last: Vec<&str> = screen
+        .lines()
+        .rev()
+        .filter(|l| !l.trim().is_empty())
+        .take(5)
+        .collect();
+    last.reverse();
+    plain(&last.concat()).contains(&plain(needle))
+}
+
+/// How long the key of an answer waits for the agent's dialog.
+const DIALOG_LIMIT: Duration = Duration::from_secs(15);
+
+/// What to do `waited` after the click.
+pub fn dialog_wait(waited: Duration, seen: Waiting) -> Wait {
+    if !seen.open || !seen.here {
+        Wait::Drop
+    } else if seen.up {
+        Wait::Go
+    } else if waited >= DIALOG_LIMIT {
+        Wait::GiveUp("The question has not appeared in the terminal yet. Nothing was sent.")
+    } else {
+        Wait::Sleep(Duration::from_millis(100))
+    }
 }
 
 #[cfg(test)]

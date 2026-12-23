@@ -776,7 +776,7 @@ impl QuestionView {
         let (controls, phase) = self.controls(&card, &session);
         let note = match &phase {
             Phase::Failed(s) | Phase::TerminalOnly(s) => Some(s.clone()),
-            Phase::Sending => Some("Sending…".into()),
+            Phase::Waiting | Phase::Sending => Some("Sending…".into()),
             Phase::Sent => Some("Sent. Waiting for the agent…".into()),
             Phase::Ready => controls.reason.map(str::to_string),
         };
@@ -854,8 +854,54 @@ impl QuestionView {
         if self.has_keyboard() {
             self.drop.grab_focus();
         }
+        // Codex takes no key before its dialog is up, and a lost one leaves it waiting.
+        match session.question.and_then(|q| q.dialog) {
+            Some(dialog) => {
+                self.questions
+                    .borrow_mut()
+                    .wait(&sending.id, &sending.key);
+                self.update_card();
+                self.await_dialog(sending, dialog, Instant::now());
+            }
+            None => self.send(sending),
+        }
+    }
+
+    /// Sends once `dialog` is on the agent's screen, or not at all.
+    fn await_dialog(self: &Rc<Self>, sending: Sending, dialog: String, started: Instant) {
+        let now = self.session(&sending.id).and_then(|s| AgentAsk::of(&s));
+        let terminal = self.terminals.typable(&sending.id);
+        let seen = Waiting {
+            open: now.is_some_and(|ask| ask.key == sending.key),
+            here: self.agent.borrow().as_deref() == Some(sending.id.as_str())
+                && self.area.is_mapped()
+                && terminal == sending.terminal,
+            up: terminal.is_some_and(|t| screen_shows(&screen_of(&t), &dialog)),
+        };
+        match dialog_wait(started.elapsed(), seen) {
+            Wait::Go => self.send(sending),
+            Wait::Sleep(long) => {
+                let weak = Rc::downgrade(self);
+                glib::timeout_add_local_once(long, move || {
+                    if let Some(this) = weak.upgrade() {
+                        this.await_dialog(sending, dialog, started);
+                    }
+                });
+            }
+            Wait::Drop => {
+                self.questions
+                    .borrow_mut()
+                    .ended(&sending.id, &sending.key, Phase::Ready);
+                self.update_card();
+            }
+            Wait::GiveUp(sentence) => self.report(sending, sentence),
+        }
+    }
+
+    fn send(self: &Rc<Self>, sending: Sending) {
         self.questions.borrow_mut().began(&sending.id, &sending.key);
         self.update_card();
+        let answer = sending.answer.clone();
         let params =
             json!({"id": sending.id, "question_id": sending.question_id, "answer": answer});
         let weak = Rc::downgrade(self);
@@ -989,7 +1035,12 @@ impl QuestionView {
         let Some(session) = self.session(id) else {
             return;
         };
-        let Some(question) = self.questions.borrow_mut().answered_in_terminal(&session) else {
+        let screen = self
+            .terminals
+            .typable(id)
+            .map(|t| screen_of(&t))
+            .unwrap_or_default();
+        let Some(question) = self.questions.borrow_mut().answered_in_terminal(&session, &screen) else {
             return;
         };
         let params = json!({"id": id, "question_id": question, "answer": Answer::InTerminal {}});
@@ -1021,21 +1072,35 @@ impl QuestionView {
     }
 }
 
+/// What the program's screen holds, wherever the owner has scrolled to.
+fn screen_of(terminal: &vte::Terminal) -> String {
+    let Some(adjustment) = terminal.vadjustment() else {
+        return String::new();
+    };
+    let end = adjustment.upper() as i64;
+    let first = end - adjustment.page_size() as i64;
+    text_of_rows(terminal, first, end)
+}
+
+/// The rows from `first` up to `end`.
+fn text_of_rows(terminal: &vte::Terminal, first: i64, end: i64) -> String {
+    let (text, _) = terminal.text_range_format(
+        vte::Format::Text,
+        first as _,
+        0,
+        (end - 1) as _,
+        terminal.column_count(),
+    );
+    text.map(|t| t.to_string()).unwrap_or_default()
+}
+
 /// Where in the terminal's scrollback `needle` begins, as a value of its adjustment.
 fn row_of(terminal: &vte::Terminal, adjustment: &gtk::Adjustment, needle: &str) -> Option<f64> {
     let first = adjustment.lower() as i64;
     let rows = (adjustment.upper() - adjustment.lower()) as usize;
-    let columns = terminal.column_count();
     find_row(needle, rows, adjustment.page_size() as usize, |from, count| {
         let from = first + from as i64;
-        let (text, _) = terminal.text_range_format(
-            vte::Format::Text,
-            from as _,
-            0,
-            (from + count as i64 - 1) as _,
-            columns,
-        );
-        text.map(|t| t.to_string()).unwrap_or_default()
+        text_of_rows(terminal, from, from + count as i64)
     })
     .map(|row| (first + row as i64) as f64)
 }

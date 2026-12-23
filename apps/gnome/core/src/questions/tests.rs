@@ -15,6 +15,7 @@ fn question(id: &str, kind: QuestionKind, title: &str, text: &str) -> Question {
         yes_no: false,
         questions: vec![],
         from: None,
+        dialog: None,
         position: 1,
         count: 1,
         asked_at: Utc::now(),
@@ -518,8 +519,8 @@ fn a_key_in_the_terminal_ends_only_a_dialog_core_cannot_see() {
     ] {
         let mut questions = Questions::default();
         let s = waiting(q.clone());
-        assert_eq!(questions.answered_in_terminal(&s), told.then_some(q.id));
-        assert_eq!(questions.answered_in_terminal(&s), None, "once");
+        assert_eq!(questions.answered_in_terminal(&s, ""), told.then_some(q.id));
+        assert_eq!(questions.answered_in_terminal(&s, ""), None, "once");
     }
 }
 
@@ -606,4 +607,68 @@ fn an_answer_that_ends_a_question_is_followed_by_the_agents_next_one() {
     assert!(q.advances(&next), "and after it was");
     // A turn that ended is not a question that was waiting.
     assert!(!q.advances(&finished));
+}
+
+const DIALOG: &str = "esc to cancel";
+
+fn up(screen: &str) -> bool {
+    screen_shows(screen, DIALOG)
+}
+
+#[test]
+fn a_dialog_is_seen_in_the_last_five_lines_that_say_something() {
+    assert!(up("Run it?\n  y yes   Esc to cancel\n\n\n\n\n\n\n"));
+    assert!(up("  Press enter to confirm or esc to\n  cancel\n"));
+    assert!(up("a\nESC TO CANCEL\nb\nc\n\nd\ne"));
+    assert!(!up("esc to cancel\n1\n2\n\n3\n4\n5\n"), "only further up");
+    assert!(!up("> \n"));
+}
+
+#[test]
+fn a_key_waits_for_the_dialog_fifteen_seconds() {
+    let there = Waiting { open: true, here: true, up: true };
+    let not_yet = Waiting { up: false, ..there };
+    // Already there, and after some seconds.
+    assert_eq!(dialog_wait(Duration::ZERO, there), Wait::Go);
+    assert!(matches!(dialog_wait(ms(0), not_yet), Wait::Sleep(_)));
+    assert!(matches!(dialog_wait(ms(14_900), not_yet), Wait::Sleep(_)));
+    assert_eq!(dialog_wait(ms(9_000), there), Wait::Go);
+    assert_eq!(
+        dialog_wait(ms(15_000), not_yet),
+        Wait::GiveUp("The question has not appeared in the terminal yet. Nothing was sent.")
+    );
+    // The question ended, or the owner left for another agent: nothing, and nothing to say.
+    for gone in [
+        Waiting { open: false, ..there },
+        Waiting { here: false, ..there },
+    ] {
+        assert_eq!(dialog_wait(ms(100), gone), Wait::Drop);
+    }
+}
+
+#[test]
+fn a_key_of_the_owner_counts_only_while_the_dialog_is_up() {
+    let mut q = Questions::default();
+    let mut asked = permission();
+    asked.dialog = Some(DIALOG.into());
+    let s = waiting(asked);
+    assert_eq!(q.answered_in_terminal(&s, "> run the tests"), None);
+    assert_eq!(
+        q.answered_in_terminal(&s, "1. Yes\nEsc to cancel"),
+        Some("q1".into())
+    );
+    assert_eq!(q.answered_in_terminal(&s, "Esc to cancel"), None, "once");
+}
+
+#[test]
+fn a_question_that_ends_while_the_key_waits_is_not_followed() {
+    let mut q = Questions::default();
+    let first = waiting(permission());
+    let key = ask(permission()).key;
+    q.note(&[&first]);
+    q.wait("s", &key);
+    assert!(q.is_busy("s"));
+    assert_eq!(q.phase("s", &key), Phase::Waiting);
+    // Nothing was sent, so this answer did not end it.
+    assert!(!q.advances(&waiting(plan())));
 }

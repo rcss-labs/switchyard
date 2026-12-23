@@ -105,6 +105,7 @@ pub(crate) fn the_orange_bar_and_its_dropdown() {
     what_is_clicked_and_typed_reaches_core_and_the_terminal();
     nothing_is_typed_into_another_terminal();
     the_next_question_follows_an_answer();
+    a_codex_key_waits_for_its_dialog();
     show_in_terminal_finds_the_question();
     an_older_core_has_the_words_only();
 }
@@ -450,4 +451,58 @@ fn key_events(
         stopped |= send(&keys);
     }
     stopped
+}
+
+/// A Codex agent: it asks, and its dialog comes when `dialog` exists.
+fn codex_asking(id: &str, dir: &std::path::Path) -> (Page, vte::Terminal) {
+    let page = page(id, 1200, |data| {
+        data.sessions[0].agent = switchyard_proto::AgentKind::Codex;
+        data.sessions[0].question.as_mut().unwrap().dialog = Some("esc to cancel".into());
+    });
+    let script = format!(
+        "stty raw -echo; printf 'Esc to cancel\\r\\n1\\r\\n2\\r\\n3\\r\\n4\\r\\n5\\r\\n'; : > '{0}/ready'; (while [ ! -e '{0}/dialog' ]; do sleep 0.05; done; printf 'Run it? (esc to\\r\\ncancel)\\r\\n') & exec cat > '{0}/typed'",
+        dir.display()
+    );
+    page.terminals
+        .run_for_test(id, vec!["bash".into(), "-c".into(), script]);
+    pump_until("the program", || dir.join("ready").exists());
+    pump_until_idle();
+    let terminal = page.terminals.typable(id).expect("a terminal");
+    (page, terminal)
+}
+
+fn a_codex_key_waits_for_its_dialog() {
+    let dir = tempfile::tempdir().unwrap();
+    let (page, terminal) = codex_asking("q-command", dir.path());
+    let typed = dir.path().join("typed");
+    // A key before the dialog answers nothing.
+    press(&terminal, gdk::Key::y);
+    open(&page);
+    page.click("sy-ask-answer-0");
+    pump_for(&page, Duration::from_millis(800));
+    assert!(answers(&page).is_empty(), "{:?}", answers(&page));
+    assert!(says(&page, "Sending…"));
+    assert_eq!(read(&typed), "");
+    std::fs::write(dir.path().join("dialog"), "").unwrap();
+    follow(&page, "the key", || read(&typed) == "y");
+    assert_eq!(answers(&page).len(), 1);
+    assert_eq!(answers(&page)[0].2, serde_json::json!({"yes": {}}));
+    page.close();
+
+    // Leaving for another agent while it waits: nothing is sent.
+    let dir = tempfile::tempdir().unwrap();
+    let (page, terminal) = codex_asking("q-command", dir.path());
+    open(&page);
+    page.click("sy-ask-answer-0");
+    page.view
+        .select("q-plan", None, &page.controller.snapshot());
+    std::fs::write(dir.path().join("dialog"), "").unwrap();
+    pump_for(&page, Duration::from_millis(600));
+    assert!(answers(&page).is_empty(), "{:?}", answers(&page));
+    assert_eq!(read(&dir.path().join("typed")), "");
+    // With the dialog up, a key of the owner is one that answers there.
+    press(&terminal, gdk::Key::y);
+    follow(&page, "Core to be told", || !answers(&page).is_empty());
+    assert_eq!(answers(&page)[0].2, serde_json::json!({"in_terminal": {}}));
+    page.close();
 }

@@ -15,6 +15,7 @@ fn base(id: &str, kind: QuestionKind, title: &str, text: &str) -> Question {
         yes_no: false,
         questions: vec![],
         from: None,
+        dialog: None,
         position: 1,
         count: 1,
         asked_at: Utc::now(),
