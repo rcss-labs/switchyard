@@ -42,12 +42,12 @@ jobs:
     needs: check
     uses: ./.github/workflows/terminal.yml
 
-  # On our own Mac, in a virtual machine that is thrown away afterwards, like every other Mac job:
-  # GitHub's Apple silicon Macs are often not available.
+  # On an Intel Mac of GitHub, or on our own Mac while scripts/mac-runner.sh runs there: GitHub's
+  # Apple silicon Macs are often not available.
   pkg:
     name: macOS package
     needs: [check, terminal]
-    runs-on: ${{ vars.MAC_RUNNER || 'macos-latest' }}
+    runs-on: ${{ vars.MAC_RUNNER || 'macos-26-intel' }}
     timeout-minutes: 45
     steps:
       - name: Check out
@@ -75,7 +75,7 @@ jobs:
       - name: Build
         env:
           VERSION: ${{ needs.check.outputs.version }}
-        run: packaging/macos/build-pkg.sh --version "$VERSION"
+        run: packaging/macos/build-pkg.sh --version "$VERSION" --arch arm64
 
       - name: Keep the package
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
