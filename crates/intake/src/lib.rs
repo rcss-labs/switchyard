@@ -2,6 +2,7 @@
 //! Obsidian export and token usage parsing.
 
 pub mod brief;
+pub mod check;
 pub mod error;
 pub mod finish;
 pub mod github;

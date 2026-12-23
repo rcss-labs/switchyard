@@ -35,7 +35,7 @@ enum class TerminalStatus { None, Wanted, Live, Elsewhere };
 enum class HostStatus { Connected, Connecting, Disconnected, NeedsUpdate };
 enum class NoteKind { Plan, Decision, Summary };
 enum class RuleScope { Global, Repo, Folder };
-enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, UpdateAvailable, WaitingOnYou };
+enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, UpdateAvailable, WaitingOnYou, ConnectorRefused };
 enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
 SY_WIRE_ENUM(SourceKind, "jira", "github", "slack")
@@ -48,7 +48,7 @@ SY_WIRE_ENUM(HostStatus, "connected", "connecting", "disconnected", "needs_updat
 SY_WIRE_ENUM(NoteKind, "plan", "decision", "summary")
 SY_WIRE_ENUM(RuleScope, "global", "repo", "folder")
 SY_WIRE_ENUM(NoticeKind, "agent_finished", "agent_failed", "credential_unavailable",
-             "update_available", "waiting_on_you")
+             "update_available", "waiting_on_you", "connector_refused")
 SY_WIRE_ENUM(UpdatePhase, "idle", "checking", "downloading", "installing")
 SY_WIRE_ENUM(SuggestConfidence, "high", "medium", "low", "none")
 
@@ -96,6 +96,28 @@ struct Interruption {
     QDateTime at;
 };
 
+struct QuestionOption { QString label, description; bool operator==(const QuestionOption &) const = default; };
+struct ChoiceQuestion {
+    QString question, header;
+    bool multi = false;
+    QList<QuestionOption> options;
+    bool operator==(const ChoiceQuestion &) const = default;
+};
+/// `Session.question`: the oldest open question of an agent. `kind` is kept as it came, so that one from a newer
+/// Core never hides the agent.
+struct Question {
+    QString id, kind, title, text, detail, from;
+    QString dialog; // the terminal takes the answer only once this shows (Codex)
+    QString dialogCommand; // the first line of the command that dialog must show; only for commands
+    bool yesNo = false;
+    QList<ChoiceQuestion> questions;
+    int position = 1, count = 1;
+    QDateTime askedAt;
+    static std::optional<Question> fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+    bool operator==(const Question &) const = default;
+};
+
 struct Session {
     QString id, name, sourceItemId;
     AgentKind agent = AgentKind::Claude;
@@ -112,6 +134,7 @@ struct Session {
     std::optional<Interruption> interruption;
     QString lastMessage;              // the last message of the agent's latest turn
     QDateTime lastEventAt;
+    std::optional<Question> question;  // what the agent asks; none from a Core that does not say
     QStringList otherAgents;          // other running agents that already had this agent's folder; information only
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
@@ -409,6 +432,10 @@ inline constexpr auto ToolFilesSave = "tool_files.save";
 inline constexpr auto ExtensionsWarnings = "extensions.warnings";
 inline constexpr auto ConnectorsList = "connectors.list";
 inline constexpr auto ConnectorsSetToken = "connectors.set_token";
+inline constexpr auto ConnectorsConnect = "connectors.connect";
+inline constexpr auto ConnectorsCheck = "connectors.check";
+inline constexpr auto ConnectorsDisconnect = "connectors.disconnect";
+inline constexpr auto ConnectorsTestQuery = "connectors.test_query";
 inline constexpr auto UpdatesStatus = "updates.status";
 inline constexpr auto UpdatesCheck = "updates.check";
 inline constexpr auto UpdatesInstall = "updates.install";
@@ -422,12 +449,16 @@ namespace error_code {
 inline constexpr int Parse = -32700, MethodNotFound = -32601, InvalidParams = -32602, Internal = -32603;
 inline constexpr int NotFound = -32001;
 inline constexpr int CredentialsUnavailable = -32004, Conflict = -32005;
+/// sessions.answer: that question is not open any more; no hook waits for it.
+inline constexpr int QuestionGone = -32009, NoHook = -32010;
+/// connectors.*: the service does not accept what was sent (data.field, data.reason); it cannot be reached.
+inline constexpr int ConnectorRefused = -32011, ConnectorUnreachable = -32012;
 /// Local, never sent by the daemon: the socket was not connected or dropped before the answer.
 inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged
@@ -435,6 +466,7 @@ struct Event {
     quint32 unseen = 0;  // InboxChanged
     NoticeKind noticeKind = NoticeKind::AgentFinished;
     QString title, body, sessionId; // Notice
+    QString connector;              // a connector_refused notice; an older Core sends none
     UpdateStatus update; // UpdateChanged
     static std::optional<Event> fromJson(const QJsonObject &o);
 };

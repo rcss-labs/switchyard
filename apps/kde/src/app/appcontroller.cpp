@@ -32,13 +32,41 @@ AppController::AppController(QObject *parent)
       m_usageHistory([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_machine([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                 [this](const QString &id) { return m_agents.find(id); }),
+      m_connectorCards([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                       [this] { return m_client.socketPath(); }),
       m_workers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_questions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                  [this](const QString &id) { return m_agents.find(id); }),
       m_toolFiles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
 {
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
     connect(this, &AppController::windowShownChanged, this, [this] { m_workers.setPaused(!m_windowShown); });
+    // The dropdown of the orange bar follows the agents, and it and a side panel are never open together.
+    const auto sessionsChanged = [this] {
+        for (const Session &session : m_agents.all()) m_questions.sessionChanged(session);
+    };
+    connect(&m_agents, &QAbstractItemModel::dataChanged, this, sessionsChanged);
+    connect(&m_agents, &QAbstractItemModel::rowsInserted, this, sessionsChanged);
+    connect(&m_agents, &QAbstractItemModel::modelReset, this, sessionsChanged);
+    // The list was read anew, after a reconnect: what was kept for agents that are gone goes.
+    connect(&m_agents, &QAbstractItemModel::modelReset, this, [this] {
+        QSet<QString> ids;
+        for (const Session &session : m_agents.all()) ids.insert(session.id);
+        m_questions.keepOnly(ids);
+    });
+    connect(this, &AppController::selectedAgentChanged, this, [this] { m_questions.setAgent(m_selected); });
+    connect(this, &AppController::settingsChanged, this, [this] { m_connectorCards.setSettings(m_settings.toJson()); });
+    connect(&m_connectorCards, &ConnectorsController::settingsStale, this, [this] { loadSettings(); });
+    connect(&m_connectorCards, &ConnectorsController::loadFailed, this, [this](const QString &message) { setLoadError(QStringLiteral("connectors"), message); });
+    connect(&m_connectorCards, &ConnectorsController::failed, this, &AppController::errorMessage);
+    connect(&m_connectorCards, &ConnectorsController::openLink, this, [this](const QString &url) { openWebLink(url); });
+    connect(&m_questions, &QuestionsController::openChanged, this, [this] { if (m_questions.open()) closePanel(); });
+    connect(this, &AppController::panelChanged, this, [this] { if (!m_panel.isEmpty()) m_questions.close(); });
+    connect(&m_questions, &QuestionsController::failed, this, [this](const QString &id, const QString &sentence, bool onScreen) {
+        if (const auto s = m_agents.find(id); s && !onScreen) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
+    });
     m_agentsFiltered.setSourceModel(&m_agents);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
     m_inboxFiltered.setSourceModel(&m_inbox);
@@ -103,6 +131,7 @@ void AppController::load(const char *method, const QString &area, QJsonObject pa
 void AppController::onReady()
 {
     registerTerminalHost();
+    m_questions.probe();
     // A screen that is on show asks again after a reconnect; the others ask when they are opened.
     if (m_section == QLatin1String("usage")) m_usageHistory.refresh();
     if (m_machine.active()) m_machine.refresh();
@@ -142,10 +171,7 @@ void AppController::refreshAll()
     refreshConnectors();
     refreshExtensions();
     refreshUpdate();
-    load(method::SettingsGet, "settings", {}, [this](const QJsonValue &v) {
-        m_settings = Settings::fromJson(v.toObject());
-        Q_EMIT settingsChanged();
-    });
+    loadSettings();
     load(method::UsageSummary, "usage", {}, [this](const QJsonValue &v) {
         const auto total = TokenUsage::fromJson(v.toObject().value("total").toObject());
         QStringList unpriced;
@@ -157,24 +183,56 @@ void AppController::refreshAll()
     });
 }
 
-void AppController::refreshConnectors()
+void AppController::loadSettings()
 {
-    // Older Cores do not have connectors.*: answer method-not-found means "not supported", not an error.
-    m_client.call(QLatin1String(method::ConnectorsList), {}, this, [this](const RpcResult &r) {
-        if (!r.ok) {
-            m_connectorsSupported = r.errorCode != error_code::MethodNotFound ? m_connectorsSupported : false;
-            if (r.errorCode != error_code::MethodNotFound) setLoadError(QStringLiteral("connectors"), r.errorMessage);
-            m_connectors.clear();
-            Q_EMIT configChanged();
+    load(method::SettingsGet, "settings", {}, [this](const QJsonValue &v) {
+        applySettings(v.toObject());
+    });
+}
+
+void AppController::showConnector(const QString &service)
+{
+    requestLeave([this, service] {
+        m_connectorCards.focus(service);
+        setSettingsSection(service == QLatin1String("onepassword") ? QStringLiteral("credentials") : QStringLiteral("sources"));
+        selectAgent({});
+        setSection(QStringLiteral("settings"));
+    });
+}
+
+/// Told only when something differs, so that a reload does not disturb an open page.
+void AppController::applySettings(const QJsonObject &stored)
+{
+    if (stored == m_settings.received) return;
+    m_settings = Settings::fromJson(stored);
+    Q_EMIT settingsChanged();
+}
+
+void AppController::saveSettings(const QVariantMap &patch, const QJSValue &callback)
+{
+    const QJsonObject base = m_settings.toJson();
+    QJsonObject wanted = base;
+    const QJsonObject edited = QJsonObject::fromVariantMap(patch);
+    for (auto it = edited.begin(); it != edited.end(); ++it) wanted.insert(it.key(), it.value());
+    QJSValue cb = callback;
+    auto report = [cb](bool ok, const QString &message) mutable { if (cb.isCallable()) cb.call({ok, message}); };
+    callRpc(QLatin1String(method::SettingsGet), {}, [this, base, wanted, report](const RpcResult &stored) mutable {
+        if (!stored.ok) { report(false, stored.errorMessage); return; }
+        const QJsonObject fresh = stored.result.toObject();
+        // The whole object with the changes on top: an older Core may store what it is sent as all of the settings.
+        const QJsonObject merged = sy::connectors::rebased(wanted, base, fresh);
+        if (merged == fresh) {
+            applySettings(fresh);
+            report(true, {});
             return;
         }
-        setLoadError(QStringLiteral("connectors"), {});
-        m_connectorsSupported = true;
-        m_connectors.clear();
-        for (const auto &x : r.result.toArray())
-            m_connectors << QVariantMap{{"name", x.toObject().value("name").toString()}, {"configured", x.toObject().value("is_set").toBool()}};
-        Q_EMIT configChanged();
+        callRpc(QLatin1String(method::SettingsSave), {{"settings", merged}}, [report](const RpcResult &r) mutable { report(r.ok, r.errorMessage); });
     });
+}
+
+QVariantMap AppController::rebasedSettings(const QVariantMap &draft, const QVariantMap &old, const QVariantMap &newer) const
+{
+    return sy::connectors::rebased(QJsonObject::fromVariantMap(draft), QJsonObject::fromVariantMap(old), QJsonObject::fromVariantMap(newer)).toVariantMap();
 }
 
 void AppController::refreshInbox(const QJSValue &callback)
@@ -285,6 +343,7 @@ void AppController::dropAgent(const QString &id)
         selectAgent(next);
     }
     m_agents.remove(id);
+    m_questions.forget(id);
     emitCounts();
     Q_EMIT agentRemoved(id);
 }
@@ -328,8 +387,13 @@ void AppController::onEvent(const Event &event)
         m_hosts.upsert(event.host);
         Q_EMIT configChanged();
         break;
+    case Event::Type::ConnectorsChanged:
+        refreshConnectors();
+        loadSettings(); // a connect or a disconnect changes them
+        break;
     case Event::Type::Notice:
-        Q_EMIT notify(toWire(event.noticeKind), event.title, event.body, event.sessionId);
+        Q_EMIT notify(toWire(event.noticeKind), event.title, event.body, event.sessionId,
+                      event.noticeKind == NoticeKind::ConnectorRefused ? m_connectorCards.noticeService(event.connector, event.title) : QString());
         break;
     }
 }
@@ -375,8 +439,7 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
     } else if (method == QLatin1String(method::InboxRefresh) || method == QLatin1String(method::InboxDismissMany)) {
         refreshInbox();
     } else if (method == QLatin1String(method::SettingsSave)) {
-        m_settings = Settings::fromJson(result.toObject());
-        Q_EMIT settingsChanged();
+        applySettings(result.toObject());
         if (m_programsState != QLatin1String("idle") && m_programsState != QLatin1String("unsupported")) refreshPrograms();
     } else if (method == QLatin1String(method::CredentialsSave) || method == QLatin1String(method::CredentialsDelete)) {
         load(method::CredentialsList, "credentials", {}, [this](const QJsonValue &v) {
@@ -391,8 +454,6 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
             m_hosts.setAll(list);
             Q_EMIT configChanged();
         });
-    } else if (method == QLatin1String(method::ConnectorsSetToken)) {
-        refreshConnectors();
     } else if (method == QLatin1String(method::UpdatesStatus) || method == QLatin1String(method::UpdatesCheck)
                || method == QLatin1String(method::UpdatesInstall)) {
         if (method == QLatin1String(method::UpdatesInstall)) m_installRequested = true;
@@ -500,6 +561,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["stateLabel"] = stateLabel(s.state);
     m["group"] = stateGroup(s.state);
     m["waitingReason"] = s.waitingReason ? toWire(*s.waitingReason) : QString();
+    m["waitingShortWords"] = s.state == SessionState::WaitingOnMe ? waitingShortWords(s) : QString();
     m["terminal"] = toWire(s.terminal);
     m["interruptedWhileWorking"] = s.interruption && s.interruption->wasWorking;
     m["lastMessage"] = s.lastMessage;

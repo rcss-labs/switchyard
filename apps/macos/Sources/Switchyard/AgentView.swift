@@ -7,6 +7,7 @@ struct AgentView: View {
     @Environment(AppStore.self) private var store
     @Environment(AppModel.self) private var model
     let session: Session
+    @State private var rest = KeyboardRest()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -19,20 +20,32 @@ struct AgentView: View {
             }
             // Its text is read in full before the page below gets its share of a small window.
             BannerRow(session: session).layoutPriority(1)
-            Divider()
+            // The dropdown hangs from the bar as one piece: no line between them, and the same height as the line,
+            // so that the terminal keeps its size.
+            Divider().opacity(store.questionOpen ? 0 : 1)
+                .background { if store.questionOpen { Brand.askFill.overlay(alignment: .leading) { Rectangle().fill(Brand.signalOrange).frame(width: 3) } } }
             HStack(spacing: 0) {
                 DirectTerminalPane(session: session, panel: store.panel)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background { PanelEvents(store: store) }
+                    .background { PanelEvents(store: store, rest: rest) }
                     .overlay { AgentPanelOverlay(session: session) }
+                    .overlay { QuestionOverlay(session: session) }
                 AgentPanelStrip()
             }
         }
         .navigationTitle(session.name)
         // However the panel was closed, typing goes to the agent again.
         .onChange(of: store.panel) { _, panel in
-            guard panel == nil, let terminal = model.terminals.existing(session.id)?.view else { return }
+            guard panel == nil, !store.questionOpen, let terminal = model.terminals.existing(session.id)?.view else { return }
             terminal.window?.makeFirstResponder(terminal)
+        }
+        // The same when the owner closed the dropdown, unless the keyboard was taken elsewhere. Closed by itself,
+        // the keyboard goes where typing does nothing.
+        .onChange(of: store.questionOpen) { _, open in
+            guard !open, store.panel == nil, store.questions.keyboardInDropdown, let terminal = model.terminals.existing(session.id)?.view else { return }
+            store.questions.keyboardInDropdown = false
+            let target = store.questions.closedByItself == session.id ? rest.view ?? terminal : terminal
+            DispatchQueue.main.async { terminal.window?.makeFirstResponder(target) }
         }
     }
 }
@@ -100,9 +113,11 @@ private struct BannerRow: View {
         if session.waitingReason == .interrupted, !DirectPaneState.bannerOffersContinue(session, pane: pane) {
             // The terminal area says it itself, with the same button.
             EmptyView()
+        } else if session.state == .waitingOnMe, store.questions.supported, let ask = store.ask(for: session.id) {
+            QuestionBar(ask: ask)
         } else if session.state == .waitingOnMe {
             row(tint: Brand.signalOrange, icon: "questionmark.bubble.fill") {
-                Text(session.waitingReason?.label ?? "Waiting for you").fontWeight(.semibold)
+                Text(verbatim: AgentAsk.words(for: session)).fontWeight(.semibold)
                 Text(session.waitingReason == .terminal ? DirectWording.answerInTerminal(session.agent.label)
                      : session.waitingReason == .interrupted ? DirectWording.interrupted : "Answer in the terminal.")
                     .foregroundStyle(.secondary).lineLimit(2).fixedSize(horizontal: false, vertical: true)

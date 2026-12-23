@@ -19,8 +19,8 @@ pub fn state_label(state: SessionState) -> &'static str {
 
 pub fn waiting_reason_label(reason: WaitingReason) -> &'static str {
     match reason {
-        WaitingReason::Question => "Has a question",
-        WaitingReason::Terminal => "Asking in the terminal",
+        WaitingReason::Question => "Finished, your turn",
+        WaitingReason::Terminal => "Asks something in its terminal",
         WaitingReason::Interrupted => "Stopped in the middle of its work",
     }
 }
@@ -771,8 +771,8 @@ mod tests {
     #[test]
     fn the_words_of_a_waiting_agent_are_the_same_as_in_the_mac_app() {
         for (reason, mac) in [
-            (WaitingReason::Question, "Has a question"),
-            (WaitingReason::Terminal, "Asking in the terminal"),
+            (WaitingReason::Question, "Finished, your turn"),
+            (WaitingReason::Terminal, "Asks something in its terminal"),
             (
                 WaitingReason::Interrupted,
                 "Stopped in the middle of its work",

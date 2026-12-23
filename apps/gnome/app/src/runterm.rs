@@ -286,6 +286,8 @@ echo THE-LAST-LINE
         crate::panel_tests::a_panel_lies_over_the_terminal_which_never_changes_size();
         crate::panel_tests::the_agent_page_without_a_tab_row();
         crate::panel_tests::the_workers_panel();
+        crate::question_tests::the_orange_bar_and_its_dropdown();
+        crate::connectors_tests::the_connector_screens();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

@@ -55,6 +55,11 @@ impl Handler for FakeCore {
             .push((method.into(), params.clone()));
         match method {
             "hook.event" => Ok(json!({"heard": true})),
+            "hook.answer" => {
+                switchyard_runner::caller::gone().await;
+                self.log.lock().unwrap().push("core:gave up".into());
+                Ok(json!({}))
+            }
             "runs.started" => Ok(json!({})),
             "runs.exited" => {
                 self.log.lock().unwrap().push(format!(
@@ -185,6 +190,53 @@ async fn agent_hook_calls_are_relayed_to_core() {
     assert_eq!(err.code, error_code::NOT_FOUND);
 }
 
+/// Waits until Core's held call has seen that nobody waits for it.
+async fn core_gives_up(f: &Fixture) {
+    let gave_up = async {
+        while !f
+            .core
+            .log
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l == "core:gave up")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    };
+    tokio::time::timeout(T, gave_up)
+        .await
+        .expect("Core still holds the call");
+}
+
+#[tokio::test]
+async fn core_stops_holding_an_answer_when_the_agents_hook_goes_away() {
+    let f = start_runner();
+    let mut link = link_to(
+        &f,
+        Arc::new(UnixConnector {
+            path: f.dir.path().join("control.sock"),
+        }),
+    );
+    connected(&mut link).await;
+    let stream = UnixStream::connect(f.dir.path().join("agent.sock"))
+        .await
+        .unwrap();
+    let (r, w) = stream.into_split();
+    let hook = Peer::start(r, w, Arc::new(switchyard_runner::peer::NoIncoming), None);
+    let held = tokio::spawn({
+        let hook = hook.clone();
+        async move { hook.call("hook.answer", json!({}), T).await }
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(f.core.log.lock().unwrap().is_empty());
+    // The hook is killed: its end of the socket closes.
+    held.abort();
+    let _ = held.await;
+    drop(hook);
+    core_gives_up(&f).await;
+}
+
 #[tokio::test]
 async fn the_agents_socket_has_no_other_methods() {
     let f = start_runner();
@@ -195,7 +247,13 @@ async fn the_agents_socket_has_no_other_methods() {
         }),
     );
     connected(&mut link).await;
-    for method in ["sessions.list", "hook.check", "hosts.add", "runner.exec"] {
+    for method in [
+        "sessions.list",
+        "sessions.answer",
+        "hook.check",
+        "hosts.add",
+        "runner.exec",
+    ] {
         let err = agent_call(f.dir.path(), method, json!({}))
             .await
             .unwrap_err();

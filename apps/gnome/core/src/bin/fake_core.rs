@@ -1,8 +1,9 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--empty]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty]
 
 use app_core::testing::{
-    sample_data, sample_suggestion, FakeCore, FakeData, FakeDocker, FakeSuggest, Insight,
+    enable_questions, sample_data, sample_suggestion, FakeCore, FakeData, FakeDocker, FakeSuggest,
+    Insight,
 };
 use std::path::PathBuf;
 use switchyard_proto::{
@@ -20,10 +21,77 @@ fn offered() -> AvailableUpdate {
     }
 }
 
+/// The states of the connector cards that the pictures show, the same as the Mac's.
+fn connectors(data: &mut FakeData, set: &str) {
+    use switchyard_proto::{ConnectorState, ConnectorState::*, ConnectorStatus, SourceKind};
+    let entry = |name: &str, state: ConnectorState| {
+        let (account, place) = match name {
+            "jira" => ("Sam Example", "acme.atlassian.net"),
+            "github" => ("sam-example", "github.com"),
+            "slack" => ("sam", "Acme workspace"),
+            _ => ("service account", "3 vaults"),
+        };
+        ConnectorStatus {
+            name: name.into(),
+            is_set: state != NotSet,
+            state,
+            account: matches!(state, Connected | Incomplete).then(|| account.into()),
+            place: (state == Connected).then(|| place.into()),
+            worked_at: (state == Unreachable)
+                .then(|| chrono::Utc::now() - chrono::Duration::minutes(90)),
+            ..ConnectorStatus::default()
+        }
+    };
+    let (mut jira, mut github, mut slack, mut one) = (
+        entry("jira", Connected),
+        entry("github", Connected),
+        entry("slack", Connected),
+        entry("onepassword", Connected),
+    );
+    match set {
+        "mixed" => {
+            github = entry("github", NotSet);
+            slack = entry("slack", Unreachable);
+        }
+        "bad" => {
+            jira = entry("jira", Refused);
+            jira.problem = Some("Jira no longer accepts this email and token.".into());
+            github = entry("github", Unchecked);
+            slack = entry("slack", Incomplete);
+            slack.missing = vec!["search:read".into(), "todos:read".into()];
+        }
+        "no-onepassword" => one = entry("onepassword", NotSet),
+        "form" => {
+            jira = entry("jira", NotSet);
+            slack = entry("slack", NotSet);
+            data.settings.jira_base_url = String::new();
+            data.settings.jira_email = String::new();
+        }
+        "replace" => {
+            github = entry("github", Refused);
+            github.problem = Some("GitHub no longer accepts this token.".into());
+        }
+        "problems" => {
+            jira.problem = Some("The value 'ABX' does not exist for the field 'project'.".into());
+            github = entry("github", Refused);
+            github.problem = Some("GitHub no longer accepts this token.".into());
+            slack = entry("slack", Incomplete);
+            slack.missing = vec!["todos:read".into()];
+        }
+        _ => {}
+    }
+    if set != "form" {
+        data.settings.jira_base_url = "https://acme.atlassian.net".into();
+        data.settings.jira_email = "sam@acme.example".into();
+    }
+    data.connectors = Some(vec![jira, github, slack, one]);
+    data.settings.enabled_sources = vec![SourceKind::Jira, SourceKind::Github, SourceKind::Slack];
+}
+
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -52,6 +120,22 @@ fn main() {
     if flags.iter().any(|f| f == "--old-core") {
         // A Core without the direct terminal: the app can only tell the owner to update it.
         data.direct_terminal = false;
+    }
+    let value_of = |flag: &str| {
+        let at = flags.iter().position(|f| f == flag)?;
+        flags.get(at + 1).map(String::as_str)
+    };
+    if let Some(set) = value_of("--connectors") {
+        connectors(&mut data, set);
+    }
+    if let Some(ms) = value_of("--connect-delay").and_then(|v| v.parse().ok()) {
+        data.connect_delay = std::time::Duration::from_millis(ms);
+    }
+    if flags.iter().any(|f| f == "--no-connect") {
+        data.connect_supported = false;
+    }
+    if flags.iter().any(|f| f == "--empty-inbox") {
+        data.inbox.clear();
     }
     if flags.iter().any(|f| f == "--no-connectors") {
         data.connectors = None;
@@ -108,6 +192,13 @@ fn main() {
         if let Some(method) = flags.get(pos + 1) {
             data.failing_after_first.push(method.clone());
         }
+    }
+    // One agent for each thing the orange dropdown can show.
+    if flags.iter().any(|f| f == "--questions") {
+        enable_questions(&mut data);
+    }
+    if flags.iter().any(|f| f == "--no-answers") {
+        data.answers_supported = false;
     }
     if flags.iter().any(|f| f == "--no-workers") {
         data.workers_supported = false;

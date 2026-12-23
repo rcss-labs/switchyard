@@ -32,6 +32,7 @@ pub trait Api: Send + Sync + 'static {
         Err(RpcError {
             code: error_code::METHOD_NOT_FOUND,
             message: format!("unknown method {}", call.method()),
+            data: None,
         })
     }
 

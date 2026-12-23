@@ -22,8 +22,9 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 
 # Built first and one after the other; then the tests, which mostly wait, run at the same time.
 cargo test --no-run -p switchyard-store -p switchyard-secrets
-cargo test --no-run -p switchyard-core --test launch --test engine --test direct
-cargo test --no-run -p yard --test cli --test run
+cargo test --no-run -p switchyard-core --test launch --test engine --test direct --test questions --test connectors
+cargo test --no-run -p switchyard-intake --test check
+cargo test --no-run -p yard --test cli --test run --test hook
 
 logs="$(mktemp -d)"
 trap 'rm -rf "$logs"' EXIT
@@ -49,6 +50,9 @@ named() {
 # The database, the secrets, and what an agent is started with.
 start store-and-secrets cargo test -p switchyard-store -p switchyard-secrets
 start launch cargo test -p switchyard-core --test launch
+# What an agent asks, and that only the owner's click answers it.
+start questions cargo test -p switchyard-core --test questions
+start hook cargo test -p yard --test hook
 
 start engine named switchyard-core engine \
     connector_tokens_are_stored_but_never_returned \
@@ -58,6 +62,18 @@ start engine named switchyard-core engine \
     an_agent_whose_terminal_dies_is_resumed_with_the_same_conversation \
     restart_resumes_lost_agents_and_fails_interrupted_preparations \
     a_lost_conversation_is_never_silently_replaced_by_a_fresh_agent
+
+# Connecting a service: nothing half saved, no token told or carried elsewhere.
+start connectors named switchyard-core connectors \
+    connect_checks_the_login_then_saves_token_site_and_email_together \
+    a_refused_login_changes_nothing \
+    a_connection_that_closes_during_the_check_saves_nothing \
+    a_token_that_cannot_be_stored_leaves_everything_as_it_was \
+    a_poll_with_the_old_token_does_not_mark_the_new_one_as_refused \
+    no_token_is_in_an_answer_an_event_or_a_file_of_core
+
+start check named switchyard-intake check \
+    a_redirect_to_another_host_is_not_followed
 
 start direct named switchyard-core direct \
     second_claim_conflicts_and_take_over_stops_the_first \
@@ -71,6 +87,7 @@ start direct named switchyard-core direct \
 
 start cli named yard cli \
     hook_event_never_fails_the_agent \
+    a_waiting_hook_prints_nothing_unless_it_is_given_an_answer \
     creds_aws_failures_leave_stdout_empty_and_stderr_free_of_secrets \
     connector_set_reads_the_token_from_stdin_and_never_from_argv
 

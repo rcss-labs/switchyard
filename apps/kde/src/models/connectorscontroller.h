@@ -1,0 +1,156 @@
+// The connector cards, the one form of all services, the JQL test and the Inbox rows, as plain properties for QML.
+// The words and rules are in connectors.h. docs/superpowers/specs/2026-12-23-connectors-design.md.
+#pragma once
+#include <QJsonObject>
+#include <QSet>
+#include <QVariantList>
+#include <memory>
+
+#include "connectors.h"
+#include "insightcontrollers.h"
+
+namespace sy {
+
+class OneShotCall;
+
+class ConnectorsController : public QObject {
+    Q_OBJECT
+    /// False when Core has no connectors.* at all.
+    Q_PROPERTY(bool supported READ supported NOTIFY changed)
+    /// {service: {title, loaded, shape, words, note, configured, checking, actions: [{id, title, name}]}}
+    Q_PROPERTY(QVariantMap cards READ cards NOTIFY changed)
+    /// [{service, line, button}]
+    Q_PROPERTY(QVariantList problems READ problems NOTIFY changed)
+    /// Whether Jira's query can be tested: a Core that knows states, and a saved token.
+    Q_PROPERTY(bool testable READ testable NOTIFY changed)
+    /// The card the owner was sent to from the Inbox or a notification.
+    Q_PROPERTY(QString focused READ focused NOTIFY focusedChanged)
+
+    // The form: "" is closed.
+    Q_PROPERTY(QString formService READ formService NOTIFY formChanged)
+    Q_PROPERTY(QString formTitle READ formTitle NOTIFY formChanged)
+    Q_PROPERTY(QStringList formFields READ formFields NOTIFY formChanged)
+    Q_PROPERTY(QString submitTitle READ submitTitle NOTIFY formChanged)
+    Q_PROPERTY(QString tokenHint READ tokenHint NOTIFY formChanged)
+    Q_PROPERTY(QString tokenPageTitle READ tokenPageTitle NOTIFY formChanged)
+    Q_PROPERTY(QString permissions READ permissions NOTIFY formChanged)
+    Q_PROPERTY(QString site READ site WRITE setSite NOTIFY formChanged)
+    Q_PROPERTY(QString email READ email WRITE setEmail NOTIFY formChanged)
+    Q_PROPERTY(QString token READ token WRITE setToken NOTIFY formChanged)
+    Q_PROPERTY(bool checking READ checking NOTIFY formChanged)
+    Q_PROPERTY(QString failedField READ failedField NOTIFY formChanged)
+    Q_PROPERTY(QString failure READ failure NOTIFY formChanged)
+    Q_PROPERTY(bool offersUnchecked READ offersUnchecked NOTIFY formChanged)
+    Q_PROPERTY(bool canSubmit READ canSubmit NOTIFY formChanged)
+
+    Q_PROPERTY(bool testing READ testing NOTIFY queryChanged)
+    Q_PROPERTY(QString testCount READ testCount NOTIFY queryChanged)
+    Q_PROPERTY(QString testError READ testError NOTIFY queryChanged)
+
+public:
+    /// `socketPath` is where connectors.connect opens a connection of its own.
+    ConnectorsController(RpcFunction rpc, std::function<QString()> socketPath, QObject *parent = nullptr);
+    ~ConnectorsController() override;
+
+    bool supported() const { return m_supported; }
+    QVariantMap cards() const;
+    QVariantList problems() const;
+    bool testable() const;
+    QString focused() const { return m_focused; }
+    const connectors::Status *status(const QString &service) const;
+
+    QString formService() const { return m_form.service; }
+    QString formTitle() const;
+    QStringList formFields() const;
+    QString submitTitle() const;
+    QString tokenHint() const;
+    QString tokenPageTitle() const;
+    QString permissions() const;
+    QString site() const { return m_form.site; }
+    QString email() const { return m_form.email; }
+    QString token() const { return m_form.token; }
+    void setSite(const QString &text);
+    void setEmail(const QString &text);
+    void setToken(const QString &text);
+    bool checking() const { return m_checking; }
+    QString failedField() const { return m_failedField; }
+    QString failure() const { return m_failure; }
+    bool offersUnchecked() const;
+    bool canSubmit() const;
+
+    bool testing() const { return m_testing; }
+    QString testCount() const { return m_testCount; }
+    QString testError() const { return m_testError; }
+
+    /// The stored settings: what the Jira form starts with, and which sources are on.
+    void setSettings(const QJsonObject &settings);
+    void setCheckTimeout(int ms) { m_timeout = ms; }
+
+    Q_INVOKABLE void refresh();
+    Q_INVOKABLE void open(const QString &service);
+    /// Cancel: a running check ends with its connection and saves nothing; everything typed is wiped.
+    Q_INVOKABLE void close();
+    Q_INVOKABLE void submit(bool unchecked = false);
+    /// The Site field was left: what was typed becomes a host name.
+    Q_INVOKABLE void leaveSite();
+    /// The field that gets the keyboard when the form opens.
+    Q_INVOKABLE QString firstEmptyField() const;
+    Q_INVOKABLE void openTokenPage();
+    Q_INVOKABLE void check(const QString &service);
+    Q_INVOKABLE void disconnectService(const QString &service);
+    Q_INVOKABLE QString disconnectMessage(const QString &service) const;
+    Q_INVOKABLE void testQuery(const QString &jql);
+    Q_INVOKABLE void queryEdited();
+    Q_INVOKABLE QString jqlOrDefault(const QString &jql) const { return connectors::jqlOrDefault(jql); }
+    Q_INVOKABLE void focus(const QString &service);
+    /// The service a connector_refused notice is about: its `connector`, else the one its title names.
+    QString noticeService(const QString &connector, const QString &title) const;
+
+signals:
+    void changed();
+    void focusedChanged();
+    void formChanged();
+    /// Core refused `field`: it gets the keyboard, its text selected.
+    void refused(const QString &field);
+    void queryChanged();
+    /// Core changed settings (a connect, a disconnect): read them again.
+    void settingsStale();
+    void loadFailed(const QString &message); // empty: the list loaded
+    void failed(const QString &message);
+    void openLink(const QString &url);
+
+private:
+    struct Form {
+        QString service, mode, site, email, token;
+        bool savedToken = false, checks = true;
+    };
+    void apply(const QJsonObject &entry);
+    void finished(const RpcResult &result);
+    void connectOnOlderCore(const QJsonObject &params, const RpcResult &missing);
+    bool keepsSavedToken() const { return m_form.mode == QLatin1String("edit") && m_form.savedToken; }
+    void edited();
+
+    RpcFunction m_rpc;
+    std::function<QString()> m_socketPath;
+    QList<connectors::Status> m_statuses;
+    bool m_supported = true;
+    QSet<QString> m_checkingCards;
+    QString m_focused;
+    QJsonObject m_settings;
+    /// Numbers the questions and answers about the list: an older answer does not overwrite a newer one.
+    quint64 m_asked = 0, m_at = 0;
+
+    Form m_form;
+    quint64 m_formNumber = 0; // one opening of the form
+    bool m_checking = false;
+    QString m_failedField, m_failure;
+    bool m_unreachable = false;
+    std::unique_ptr<OneShotCall> m_sending;
+    int m_timeout = 30000;
+
+    quint64 m_testNumber = 0;
+    bool m_testing = false;
+    QString m_testCount, m_testError;
+};
+
+} // namespace sy

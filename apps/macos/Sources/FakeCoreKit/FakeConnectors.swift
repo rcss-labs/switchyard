@@ -1,0 +1,134 @@
+import Foundation
+import SwitchyardKit
+
+/// The connectors of the fake Core (docs/superpowers/specs/2026-12-23-connectors-design.md, "Contract"), with made-up
+/// names only. What it answers depends on words in what is sent:
+/// a token with `bad` is refused, `offline` cannot be reached, `limited` lacks permissions; a site with `nosuch`
+/// does not exist; a query with `nonsense` or `===` is wrong.
+extension FakeCoreState {
+    /// A connector as Core would list it in this state.
+    public static func entry(_ name: String, _ state: ConnectorState) -> ConnectorStatus {
+        let service = ConnectorService(rawValue: name) ?? .jira
+        let worked = Date().addingTimeInterval(-2 * 3600)
+        var e = ConnectorStatus(name: name, configured: state != .notSet, state: state, checkedAt: Date())
+        let who: (account: String?, place: String)
+        switch service {
+        case .jira: who = ("Sam Example", "acme.atlassian.net")
+        case .github: who = ("sam-example", "github.com")
+        case .slack: who = ("sam", "Acme workspace")
+        case .onepassword: who = ("service account", "3 vaults")
+        }
+        switch state {
+        case .notSet, .unchecked: e.checkedAt = nil
+        case .connected: e.account = who.account; e.place = who.place; e.workedAt = Date()
+        case .refused: e.problem = service == .jira ? "Jira no longer accepts this email and token." : "\(service.title) no longer accepts this token."
+        case .incomplete:
+            e.account = who.account; e.place = who.place; e.workedAt = worked
+            e.missing = service == .slack ? ["search:read", "todos:read"] : service == .github ? ["repo"] : ["read:jira-work"]
+        case .unreachable: e.problem = "\(service.title) cannot be reached."; e.workedAt = worked
+        }
+        return e
+    }
+
+    public func setConnector(_ name: String, _ state: ConnectorState) { setConnector(Self.entry(name, state)) }
+
+    public func setConnector(_ entry: ConnectorStatus) {
+        lock.withLock { if let i = connectors.firstIndex(where: { $0.name == entry.name }) { connectors[i] = entry } else { connectors.append(entry) } }
+    }
+
+    public func setSettings(_ new: CoreSettings) { lock.withLock { settings = new } }
+
+    public func setJira(site: String, email: String) {
+        lock.withLock { settings.jiraBaseUrl = site; settings.jiraEmail = email }
+    }
+
+    /// The next `connectors.list` answers late, with `answering`: what an older request would bring.
+    public func delayNextList(_ delay: Duration, answering: JSONValue) {
+        lock.withLock { nextList = (delay, answering) }
+    }
+
+    private func changed() { if !silentConnectors { emit?(.connectorsChanged) } }
+
+    func handleConnectors(method: String, params: JSONValue) throws -> JSONValue {
+        func str(_ k: String) throws -> String {
+            guard let v = params[k]?.stringValue else { throw RPCFailure(-32602, "missing \(k)") }
+            return v
+        }
+        func refused(_ field: String, _ message: String) -> RPCFailure {
+            RPCFailure(CoreError.refusedCode, message, data: ["field": .string(field), "reason": .string(message)])
+        }
+        let older = ["connectors.list", "connectors.set_token"]
+        guard connectorsEnabled, connectEnabled || older.contains(method) else { throw RPCFailure(-32601, "method not found: \(method)") }
+
+        if method == "connectors.list" {
+            if let stale = lock.withLock({ () -> JSONValue? in defer { staleList = nil }; return staleList }) { return stale }
+            var list = lock.withLock { connectors }
+            // An older Core says only whether a token is there.
+            if !connectEnabled { list = list.map { ConnectorStatus(name: $0.name, configured: $0.configured) } }
+            return try JSONValue(encoding: list)
+        }
+        if method == "connectors.test_query" {
+            let jql = try str("jql")
+            if jql.contains("nonsense") || jql.contains("===") { throw refused("jql", "Error in the JQL query: expecting an operator but got '='.") }
+            if jql.contains("offline") { throw RPCFailure(CoreError.unreachableCode, "Jira cannot be reached.") }
+            return ["count": 23]
+        }
+
+        let name = try str("name")
+        guard let service = ConnectorService(rawValue: name), let current = lock.withLock({ connectors.first { $0.name == name } }) else {
+            throw RPCFailure(CoreError.notFoundCode, "no such connector")
+        }
+        func store(_ entry: ConnectorStatus) throws -> JSONValue {
+            setConnector(entry)
+            changed()
+            return try JSONValue(encoding: entry)
+        }
+        func turn(_ on: Bool) {
+            guard let source = service.source else { return }
+            lock.withLock {
+                settings.enabledSources.removeAll { $0 == source }
+                if on { settings.enabledSources.append(source) }
+            }
+        }
+
+        switch method {
+        case "connectors.set_token":
+            guard !(try str("token")).isEmpty else { throw RPCFailure(-32602, "empty token") }
+            var entry = Self.entry(name, .unchecked)
+            entry.workedAt = current.workedAt
+            _ = try store(entry)
+            return [:]
+        case "connectors.connect":
+            let token = params["token"]?.stringValue ?? ""
+            let site = params["site"]?.stringValue ?? ""
+            let unchecked = params["unchecked"] == .bool(true)
+            if token.isEmpty, !current.configured { throw refused("token", "Enter a token.") }
+            if !unchecked {
+                if site.contains("nosuch") { throw refused("site", "There is no Jira site at \(site).") }
+                if token.contains("bad") {
+                    let why = service == .jira
+                        ? "Jira did not accept this email and token. A token made \"with scopes\" does not work here."
+                        : service == .slack && token.hasPrefix("xoxb") ? "This is a bot token. Copy the User OAuth Token."
+                        : "\(service.title) did not accept this token."
+                    throw refused("token", why)
+                }
+                if token.contains("offline") || site.contains("offline") { throw RPCFailure(CoreError.unreachableCode, "\(service.title) cannot be reached: the connection timed out.") }
+            }
+            var entry = Self.entry(name, unchecked ? .unchecked : token.contains("limited") ? .incomplete : .connected)
+            if service == .jira {
+                if !site.isEmpty { setJira(site: "https://\(site)", email: params["email"]?.stringValue ?? "") }
+                if entry.place != nil, !site.isEmpty { entry.place = site }
+            }
+            turn(true)
+            return try store(entry)
+        case "connectors.check":
+            var entry = current.state == .refused || current.state == .incomplete ? current : Self.entry(name, current.configured ? .connected : .notSet)
+            entry.checkedAt = Date()
+            return try store(entry)
+        case "connectors.disconnect":
+            turn(false)
+            return try store(Self.entry(name, .notSet))
+        default: throw RPCFailure(-32601, "method not found: \(method)")
+        }
+    }
+}

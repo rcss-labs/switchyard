@@ -3,6 +3,7 @@
 //! Both ends can send requests and answer them, which lets a single SSH channel carry
 //! Core -> Runner operations and Runner -> Core hook and credential calls.
 
+use crate::caller;
 use crate::wire::{self, Line, MAX_LINE_BYTES};
 use async_trait::async_trait;
 use serde_json::{json, Value};
@@ -16,6 +17,12 @@ use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 
 pub const INVALID_REQUEST: i64 = -32600;
 const MAX_IN_FLIGHT: usize = 32;
+/// Calls that are answered when the owner does something: they wait apart, so that they never
+/// hold up the reading of the stream.
+const HELD_METHODS: &[&str] = &["hook.answer"];
+const MAX_HELD: usize = 256;
+/// The notification that a held call is not waited for any more.
+const CANCEL: &str = "cancel";
 const OUTBOUND_QUEUE: usize = 256;
 
 #[async_trait]
@@ -40,20 +47,37 @@ pub fn rpc_error(code: i64, message: impl Into<String>) -> RpcError {
     RpcError {
         code,
         message: message.into(),
+        data: None,
     }
 }
 
 type Pending = Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, RpcError>>>>>;
 
-/// A call without its answer; when the caller stops waiting, the answer is dropped.
+/// The held calls being served, by id: dropping one tells it that its caller is gone.
+type Callers = Arc<Mutex<HashMap<u64, watch::Sender<()>>>>;
+
+/// A call without its answer; when the caller stops waiting, the answer is dropped, and the other
+/// side is told to stop holding it.
 struct Unanswered<'a> {
     pending: &'a Pending,
     id: u64,
+    held: Option<&'a mpsc::Sender<String>>,
 }
 
 impl Drop for Unanswered<'_> {
     fn drop(&mut self) {
-        self.pending.lock().unwrap().remove(&self.id);
+        let unanswered = self.pending.lock().unwrap().remove(&self.id).is_some();
+        let Some(out) = self.held.filter(|_| unanswered) else {
+            return;
+        };
+        let cancel =
+            wire::encode(&json!({"jsonrpc": "2.0", "method": CANCEL, "params": {"id": self.id}}));
+        if let Err(mpsc::error::TrySendError::Full(cancel)) = out.try_send(cancel) {
+            if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+                let out = out.clone();
+                runtime.spawn(async move { out.send(cancel).await });
+            }
+        }
     }
 }
 
@@ -62,12 +86,14 @@ struct Inner {
     pending: Pending,
     next_id: AtomicU64,
     closed: watch::Receiver<bool>,
+    callers: Callers,
     tasks: Vec<tokio::task::JoinHandle<()>>,
     _guard: Option<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Drop for Inner {
     fn drop(&mut self) {
+        self.callers.lock().unwrap().clear();
         for task in &self.tasks {
             task.abort();
         }
@@ -154,6 +180,8 @@ impl Peer {
             let _ = writer_closed.send(true);
         });
 
+        let callers = Callers::default();
+        let reader_callers = callers.clone();
         let reader_pending = pending.clone();
         let reader_out = out_tx.clone();
         let reader_task = tokio::spawn(async move {
@@ -161,6 +189,7 @@ impl Peer {
             let _ = ready.await;
             let mut reader = BufReader::new(reader);
             let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+            let held = Arc::new(Semaphore::new(MAX_HELD));
             loop {
                 match wire::read_line_limited(&mut reader, MAX_LINE_BYTES).await {
                     Ok(Line::Data(bytes)) => {
@@ -170,7 +199,16 @@ impl Peer {
                                 .await;
                             continue;
                         };
-                        route(value, &reader_pending, &reader_out, &handler, &permits).await;
+                        route(
+                            value,
+                            &reader_pending,
+                            &reader_out,
+                            &handler,
+                            &permits,
+                            &held,
+                            &reader_callers,
+                        )
+                        .await;
                     }
                     Ok(Line::TooLong) => {
                         let _ = reader_out
@@ -181,6 +219,7 @@ impl Peer {
                     Ok(Line::Eof) | Err(_) => break,
                 }
             }
+            reader_callers.lock().unwrap().clear();
             fail_all(&reader_pending, "link closed");
             let _ = closed_tx.send(true);
         });
@@ -190,6 +229,7 @@ impl Peer {
             pending,
             next_id: AtomicU64::new(1),
             closed: closed_rx,
+            callers,
             tasks: vec![writer_task, reader_task],
             _guard: guard,
         }
@@ -197,6 +237,12 @@ impl Peer {
 
     pub fn downgrade(&self) -> WeakPeer {
         WeakPeer(Arc::downgrade(&self.inner))
+    }
+
+    /// Tells every held call of the other side that nobody waits for it, for a link that is
+    /// given up although its stream has not ended.
+    pub fn give_up_held(&self) {
+        self.inner.callers.lock().unwrap().clear();
     }
 
     /// Sends a notification (no `id`, no answer). Fails when the stream is closed or its queue
@@ -244,6 +290,7 @@ impl Peer {
         let _unanswered = Unanswered {
             pending: &self.inner.pending,
             id,
+            held: HELD_METHODS.contains(&method).then_some(&self.inner.out),
         };
         let line =
             wire::encode(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
@@ -279,10 +326,18 @@ async fn route(
     out: &mpsc::Sender<String>,
     handler: &Arc<dyn Handler>,
     permits: &Arc<Semaphore>,
+    held: &Arc<Semaphore>,
+    callers: &Callers,
 ) {
     if value.get("method").is_some() {
         let id = value.get("id").and_then(Value::as_u64);
         let method = value.get("method").and_then(Value::as_str);
+        if id.is_none() && method == Some(CANCEL) {
+            if let Some(id) = value.pointer("/params/id").and_then(Value::as_u64) {
+                callers.lock().unwrap().remove(&id);
+            }
+            return;
+        }
         let (Some(id), Some(method)) = (id, method) else {
             // Notifications and malformed ids are ignored; only requests with u64 ids are
             // served.
@@ -295,13 +350,36 @@ async fn route(
         };
         let method = method.to_owned();
         let params = value.get("params").cloned().unwrap_or(Value::Null);
-        let Ok(permit) = permits.clone().acquire_owned().await else {
-            return;
+        let is_held = HELD_METHODS.contains(&method.as_str());
+        let permit = if is_held {
+            let Ok(permit) = held.clone().try_acquire_owned() else {
+                let busy = error_line(Some(id), error_code::INTERNAL, "too many calls wait");
+                let _ = out.send(busy).await;
+                return;
+            };
+            permit
+        } else {
+            let Ok(permit) = permits.clone().acquire_owned().await else {
+                return;
+            };
+            permit
         };
         let handler = handler.clone();
         let out = out.clone();
+        let caller = is_held.then(|| {
+            let (here, gone) = watch::channel(());
+            let mut callers = callers.lock().unwrap();
+            callers.retain(|_, here| !here.is_closed());
+            callers.insert(id, here);
+            gone
+        });
         tokio::spawn(async move {
-            let line = match handler.handle(&method, params).await {
+            let serve = handler.handle(&method, params);
+            let answer = match caller {
+                Some(gone) => caller::serve(gone, serve).await,
+                None => serve.await,
+            };
+            let line = match answer {
                 Ok(result) => wire::encode(&json!({"jsonrpc": "2.0", "id": id, "result": result})),
                 Err(e) => error_line(Some(id), e.code, &e.message),
             };
@@ -332,7 +410,7 @@ mod tests {
         async fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
             match method {
                 "echo" => Ok(params),
-                "slow" => {
+                "slow" | "hook.answer" => {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     Ok(Value::Null)
                 }
@@ -379,6 +457,61 @@ mod tests {
             .await
             .unwrap();
         assert!(a.is_closed());
+    }
+
+    #[tokio::test]
+    async fn calls_that_wait_for_the_owner_hold_nothing_else_up() {
+        let (a, _b) = pair();
+        for _ in 0..3 * MAX_IN_FLIGHT {
+            let a = a.clone();
+            tokio::spawn(async move {
+                a.call("hook.answer", Value::Null, Duration::from_secs(20))
+                    .await
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let echo = a.call("echo", json!(1), Duration::from_secs(5)).await;
+        assert_eq!(echo.unwrap(), json!(1));
+    }
+
+    /// Says when the caller of its held call is gone.
+    struct Holds(mpsc::UnboundedSender<()>);
+    #[async_trait]
+    impl Handler for Holds {
+        async fn handle(&self, _: &str, _: Value) -> Result<Value, RpcError> {
+            crate::caller::gone().await;
+            let _ = self.0.send(());
+            Ok(Value::Null)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_held_call_learns_that_its_caller_gave_up_or_left() {
+        let (a, b) = duplex(1 << 16);
+        let (ar, aw) = tokio::io::split(a);
+        let (br, bw) = tokio::io::split(b);
+        let (tx, mut gone) = mpsc::unbounded_channel();
+        let caller = Peer::start(ar, aw, Arc::new(NoIncoming), None);
+        let _serves = Peer::start(br, bw, Arc::new(Holds(tx)), None);
+        let limit = Duration::from_secs(5);
+        // It stops waiting, on a connection that stays.
+        let short = Duration::from_millis(100);
+        assert!(caller
+            .call("hook.answer", Value::Null, short)
+            .await
+            .is_err());
+        tokio::time::timeout(limit, gone.recv()).await.unwrap();
+        // Its connection closes.
+        let held = tokio::spawn({
+            let caller = caller.clone();
+            async move { caller.call("hook.answer", Value::Null, limit).await }
+        });
+        tokio::time::sleep(short).await;
+        assert!(gone.try_recv().is_err());
+        held.abort();
+        let _ = held.await;
+        drop(caller);
+        tokio::time::timeout(limit, gone.recv()).await.unwrap();
     }
 
     #[tokio::test]

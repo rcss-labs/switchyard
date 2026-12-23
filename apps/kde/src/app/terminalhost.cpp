@@ -4,7 +4,10 @@
 #include <KParts/ReadOnlyPart>
 #include <kde_terminal_interface.h>
 #include <KPluginMetaData>
+#include <QAccessible>
 #include <QCoreApplication>
+#include <QKeyEvent>
+#include <QScrollBar>
 #include <QEvent>
 #include <QLabel>
 #include <QRegularExpression>
@@ -64,6 +67,14 @@ void TerminalHost::showLastScreen(const QString &agentId)
 
 bool TerminalHost::eventFilter(QObject *watched, QEvent *event)
 {
+    // What the owner does in the terminal on screen. Text typed for them goes to the program, not through here.
+    if (event->type() == QEvent::KeyPress && !m_current.isEmpty() && watched == display(m_current)) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const bool plain = !(key->modifiers() & (Qt::ControlModifier | Qt::AltModifier | Qt::MetaModifier)) && !key->isAutoRepeat();
+        const int k = key->key();
+        if (plain && (k == Qt::Key_Return || k == Qt::Key_Enter || k == Qt::Key_Y || (k >= Qt::Key_0 && k <= Qt::Key_9)))
+            Q_EMIT ownerAnswerKey(m_current);
+    }
     // Konsole shows "Size: 96 x 40" for a moment after each resize. It is a label (in a box of its own) made by the
     // terminal's view; this window is not a terminal emulator, so it is hidden as it appears.
     if (event->type() == QEvent::Show) {
@@ -111,7 +122,7 @@ QString TerminalHost::ensureTerminal(const QString &agentId, const QStringList &
     addWidget(page);
     // Konsole expects argv[0] again as the first argument.
     terminal->startProgram(argv.first(), argv);
-    m_terminals.insert(agentId, {page, loaded.plugin, terminal->terminalProcessId(), false, argv});
+    m_terminals.insert(agentId, {page, loaded.plugin, terminal->terminalProcessId(), false, argv, {}, ++m_serial});
     if (m_current.isEmpty()) showTerminal(agentId);
     return {};
 }
@@ -179,4 +190,69 @@ bool TerminalHost::sendInput(const QString &agentId, const QString &text)
     if (!terminal) return false;
     terminal->sendInput(text);
     return true;
+}
+
+QWidget *TerminalHost::display(const QString &agentId) const
+{
+    const auto it = m_terminals.constFind(agentId);
+    if (it == m_terminals.constEnd() || it->exited || !it->part || !it->part->widget()) return nullptr;
+    const auto widgets = it->part->widget()->findChildren<QWidget *>();
+    for (QWidget *w : widgets)
+        if (qstrcmp(w->metaObject()->className(), "Konsole::TerminalDisplay") == 0) return w;
+    return nullptr;
+}
+
+QScrollBar *TerminalHost::scrollBar(const QString &agentId) const
+{
+    QWidget *view = display(agentId);
+    return view ? view->findChild<QScrollBar *>() : nullptr;
+}
+
+quint64 TerminalHost::typable(const QString &agentId) const
+{
+    const auto it = m_terminals.constFind(agentId);
+    return it != m_terminals.constEnd() && !it->exited && it->part && isProcessAlive(agentId) ? it->serial : 0;
+}
+
+namespace {
+/// The rows from `first` to before `end`, the scrollback counted; the screen begins at the scroll bar's maximum.
+QStringList readRows(QWidget *view, const QScrollBar *bar, int first, int end)
+{
+    // Konsole's view offers its text to screen readers, the scrollback included, by line and column.
+    auto *accessible = view ? QAccessible::queryAccessibleInterface(view) : nullptr;
+    auto *text = accessible ? accessible->textInterface() : nullptr;
+    if (!text || !bar || bar->pageStep() <= 0) return {};
+    const int columns = text->characterCount() / bar->pageStep();
+    if (columns <= 0) return {};
+    QStringList out;
+    const int count = std::min(end, bar->maximum() + bar->pageStep());
+    out.reserve(count - first);
+    for (int row = first; row < count; ++row) out << text->text(row * columns, (row + 1) * columns - 1);
+    return out;
+}
+}
+
+QStringList TerminalHost::rows(const QString &agentId) const
+{
+    return readRows(display(agentId), scrollBar(agentId), 0, INT_MAX);
+}
+
+QStringList TerminalHost::screen(const QString &agentId) const
+{
+    const QScrollBar *bar = scrollBar(agentId);
+    return bar ? readRows(display(agentId), bar, bar->maximum(), INT_MAX) : QStringList();
+}
+
+void TerminalHost::showAsked(const QString &agentId, const QString &needle)
+{
+    showTerminal(agentId);
+    QScrollBar *bar = scrollBar(agentId);
+    if (!bar) return;
+    // A dialog is at the bottom; a question in a message is where its words are, with a line above it.
+    std::optional<int> row;
+    // From the bottom: a long scrollback is read only as far up as the question is.
+    if (!needle.isEmpty())
+        row = sy::findRowFromBottom(needle, bar->maximum() + bar->pageStep(),
+                                    [this, &agentId, bar](int first, int end) { return readRows(display(agentId), bar, first, end); });
+    bar->setValue(row ? qMax(0, *row - 1) : bar->maximum());
 }

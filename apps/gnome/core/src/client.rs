@@ -16,7 +16,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use switchyard_proto::{method, Event, Request};
+use switchyard_proto::{error_code, method, Event, Request};
 
 /// What the connection reports to the application.
 // Events are short-lived and few, so boxing the large variant would only burden callers.
@@ -149,7 +149,10 @@ impl Client {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
         if let Some(handle) = self.thread.lock().unwrap().take() {
-            let _ = handle.join();
+            // A callback may drop the last owner of the client on its own thread.
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = handle.join();
+            }
         }
     }
 
@@ -161,10 +164,42 @@ impl Client {
         params: Value,
         callback: impl FnOnce(RpcResult<Value>) + Send + 'static,
     ) {
+        self.send(method, params, callback);
+    }
+
+    /// The same, but it ends with `TimedOut` when no answer came within `limit`.
+    pub fn call_within(
+        &self,
+        method: &str,
+        params: Value,
+        limit: Duration,
+        callback: impl FnOnce(RpcResult<Value>) + Send + 'static,
+    ) {
+        let id = self.send(method, params, callback);
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(limit);
+            // Gone from the list when the answer came: whoever takes it out calls it.
+            let waiting = shared.pending.lock().unwrap().remove(&id);
+            if let Some(callback) = waiting {
+                callback(Err(RpcError::TimedOut));
+            }
+        });
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        params: Value,
+        callback: impl FnOnce(RpcResult<Value>) + Send + 'static,
+    ) -> u64 {
         let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
         let line = match serde_json::to_string(&Request::new(id, method, params)) {
             Ok(line) => line,
-            Err(e) => return callback(Err(RpcError::Decode(e.to_string()))),
+            Err(e) => {
+                callback(Err(RpcError::Decode(e.to_string())));
+                return id;
+            }
         };
         // Register before writing so a fast answer cannot arrive unmatched.
         self.shared
@@ -188,6 +223,7 @@ impl Client {
                 callback(Err(RpcError::Disconnected));
             }
         }
+        id
     }
 
     /// Typed variant: decodes the result into `T`.
@@ -397,13 +433,19 @@ fn handle_line(shared: &Shared, line: &str) {
         return;
     };
     if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
-        callback(Err(RpcError::Rpc {
-            code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603),
-            message: error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown error")
-                .to_string(),
+        let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32603);
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown error")
+            .to_string();
+        let field = error.pointer("/data/field").and_then(Value::as_str);
+        callback(Err(match field {
+            Some(field) if code == error_code::CONNECTOR_REFUSED => RpcError::Refused {
+                field: field.to_string(),
+                message,
+            },
+            _ => RpcError::Rpc { code, message },
         }));
     } else {
         callback(Ok(value.get("result").cloned().unwrap_or(Value::Null)));

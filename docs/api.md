@@ -8,7 +8,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 
 Everything runs as the owner: a program that can connect to the socket may call every method, an agent and its `yard` included. Core manages sessions; it does not check, limit or ask about what an agent does. What an agent may do is decided by Claude Code and Codex themselves, from the owner's own configuration of them and from the configuration in the repository.
 
-Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 internal, -32001 not found, -32004 a credential is not available, -32005 conflict (the state does not allow it; the message says why).
+Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 internal, -32001 not found, -32004 a credential is not available, -32005 conflict (the state does not allow it; the message says why), -32011 and -32012 for connectors (see "Connectors").
 
 | Method | Params | Result |
 |---|---|---|
@@ -30,7 +30,9 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.rules` | `{id}` | `RuleFile[]`, global to folder |
 | `sessions.workers` | `{id}` | `{supported, workers: Worker[]}` (see "Workers") |
 | `sessions.worker` | `{id, worker}` | `{task: string or null, steps: [{at, text}]}`: the newest 30 steps, oldest first (see "Workers") |
-| `hook.event` | `{session_id, event, payload?}` | `{}` (see "What an agent reports") |
+| `sessions.answer` | `{id, question_id: string or null, answer}` | `{type: Step[]}`: what the app now types into the agent's terminal (see "Questions") |
+| `hook.event` | `{session_id, event, payload?}` | `{}`, or `{question_id}` for a `PermissionRequest` of Claude Code (see "What an agent reports") |
+| `hook.answer` | `{session_id, question_id, over?: bool}` | `{}` (ask again), `{gone: true}` or `{output}`: the waiting part of that hook (see "Questions") |
 | `runs.claim` | `{session_id, take_over?, client_id?}` | `Launch` (see "Direct terminal") |
 | `runs.started` | `{run_id, pid, pgid, process_start_time}` | `{}` |
 | `runs.exited` | `{session_id, run_id, exit_code?, signal?, cause}` | `{}` |
@@ -74,8 +76,12 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `tool_files.list` | none | `ToolFile[]` (see "Files of the AI tools") |
 | `tool_files.read` | `{id}` | `{file: ToolFile, content: string, revision: string or null}` |
 | `tool_files.save` | `{id, content, revision: string or null}` | `{file, content, revision}`; -32005 if the file changed since `revision`, -32602 if a settings file would not parse |
-| `connectors.list` | none | `{name, is_set}[]` for `jira`, `github`, `slack`, `onepassword`; never values |
-| `connectors.set_token` | `{name, token}` | `{}`; stored in the platform secret store, never echoed or logged |
+| `connectors.list` | none | `ConnectorStatus[]` for `jira`, `github`, `slack`, `onepassword`; never values (see "Connectors") |
+| `connectors.connect` | `{name, token?, site?, email?, unchecked?: bool}` | `ConnectorStatus`; -32011, -32012, -32004 (see "Connectors") |
+| `connectors.check` | `{name}` | `ConnectorStatus`, after asking the service with the saved token |
+| `connectors.disconnect` | `{name}` | `ConnectorStatus` |
+| `connectors.test_query` | `{jql}` | `{count}`; -32011 with `field: "jql"` |
+| `connectors.set_token` | `{name, token}` | `{}`; stored in the platform secret store without a check, never echoed or logged |
 | `updates.status` | none | `UpdateStatus` |
 | `updates.check` | none | `UpdateStatus`, after looking for a new release now |
 | `updates.install` | `{version, stop_agents?: bool}` (default false) | `UpdateStatus`, at once; the rest arrives as `update_changed` events (see "Updates") |
@@ -89,21 +95,50 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 `Session.state` is `preparing`, `running`, `waiting_on_me`, `review`, `done` or `failed`. `Session.waiting_reason` (only with `waiting_on_me`) is `question` (the turn is over; the agent waits for the next message), `terminal` (it asks something in its terminal, where the owner answers) or `interrupted` (stopped in the middle of its work; offer Continue).
 
+`Session.question` (omitted when none) is the oldest open question of the agent (see "Questions"). Core keeps it in memory only; after a restart of Core a session may still wait without it.
+
 `Session.other_agents` (omitted when empty; set when the session is created, so it is in the answer of `sessions.create`) names the other agents on the same host that have this session's folder, or one inside or around it. It only informs the owner.
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id}`. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id, connector?}` (`connector`: the name from `connectors.list`, only with `connector_refused`). The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
-| `waiting_on_you` | A session starts to wait for the owner, for any reason. One notice for each change into `waiting_on_me`; none while it goes on waiting, also when the reason changes. | The session's name; what the agent asks or said last, when that is known (at most 500 characters), else a sentence about the reason |
+| `waiting_on_you` | A session starts to wait for the owner, for any reason. One notice for each change into `waiting_on_me`; none while it goes on waiting, also when the reason changes. | The session's name; The words of the bar, at most 500 characters: the question ("Wants to run a command: make", or the question of a choice or a message), "Has a plan for you", "Finished, your turn", "Asks something in its terminal"; the error of a turn that failed; "Interrupted." (not after the owner's own "no") |
 | `agent_finished` | The agent's program ended by itself | |
 | `agent_failed` | A session failed, or something about its start needs the owner (for example a Claude Code that does not know Remote Control) | |
 | `credential_unavailable` | A stored credential could not be read or used; the session goes on without it (see "Credentials") | The name of the credential, never its value; why |
 | `update_available` | A new version was found | |
+| `connector_refused` | Jira, GitHub or Slack no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem` |
 
 Clients ignore a kind they do not know.
+
+## Connectors
+
+`ConnectorStatus`: `{name, is_set, state, account?, place?, problem?, missing?: string[], checked_at?, worked_at?}`.
+
+| `state` | Meaning |
+|---|---|
+| `not_set` | No token is stored |
+| `unchecked` | A token is stored and the service was not asked |
+| `connected` | The login is accepted. A `jira` entry with a `problem` says that its JQL is wrong |
+| `incomplete` | Accepted, but the token lacks the permissions in `missing` |
+| `refused` | The service does not accept the login; `problem` says so |
+| `unreachable` | The service cannot be reached; `problem` says why |
+
+`account` and `place`: Jira the user's name and the site's host; GitHub the login and `github.com`; Slack the user and the workspace; 1Password `service account` and `N vaults`. They and the times are kept over a restart.
+
+- **`connectors.connect`** checks the login, then saves token, site and email together and turns the source on. A `token` that is missing or empty means the saved one; a `site` or `email` that is missing means the stored setting. Of a `site` only the host is kept, over https; a word without a dot gets `.atlassian.net`. White space and invisible characters are left out of a token. `unchecked: true` saves without asking. Saving is all or nothing.
+- **Errors.** -32011 refused, `data: {field: "token"|"site"|"email"|"jql", reason}`, `message` is the sentence to show. -32012 the service cannot be reached (also when it does not answer within 20 s, or `op` is not installed). -32004 the secret store failed. Nothing is saved. A store that answers only after Core stopped waiting is put back as it was; where that is not possible, the entry is `unchecked`.
+- **Missing input** is no refusal: `connectors.check` and a poll of a `jira` entry without a stored site or email leave it `unchecked`, with a `problem` that says what is missing, and ask Jira nothing.
+- **Cancel** is closing the connection the call was made on: a client makes `connectors.connect` on a connection of its own. Nothing is saved when it closes before the check ended.
+- **Permissions** (`incomplete`, never a refusal): GitHub `repo`, only when the service lists the token's scopes (a classic token). Slack those of the types that are on: `search:read` (mentions), `todos:read` (saved), `reactions:read` (reactions).
+- **Polls.** Every poll of the inbox updates the state of its source. A refused login counts at once; a `connected` entry becomes `unreachable` at the third failure in a row; `connectors.check` and every other state at the first. An answer about a login that was replaced meanwhile is dropped. A successful poll of a token that was never checked asks once who it belongs to.
+- **`connectors.disconnect`** deletes the token and turns the source off; site, email, JQL and inbox items stay. A KWallet entry is emptied, not removed.
+- **`settings.save`** with another `jira_base_url` or `jira_email` makes the `jira` entry `unchecked`. It cannot tell an old value from a changed one: a client takes the settings over again after `connectors.connect` and `connectors.disconnect`, and sends the fields of a card only when the owner changed them.
+- **`connectors_changed`** follows a change of anything but the two times.
+- **`inbox.refresh`** `errors` are sentences that name the service and the reason.
 
 ## Slack items in the inbox
 
@@ -150,24 +185,52 @@ Core finds, downloads and installs new versions; clients only show `UpdateStatus
 
 ## What an agent reports
 
-An agent runs as it does in the owner's own terminal: the owner's `claude` or `codex`, with the owner's configuration, logins and environment, in the session's folder. Switchyard adds only hooks that report, all of which run `yard hook event`. They print nothing and always succeed, so they never decide, hold back or fail anything, also when Core is not there.
+An agent runs as it does in the owner's own terminal: the owner's `claude` or `codex`, with the owner's configuration, logins and environment, in the session's folder. Switchyard adds only hooks that report, all of which run `yard hook event`. They always succeed and print nothing, so they never decide, hold back or fail anything, also when Core is not there. The one thing a hook ever prints is the answer the owner clicked to a permission request of Claude Code (see "Questions").
 
-- **Claude Code** gets them in a settings file of its own (`--settings`), beside the owner's and the repository's settings: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`.
+- **Claude Code** gets them in a settings file of its own (`--settings`), beside the owner's and the repository's settings: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest` (timeout 24 h; the others 30 s), `Notification`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`.
 - **Codex** gets them as `-c` options of its command line: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PermissionRequest`, `Stop`, `Interrupt`, `SessionEnd`. Codex runs a hook only when its exact definition is trusted; the options say so for these hooks and for no other. Nothing is written into `~/.codex`.
 
-`hook.event` answers `{}`; -32001 for an unknown session. What the events change:
+`hook.event` answers `{}` (for Claude's `PermissionRequest` `{question_id}`); -32001 for an unknown session. What the events change:
 
 | Event | Session |
 |---|---|
-| `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `running` |
+| `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `running`, unless a question is still open |
 | `Stop`, `Interrupt`, `StopFailure` | `waiting_on_me` / `question`; `last_message` is the agent's last message, or the error of a `StopFailure` |
-| `Notification` of type `permission_prompt`, `elicitation_dialog` or `agent_needs_input` (Claude Code) | `waiting_on_me` / `terminal`; the text of the notice is Claude's message |
+| `Notification` of type `permission_prompt`, `elicitation_dialog` or `agent_needs_input` (Claude Code) | `waiting_on_me` / `terminal`; nothing while a question is known |
 | `Notification` of type `idle_prompt` (Claude Code) | `waiting_on_me` / `question` |
-| `PermissionRequest` (Codex) | `waiting_on_me` / `terminal`; the text of the notice is the description of the call, else its command, else the name of the tool |
+| `PermissionRequest` | `waiting_on_me` / `terminal`, with a question |
 | `SessionStart` | the conversation's id; ends a wait for the terminal |
 | no event within 5 s after the start | `waiting_on_me` / `terminal`: the program asks something before its first hook, for example whether to trust the folder |
 
 What cannot be told: Claude Code sends its `Notification` a few seconds after the question appears. A session that waits for an answer in its terminal counts as running again with the next `PostToolUse`, also that of another tool that ran at the same time.
+
+## Questions
+
+`Session.question`: `{id, kind, title, text, detail?, yes_no, questions?: [{question, header, multi, options: [{label, description}]}], from?, dialog?, dialog_command?, position, count, asked_at}`. Every text is plain text without control characters but tab and newline, at most 16 KB, marked with "…" when cut. `id` is new for every question; `from` is the kind of subagent that asks. `dialog` (Codex only): answer it only once this text is in the last lines of the terminal's screen; a key typed before that is lost. `dialog_command` is the first line of the command that must stand there after `$ `; Codex may show the dialog of another question first.
+
+| `kind` | When | `title`, `text`, `detail`, `yes_no` |
+|---|---|---|
+| `permission` | `PermissionRequest` | "Wants to run a command" / "Wants to edit a file" / "Wants to use X"; the call's description, else the title; the command or path, else the input; true |
+| `choice` | `PermissionRequest` of Claude's `AskUserQuestion` | the first question twice; all of them in `questions`; false |
+| `plan` | `PermissionRequest` of Claude's `ExitPlanMode` | "Has a plan for you"; the plan; false |
+| `message` | `Stop` whose message ends with a question | the question; from its paragraph to the end of the message; whether "yes" or "no" answers it |
+
+A question in a message is the last sentence ending with "?" of the last paragraph that is not code or a list of options, when it ends within the last 600 characters. `position` and `count` say "2 of 3": `count` is the open ones plus those that ended since none was open. `waiting_reason` is `terminal` while a `permission`, `choice` or `plan` is open, else `question`.
+
+`sessions.answer`: `answer` is one of `{"yes":{}}`, `{"yes":{"mode":"auto"}}` (a plan), `{"no":{}}`, `{"choices":{"<questions[].question>":"<text>"}}` (all of them; several labels joined with ", "), `{"text":"…"}`, `{"in_terminal":{}}` (the owner answered there; Core only forgets the question). `question_id: null` answers a turn that ended without a question, with `text` only. Errors, after which nothing is delivered: -32009 that question is not open any more; -32010 no hook of Claude waits for it (an older Runner, a hook that ran out of time), so only the terminal can answer; -32602 the answer does not fit.
+
+A `Step` is `{"key":"y"|"escape"|"enter"}`, `{"paste":"…"}` (a bracketed paste) or `{"wait":"prompt"}`: wait until the session has `waiting_reason: question` and no `permission`, `choice` or `plan` is open, at most 5 s; else stop and say that the text was not sent.
+
+| | Claude Code | Codex |
+|---|---|---|
+| yes, choices, plan | through the hook, no steps | `y` |
+| no | through the hook with `interrupt`, no steps | `escape` |
+| text to a permission or plan | as no, then `wait`, `paste`, `enter` | `escape`, `wait`, `paste`, `enter` |
+| text, yes or no to a message | `paste`, `enter` | `paste`, `enter` |
+
+**The waiting hook** (Claude Code only; its dialog is shown and can be answered while it runs). `yard hook event` gets the `question_id` and calls `hook.answer` (held at most 20 s) until it gets `output`, which it prints, or `gone` or any error, after which it prints nothing; it always ends with 0. On SIGTERM (the owner said no in the terminal) it sends `over: true`. A held `hook.answer` ends when its connection, or the link of its host, closes: no hook then waits (-32010), and an answer that was accepted but not yet handed out brings the question back. Core cannot tell whether an answer arrived when the hook died just as it was written, or between two of its calls (a hook counts as waiting for 3 s after a call ran its time). Codex shows no dialog while its hook runs, so that hook returns at once.
+
+A question is over when it was answered; its hook got SIGTERM; a `PostToolUse` or `PostToolUseFailure` of the same agent with the same `tool_name` and `tool_input` came; `UserPromptSubmit`, `Stop`, `StopFailure`, `Interrupt` or `SessionEnd` (without an `agent_id`: all; with one: that agent's); the run ended; or `in_terminal`. The session runs again when none is open.
 
 ## Credentials
 

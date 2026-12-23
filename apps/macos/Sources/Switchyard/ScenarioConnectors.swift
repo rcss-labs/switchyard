@@ -1,0 +1,199 @@
+import AppKit
+import SwiftUI
+import SwitchyardKit
+
+/// Pictures of the connector cards, their form and the Inbox row, against the fake Core. The window is this run's
+/// own and lies outside every screen, so it never takes the keyboard. scripts/shoot-connectors.sh runs it.
+@MainActor
+enum ConnectorTour {
+    static func run(model: AppModel, dir: String) async {
+        let store = model.store
+        NSApp.appearance = NSAppearance(named: ProcessInfo.processInfo.environment["SWITCHYARD_SNAPSHOT_DARK"] == "1" ? .darkAqua : .aqua)
+        try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        func wait(_ seconds: Double = 1.2) async { try? await Task.sleep(for: .seconds(seconds)) }
+        for _ in 0..<100 where !store.hasLoaded { await wait(0.1) }
+
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1500, height: 900), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.title = "Switchyard"
+        let root = NSHostingController(rootView: RootView().environment(store).environment(model))
+        root.sizingOptions = []     // the pictures have the size set here, not the size of a long list
+        window.contentViewController = root
+        window.setContentSize(NSSize(width: 1500, height: 900))
+        window.orderFrontRegardless()
+        window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        await wait()
+
+        func size(_ width: CGFloat, _ height: CGFloat) async { window.setContentSize(NSSize(width: width, height: height)); await wait(0.5) }
+        func shot(_ name: String) async {
+            await wait()
+            Snapshotter.shoot(window.attachedSheet ?? window, to: "\(dir)/\(name).png")
+        }
+        // The page asks Core for the cards when it appears, so the made-up states are set after that.
+        func pane(_ name: String) async { UserDefaults.standard.set(name, forKey: "settings.pane"); store.route = .settings; await wait() }
+        func entry(_ name: String, _ state: ConnectorState, account: String? = nil, place: String? = nil, problem: String? = nil, missing: [String] = []) -> ConnectorStatus {
+            ConnectorStatus(name: name, configured: state != .notSet, state: state, account: account, place: place, problem: problem, missing: missing,
+                            workedAt: state == .unreachable ? Date().addingTimeInterval(-5400) : nil)
+        }
+        let jira = entry("jira", .connected, account: "Sam Example", place: "acme.atlassian.net")
+        let github = entry("github", .connected, account: "sam-example", place: "github.com")
+        let slack = entry("slack", .connected, account: "sam", place: "Acme workspace")
+        let onePassword = entry("onepassword", .connected, account: "service account", place: "3 vaults")
+
+        await pane("Sources")
+        store.previewConnectors([jira, entry("github", .notSet), entry("slack", .unreachable), onePassword])
+        await shot("sources-connected-notset-unreachable")
+        store.previewConnectors([entry("jira", .refused, problem: "Jira no longer accepts this email and token."),
+                                 entry("github", .unchecked), entry("slack", .incomplete, account: "sam", missing: ["search:read", "todos:read"]), onePassword])
+        await shot("sources-refused-unchecked-incomplete")
+        await size(1000, 900)
+        await shot("sources-narrow")
+        await size(1500, 900)
+
+        await pane("Credentials")
+        store.previewConnectors([jira, github, slack, onePassword])
+        await shot("credentials-1password-connected")
+        store.previewConnectors([jira, github, slack, entry("onepassword", .notSet)])
+        await shot("credentials-1password-notset")
+
+        // The form, in the states an owner meets.
+        await pane("Sources")
+        store.previewConnectors([entry("jira", .notSet), github, entry("slack", .notSet), onePassword])
+        await wait()
+        func open(_ service: ConnectorService, _ fill: (ConnectorFormModel) -> Void = { _ in }) async -> ConnectorFormModel? {
+            store.closeConnectorForm()
+            await wait(0.8)
+            store.openConnectorForm(service)
+            guard let form = store.connectorForm else { return nil }
+            form.form.site = ""
+            form.form.email = ""
+            await wait(0.8)
+            fill(form)
+            return form
+        }
+        func jiraFilled(_ token: String, site: String = "https://acme.atlassian.net/jira/your-work") -> (ConnectorFormModel) -> Void {
+            { $0.form.site = site; $0.form.email = "sam@acme.example"; $0.form.token = token }
+        }
+        _ = await open(.jira)
+        await shot("form-jira-empty")
+        _ = await open(.jira, jiraFilled("made-up-token-1234567890"))
+        await shot("form-jira-filled")
+        if let form = await open(.jira, jiraFilled("slow-made-up-token")) {
+            Task { await form.submit() }
+            await shot("form-jira-checking")
+        }
+        for (name, token, site) in [("form-jira-refused-token", "bad-made-up-token", "acme.atlassian.net"),
+                                    ("form-jira-refused-site", "made-up-token", "nosuch.atlassian.net"),
+                                    ("form-jira-unreachable", "offline-made-up-token", "acme.atlassian.net")] {
+            if let form = await open(.jira, jiraFilled(token, site: site)) {
+                await form.submit()
+                await shot(name)
+            }
+        }
+        _ = await open(.slack)
+        await shot("form-slack-empty")
+        if let form = await open(.slack, { $0.form.token = "xoxb-bad-made-up" }) {
+            await form.submit()
+            await shot("form-slack-bot-token")
+        }
+        store.closeConnectorForm()
+        store.previewConnectors([jira, entry("github", .refused, problem: "GitHub no longer accepts this token."), slack, onePassword])
+        await wait()
+        _ = await open(.github)
+        await shot("form-github-replace")
+        store.closeConnectorForm()
+        store.previewConnectors([jira, entry("github", .notSet), slack, entry("onepassword", .notSet)])
+        await wait()
+        _ = await open(.github)
+        await shot("form-github-empty")
+        _ = await open(.onepassword)
+        await shot("form-1password-empty")
+        // As the owner gets it: site and email from the settings, the keyboard on the empty token.
+        var settings = store.settings
+        settings.jiraBaseUrl = "https://acme.atlassian.net"
+        settings.jiraEmail = "sam@acme.example"
+        _ = await store.saveSettings(settings)
+        store.closeConnectorForm()
+        store.previewConnectors([jira, github, slack, onePassword])
+        await wait()
+        store.openConnectorForm(.jira)
+        await shot("form-jira-edit")
+        store.closeConnectorForm()
+        await wait()
+
+        await credentialEditors(model: model, dir: dir, wait: wait)
+
+        // Jira's query. The fake Core answers by the words of the query.
+        store.previewConnectors([jira, github, slack, onePassword])
+        await store.jqlTest.run("assignee = currentUser() AND statusCategory != Done")
+        await shot("jql-count")
+        await store.jqlTest.run("assignee === me")
+        await shot("jql-error")
+        store.jqlTest.edited()
+
+        store.route = .inbox
+        await wait(2)
+        store.previewConnectors([entry("jira", .connected, account: "Sam Example", place: "acme.atlassian.net", problem: "The value 'ABX' does not exist for the field 'project'."),
+                                 entry("github", .refused, problem: "GitHub no longer accepts this token."),
+                                 entry("slack", .incomplete, account: "sam", missing: ["todos:read"]), onePassword])
+        await shot("inbox-problem-rows")
+        let marked = store.connectors
+        await pane("Sources")
+        store.previewConnectors(marked)
+        await shot("sources-wrong-query")
+        store.route = .inbox
+        await wait(2)
+        store.previewConnectors([jira, entry("github", .refused, problem: "GitHub no longer accepts this token."), slack, onePassword])
+        store.searchText = "zzzz"
+        await shot("inbox-empty-with-problem")
+        store.searchText = ""
+        await size(1000, 620)
+        store.route = .settings
+        store.focusedConnector = .slack
+        await shot("sources-opened-from-inbox-slack")
+        AppQuit.request()
+    }
+
+    /// The editor of a value under Credentials, in a window of its own that is outside every screen too.
+    private static func credentialEditors(model: AppModel, dir: String, wait: (Double) async -> Void) async {
+        func editor(_ name: String, _ fill: (inout CredentialForm) -> Void, isNew: Bool = true, value: String? = nil, show: Bool = false) async {
+            var form = CredentialForm()
+            fill(&form)
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 600), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(rootView: CredentialEditor(form: form, isNew: isNew).environment(model.store).environment(model))
+            window.orderFrontRegardless()
+            window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+            await wait(1)
+            func fields(_ view: NSView) -> [NSTextField] {
+                if let field = view as? NSTextField, field.isEditable { return [field] }
+                return view.subviews.flatMap(fields)
+            }
+            if let value, let secure = window.contentView.map(fields)?.first(where: { $0 is NSSecureTextField }), window.makeFirstResponder(secure),
+               let text = window.firstResponder as? NSTextView {
+                text.insertText(value, replacementRange: text.selectedRange())
+                await wait(0.5)
+                if show {
+                    let frame = secure.convert(secure.bounds, to: nil)
+                    for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        if let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: frame.maxX + 32, y: frame.midY), modifierFlags: [],
+                                                          timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                          context: nil, eventNumber: 0, clickCount: 1, pressure: 1) { NSApp.sendEvent(event) }
+                    }
+                }
+            }
+            await wait(1)
+            Snapshotter.shoot(window, to: "\(dir)/\(name).png")
+            window.close()
+        }
+        await editor("credential-new", { $0.binding.kind = .keychain })
+        await editor("credential-value-hidden", { $0.binding.kind = .keychain; $0.binding.name = "deploy-key"; $0.binding.envVar = "DEPLOY_KEY" },
+                     value: "made-up-value-123456")
+        await editor("credential-value-shown", { $0.binding.kind = .keychain; $0.binding.name = "deploy-key"; $0.binding.envVar = "DEPLOY_KEY" },
+                     value: "-----BEGIN MADE UP KEY-----\nbm90IGEgcmVhbCBrZXk=\n-----END MADE UP KEY-----", show: true)
+        await editor("credential-aws-role", {
+            $0.binding.kind = .awsRole; $0.binding.name = "aws-dev-readonly"
+            $0.binding.reference = "arn:aws:iam::111111111111:role/agent-readonly"
+        }, isNew: false)
+    }
+}

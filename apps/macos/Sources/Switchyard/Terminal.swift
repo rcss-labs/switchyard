@@ -6,7 +6,7 @@ import SwitchyardKit
 /// One live terminal per agent. The view and its program are owned by the registry, not by SwiftUI,
 /// so switching agents or screens never restarts a terminal; a hidden one keeps running without drawing.
 @MainActor @Observable
-final class AgentTerminal {
+final class AgentTerminal: AnswerTerminal {
     let agentId: String
     let view: GhosttyTerminalView
     private(set) var exitCode: Int32?
@@ -42,6 +42,12 @@ final class AgentTerminal {
         if !view.start(program) { failure = "The terminal could not be started." }
     }
 
+    /// An answer of the orange bar can be typed into it.
+    var activeScreen: String { view.activeScreen }
+    var canType: Bool { !exited && failure == nil && view.canType }
+    func press(_ key: TerminalKey) { view.press(key) }
+    func paste(_ text: String) { view.pasteAnswer(text) }
+
     /// Types text into the program.
     func send(_ text: String) { view.type(text) }
 
@@ -72,6 +78,8 @@ final class TerminalRegistry {
     @ObservationIgnored var clientId = ""
     /// Where `yard` is; the app bundle's or the PATH's unless a test says otherwise.
     @ObservationIgnored var locateYard: () -> String? = { YardLocator.locate() }
+    /// The owner pressed Enter, `y` or a digit in an agent's terminal.
+    @ObservationIgnored var onAnswerKey: (@MainActor (String) -> Void)?
     /// A direct terminal's program ended: the agent may be offered again.
     @ObservationIgnored var onEnded: (@MainActor (String) -> Void)?
     /// Called when the number of live direct terminals changes (the app must not be killed suddenly while any runs).
@@ -94,6 +102,7 @@ final class TerminalRegistry {
     private func create(_ id: String, takeOver: Bool) {
         let clientId = self.clientId, locate = locateYard
         let t = AgentTerminal(agentId: id, program: { locate().map { .run(session: id, yard: $0, clientId: clientId, takeOver: takeOver) } })
+        t.view.onAnswerKey = { [weak self] in self?.onAnswerKey?(id) }
         t.onEnded = { [weak self, weak t] in
             self?.recount()
             guard let self, self.terminals[id] === t else { return }

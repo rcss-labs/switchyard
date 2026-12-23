@@ -1,5 +1,8 @@
 // Loads every QML file and drives the whole window against the fake Core. Any QML warning (missing property,
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
+#include <QJsonDocument>
+#include <cmath>
+#include <QScrollBar>
 #include <QQmlContext>
 #include <QQmlExpression>
 #include <QAccessible>
@@ -16,6 +19,8 @@
 #include <QQuickStyle>
 #include <QTemporaryDir>
 #include <QTextDocument>
+#include <QClipboard>
+#include <QtQuickTest/quicktest.h>
 #include <QtTest>
 
 #include "app/appcontroller.h"
@@ -137,6 +142,8 @@ static void click(Harness &s, const QString &name)
 {
     auto *item = s.itemNamed(name);
     QVERIFY2(item && item->isVisible(), qPrintable(name + " is not on screen"));
+    // An item is visible before the layouts have given it its place: a click would go where it is not yet.
+    QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
     QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(item).center());
     s.settle(400);
 }
@@ -176,6 +183,8 @@ static void clickTerminal(Harness &s)
     QTest::mouseClick(target, Qt::LeftButton, Qt::NoModifier, target->mapFrom(s.window->terminalHost(), inHost));
     s.settle(400);
 }
+
+static QString textOf(Harness &s, const char *name) { auto *item = s.itemNamed(name); return item ? item->property("text").toString() : QString(); }
 
 class TstQml : public QObject {
     Q_OBJECT
@@ -1848,8 +1857,7 @@ private slots:
         x.state = SessionState::WaitingOnMe;
         x.waitingReason = WaitingReason::Terminal;
         s.daemon.pushSession(x);
-        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("bannerMessage") && s.itemNamed("bannerMessage")->property("text").toString().endsWith("is asking something. Answer it in the terminal."); }, 3000));
-        QVERIFY(s.itemNamed("bannerMessage")->property("text").toString().startsWith("Claude Code") || s.itemNamed("bannerMessage")->property("text").toString().startsWith("Codex"));
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "askBar") && s.itemNamed("askTitle")->property("text").toString() == "Asks something in its terminal"; }, 3000));
         s.shot("75-banner-answer-in-terminal");
     }
 
@@ -2581,27 +2589,1013 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
-    void connectorTokenFieldIsMaskedAndClearedAfterSaving()
+    // ---- connecting Jira, GitHub, Slack and 1Password (docs/superpowers/specs/2026-12-23-connectors-design.md) ----
+
+    void theCardsSayTheStateAndTheFormConnects()
     {
         Harness s;
         QVERIFY(s.waitConnected());
         s.openSettings("sources");
-        auto *root = s.window->quickWidget()->rootObject();
-        QQuickItem *field = nullptr;
-        for (auto *item : visualItems(root)) {
-            if (item->property("echoMode").isValid() && item->property("placeholderText").toString() == "Paste a new token") { field = item; break; }
+        QTRY_COMPARE(::textOf(s, "connectorWords-jira"), QString::fromUtf8("Connected as Sam Example \u00b7 acme.atlassian.net"));
+        QCOMPARE(::textOf(s, "connectorWords-slack"), "Not connected");
+        QVERIFY(!s.itemNamed("connectorWords-onepassword") || !s.itemNamed("connectorWords-onepassword")->isVisible());
+        for (auto *item : visualItems(s.window->quickWidget()->rootObject()))
+            QVERIFY(item->property("placeholderText").toString() != "Paste a new token");
+        s.scrollTo("connector-connect-slack");
+        click(s, "connector-connect-slack");
+        QVERIFY(shown(s, "connectorToken"));
+        QVERIFY(!shown(s, "connectorSite"));
+        auto *token = s.itemNamed("connectorToken");
+        QTRY_VERIFY(token->hasActiveFocus());
+        QVERIFY(!s.itemNamed("connectorSubmit")->isEnabled());
+        QCOMPARE(token->property("echoMode").toInt(), 2); // TextInput.Password
+        QVERIFY(!s.itemNamed("connectorReveal")->isEnabled());
+        QTest::keyClicks(s.window->quickWidget(), "made up token");
+        QCOMPARE(token->property("text").toString(), "madeuptoken");
+        click(s, "connectorReveal");
+        QCOMPARE(token->property("echoMode").toInt(), 0);
+        QCOMPARE(token->property("selectedText").toString(), "");
+        QTRY_VERIFY(token->hasActiveFocus());
+        // The label is above the field, the field takes the width of the form, the link and its help are under it.
+        auto *label = s.itemNamed("connectorLabel-token");
+        QVERIFY(sceneRect(label).bottom() <= sceneRect(token).top());
+        QVERIFY(token->width() > 300);
+        QVERIFY(sceneRect(s.itemNamed("connectorTokenPage")).top() >= sceneRect(token).bottom());
+        QVERIFY(sceneRect(s.itemNamed("connectorPermissions")).top() >= sceneRect(s.itemNamed("connectorTokenPage")).bottom());
+        FakeOpener opener;
+        s.controller.setLinkOpener(&opener);
+        click(s, "connectorTokenPage");
+        QCOMPARE(opener.urls.size(), 1);
+        QVERIFY(opener.urls.first().toString(QUrl::FullyEncoded).startsWith("https://api.slack.com/apps?new_app=1&manifest_yaml=display"));
+        click(s, "connectorSubmit");
+        QTRY_VERIFY(!shown(s, "connectorToken"));
+        QCOMPARE(s.daemon.receivedTokens.value("slack"), "madeuptoken");
+        QTRY_COMPARE(::textOf(s, "connectorWords-slack"), QString::fromUtf8("Connected as sam \u00b7 Acme workspace"));
+        QCOMPARE(s.controller.connectors()->token(), "");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aRefusedFieldGetsTheKeyboardWithItsTextSelected()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setConnector("jira", "not_set");
+        s.openSettings("sources");
+        QTRY_COMPARE(::textOf(s, "connectorWords-jira"), "Not connected");
+        click(s, "connector-connect-jira");
+        QTRY_VERIFY(shown(s, "connectorSite"));
+        auto *site = s.itemNamed("connectorSite"), *email = s.itemNamed("connectorEmail"), *token = s.itemNamed("connectorToken");
+        QCOMPARE(site->property("text").toString(), "example.atlassian.net"); // the stored setting
+        QTRY_VERIFY(token->hasActiveFocus());
+        QTest::keyClicks(s.window->quickWidget(), "bad-made-up");
+        click(s, "connectorSubmit");
+        QTRY_VERIFY(shown(s, "connectorError-token"));
+        QTRY_VERIFY(token->hasActiveFocus());
+        QCOMPARE(token->property("selectedText").toString().size(), token->property("text").toString().size());
+        QVERIFY(token->property("refused").toBool());
+        QVERIFY(!site->property("refused").toBool());
+        QCOMPARE(sceneRect(s.itemNamed("connectorError-token")).left(), sceneRect(token).left());
+        QVERIFY(sceneRect(s.itemNamed("connectorError-token")).top() >= sceneRect(token).bottom());
+        QCOMPARE(token->property("text").toString(), "bad-made-up");
+        QVERIFY(!shown(s, "connectorUnchecked"));
+        // A paste into Site becomes the host at once; a refused site takes the keyboard.
+        site->setProperty("text", "https://nosuch.atlassian.net/jira/your-work");
+        QMetaObject::invokeMethod(site, "textEdited");
+        QCOMPARE(site->property("text").toString(), "nosuch.atlassian.net");
+        QVERIFY(!shown(s, "connectorError-token"));
+        click(s, "connectorSubmit");
+        QTRY_VERIFY(shown(s, "connectorError-site"));
+        QTRY_VERIFY(site->hasActiveFocus());
+        QVERIFY(sceneRect(s.itemNamed("connectorError-site")).bottom() <= sceneRect(email).top());
+    }
+
+    void onlyAnUnreachableServiceOffersSavingWithoutChecking()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_COMPARE(::textOf(s, "connectorWords-slack"), "Not connected");
+        s.scrollTo("connector-connect-slack");
+        click(s, "connector-connect-slack");
+        QTRY_VERIFY(shown(s, "connectorToken") && s.itemNamed("connectorToken")->hasActiveFocus());
+        QTest::keyClicks(s.window->quickWidget(), "offline-made-up");
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        QTRY_VERIFY(shown(s, "connectorFailure"));
+        s.settle(300);
+        click(s, "connectorUnchecked");
+        QTRY_VERIFY(!shown(s, "connectorToken"));
+        QTRY_COMPARE(::textOf(s, "connectorWords-slack"), "Saved, not checked yet");
+    }
+
+    void cancelEndsTheCheckAndWipesWhatWasTyped()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.server.setHandler("connectors.connect", [](const QJsonObject &) { return FakeReply::defer(); });
+        s.openSettings("sources");
+        QTRY_COMPARE(::textOf(s, "connectorWords-slack"), "Not connected");
+        s.scrollTo("connector-connect-slack");
+        click(s, "connector-connect-slack");
+        QTRY_VERIFY(shown(s, "connectorToken") && s.itemNamed("connectorToken")->hasActiveFocus());
+        QTest::keyClicks(s.window->quickWidget(), "made-up-token");
+        click(s, "connectorSubmit");
+        QCOMPARE(::textOf(s, "connectorSubmit"), QString::fromUtf8("Checking\u2026"));
+        QCOMPARE(s.server.clientCount(), 2);
+        click(s, "connectorCancel");
+        QTRY_VERIFY(!shown(s, "connectorToken"));
+        QTRY_COMPARE(s.server.clientCount(), 1);
+        click(s, "connector-connect-slack");
+        QTRY_VERIFY(shown(s, "connectorToken"));
+        QCOMPARE(s.itemNamed("connectorToken")->property("text").toString(), "");
+        QCOMPARE(s.itemNamed("connectorToken")->property("echoMode").toInt(), 2);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!shown(s, "connectorToken"));
+        QCOMPARE(s.controller.connectors()->formService(), "");
+    }
+
+    void disconnectingAsksOnce()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "connector-disconnect-jira"));
+        click(s, "connector-disconnect-jira");
+        QVERIFY(shown(s, "connectorDisconnectButtonsAccept"));
+        QCOMPARE(s.server.countOf("connectors.disconnect"), 0);
+        click(s, "connectorDisconnectButtonsAccept");
+        QTRY_COMPARE(::textOf(s, "connectorWords-jira"), "Not connected");
+        QTRY_VERIFY(!s.itemNamed("sourceSwitch-jira")->property("checked").toBool());
+        QCOMPARE(s.daemon.settings.jiraBaseUrl, "https://example.atlassian.net"); // kept
+    }
+
+    void theQueryIsTestedOnItsCard()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "jiraTest"));
+        click(s, "jiraTest");
+        QTRY_COMPARE(::textOf(s, "jqlResult"), "Finds 23 tickets");
+        s.itemNamed("jiraJql")->setProperty("text", "a === b");
+        QVERIFY(!shown(s, "jqlResult"));
+        click(s, "jiraTest");
+        QTRY_VERIFY(::textOf(s, "jqlResult").startsWith("Error in the JQL query"));
+    }
+
+    void settingsAreSavedOnTopOfFreshOnesSoAnOldSiteNeverComesBack()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_VERIFY(shown(s, "jiraJql"));
+        s.itemNamed("jiraJql")->setProperty("text", "project = ABC");
+        // A connect elsewhere changes the site; an event reaches the open page and keeps what the owner typed.
+        s.daemon.settings.jiraBaseUrl = "https://new.atlassian.net";
+        s.daemon.setConnector("jira", "connected");
+        QTRY_COMPARE(s.controller.settings().value("jira_base_url").toString(), "https://new.atlassian.net");
+        QCOMPARE(s.itemNamed("jiraJql")->property("text").toString(), "project = ABC");
+        // Changed again, with no event at all.
+        s.daemon.settings.jiraBaseUrl = "https://newer.atlassian.net";
+        s.daemon.settings.jiraEmail = "other@acme.example";
+        s.scrollTo("sourcesSave");
+        click(s, "sourcesSave");
+        QTRY_COMPARE(s.daemon.settings.jiraJql, "project = ABC");
+        QCOMPARE(s.daemon.settings.jiraBaseUrl, "https://newer.atlassian.net");
+        QCOMPARE(s.daemon.settings.jiraEmail, "other@acme.example");
+        const auto sent = s.server.requests().last().second.value("settings").toObject();
+        // Sent whole (an older Core stores what it gets), with what was stored a moment ago.
+        QCOMPARE(sent.value("jira_base_url").toString(), "https://newer.atlassian.net");
+        QCOMPARE(sent.value("jira_email").toString(), "other@acme.example");
+    }
+
+    void theInboxSaysWhatIsWrongWithASourceAndGoesToItsCard()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.settings.enabledSources = {SourceKind::Jira, SourceKind::Github, SourceKind::Slack};
+        auto jira = FakeDaemon::connectorEntry("jira", "connected");
+        jira["problem"] = "The value 'ABX' does not exist for the field 'project'.";
+        s.daemon.connectors["jira"] = jira;
+        s.daemon.setConnector("github", "refused");
+        s.daemon.setConnector("slack", "incomplete");
+        s.smallestWindow();
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "sourceProblem-slack"));
+        QCOMPARE(::textOf(s, "sourceProblem-github"), "GitHub no longer accepts this token.");
+        QVERIFY(::textOf(s, "sourceProblem-jira").startsWith("Jira does not accept the query"));
+        for (const char *name : {"sourceProblemButton-jira", "sourceProblemButton-github", "sourceProblemButton-slack"})
+            QVERIFY2(sceneRect(s.itemNamed(name)).right() <= s.window->width() && shown(s, name), name);
+        QVERIFY2(s.itemNamed("inboxList")->height() >= 200, qPrintable(QString::number(s.itemNamed("inboxList")->height())));
+        click(s, "sourceProblemButton-slack");
+        QTRY_VERIFY(shown(s, "connectorWords-slack"));
+        s.settle(600);
+        const QRect card = sceneRect(s.itemNamed("connectorWords-slack"));
+        QVERIFY2(card.top() > 0 && card.bottom() < s.window->height(), qPrintable(QString::number(card.top())));
+    }
+
+    void theCredentialsPageFitsTheSmallestWindowAndShowsAValueOnRequest()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.smallestWindow();
+        s.openSettings("credentials");
+        QTRY_COMPARE(::textOf(s, "connectorWords-onepassword"), QString::fromUtf8("Connected as service account \u00b7 3 vaults"));
+        for (const char *name : {"connectorWords-onepassword", "connector-disconnect-onepassword", "connector-edit-onepassword"}) {
+            const QRect r = sceneRect(s.itemNamed(name));
+            QVERIFY2(r.right() <= s.window->width() && r.bottom() <= s.window->height(), name);
         }
-        QVERIFY(field);
-        QCOMPARE(field->property("echoMode").toInt(), 2); // TextInput.Password
-        field->setProperty("text", "super-secret-token");
-        // find the Save token button next to it and click it
-        QQuickItem *save = nullptr;
-        for (auto *item : field->parentItem()->childItems())
-            if (item->property("text").toString() == "Save token") save = item;
-        QVERIFY(save);
-        QMetaObject::invokeMethod(save, "clicked");
-        QVERIFY(QTest::qWaitFor([&] { return s.daemon.receivedTokens.value("jira") == "super-secret-token"; }, 3000));
-        QVERIFY(field->property("text").toString().isEmpty());
+        s.scrollTo("credentialNew");
+        click(s, "credentialNew");
+        auto *value = s.itemNamed("credentialValue");
+        QCOMPARE(value->property("echoMode").toInt(), 2);
+        // Nothing to show yet.
+        QVERIFY(!s.itemNamed("credentialReveal")->isEnabled());
+        // A value of more than one line (a key, a certificate) is pasted: the lines inside stay.
+        QGuiApplication::clipboard()->setText("\n  first line\nsecond line  \r\n");
+        value->forceActiveFocus();
+        QMetaObject::invokeMethod(value, "paste");
+        s.scrollTo("credentialReveal");
+        click(s, "credentialReveal");
+        QCOMPARE(value->property("echoMode").toInt(), 0);
+        QCOMPARE(value->property("selectedText").toString(), "");
+        click(s, "credentialReveal");
+        QCOMPARE(value->property("echoMode").toInt(), 2);
+        QCOMPARE(value->property("selectedText").toString(), "");
+        // The same field as the connector form's: its label above, a border.
+        QVERIFY(value->property("refused").isValid());
+        s.itemNamed("credentialName")->setProperty("text", "made-up");
+        s.itemNamed("credentialEnvVar")->setProperty("text", "MADE_UP");
+        s.scrollTo("credentialsSave");
+        click(s, "credentialsSave");
+        QTRY_COMPARE(s.daemon.lastCredentialSave.value("secret").toString(), "  first line\nsecond line  ");
+        QTRY_COMPARE(value->property("text").toString(), "");
+    }
+
+    void anOlderCoreOnlySaysWhetherATokenIsThere()
+    {
+        Harness s(true, true, false);
+        s.daemon.connectMethod = false;
+        QVERIFY(s.waitConnected());
+        s.openSettings("sources");
+        QTRY_COMPARE(::textOf(s, "connectorWords-jira"), "Saved, not checked");
+        QVERIFY(shown(s, "connector-edit-jira"));
+        QVERIFY(!shown(s, "connector-disconnect-jira"));
+        QVERIFY(!shown(s, "jiraTest"));
+    }
+
+    void connectorPictures()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        auto put = [&](const QJsonObject &e) { s.daemon.setConnector(e); };
+        auto entry = [](const char *name, const char *state) { return FakeDaemon::connectorEntry(name, state); };
+        s.daemon.settings.enabledSources = {SourceKind::Jira, SourceKind::Github, SourceKind::Slack};
+        s.daemon.settings.jiraBaseUrl.clear();
+        s.daemon.settings.jiraEmail.clear();
+        put(entry("jira", "connected")); put(entry("github", "not_set")); put(entry("slack", "unreachable"));
+        s.openSettings("sources");
+        QTRY_VERIFY(::textOf(s, "connectorWords-slack").startsWith("Slack cannot be reached"));
+        s.settle(500);
+        s.shot("sources-connected-notset-unreachable");
+        put(entry("jira", "refused")); put(entry("github", "unchecked")); put(entry("slack", "incomplete"));
+        s.settle(600);
+        s.shot("sources-refused-unchecked-incomplete");
+        const QSize size = s.window->size();
+        s.smallestWindow();
+        s.shot("sources-narrow");
+        s.window->resize(size);
+        s.settle(400);
+
+        put(entry("jira", "connected")); put(entry("github", "connected")); put(entry("slack", "connected"));
+        s.openSettings("credentials");
+        s.settle(500);
+        s.shot("credentials-1password-connected");
+        put(entry("onepassword", "not_set"));
+        s.settle(500);
+        s.shot("credentials-1password-notset");
+
+        put(entry("jira", "not_set")); put(entry("slack", "not_set"));
+        s.openSettings("sources");
+        QTRY_COMPARE(::textOf(s, "connectorWords-jira"), "Not connected");
+        auto *c = s.controller.connectors();
+        auto open = [&](const char *service) {
+            c->close();
+            s.settle(500);
+            c->open(service);
+            s.settle(600);
+        };
+        auto jiraFilled = [&](const char *token, const char *site = "https://acme.atlassian.net/jira/your-work") {
+            c->setSite(site);
+            c->setEmail("sam@acme.example");
+            c->setToken(token);
+            s.settle(300);
+        };
+        open("jira");
+        s.shot("form-jira-empty");
+        jiraFilled("made-up-token-1234567890");
+        s.shot("form-jira-filled");
+        s.server.setHandler("connectors.connect", [](const QJsonObject &) { return FakeReply::defer(); });
+        c->submit();
+        s.settle(400);
+        s.shot("form-jira-checking");
+        c->close();
+        s.daemon.reinstallConnect();
+        const struct { const char *name, *token, *site; } cases[] = {
+            {"form-jira-refused-token", "bad-made-up-token", "acme.atlassian.net"},
+            {"form-jira-refused-site", "made-up-token", "nosuch.atlassian.net"},
+            {"form-jira-unreachable", "offline-made-up-token", "acme.atlassian.net"}};
+        for (const auto &x : cases) {
+            open("jira");
+            jiraFilled(x.token, x.site);
+            c->submit();
+            QTRY_VERIFY(!c->checking());
+            s.settle(500);
+            s.shot(x.name);
+        }
+        open("slack");
+        s.shot("form-slack-empty");
+        c->setToken("xoxb-bad-made-up");
+        c->submit();
+        QTRY_VERIFY(!c->checking());
+        s.settle(500);
+        s.shot("form-slack-bot-token");
+        c->close();
+        put(entry("github", "refused"));
+        s.settle(400);
+        open("github");
+        s.shot("form-github-replace");
+        c->close();
+        s.settle(500);
+
+        put(entry("jira", "connected")); put(entry("github", "connected")); put(entry("slack", "connected"));
+        QTRY_VERIFY(shown(s, "jiraTest"));
+        click(s, "jiraTest");
+        s.shot("jql-count");
+        s.itemNamed("jiraJql")->setProperty("text", "assignee === me");
+        click(s, "jiraTest");
+        s.shot("jql-error");
+
+        auto wrong = entry("jira", "connected");
+        wrong["problem"] = "The value 'ABX' does not exist for the field 'project'.";
+        put(wrong); put(entry("github", "refused")); put(entry("slack", "incomplete"));
+        s.settle(400);
+        s.shot("sources-wrong-query");
+        s.openInbox();
+        s.settle(500);
+        s.shot("inbox-problem-rows");
+        put(entry("jira", "connected")); put(entry("slack", "connected"));
+        s.daemon.inbox.clear();
+        s.controller.refreshInbox();
+        s.settle(600);
+        s.shot("inbox-empty-with-problem");
+        put(entry("slack", "incomplete"));
+        s.smallestWindow();
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "sourceProblemButton-slack"));
+        click(s, "sourceProblemButton-slack");
+        s.settle(600);
+        s.shot("sources-opened-from-inbox-slack");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // ---- the orange bar and its dropdown (docs/superpowers/specs/2026-12-23-answer-questions-design.md) ----
+
+    static Question commandQuestion(const QString &id = "p1", const QString &detail = "ls -la")
+    {
+        Question q;
+        q.id = id; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "List the files"; q.detail = detail; q.yesNo = true;
+        return q;
+    }
+    static Question messageQuestion()
+    {
+        Question q;
+        q.id = "m1"; q.kind = "message"; q.title = q.text = "Should I apply it to the dev account now?"; q.yesNo = true;
+        return q;
+    }
+
+    void theOrangeBarSaysWhatIsAskedInTheSameWordsEverywhere()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        QCOMPARE(::textOf(s, "askTitle"), QString("Wants to run a command"));
+        QCOMPARE(::textOf(s, "askVerb"), QString("Answer"));
+        QVERIFY2(!shown(s, "bannerMessage"), "the old words are still there");
+        QCOMPARE(s.itemNamed("headerChip")->property("label").toString(), QString("Wants to run a command"));
+        QVERIFY2(visibleText(s).contains(" - Wants to run a command"), "the sidebar");
+        QVERIFY2(!shown(s, "questionDropdown"), "it is not opened by itself");
+
+        Question choice;
+        choice.id = "c"; choice.kind = "choice"; choice.title = choice.text = "Which database?";
+        choice.questions = {{"Which database?", "Database", false, {{"A", ""}, {"B", ""}}}};
+        s.daemon.ask("s3", choice);
+        QTRY_COMPARE(::textOf(s, "askTitle"), QString("Which database?"));
+        QCOMPARE(s.itemNamed("headerChip")->property("label").toString(), QString("Asks you"));
+        s.daemon.finishTurn("s3", "All done.");
+        QTRY_COMPARE(::textOf(s, "askTitle"), QString("Finished, your turn"));
+        QCOMPARE(::textOf(s, "askVerb"), QString("Reply"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theDropdownLiesOverTheTerminalWhichKeepsItsSize()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString sizes = out.filePath("sizes");
+        openTerminalRunning(s, QString("trap 'stty size >>%1' WINCH; stty size >>%1; while :; do sleep 0.1; done").arg(sizes));
+        QTRY_VERIFY(!fileContent(sizes).isEmpty());
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        s.settle(600); // the bar has taken its row
+        const QByteArray before = fileContent(sizes);
+        TerminalHost *terminal = s.window->terminalHost();
+        const QRect host = terminal->geometry();
+        QWidget *view = terminal->display("s3");
+        QVERIFY(view);
+        const QSize viewSize = view->size();
+        for (const bool tall : {false, true}) {
+            if (tall) {
+                QStringList lines;
+                for (int i = 0; i < 40; ++i) lines << QString("aws s3 sync ./build/site-%1 s3://acme-static-%1.example.com --delete &&").arg(i);
+                s.daemon.ask("s3", commandQuestion("p2", lines.join('\n')));
+                s.settle(300);
+            }
+            click(s, "askBar");
+            QTRY_VERIFY(shown(s, "questionDropdown"));
+            s.settle(300);
+            const QRect d = sceneRect(s.itemNamed("questionDropdown"));
+            QVERIFY2(d.height() > 60, qPrintable(QString::number(d.height())));
+            QVERIFY2(d.height() <= host.height() * 6 / 10 + 1, qPrintable(QString("%1 of %2").arg(d.height()).arg(host.height())));
+            if (tall) QVERIFY2(d.height() >= host.height() * 6 / 10 - 2, "a long command takes all it may and scrolls");
+            QCOMPARE(::textOf(s, "askVerb"), QString("Hide"));
+            QCOMPARE(terminal->geometry(), host);
+            QCOMPARE(view->size(), viewSize);
+            QVERIFY(!terminalAt(s, d.center()));
+            QVERIFY(!terminalAt(s, d.topLeft() + QPoint(5, 5)));
+            QVERIFY2(terminalAt(s, QPoint(d.center().x(), d.bottom() + 6)), "the terminal shows below it");
+            // The answers stay in view.
+            for (const char *name : {"answer_0", "answer_1", "answerField", "showInTerminal"}) {
+                QVERIFY2(shown(s, name), name);
+                QVERIFY2(d.contains(sceneRect(s.itemNamed(name)).center()), name);
+            }
+            QVERIFY2(s.itemNamed("answerField")->hasActiveFocus(), "the keyboard is in the dropdown");
+            QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+            QTRY_VERIFY(!shown(s, "questionDropdown"));
+            s.settle(100);
+            QVERIFY(terminalAt(s, d.center()));
+            QCOMPARE(terminal->geometry(), host);
+        }
+        s.settle(300);
+        QCOMPARE(fileContent(sizes), before);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theDropdownAndAPanelAreNeverOpenTogether()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "panelButton-brief");
+        click(s, "askBar");
+        QVERIFY(shown(s, "questionDropdown"));
+        QCOMPARE(s.controller.panel(), QString());
+        QVERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        click(s, "panelButton-brief");
+        QVERIFY(!shown(s, "questionDropdown"));
+        QCOMPARE(s.controller.panel(), QString("brief"));
+        click(s, "askBar");
+        QVERIFY(shown(s, "questionDropdown"));
+        s.controller.openAgent("s4", "terminal");
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// The next question takes the answered one's place; neither a press that began before nor one that comes at
+    /// once answers it, and nothing typed goes with it.
+    void theNextQuestionFollowsInTheDropdownAndIsNotAnsweredByAccident()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        Question first = commandQuestion(), second = commandQuestion("p2", "rm -r build"), third = commandQuestion("p3");
+        first.count = third.count = second.count = 3;
+        second.position = 2;
+        third.position = 3;
+        s.daemon.ask("s3", first, {second, third});
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        for (const char c : QByteArray("half")) QTest::keyClick(s.window->quickWidget(), c);
+        auto *button = s.itemNamed("answer_0");
+        const QPoint yes = sceneRect(button).center();
+        QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, yes);
+        QTRY_COMPARE(::textOf(s, "askPlace"), QString("2 of 3"));
+        QVERIFY(shown(s, "questionDropdown"));
+        QCOMPARE(::textOf(s, "answerField"), QString());
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+        // The second of a double click, and a press that is held until the question takes answers.
+        QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(s.itemNamed("answer_0")).center());
+        QTest::mousePress(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(s.itemNamed("answer_0")).center());
+        s.settle(800);
+        QTest::mouseRelease(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(s.itemNamed("answer_0")).center());
+        s.settle(200);
+        QCOMPARE(s.daemon.answers.size(), 1);
+        QVERIFY2(s.itemNamed("answerField")->hasActiveFocus(), "the keyboard is back in the field");
+        click(s, "answer_0");
+        QTRY_COMPARE(::textOf(s, "askPlace"), QString("3 of 3"));
+        s.settle(700);
+        click(s, "answer_0");
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        QCOMPARE(s.daemon.answers.size(), 3);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// Click, then the next question is drawn, then the click is handled: the button was pressed for the one before.
+    void aButtonAnswersTheQuestionItWasPressedFor()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        Question first = messageQuestion(), second = messageQuestion();
+        second.id = "m2";
+        first.count = second.count = 2;
+        second.position = 2;
+        s.daemon.ask("s3", first, {second});
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        QTest::keyClick(s.window->quickWidget(), 'a');
+        QQuickItem *send = s.itemNamed("answerSend");
+        QTRY_VERIFY(send->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(send, "pressed"));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        QTRY_COMPARE(::textOf(s, "askPlace"), QString("2 of 2"));
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus()); // the next one takes an answer
+        QTest::keyClick(s.window->quickWidget(), 'b');
+        QCOMPARE(s.itemNamed("answerSend"), send);
+        QTRY_VERIFY(send->isEnabled());
+        QVERIFY(QMetaObject::invokeMethod(send, "clicked"));
+        s.settle(200);
+        QCOMPARE(s.daemon.answers.size(), 1);
+        QCOMPARE(::textOf(s, "answerField"), QString("b"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void whatIsTypedInTheDropdownReachesTheTerminalAsOnePaste()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(typed));
+        s.daemon.ask("s3", messageQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QWidget *scene = s.window->quickWidget();
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        for (const char c : QByteArray("use find")) QTest::keyClick(scene, c);
+        QTest::keyClick(scene, Qt::Key_Return, Qt::ShiftModifier); // a new line, not "send"
+        for (const char c : QByteArray("instead")) QTest::keyClick(scene, c);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QVERIFY(fileContent(typed).isEmpty());
+        QTest::keyClick(scene, Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE(fileContent(typed), QByteArray("\x1b[200~use find\rinstead\x1b[201~\r"));
+        QCOMPARE(s.daemon.answers.size(), 1);
+        QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("m1"));
+        QVERIFY(!shown(s, "questionDropdown"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// As in the terminal: Return and the keypad's Enter send, Shift+Return makes a new line.
+    void returnSendsFromTheAnswerFieldAndShiftReturnMakesANewLine()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(typed));
+        s.daemon.ask("s3", messageQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QWidget *scene = s.window->quickWidget();
+        QQuickItem *field = s.itemNamed("answerField");
+        QTRY_VERIFY(field->hasActiveFocus());
+        QTest::keyClick(scene, Qt::Key_Return);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QCOMPARE(::textOf(s, "answerField"), QString());
+        for (const char c : QByteArray("ni")) QTest::keyClick(scene, c);
+        // While an input method composes, Return is its own.
+        QInputMethodEvent composing("hao", {});
+        QCoreApplication::sendEvent(scene, &composing);
+        QVERIFY(field->property("inputMethodComposing").toBool());
+        QTest::keyClick(scene, Qt::Key_Return);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QInputMethodEvent done;
+        done.setCommitString("hao");
+        QCoreApplication::sendEvent(scene, &done);
+        QTRY_VERIFY(!field->property("inputMethodComposing").toBool());
+        field->setProperty("text", "ni");
+        field->setProperty("cursorPosition", 2);
+        QTest::keyClick(scene, Qt::Key_Return, Qt::ShiftModifier);
+        for (const char c : QByteArray("hao")) QTest::keyClick(scene, c);
+        QCOMPARE(::textOf(s, "answerField"), QString("ni\nhao"));
+        QVERIFY(s.daemon.answers.isEmpty());
+        QTest::keyClick(scene, Qt::Key_Enter, Qt::KeypadModifier);
+        QTRY_COMPARE(fileContent(typed), QByteArray("\x1b[200~ni\rhao\x1b[201~\r"));
+        QCOMPARE(s.daemon.answers.size(), 1);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// For choices, Return in an own answer sends only when everything is answered, as the Send button.
+    void returnInAnOwnAnswerSendsOnlyWhenEverythingIsAnswered()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        Question choice;
+        choice.id = "c2"; choice.kind = "choice"; choice.title = choice.text = "Which region?";
+        choice.questions = {{"Which region?", "", false, {{"eu-west-1", ""}}}, {"Which name?", "", false, {{"dev", ""}}}};
+        s.daemon.ask("s3", choice);
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QWidget *scene = s.window->quickWidget();
+        QTRY_VERIFY(s.itemNamed("own_0") && s.itemNamed("own_0")->isVisible());
+        s.scrollTo("own_0");
+        click(s, "own_0");
+        for (const char c : QByteArray("us-east-1")) QTest::keyClick(scene, c);
+        QTest::keyClick(scene, Qt::Key_Return);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QCOMPARE(::textOf(s, "own_0"), QString("us-east-1"));
+        s.scrollTo("own_1");
+        click(s, "own_1");
+        QTest::keyClick(scene, Qt::Key_Return); // empty: nothing, though the other one is answered
+        for (const char c : QByteArray("one")) QTest::keyClick(scene, c);
+        QTest::keyClick(scene, Qt::Key_Return, Qt::ShiftModifier);
+        for (const char c : QByteArray("two")) QTest::keyClick(scene, c);
+        QCOMPARE(::textOf(s, "own_1"), QString("one\ntwo"));
+        QVERIFY(s.daemon.answers.isEmpty());
+        QTest::keyClick(scene, Qt::Key_Return);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        const QJsonObject chosen = s.daemon.answers[0].value("answer").toObject().value("choices").toObject();
+        QCOMPARE(chosen.value("Which region?").toString(), QString("us-east-1"));
+        QCOMPARE(chosen.value("Which name?").toString(), QString("one\ntwo"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// Codex is answered by keys. What the app types for the owner is not "answered in the terminal".
+    void theKeysTheAppTypesAreNotTakenForTheOwners()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(typed));
+        auto session = s.daemon.sessions.value("s3");
+        session.agent = AgentKind::Codex;
+        s.daemon.pushSession(session);
+        s.daemon.ask("s3", commandQuestion(), {commandQuestion("p2")});
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        click(s, "answer_0");
+        QTRY_COMPARE(fileContent(typed), QByteArray("y"));
+        s.settle(300);
+        QCOMPARE(s.daemon.answers.size(), 1);
+    }
+
+    void onlyTheOwnersOwnKeysInTheTerminalEndADialog()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        QWidget *view = s.window->terminalHost()->display("s3");
+        QVERIFY(view);
+        QTest::keyClick(view, Qt::Key_A);
+        QTest::keyClick(view, Qt::Key_Return, Qt::ControlModifier);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QTest::keyClick(view, Qt::Key_Return);
+        QTest::keyClick(view, Qt::Key_1);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        s.settle(200);
+        QCOMPARE(s.daemon.answers.size(), 1);
+        QVERIFY(s.daemon.answers[0].value("answer").toObject().contains("in_terminal"));
+        QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("p1"));
+    }
+
+    /// Codex shows its dialog some seconds after it asked; a key before that is lost. The screen is read from the
+    /// terminal itself, also with a scrollback above it and on the alternate screen.
+    void codexIsAnsweredOnceItsDialogIsOnTheScreen()
+    {
+        for (const bool alternate : {false, true}) {
+            Harness s;
+            QTemporaryDir out;
+            const QString typed = out.filePath("typed"), go = out.filePath("go");
+            openTerminalRunning(s, QString("stty raw -echo; for i in $(seq 1 200); do printf 'line %d\\r\\n' $i; done; %3"
+                                           "while [ ! -e %1 ]; do sleep 0.1; done; "
+                                           "printf 'Run ls?\\r\\n\\r\\nPress enter to confirm or esc to cancel\\r\\n'; exec cat >%2")
+                                       .arg(go, typed, alternate ? "printf '\\033[?1049h\\033[H'; " : ""));
+            auto session = s.daemon.sessions.value("s3");
+            session.agent = AgentKind::Codex;
+            s.daemon.pushSession(session);
+            Question q = commandQuestion();
+            q.dialog = "esc to cancel";
+            s.daemon.ask("s3", q);
+            QTRY_VERIFY(shown(s, "askBar"));
+            QScrollBar *bar = s.window->terminalHost()->scrollBar("s3");
+            QVERIFY(bar);
+            s.settle(300);
+            bar->setValue(0); // reading the screen does not depend on where the owner looks
+            QWidget *view = s.window->terminalHost()->display("s3");
+            QTest::keyClick(view, Qt::Key_Y);
+            click(s, "askBar");
+            click(s, "answer_0");
+            s.settle(600);
+            QVERIFY(s.daemon.answers.isEmpty());
+            QCOMPARE(::textOf(s, "questionNote"), QString("Sending\u2026"));
+            QFile file(go);
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            file.close();
+            QTRY_COMPARE(s.daemon.answers.size(), 1);
+            QVERIFY2(s.daemon.answers[0].value("answer").toObject().contains("yes"), "the early key counted");
+            // The owner's "y" was typed into the program too; the app's comes after it.
+            QTRY_VERIFY(fileContent(typed).endsWith("y"));
+        }
+    }
+
+    void showInTerminalScrollsToWhereTheQuestionIs()
+    {
+        Harness s;
+        openTerminalRunning(s, "for i in $(seq 1 50); do echo \"before $i\"; done; printf 'Should I apply it to\\r\\n  the dev account now?\\r\\n'; "
+                               "for i in $(seq 1 300); do echo \"after $i\"; done; exec sleep 100000");
+        s.daemon.ask("s3", messageQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        TerminalHost *terminal = s.window->terminalHost();
+        QScrollBar *bar = terminal->scrollBar("s3");
+        QVERIFY(bar);
+        QTRY_VERIFY2(bar->maximum() > 200, qPrintable(QString::number(bar->maximum())));
+        QCOMPARE(bar->value(), bar->maximum());
+        click(s, "askBar");
+        click(s, "showInTerminal");
+        QVERIFY(!shown(s, "questionDropdown"));
+        const QStringList rows = terminal->rows("s3");
+        QVERIFY2(rows.value(bar->value() + 1).contains("Should I apply it to"),
+                 qPrintable(QString("shows row %1 of %2: '%3' '%4'").arg(bar->value()).arg(rows.size()).arg(rows.value(bar->value()), rows.value(bar->value() + 1))));
+        QCOMPARE(QApplication::focusWidget(), terminal->display("s3"));
+        // A dialog is open at the bottom.
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_COMPARE(::textOf(s, "askTitle"), QString("Wants to run a command"));
+        click(s, "askBar");
+        click(s, "showInTerminal");
+        QCOMPARE(bar->value(), bar->maximum());
+    }
+
+    /// A sentence the owner is typing to a question must not end up in the terminal, where its Return could accept
+    /// the next dialog.
+    void theKeyboardStaysAwayFromTheTerminalWhenTheDropdownClosesByItself()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(typed));
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        auto type = [](const QByteArray &text) { for (const char c : text) QTest::keyClick(QApplication::focusWidget(), c); };
+        auto returns = [] {
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+            QKeyEvent held(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", true);
+            QApplication::sendEvent(QApplication::focusWidget(), &held);
+        };
+        // The question ends elsewhere.
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        type("no, do");
+        s.daemon.setState("s3", SessionState::Running);
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        s.settle(300);
+        type(" this instead");
+        returns();
+        s.settle(300);
+        QVERIFY(QApplication::focusWidget() != terminal);
+        QCOMPARE(fileContent(typed), QByteArray());
+        QVERIFY(s.daemon.answers.isEmpty());
+        // Another question takes its place: typing neither opens nor answers it.
+        s.daemon.ask("s3", commandQuestion("p2"));
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        type("wait");
+        s.daemon.ask("s3", commandQuestion("p3", "rm -r build"));
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        s.settle(300);
+        type(" a moment");
+        returns();
+        s.settle(300);
+        QVERIFY(!shown(s, "questionDropdown"));
+        QCOMPARE(fileContent(typed), QByteArray());
+        QVERIFY(s.daemon.answers.isEmpty());
+        // Closed by the owner, the terminal has the keyboard again: by a click on the bar, by Escape, and after the
+        // last answer.
+        click(s, "askBar");
+        click(s, "askBar");
+        QTRY_COMPARE(QApplication::focusWidget(), terminal);
+        click(s, "askBar");
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_COMPARE(QApplication::focusWidget(), terminal);
+        click(s, "askBar");
+        click(s, "answer_0");
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        QTRY_COMPARE(QApplication::focusWidget(), terminal);
+    }
+
+    void whatAnAgentWroteIsNoKeyboardShortcut()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        Question q;
+        q.id = "c"; q.kind = "choice"; q.title = "Which &xfiles?"; q.text = "Which?";
+        q.questions = {{"Which?", "", false, {{"Q&A", ""}, {"Docs", ""}}}};
+        s.daemon.ask("s3", q);
+        QTRY_VERIFY(shown(s, "askBar"));
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+        s.window->quickWidget()->setFocus();
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_X, Qt::AltModifier);
+        s.settle(300);
+        QVERIFY(!shown(s, "questionDropdown"));
+        click(s, "askBar");
+        QTRY_VERIFY(shown(s, "option_0_0"));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_A, Qt::AltModifier);
+        s.settle(300);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QCOMPARE(::textOf(s, "askTitle"), QString("Which &xfiles?"));
+    }
+
+    void whatAnAgentWroteIsNotMarkupInANotification()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        emit s.controller.notify("waiting_on_you", "a <b>name</b>", "<a href=\"http://x\">click</a> & more", "s1", {});
+        QVERIFY(s.window->lastNotification());
+        QCOMPARE(s.window->lastNotification()->title(), QString("a &lt;b&gt;name&lt;/b&gt;"));
+        QCOMPARE(s.window->lastNotification()->text(), QString("&lt;a href=&quot;http://x&quot;&gt;click&lt;/a&gt; &amp; more"));
+    }
+
+    /// A connect or a disconnect reloads the settings; a page with unsaved edits keeps them.
+    void unsavedSettingsSurviveAReload()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(s.itemNamed("settingPoll"));
+        QSignalSpy changed(&s.controller, &AppController::settingsChanged);
+        // Nothing differs: nothing is said.
+        int asked = s.server.countOf("settings.get");
+        s.daemon.setConnector("jira", "connected");
+        QTRY_VERIFY(s.server.countOf("settings.get") > asked);
+        s.settle(200);
+        QCOMPARE(changed.size(), 0);
+        s.itemNamed("settingPoll")->setProperty("value", 600);
+        s.itemNamed("scratchFolders")->setProperty("text", "~/mine");
+        s.openSettings("finish");
+        const bool pr = s.itemNamed("finishPr")->property("checked").toBool();
+        s.itemNamed("finishPr")->setProperty("checked", !pr);
+        s.openSettings("obsidian");
+        s.itemNamed("obsidianDir")->setProperty("text", "/notes/mine");
+        s.daemon.settings.graduateRoot = "~/elsewhere";
+        s.daemon.setConnector("jira", "not_set");
+        QTRY_COMPARE(changed.size(), 1);
+        QCOMPARE(::textOf(s, "obsidianDir"), QString("/notes/mine"));
+        QCOMPARE(s.itemNamed("finishPr")->property("checked").toBool(), !pr);
+        QCOMPARE(s.itemNamed("settingPoll")->property("value").toInt(), 600);
+        QCOMPARE(::textOf(s, "scratchFolders"), QString("~/mine"));
+    }
+
+    void anOlderCoreShowsTheBarWhichDoesNotOpen()
+    {
+        Harness s;
+        s.daemon.answersMethod = false;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.setState("s3", SessionState::WaitingOnMe, WaitingReason::Question);
+        QTRY_VERIFY(shown(s, "askBar"));
+        QCOMPARE(::textOf(s, "askTitle"), QString("Finished, your turn"));
+        QVERIFY(!shown(s, "askVerb"));
+        click(s, "askBar");
+        QVERIFY(!shown(s, "questionDropdown"));
+    }
+
+    void anAnswerThatFailedSaysSoInTheDropdown()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        s.daemon.failingAnswers << "s3";
+        click(s, "askBar");
+        click(s, "answer_0");
+        QTRY_VERIFY(::textOf(s, "questionNote").startsWith("The answer was not sent: "));
+        QVERIFY(shown(s, "questionDropdown"));
+        QVERIFY(s.itemNamed("answer_0")->isEnabled());
+    }
+
+    void whatAnAgentWroteIsShownAsPlainText()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        Question q = commandQuestion("p1", "<b>detail</b>");
+        q.title = "<b>title</b>"; q.text = "<b>text</b>"; q.from = "<b>from</b>";
+        s.daemon.ask("s3", q);
+        QTRY_VERIFY(shown(s, "askBar"));
+        s.settle(300);
+        click(s, "askBar");
+        QTRY_VERIFY(shown(s, "questionDropdown"));
+        int seen = 0;
+        auto check = [&] {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem())) {
+                if (!item->isVisible() || !item->property("text").toString().contains("<b>") || !item->property("textFormat").isValid()) continue;
+                ++seen;
+                QVERIFY2(item->property("textFormat").toInt() == Qt::PlainText, qPrintable(item->property("text").toString()));
+            }
+        };
+        check();
+        QVERIFY2(seen >= 4, qPrintable(QString::number(seen)));
+        Question choice;
+        choice.id = "c"; choice.kind = "choice"; choice.title = choice.text = "<b>which</b>";
+        choice.questions = {{"<b>which</b>", "<b>header</b>", false, {{"<b>a</b>", "<b>described</b>"}}}};
+        s.daemon.ask("s3", choice);
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        s.settle(200);
+        click(s, "askBar");
+        seen = 0;
+        check();
+        QVERIFY2(seen >= 4, qPrintable(QString::number(seen)));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theWordsOnTheOrangeAreReadable()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s1", "terminal");
+        QTRY_VERIFY(shown(s, "askBar"));
+        auto luminance = [](const QColor &c) {
+            auto channel = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+            return 0.2126 * channel(c.redF()) + 0.7152 * channel(c.greenF()) + 0.0722 * channel(c.blueF());
+        };
+        auto contrast = [&](const QColor &a, const QColor &b) {
+            const double x = luminance(a), y = luminance(b);
+            return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+        };
+        QQuickItem *item = s.itemNamed("askBar");
+        for (const bool dark : {false, true}) {
+            QQmlExpression read(qmlContext(item), item, QString("JSON.stringify(Brand.ask(%1))").arg(dark ? "true" : "false"));
+            const auto colors = QJsonDocument::fromJson(read.evaluate().toString().toUtf8()).object();
+            QCOMPARE(colors.size(), 6);
+            for (const char *text : {"text", "quiet", "accent"})
+                for (const char *ground : {"fill", "box"})
+                    QVERIFY2(contrast(QColor(colors.value(text).toString()), QColor(colors.value(ground).toString())) >= 4.5,
+                             qPrintable(QString("%1 on %2, dark %3").arg(text, ground).arg(dark)));
+        }
+    }
+
+    void picturesOfTheOrangeDropdown()
+    {
+        Harness s;
+        s.daemon.seedQuestions();
+        s.daemon.attachArgv = {"sh", "-c", "printf '\\033[1;38;5;208m* Claude Code\\033[0m\\n\\n> add the alarm\\n\\n  Should I apply it to the dev account now?\\n\\n> ' ; exec sleep 100000"};
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.agentCount() > 10);
+        const QList<std::pair<const char *, const char *>> cases{
+            {"q-command", "question-command"}, {"q-edit", "question-edit"}, {"q-choice", "question-choice"}, {"q-choices", "question-choices"},
+            {"q-plan", "question-plan"}, {"q-message", "question-message"}, {"q-finished", "question-finished"}, {"q-long", "question-long"},
+            {"q-many", "question-one-of-three"}, {"q-failed", "question-failed"}, {"q-elsewhere", "question-elsewhere"}};
+        for (const auto &[id, name] : cases) {
+            s.controller.openAgent(id, "terminal");
+            QTRY_VERIFY2(shown(s, "askBar"), id);
+            s.settle(900);
+            if (QByteArray(id) == "q-command" || QByteArray(id) == "q-finished") s.shot(QString(name) + "-closed");
+            click(s, "askBar");
+            QVERIFY2(shown(s, "questionDropdown"), id);
+            // Nothing is pushed out of the window, however long the words are.
+            for (const char *right : {"askVerb", "panelButton-brief", "showInTerminal"}) {
+                const QRect r = sceneRect(s.itemNamed(right));
+                QVERIFY2(r.right() < s.window->quickWidget()->width(), qPrintable(QString("%1: %2 ends at %3 of %4").arg(id, right).arg(r.right()).arg(s.window->quickWidget()->width())));
+            }
+            if (QByteArray(id) == "q-elsewhere") {
+                QVERIFY(!s.window->terminalHost()->hasTerminal(id));
+                QVERIFY2(!s.itemNamed("answer_0")->isEnabled(), "nothing can be typed there from here");
+                QVERIFY(::textOf(s, "questionNote").contains("not open here"));
+            }
+            if (QByteArray(id) == "q-choices") {
+                click(s, "option_0_0");
+                click(s, "option_1_0");
+                click(s, "option_1_1");
+                QVERIFY(s.itemNamed("answerSend")->isEnabled());
+            }
+            if (QByteArray(id) == "q-failed") click(s, "answer_0");
+            s.shot(QString(name) + (QByteArray(id) == "q-finished" ? "-open" : ""));
+        }
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 };
 

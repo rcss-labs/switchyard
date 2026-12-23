@@ -53,11 +53,17 @@ impl Engine {
 
     /// One notice each time a session starts to wait for the owner.
     pub(super) fn publish_waiting(&self, session: &Session, question: Option<String>) {
+        // An interruption that the owner's own "no" caused.
+        if question.as_deref() == Some(super::hooks::INTERRUPTED)
+            && self.questions.take_declined(&session.id)
+        {
+            return;
+        }
         let body = question.unwrap_or_else(|| {
             match session.waiting_reason {
-                Some(WaitingReason::Terminal) => "It asks something in its terminal.",
+                Some(WaitingReason::Terminal) => "Asks something in its terminal",
                 Some(WaitingReason::Interrupted) => "It was interrupted. Continue it to go on.",
-                _ => "It waits for your next message.",
+                _ => "Finished, your turn",
             }
             .to_string()
         });
@@ -66,6 +72,7 @@ impl Engine {
             title: session.name.clone(),
             body: shortened(&body),
             session_id: Some(session.id.clone()),
+            connector: None,
         });
     }
 

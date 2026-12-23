@@ -611,10 +611,12 @@ impl Executor for OpExecutor {
         let op = Op::from_exec(op, args).map_err(|e| RpcError {
             code: error_code::INVALID_PARAMS,
             message: e.0,
+            data: None,
         })?;
         self.0.run(op).await.map_err(|e| RpcError {
             code: error_code::INTERNAL,
             message: e.0,
+            data: None,
         })
     }
 }

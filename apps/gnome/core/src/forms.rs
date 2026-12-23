@@ -473,3 +473,21 @@ mod tests {
         assert_eq!(split_lines(" a \n\n b\n"), vec!["a", "b"]);
     }
 }
+
+/// A value of a credential as it is stored: a key has lines, so only the breaks that came along at
+/// the ends of a paste are cut.
+pub fn credential_value(pasted: &str) -> &str {
+    pasted.trim_matches(['\n', '\r'])
+}
+
+#[cfg(test)]
+mod value_tests {
+    #[test]
+    fn line_breaks_at_the_ends_of_a_value_are_cut_and_nothing_inside() {
+        let key = "-----BEGIN KEY-----\n  abc \n-----END KEY-----";
+        let pasted = format!("\r\n\n{key}\n\r\n");
+        assert_eq!(super::credential_value(&pasted), key);
+        assert_eq!(super::credential_value(" spaced "), " spaced ");
+        assert_eq!(super::credential_value("\n\n"), "");
+    }
+}

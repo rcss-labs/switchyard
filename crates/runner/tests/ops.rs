@@ -186,6 +186,7 @@ impl switchyard_runner::ops::OpCaller for OlderRunner {
         Err(switchyard_proto::RpcError {
             code: switchyard_proto::error_code::INVALID_PARAMS,
             message: e.0.replace("no_", ""),
+            data: None,
         })
     }
 }

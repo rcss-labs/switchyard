@@ -3,6 +3,7 @@
 
 pub mod api_types;
 pub mod client;
+pub mod connectors;
 pub mod containers;
 pub mod controller;
 pub mod error;
@@ -13,6 +14,7 @@ pub mod markdown;
 pub mod modelusage;
 pub mod otherhosts;
 pub mod panel;
+pub mod questions;
 pub mod secret;
 pub mod state;
 pub mod suggest;

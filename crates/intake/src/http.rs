@@ -121,10 +121,31 @@ impl ReqwestClient {
         let inner = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .user_agent("switchyard-intake")
+            .redirect(same_origin())
             .build()
             .map_err(|e| IntakeError::Transport(e.without_url().to_string()))?;
         Ok(Self { inner })
     }
+}
+
+/// A request carries a token, which goes to the host it was sent to and no other. A redirect
+/// elsewhere is not followed: its answer is returned as it is.
+fn same_origin() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        let origin = |u: &reqwest::Url| {
+            (
+                u.scheme().to_string(),
+                u.host_str().map(str::to_string),
+                u.port_or_known_default(),
+            )
+        };
+        let first = attempt.previous().first().map(origin);
+        if attempt.previous().len() < 10 && first == Some(origin(attempt.url())) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
 }
 
 #[async_trait]
@@ -209,11 +230,30 @@ pub async fn send_checked(
                 retry_after,
             });
         }
-        return Err(IntakeError::Status {
-            service,
-            status: response.status,
+        return Err(match reason(&response) {
+            Some(reason) => IntakeError::Refused {
+                service,
+                status: response.status,
+                reason,
+            },
+            None => IntakeError::Status {
+                service,
+                status: response.status,
+            },
         });
     }
+}
+
+const LONGEST_REASON: usize = 300;
+
+/// `errorMessages` of a Jira answer, as one line.
+fn reason(response: &HttpResponse) -> Option<String> {
+    let body: serde_json::Value = serde_json::from_slice(&response.body).ok()?;
+    let messages = body["errorMessages"].as_array()?;
+    let text: Vec<&str> = messages.iter().filter_map(|m| m.as_str()).collect();
+    let line = text.join(" ").replace(char::is_control, " ");
+    let short: String = line.trim().chars().take(LONGEST_REASON).collect();
+    (!short.is_empty()).then_some(short)
 }
 
 /// Scripted fake for tests in this crate and in crates that embed it.

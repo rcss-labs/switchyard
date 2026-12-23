@@ -2,6 +2,7 @@
 //! agent socket for `yard` on this host. It stores nothing; it executes operations for Core
 //! and relays the calls of local agents up the current Core link.
 
+use crate::caller;
 use crate::peer::{rpc_error, Handler, Peer, WeakPeer};
 use crate::programs::ProgramFinder;
 use crate::runs::{Hub, NoSweeper, RunTimings, Sweeper};
@@ -241,7 +242,11 @@ impl Handler for AgentHandler {
         }
         let peer = self.controller.lock().unwrap().clone();
         match peer {
-            Some(peer) if !peer.is_closed() => peer.call(method, params, self.timeout).await,
+            // A call that is not waited for here is not waited for at Core either.
+            Some(peer) if !peer.is_closed() => tokio::select! {
+                answer = peer.call(method, params, self.timeout) => answer,
+                () = caller::gone() => Err(rpc_error(error_code::INTERNAL, "the caller is gone")),
+            },
             _ => Err(rpc_error(
                 error_code::INTERNAL,
                 "Core is unreachable from this host",

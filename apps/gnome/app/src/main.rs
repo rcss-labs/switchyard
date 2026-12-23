@@ -1,6 +1,9 @@
 //! Switchyard for GNOME: a native GTK 4 and libadwaita front end for Switchyard Core.
 
 mod agent;
+mod connectors;
+#[cfg(test)]
+mod connectors_tests;
 mod ctx;
 mod dialogs;
 mod disconnected;
@@ -15,6 +18,9 @@ mod panel;
 #[cfg(test)]
 mod panel_tests;
 mod programs;
+mod question;
+#[cfg(test)]
+mod question_tests;
 mod quit;
 mod runterm;
 mod settings;
@@ -49,7 +55,7 @@ fn main() -> glib::ExitCode {
         glib::Char::from(0u8),
         glib::OptionFlags::NONE,
         glib::OptionArg::String,
-        "Open straight to a screen: inbox, usage, machine, files, agent:ID[:PANEL[:bottom|filled|fit|WORKER]], settings[:PAGE], new-agent, send:ITEM",
+        "Open straight to a screen: inbox, usage, machine, files, agent:ID[:PANEL[:bottom|filled|fit|WORKER]|::ask|::answer], settings[:PAGE], new-agent, send:ITEM",
         Some("SCREEN"),
     );
     let screen: Rc<RefCell<Option<String>>> = Rc::default();
@@ -195,6 +201,18 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
     );
 
     // Notification clicks.
+    let open = gio::SimpleAction::new("open-connector", Some(glib::VariantTy::STRING));
+    let weak = w.clone();
+    open.connect_activate(move |_, parameter| {
+        let service = parameter
+            .and_then(|p| p.get::<String>())
+            .and_then(|name| app_core::connectors::Service::from_name(&name));
+        if let (Some(win), Some(service)) = (weak.upgrade(), service) {
+            win.command(UiCommand::OpenConnector(service));
+            win.window.present();
+        }
+    });
+    app.add_action(&open);
     let open = gio::SimpleAction::new("open-agent", Some(glib::VariantTy::STRING));
     open.connect_activate(move |_, parameter| {
         let Some(id) = parameter.and_then(|p| p.get::<String>()) else {

@@ -120,6 +120,7 @@ void CoreClient::handleLine(const QByteArray &line)
         const auto error = message.value("error").toObject();
         result.errorCode = error.value("code").toInt(error_code::Internal);
         result.errorMessage = error.value("message").toString();
+        result.errorData = error.value("data");
     } else {
         result.ok = true;
         result.result = message.value("result");
@@ -166,6 +167,7 @@ void CoreClient::failAllPending(const QString &why)
     RpcResult failure;
     failure.errorCode = error_code::Disconnected;
     failure.errorMessage = why;
+    failure.sent = true;
     for (const auto &p : std::as_const(pending))
         if (!p.hasContext || p.context) p.callback(failure);
 }

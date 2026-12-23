@@ -921,6 +921,7 @@ impl Engine {
 
     /// The CLI of a run is gone. `run` was taken out of its slot by the caller.
     fn run_over(&self, id: &str, run_id: &str, run: Option<Run>, exit: RunExit) {
+        self.end_questions(id);
         let offered = {
             let mut inner = self.runs();
             let closed_by = match (&run, exit.cause) {

@@ -245,11 +245,19 @@ Each step is optional, with defaults in settings:
 - Intake uses direct APIs with my tokens (Jira API token, GitHub token, Slack user token) stored in Keychain / KWallet.
 - Agents use MCP servers (Atlassian, GitHub, Slack) for lookups while they work.
 - Inbox items show what changed since I last saw them and whether an agent is already working on them.
+- **Connecting a source** (the contract is in [api.md](api.md), "Connectors"): Settings has one card per service (Jira, GitHub and Slack under Sources, 1Password under Credentials) that says whether the login really works, as words and a shape, not by colour alone. One form asks for what the service needs and has Core check it before anything is stored; a refusal stays in the form beside its field. The token is never shown again. In the Mac and GNOME apps:
+  - Every field is a bordered box with its label above; a refusal puts the keyboard on the refused field with its text selected. The value editor under Credentials looks the same, and its Show keeps the lines of a key.
+  - Disconnect is offered in every state but "not connected".
+  - The form cleans a pasted token, takes the site out of a pasted address, and sends the check on a connection of its own, so Cancel closes it and nothing is saved.
+  - A source that is on and has a problem gets a row above the Inbox with a button that opens its card; the notification about a refused login does the same.
+  - With a Core that cannot check, the form saves as before and the card says "Saved, not checked".
+  - Core cannot tell an old site or email from a changed one, so the app reads the stored settings again before it saves and sends only what the owner changed.
+  - The words, buttons and input rules are in `SwitchyardKit/Connectors.swift` with their tests; the GNOME and KDE apps take over the same cases.
 - **To verify early:** Slack's current API for saved items and the user-token scopes needed to read reactions.
 
 ## 8. What an agent may do
 
-Whatever it may do in my own terminal. Switchyard starts the owner's `claude` or `codex` in the session's folder and adds only hooks that report what the agent is doing (docs/api.md, "What an agent reports"). They never decide, hold back or fail a call. There are no policies, approvals, plan review or sandbox in Switchyard, and no admin lock on its settings.
+Whatever it may do in my own terminal. Switchyard starts the owner's `claude` or `codex` in the session's folder and adds only hooks that report what the agent is doing (docs/api.md, "What an agent reports"). They never decide, hold back or fail a call; the one answer a hook gives is the one the owner clicked in the app (docs/api.md, "Questions"). There are no policies, approvals, plan review or sandbox in Switchyard, and no admin lock on its settings.
 
 Limits for the AI belong in the global configuration of Claude Code and Codex and in the configuration in each repository. Both load as they do in a terminal.
 
@@ -319,7 +327,11 @@ Both apps have the same structure and differ only in platform conventions.
   - **Workers** — the agent, its subagents, theirs and its background commands as boxes joined by lines, live (`docs/superpowers/specs/2026-12-23-workers-diagram-design.md`)
 - **Header** of the focus pane: task title, source link (or "Manual" + Link to ticket…), agent badge, host, state. Scratch agents also show **Graduate to repo…** and **Finish & discard**.
 
-**Terminal first.** The live terminal takes most of the window. Everything else is compressed above it: one header row (key, title, agent, host, state) and a banner of one row only when needed. The branch (or folder) and the source are at the top of Info. Notifications auto-dismiss after a few seconds so they never sit on top of the controls.
+**Terminal first.** The live terminal takes most of the window. Everything else is compressed above it: one header row (key, title, agent, host, state) and a banner of one row only when needed. The branch (or folder) and the source are at the top of Info.
+
+**The orange bar.** A waiting agent's banner says what it asks: the question itself, "Wants to run a command", "Has a plan for you", or "Finished, your turn". All of it is a button that opens a dropdown over the terminal (which keeps its size) with the question, the answers, a text field and **Show in terminal**, which scrolls to where the agent printed it. It never opens by itself, and it and a side panel are never open together. An answer goes through the CLI's own hook, or is typed into the agent's terminal; with the terminal elsewhere nothing is typed (`docs/superpowers/specs/2026-12-23-answer-questions-design.md`).
+
+Notifications auto-dismiss after a few seconds so they never sit on top of the controls.
 
 ### 12.2 macOS specifics
 

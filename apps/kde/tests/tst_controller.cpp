@@ -648,20 +648,33 @@ private slots:
         QVERIFY(!c.coreStartError().isEmpty());
     }
 
-    void connectorsAreListedAndATokenIsSentOnce()
+    void connectorsAreListedAndReloadedOnTheirEventWithTheSettings()
     {
         Env env;
         QVERIFY(env.connected());
-        QVERIFY(QTest::qWaitFor([&] { return env.controller.connectorsSupported() && env.controller.connectors().size() == 4; }));
-        QCOMPARE(env.controller.connectors().at(0).toMap().value("configured").toBool(), false);
-        std::optional<RpcResult> r;
-        env.controller.callRpc("connectors.set_token", {{"name", "jira"}, {"token", "s3cret-value"}}, [&](const RpcResult &x) { r = x; });
-        QVERIFY(QTest::qWaitFor([&] { return r.has_value(); }));
-        QVERIFY(r->ok);
-        QCOMPARE(env.daemon.receivedTokens.value("jira"), QString("s3cret-value"));
-        // The list is reloaded and shows the connector as configured, without the token value anywhere.
-        QVERIFY(QTest::qWaitFor([&] { for (const auto &c : env.controller.connectors()) if (c.toMap().value("name") == "jira") return c.toMap().value("configured").toBool(); return false; }));
-        for (const auto &c : env.controller.connectors()) QVERIFY(!QJsonDocument::fromVariant(c).toJson().contains("s3cret"));
+        auto words = [&] { return env.controller.connectors()->cards().value("jira").toMap().value("words").toString(); };
+        env.daemon.setConnector("jira", "not_set");
+        QVERIFY(QTest::qWaitFor([&] { return words() == "Not connected"; }));
+        env.daemon.settings.jiraEmail = "sam@acme.example";
+        env.daemon.setConnector("jira", "connected");
+        QVERIFY(QTest::qWaitFor([&] { return words().startsWith("Connected"); }));
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.settings().value("jira_email").toString() == "sam@acme.example"; }));
+    }
+
+    void aRefusedConnectorNoticeNamesItsServiceAndOpensItsCard()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QSignalSpy notified(&env.controller, &AppController::notify);
+        env.server.pushEvent({{"type", "notice"}, {"data", QJsonObject{{"kind", "connector_refused"}, {"title", "GitHub is not connected any more"}, {"body", "B"}}}});
+        QVERIFY(QTest::qWaitFor([&] { return notified.size() == 1; }));
+        QCOMPARE(notified.at(0).at(4).toString(), "github");
+        env.controller.showConnector("github");
+        QCOMPARE(env.controller.section(), "settings");
+        QCOMPARE(env.controller.settingsSection(), "sources");
+        QCOMPARE(env.controller.connectors()->focused(), "github");
+        env.controller.showConnector("onepassword");
+        QCOMPARE(env.controller.settingsSection(), "credentials");
     }
 
     void coresWithoutConnectorsAreHandledGracefully()
@@ -669,15 +682,34 @@ private slots:
         QTemporaryDir dir;
         FakeServer server(dir.filePath("core.sock"));
         FakeDaemon daemon(server);
+        daemon.connectorsMethod = false;
         daemon.seedDemo();
-        server.removeHandler("connectors.list"); // older Core: method not found
         QVERIFY(server.listen());
         AppController controller;
         controller.connectToCore(server.socketPath());
         QVERIFY(QTest::qWaitFor([&] { return controller.agentCount() > 0 && server.countOf("connectors.list") == 1; }, 4000));
-        QTest::qWait(100);
-        QVERIFY(!controller.connectorsSupported());
+        QVERIFY(QTest::qWaitFor([&] { return !controller.connectors()->supported(); }));
         QVERIFY(!controller.loadErrors().contains("connectors"));
+    }
+
+    /// Core 0.1.2 stored what `settings.save` sent as the whole of the settings.
+    void savingKeepsTheOtherSettingsOfACoreThatStoresThemWhole()
+    {
+        QTemporaryDir dir;
+        FakeServer server(dir.filePath("core.sock"));
+        FakeDaemon daemon(server);
+        daemon.connectMethod = false;
+        daemon.seedDemo();
+        daemon.settings.jiraEmail = "sam@acme.example";
+        daemon.settings.pollIntervalSeconds = 600;
+        QVERIFY(server.listen());
+        AppController controller;
+        controller.connectToCore(server.socketPath());
+        QVERIFY(QTest::qWaitFor([&] { return controller.settings().value("jira_email").toString() == "sam@acme.example"; }, 4000));
+        controller.saveSettings({{"jira_jql", "project = DO"}}, {});
+        QVERIFY(QTest::qWaitFor([&] { return daemon.settings.jiraJql == "project = DO"; }));
+        QCOMPARE(daemon.settings.jiraEmail, QString("sam@acme.example"));
+        QCOMPARE(daemon.settings.pollIntervalSeconds, 600u);
     }
 
     void unpricedModelsAreReportedInsteadOfAZeroCost()

@@ -136,6 +136,53 @@ fn the_report_of_an_ending_agent_is_over_before_codex_cuts_it_off() {
     }
 }
 
+/// Without a click nothing is printed: an older Runner or Core, a question that is over, an error.
+#[test]
+fn a_waiting_hook_prints_nothing_unless_it_is_given_an_answer() {
+    let payload = r#"{"hook_event_name":"PermissionRequest","tool_name":"Bash"}"#;
+    let claude = ["hook", "event", "--agent", "claude", "--session", "s"];
+    type Answer = fn() -> Reply;
+    let cases: [(&str, Answer, usize); 3] = [
+        ("older Runner", || Reply::Error(-32601, "unknown method"), 2),
+        ("over", || Reply::Result(json!({"gone": true})), 2),
+        ("unknown session", || Reply::Error(-32001, "not found"), 2),
+    ];
+    for (case, answer, calls) in cases {
+        let core = fake_core(move |req| match req["method"].as_str() {
+            Some("hook.event") => Reply::Result(json!({"question_id": "q1"})),
+            _ => answer(),
+        });
+        let out = yard(&core.socket, &claude, payload, &[]);
+        assert_eq!(out.status.code(), Some(0), "{case}");
+        assert!(out.stdout.is_empty(), "{case}: {out:?}");
+        let requests = core.requests.lock().unwrap();
+        assert_eq!(requests.len(), calls, "{case}: {requests:?}");
+        assert_eq!(requests[1]["method"], "hook.answer");
+        assert_eq!(
+            requests[1]["params"],
+            json!({"session_id": "s", "question_id": "q1"})
+        );
+    }
+    // It asks again while there is nothing to say yet.
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    let core = fake_core(move |req| match req["method"].as_str() {
+        Some("hook.event") => Reply::Result(json!({"question_id": "q1"})),
+        _ if asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 2 => {
+            Reply::Result(json!({}))
+        }
+        _ => Reply::Result(json!({"output": {"a": 1}})),
+    });
+    let out = yard(&core.socket, &claude, payload, &[]);
+    assert_eq!(stdout_json(&out), json!({"a": 1}));
+    assert_eq!(core.requests.lock().unwrap().len(), 4);
+    // Codex shows no dialog while its hook runs: it must not wait, whatever Core says.
+    let core = fake_core(|_| Reply::Result(json!({"question_id": "q1"})));
+    let codex = ["hook", "event", "--agent", "codex", "--session", "s"];
+    let out = yard(&core.socket, &codex, payload, &[]);
+    assert!(out.stdout.is_empty());
+    assert_eq!(core.requests.lock().unwrap().len(), 1);
+}
+
 fn aws_reply() -> Reply {
     Reply::Result(json!({
         "Version": 1, "AccessKeyId": "AKIAEXAMPLE", "SecretAccessKey": "s3cr3t-value",

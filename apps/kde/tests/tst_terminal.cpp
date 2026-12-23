@@ -2,6 +2,7 @@
 // running while another agent's terminal is shown.
 #include <QApplication>
 #include <QDir>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QImage>
 #include <QLabel>
@@ -172,6 +173,26 @@ private slots:
 
     // The terminal is Konsole's own, not ours: the owner's default profile decides colours and the scroll bar,
     // and the host adds no frame, margin or colour of its own around it.
+    /// "Show in terminal" runs on the user interface's thread.
+    void theAskedPlaceIsFoundQuicklyInALongScrollback()
+    {
+        TerminalHost host;
+        host.resize(800, 500);
+        host.show();
+        QCOMPARE(host.ensureTerminal("a", {"sh", "-c", "echo 'Should I apply it to the dev account?'; seq -f 'line %g of the output of a long build' 100000; "
+                                                      "echo 'Which region should it be in?'; echo done-printing; exec sleep 60"}), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(host.screen("a").join('\n').contains("done-printing"), 60000);
+        QElapsedTimer timer;
+        timer.start();
+        host.showAsked("a", "Which region should it be in?");
+        const qint64 recent = timer.restart();
+        host.showAsked("a", "Should I apply it to the dev account?");
+        const qint64 farUp = timer.elapsed();
+        qInfo() << "rows" << host.rows("a").size() << "recent" << recent << "ms, far up" << farUp << "ms";
+        QVERIFY2(recent < 2000, qPrintable(QString::number(recent)));
+        QVERIFY2(farUp < 2000, qPrintable(QString::number(farUp)));
+    }
+
     void showsTheOwnersDefaultKonsoleProfileWithNothingOfOursAroundIt()
     {
         TerminalHost host;
@@ -206,7 +227,7 @@ int main(int argc, char **argv)
     const bool ok =
         write("config/konsolerc", "[Desktop Entry]\nDefaultProfile=Owner.profile\n")
         && write("data/konsole/Owner.profile",
-                 "[Appearance]\nColorScheme=Owner\nFont=Hack,14,-1,5,50,0,0,0,0,0\n\n[General]\nName=Owner\nParent=FALLBACK/\n\n[Scrolling]\nScrollBarPosition=2\n")
+                 "[Appearance]\nColorScheme=Owner\nFont=Hack,14,-1,5,50,0,0,0,0,0\n\n[General]\nName=Owner\nParent=FALLBACK/\n\n[Scrolling]\nScrollBarPosition=2\nHistoryMode=2\n")
         && write("data/konsole/Owner.colorscheme",
                  "[Background]\nColor=12,34,56\n\n[Foreground]\nColor=250,250,250\n\n[General]\nDescription=Owner\nOpacity=1\n");
     if (!ok) return 1;

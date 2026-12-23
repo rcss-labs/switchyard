@@ -37,9 +37,9 @@ Core --- ssh -T host .local/bin/switchyard-runner bridge ---> bridge --- control
 
 The link has a protocol of its own; it is not a second door to Core's whole API, because that would let another computer use this one.
 
-1. **Runner, `agent.sock`**, one for all agents of the host: `hook.event`, `creds.aws` and `creds.git` are relayed to Core. Any other method is unknown there (-32601). Without a Core link the calls fail; `yard hook event` then says nothing and the agent goes on.
+1. **Runner, `agent.sock`**, one for all agents of the host: `hook.event`, `hook.answer`, `creds.aws` and `creds.git` are relayed to Core. A `hook.answer` is held while the owner has not answered; such calls have a limit of their own (256) and hold nothing else up. A Runner that does not know it refuses, and the question is then answered in the terminal. Any other method is unknown there (-32601). Without a Core link the calls fail; `yard hook event` then says nothing and the agent goes on.
 2. **Core, link handler**: a call that arrives on host `H`'s link is about `H`:
-   - besides the three above, `runs.started`, `runs.exited` and `runs.adopt` are served; any other method is unknown (-32601);
+   - besides the four above, `runs.started`, `runs.exited` and `runs.adopt` are served; any other method is unknown (-32601);
    - a session whose host is not `H`, or that does not exist, is -32001;
    - which host it is comes from the link that carried the call, never from anything the remote sends.
 

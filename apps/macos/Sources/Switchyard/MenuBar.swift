@@ -48,7 +48,11 @@ struct MenuBarView: View {
             }
             ForEach(store.sessions.filter { $0.state == .waitingOnMe }) { s in
                 Button { show(s.id) } label: {
-                    HStack { Text(s.name).lineLimit(1); Spacer(); Text(s.waitingReason?.label ?? "").foregroundStyle(.secondary) }
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(verbatim: s.name).lineLimit(1)
+                        Text(verbatim: AgentAsk.words(for: s)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
             }
             Divider()

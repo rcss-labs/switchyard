@@ -141,6 +141,43 @@ enum Snapshotter {
                     Step(name: "direct-asleep") { store.open(agent: "d4") },
                 ]
             }
+            // Every kind of question of the orange bar (FakeCore --direct --questions).
+            if store.session("q-command") != nil {
+                func shown(_ name: String, _ id: String, open: Bool = true, then: @escaping @MainActor () -> Void = {}) -> Step {
+                    Step(name: name) {
+                        if store.session(id)?.terminal != .elsewhere { model.terminals.start(id) }
+                        store.closeQuestion()
+                        store.open(agent: id)
+                        // After the terminal has drawn and has the keyboard.
+                        Task {
+                            try? await Task.sleep(for: .milliseconds(700))
+                            if open { store.toggleQuestion() }
+                            then()
+                        }
+                    }
+                }
+                steps += [
+                    shown("question-command", "q-command"),
+                    shown("question-edit", "q-edit"),
+                    shown("question-choice", "q-choice"),
+                    shown("question-choices", "q-choices") {
+                        var draft = AnswerDraft()
+                        draft.pick("eu-west-1", question: 0, multi: false)
+                        draft.pick("CloudWatch alarms", question: 1, multi: true)
+                        draft.pick("Daily backups", question: 1, multi: true)
+                        store.questions.setDraft(draft, "q-choices", "q2c")
+                    },
+                    shown("question-plan", "q-plan"),
+                    shown("question-message", "q-message"),
+                    shown("question-finished-closed", "q-finished", open: false),
+                    shown("question-finished-open", "q-finished"),
+                    shown("question-long", "q-long"),
+                    shown("question-one-of-three", "q-many"),
+                    shown("question-failed", "q-failed") { Task { await store.answer(.yes(auto: false), session: "q-failed", question: store.ask(for: "q-failed")?.key ?? "") } },
+                    shown("question-elsewhere", "q-elsewhere"),
+                    shown("question-command-closed", "q-command", open: false),
+                ]
+            }
         } else {
             steps = [Step(name: "disconnected") {}]
         }
@@ -151,6 +188,8 @@ enum Snapshotter {
             await checkToolbar(store: store, into: dir)
             await checkPanels(model: model, into: dir)
         }
+        // The full tour checks it above; this is for a tour of a few steps.
+        if ProcessInfo.processInfo.environment["SWITCHYARD_SNAPSHOT_PANEL_CHECK"] == "1" { await checkPanels(model: model, into: dir) }
         for step in steps {
             step.apply()
             try? await Task.sleep(for: .milliseconds(1800))
@@ -180,6 +219,9 @@ enum Snapshotter {
             write(host, to: "\(dir)/menubar-popover.png")
         }
         store.toolFiles.revert()   // quitting asks about unsaved edits
+        // And about working agents, which nobody is there to answer: close what was opened and go.
+        await model.terminals.endAll()
+        AppQuit.phase = .ready
         AppQuit.request()
     }
 
@@ -209,6 +251,20 @@ enum Snapshotter {
         await check("workers filled")
         store.closePanel()
         await check("closed again")
+        // The orange dropdown, short and as tall as it can get.
+        for id in ["s1", "q-long"] where store.session(id) != nil {
+            model.terminals.start(id)
+            store.open(agent: id)
+            try? await Task.sleep(for: .seconds(1))
+            guard let shown = model.terminals.existing(id)?.view, shown.window != nil else { out += "FAIL no terminal of \(id)\n"; continue }
+            func now() -> String { "frame \(shown.convert(shown.bounds, to: nil)), \(shown.grid.columns)x\(shown.grid.rows) characters" }
+            let before = now()
+            for (name, act) in [("open", { store.toggleQuestion() }), ("closed", { store.closeQuestion() })] {
+                act()
+                try? await Task.sleep(for: .milliseconds(700))
+                out += "\(now() == before ? "PASS" : "FAIL") question of \(id) \(name): \(now())\n"
+            }
+        }
         try? out.write(toFile: "\(dir)/panel-check.txt", atomically: true, encoding: .utf8)
     }
 
@@ -327,7 +383,7 @@ enum Snapshotter {
     }
 
     /// This app's own window as the window server draws it, so it shows the current system look.
-    private static func shoot(_ window: NSWindow, to path: String) {
+    static func shoot(_ window: NSWindow, to path: String) {
         typealias F = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
         guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { print("no symbol"); return }
         guard let image = unsafeBitCast(sym, to: F.self)(.null, 8, UInt32(window.windowNumber), 1)?.takeRetainedValue() else { print("no image"); return }

@@ -82,6 +82,9 @@ pub enum Programs {
     Loaded(Vec<AgentProgram>),
 }
 
+/// What only the fake Core says it can do.
+pub const CAPABILITY_FAKE: &str = "fake";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub connection: Connection,
@@ -98,6 +101,10 @@ pub struct AppState {
     pub repos: Vec<RepoConfig>,
     pub credentials: Vec<Credential>,
     pub connectors: Connectors,
+    /// False: a Core without `connectors.connect`, which saves without asking the service.
+    pub connect_supported: bool,
+    /// The number of the question `connectors` answers.
+    pub(crate) connectors_at: u64,
     pub programs: Programs,
     pub usage: Option<UsageSummary>,
     pub extensions: Vec<Extension>,
@@ -118,6 +125,8 @@ pub struct AppState {
     pub tool_files: Remote<Vec<ToolFile>>,
     /// Core predates the skills and plugins methods: the page explains instead of listing.
     pub extensions_unsupported: bool,
+    /// Core knows `sessions.answer`: the orange bar of a waiting agent opens.
+    pub answers_supported: bool,
     pub load_errors: BTreeMap<Area, String>,
     /// What the updater says; None until the first answer, and always None when unsupported.
     pub update: Option<UpdateStatus>,
@@ -138,6 +147,8 @@ pub struct Notice {
     pub title: String,
     pub body: String,
     pub session_id: Option<String>,
+    /// Of `connector_refused`, when Core says which.
+    pub connector: Option<String>,
 }
 
 impl Default for AppState {
@@ -152,6 +163,8 @@ impl Default for AppState {
             repos: vec![],
             credentials: vec![],
             connectors: Connectors::Unknown,
+            connect_supported: true,
+            connectors_at: 0,
             programs: Programs::Unknown,
             usage: None,
             extensions: vec![],
@@ -165,6 +178,7 @@ impl Default for AppState {
             machine_period: MachinePeriod::Hour,
             tool_files: Remote::NotAsked,
             extensions_unsupported: false,
+            answers_supported: false,
             load_errors: BTreeMap::new(),
             update: None,
             updates_unsupported: false,
@@ -181,6 +195,11 @@ impl AppState {
         self.capabilities
             .iter()
             .any(|c| c == switchyard_proto::CAPABILITY_DIRECT_TERMINAL)
+    }
+
+    /// Core is the fake one of the tests and screenshots: only then may `--screen` act.
+    pub fn demo_core(&self) -> bool {
+        self.capabilities.iter().any(|c| c == CAPABILITY_FAKE)
     }
 
     pub fn is_connected(&self) -> bool {
@@ -288,12 +307,33 @@ impl AppState {
     }
 
     /// Applies a pushed event. Returns a notification when the event deserves one.
+    /// The answer to question `ticket`, unless a newer one is shown already.
+    pub fn take_connectors(&mut self, ticket: u64, connectors: Connectors) {
+        if ticket > self.connectors_at {
+            self.connectors_at = ticket;
+            self.connectors = connectors;
+        }
+    }
+
+    /// One entry, newer than every list asked for before `ticket`.
+    pub fn take_connector(&mut self, ticket: u64, entry: ConnectorStatus) {
+        self.connectors_at = self.connectors_at.max(ticket);
+        if let Connectors::Loaded(list) = &mut self.connectors {
+            match list.iter_mut().find(|c| c.name == entry.name) {
+                Some(slot) => *slot = entry,
+                None => list.push(entry),
+            }
+        }
+    }
+
     pub fn apply_event(&mut self, event: Event) -> Option<Notice> {
         match event {
             Event::SessionChanged(session) => {
                 self.agents.insert(session.id.clone(), session);
                 None
             }
+            // The controller lists them again.
+            Event::ConnectorsChanged {} => None,
             Event::SessionRemoved { id } => {
                 self.agents.remove(&id);
                 None
@@ -315,11 +355,13 @@ impl AppState {
                 title,
                 body,
                 session_id,
+                connector,
             } => Some(Notice {
                 kind,
                 title,
                 body,
                 session_id,
+                connector,
             }),
         }
     }
@@ -357,6 +399,7 @@ mod tests {
                 title: "Done".into(),
                 body: "x".into(),
                 session_id: Some("s1".into()),
+                connector: None,
             })
             .unwrap();
         assert_eq!(notice.kind, NoticeKind::AgentFinished);

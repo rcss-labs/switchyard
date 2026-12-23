@@ -1,5 +1,6 @@
 //! Brand colors on top of libadwaita (design 21). Text on Signal Orange is always Carbon Black.
 
+use app_core::connectors;
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -10,6 +11,35 @@ pub const CARBON_BLACK: &str = "#111111";
 /// Orange text on a light background needs the darker shade for 4.5:1 contrast.
 pub const ORANGE_TEXT_ON_LIGHT: &str = "#A84F00";
 const INFO_BLUE: &str = "#3584e4";
+
+/// The colours of the orange bar and its dropdown: one surface, what is read on it, and the boxes on it.
+pub struct Ask {
+    pub fill: &'static str,
+    pub text: &'static str,
+    pub quiet: &'static str,
+    pub accent: &'static str,
+    pub boxed: &'static str,
+}
+
+pub fn ask_colours(dark: bool) -> Ask {
+    if dark {
+        Ask {
+            fill: "#3B2A17",
+            text: OFF_WHITE,
+            quiet: "#D6C6B4",
+            accent: SIGNAL_ORANGE,
+            boxed: "#2A1D0F",
+        }
+    } else {
+        Ask {
+            fill: "#FFE8CF",
+            text: CARBON_BLACK,
+            quiet: "#5E4A37",
+            accent: "#9A4800",
+            boxed: "#FFF8F0",
+        }
+    }
+}
 
 fn stylesheet(dark: bool) -> String {
     let accent_text = if dark {
@@ -24,6 +54,20 @@ fn stylesheet(dark: bool) -> String {
     } else {
         ("#D96100", "#1c71d8")
     };
+    let ink = |i: connectors::Ink| format!("#{:06x}", if dark { i.dark } else { i.light });
+    let (ok, problem, quiet_ink) = (
+        ink(connectors::OK),
+        ink(connectors::PROBLEM),
+        ink(connectors::QUIET),
+    );
+    let ask = ask_colours(dark);
+    let Ask {
+        fill,
+        text,
+        quiet,
+        accent,
+        boxed,
+    } = ask;
     format!(
         r#"
 @define-color accent_bg_color {SIGNAL_ORANGE};
@@ -70,6 +114,32 @@ fn stylesheet(dark: bool) -> String {
 .sy-title {{ font-weight: 700; }}
 .sy-terminal-frame {{ background: {CARBON_BLACK}; }}
 .sy-mono {{ font-family: monospace; }}
+.sy-conn-ok {{ color: {ok}; }}
+.sy-conn-problem {{ color: {problem}; }}
+.sy-conn-quiet {{ color: {quiet_ink}; }}
+entry.sy-field, .sy-field-box {{ border: 1px solid alpha(currentColor, 0.3); border-radius: 6px; }}
+entry.sy-field {{ min-height: 34px; }}
+entry.sy-field.sy-bad {{ border-color: {problem}; }}
+.sy-field-box textview, .sy-field-box textview text {{ background: transparent; }}
+.sy-field-box textview {{ padding: 6px 8px; }}
+button.sy-link {{ padding-left: 0; padding-right: 0; }}
+.sy-problem {{ padding: 6px 12px; border-bottom: 1px solid alpha(currentColor, 0.12); }}
+.sy-ask {{ background-color: {fill}; color: {text}; border-left: 3px solid {SIGNAL_ORANGE}; }}
+.sy-ask-bar {{ padding: 6px 12px; min-height: 24px; border-radius: 0; font-weight: normal; }}
+button.sy-ask-bar:hover {{ background-image: image(alpha({SIGNAL_ORANGE}, 0.10)); }}
+.sy-ask-drop {{ border-bottom: 2px solid {SIGNAL_ORANGE}; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); outline: none; }}
+.sy-ask-content {{ padding: 8px 14px 10px 14px; }}
+.sy-ask-footer {{ padding: 8px 14px 12px 14px; }}
+.sy-ask-accent {{ color: {accent}; font-weight: 600; }}
+.sy-ask-quiet {{ color: {quiet}; font-size: 0.9em; font-weight: normal; }}
+label.sy-ask-box {{ background-color: {boxed}; border: 1px solid alpha({text}, 0.15); border-radius: 6px; padding: 8px 10px; }}
+button.sy-ask-button {{ background-color: {boxed}; color: {text}; border: 1px solid alpha({accent}, 0.55); border-radius: 6px; }}
+button.sy-ask-button.picked {{ border: 2px solid {SIGNAL_ORANGE}; }}
+button.sy-ask-button:hover {{ background-image: image(alpha({SIGNAL_ORANGE}, 0.08)); }}
+button.sy-ask-primary {{ background-color: {SIGNAL_ORANGE}; color: {CARBON_BLACK}; border-radius: 6px; font-weight: 700; }}
+.sy-ask-field {{ background-color: {boxed}; border: 1px solid alpha({text}, 0.25); border-radius: 6px; }}
+.sy-ask-field:focus-within {{ border: 2px solid {SIGNAL_ORANGE}; }}
+.sy-ask-field textview, .sy-ask-field textview > text {{ background-color: transparent; color: {text}; }}
 .sy-side-strip {{ padding: 8px 4px; border-left: 1px solid alpha(currentColor, 0.15); }}
 .sy-side-strip button {{ min-width: 30px; min-height: 30px; padding: 2px; }}
 .sy-side-strip button:checked {{ background: alpha({SIGNAL_ORANGE}, 0.16); color: {accent_text}; }}
@@ -180,5 +250,42 @@ pub fn state_css(state: switchyard_proto::SessionState) -> &'static str {
         Done => "state-done",
         Failed => "state-failed",
         _ => "state-running",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WCAG's relative luminance and contrast.
+    fn luminance(colour: &str) -> f64 {
+        let part = |at: usize| {
+            let v = f64::from(u8::from_str_radix(&colour[at..at + 2], 16).unwrap()) / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * part(1) + 0.7152 * part(3) + 0.0722 * part(5)
+    }
+
+    fn contrast(a: &str, b: &str) -> f64 {
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn what_the_orange_dropdown_says_can_be_read() {
+        for dark in [false, true] {
+            let c = ask_colours(dark);
+            for surface in [c.fill, c.boxed] {
+                for text in [c.text, c.quiet, c.accent] {
+                    let ratio = contrast(text, surface);
+                    assert!(ratio >= 4.5, "{text} on {surface}: {ratio:.2}");
+                }
+            }
+        }
+        assert!(contrast(CARBON_BLACK, SIGNAL_ORANGE) >= 4.5);
     }
 }

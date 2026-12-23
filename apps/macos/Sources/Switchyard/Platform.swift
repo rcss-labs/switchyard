@@ -5,7 +5,7 @@ import SwitchyardKit
 import UserNotifications
 
 enum NotificationAction: Sendable {
-    case open(sessionId: String?, kind: NoticeKind)
+    case open(sessionId: String?, kind: NoticeKind, connector: String?)
 }
 
 /// The red number on the app's icon in the Dock: how many agents wait for the owner.
@@ -33,12 +33,12 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
-    func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {
         guard enabled else { return }
         let content = UNMutableNotificationContent()
         content.title = title
         content.body = body
-        content.userInfo = ["kind": kind.rawValue, "session_id": sessionId ?? ""]
+        content.userInfo = ["kind": kind.rawValue, "session_id": sessionId ?? "", "connector": connector ?? ""]
         let id = UUID().uuidString
         let center = UNUserNotificationCenter.current()
         center.add(UNNotificationRequest(identifier: id, content: content, trigger: nil))
@@ -55,7 +55,8 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         let info = response.notification.request.content.userInfo
         let sid = (info["session_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let kind = (info["kind"] as? String).flatMap(NoticeKind.init(rawValue:)) ?? .agentFinished
-        handler(.open(sessionId: sid, kind: kind))
+        let connector = (info["connector"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+        handler(.open(sessionId: sid, kind: kind, connector: connector))
     }
 }
 

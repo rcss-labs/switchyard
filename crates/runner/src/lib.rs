@@ -4,6 +4,7 @@
 //! reconnecting link supervisor) lives here so Core can reuse it. See `docs/remote.md`.
 
 pub mod bridge;
+pub mod caller;
 pub mod check;
 pub mod link;
 pub use switchyard_proto::linkkey;
@@ -24,7 +25,7 @@ pub mod workers;
 pub const LINK_PROTOCOL: u32 = 3;
 
 /// What a `yard` on a remote host asks Core through the Runner.
-pub const AGENT_METHODS: &[&str] = &["hook.event", "creds.aws", "creds.git"];
+pub const AGENT_METHODS: &[&str] = &["hook.event", "hook.answer", "creds.aws", "creds.git"];
 
 /// What `yard run --host` reports and the Runner relays up the link.
 pub const RUN_METHODS: &[&str] = &["runs.started", "runs.exited", "runs.adopt"];

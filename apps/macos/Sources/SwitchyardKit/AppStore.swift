@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 public protocol Notifying: Sendable {
-    func post(kind: NoticeKind, title: String, body: String, sessionId: String?)
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?)
 }
 
 public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
@@ -110,7 +110,7 @@ public final class AppStore {
     public private(set) var connection: ConnectionState = .connecting
     public private(set) var hasLoaded = false
     private var extensionsLoad: Task<Void, Never>?
-    public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames() } }
+    public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue) } }
     public private(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
     public private(set) var hosts: [AgentHost] = []
     public private(set) var credentials: [CredentialBinding] = []
@@ -120,6 +120,20 @@ public final class AppStore {
     public private(set) var connectors: [ConnectorStatus] = []
     /// nil until asked; false when Core answers method-not-found (an older Core).
     public private(set) var connectorsSupported: Bool?
+    /// The form of a connector card, while its sheet is open.
+    public private(set) var connectorForm: ConnectorFormModel?
+    /// The cards whose "Check now" or "Check again" is running.
+    public private(set) var checkingConnectors: Set<String> = []
+    public private(set) var jqlTest: JqlTest
+    /// The card the owner was sent to from the Inbox; the Sources page scrolls to it.
+    public var focusedConnector: ConnectorService?
+    /// Sources that are on and need the owner.
+    public var sourceProblems: [SourceProblem] { SourceProblem.all(connectors, enabled: settings.enabledSources) }
+    /// Numbers the questions and changes of `connectors` and of `settings`: an answer to an older question does not
+    /// overwrite a newer one. (A newer question that is still open takes nothing away.)
+    @ObservationIgnored private var asked = 0
+    @ObservationIgnored private var connectorsAt = 0
+    @ObservationIgnored private var settingsAt = 0
     public var toast: Toast?
     /// nil until asked; false when Core answers method-not-found (an older Core): nothing is offered.
     public internal(set) var removeSupported: Bool?
@@ -165,11 +179,14 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
             guard panel != oldValue else { return }
+            // The panel and the dropdown are not open together.
+            if panel != nil { closeQuestion() }
+            questions.closedByItself = nil
             panelFilled = false
             if oldValue == .workers { workers.select(nil) }
         }
@@ -177,6 +194,9 @@ public final class AppStore {
     /// The open panel fills the terminal area.
     public private(set) var panelFilled = false
     public let workers: WorkersModel
+    public let questions = QuestionsModel()
+    /// The dropdown of the orange bar is open, for the agent on screen.
+    public internal(set) var questionOpen = false
     public var searchText = ""
     public var showNewAgent = false
     public var includeDismissed = false { didSet { persist() } }
@@ -350,6 +370,7 @@ public final class AppStore {
                 appVersion: String? = nil, relaunchRecord: (any UpdateRelaunchRecording)? = nil, restartGrace: Duration = .seconds(90),
                 terminalClientId: String = UUID().uuidString) {
         self.terminalClientId = terminalClientId
+        jqlTest = JqlTest(client: client)
         self.appVersion = appVersion
         self.relaunchRecord = relaunchRecord
         self.restartGrace = restartGrace
@@ -528,6 +549,7 @@ public final class AppStore {
         await reloadConnectors()
         await reloadUpdates()
         await probeRemoveSupport()
+        await probeAnswerSupport()
         await detectDirectTerminal()
         hasLoaded = true
         reconcileRoute()
@@ -724,14 +746,37 @@ public final class AppStore {
         coreUpdatedTo = updatedTo
     }
 
+    /// For snapshots and previews only: shows these cards without asking Core.
+    public func previewConnectors(_ list: [ConnectorStatus]) {
+        asked += 1
+        connectorsAt = asked
+        connectors = list
+        connectorsSupported = true
+    }
+
     public func reloadConnectors() async {
+        asked += 1
+        let mine = asked
         do {
-            connectors = try await client.listConnectors()
+            let list = try await client.listConnectors()
+            guard mine > connectorsAt else { return }
+            connectorsAt = mine
+            connectors = list
             connectorsSupported = true
         } catch let e as CoreError where e.isMethodNotFound {
+            guard mine > connectorsAt else { return }
+            connectorsAt = mine
             connectors = []
             connectorsSupported = false
         } catch {}
+    }
+
+    private func reloadSettings() async {
+        asked += 1
+        let mine = asked
+        guard let new = try? await client.getSettings(), mine > settingsAt else { return }
+        settingsAt = mine
+        settings = new
     }
 
     public func refreshUsage() async {
@@ -745,6 +790,7 @@ public final class AppStore {
     func apply(_ event: Event) {
         switch event {
         case .sessionChanged(let s):
+            if let question = s.question { questions.published(s.id, question.id) }
             upsert(s)
             if directTerminal { starter.sawEvent(s, now: Date()); pumpTerminalStarts() }
         case .terminalWanted(let id):
@@ -756,12 +802,13 @@ public final class AppStore {
             dropFromList([id])
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
+        case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
         case .updateChanged(let status):
             if updatesSupported != false { updatesSupported = true; updateStatus = status; updateEvents += 1 }
-        case .notice(let kind, let title, let body, let sessionId):
-            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId)
+        case .notice(let kind, let title, let body, let sessionId, let connector):
+            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId, connector: connector)
         }
     }
 
@@ -778,6 +825,8 @@ public final class AppStore {
     /// When the agent last did anything, and what it said, without being observed (see `upsert`).
     @ObservationIgnored private var activity: [String: (at: Date?, message: String?)] = [:]
     public func lastActivity(of id: String) -> Date? { activity[id]?.at ?? session(id)?.lastEventAt }
+    /// The last thing the agent said, without being observed (see `upsert`).
+    public func lastMessage(of id: String) -> String? { activity[id].map(\.message) ?? session(id)?.lastMessage }
     // MARK: Navigation
 
     /// Shows an agent: its terminal, with `panel` over it when one is asked for.
@@ -796,8 +845,12 @@ public final class AppStore {
     public func toggleFill() { if panel != nil { panelFilled.toggle() } }
 
     /// What a click on a notification shows.
-    public func openFromNotice(kind: NoticeKind, sessionId: String?) {
-        if let sessionId { open(agent: sessionId) }
+    public func openFromNotice(kind: NoticeKind, sessionId: String?, connector: String? = nil) {
+        if kind == .connectorRefused {
+            focusedConnector = connector.flatMap(ConnectorService.init(rawValue:)) ?? sourceProblems.first?.service
+            route = .settings
+        }
+        else if let sessionId { open(agent: sessionId) }
         else if kind != .updateAvailable { route = kind == .credentialUnavailable ? .settings : .inbox }
         onShowMainWindow?()
     }
@@ -896,13 +949,31 @@ public final class AppStore {
         return errors
     }
 
+    /// Saves what the draft changes, and only that (see `CoreSettings.changes`).
     public func saveSettings(_ new: CoreSettings) async -> Bool {
+        var draft = new
+        draft.jiraJql = ConnectorInput.jql(draft.jiraJql)
+        // Core cannot tell an old value from a changed one, and an event can be late: the changes go on top of
+        // what is stored now.
+        let stored = (try? await client.getSettings()) ?? settings
+        let changes = draft.rebased(from: settings, onto: stored).changes(from: stored)
+        guard !changes.isEmpty else {
+            asked += 1
+            settingsAt = asked
+            settings = stored
+            settingsError = nil
+            return true
+        }
         var refusal: String?
         let saved = await run {
-            do { return try await client.saveSettings(new) }
+            do {
+                return try await hasConnect() ? client.saveSettings(changes: changes) : client.saveSettingsWhole(changes: changes)
+            }
             catch { refusal = error.localizedDescription; throw error }
         }
         if let saved {
+            asked += 1
+            settingsAt = asked
             settings = saved
             settingsError = nil
             Task { await loadPrograms() }   // the answer can take seconds; the save is already done
@@ -960,6 +1031,89 @@ public final class AppStore {
         return ok != nil
     }
     public func connector(_ name: String) -> ConnectorStatus? { connectors.first { $0.name == name } }
+    // MARK: Connector cards
+
+    public func openConnectorForm(_ service: ConnectorService) {
+        closeConnectorForm()
+        let status = connector(service.rawValue)
+        let saved = status?.configured == true
+        let mode: ConnectorForm.Mode = !saved ? .connect : status?.state == .refused || status?.state == .incomplete ? .replace : .edit
+        var form = ConnectorForm(service, mode: mode, hasSavedToken: saved, checks: status == nil || status?.state != nil)
+        if service == .jira {
+            form.site = ConnectorInput.site(settings.jiraBaseUrl)
+            form.email = settings.jiraEmail
+        }
+        connectorForm = ConnectorFormModel(form, store: self)
+    }
+
+    public func closeConnectorForm() {
+        connectorForm?.close()
+        connectorForm = nil
+    }
+
+    /// A current Core refuses a call without parameters, an older one does not know the method: asking changes nothing.
+    private func hasConnect() async throws -> Bool {
+        do { try await client.call("connectors.connect", params: [:]) }
+        catch let e as CoreError where e.isMethodNotFound { return false }
+        catch CoreError.rpc {}
+        return true
+    }
+
+    /// `connectors.connect`; with a Core that does not have it, the calls there were before.
+    func sendConnect(_ request: ConnectorRequest) async throws -> ConnectorStatus {
+        do { return try await client.connectService(request) }
+        catch let e as CoreError where e.isMethodNotFound {
+            try Task.checkCancellation()
+            if let token = request.token { try await client.setConnectorToken(request.name, token: token) }
+            var new = try await client.getSettings()
+            let before = new
+            if let site = request.site { new.jiraBaseUrl = "https://\(site)" }
+            if let email = request.email { new.jiraEmail = email }
+            if let source = ConnectorService(rawValue: request.name)?.source, !new.enabledSources.contains(source) { new.enabledSources.append(source) }
+            let changes = new.changes(from: before)
+            if !changes.isEmpty { _ = try await client.saveSettingsWhole(changes: changes) }
+            guard let entry = try await client.listConnectors().first(where: { $0.name == request.name }) else { throw e }
+            return entry
+        }
+    }
+
+    /// Core's answer after a change: the card shows it, and the site, email and switches it saved are taken over.
+    func tookConnector(_ entry: ConnectorStatus) async {
+        apply(entry)
+        await reloadSettings()
+    }
+
+    private func apply(_ entry: ConnectorStatus) {
+        asked += 1
+        connectorsAt = asked
+        if let i = connectors.firstIndex(where: { $0.name == entry.name }) { connectors[i] = entry } else { connectors.append(entry) }
+    }
+
+    public func checkConnector(_ service: ConnectorService) async {
+        let name = service.rawValue
+        guard checkingConnectors.insert(name).inserted else { return }
+        defer { checkingConnectors.remove(name) }
+        if let entry = await run({ try await client.checkService(name) }) { apply(entry) }
+    }
+
+    /// Asked once before a token is deleted.
+    public func disconnectQuestion(_ service: ConnectorService) -> ConfirmationQuestion {
+        let message: String
+        switch service {
+        case .jira: message = "The token is deleted and Jira is turned off. Site, email and JQL are kept. Items in the Inbox stay."
+        case .github, .slack: message = "The token is deleted and \(service.title) is turned off. Items in the Inbox stay."
+        case .onepassword: message = "The token is deleted."
+        }
+        return ConfirmationQuestion(title: "Disconnect \(service.title)?", message: message, buttons: [
+            ConfirmationButton(title: "Disconnect", role: .destructive) { [weak self] in Task { await self?.disconnectConnector(service) } },
+            ConfirmationButton(title: "Cancel", role: .cancel) {},
+        ])
+    }
+
+    public func disconnectConnector(_ service: ConnectorService) async {
+        guard let entry = await run({ try await client.disconnectService(service.rawValue) }) else { return }
+        await tookConnector(entry)
+    }
 
     public func saveRepo(_ repo: RepoConfig) async -> Bool {
         let saved = await run { try await client.saveRepo(repo) }

@@ -1,6 +1,7 @@
 //! `hook.event`: what an agent does, as its own hooks report it. A hook here is only listened to;
 //! its answer never says anything about a call of the agent.
 
+use super::questions::agent_of;
 use super::*;
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
@@ -17,16 +18,8 @@ pub(crate) struct DirectWatch {
     spoke: HashSet<String>,
 }
 
-/// What Codex asks in its terminal, in its own words or else the command itself.
-fn question_of(payload: &Value) -> Option<String> {
-    let text = |at: &str| {
-        let value = payload.pointer(at)?.as_str()?;
-        (!value.trim().is_empty()).then(|| value.to_string())
-    };
-    text("/tool_input/description")
-        .or_else(|| text("/tool_input/command"))
-        .or_else(|| text("/tool_name"))
-}
+/// What a session says when its turn was interrupted.
+pub(super) const INTERRUPTED: &str = "Interrupted.";
 
 impl Engine {
     pub(crate) async fn hook_event(&self, event: HookEvent) -> ApiResult {
@@ -53,13 +46,20 @@ impl Engine {
                 });
             }
         }
-        self.apply_event(&session, &event);
-        empty()
+        let asked = self.apply_event(&session, &event);
+        match asked {
+            // Claude shows its dialog while this hook runs on: it can wait for the answer.
+            Some(question) if session.agent == AgentKind::Claude => {
+                Ok(serde_json::json!({ "question_id": question }))
+            }
+            _ => empty(),
+        }
     }
 
     /// The whole state table of a directly run agent (docs/direct-terminal.md, section 3): what
     /// Core shows follows from the hook events and from nothing on a screen.
-    fn apply_event(&self, session: &Session, event: &HookEvent) {
+    /// Gives the id of the question that a `PermissionRequest` opened.
+    fn apply_event(&self, session: &Session, event: &HookEvent) -> Option<String> {
         let id = session.id.as_str();
         self.note_has_spoken(id);
         let now = self.now();
@@ -75,6 +75,21 @@ impl Engine {
                 .filter(|v| !v.trim().is_empty())
                 .map(str::to_string)
         };
+        let agent_id = agent_of(&event.payload);
+        let mut asked = None;
+        if event.event == "SessionEnd" && agent_id.is_none() {
+            self.questions.drop_answers(id);
+        }
+        let ended = match event.event.as_str() {
+            "UserPromptSubmit" | "Stop" | "StopFailure" | "Interrupt" | "SessionEnd" => {
+                self.end_turn_questions(id, agent_id.as_deref())
+            }
+            "PostToolUse" | "PostToolUseFailure" => self.tool_call_ended(id, &event.payload),
+            _ => false,
+        };
+        if event.event == "UserPromptSubmit" && agent_id.is_none() {
+            self.questions.take_declined(id);
+        }
         match event.event.as_str() {
             "SessionStart" => {
                 if let Some(conversation) = text("session_id") {
@@ -105,9 +120,14 @@ impl Engine {
             "Stop" => {
                 let message = text("last_assistant_message");
                 self.note_last_message(id, message.clone());
-                self.mark_idle(id, message);
+                let question = message.and_then(|m| self.ask_in_message(id, &m));
+                let opened = question.is_some();
+                self.mark_idle(id, question);
+                if opened {
+                    self.publish_questions(id);
+                }
             }
-            "Interrupt" => self.mark_idle(id, Some("Interrupted.".into())),
+            "Interrupt" => self.mark_idle(id, Some(INTERRUPTED.into())),
             "StopFailure" => {
                 let error = [text("error"), text("error_details")]
                     .into_iter()
@@ -124,23 +144,32 @@ impl Engine {
             }
             "Notification" => match text("notification_type").as_deref() {
                 Some("permission_prompt" | "elicitation_dialog" | "agent_needs_input") => {
-                    self.asks_in_terminal(id, WaitingReason::Terminal, text("message"))
+                    self.asks_in_terminal(id, WaitingReason::Terminal, None)
                 }
-                Some("idle_prompt") => {
-                    self.asks_in_terminal(id, WaitingReason::Question, text("message"))
-                }
+                Some("idle_prompt") => self.asks_in_terminal(id, WaitingReason::Question, None),
                 _ => {}
             },
             "PermissionRequest" => {
-                self.asks_in_terminal(id, WaitingReason::Terminal, question_of(&event.payload))
+                asked = self.ask_permission(session, &event.payload);
+                if asked.is_none() {
+                    self.asks_in_terminal(id, WaitingReason::Terminal, None)
+                }
             }
             // The run's end is reported by `yard run`; this is only extra.
             _ => {}
         }
+        if ended {
+            self.publish_questions(id);
+        }
+        asked
     }
 
     /// A working agent asks something that the owner answers in its terminal.
     fn asks_in_terminal(&self, id: &str, reason: WaitingReason, question: Option<String>) {
+        // A question that is known says more than this, and is not to be said twice.
+        if self.questions.is_open(id) {
+            return;
+        }
         if let Ok(seen) = self.session(id) {
             if seen.state == SessionState::Running {
                 self.set_waiting(&seen, reason, question);
@@ -157,7 +186,11 @@ impl Engine {
         }
     }
 
-    fn leave_waiting(&self, id: &str, reasons: &[WaitingReason]) {
+    /// An agent that still asks something goes on waiting.
+    pub(super) fn leave_waiting(&self, id: &str, reasons: &[WaitingReason]) {
+        if self.questions.is_open(id) {
+            return;
+        }
         let _ = self.update_session(id, |s| {
             let leaves = s.state == SessionState::WaitingOnMe
                 && s.waiting_reason.is_some_and(|r| reasons.contains(&r));
@@ -179,12 +212,14 @@ impl Engine {
 
     /// A run began (`runs.started`): the 5 s without a `SessionStart` count from now.
     pub fn note_run_started(&self, session_id: &str) {
+        self.end_questions(session_id);
         let mut watch = self.direct_watch.lock().unwrap();
         watch.since.insert(session_id.to_string(), Instant::now());
         watch.spoke.remove(session_id);
     }
 
     pub(crate) fn forget_watch(&self, session_id: &str) {
+        self.questions.forget(session_id);
         let mut watch = self.direct_watch.lock().unwrap();
         watch.since.remove(session_id);
         watch.spoke.remove(session_id);

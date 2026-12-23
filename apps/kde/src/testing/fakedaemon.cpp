@@ -65,6 +65,7 @@ static QJsonArray demoWorkers(const Session &session, int count)
 
 FakeDaemon::FakeDaemon(FakeServer &server, QObject *parent) : QObject(parent), m_server(server)
 {
+    for (const char *name : {"jira", "github", "slack", "onepassword"}) connectors.insert(name, connectorEntry(name, "not_set"));
     Host local;
     local.name = "local";
     local.status = HostStatus::Connected;
@@ -86,6 +87,128 @@ void FakeDaemon::setState(const QString &id, SessionState state, std::optional<W
     s.waitingReason = reason;
     if (state == SessionState::Done) s.endedAt = QDateTime::currentDateTimeUtc();
     pushSession(s);
+}
+
+void FakeDaemon::ask(const QString &id, const Question &question, const QList<Question> &then)
+{
+    nextQuestions[id] = then;
+    Session s = sessions.value(id);
+    s.state = SessionState::WaitingOnMe;
+    s.question = question;
+    s.waitingReason = question.kind == "message" ? WaitingReason::Question : WaitingReason::Terminal;
+    pushSession(s);
+}
+
+void FakeDaemon::finishTurn(const QString &id, const QString &saying)
+{
+    Session s = sessions.value(id);
+    s.state = SessionState::WaitingOnMe;
+    s.waitingReason = WaitingReason::Question;
+    s.question.reset();
+    s.lastMessage = saying;
+    pushSession(s);
+}
+
+QJsonObject FakeDaemon::connectorEntry(const QString &name, const QString &state)
+{
+    QJsonObject e{{"name", name}, {"is_set", state != "not_set"}, {"state", state}};
+    const QDateTime now = QDateTime::currentDateTimeUtc();
+    const QString title = name == "jira" ? "Jira" : name == "github" ? "GitHub" : name == "slack" ? "Slack" : "1Password";
+    const QString account = name == "jira" ? "Sam Example" : name == "github" ? "sam-example" : name == "slack" ? "sam" : "service account";
+    const QString place = name == "jira" ? "acme.atlassian.net" : name == "github" ? "github.com" : name == "slack" ? "Acme workspace" : "3 vaults";
+    auto at = [](const QDateTime &when) { return when.toString(Qt::ISODate); };
+    if (state == "connected" || state == "incomplete") {
+        e["account"] = account;
+        e["place"] = place;
+        e["checked_at"] = at(now);
+        e["worked_at"] = at(state == "connected" ? now : now.addSecs(-7200));
+    }
+    if (state == "refused") e["problem"] = name == "jira" ? "Jira no longer accepts this email and token." : title + " no longer accepts this token.";
+    if (state == "incomplete")
+        e["missing"] = name == "slack" ? QJsonArray{"search:read", "todos:read"} : name == "github" ? QJsonArray{"repo"} : QJsonArray{"read:jira-work"};
+    if (state == "unreachable") {
+        e["problem"] = title + " cannot be reached.";
+        e["worked_at"] = at(now.addSecs(-7200));
+    }
+    return e;
+}
+
+void FakeDaemon::reinstallConnect() { m_server.setHandler("connectors.connect", m_connect); }
+
+void FakeDaemon::setConnector(const QJsonObject &entry)
+{
+    connectors.insert(entry.value("name").toString(), entry);
+    m_server.pushEvent({{"type", "connectors_changed"}, {"data", QJsonObject()}});
+}
+
+void FakeDaemon::seedQuestions()
+{
+    const auto now = QDateTime::currentDateTimeUtc();
+    int age = 0;
+    auto add = [&](const QString &id, const QString &name, std::optional<Question> question, const QString &last = {},
+                   AgentKind agent = AgentKind::Claude) {
+        Session x;
+        x.id = id;
+        x.name = name;
+        x.agent = agent;
+        x.host = "local";
+        x.workspaceKind = WorkspaceKind::Scratch;
+        x.path = "/home/sam/switchyard/scratch/" + id;
+        x.state = SessionState::WaitingOnMe;
+        x.waitingReason = question && question->kind != "message" ? WaitingReason::Terminal : WaitingReason::Question;
+        x.question = question;
+        x.lastMessage = last;
+        x.createdAt = now.addSecs(-60 * ++age);
+        sessions.insert(id, x);
+    };
+    auto permission = [](const QString &id, const QString &title, const QString &text, const QString &detail) {
+        Question q;
+        q.id = id; q.kind = "permission"; q.title = title; q.text = text; q.detail = detail; q.yesNo = true;
+        return q;
+    };
+    auto choice = [](const QString &id, const QList<ChoiceQuestion> &questions) {
+        Question q;
+        q.id = id; q.kind = "choice"; q.title = q.text = questions.first().question; q.questions = questions;
+        return q;
+    };
+    add("q-command", "Create the dev DocumentDB cluster", permission("qc", "Wants to run a command", "Create the DocumentDB cluster in the dev account",
+        "aws docdb create-db-cluster --db-cluster-identifier dev-docdb --engine docdb --profile dev --region eu-west-1"));
+    add("q-edit", "Raise the node group size", permission("qe", "Wants to edit a file", "Wants to edit a file", "/home/sam/IdeaProjects/infra/envs/dev/eks.tf"));
+    const ChoiceQuestion database{"Which database should the dev environment use?", "Database", false,
+        {{"DocumentDB", "Managed, the same API as today"}, {"MongoDB Atlas", "Managed by MongoDB, needs a new account"}, {"Keep the EC2 instance", "Nothing moves"}}};
+    add("q-choice", "Move dev Mongo", choice("q1c", {database}));
+    const ChoiceQuestion region{"Which region should the cluster be in?", "Region", false,
+        {{"eu-west-1", "Where the rest of dev runs"}, {"eu-central-1", "Nearer to the team"}}};
+    const ChoiceQuestion extras{"What should be added with it?", "Extras", true,
+        {{"CloudWatch alarms", "CPU, memory and connections"}, {"Daily backups", "Kept for 7 days"}, {"Audit logs", ""}}};
+    add("q-choices", "Set up the cluster", choice("q2c", {region, extras}));
+    Question plan;
+    plan.id = "qp"; plan.kind = "plan"; plan.title = "Has a plan for you";
+    plan.text = "1. Build the agent images with the new CA bundle, tagged 2026-12.\n2. Point one pod template at the new image and run the smoke job.\n"
+                "3. Switch the other templates, one at a time.\n4. Remove the old certificate from the bundle after a week.\n\n"
+                "Nothing is changed in prod before step 3, and each step can be undone by pointing the template back.";
+    add("q-plan", "Rotate the Jenkins certificates", plan);
+    Question message;
+    message.id = "qm"; message.kind = "message"; message.title = "Should I apply it to the dev account now?"; message.yesNo = true;
+    message.text = "I added the alarm to modules/network/alarms.tf. It fires when ErrorPortAllocation is above 0 for five minutes, and sends to the on-call SNS topic.\n\n"
+                   "terraform validate passes. Should I apply it to the dev account now?";
+    add("q-message", "Add the NAT gateway alarm", message);
+    add("q-finished", "Tag the EBS volumes", std::nullopt, "All 41 volumes in the dev account have the Owner and Env tags now.\n\n"
+        "Two snapshots had no volume any more; I listed them in notes/orphans.md and left them alone.");
+    QStringList script;
+    for (int i = 1; i <= 14; ++i)
+        script << QString("aws s3 sync ./build/site-%1 s3://acme-static-%1.example.com --delete --cache-control max-age=300 --profile dev --region eu-west-1").arg(i);
+    add("q-long", "Publish every static site", permission("ql", "Wants to run a command", "Publish all fourteen sites", script.join(" && \\\n")));
+    Question fetch = permission("q13", "Wants to use WebFetch", "Read the provider's changelog",
+        R"({"url": "https://registry.terraform.io/providers/hashicorp/aws/latest/docs"})");
+    fetch.from = "Explore";
+    fetch.count = 3;
+    add("q-many", "Check the module docs", fetch);
+    add("q-failed", "Restart the staging runner", permission("qf", "Wants to run a command", "Restart the runner", "kubectl -n ci rollout restart deploy/runner"));
+    add("q-elsewhere", "Open in another window", permission("qw", "Wants to run a command", "List the clusters", "aws eks list-clusters --profile dev --region eu-west-1"),
+        {}, AgentKind::Codex);
+    sessions["q-elsewhere"].terminal = TerminalStatus::Elsewhere;
+    failingAnswers << "q-failed";
 }
 
 void FakeDaemon::wantTerminal(const QString &sessionId)
@@ -176,7 +299,7 @@ void FakeDaemon::install()
             const auto st = sessions.value(onScreen).state;
             // An agent nobody used for days is not brought back for being looked at.
             const bool asleep = unusedForDays(sessions.value(onScreen), QDateTime::currentDateTimeUtc());
-            if (!asleep && (st == SessionState::Running || st == SessionState::WaitingOnMe)) {
+            if (!asleep && sessions.value(onScreen).terminal != TerminalStatus::Elsewhere && (st == SessionState::Running || st == SessionState::WaitingOnMe)) {
                 offered.insert(onScreen);
                 QTimer::singleShot(0, this, [this, onScreen] { m_server.pushEvent({{"type", "terminal_wanted"}, {"data", QJsonObject{{"session_id", onScreen}}}}); });
             }
@@ -237,6 +360,53 @@ void FakeDaemon::install()
         sessions.insert(n.id, n);
         if (inbox.contains(n.sourceItemId)) inbox[n.sourceItemId].sessionId = n.id;
         return sessionReply(n);
+    });
+    s.setHandler("sessions.answer", [this](const QJsonObject &p) {
+        if (!answersMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        if (p.value("id").toString().isEmpty()) return FakeReply::error(error_code::InvalidParams, "missing id");
+        if (answerFailure) {
+            const auto failure = *answerFailure;
+            answerFailure.reset();
+            return FakeReply::error(failure.first, failure.second);
+        }
+        return withSession(p, [this, p](Session &x) {
+            const QString question = p.value("question_id").toString();
+            if (failingAnswers.contains(x.id)) return FakeReply::error(error_code::Internal, "the agent's hook did not answer");
+            if (!question.isEmpty() && (!x.question || x.question->id != question))
+                return FakeReply::error(error_code::QuestionGone, "that question is not open any more");
+            answers << p;
+            const QJsonObject answer = p.value("answer").toObject();
+            const bool codex = x.agent == AgentKind::Codex, typedAnyway = !x.question || x.question->kind == "message";
+            const bool text = answer.contains("text");
+            const QJsonObject enter{{"key", "enter"}};
+            QJsonArray steps;
+            if (answer.contains("in_terminal")) {
+            } else if (typedAnyway) {
+                const QString said = text ? answer.value("text").toString() : answer.contains("no") ? "no" : "yes";
+                steps = {QJsonObject{{"paste", said}}, enter};
+            } else if (text) {
+                if (codex) steps << QJsonObject{{"key", "escape"}};
+                steps << QJsonObject{{"wait", "prompt"}} << QJsonObject{{"paste", answer.value("text")}} << enter;
+            } else if (codex) {
+                steps = {QJsonObject{{"key", answer.contains("no") ? "escape" : "y"}}};
+            }
+            // The question is gone once the reply is out, and the next one follows.
+            QTimer::singleShot(0, this, [this, id = x.id, wasDialog = x.question && x.question->kind != "message", text] {
+                Session s = sessions.value(id);
+                if (!s.question && s.state != SessionState::WaitingOnMe) return;
+                s.question.reset();
+                if (!nextQuestions[id].isEmpty()) {
+                    auto rest = nextQuestions[id];
+                    const Question next = rest.takeFirst();
+                    return ask(id, next, rest);
+                }
+                s.state = SessionState::Running;
+                s.waitingReason.reset();
+                pushSession(s);
+                if (text && wasDialog && !holdsPrompt) finishTurn(id, "Stopped.");
+            });
+            return FakeReply::ok(QJsonObject{{"type", steps}});
+        });
     });
     s.setHandler("sessions.attach_command", [this](const QJsonObject &p) {
         if (!sessions.contains(p.value("id").toString())) return notFound("agent");
@@ -439,7 +609,13 @@ void FakeDaemon::install()
             if (brokenPrograms.contains(path))
                 return FakeReply::error(error_code::InvalidParams, QString("%1 is not an executable file").arg(path));
         }
-        settings = Settings::fromJson(incoming);
+        // What is not sent stays as it is stored; a Core without connectors.connect stores the object whole (0.1.2 did).
+        QJsonObject merged = connectMethod ? settings.toJson() : QJsonObject();
+        for (auto it = incoming.begin(); it != incoming.end(); ++it) merged.insert(it.key(), it.value());
+        const auto before = settings;
+        settings = Settings::fromJson(merged);
+        if ((settings.jiraBaseUrl != before.jiraBaseUrl || settings.jiraEmail != before.jiraEmail) && connectors.value("jira").value("is_set").toBool())
+            setConnector("jira", "unchecked");
         return FakeReply::ok(settings.toJson());
     });
     s.setHandler("agents.programs", [this](const QJsonObject &) {
@@ -571,17 +747,87 @@ void FakeDaemon::install()
         ++it->revision;
         return FakeReply::ok(ToolFileContent{it->file, it->content, QStringLiteral("r%1").arg(it->revision)}.toJson());
     });
-    s.setHandler("connectors.list", [this](const QJsonObject &) {
+    auto missing = [](const QString &method) { return FakeReply::error(error_code::MethodNotFound, "method not found: " + method); };
+    s.setHandler("connectors.list", [this, missing](const QJsonObject &) {
+        if (!connectorsMethod) return missing("connectors.list");
         QJsonArray out;
-        for (auto it = connectors.cbegin(); it != connectors.cend(); ++it) out.append(QJsonObject{{"name", it.key()}, {"is_set", it.value()}});
+        for (const auto &e : std::as_const(connectors))
+            out.append(connectMethod ? e : QJsonObject{{"name", e.value("name")}, {"is_set", e.value("is_set")}});
         return FakeReply::ok(out);
     });
-    s.setHandler("connectors.set_token", [this](const QJsonObject &p) {
+    s.setHandler("connectors.set_token", [this, missing](const QJsonObject &p) {
+        if (!connectorsMethod) return missing("connectors.set_token");
         const QString name = p.value("name").toString();
         if (!connectors.contains(name)) return FakeReply::error(error_code::InvalidParams, "unknown connector");
         receivedTokens.insert(name, p.value("token").toString());
-        connectors[name] = true;
+        setConnector(name, "unchecked");
         return FakeReply::ok();
+    });
+    auto turn = [this](const QString &name, bool on) {
+        const auto kind = fromWire<SourceKind>(name);
+        if (!kind) return;
+        settings.enabledSources.removeAll(*kind);
+        if (on) settings.enabledSources << *kind;
+    };
+    m_connect = [this, missing, turn](const QJsonObject &p) {
+        if (!connectorsMethod || !connectMethod) return missing("connectors.connect");
+        const QString name = p.value("name").toString(), token = p.value("token").toString(), site = p.value("site").toString();
+        if (!connectors.contains(name)) return FakeReply::error(error_code::NotFound, "no such connector");
+        const bool unchecked = p.value("unchecked").toBool();
+        const QString title = name == "jira" ? "Jira" : name == "github" ? "GitHub" : name == "slack" ? "Slack" : "1Password";
+        auto refused = [](const QString &field, const QString &why) {
+            FakeReply r = FakeReply::error(error_code::ConnectorRefused, why);
+            r.errorData = QJsonObject{{"field", field}, {"reason", why}};
+            return r;
+        };
+        if (token.isEmpty() && !connectors.value(name).value("is_set").toBool()) return refused("token", "Enter a token.");
+        if (!unchecked) {
+            if (site.contains("nosuch")) return refused("site", "There is no Jira site at " + site + ".");
+            if (token.contains("bad"))
+                return refused("token", name == "jira" ? "Jira did not accept this email and token. A token made \"with scopes\" does not work here."
+                    : name == "slack" && token.startsWith("xoxb") ? "This is a bot token. Copy the User OAuth Token."
+                    : title + " did not accept this token.");
+            if (token.contains("offline") || site.contains("offline"))
+                return FakeReply::error(error_code::ConnectorUnreachable, title + " cannot be reached: the connection timed out.");
+        }
+        if (!token.isEmpty()) receivedTokens.insert(name, token);
+        QJsonObject entry = connectorEntry(name, unchecked ? "unchecked" : token.contains("limited") ? "incomplete" : "connected");
+        if (name == "jira" && !site.isEmpty()) {
+            settings.jiraBaseUrl = "https://" + site;
+            settings.jiraEmail = p.value("email").toString();
+            if (entry.contains("place")) entry["place"] = site;
+        }
+        turn(name, true);
+        setConnector(entry);
+        return FakeReply::ok(entry);
+    };
+    reinstallConnect();
+    s.setHandler("connectors.check", [this, missing](const QJsonObject &p) {
+        if (!connectorsMethod || !connectMethod) return missing("connectors.check");
+        const QString name = p.value("name").toString(), state = connectors.value(name).value("state").toString();
+        if (!connectors.contains(name)) return FakeReply::error(error_code::NotFound, "no such connector");
+        if (state != "refused" && state != "incomplete") setConnector(name, connectors.value(name).value("is_set").toBool() ? "connected" : "not_set");
+        return FakeReply::ok(connectors.value(name));
+    });
+    s.setHandler("connectors.disconnect", [this, missing, turn](const QJsonObject &p) {
+        if (!connectorsMethod || !connectMethod) return missing("connectors.disconnect");
+        const QString name = p.value("name").toString();
+        if (!connectors.contains(name)) return FakeReply::error(error_code::NotFound, "no such connector");
+        turn(name, false);
+        setConnector(name, "not_set");
+        return FakeReply::ok(connectors.value(name));
+    });
+    s.setHandler("connectors.test_query", [this, missing](const QJsonObject &p) {
+        if (!connectorsMethod || !connectMethod) return missing("connectors.test_query");
+        const QString jql = p.value("jql").toString();
+        if (jql.contains("===")) {
+            const QString why = "Error in the JQL query: expecting an operator but got '='.";
+            FakeReply r = FakeReply::error(error_code::ConnectorRefused, why);
+            r.errorData = QJsonObject{{"field", "jql"}, {"reason", why}};
+            return r;
+        }
+        if (jql.contains("offline")) return FakeReply::error(error_code::ConnectorUnreachable, "Jira cannot be reached.");
+        return FakeReply::ok(QJsonObject{{"count", 23}});
     });
     // ---- skills and plugins ----
     auto findExt = [this](const QString &id) -> QJsonObject * {
@@ -994,6 +1240,8 @@ void FakeDaemon::seedDemo()
     settings.enabledSources = {SourceKind::Jira, SourceKind::Github};
     settings.jiraBaseUrl = "https://example.atlassian.net";
     settings.jiraEmail = "sam@example.com";
+    for (const auto &[name, state] : {std::pair{"jira", "connected"}, {"github", "connected"}, {"slack", "not_set"}, {"onepassword", "connected"}})
+        connectors.insert(name, connectorEntry(name, state));
     auto ext = [&](const QString &id, const QString &kind, const QString &agent, const QString &scope, const QString &name, const QString &desc,
                    const QString &version, const QString &source, bool enabled, bool toggle, bool remove, const QString &plugin, const QStringList &runs) {
         QJsonObject e{{"id", id}, {"kind", kind}, {"agent", agent}, {"scope", scope}, {"name", name}, {"description", desc},

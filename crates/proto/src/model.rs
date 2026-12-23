@@ -251,6 +251,13 @@ pub struct Session {
     pub state: SessionState,
     #[serde(default)]
     pub waiting_reason: Option<WaitingReason>,
+    /// The oldest open question of the agent. Core keeps it in memory; it is not stored.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_question"
+    )]
+    pub question: Option<Question>,
     #[serde(default)]
     pub pr_url: Option<String>,
     /// Why the session is `failed`; absent otherwise.
@@ -293,6 +300,67 @@ pub struct Session {
     pub ended_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub usage: TokenUsage,
+}
+
+/// A question this build cannot read, such as one of a kind a newer Core has, is left out alone:
+/// the session, and the list it is in, are still read.
+fn known_question<'de, D: serde::Deserializer<'de>>(wire: D) -> Result<Option<Question>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(wire)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QuestionKind {
+    Permission,
+    Choice,
+    Plan,
+    /// The turn ended with a question.
+    Message,
+}
+
+/// What an agent asks its owner. Every text is plain text of at most 16 KB.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    /// New for every question.
+    pub id: String,
+    pub kind: QuestionKind,
+    /// The words of the bar.
+    pub title: String,
+    /// What is asked, shown whole.
+    pub text: String,
+    /// The command, the path or the like.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    pub yes_no: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub questions: Vec<AskedQuestion>,
+    /// The kind of subagent that asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// What the terminal shows once it takes the answer, when it does not at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<String>,
+    /// The first line of the command that this dialog must show, when it is about a command.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog_command: Option<String>,
+    pub position: u32,
+    pub count: u32,
+    pub asked_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AskedQuestion {
+    pub question: String,
+    pub header: String,
+    pub multi: bool,
+    pub options: Vec<QuestionOption>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct QuestionOption {
+    pub label: String,
+    pub description: String,
 }
 
 impl TerminalStatus {
@@ -686,12 +754,44 @@ pub struct UpdateStatus {
     pub last_checked: Option<DateTime<Utc>>,
 }
 
-/// One connector credential slot. The value is never returned.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+wire_enum!(
+    /// Whether a connection really works.
+    #[derive(Default)]
+    ConnectorState {
+        NotSet,
+        Connected,
+        Refused,
+        Incomplete,
+        Unreachable,
+        #[default]
+        Unchecked,
+    }
+);
+
+/// One connector: what is stored and what the service last said. The token is never returned.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConnectorStatus {
     /// `jira`, `github`, `slack` or `onepassword`.
     pub name: String,
     pub is_set: bool,
+    /// An older Core sends none.
+    #[serde(default)]
+    pub state: ConnectorState,
+    /// Who the token belongs to, and where.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub place: Option<String>,
+    /// The sentence to show for what is wrong.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub problem: Option<String>,
+    /// With `incomplete`: the permissions the token lacks.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worked_at: Option<DateTime<Utc>>,
 }
 
 /// Result of `usage.summary`.

@@ -19,6 +19,8 @@ struct RpcResult {
     QJsonValue result;
     int errorCode = 0;
     QString errorMessage;
+    QJsonValue errorData; // the `data` of an error, when it has one
+    bool sent = false;    // the connection was lost after the request had gone out
 };
 
 class CoreClient : public QObject {

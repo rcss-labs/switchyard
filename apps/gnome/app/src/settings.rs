@@ -1,18 +1,21 @@
 //! Settings (design 12.5 screen 5): General, Sources, Agents, Credentials,
 //! Hosts, Finish defaults and Obsidian export. Every page reads and writes through Core's API.
 
+use crate::connectors::{field_box, field_entry, jql_test, plain, show_button, CardView};
 use crate::ctx::{on_main, signature, Ctx, SettingsPage};
 use crate::programs::ProgramsGroup;
 use crate::updates::UpdateGroup;
 use crate::util::*;
 use adw::prelude::*;
-use app_core::api_types::{connector_label, Credential};
+use app_core::api_types::Credential;
+use app_core::connectors::{query_or_default, Service};
 use app_core::forms::*;
 use app_core::markdown::escape;
 use app_core::state::{AppState, Area, Connectors};
 use app_core::viewmodel::*;
 use app_core::viewstate::Theme;
 use app_core::Secret;
+use gtk::glib;
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -35,6 +38,51 @@ pub struct SettingsView {
     /// The programs group of the Agents page; its lines follow Core without a rebuild, which would
     /// lose what was typed.
     programs_group: RefCell<Option<Rc<ProgramsGroup>>>,
+    /// The connector cards of the page shown, which follow Core without a rebuild.
+    cards: RefCell<Vec<Rc<CardView>>>,
+    sources_live: RefCell<Option<SourcesLive>>,
+}
+
+/// What of the Sources page a connect or disconnect changes too.
+struct SourcesLive {
+    switches: Vec<(SourceKind, adw::SwitchRow)>,
+    jql: adw::EntryRow,
+    /// What "Test" found.
+    found: adw::PreferencesRow,
+    base: Rc<RefCell<Settings>>,
+}
+
+impl SourcesLive {
+    /// What the query found was found with the login that is gone now.
+    fn forget_found(&self, connectors: &Connectors) {
+        let gone = matches!(connectors, Connectors::Loaded(list)
+            if list.iter().any(|c| c.name == Service::Jira.name() && !c.is_set));
+        if gone {
+            self.found.set_visible(false);
+        }
+    }
+
+    /// Takes over what changed elsewhere, where the owner has not changed it here.
+    fn follow(&self, now: &Settings) {
+        let mut base = self.base.borrow_mut();
+        for (kind, row) in &self.switches {
+            let (was, is) = (
+                base.enabled_sources.contains(kind),
+                now.enabled_sources.contains(kind),
+            );
+            if was != is && row.is_active() == was {
+                row.set_active(is);
+                base.enabled_sources.retain(|k| k != kind);
+                if is {
+                    base.enabled_sources.push(*kind);
+                }
+            }
+        }
+        if base.jira_jql != now.jira_jql && self.jql.text() == base.jira_jql {
+            self.jql.set_text(&now.jira_jql);
+            base.jira_jql = now.jira_jql.clone();
+        }
+    }
 }
 
 fn names<T>(items: &[T], f: impl Fn(&T) -> String) -> Vec<String> {
@@ -139,6 +187,8 @@ impl SettingsView {
             page_signature: Cell::new(0),
             update_group: RefCell::new(None),
             programs_group: RefCell::new(None),
+            cards: RefCell::new(vec![]),
+            sources_live: RefCell::new(None),
         });
         for (page, button) in view.tab_buttons.iter() {
             let (weak, page) = (Rc::downgrade(&view), *page);
@@ -162,6 +212,25 @@ impl SettingsView {
         view
     }
 
+    /// The page with the card of `service`, with the keyboard on it.
+    pub fn show_connector(self: &Rc<Self>, service: Service) {
+        self.show_page(connector_page(service));
+        let weak = Rc::downgrade(self);
+        let index = match service {
+            Service::Github => 1,
+            Service::Slack => 2,
+            Service::Jira | Service::Onepassword => 0,
+        };
+        // Once the page has its size, so that it can scroll there.
+        glib::timeout_add_local_once(std::time::Duration::from_millis(150), move || {
+            if let Some(view) = weak.upgrade() {
+                if let Some(card) = view.cards.borrow().get(index) {
+                    card.focus();
+                }
+            }
+        });
+    }
+
     pub fn show_page(self: &Rc<Self>, page: SettingsPage) {
         self.current.set(page);
         if page == SettingsPage::Agents {
@@ -181,6 +250,8 @@ impl SettingsView {
     fn rebuild(self: &Rc<Self>) {
         let state = self.ctx.controller.snapshot();
         let page = self.current.get();
+        self.cards.borrow_mut().clear();
+        self.sources_live.borrow_mut().take();
         let content = match page {
             SettingsPage::General => self.general(&state),
             SettingsPage::Sources => self.sources(&state),
@@ -211,9 +282,10 @@ impl SettingsView {
         match self.current.get() {
             SettingsPage::Hosts => signature(&state.hosts),
             SettingsPage::Agents => signature(&(&state.repos, state.settings.is_some())),
-            SettingsPage::Credentials => signature(&(&state.credentials, &state.connectors)),
+            // The connector cards follow Core in place: a rebuild would lose what was typed.
+            SettingsPage::Credentials => signature(&state.credentials),
             SettingsPage::Sources => {
-                signature(&(&state.connectors, &state.load_errors.get(&Area::Connectors)))
+                signature(&(state.settings.is_some(), state.connect_supported))
             }
             _ => 0,
         }
@@ -230,6 +302,15 @@ impl SettingsView {
                 group.refresh(&state.programs);
             }
         }
+        for card in self.cards.borrow().iter() {
+            card.refresh(state);
+        }
+        if let Some(live) = self.sources_live.borrow().as_ref() {
+            live.forget_found(&state.connectors);
+            if let Some(settings) = &state.settings {
+                live.follow(settings);
+            }
+        }
         let live = self.live_signature(state);
         if live != 0 && live != self.page_signature.get() {
             self.rebuild();
@@ -238,9 +319,12 @@ impl SettingsView {
 
     // ----- helpers -----
 
+    /// The Save bar of a page. `base` is what the page's widgets were filled from: only what was
+    /// changed from it is sent, on top of what Core has stored by then.
     fn save_settings_bar(
         self: &Rc<Self>,
         column: &gtk::Box,
+        base: Rc<RefCell<Settings>>,
         collect: impl Fn(&mut Settings) + 'static,
     ) {
         let bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
@@ -252,34 +336,29 @@ impl SettingsView {
         status.set_max_width_chars(70);
         status.set_xalign(1.0);
         let save = gtk::Button::with_label("Save");
+        save.set_widget_name("sy-settings-save");
         save.add_css_class("suggested-action");
         bar.append(&status);
         bar.append(&save);
         column.append(&bar);
         let ctx = self.ctx.clone();
         save.connect_clicked(move |button| {
-            let Some(mut settings) = ctx.controller.snapshot().settings else {
-                status.set_text("Settings have not loaded yet.");
-                return;
-            };
-            collect(&mut settings);
-            // A Core without `remote_control` is not sent it: decoding filled in a value it never had.
-            let mut settings_json = json!(settings);
-            if !ctx.controller.snapshot().remote_control_known {
-                if let Some(map) = settings_json.as_object_mut() {
-                    map.remove("remote_control");
-                }
-            }
+            let before = base.borrow().clone();
+            let mut draft = before.clone();
+            collect(&mut draft);
             button.set_sensitive(false);
             status.set_text("");
-            let (button, status) = (button.clone(), status.clone());
-            ctx.call::<Settings>(
-                method::SETTINGS_SAVE,
-                json!({"settings": settings_json}),
-                move |result| {
+            let (button, status, base) = (button.clone(), status.clone(), base.clone());
+            let (controller, sent) = (ctx.controller.clone(), draft.clone());
+            on_main(
+                move |done| controller.save_settings(sent, before, done),
+                move |result: app_core::RpcResult<()>| {
                     button.set_sensitive(true);
                     match result {
-                        Ok(_) => status.set_text("Saved"),
+                        Ok(()) => {
+                            *base.borrow_mut() = draft;
+                            status.set_text("Saved");
+                        }
                         Err(e) => status.set_text(&e.user_message()),
                     }
                 },
@@ -402,7 +481,8 @@ impl SettingsView {
         side.append(&folders);
         column.append(&two_columns(&main, &side, 900.0, 440));
 
-        self.save_settings_bar(&column, move |s| {
+        let base = Rc::new(RefCell::new(s.clone()));
+        self.save_settings_bar(&column, base, move |s| {
             s.default_agent = AGENTS[agent.selected() as usize % 2];
             s.poll_interval_seconds = poll.value() as u64;
             if let Some(row) = &remote_control {
@@ -422,32 +502,41 @@ impl SettingsView {
             return column;
         }
         let s = state.settings.clone().unwrap_or_default();
-        let enabled = group("Sources", "Where Switchyard looks for work.");
-        let switches: Vec<(SourceKind, adw::SwitchRow)> =
-            [SourceKind::Jira, SourceKind::Github, SourceKind::Slack]
-                .into_iter()
-                .map(|kind| {
-                    let row = switch_row(
-                        source_kind_label(kind),
-                        "",
-                        s.enabled_sources.contains(&kind),
-                    );
-                    enabled.add(&row);
-                    (kind, row)
-                })
-                .collect();
-        column.append(&enabled);
+        let note = dim_label("Tokens are never shown again. Core keeps them in your secret store.");
+        note.set_wrap(true);
+        column.append(&note);
 
-        let jira = group("Jira", "");
-        let url = entry_row("Base URL", &s.jira_base_url);
-        let email = entry_row("Account email", &s.jira_email);
+        let mut cards = vec![];
+        let mut switches = vec![];
+        let mut card_of = |service: Service, kind: SourceKind| {
+            let group = group(service.title(), "");
+            let card = CardView::new(&self.ctx, &self.root, service);
+            card.refresh(state);
+            group.add(&card.row);
+            let shown = switch_row(
+                &format!("Show {} in the Inbox", service.title()),
+                "",
+                s.enabled_sources.contains(&kind),
+            );
+            shown.set_widget_name(&format!("sy-source-{}", service.name()));
+            group.add(&shown);
+            column.append(&group);
+            cards.push(card);
+            switches.push((kind, shown));
+            group
+        };
+        let jira = card_of(Service::Jira, SourceKind::Jira);
+        card_of(Service::Github, SourceKind::Github);
+        let slack = card_of(Service::Slack, SourceKind::Slack);
+
         let jql = entry_row("Query (JQL)", &s.jira_jql);
-        jira.add(&url);
-        jira.add(&email);
+        jql.set_widget_name("sy-jql");
+        let (test, found) = jql_test(&self.ctx, &jql);
+        test.set_visible(state.connect_supported);
+        jql.add_suffix(&test);
         jira.add(&jql);
-        column.append(&jira);
+        jira.add(&found);
 
-        let slack = group("Slack", "");
         let emoji = entry_row("Trigger emoji", &s.slack_trigger_emoji);
         slack.add(&emoji);
         let mentions = switch_row("Mentions", "", s.slack_mentions);
@@ -470,87 +559,31 @@ impl SettingsView {
         slack.add(&mention_days);
         slack.add(&saved);
         slack.add(&reactions);
-        column.append(&slack);
 
-        self.save_settings_bar(&column, move |s| {
+        let base = Rc::new(RefCell::new(s));
+        *self.sources_live.borrow_mut() = Some(SourcesLive {
+            switches: switches.clone(),
+            jql: jql.clone(),
+            found: found.clone(),
+            base: base.clone(),
+        });
+        *self.cards.borrow_mut() = cards;
+        self.save_settings_bar(&column, base, move |s| {
             s.enabled_sources = switches
                 .iter()
                 .filter(|(_, r)| r.is_active())
                 .map(|(k, _)| *k)
                 .collect();
-            s.jira_base_url = url.text().trim().to_string();
-            s.jira_email = email.text().trim().to_string();
-            s.jira_jql = jql.text().trim().to_string();
+            let query = query_or_default(jql.text().trim());
+            jql.set_text(&query);
+            s.jira_jql = query;
             s.slack_trigger_emoji = emoji.text().trim().trim_matches(':').to_string();
             s.slack_mentions = mentions.is_active();
             s.slack_mention_days = mention_days.value() as u32;
             s.slack_saved = saved.is_active();
             s.slack_reactions = reactions.is_active();
         });
-        column.append(&self.connector_group(state, &["jira", "github", "slack"], "Source tokens"));
         column
-    }
-
-    /// Token entry for the connectors Core stores. Values are never echoed, shown or logged.
-    fn connector_group(
-        self: &Rc<Self>,
-        state: &AppState,
-        which: &[&str],
-        title: &str,
-    ) -> adw::PreferencesGroup {
-        let group = group(
-            title,
-            "Core stores these. This app only sends them and never keeps or shows them.",
-        );
-        match &state.connectors {
-            Connectors::Unsupported => {
-                group.set_description(Some("This version of Switchyard Core cannot store connector tokens yet. Update Core to enter them here."));
-            }
-            Connectors::Unknown => {
-                let row = adw::ActionRow::new();
-                row.set_title("Loading...");
-                group.add(&row);
-            }
-            Connectors::Loaded(list) => {
-                for name in which {
-                    let configured = list
-                        .iter()
-                        .find(|c| c.name == *name)
-                        .is_some_and(|c| c.is_set);
-                    let row = adw::PasswordEntryRow::new();
-                    row.set_title(connector_label(name));
-                    row.set_show_apply_button(true);
-                    row.add_suffix(&chip(
-                        if configured { "Configured" } else { "Not set" },
-                        if configured { "state-review" } else { "" },
-                    ));
-                    let (ctx, connector) = (self.ctx.clone(), name.to_string());
-                    row.connect_apply(move |row| {
-                        let token = Secret::new(row.text().to_string());
-                        row.set_text("");
-                        row.set_sensitive(false);
-                        let (ctx2, row) = (ctx.clone(), row.clone());
-                        crate::ctx::on_main(
-                            |done| ctx.controller.set_connector_token(&connector, token, done),
-                            move |result| {
-                                row.set_sensitive(true);
-                                match result {
-                                    Ok(()) => ctx2.toast("Token saved"),
-                                    Err(e) => ctx2.report(&e),
-                                }
-                            },
-                        );
-                    });
-                    group.add(&row);
-                }
-            }
-        }
-        if let Some(error) = state.load_errors.get(&Area::Connectors) {
-            group.set_description(Some(&gtk::glib::markup_escape_text(&format!(
-                "Could not read the connector list: {error}"
-            ))));
-        }
-        group
     }
 
     fn agents(self: &Rc<Self>, state: &AppState) -> gtk::Box {
@@ -593,7 +626,8 @@ impl SettingsView {
             column.append(&programs.group);
             let collected = programs.clone();
             *self.programs_group.borrow_mut() = Some(programs);
-            self.save_settings_bar(&column, move |s| collected.collect(s));
+            let base = Rc::new(RefCell::new(settings.clone()));
+            self.save_settings_bar(&column, base, move |s| collected.collect(s));
         }
         column
     }
@@ -631,7 +665,12 @@ impl SettingsView {
             list.add(&row);
         }
         column.append(&list);
-        column.append(&self.connector_group(state, &["onepassword"], "1Password service account"));
+        let account = group("1Password service account", "");
+        let card = CardView::new(&self.ctx, &self.root, Service::Onepassword);
+        card.refresh(state);
+        account.add(&card.row);
+        column.append(&account);
+        *self.cards.borrow_mut() = vec![card];
         column
     }
 
@@ -744,7 +783,8 @@ impl SettingsView {
             steps.add(row);
         }
         column.append(&steps);
-        self.save_settings_bar(&column, move |s| {
+        let base = Rc::new(RefCell::new(state.settings.clone().unwrap_or_default()));
+        self.save_settings_bar(&column, base, move |s| {
             s.finish_defaults = FinishSteps {
                 open_draft_pr: pr.is_active(),
                 comment_back: comment.is_active(),
@@ -769,7 +809,8 @@ impl SettingsView {
         add_folder_button(&dir, &self.root);
         export.add(&dir);
         column.append(&export);
-        self.save_settings_bar(&column, move |s| {
+        let base = Rc::new(RefCell::new(state.settings.clone().unwrap_or_default()));
+        self.save_settings_bar(&column, base, move |s| {
             s.obsidian_export_dir = dir.text().trim().to_string()
         });
         column
@@ -863,11 +904,22 @@ fn confirm_delete_credential(ctx: &Rc<Ctx>, parent: &gtk::Box, credential: &Cred
     dialog.present(Some(parent));
 }
 
-fn credential_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&Credential>) {
-    let content = pref_page_box();
-    let g = group("", "");
+pub(crate) fn credential_dialog(
+    ctx: &Rc<Ctx>,
+    parent: &impl IsA<gtk::Widget>,
+    existing: Option<&Credential>,
+) {
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 16);
     let text = |pick: fn(&Credential) -> Option<&str>| existing.and_then(pick).unwrap_or("");
-    let name = entry_row("Name", text(|c| Some(&c.name)));
+    let input = |title: &str, id: &str, value: &str| {
+        let entry = field_entry();
+        entry.set_widget_name(id);
+        entry.set_text(value);
+        let column = field_box(title, &entry);
+        content.append(&column);
+        (entry, column)
+    };
+    let (name, _) = input("Name", "sy-cred-name", text(|c| Some(&c.name)));
     // A store that is not offered stays chosen for the credential that has it.
     let mut kinds: Vec<String> = CREDENTIAL_STORES
         .iter()
@@ -877,60 +929,69 @@ fn credential_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&Credent
         kinds.push(c.kind.clone());
     }
     let labels = names(&kinds, |k| credential_store_label(k));
-    let store = combo_row(
-        "Stored in",
-        &refs(&labels),
+    let store = gtk::DropDown::from_strings(&refs(&labels));
+    store.set_selected(
         existing
             .and_then(|c| kinds.iter().position(|k| *k == c.kind))
             .unwrap_or(0) as u32,
     );
-    let env_var = entry_row("Environment variable", text(|c| c.env_var.as_deref()));
-    let value = adw::PasswordEntryRow::new();
-    value.set_title("Value");
-    let reference = entry_row("Reference", text(|c| Some(&c.reference)));
-    let profile = entry_row("AWS profile", text(|c| c.aws_source_profile.as_deref()));
-    let region = entry_row("AWS region", text(|c| c.aws_region.as_deref()));
-    let ttl = spin_row(
-        "Lifetime",
-        "Seconds",
-        60.0,
-        43_200.0,
-        60.0,
-        existing.map(|c| c.ttl_seconds as f64).unwrap_or(900.0),
+    content.append(&field_box("Stored in", &store));
+    let (env_var, env_box) = input(
+        "Environment variable",
+        "sy-cred-env",
+        text(|c| c.env_var.as_deref()),
     );
-    g.add(&name);
-    g.add(&store);
-    g.add(&env_var);
-    g.add(&value);
-    g.add(&reference);
-    g.add(&profile);
-    g.add(&region);
-    g.add(&ttl);
-    content.append(&g);
-    let value_note = dim_label("Leave empty to use a secret that is already there.");
-    value_note.set_wrap(true);
-    value_note.set_xalign(0.0);
-    content.append(&value_note);
+    let value = ValueField::new();
+    let value_box = field_box("Value", &value.row);
+    let note = plain("Leave empty to use a secret that is already there.");
+    note.add_css_class("dim-label");
+    value_box.append(&note);
+    content.append(&value_box);
+    let (reference, reference_box) = input(
+        "Reference",
+        "sy-cred-reference",
+        text(|c| Some(&c.reference)),
+    );
+    let (profile, profile_box) = input(
+        "AWS profile",
+        "sy-cred-profile",
+        text(|c| c.aws_source_profile.as_deref()),
+    );
+    let (region, region_box) = input(
+        "AWS region",
+        "sy-cred-region",
+        text(|c| c.aws_region.as_deref()),
+    );
+    let ttl = gtk::SpinButton::with_range(60.0, 43_200.0, 60.0);
+    ttl.set_value(existing.map(|c| c.ttl_seconds as f64).unwrap_or(900.0));
+    ttl.set_halign(gtk::Align::Start);
+    let ttl_box = field_box("Lifetime in seconds", &ttl);
+    content.append(&ttl_box);
 
+    let title_of = |column: &gtk::Box| column.first_child().and_downcast::<gtk::Label>();
     let sync = {
-        let (kinds, name, store, env_var) =
-            (kinds.clone(), name.clone(), store.clone(), env_var.clone());
-        let (value, value_note, reference) = (value.clone(), value_note.clone(), reference.clone());
-        let (profile, region, ttl) = (profile.clone(), region.clone(), ttl.clone());
+        let (kinds, name, store) = (kinds.clone(), name.clone(), store.clone());
+        let (env_title, reference_title_label) = (title_of(&env_box), title_of(&reference_box));
+        let (env_box, value_box) = (env_box.clone(), value_box.clone());
+        let (profile_box, region_box, ttl_box) =
+            (profile_box.clone(), region_box.clone(), ttl_box.clone());
         move || {
             let kind = kinds[store.selected() as usize % kinds.len()].as_str();
-            env_var.set_visible(kind != "aws_role");
-            env_var.set_title(if needs_env_var(kind, &name.text()) {
-                "Environment variable"
-            } else {
-                "Environment variable (optional)"
-            });
-            value.set_visible(takes_value(kind));
-            value_note.set_visible(takes_value(kind));
-            reference.set_title(reference_title(kind));
-            profile.set_visible(uses_aws_profile(kind));
-            region.set_visible(uses_aws_profile(kind));
-            ttl.set_visible(kind == "aws_role");
+            env_box.set_visible(kind != "aws_role");
+            if let Some(title) = &env_title {
+                title.set_text(if needs_env_var(kind, &name.text()) {
+                    "Environment variable"
+                } else {
+                    "Environment variable (optional)"
+                });
+            }
+            value_box.set_visible(takes_value(kind));
+            if let Some(title) = &reference_title_label {
+                title.set_text(reference_title(kind));
+            }
+            profile_box.set_visible(uses_aws_profile(kind));
+            region_box.set_visible(uses_aws_profile(kind));
+            ttl_box.set_visible(kind == "aws_role");
         }
     };
     sync();
@@ -951,7 +1012,16 @@ fn credential_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&Credent
         520,
         640,
     );
+    dialog.primary.set_widget_name("sy-cred-save");
     let (dlg, error, ctx) = (dialog.dialog.clone(), dialog.error.clone(), ctx.clone());
+    // What was typed goes with the dialog.
+    let typed = value.clone();
+    dlg.connect_closed(move |_| typed.set_text(""));
+    let first = if existing.is_some() {
+        reference.clone()
+    } else {
+        name.clone()
+    };
     dialog.primary.connect_clicked(move |button| {
         let kind = kinds[store.selected() as usize % kinds.len()].clone();
         let form = Credential {
@@ -971,18 +1041,18 @@ fn credential_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&Credent
                 return;
             }
         };
-        let secret = takes_value(&credential.kind).then(|| Secret::new(value.text().to_string()));
+        let secret = takes_value(&credential.kind)
+            .then(|| Secret::new(credential_value(&value.text()).to_string()));
         error.set_visible(false);
         button.set_sensitive(false);
         let (dlg, error, button, ctx2) = (dlg.clone(), error.clone(), button.clone(), ctx.clone());
-        let (controller, value) = (ctx.controller.clone(), value.clone());
+        let controller = ctx.controller.clone();
         on_main(
             move |done| controller.save_credential(&credential, secret, done),
             move |r: app_core::RpcResult<Credential>| {
                 button.set_sensitive(true);
                 match r {
                     Ok(_) => {
-                        value.set_text("");
                         dlg.close();
                         ctx2.toast("Agents get it when they are started or resumed.");
                     }
@@ -995,6 +1065,76 @@ fn credential_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, existing: Option<&Credent
         );
     });
     dialog.dialog.present(Some(parent));
+    first.grab_focus_without_selecting();
+}
+
+/// The value of a credential: hidden in a field, shown with its lines. Both hold the same text.
+#[derive(Clone)]
+struct ValueField {
+    row: gtk::Box,
+    hidden: gtk::Entry,
+    shown: gtk::TextView,
+    stack: gtk::Stack,
+}
+
+impl ValueField {
+    fn new() -> ValueField {
+        let hidden = field_entry();
+        hidden.set_widget_name("sy-cred-value");
+        hidden.set_valign(gtk::Align::Start);
+        let shown = gtk::TextView::new();
+        shown.set_widget_name("sy-cred-lines");
+        shown.set_monospace(true);
+        shown.set_accepts_tab(false);
+        shown.set_wrap_mode(gtk::WrapMode::Char);
+        let frame = gtk::ScrolledWindow::new();
+        frame.set_child(Some(&shown));
+        frame.set_min_content_height(80);
+        frame.set_max_content_height(160);
+        frame.set_propagate_natural_height(true);
+        frame.add_css_class("sy-field-box");
+        let stack = gtk::Stack::new();
+        stack.set_hexpand(true);
+        stack.set_vhomogeneous(false);
+        stack.add_named(&hidden, Some("hidden"));
+        stack.add_named(&frame, Some("shown"));
+        let show = show_button(&hidden);
+        show.set_widget_name("sy-cred-show");
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        row.append(&stack);
+        row.append(&show);
+        let (entry, view, pages) = (hidden.clone(), shown.clone(), stack.clone());
+        show.connect_clicked(move |button| {
+            let reveal = pages.visible_child_name().as_deref() == Some("hidden");
+            if reveal {
+                view.buffer().set_text(&entry.text());
+                pages.set_visible_child_name("shown");
+            } else {
+                entry.set_text(&text_of(&view));
+                pages.set_visible_child_name("hidden");
+            }
+            button.set_label(if reveal { "Hide" } else { "Show" });
+        });
+        ValueField {
+            row,
+            hidden,
+            shown,
+            stack,
+        }
+    }
+
+    fn text(&self) -> String {
+        if self.stack.visible_child_name().as_deref() == Some("shown") {
+            text_of(&self.shown)
+        } else {
+            self.hidden.text().to_string()
+        }
+    }
+
+    fn set_text(&self, text: &str) {
+        self.hidden.set_text(text);
+        self.shown.buffer().set_text(text);
+    }
 }
 
 fn host_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box) {
@@ -1080,3 +1220,10 @@ fn host_programs_dialog(ctx: &Rc<Ctx>, parent: &gtk::Box, host: &Host) {
 
 #[allow(dead_code)]
 fn unused(_: BTreeMap<u8, u8>) {}
+
+pub fn connector_page(service: Service) -> SettingsPage {
+    match service {
+        Service::Onepassword => SettingsPage::Credentials,
+        _ => SettingsPage::Sources,
+    }
+}

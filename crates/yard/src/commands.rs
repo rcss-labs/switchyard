@@ -195,8 +195,8 @@ pub enum HostCommand {
 
 #[derive(Subcommand)]
 pub enum HookCommand {
-    /// Report an agent event (Stop, PostToolUse, ...) with the CLI's JSON on stdin. Prints nothing and
-    /// never fails.
+    /// Report an agent event (Stop, PostToolUse, ...) with the CLI's JSON on stdin. Never fails, and
+    /// prints nothing but the owner's answer to a permission request of Claude, which it waits for.
     Event {
         /// Event name; default: hook_event_name from stdin
         event: Option<String>,
@@ -325,8 +325,12 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         Command::Skills(ExtensionCommand::List { agent, json }) => {
             extensions(&ctx, "skill", agent, json, out)
         }
-        Command::Hook(HookCommand::Event { event, session, .. }) => {
-            hook_event(&ctx, event, session);
+        Command::Hook(HookCommand::Event {
+            event,
+            session,
+            agent,
+        }) => {
+            hook_event(&ctx, event, session, agent, out);
             Ok(())
         }
         Command::Creds(CredsCommand::Aws { session, binding }) => {
@@ -652,7 +656,13 @@ fn connector(ctx: &Ctx, command: ConnectorCommand, out: &mut dyn Write) -> Resul
 }
 
 /// Best effort: an agent goes on as if this hook were not there, whatever happens here.
-fn hook_event(ctx: &Ctx, event: Option<String>, session: Option<String>) {
+fn hook_event(
+    ctx: &Ctx,
+    event: Option<String>,
+    session: Option<String>,
+    agent: Option<AgentKind>,
+    out: &mut dyn Write,
+) {
     let report = || -> Result<(), String> {
         let session_id = paths::session_id(session).ok_or("no session id")?;
         let bytes = hook::read_stdin_capped(std::io::stdin())?;
@@ -671,10 +681,21 @@ fn hook_event(ctx: &Ctx, event: Option<String>, session: Option<String>) {
             "SessionEnd" | "Interrupt" => Duration::from_secs(2),
             _ => Duration::from_secs(5),
         };
+        // Only Claude shows its dialog while the hook runs, so only its hook may wait.
+        let waits = agent == Some(AgentKind::Claude) && event == "PermissionRequest";
+        if waits {
+            hook::watch_for_termination();
+        }
         let params = json!({"session_id": session_id, "event": event, "payload": payload});
-        client::call(&ctx.socket, method::HOOK_EVENT, params, limit, 1 << 20)
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        let heard = client::call(&ctx.socket, method::HOOK_EVENT, params, limit, 1 << 20)
+            .map_err(|e| e.to_string())?;
+        let question = heard.get("question_id").and_then(Value::as_str);
+        if let Some(question) = question.filter(|_| waits) {
+            if let Some(answer) = hook::wait_for_answer(&ctx.socket, &session_id, question) {
+                writeln!(out, "{answer}").map_err(|e| e.to_string())?;
+            }
+        }
+        Ok(())
     };
     if let Err(e) = report() {
         eprintln!("yard: hook event not delivered: {e}");

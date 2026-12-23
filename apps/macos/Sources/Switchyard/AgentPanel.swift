@@ -127,11 +127,19 @@ private struct PanelCard: View {
 /// keys before their views do, and takes only one of them: Escape while the keyboard is in the panel.
 struct PanelEvents: NSViewRepresentable {
     let store: AppStore
+    var rest: KeyboardRest?
 
-    func makeNSView(context: Context) -> PanelEventView { PanelEventView(store: store) }
+    func makeNSView(context: Context) -> PanelEventView {
+        let view = PanelEventView(store: store)
+        rest?.view = view
+        return view
+    }
     func updateNSView(_ view: PanelEventView, context: Context) {}
     static func dismantleNSView(_ view: PanelEventView, coordinator: ()) { view.stopWatching() }
 }
+
+/// Where the keyboard goes when typing must do nothing.
+final class KeyboardRest { weak var view: NSView? }
 
 /// The size of the terminal area. It also holds the keyboard for a panel whose clicked part takes none.
 final class PanelEventView: NSView {
@@ -150,13 +158,15 @@ final class PanelEventView: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
     override var acceptsFirstResponder: Bool { true }
+    /// Keys that reach it do nothing, without the system's beep.
+    override func keyDown(with event: NSEvent) {}
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         stopWatching()
         guard window != nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .keyDown]) { [weak self] event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp, .keyDown, .keyUp, .flagsChanged]) { [weak self] event in
             guard let self else { return event }
             // Monitors run on the main thread.
             nonisolated(unsafe) let seen = event
@@ -171,7 +181,11 @@ final class PanelEventView: NSView {
 
     /// True when the event is used up here.
     private func sees(_ event: NSEvent) -> Bool {
-        guard let window, event.window === window, let panel = store.panel else { clickedInPanel = false; return false }
+        guard let window, event.window === window else { clickedInPanel = false; return false }
+        note(event)
+        if event.type == .keyUp || event.type == .flagsChanged { return false }
+        if store.questionOpen { return seesWithDropdown(event, in: window) }
+        guard let panel = store.panel else { clickedInPanel = false; return false }
         if event.type == .leftMouseDown {
             let point = convert(event.locationInWindow, from: nil)
             clickedInPanel = bounds.contains(point) && point.x >= bounds.maxX - AgentPanel.width(for: panel, available: bounds.width, filled: store.panelFilled)
@@ -198,6 +212,50 @@ final class PanelEventView: NSView {
         // The details of a box close first.
         if panel == .workers, store.workers.selected != nil { store.workers.select(nil) } else { store.closePanel() }
         return true
+    }
+
+    /// What is held down, for the dropdown's buttons.
+    private func note(_ event: NSEvent) {
+        let questions = store.questions
+        switch event.type {
+        case .leftMouseDown:
+            questions.held = .init(began: event.timestamp, isRepeat: false)
+        case .keyDown:
+            questions.held = .init(began: event.isARepeat ? questions.held?.began ?? event.timestamp : event.timestamp, isRepeat: event.isARepeat)
+        case .flagsChanged where event.modifierFlags.contains(.command):
+            break
+        default:
+            // Cleared after the event has reached its button. A key let go while Command is down is not always
+            // told, so letting Command go counts too.
+            DispatchQueue.main.async { questions.held = nil }
+        }
+    }
+
+    /// The orange dropdown hangs from the top of this area: a click below it closes it, and Escape while the
+    /// keyboard is in it.
+    private func seesWithDropdown(_ event: NSEvent, in window: NSWindow) -> Bool {
+        let questions = store.questions
+        switch event.type {
+        case .leftMouseDown:
+            let point = convert(event.locationInWindow, from: nil)
+            let inside = bounds.contains(point) && point.y >= bounds.maxY - questions.dropdownHeight
+            // A click on the bar above keeps the keyboard where it is; one beside the area takes it along.
+            if inside { questions.keyboardInDropdown = true }
+            else if point.x < bounds.minX || point.x > bounds.maxX { questions.keyboardInDropdown = false }
+            pressedOutside = !inside && bounds.contains(point)
+            return false
+        case .leftMouseUp:
+            if pressedOutside { DispatchQueue.main.async { [store] in store.closeQuestion() } }
+            pressedOutside = false
+            return false
+        default:
+            // Escape in the terminal is the agent's, and an input method's while it composes.
+            guard event.keyCode == 53, event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
+                  questions.keyboardInDropdown, window.attachedSheet == nil, !(window.firstResponder is GhosttyTerminalView),
+                  (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+            store.closeQuestion()
+            return true
+        }
     }
 }
 

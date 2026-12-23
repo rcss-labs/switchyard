@@ -42,7 +42,9 @@ shot() { # name scheme screen [core flags...]
     # Every shot starts from the same remembered state, with the window as large as the screen.
     # With SCALE=2 the window is half the size in layout pixels, which is what fills the screen.
     mkdir -p "$HOME/.local/state/switchyard"
-    printf '{"window_width":%d,"window_height":%d}' "$(( ${size%x*} / ${SCALE:-1} ))" "$(( ${size#*x} / ${SCALE:-1} ))" \
+    # WINDOW=WIDTHxHEIGHT opens a smaller window on the same screen.
+    local window=${WINDOW:-$size}
+    printf '{"window_width":%d,"window_height":%d}' "$(( ${window%x*} / ${SCALE:-1} ))" "$(( ${window#*x} / ${SCALE:-1} ))" \
         >"$HOME/.local/state/switchyard/gnome-view.json"
     export SWITCHYARD_SOCKET="$work/core-$name-$scheme.sock"
     local core_pid=""
@@ -80,6 +82,15 @@ for scheme in ${SCHEMES:-light dark}; do
     shot agent-workers-thousand "$scheme" "agent:ag-flaky:workers"
     shot agent-workers-unsupported "$scheme" "agent:ag-done:workers"
     shot agent-workers-old-core "$scheme" "agent:ag-docdb:workers" --no-workers
+    # One agent for each thing the orange dropdown can show.
+    for case in command edit choice choices plan message finished long many failed elsewhere; do
+        screen="agent:q-$case::ask"
+        WAIT=7 shot "question-$case" "$scheme" "$screen" --questions
+    done
+    # What could not be delivered says so where the click was.
+    WAIT=7 shot question-undelivered "$scheme" "agent:q-failed::answer" --questions
+    shot question-bar "$scheme" "agent:q-command" --questions
+    shot question-old-core "$scheme" "agent:q-command" --questions --no-answers
     shot agent-failed "$scheme" "agent:ag-failed"
     shot agent-failed-program "$scheme" "agent:ag-failed" --no-claude --program-failure
     shot agent-scratch "$scheme" "agent:ag-scratch"
@@ -133,6 +144,41 @@ for scheme in ${SCHEMES:-light dark}; do
     shot settings-agents-claude-missing "$scheme" "settings:agents" --no-claude
     shot settings-agents-old-core "$scheme" "settings:agents" --no-programs
     shot settings-sources-old-core "$scheme" "settings:sources" --no-connectors
+    # The connector cards, their form and the Inbox rows, under the names of the Mac's pictures.
+    shot sources-connected-notset-unreachable "$scheme" "settings:sources" --connectors mixed
+    shot sources-refused-unchecked-incomplete "$scheme" "settings:sources" --connectors bad
+    WINDOW=640x900 shot sources-narrow "$scheme" "settings:sources" --connectors bad
+    shot sources-wrong-query "$scheme" "settings:sources" --connectors problems
+    WAIT=7 shot sources-opened-from-inbox-slack "$scheme" "connector:slack" --connectors problems
+    shot inbox-problem-rows "$scheme" inbox --connectors problems
+    shot inbox-empty-with-problem "$scheme" inbox --connectors replace --empty-inbox
+    # The smallest window.
+    WINDOW=360x400 shot inbox-problem-rows-smallest "$scheme" inbox --connectors problems
+    WINDOW=360x400 shot credentials-1password-smallest "$scheme" "settings:credentials" --connectors connected
+    WINDOW=360x400 shot form-jira-smallest "$scheme" "connect:jira" --connectors form
+    shot credentials-1password-connected "$scheme" "settings:credentials" --connectors connected
+    shot credentials-1password-notset "$scheme" "settings:credentials" --connectors no-onepassword
+    WAIT=7 shot credential-new "$scheme" "credential:new"
+    WAIT=7 shot credential-aws-role "$scheme" "credential:aws"
+    WAIT=7 shot credential-value-hidden "$scheme" "credential:hidden"
+    WAIT=7 shot credential-value-shown "$scheme" "credential:shown"
+    jira="acme.atlassian.net/jira/your-work,sam@acme.example"
+    WAIT=7 shot form-jira-empty "$scheme" "connect:jira" --connectors form
+    WAIT=7 shot form-jira-filled "$scheme" "connect:jira:$jira,made-up-token-1234567890" --connectors form
+    WAIT=7 shot form-jira-checking "$scheme" "connect:jira:$jira,made-up-token:submit" --connectors form --connect-delay 30000
+    WAIT=8 shot form-jira-refused-token "$scheme" "connect:jira:$jira,bad-made-up-token:submit" --connectors form
+    WAIT=8 shot form-jira-refused-site "$scheme" "connect:jira:nosuch.atlassian.net,sam@acme.example,made-up-token:submit" --connectors form
+    WAIT=8 shot form-jira-unreachable "$scheme" "connect:jira:$jira,offline-made-up-token:submit" --connectors form
+    WAIT=7 shot form-jira-edit "$scheme" "connect:jira" --connectors connected
+    WAIT=7 shot form-github-empty "$scheme" "connect:github" --connectors mixed
+    WAIT=7 shot form-github-replace "$scheme" "connect:github" --connectors replace
+    WAIT=7 shot form-slack-empty "$scheme" "connect:slack" --connectors form
+    WAIT=8 shot form-slack-bot-token "$scheme" "connect:slack:,,xoxb-bad-made-up:submit" --connectors form
+    WAIT=7 shot form-1password-empty "$scheme" "connect:onepassword" --connectors no-onepassword
+    WAIT=7 shot jql-count "$scheme" "jql:assignee = currentUser()" --connectors connected
+    WAIT=7 shot jql-error "$scheme" "jql:assignee === me" --connectors connected
+    shot sources-old-core "$scheme" "settings:sources" --no-connect
+
     shot update-available "$scheme" inbox --update
     shot update-downloading "$scheme" inbox --update-downloading
     shot update-failed "$scheme" inbox --update-failed

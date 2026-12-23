@@ -42,6 +42,7 @@ impl Api for FakeApi {
             other => Err(RpcError {
                 code: switchyard_proto::error_code::INTERNAL,
                 message: format!("fake: {}", other.method()),
+                data: None,
             }),
         }
     }

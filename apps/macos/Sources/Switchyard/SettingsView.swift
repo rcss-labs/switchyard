@@ -2,13 +2,16 @@ import SwiftUI
 import SwitchyardKit
 
 struct SettingsView: View {
-    private enum Pane: String, CaseIterable, Identifiable {
+    @Environment(AppStore.self) private var store
+    fileprivate enum Pane: String, CaseIterable, Identifiable {
         case general = "General", sources = "Sources", agents = "Agents"
         case credentials = "Credentials", hosts = "Hosts", finish = "Finish defaults", obsidian = "Obsidian export"
         var id: String { rawValue }
     }
     @AppStorage("settings.pane") private var paneName = Pane.general.rawValue
     private var pane: Pane { Pane(rawValue: paneName) ?? .general }
+    /// Held here, so that another page does not throw away what was not saved.
+    @State private var drafts = SettingsDrafts()
 
     var body: some View {
         VStack(spacing: 0) {
@@ -17,31 +20,55 @@ struct SettingsView: View {
             Divider()
             Group {
                 switch pane {
-                case .general: SettingsDraft { GeneralPane(draft: $0) }
-                case .sources: SettingsDraft { SourcesPane(draft: $0) }
+                case .general: SettingsDraft(page: .general) { GeneralPane(draft: $0) }
+                case .sources: SettingsDraft(page: .sources) { SourcesPane(draft: $0) }
                 case .agents: AgentsPane()
                 case .credentials: CredentialsPane()
                 case .hosts: HostsView(embedded: true)
-                case .finish: SettingsDraft { FinishPane(draft: $0) }
-                case .obsidian: SettingsDraft { ObsidianPane(draft: $0) }
+                case .finish: SettingsDraft(page: .finish) { FinishPane(draft: $0) }
+                case .obsidian: SettingsDraft(page: .obsidian) { ObsidianPane(draft: $0) }
                 }
             }
         }
+        .environment(drafts)
         .navigationTitle("Settings")
+        // Sent to a card, from the Inbox or a notification.
+        .onChange(of: store.focusedConnector, initial: true) { _, card in if card != nil { paneName = Pane.sources.rawValue } }
+        // Core sends no event when only the times changed.
+        .task { await store.reloadConnectors() }
+        .sheet(item: Binding(get: { store.connectorForm }, set: { if $0 == nil { store.closeConnectorForm() } })) { ConnectorFormView(model: $0) }
     }
+}
+
+/// The unsaved edits of the settings pages.
+@MainActor @Observable private final class SettingsDrafts {
+    /// `draft` was made from `base`, the settings as they were then.
+    struct Edit { var draft, base: CoreSettings }
+    var pages: [SettingsView.Pane: Edit] = [:]
 }
 
 /// Edits a copy of the settings; Save writes it all in one call.
 private struct SettingsDraft<Content: View>: View {
     @Environment(AppStore.self) private var store
+    @Environment(SettingsDrafts.self) private var drafts
+    let page: SettingsView.Pane
     @ViewBuilder let content: (Binding<CoreSettings>) -> Content
-    @State private var draft = CoreSettings()
-    @State private var loaded = false
     @State private var saving = false
+
+    private var draft: CoreSettings { drafts.pages[page]?.draft ?? store.settings }
+    private var binding: Binding<CoreSettings> {
+        Binding(get: { draft }, set: { drafts.pages[page] = .init(draft: $0, base: drafts.pages[page]?.base ?? store.settings) })
+    }
+
+    /// Settings changed elsewhere (a connect, a disconnect, another app) reach the draft; what was edited here stays.
+    private func follow() {
+        guard let edit = drafts.pages[page], edit.base != store.settings else { return }
+        drafts.pages[page] = .init(draft: edit.draft.rebased(from: edit.base, onto: store.settings), base: store.settings)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView { content($draft).padding(16).frame(maxWidth: 1240, alignment: .leading).frame(maxWidth: .infinity) }
+            ScrollView { content(binding).padding(16).frame(maxWidth: 1240, alignment: .leading).frame(maxWidth: .infinity) }
             Divider()
             if let error = store.settingsError {
                 Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)
@@ -49,17 +76,19 @@ private struct SettingsDraft<Content: View>: View {
             }
             HStack {
                 Spacer()
-                Button("Revert") { draft = store.settings }.disabled(draft == store.settings)
+                Button("Revert") { drafts.pages[page] = nil }.disabled(draft == store.settings)
                 Button {
-                    Task { saving = true; if await store.saveSettings(draft) { draft = store.settings }; saving = false }
+                    let sent = draft
+                    Task { saving = true; if await store.saveSettings(sent) { drafts.pages[page] = nil }; saving = false }
                 } label: { HStack { if saving { ProgressView().controlSize(.small) }; Text("Save") } }
                 .buttonStyle(SignalButtonStyle()).disabled(draft == store.settings || saving || store.connection != .connected)
                 .keyboardShortcut("s")
             }
             .padding(10)
         }
-        .onAppear { store.settingsError = nil; if !loaded { draft = store.settings; loaded = true } }
-        .onChange(of: store.settings) { old, new in if draft == old { draft = new } }
+        // Also what changed while another page was shown.
+        .onAppear { store.settingsError = nil; follow() }
+        .onChange(of: store.settings) { follow() }
     }
 }
 
@@ -128,26 +157,19 @@ private struct SourcesPane: View {
 
     var body: some View {
         FormColumns {
-            Section("Enabled sources") {
-                ForEach(SourceKind.allCases, id: \.self) { kind in
-                    Toggle(kind.label, isOn: Binding(
-                        get: { draft.enabledSources.contains(kind) },
-                        set: { on in
-                            draft.enabledSources.removeAll { $0 == kind }
-                            if on { draft.enabledSources.append(kind) }
-                        }))
-                }
+            Section {
                 Stepper(value: $draft.pollIntervalSeconds, in: 30...3600, step: 30) {
                     LabeledContent("Poll every") { Text("\(draft.pollIntervalSeconds) seconds").monospacedDigit() }
                 }
+            } header: {
+                Text("Inbox")
+            } footer: {
+                Text("Tokens are never shown again. Core keeps them in your secret store.").font(.caption).foregroundStyle(Brand.quietInk)
             }
-            Section("Jira") {
-                TextField("Base URL", text: $draft.jiraBaseUrl, prompt: Text("https://your-team.atlassian.net"))
-                TextField("Email", text: $draft.jiraEmail)
-                TextField("JQL", text: $draft.jiraJql, axis: .vertical).font(.system(.body, design: .monospaced)).lineLimit(2...4)
-            }
+            ConnectorCardSection(service: .jira, draft: $draft) { JqlField(jql: $draft.jiraJql) }
         } right: {
-            Section("Slack") {
+            ConnectorCardSection(service: .github, draft: $draft) {}
+            ConnectorCardSection(service: .slack, draft: $draft) {
                 TextField("Trigger emoji", text: $draft.slackTriggerEmoji, prompt: Text("robot_face"))
                 Toggle("Mentions", isOn: $draft.slackMentions)
                 Toggle("Saved items", isOn: $draft.slackSaved)
@@ -160,54 +182,8 @@ private struct SourcesPane: View {
                     }
                 }
                 .disabled(!draft.slackMentions)
-                Text("0 means no limit.").font(.caption).foregroundStyle(.secondary)
+                Text("0 means no limit.").font(.caption).foregroundStyle(Brand.quietInk)
             }
-            ConnectorTokens(names: [("jira", "Jira API token"), ("github", "GitHub token"), ("slack", "Slack token")])
-        }
-    }
-}
-
-/// Write-only token fields. The value goes to Core and is cleared at once; it is never shown or logged.
-struct ConnectorTokens: View {
-    @Environment(AppStore.self) private var store
-    let names: [(name: String, label: String)]
-
-    var body: some View {
-        Section("Connector tokens") {
-            if store.connectorsSupported == false {
-                Label("This version of Core cannot store tokens from the app yet. Set them with the yard command.", systemImage: "info.circle")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else {
-                ForEach(names, id: \.name) { ConnectorTokenRow(name: $0.name, label: $0.label) }
-                Text("Tokens are write-only. They are never shown, and Core keeps them in your secret store.").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-private struct ConnectorTokenRow: View {
-    @Environment(AppStore.self) private var store
-    let name: String
-    let label: String
-    @State private var token = ""
-    @State private var saving = false
-
-    var body: some View {
-        let configured = store.connector(name)?.configured
-        HStack {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(label)
-                Text(configured == true ? "Configured" : configured == false ? "Not set" : "Unknown")
-                    .font(.caption).foregroundStyle(configured == true ? .green : .secondary)
-            }
-            Spacer(minLength: 12)
-            SecureField("Paste token", text: $token).textFieldStyle(.roundedBorder).frame(width: 220)
-                .textContentType(.password).disableAutocorrection(true)
-            Button {
-                let value = token
-                Task { saving = true; if await store.setConnectorToken(name, token: value) { token = "" }; saving = false }
-            } label: { HStack { if saving { ProgressView().controlSize(.small) }; Text("Save token") } }
-            .disabled(token.isEmpty || saving || store.connection != .connected)
         }
     }
 }
@@ -217,7 +193,7 @@ private struct AgentsPane: View {
     @State private var editing: RepoConfig?
 
     var body: some View {
-        SettingsDraft { draft in
+        SettingsDraft(page: .agents) { draft in
             FormColumns {
                 Section("Defaults") {
                     Picker("Agent", selection: draft.defaultAgent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
@@ -376,8 +352,8 @@ private struct CredentialsPane: View {
                 Button("Add credential…") { editing = CredentialEdit(form: CredentialForm(), isNew: true) }.disabled(store.connection != .connected)
             }.padding(12)
             Divider()
-            Form { ConnectorTokens(names: [("onepassword", "1Password service account token")]) }
-                .formStyle(.grouped).frame(maxHeight: 130)
+            Form { ConnectorCardSection(service: .onepassword) {} }
+                .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
             Divider()
             if store.credentials.isEmpty {
                 EmptyState(title: "No credentials", symbol: "key", message: "Add one to give it to every agent.")
@@ -422,36 +398,43 @@ struct CredentialEditor: View {
     let isNew: Bool
     @State private var saving = false
     @State private var refusal: String?
+    @State private var revealed = false
+    @FocusState private var focused: Field?
+
+    private enum Field { case name, envVar, value, reference, profile, region }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
             Text(isNew ? "New credential" : "Edit \(form.binding.name)").font(.headline)
-            Form {
-                TextField("Name", text: $form.binding.name).disabled(!isNew)
+            BoxedField(label: "Name", value: $form.binding.name, key: Field.name, focus: $focused).disabled(!isNew)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Stored in").font(.callout.weight(.medium)).accessibilityHidden(true)
                 Picker("Stored in", selection: $form.binding.kind) {
                     ForEach(kinds, id: \.self) { Text($0.label).tag($0) }
                 }
-                if form.takesEnvVar {
-                    TextField("Environment variable", text: optional(\.envVar)).font(.system(.body, design: .monospaced))
-                }
-                if form.takesSecret {
-                    SecureField("Value", text: $form.secret).textContentType(.password).disableAutocorrection(true)
-                    Text("Leave empty to use a secret that is already there.").font(.caption).foregroundStyle(.secondary)
-                }
-                TextField(referenceLabel, text: $form.binding.reference).font(.system(.body, design: .monospaced))
-                if let hint = referenceHint { Text(hint).font(.caption).foregroundStyle(.secondary) }
-                if form.usesAws {
-                    TextField("AWS profile", text: optional(\.awsSourceProfile))
-                    TextField("Region", text: optional(\.awsRegion))
-                }
-                if form.binding.kind == .awsRole {
-                    Stepper(value: $form.binding.ttlSeconds, in: 900...43200, step: 900) { LabeledContent("Lifetime") { Text("\(form.binding.ttlSeconds / 60) minutes").monospacedDigit() } }
-                }
-            }.formStyle(.grouped)
-            if let refusal {
-                Label(refusal, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                .labelsHidden()
             }
+            if form.takesEnvVar {
+                BoxedField(label: "Environment variable", value: optional(\.envVar), key: Field.envVar, focus: $focused, monospaced: true)
+            }
+            if form.takesSecret {
+                BoxedField(label: "Value", value: $form.secret, key: Field.value, focus: $focused, revealed: $revealed, monospaced: true) {
+                    hint("Leave empty to use a secret that is already there.")
+                }
+            }
+            BoxedField(label: referenceLabel, value: $form.binding.reference, key: Field.reference, focus: $focused, monospaced: true) {
+                if let referenceHint { hint(referenceHint) }
+            }
+            if form.usesAws {
+                HStack(alignment: .top, spacing: 12) {
+                    BoxedField(label: "AWS profile", value: optional(\.awsSourceProfile), key: Field.profile, focus: $focused)
+                    BoxedField(label: "Region", value: optional(\.awsRegion), key: Field.region, focus: $focused)
+                }
+            }
+            if form.binding.kind == .awsRole {
+                Stepper(value: $form.binding.ttlSeconds, in: 900...43200, step: 900) { Text("Lifetime: \(form.binding.ttlSeconds / 60) minutes").monospacedDigit() }
+            }
+            if let refusal { ProblemLine(text: refusal) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -465,7 +448,14 @@ struct CredentialEditor: View {
                 } label: { HStack { if saving { ProgressView().controlSize(.small) }; Text("Save") } }
                 .buttonStyle(SignalButtonStyle()).disabled(!form.canSave || saving || store.connection != .connected).keyboardShortcut(.defaultAction)
             }
-        }.padding(20).frame(width: 540)
+        }
+        .autocorrectionDisabled()
+        .padding(20).frame(width: 540)
+        .defaultFocus($focused, isNew ? .name : .reference)
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(Brand.quietInk)
     }
 
     /// A stored kind that is not offered stays selectable for its own credential.

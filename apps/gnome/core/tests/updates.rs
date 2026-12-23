@@ -169,6 +169,7 @@ fn an_update_available_notice_reaches_the_listener() {
         title: "Switchyard 0.2.0 is available".into(),
         body: "Open Switchyard to update.".into(),
         session_id: None,
+        connector: None,
     });
     let notice = loop {
         match changes

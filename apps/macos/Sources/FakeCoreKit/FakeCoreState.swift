@@ -17,12 +17,28 @@ public final class FakeCoreState: @unchecked Sendable {
     public var credentialFailure: String?
     public private(set) var hosts: [AgentHost]
     public private(set) var repos: [RepoConfig]
-    public private(set) var settings: CoreSettings
+    public internal(set) var settings: CoreSettings
     private var counter = 100
     public var connectorsEnabled = true
+    public var connectEnabled = true
+    public var silentConnectors = false
+    public var savedSettingsKeys: [[String]] = []
+    var nextList: (delay: Duration, answer: JSONValue)?
+    var staleList: JSONValue?
     public var extensionsEnabled = true
     /// false: `sessions.remove` answers "method not found", as an older Core does.
     public var removeEnabled = true
+    /// false: `sessions.answer` answers "method not found", as an older Core does.
+    public var answersEnabled = true
+    public internal(set) var answers: [FakeAnswer] = []
+    public var answerFailure: RPCFailure?
+    /// The agent does not come back to its prompt by itself after being told no.
+    public var holdsPrompt = false
+    /// The hook that was to take an answer is gone before it got it: the question stays, under the same id.
+    public var answersNotHandedOut = false
+    var queuedQuestions: [String: [Question]] = [:]
+    /// Agents whose answers Core cannot deliver.
+    var failingAnswers: Set<String> = []
     /// false: `sessions.workers` answers "method not found", as an older Core does.
     public var workersEnabled = true
     /// The times of the made-up workers count from here, so that an answer asked again is the same.
@@ -223,9 +239,9 @@ public final class FakeCoreState: @unchecked Sendable {
     public func addExtension(_ e: Extension) { lock.withLock { extensions.append(e) } }
     public func setExtensions(_ list: [Extension]) { lock.withLock { extensions = list } }
     public var unpricedModels: [String] = []
-    public private(set) var connectors: [ConnectorStatus] = [
-        ConnectorStatus(name: "jira", configured: true), ConnectorStatus(name: "github", configured: false),
-        ConnectorStatus(name: "slack", configured: false), ConnectorStatus(name: "onepassword", configured: false),
+    public internal(set) var connectors: [ConnectorStatus] = [
+        FakeCoreState.entry("jira", .connected), FakeCoreState.entry("github", .notSet),
+        FakeCoreState.entry("slack", .notSet), FakeCoreState.entry("onepassword", .notSet),
     ]
 
     public init(sessions: [Session], inbox: [SourceItem],
@@ -282,6 +298,9 @@ public final class FakeCoreState: @unchecked Sendable {
         case "sessions.continue":
             guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: sessions.continue") }
             return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil; $0.interruption = nil })
+        case "sessions.answer":
+            guard answersEnabled else { throw RPCFailure(-32601, "unknown method sessions.answer") }
+            return try answer(try str("id"), params: params)
         case "sessions.list": return try enc(lock.withLock { sessions })
         case "sessions.get": return try enc(try find(try str("id")))
         case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)
@@ -350,12 +369,16 @@ public final class FakeCoreState: @unchecked Sendable {
             return ["dismissed": .number(Double(try dismissMany(values.compactMap(\.stringValue))))]
         case "settings.get": return try enc(lock.withLock { settings })
         case "settings.save":
-            let s = try dec("settings", CoreSettings.self)
+            // Like Core: a key the request does not have keeps its stored value. Up to 0.1.2, the object is stored whole.
+            guard case .object(let sent)? = params["settings"] else { throw RPCFailure(-32602, "missing settings") }
             let old = lock.withLock { settings }
+            guard case .object(let stored) = try enc(old) else { throw RPCFailure(-32603, "settings") }
+            let merged = JSONValue.object(connectEnabled ? stored.merging(sent) { $1 } : sent)
+            let s = try CoreJSON.decoder.decode(CoreSettings.self, from: try CoreJSON.encoder.encode(merged))
             guard s.slackMentionDays <= 365 else { throw RPCFailure(-32602, "slack_mention_days must be 0 to 365") }
             try checkProgramPath(.claude, s.claudePath, was: old.claudePath)
             try checkProgramPath(.codex, s.codexPath, was: old.codexPath)
-            lock.withLock { settings = s }
+            lock.withLock { settings = s; savedSettingsKeys.append(Array(sent.keys)) }
             return try enc(s)
         case "agents.programs":
             guard programsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
@@ -385,16 +408,8 @@ public final class FakeCoreState: @unchecked Sendable {
             let n = try str("name")
             lock.withLock { hosts.removeAll { $0.name == n } }
             return [:]
-        case "connectors.list":
-            guard connectorsEnabled else { throw RPCFailure(-32601, "method not found: connectors.list") }
-            return try enc(lock.withLock { connectors })
-        case "connectors.set_token":
-            guard connectorsEnabled else { throw RPCFailure(-32601, "method not found: connectors.set_token") }
-            let n = try str("name")
-            guard !(try str("token")).isEmpty else { throw RPCFailure(-32602, "empty token") }
-            guard lock.withLock({ connectors.contains { $0.name == n } }) else { throw RPCFailure(CoreError.notFoundCode, "no such connector") }
-            lock.withLock { if let i = connectors.firstIndex(where: { $0.name == n }) { connectors[i].configured = true } }
-            return [:]
+        case "connectors.list", "connectors.set_token", "connectors.connect", "connectors.check", "connectors.disconnect", "connectors.test_query":
+            return try handleConnectors(method: method, params: params)
         case "extensions.list", "extensions.get", "extensions.set_enabled", "extensions.available", "extensions.install",
              "extensions.update", "extensions.remove", "marketplaces.list", "marketplaces.add", "marketplaces.remove":
             guard extensionsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
@@ -528,12 +543,13 @@ public final class FakeCoreState: @unchecked Sendable {
     /// For tests: takes a session out without any event.
     public func removeForTest(_ id: String) { lock.withLock { sessions.removeAll { $0.id == id } } }
 
-    private func find(_ id: String) throws -> Session {
+    func find(_ id: String) throws -> Session {
         guard let s = lock.withLock({ sessions.first { $0.id == id } }) else { throw RPCFailure(CoreError.notFoundCode, "no such agent") }
         return s
     }
 
-    private func mutate(_ id: String, _ change: (inout Session) -> Void) throws -> Session {
+    @discardableResult
+    func mutate(_ id: String, _ change: (inout Session) -> Void) throws -> Session {
         let updated: Session = try lock.withLock {
             guard let i = sessions.firstIndex(where: { $0.id == id }) else { throw RPCFailure(CoreError.notFoundCode, "no such agent") }
             change(&sessions[i])
@@ -587,6 +603,13 @@ public final class FakeCoreState: @unchecked Sendable {
 
     /// How long Core takes over this question (to see "Finding the right repository…"); nil is no wait.
     func extraDelay(method: String, params: JSONValue) -> Duration? {
+        if method == "connectors.list", let late = lock.withLock({ () -> (delay: Duration, answer: JSONValue)? in
+            defer { nextList = nil }
+            if let nextList { staleList = nextList.answer }
+            return nextList
+        }) { return late.delay }
+        // A check that takes long enough to be seen.
+        if method == "connectors.connect", params["token"]?.stringValue?.contains("slow") == true { return .seconds(20) }
         guard method == "workspace.suggest" else { return nil }
         if params["source_item_id"]?.stringValue == "i8" { return .seconds(20) }
         if params["text"]?.stringValue?.lowercased().contains("slow") == true { return .seconds(20) }

@@ -53,10 +53,11 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_quick->setClearColor(palette().window().color());
 
     qApp->installEventFilter(this);
-    connect(m_bridge, &TerminalBridge::slotChanged, this, [this](const QRect &rect, bool visible, int covered) {
+    connect(m_bridge, &TerminalBridge::slotChanged, this, [this](const QRect &rect, bool visible, int covered, int coveredTop) {
         m_slotRect = rect;
         m_slotVisible = visible;
         m_slotCovered = covered;
+        m_slotCoveredTop = coveredTop;
         placeTerminal();
     });
 
@@ -138,10 +139,10 @@ void MainWindow::placeTerminal()
 {
     m_quick->setGeometry(m_central->rect());
     m_host->setGeometry(m_slotRect);
-    // The size stays; only what is drawn and clickable ends where the panel starts.
-    const int left = m_slotRect.width() - m_slotCovered;
-    if (m_slotCovered <= 0) m_host->clearMask();
-    else m_host->setMask(left > 0 ? QRegion(0, 0, left, m_slotRect.height()) : QRegion(-1, -1, 1, 1)); // an empty region would clear the mask
+    // The size stays; only what is drawn and clickable ends where a panel or the question's dropdown starts.
+    const int left = m_slotRect.width() - m_slotCovered, below = m_slotRect.height() - m_slotCoveredTop;
+    if (m_slotCovered <= 0 && m_slotCoveredTop <= 0) m_host->clearMask();
+    else m_host->setMask(left > 0 && below > 0 ? QRegion(0, m_slotCoveredTop, left, below) : QRegion(-1, -1, 1, 1)); // an empty region would clear the mask
     for (auto *w : m_host->findChildren<QWidget *>()) w->update();
     m_host->update();
     if (m_slotVisible && m_host->hasTerminal(m_host->currentAgent())) {
@@ -277,18 +278,24 @@ void MainWindow::rebuildTrayMenu()
     m_trayMenu->addAction(QStringLiteral("Quit"), this, [this] { requestQuit(); });
 }
 
-void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId)
+void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector)
 {
     ++m_shownNotifications;
     auto *n = new KNotification(QStringLiteral("agent-event"), KNotification::CloseOnTimeout);
+    m_lastNotification = n;
     n->setComponentName(QStringLiteral("switchyard"));
-    n->setTitle(title);
-    n->setText(body);
+    // Plasma reads markup, and these are an agent's words.
+    n->setTitle(title.toHtmlEscaped());
+    n->setText(body.toHtmlEscaped());
     n->setIconName(QStringLiteral("com.rcsslabs.switchyard"));
     n->setUrgency(kind == QLatin1String("waiting_on_you") ? KNotification::HighUrgency : KNotification::DefaultUrgency);
     if (!sessionId.isEmpty()) {
         auto *open = n->addDefaultAction(QStringLiteral("Open"));
         connect(open, &KNotificationAction::activated, this, [this, sessionId] { showAgent(sessionId, QStringLiteral("terminal")); });
+    }
+    if (!connector.isEmpty()) {
+        auto *open = n->addDefaultAction(QStringLiteral("Open settings"));
+        connect(open, &KNotificationAction::activated, this, [this, connector] { showMainWindow(); m_controller->showConnector(connector); });
     }
     if (kind == QLatin1String("update_available")) {
         auto *open = n->addDefaultAction(QStringLiteral("Open Switchyard"));

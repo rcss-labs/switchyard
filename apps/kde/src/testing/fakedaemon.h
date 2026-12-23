@@ -34,7 +34,18 @@ public:
     QStringList attachArgv{"sh", "-c", "echo fake agent; exec sleep 100000"};
     QStringList lastDismissMany; // the ids of the last inbox.dismiss_many
     QStringList inboxRefreshErrors;
-    QMap<QString, bool> connectors{{"jira", false}, {"github", false}, {"slack", false}, {"onepassword", false}};
+    // connectors.* (docs/api.md "Connectors"), with made-up names. What connect answers depends on words in what is sent:
+    // a token with `bad` is refused, `offline` cannot be reached, `limited` lacks permissions; a site with `nosuch` does
+    // not exist; a query with `===` is wrong. `connectorsMethod` false: no connectors.* at all. `connectMethod` false: an
+    // older Core, with connectors.list (name and is_set) and set_token only.
+    QMap<QString, QJsonObject> connectors;
+    bool connectorsMethod = true, connectMethod = true;
+    /// Puts connectors.connect back after a test replaced it.
+    void reinstallConnect();
+    static QJsonObject connectorEntry(const QString &name, const QString &state);
+    /// Sets the entry and pushes connectors_changed.
+    void setConnector(const QJsonObject &entry);
+    void setConnector(const QString &name, const QString &state) { setConnector(connectorEntry(name, state)); }
     QMap<QString, QString> receivedTokens; // what Core would have stored; tests assert the app sent it once
     QStringList unpricedModels;
     // Skills and plugins (docs/api.md "Skills and plugins"). Plain JSON, shaped like proto::Extension etc.
@@ -125,6 +136,22 @@ public:
     QString workerTask(const QString &worker) const;
     /// Above 0: that many numbered steps instead of the demo ones.
     int workerSteps = 0;
+    // sessions.answer (docs/api.md "Questions"): the steps Core would answer for the session's agent. A false
+    // `answersMethod` is an older Core. `answers` is what the app sent; `answerFailure` (code, message) refuses the
+    // next one; `failingAnswers` refuses every answer of these sessions; `holdsPrompt` keeps the agent from coming
+    // back to its prompt after text to a dialog.
+    bool answersMethod = true, holdsPrompt = false;
+    QList<QJsonObject> answers;
+    std::optional<QPair<int, QString>> answerFailure;
+    QSet<QString> failingAnswers;
+    QMap<QString, QList<sy::Question>> nextQuestions;
+    /// The agent asks; `then` follow one by one as each is answered.
+    void ask(const QString &id, const sy::Question &question, const QList<sy::Question> &then = {});
+    /// The agent's turn ends and it waits at its prompt.
+    void finishTurn(const QString &id, const QString &saying);
+    /// One agent for each thing the orange dropdown can show, the Mac demo's cases (ids "q-...").
+    void seedQuestions();
+
     void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
 
     /// Change a session and push `session_changed`.
@@ -135,6 +162,7 @@ private:
     FakeReply withSession(const QJsonObject &params, const std::function<FakeReply(sy::Session &)> &then);
     void install();
     void stepInstall(int percent);
+    FakeServer::Handler m_connect;
     int m_nextId = 100;
     FakeServer &m_server;
 };

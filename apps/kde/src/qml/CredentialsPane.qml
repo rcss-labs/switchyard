@@ -7,6 +7,7 @@ import org.kde.kirigami as Kirigami
 SettingsPane {
     id: pane
     title: "Credentials"
+    saveName: "credentialsSave"
     property bool isNew: false
     property bool editing: false
     showSave: editing
@@ -26,13 +27,13 @@ SettingsPane {
         isNew = false; editing = true; message = ""
         keptKind = b.kind
         kind.currentIndex = Math.max(0, kinds.indexOf(b.kind))
-        name.text = b.name; reference.text = b.reference; secret.text = ""
+        name.text = b.name; reference.text = b.reference; secretField.wipe()
         ttl.value = b.ttl_seconds || 900
         envVar.text = b.env_var || ""; awsProfile.text = b.aws_source_profile || ""; awsRegion.text = b.aws_region || ""
     }
     function startNew() { select({ name: "", kind: "kwallet", reference: "", ttl_seconds: 900 }); isNew = true }
-    function close() { editing = false; secret.text = ""; message = "" }
-    onVisibleChanged: if (!visible) secret.text = ""
+    function close() { editing = false; secretField.wipe(); message = "" }
+    onVisibleChanged: if (!visible) secretField.wipe()
     onSaveRequested: {
         const id = name.text.trim()
         if (id === "") { report(false, "Give the credential a name"); return }
@@ -42,12 +43,14 @@ SettingsPane {
         if (usesAws && awsProfile.text.trim() !== "") b.aws_source_profile = awsProfile.text.trim()
         if (usesAws && awsRegion.text.trim() !== "") b.aws_region = awsRegion.text.trim()
         const request = { binding: b }
-        if (takesValue && secret.text !== "") request.secret = secret.text
+        // Line breaks at the ends come with a paste; nothing inside changes.
+        const value = secretField.input.text.replace(/^[\r\n]+|[\r\n]+$/g, "")
+        if (takesValue && value !== "") request.secret = value
         saving = true
         message = ""
         app.call("credentials.save", request, function(ok, r, m) {
             report(ok, ok ? "Saved. Agents get it when they are started or resumed." : m)
-            if (ok) { secret.text = ""; pane.isNew = false; reference.text = b.reference }
+            if (ok) { secretField.wipe(); pane.isNew = false; reference.text = b.reference }
         })
     }
 
@@ -63,6 +66,7 @@ SettingsPane {
         text: app.plainText("Could not load credentials: " + app.loadErrors.credentials)
         actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshAll() }
     }
+    ConnectorCard { service: "onepassword" }
     Repeater {
         model: app.credentials
         RowLayout {
@@ -85,16 +89,15 @@ SettingsPane {
         QQC2.TextField { id: name; objectName: "credentialName"; Kirigami.FormData.label: "Name:"; Layout.fillWidth: true; readOnly: !pane.isNew }
         QQC2.ComboBox { id: kind; objectName: "credentialKind"; Kirigami.FormData.label: "Stored in:"; model: pane.kinds.map(k => pane.label(k)) }
         QQC2.TextField { id: envVar; objectName: "credentialEnvVar"; Kirigami.FormData.label: "Environment variable:"; visible: pane.kindValue !== "aws_role"; Layout.fillWidth: true; font.family: "monospace" }
-        QQC2.TextField {
-            id: secret
-            objectName: "credentialValue"
-            Kirigami.FormData.label: "Value:"
+        FormField {
+            id: secretField
+            name: "value"; label: "Value"; inputName: "credentialValue"; revealName: "credentialReveal"; what: "value"
+            secret: true
             visible: pane.takesValue
-            Layout.fillWidth: true
-            echoMode: TextInput.Password
-            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+            hint: "Leave empty to use a secret that is already there."
+            onEdited: (text) => value = text
+            function wipe() { value = ""; input.text = ""; revealed = false }
         }
-        QQC2.Label { visible: pane.takesValue; text: "Leave empty to use a secret that is already there."; opacity: 0.75; font: Kirigami.Theme.smallFont }
         QQC2.TextField {
             id: reference
             objectName: "credentialReference"
@@ -110,10 +113,6 @@ SettingsPane {
         QQC2.SpinBox { id: ttl; Kirigami.FormData.label: "Lifetime (seconds):"; visible: pane.kindValue === "aws_role"; from: 60; to: 86400; stepSize: 60; editable: true }
         QQC2.Button { text: "Cancel"; onClicked: pane.close() }
     }
-
-    Kirigami.Heading { level: 4; text: "1Password" }
-    ConnectorTokenRow { connector: "onepassword"; label: "1Password service account token"; enabled: app.connectorsSupported }
-    QQC2.Label { visible: !app.connectorsSupported; Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.75; text: "This version of Switchyard Core cannot store the service account token. Update Core to set it here." }
 
     SyDialog {
         id: confirmDelete

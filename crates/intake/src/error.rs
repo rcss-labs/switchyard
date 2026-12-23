@@ -9,6 +9,15 @@ pub enum IntakeError {
     Transport(String),
     #[error("{service} returned HTTP {status}")]
     Status { service: &'static str, status: u16 },
+    /// A refusal with the service's own reason.
+    #[error("{service} returned HTTP {status}: {reason}")]
+    Refused {
+        service: &'static str,
+        status: u16,
+        reason: String,
+    },
+    #[error("{service} did not accept the email or the token. Check both in Settings, Sources.")]
+    Login { service: &'static str },
     #[error("rate limited by {service}; retry after {retry_after:?}")]
     RateLimited {
         service: &'static str,

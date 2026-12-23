@@ -9,17 +9,29 @@ ColumnLayout {
     property string title
     property bool showSave: true
     property string saveText: "Save"
+    property alias saveName: saveButton.objectName
     property bool saving: false
     property string message: ""
     property bool failed: false
     default property alias content: body.data
     signal saveRequested()
 
+    /// What `collect` read from the fields when they were last filled.
+    property var shownAs: null
+    /// Fills the fields from the settings with `fill`; what the owner changed and has not saved stays.
+    function keepingEdits(fill, collect) {
+        const mine = shownAs ? collect() : null
+        fill(app.settings)
+        const stored = collect()
+        if (mine) fill(app.rebasedSettings(mine, shownAs, stored))
+        shownAs = stored
+    }
+
     function report(ok, text) { saving = false; failed = !ok; message = text }
     function saveSettings(patch, done) {
         saving = true
         message = ""
-        app.call("settings.save", { settings: Object.assign({}, app.settings, patch) }, function(ok, r, m) {
+        app.saveSettings(patch, function(ok, m) {
             report(ok, ok ? "Saved" : m)
             if (done) done(ok)
         })
@@ -31,7 +43,7 @@ ColumnLayout {
     ColumnLayout { id: body; Layout.fillWidth: true; spacing: Kirigami.Units.largeSpacing }
     RowLayout {
         visible: pane.showSave
-        PrimaryButton { text: pane.saving ? "Saving..." : pane.saveText; enabled: !pane.saving; onClicked: pane.saveRequested() }
+        PrimaryButton { id: saveButton; text: pane.saving ? "Saving..." : pane.saveText; enabled: !pane.saving; onClicked: pane.saveRequested() }
         QQC2.Label {
             textFormat: Text.PlainText
             Layout.fillWidth: true

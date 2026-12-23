@@ -75,14 +75,14 @@ Core builds the whole launch from the stored session, as `launch_agent` does tod
 
 **Decision: state comes only from hook events and from `yard run`'s process reports. `monitor.rs` stops reading screens; `infer_state`, `detect_prompt`, `input_box_*` and the styled capture are removed.** Reason: every screen pattern broke with a CLI release at some point, and hooks now cover what the screen was read for.
 
-Hooks registered for both CLIs: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`. Claude also: `Notification`, `StopFailure`, `PostToolUseFailure`. Codex also: `PermissionRequest`. They only report.
+Hooks registered for both CLIs: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `Stop`, `Interrupt`, `SessionEnd`. Claude also: `Notification`, `StopFailure`, `PostToolUseFailure`. Both: `PermissionRequest`. They report; the one thing a hook prints is the answer the owner clicked to Claude's `PermissionRequest` (api.md, "Questions").
 
 | What Core shows | Claude | Codex |
 |---|---|---|
 | Started, conversation id | `SessionStart` [V] | `SessionStart` [V] |
 | Working | `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `UserPromptSubmit`, `PostToolUse` |
 | Idle, waiting for the owner | `Stop` [V]; `Interrupt` (Esc) [D]; `StopFailure` (API error, shown with its text) [D] | `Stop` [V]; `Interrupt` [D] |
-| It asks something in the terminal (a permission, a question) | `Notification` `permission_prompt`, `elicitation_dialog` or `agent_needs_input`, a few seconds after the dialog | `PermissionRequest` [V] |
+| It asks something in the terminal (a permission, a question) | `PermissionRequest`, at once, with the call; else `Notification` `permission_prompt`, `elicitation_dialog` or `agent_needs_input`, a few seconds after the dialog | `PermissionRequest` [V] |
 | Ended | `runs.exited` from `yard run` (exit code or signal); `SessionEnd` is extra | `runs.exited` only (no `SessionEnd` on a signal [V]) |
 
 What cannot be known, and what replaces it:

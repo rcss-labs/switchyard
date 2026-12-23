@@ -46,10 +46,17 @@ impl Response {
         }
     }
     pub fn err(id: Option<u64>, code: i64, message: impl Into<String>) -> Self {
-        let error = RpcError {
-            code,
-            message: message.into(),
-        };
+        Self::failure(
+            id,
+            RpcError {
+                code,
+                message: message.into(),
+                data: None,
+            },
+        )
+    }
+
+    pub fn failure(id: Option<u64>, error: RpcError) -> Self {
         Self {
             jsonrpc: "2.0".into(),
             id,
@@ -63,6 +70,9 @@ impl Response {
 pub struct RpcError {
     pub code: i64,
     pub message: String,
+    /// What a program needs to act on the error, when the method documents it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data: Option<Value>,
 }
 
 pub mod error_code {
@@ -73,6 +83,15 @@ pub mod error_code {
     pub const NOT_FOUND: i64 = -32001;
     pub const CREDENTIALS_UNAVAILABLE: i64 = -32004;
     pub const CONFLICT: i64 = -32005;
+    /// `sessions.answer`: that question is not open any more.
+    pub const QUESTION_GONE: i64 = -32009;
+    /// `sessions.answer`: no hook of the agent waits; only its terminal can take the answer.
+    pub const NO_WAITING_HOOK: i64 = -32010;
+    /// A connector: the service or Core does not accept what was entered; `data` is
+    /// `{field, reason}`.
+    pub const CONNECTOR_REFUSED: i64 = -32011;
+    /// A connector: the service cannot be reached.
+    pub const CONNECTOR_UNREACHABLE: i64 = -32012;
 }
 
 /// Server push, sent as a JSON-RPC notification with method `event`.
@@ -94,6 +113,8 @@ pub enum Event {
     TerminalWanted {
         session_id: String,
     },
+    /// An entry of `connectors.list` changed; clients re-list.
+    ConnectorsChanged {},
     /// Skills, plugins or marketplaces changed; clients re-list.
     ExtensionsChanged {},
     /// The updater moved on: found a release, made progress, or failed.
@@ -104,6 +125,9 @@ pub enum Event {
         title: String,
         body: String,
         session_id: Option<String>,
+        /// The connector a `connector_refused` notice is about.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        connector: Option<String>,
     },
 }
 
@@ -117,6 +141,8 @@ pub enum NoticeKind {
     /// A stored credential could not be read: the title names it, the body says why.
     CredentialUnavailable,
     UpdateAvailable,
+    /// A source's login is no longer accepted.
+    ConnectorRefused,
 }
 
 pub mod method {
@@ -138,6 +164,8 @@ pub mod method {
     pub const SESSIONS_WORKERS: &str = "sessions.workers";
     pub const SESSIONS_WORKER: &str = "sessions.worker";
     pub const HOOK_EVENT: &str = "hook.event";
+    pub const HOOK_ANSWER: &str = "hook.answer";
+    pub const SESSIONS_ANSWER: &str = "sessions.answer";
     pub const CREDS_AWS: &str = "creds.aws";
     pub const CREDS_GIT: &str = "creds.git";
     pub const INBOX_LIST: &str = "inbox.list";
@@ -176,6 +204,10 @@ pub mod method {
     pub const TOOL_FILES_SAVE: &str = "tool_files.save";
     pub const CONNECTORS_LIST: &str = "connectors.list";
     pub const CONNECTORS_SET_TOKEN: &str = "connectors.set_token";
+    pub const CONNECTORS_CONNECT: &str = "connectors.connect";
+    pub const CONNECTORS_CHECK: &str = "connectors.check";
+    pub const CONNECTORS_DISCONNECT: &str = "connectors.disconnect";
+    pub const CONNECTORS_TEST_QUERY: &str = "connectors.test_query";
     pub const AGENTS_PROGRAMS: &str = "agents.programs";
     pub const UPDATES_STATUS: &str = "updates.status";
     pub const UPDATES_CHECK: &str = "updates.check";
@@ -361,6 +393,55 @@ pub struct HookEvent {
     pub event: String,
     #[serde(default)]
     pub payload: Value,
+}
+
+/// `hook.answer`: the waiting part of an agent's permission hook asks for the owner's answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HookAnswer {
+    pub session_id: String,
+    pub question_id: String,
+    /// The hook was ended: the question is over.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub over: bool,
+}
+
+/// `sessions.answer`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AnswerQuestion {
+    pub id: String,
+    /// Null for a turn that ended without a question.
+    #[serde(default)]
+    pub question_id: Option<String>,
+    pub answer: Answer,
+}
+
+/// The owner's answer. `Debug` output can hold what the owner typed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Answer {
+    Yes {
+        /// `auto`, for a plan only.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        mode: Option<String>,
+    },
+    No {},
+    /// The answer to each question, by its text.
+    Choices(std::collections::BTreeMap<String, String>),
+    Text(String),
+    /// The owner answered in the agent's terminal.
+    InTerminal {},
+}
+
+/// What the app types into the agent's terminal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Step {
+    /// `y`, `escape` or `enter`.
+    Key(String),
+    /// A bracketed paste.
+    Paste(String),
+    /// `prompt`: wait until the agent's prompt is back.
+    Wait(String),
 }
 
 #[cfg(test)]

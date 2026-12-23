@@ -42,6 +42,7 @@ impl Engine {
         for s in &mut sessions {
             s.usage = self.store.usage_for_session(&s.id).unwrap_or_default();
         }
+        let sessions: Vec<_> = sessions.into_iter().map(|s| self.shown(s)).collect();
         to_value(&sessions)
     }
 
@@ -118,6 +119,7 @@ impl Engine {
             terminal: Default::default(),
             interruption: None,
             last_message: None,
+            question: None,
             last_event_at: None,
             other_agents,
             earlier_conversations: Vec::new(),
@@ -444,6 +446,7 @@ impl Engine {
                 title: format!("{} failed", s.name),
                 body: reason,
                 session_id: Some(s.id),
+                connector: None,
             });
         }
     }
@@ -454,6 +457,7 @@ impl Engine {
             title: format!("{}: {title}", session.name),
             body: body.to_string(),
             session_id: Some(session.id.clone()),
+            connector: None,
         });
     }
 
@@ -580,10 +584,11 @@ impl Engine {
         self.store
             .set_source_item_session(item_id, Some(id))
             .map_err(store_err)?;
-        to_value(&self.update_session(id, |s| {
+        let linked = self.update_session(id, |s| {
             s.source_item_id = Some(item_id.to_string());
             true
-        })?)
+        })?;
+        to_value(&self.shown(linked))
     }
 
     // ---- retry, discard, graduate, finish ----
