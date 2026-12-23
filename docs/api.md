@@ -30,7 +30,9 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.rules` | `{id}` | `RuleFile[]`, global to folder |
 | `sessions.workers` | `{id}` | `{supported, workers: Worker[]}` (see "Workers") |
 | `sessions.worker` | `{id, worker}` | `{task: string or null, steps: [{at, text}]}`: the newest 30 steps, oldest first (see "Workers") |
-| `hook.event` | `{session_id, event, payload?}` | `{}` (see "What an agent reports") |
+| `sessions.answer` | `{id, question_id: string or null, answer}` | `{type: Step[]}`: what the app now types into the agent's terminal (see "Questions") |
+| `hook.event` | `{session_id, event, payload?}` | `{}`, or `{question_id}` for a `PermissionRequest` of Claude Code (see "What an agent reports") |
+| `hook.answer` | `{session_id, question_id, over?: bool}` | `{}` (ask again), `{gone: true}` or `{output}`: the waiting part of that hook (see "Questions") |
 | `runs.claim` | `{session_id, take_over?, client_id?}` | `Launch` (see "Direct terminal") |
 | `runs.started` | `{run_id, pid, pgid, process_start_time}` | `{}` |
 | `runs.exited` | `{session_id, run_id, exit_code?, signal?, cause}` | `{}` |
@@ -89,6 +91,8 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 `Session.state` is `preparing`, `running`, `waiting_on_me`, `review`, `done` or `failed`. `Session.waiting_reason` (only with `waiting_on_me`) is `question` (the turn is over; the agent waits for the next message), `terminal` (it asks something in its terminal, where the owner answers) or `interrupted` (stopped in the middle of its work; offer Continue).
 
+`Session.question` (omitted when none) is the oldest open question of the agent (see "Questions"). Core keeps it in memory only; after a restart of Core a session may still wait without it.
+
 `Session.other_agents` (omitted when empty; set when the session is created, so it is in the answer of `sessions.create`) names the other agents on the same host that have this session's folder, or one inside or around it. It only informs the owner.
 
 ### Events
@@ -97,7 +101,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 | Kind | When | `title` and `body` |
 |---|---|---|
-| `waiting_on_you` | A session starts to wait for the owner, for any reason. One notice for each change into `waiting_on_me`; none while it goes on waiting, also when the reason changes. | The session's name; what the agent asks or said last, when that is known (at most 500 characters), else a sentence about the reason |
+| `waiting_on_you` | A session starts to wait for the owner, for any reason. One notice for each change into `waiting_on_me`; none while it goes on waiting, also when the reason changes. | The session's name; The words of the bar, at most 500 characters: the question ("Wants to run a command: make", or the question of a choice or a message), "Has a plan for you", "Finished, your turn", "Asks something in its terminal"; the error of a turn that failed; "Interrupted." (not after the owner's own "no") |
 | `agent_finished` | The agent's program ended by itself | |
 | `agent_failed` | A session failed, or something about its start needs the owner (for example a Claude Code that does not know Remote Control) | |
 | `credential_unavailable` | A stored credential could not be read or used; the session goes on without it (see "Credentials") | The name of the credential, never its value; why |
@@ -150,24 +154,52 @@ Core finds, downloads and installs new versions; clients only show `UpdateStatus
 
 ## What an agent reports
 
-An agent runs as it does in the owner's own terminal: the owner's `claude` or `codex`, with the owner's configuration, logins and environment, in the session's folder. Switchyard adds only hooks that report, all of which run `yard hook event`. They print nothing and always succeed, so they never decide, hold back or fail anything, also when Core is not there.
+An agent runs as it does in the owner's own terminal: the owner's `claude` or `codex`, with the owner's configuration, logins and environment, in the session's folder. Switchyard adds only hooks that report, all of which run `yard hook event`. They always succeed and print nothing, so they never decide, hold back or fail anything, also when Core is not there. The one thing a hook ever prints is the answer the owner clicked to a permission request of Claude Code (see "Questions").
 
-- **Claude Code** gets them in a settings file of its own (`--settings`), beside the owner's and the repository's settings: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `Notification`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`.
+- **Claude Code** gets them in a settings file of its own (`--settings`), beside the owner's and the repository's settings: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest` (timeout 24 h; the others 30 s), `Notification`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd`.
 - **Codex** gets them as `-c` options of its command line: `SessionStart`, `UserPromptSubmit`, `PostToolUse`, `PermissionRequest`, `Stop`, `Interrupt`, `SessionEnd`. Codex runs a hook only when its exact definition is trusted; the options say so for these hooks and for no other. Nothing is written into `~/.codex`.
 
-`hook.event` answers `{}`; -32001 for an unknown session. What the events change:
+`hook.event` answers `{}` (for Claude's `PermissionRequest` `{question_id}`); -32001 for an unknown session. What the events change:
 
 | Event | Session |
 |---|---|
-| `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `running` |
+| `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `running`, unless a question is still open |
 | `Stop`, `Interrupt`, `StopFailure` | `waiting_on_me` / `question`; `last_message` is the agent's last message, or the error of a `StopFailure` |
-| `Notification` of type `permission_prompt`, `elicitation_dialog` or `agent_needs_input` (Claude Code) | `waiting_on_me` / `terminal`; the text of the notice is Claude's message |
+| `Notification` of type `permission_prompt`, `elicitation_dialog` or `agent_needs_input` (Claude Code) | `waiting_on_me` / `terminal`; nothing while a question is known |
 | `Notification` of type `idle_prompt` (Claude Code) | `waiting_on_me` / `question` |
-| `PermissionRequest` (Codex) | `waiting_on_me` / `terminal`; the text of the notice is the description of the call, else its command, else the name of the tool |
+| `PermissionRequest` | `waiting_on_me` / `terminal`, with a question |
 | `SessionStart` | the conversation's id; ends a wait for the terminal |
 | no event within 5 s after the start | `waiting_on_me` / `terminal`: the program asks something before its first hook, for example whether to trust the folder |
 
 What cannot be told: Claude Code sends its `Notification` a few seconds after the question appears. A session that waits for an answer in its terminal counts as running again with the next `PostToolUse`, also that of another tool that ran at the same time.
+
+## Questions
+
+`Session.question`: `{id, kind, title, text, detail?, yes_no, questions?: [{question, header, multi, options: [{label, description}]}], from?, position, count, asked_at}`. Every text is plain text without control characters but tab and newline, at most 16 KB, marked with "…" when cut. `id` is new for every question; `from` is the kind of subagent that asks.
+
+| `kind` | When | `title`, `text`, `detail`, `yes_no` |
+|---|---|---|
+| `permission` | `PermissionRequest` | "Wants to run a command" / "Wants to edit a file" / "Wants to use X"; the call's description, else the title; the command or path, else the input; true |
+| `choice` | `PermissionRequest` of Claude's `AskUserQuestion` | the first question twice; all of them in `questions`; false |
+| `plan` | `PermissionRequest` of Claude's `ExitPlanMode` | "Has a plan for you"; the plan; false |
+| `message` | `Stop` whose message ends with a question | the question; from its paragraph to the end of the message; whether "yes" or "no" answers it |
+
+A question in a message is the last sentence ending with "?" of the last paragraph that is not code or a list of options, when it ends within the last 600 characters. `position` and `count` say "2 of 3": `count` is the open ones plus those that ended since none was open. `waiting_reason` is `terminal` while a `permission`, `choice` or `plan` is open, else `question`.
+
+`sessions.answer`: `answer` is one of `{"yes":{}}`, `{"yes":{"mode":"auto"}}` (a plan), `{"no":{}}`, `{"choices":{"<questions[].question>":"<text>"}}` (all of them; several labels joined with ", "), `{"text":"…"}`, `{"in_terminal":{}}` (the owner answered there; Core only forgets the question). `question_id: null` answers a turn that ended without a question, with `text` only. Errors, after which nothing is delivered: -32009 that question is not open any more; -32010 no hook of Claude waits for it (an older Runner, a hook that ran out of time), so only the terminal can answer; -32602 the answer does not fit.
+
+A `Step` is `{"key":"y"|"escape"|"enter"}`, `{"paste":"…"}` (a bracketed paste) or `{"wait":"prompt"}`: wait until the session has `waiting_reason: question` and no `permission`, `choice` or `plan` is open, at most 5 s; else stop and say that the text was not sent.
+
+| | Claude Code | Codex |
+|---|---|---|
+| yes, choices, plan | through the hook, no steps | `y` |
+| no | through the hook with `interrupt`, no steps | `escape` |
+| text to a permission or plan | as no, then `wait`, `paste`, `enter` | `escape`, `wait`, `paste`, `enter` |
+| text, yes or no to a message | `paste`, `enter` | `paste`, `enter` |
+
+**The waiting hook** (Claude Code only; its dialog is shown and can be answered while it runs). `yard hook event` gets the `question_id` and calls `hook.answer` (held at most 20 s) until it gets `output`, which it prints, or `gone` or any error, after which it prints nothing; it always ends with 0. On SIGTERM (the owner said no in the terminal) it sends `over: true`. Codex shows no dialog while its hook runs, so that hook returns at once.
+
+A question is over when it was answered; its hook got SIGTERM; a `PostToolUse` or `PostToolUseFailure` of the same agent with the same `tool_name` and `tool_input` came; `UserPromptSubmit`, `Stop`, `StopFailure`, `Interrupt` or `SessionEnd` (without an `agent_id`: all; with one: that agent's); the run ended; or `in_terminal`. The session runs again when none is open.
 
 ## Credentials
 

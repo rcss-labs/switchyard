@@ -249,7 +249,7 @@ Each step is optional, with defaults in settings:
 
 ## 8. What an agent may do
 
-Whatever it may do in my own terminal. Switchyard starts the owner's `claude` or `codex` in the session's folder and adds only hooks that report what the agent is doing (docs/api.md, "What an agent reports"). They never decide, hold back or fail a call. There are no policies, approvals, plan review or sandbox in Switchyard, and no admin lock on its settings.
+Whatever it may do in my own terminal. Switchyard starts the owner's `claude` or `codex` in the session's folder and adds only hooks that report what the agent is doing (docs/api.md, "What an agent reports"). They never decide, hold back or fail a call; the one answer a hook gives is the one the owner clicked in the app (docs/api.md, "Questions"). There are no policies, approvals, plan review or sandbox in Switchyard, and no admin lock on its settings.
 
 Limits for the AI belong in the global configuration of Claude Code and Codex and in the configuration in each repository. Both load as they do in a terminal.
 

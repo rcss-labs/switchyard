@@ -62,13 +62,26 @@ Codex:
 - `from`: the kind of subagent that asks. `id` is new for every question.
 - Texts are capped at 16 KB each, `detail` too, and marked with "…" when cut. They are plain text everywhere.
 
-`waiting_reason` keeps its values. An app without `question` works as before.
+`waiting_reason` keeps its values: `terminal` while a `permission`, `choice` or `plan` is open, else `question`.
+An app without `question` works as before.
+
+| `kind` | `title` | `text` | `detail` | `yes_no` |
+|---|---|---|---|---|
+| `permission` | "Wants to run a command" / "Wants to edit a file" / "Wants to use X" | the call's description, else the title | the command or file path, else the input as JSON | true |
+| `choice` | the first question | the first question; all are in `questions` | | false |
+| `plan` | "Has a plan for you" | the plan | | false (the buttons follow from the kind) |
+| `message` | the question's sentence, without Markdown marks; the terminal is searched for it | from the question's paragraph to the end of the message | | by the question's first word |
+
+The keys of `choices` are the texts in `questions[].question`; the app joins several labels with ", "; every question
+needs an answer. `count` is the questions that ended since none was open plus those that are open, `position` is those
+that ended plus one: "1 of 3", then "2 of 3".
 
 `sessions.answer {id, question_id, answer}` → `{type: Step[]}`
 - `answer` is one of `{"yes":{}}`, `{"yes":{"mode":"auto"}}`, `{"no":{}}`, `{"choices":{"<question>":"<text>"}}`, `{"text":"…"}`,
   `{"in_terminal":{}}` (the owner answered there; Core only forgets the question).
 - For "Finished, your turn" there is no question: `question_id` is null and only `text` is allowed.
-- -32009 when that question is not open any more. Nothing is delivered then.
+- -32009 when that question is not open any more, -32010 when no hook waits for it, -32602 for an answer that does not
+  fit the kind (`yes` for a `choice`, `text` for one too, `mode` for anything but a plan). Nothing is delivered then.
 - `Step`s are what the app now types into the agent's terminal, in order: `{"key":"y"|"escape"|"enter"}`, `{"paste":"…"}`,
   `{"wait":"prompt"}` (wait until the session has `waiting_reason: question` and no `permission`, `choice` or `plan` open, at most 5 s; else stop
   and say that the text was not sent). Core decides the steps, so the three apps do not each know the CLIs.
@@ -87,12 +100,14 @@ Codex:
   Codex's buttons are disabled, with the reason.
 
 **The waiting hook (Claude only).** `yard hook event` delivers the event as today, then, for a `PermissionRequest` of Claude,
-asks `hook.answer {session_id, question_id}` again and again (each call at most 20 s) until there is an answer, the
+asks `hook.answer {session_id, question_id}` (the id is in the answer of `hook.event`) again and again (each call at most 20 s) until there is an answer, the
 question is gone, or Core does not know the call; then it prints the answer or nothing and ends with 0. The hook's own timeout
-is 24 hours. A Core that restarts or is away: nothing is printed, the terminal still has the dialog. SIGTERM: Core is told the question is over.
+is 24 hours. A Core that restarts or is away: nothing is printed, the terminal still has the dialog. SIGTERM: Core is told the question is over
+(`hook.answer` with `over: true`). `hook.answer` answers `{}` (ask again), `{"gone": true}` or `{"output": …}` (what the hook prints).
 
-**A question is over** when: it was answered; its hook got SIGTERM; `PostToolUse` or `PostToolUseFailure` with the same
-`tool_name` and `tool_input` came; `UserPromptSubmit`, `Stop`, `Interrupt`, `SessionEnd` or the run's end came (for the main agent: all; with an
+**A question is over** when: it was answered; its hook got SIGTERM; `PostToolUse` or `PostToolUseFailure` of the same
+agent with the same `tool_name` and `tool_input` came (without the `answers` Claude adds to `AskUserQuestion`; the end of
+a call that was allowed from the app ends no other one); `UserPromptSubmit`, `Stop`, `StopFailure`, `Interrupt`, `SessionEnd` or the run's end came (for the main agent: all; with an
 `agent_id`: that agent's); or the app said `in_terminal`. The session runs again when no question is open.
 The app says `in_terminal` when, with a `permission` or `plan` open, the owner presses Enter, `y` or a digit in that terminal.
 
