@@ -112,6 +112,9 @@ pub struct PullRequest {
     /// By file and line.
     #[serde(default)]
     pub threads: Vec<ReviewThread>,
+    /// A reviewer asked for changes, with or without comments.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changes_requested: bool,
     /// What the repository allows, the one to offer first.
     #[serde(default)]
     pub merge_methods: Vec<MergeMethod>,

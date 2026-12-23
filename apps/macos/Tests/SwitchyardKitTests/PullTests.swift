@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import FakeCoreKit
+@testable import FakeCoreKit
 @testable import SwitchyardKit
 
 @MainActor @Suite(.serialized) struct PullTests {
@@ -139,6 +139,21 @@ import FakeCoreKit
             server.state.pulls.views["s1"] = FakePulls.sample("s1", state: .merged, merge: nil, failing: false)
             await store.loadPull("s1")
             #expect(!store.pullNeedsOwner("s1"))
+        }
+    }
+
+    @Test func theStripIsMarkedFromTheAgentItselfBeforeAnythingWasAskedAndForARequestOfChanges() async throws {
+        try await setup { server, store, _ in
+            _ = try server.state.mutate("s1") { $0.pullNeedsYou = true }
+            await store.reloadAll()
+            #expect(store.pullNeedsOwner("s1"))
+            #expect(server.state.pulls.count("pulls.get") == 0)
+
+            var view = FakePulls.sample("s1", failing: false)
+            view.pull?.changesRequested = true
+            server.state.pulls.views["s1"] = view
+            await store.loadPull("s1")
+            #expect(store.pullNeedsOwner("s1"))
         }
     }
 
