@@ -18,8 +18,11 @@ struct LimitsCard: View {
                     Divider()
                     LimitSwitch(title: "Continue by itself when the limit resets", value: store.settings.continueAfterLimit, path: \.continueAfterLimit)
                     Text(limits.waitingLine(now: time.date, on: store.settings.continueAfterLimit == true)).font(.caption).foregroundStyle(.secondary)
+                    Text("Nothing is typed into a terminal you typed in since the agent's last message; you are told that it waits.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     if limits.tools.contains(where: { $0.continuesItself == true }) {
                         Text("Claude Code continues by itself. Switchyard types only when it does not.").font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     LimitSwitch(title: "Suggest the tool with more left for new agents", value: store.settings.suggestAgentByLimits, path: \.suggestAgentByLimits)
                     if let suggested = limits.suggestedAgent { Text("now: \(suggested.label)").font(.caption).foregroundStyle(.secondary) }
@@ -112,7 +115,9 @@ struct LimitsFooter: View {
     }
 
     private func summary(_ limits: Limits, now: Date) -> String {
-        limits.tools.map { tool in
+        // A login that told nothing stands in the card, not in this line.
+        let told = limits.tools.filter { tool in tool.windows.contains { $0.reached || $0.used(now: now) != nil } }
+        return (told.isEmpty ? limits.tools : told).map { tool in
             let name = (tool.agent == .claude ? "Claude" : "Codex") + (tool.host.map { " (\($0))" } ?? "")
             if tool.windows.contains(where: \.reached) { return "\(name) full" }
             let most = tool.windows.compactMap { $0.used(now: now) }.max()

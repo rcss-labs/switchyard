@@ -118,6 +118,27 @@ public struct Limits: Codable, Sendable, Equatable {
     }
 }
 
+/// The event `terminal_type`: Core asks the app to type after a limit reset.
+public struct TerminalTypeRequest: Codable, Sendable, Equatable {
+    public var typeId: String
+    public var sessionId: String
+    public var clientId: String
+    public var steps: [TerminalStep]
+    public var reason: String
+    /// When the agent last took a message; nil: not known.
+    public var submittedAt: Date?
+    public init(_ typeId: String, session: String, client: String, steps: [TerminalStep], reason: String = "limit_reset", submittedAt: Date? = nil) {
+        self.typeId = typeId; self.sessionId = session; self.clientId = client; self.steps = steps
+        self.reason = reason; self.submittedAt = submittedAt
+    }
+    enum CodingKeys: String, CodingKey { case typeId = "type_id", sessionId = "session_id", clientId = "client_id", steps, reason, submittedAt = "submitted_at" }
+}
+
+/// `terminals.typed`, `reason`.
+public enum NotTyped: String, Sendable {
+    case ownerInput = "owner_input", noMark = "no_mark", noTerminal = "no_terminal", failed
+}
+
 /// `Session.limit_stop`.
 public struct LimitStop: Codable, Sendable, Equatable, Hashable {
     public var agent: AgentKind
@@ -151,6 +172,12 @@ public enum LimitClock {
 
 extension CoreClient {
     public func limits() async throws -> Limits { try await call("limits.get") }
+
+    func terminalTyped(_ typeId: String, notTyped: NotTyped?) async throws {
+        var params: [String: JSONValue] = ["type_id": .string(typeId), "typed": .bool(notTyped == nil)]
+        if let notTyped { params["reason"] = .string(notTyped.rawValue) }
+        let _: JSONValue = try await call("terminals.typed", params: .object(params))
+    }
 }
 
 @MainActor @Observable
@@ -191,15 +218,42 @@ extension AppStore {
         new[keyPath: path] = on
         _ = await saveSettings(new)
     }
-    /// `terminal_type`: typed only by the terminal it was meant for, and while the agent is still stopped.
-    func typeAfterLimit(_ id: String, clientId: String, steps: [TerminalStep], reason: String) {
-        guard clientId == terminalClientId, reason == "limit_reset", !isRestarting, session(id)?.limitStop != nil,
-              let terminal = questions.terminal?(id), terminal.canType, typingAfterLimit.insert(id).inserted else { return }
+    /// `terminal_type`: typed only by the app it was meant for, and never into a prompt line that may hold
+    /// the owner's words. Core is told what happened; it tells the owner when nothing was typed.
+    func typeAfterLimit(_ request: TerminalTypeRequest) {
+        guard request.clientId == terminalClientId, request.reason == "limit_reset",
+              limitRequests.insert(request.typeId).inserted else { return }
         Task {
-            defer { typingAfterLimit.remove(id) }
-            if let why = await type(steps, into: terminal, session: id), let session = session(id) {
-                showToast("\(title(for: session)) was not continued. \(why)", isError: true)
+            let why = await typeOverEmptyLine(request)
+            try? await client.terminalTyped(request.typeId, notTyped: why)
+        }
+    }
+
+    /// nil when every step was typed.
+    private func typeOverEmptyLine(_ request: TerminalTypeRequest) async -> NotTyped? {
+        let id = request.sessionId
+        guard session(id)?.limitStop != nil else { return .noMark }
+        guard let terminal = questions.terminal?(id), terminal.canType else { return .noTerminal }
+        if let input = terminal.inputAt, request.submittedAt.map({ input >= $0 }) ?? true { return .ownerInput }
+        guard !isRestarting, typingAfterLimit.insert(id).inserted else { return .failed }
+        defer { typingAfterLimit.remove(id) }
+        // As it was before the first step, and then after each of the app's own.
+        var mark = terminal.inputAt
+        var pasted = false
+        for step in request.steps {
+            if case .key(.enter) = step, pasted { try? await Task.sleep(for: questions.enterDelay) }
+            guard let now = questions.terminal?(id), now === terminal, terminal.canType else { return .noTerminal }
+            guard terminal.inputAt == mark else { return .ownerInput }
+            guard session(id)?.limitStop != nil else { return .noMark }
+            switch step {
+            case .key(let key): terminal.press(key)
+            case .paste(let text):
+                terminal.paste(text)
+                mark = terminal.inputAt
+                pasted = true
+            case .waitForPrompt: return .failed
             }
         }
+        return nil
     }
 }

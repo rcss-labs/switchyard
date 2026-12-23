@@ -128,7 +128,7 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case pullRequestChecks = "pull_request_checks", pullRequestReview = "pull_request_review"
     case pullRequestReady = "pull_request_ready", pullRequestMerged = "pull_request_merged"
     case agentInCircles = "agent_in_circles", agentsSameFile = "agents_same_file"
-    case limitNear = "limit_near", limitReached = "limit_reached", limitContinued = "limit_continued"
+    case limitNear = "limit_near", limitReached = "limit_reached", limitContinued = "limit_continued", limitWaits = "limit_waits"
     /// A kind from a newer Core. Still shown as a plain notification.
     case unknown
 
@@ -762,7 +762,7 @@ public enum Event: Codable, Sendable, Equatable {
     case templatesChanged
     case collisionsChanged
     case limitsChanged(Limits)
-    case terminalType(sessionId: String, clientId: String, steps: [TerminalStep], reason: String)
+    case terminalType(TerminalTypeRequest)
     case ticketCheckChanged(TicketCheck)
     case teachChanged(project: String, open: Int)
     /// Core offers a launch: create a terminal for this agent, shown or not, and run `yard run`.
@@ -770,10 +770,6 @@ public enum Event: Codable, Sendable, Equatable {
 
     enum TypeKey: String, CodingKey { case type, data }
     struct RemovedData: Codable { var id: String }
-    struct TypeData: Codable {
-        var sessionId: String; var clientId: String; var steps: [TerminalStep]; var reason: String
-        enum CodingKeys: String, CodingKey { case sessionId = "session_id", clientId = "client_id", steps, reason }
-    }
     struct TeachData: Codable { var project: String; var open: Int }
     struct NoticeSession: Codable { var sessionId: String; enum CodingKeys: String, CodingKey { case sessionId = "session_id" } }
     struct InboxData: Codable { var unseen: UInt32 }
@@ -802,8 +798,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "limits_changed": self = .limitsChanged(try c.decode(Limits.self, forKey: .data))
         case "terminal_type":
             // A step this app does not know fails the whole event: nothing of it is typed.
-            let t = try c.decode(TypeData.self, forKey: .data)
-            self = .terminalType(sessionId: t.sessionId, clientId: t.clientId, steps: t.steps, reason: t.reason)
+            self = .terminalType(try c.decode(TerminalTypeRequest.self, forKey: .data))
         case "connectors_changed": self = .connectorsChanged
         case "templates_changed": self = .templatesChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
@@ -829,9 +824,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .limitsChanged(let limits): try c.encode("limits_changed", forKey: .type); try c.encode(limits, forKey: .data)
-        case .terminalType(let id, let client, let steps, let reason):
-            try c.encode("terminal_type", forKey: .type)
-            try c.encode(TypeData(sessionId: id, clientId: client, steps: steps, reason: reason), forKey: .data)
+        case .terminalType(let request): try c.encode("terminal_type", forKey: .type); try c.encode(request, forKey: .data)
         case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .teachChanged(let project, let open): try c.encode("teach_changed", forKey: .type); try c.encode(TeachData(project: project, open: open), forKey: .data)
         case .ticketCheckChanged(let check): try c.encode("ticket_check_changed", forKey: .type); try c.encode(check, forKey: .data)

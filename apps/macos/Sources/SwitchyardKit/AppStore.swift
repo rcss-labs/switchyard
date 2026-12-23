@@ -225,8 +225,9 @@ public final class AppStore {
     public let tells = TellModel()
     public let collisions = CollisionsModel()
     public let limits = LimitsModel()
-    /// The agents into which the words after a reset are being typed now.
+    /// The agents into which the words after a reset are being typed now, and the requests taken up.
     @ObservationIgnored var typingAfterLimit: Set<String> = []
+    @ObservationIgnored var limitRequests: Set<String> = []
     /// The agents to which files are being copied.
     public internal(set) var attaching: Set<String> = []
     @ObservationIgnored var attachingNow: Set<String> = []
@@ -988,7 +989,7 @@ public final class AppStore {
         case .templatesChanged: Task { await templates.reload() }
         case .collisionsChanged: Task { await collisions.load() }
         case .limitsChanged(let new): limits.take(new)
-        case .terminalType(let id, let client, let steps, let reason): typeAfterLimit(id, clientId: client, steps: steps, reason: reason)
+        case .terminalType(let request): typeAfterLimit(request)
         case .ticketCheckChanged(let check): ticketChecks.take(check)
         case .teachChanged(let project, let open): teach.changed(project, open: open)
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }

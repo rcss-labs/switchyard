@@ -9,6 +9,9 @@ import Observation
     var activeScreen: String { get }
     func press(_ key: TerminalKey)
     func paste(_ text: String)
+    /// When something last went into the prompt line since the program started: a key or a paste of the
+    /// owner, or a paste of the app. nil: nothing did.
+    var inputAt: Date? { get }
 }
 
 /// How the answer to one agent's question is doing.

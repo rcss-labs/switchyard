@@ -89,6 +89,8 @@ public final class FakeCoreState: @unchecked Sendable {
         didSet { if limitsEnabled { settings.continueAfterLimit = false; settings.suggestAgentByLimits = false; settings.limitNotices = true } }
     }
     public var limits = Limits()
+    /// The answers to `terminal_type`, as "type_id typed" or "type_id reason".
+    public var typedAnswers: [String] = []
     /// `search.*`, offered when its `enabled` is set.
     public let search = FakeSearch()
     /// false: pins and project colours answer "method not found", as an older Core does.
@@ -434,7 +436,7 @@ public final class FakeCoreState: @unchecked Sendable {
             if case .array(let list)? = params["attachments"] { files = list.compactMap(\.stringValue) }
             lock.withLock { createdAttachments.append(files) }
             return try create(try dec("workspace", WorkspaceRequest.self), params: params)
-        case "sessions.tell", "sessions.circles", "sessions.circles_quiet", "collisions.list", "collisions.notes", "collisions.diff", "collisions.quiet", "limits.get":
+        case "sessions.tell", "sessions.circles", "sessions.circles_quiet", "collisions.list", "collisions.notes", "collisions.diff", "collisions.quiet", "limits.get", "terminals.typed":
             return try handleWatch(method: method, params: params)
         case "sessions.attach":
             guard attachmentsEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }

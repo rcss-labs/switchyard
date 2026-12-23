@@ -44,6 +44,11 @@ extension FakeCoreState {
         case "limits.get":
             guard limitsEnabled else { throw unknown }
             return try JSONValue(encoding: lock.withLock { limits })
+        case "terminals.typed":
+            guard limitsEnabled, let id = params["type_id"]?.stringValue else { throw unknown }
+            let typed = params["typed"]?.boolValue == true
+            lock.withLock { typedAnswers.append("\(id) \(typed ? "typed" : params["reason"]?.stringValue ?? "?")") }
+            return .object([:])
         default:
             throw unknown
         }

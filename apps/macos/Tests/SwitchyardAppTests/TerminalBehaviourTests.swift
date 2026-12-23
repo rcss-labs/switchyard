@@ -65,6 +65,32 @@ import SwitchyardKit
         try await Task.sleep(for: .milliseconds(300))
     }
 
+    /// Keys and pastes are remembered, so that nothing is typed after a limit reset over the owner's words.
+    @Test func whatGoesIntoThePromptLineIsRemembered() async throws {
+        let terminal = try terminal("echo ready; sleep 30")
+        defer { terminal.terminate() }
+        #expect(try await shows("ready", terminal))
+        let window = window(terminal.view)
+        defer { window.contentView = nil }
+        #expect(terminal.inputAt == nil)
+        // The app's own keys of an answer leave no words behind.
+        terminal.press(.enter)
+        #expect(terminal.inputAt == nil)
+        func since(_ input: () -> Void) async throws -> Bool {
+            let before = Date()
+            try await Task.sleep(for: .milliseconds(5))
+            input()
+            return terminal.inputAt.map { $0 > before } ?? false
+        }
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1, windowNumber: window.windowNumber,
+                                                context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        #expect(try await since { terminal.view.keyDown(with: key) })
+        GhosttyRuntime.shared.pasteboard.setString("words", forType: .string)
+        #expect(try await since { terminal.view.paste(nil) })
+        #expect(try await since { terminal.view.insertText("é", replacementRange: NSRange(location: NSNotFound, length: 0)) })
+        #expect(try await since { terminal.paste("from the app") })
+    }
+
     @Test func aClickedLinkOpensWhateverItsScheme() {
         for link in ["https://example.com/a", "mailto:a@example.com", "file:///etc/hosts", "ssh://host", "x-apple.systempreferences:x"] {
             #expect(GhosttyRuntime.linkURL(link)?.absoluteString == link)

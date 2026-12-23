@@ -218,7 +218,7 @@ private struct AgentsPane: View {
                     }
                     if draft.wrappedValue.continueAfterLimit != nil {
                         Toggle("Continue by itself when the limit resets", isOn: Binding(get: { draft.wrappedValue.continueAfterLimit ?? false }, set: { draft.wrappedValue.continueAfterLimit = $0 }))
-                        Text("Types \"Continue where you stopped.\" into the agents that a limit stopped. Claude Code is left to continue on its own first.")
+                        Text("Types \"Continue where you stopped.\" into the agents that a limit stopped. Claude Code is left to continue on its own first. A terminal you typed in since the agent's last message gets nothing.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                     if draft.wrappedValue.suggestAgentByLimits != nil {
