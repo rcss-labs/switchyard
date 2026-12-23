@@ -21,8 +21,10 @@ agent** and only switches the visible page, so switching agents never kills or r
 the argv from `sessions.attach_command` (`yard run <id>`, started by the app with its client id): the terminal's program is the agent's parent, Core asks for a terminal with `terminal_wanted`, and Quit stops every run (`runs.stop_all`) before the app goes. A Core without the `direct_terminal` capability gets a message in the terminal tab; there is no other way to run an agent.
 
 Consequences, all handled:
-- A widget draws above QML, so while any dialog is open (`Brand.overlayCount`) or another tab is showing, the
-  widget is hidden, not closed.
+- A widget draws above QML, so while any dialog is open (`Brand.overlayCount`) the widget is hidden, not closed.
+- For the same reason the panel over the terminal is shown by masking the widget (`TerminalSlot.coveredWidth`): the
+  terminal keeps its size, so its columns and rows never change. After a mask change its widgets are repainted, because
+  with the GPU composing the window an uncovered part otherwise stays black. Tooltips beside the terminal are native.
 - Konsole deletes its part when the program exits; `TerminalHost` holds a `QPointer`, notices, and the UI shows a
   one-row "terminal ended, Open again" bar.
 - `kde_terminal_interface.h` ships with `libkf6parts-dev`; the part is loaded with `KParts::PartLoader`.
@@ -35,12 +37,14 @@ Tests that prove it: `tst_terminal` (programs run inside the part, switching kee
 
 Sidebar (New agent, search, Inbox, agents grouped Waiting on me / Running / Review / Done, Hosts, Settings, Core
 status) and a focus pane. The agent page is: one header row, at most one banner row (interrupted, terminal,
-credentials, question, waiting, failed, preparing, review), one row of tabs plus branch and source, then the terminal.
+credentials, question, waiting, failed, preparing, review), then the terminal with a thin strip of icons on its right.
+Brief, Diff, Rules and Info open in a panel over the terminal (`AgentPanel.qml`, listed in `AgentPage.qml`); the branch
+or folder and the source are at the top of Info.
 Failed agents are grouped under Running so they stay visible. Primary buttons are Signal Orange with Carbon
 Black text (`PrimaryButton.qml`); orange is never used with white text.
 
 All screens of design 12.4 exist and are wired: Inbox, Send-to-agent sheet, New-agent sheet (repo, existing
-folder, scratch), Agent (all six tabs), Settings
+folder, scratch), Agent (terminal and every panel), Settings
 (General, Sources, Agents, Credentials, Hosts, Finish defaults, Obsidian export). Each screen has
 disconnected, empty and error states. When Core is unreachable the app offers "Start Switchyard Core"
 (`systemctl --user start switchyard-core.service`, argv, no shell) and shows the error output if it fails.
@@ -61,12 +65,12 @@ The sidebar has a Skills & Plugins page (design 12.6): one list for Claude Code 
 and text filters, a detail view (version, source, files, parent plugin, rendered SKILL.md or README), turn on/off,
 install from a marketplace, update, remove and marketplace management. `can_toggle` and `can_remove` are respected; anything with `runs_code` (or a marketplace plugin that cannot say)
 is called out plainly before it is confirmed, and every change says running agents pick it up after a restart.
-Each agent's Info tab lists what that agent sees (`extensions.list` with `session_id`). Markdown from third
+Each agent's Info panel lists what that agent sees (`extensions.list` with `session_id`). Markdown from third
 parties goes through `sy::sanitizeMarkdown`: images are replaced by their alt text, HTML is escaped, and links open
 only after a click and only for http, https and mailto.
 
 The view is restored after quit and reopen (`ViewState`, a small INI in the config directory): the open agent or
-page, each agent's tab, filters, sidebar width and window geometry. A saved agent that is gone falls back to the
+page, filters, sidebar width and window geometry. A saved agent that is gone falls back to the
 first agent waiting on you. Closing the window hides to the tray and every agent keeps running (without a tray it counts as Quit). Quitting asks first when agents
 are working, then stops them; Core brings them back by itself when the app opens again.
 
@@ -117,11 +121,11 @@ module directory `Switchyard` collides with the `switchyard` executable.
 
 Tests: `tst_wire` (serde-shaped JSON), `tst_client` (socket client vs a fake server), `tst_models`,
 `tst_controller` (controller vs a stateful fake Core, `src/testing/fakedaemon.*`), `tst_terminal`,
-`tst_markdown`, `tst_restore`, `tst_qml` (compiles every QML file, tours every screen and tab, and fails on any QML warning).
+`tst_markdown`, `tst_restore`, `tst_qml` (compiles every QML file, tours every screen and panel, and fails on any QML warning).
 `apps/kde/scripts/e2e-core.sh` runs the app (`tests/tst_e2e_direct.cpp`) against the real `switchyard-core` built from this repo
 (Rust in a container, `SWITCHYARD_DIRECT_TERMINAL=1`), with a temporary HOME, data dir and socket and `scripts/fake-agent.sh` as the agent,
 in real Konsole parts through the real `yard run`: create agents, type, open the diff, quit and reopen, crash the app, kill Core. It found two bugs the fake
-could not: a tab switch saved the previous tab, and the Diff tab never refreshed.
+could not: a tab switch saved the previous tab, and the Diff view never refreshed.
 `build/bin/switchyard-fake-core <socket>` serves demo data so the app can be tried without the Rust daemon:
 `switchyard --socket <socket>`.
 

@@ -63,6 +63,8 @@ qt_add_qml_module(switchyard_ui
         qml/SkillsPage.qml
         qml/AgentHeader.qml
         qml/AgentPage.qml
+        qml/AgentPanel.qml
+        qml/AgentPanelStrip.qml
         qml/AgentSheet.qml
         qml/AgentsPane.qml
         qml/Brand.qml
