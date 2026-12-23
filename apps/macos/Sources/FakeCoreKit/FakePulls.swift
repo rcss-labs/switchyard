@@ -28,7 +28,9 @@ public final class FakePulls: @unchecked Sendable {
             return try JSONValue(encoding: log)
         case "pulls.send":
             return ["text": "Check failed", "type": [["paste": "Check failed: Lint"], ["key": "enter"]], "continued": false]
-        case "pulls.ready": view.pull?.state = .open
+        case "pulls.ready":
+            if let url = params["url"]?.stringValue, url != view.pull?.url { throw RPCFailure(-32005, "the pull request is another now; look at it again") }
+            view.pull?.state = .open
         case "pulls.merge":
             guard params["head_sha"]?.stringValue == view.pull?.headSha else { throw RPCFailure(-32005, "the pull request has another commit now") }
             view.pull?.state = .merged; view.pull?.mergeState = nil

@@ -21,6 +21,7 @@ import Testing
     @Test func itIsAskedAgainWhileThePanelIsShownAndNeverWhenItIsNot() async throws {
         try await setup { server, store, _ in
             #expect(server.state.pulls.count("pulls.get") == 0)
+            store.open(agent: "s1", panel: .pull)
             var visible = true
             let watching = Task { await store.watchPull("s1", visible: { visible }) }
             #expect(await waitUntil { server.state.pulls.count("pulls.get") >= 3 })
@@ -96,6 +97,49 @@ import Testing
         }
     }
 
+    /// The panel of the agent left behind is still closing, and already given the next one.
+    @Test func anAgentWhosePanelIsNotOpenIsNeitherReadNorTakenAsLookedAt() async throws {
+        let notifier = RecordingNotifier()
+        try await setup(notifier: notifier) { server, store, _ in
+            store.open(agent: "s1", panel: .pull)
+            store.open(agent: "s2")
+            let watching = Task { await store.watchPull("s2") }
+            try await Task.sleep(for: .milliseconds(200))
+            watching.cancel(); await watching.value
+            #expect(server.state.pulls.count("pulls.get") == 0 && notifier.withdrawn.isEmpty)
+        }
+    }
+
+    @Test func aLateAnswerOfFollowDoesNotTakeTheOwnerBack() async throws {
+        try await setup { server, store, _ in
+            server.delays["pulls.set_url"] = .milliseconds(200)
+            let other = "https://github.com/acme/shop-api/pull/415"
+            store.open(agent: "s1", panel: .info)
+            let following = Task { await store.followPull("s1", other) }
+            try await Task.sleep(for: .milliseconds(60))
+            store.open(agent: "s2")
+            #expect(await following.value)
+            #expect(store.route == .agent("s2") && store.panel == nil)
+            #expect(store.toast?.message.hasSuffix("now follows the pull request.") == true)
+
+            store.open(agent: "s1", panel: .info)
+            #expect(await store.followPull("s1", other))
+            #expect(store.route == .agent("s1") && store.panel == .pull)
+        }
+    }
+
+    @Test func readyForReviewIsOnlyForThePullRequestThatWasShown() async throws {
+        try await setup { server, store, _ in
+            server.state.pulls.views["s1"] = FakePulls.sample("s1", state: .draft)
+            await store.loadPull("s1")
+            await store.readyPull("s1", url: "https://github.com/acme/shop-api/pull/9")
+            #expect(store.pulls.notes["s1"] == "the pull request is another now; look at it again")
+            #expect(server.state.pulls.views["s1"]?.pull?.state == .draft)
+            await store.readyPull("s1", url: store.pulls.views["s1"]?.pull?.url)
+            #expect(store.pulls.views["s1"]?.pull?.state == .open && store.pulls.notes["s1"] == nil)
+        }
+    }
+
     @Test func aNoteGoesWithItsCause() async throws {
         try await setup { server, store, _ in
             server.state.pulls.failure = RPCFailure(-32603, "GitHub does not answer")
@@ -132,6 +176,7 @@ import Testing
             #expect(store.pullNeedsOwner("s1"), "ready to merge")
 
             let before = notifier.withdrawn.filter { $0 == PullNotice.id("s1", .pullRequestReady) }.count
+            store.open(agent: "s1", panel: .pull)
             let watching = Task { await store.watchPull("s1") }
             #expect(await waitUntil { notifier.withdrawn.filter { $0 == PullNotice.id("s1", .pullRequestReady) }.count > before })
             watching.cancel(); await watching.value

@@ -92,6 +92,19 @@ import FakeCoreKit
         }
     }
 
+    @Test func aLateAnswerOfContinueDoesNotTakeTheOwnerAway() async throws {
+        try await setup { server, store in
+            store.route = .search
+            server.delays["search.continue"] = .milliseconds(200)
+            let continuing = Task { await store.continueConversation("claude:cc3") }
+            try await Task.sleep(for: .milliseconds(60))
+            store.open(agent: "s1")
+            await continuing.value
+            #expect(store.route == .agent("s1") && store.session("found-claude:cc3") != nil)
+            #expect(store.toast?.message.hasSuffix("was continued.") == true)
+        }
+    }
+
     @Test func itIsInCmdKAndTheSidebarsRouteIsKept() async throws {
         try await setup { _, store in
             let entry = try #require(store.jumpResults("old work").first { $0.action == .searchOldWork })

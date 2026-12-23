@@ -299,7 +299,7 @@ struct PullTab: View {
                     .buttonStyle(SignalButtonStyle(compact: true)).disabled(busy)
                 }
                 switch pull.state {
-                case .draft: Button("Ready for review") { Task { await store.readyPull(session.id) } }.disabled(busy)
+                case .draft: Button("Ready for review") { Task { await store.readyPull(session.id, url: pull.url) } }.disabled(busy)
                 case .open:
                     if let method {
                         if (pull.mergeMethods?.count ?? 0) > 1 {
