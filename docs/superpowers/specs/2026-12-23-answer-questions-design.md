@@ -32,6 +32,7 @@ answered, refused or held back by Switchyard itself, and the terminal can always
 - **Finished, your turn**: the last message and the text field. Sidebar and notifications use the same words as the bar.
 - Escape closes the dropdown while the keyboard is in it. Another agent, or the end of its question, closes it.
   Text that was typed and not sent stays for that question while the app runs.
+- An answer belongs to the question that was on screen when the owner clicked. If another one has taken its place by the time it is sent, nothing is sent.
 - In a text field Return sends, as in the terminal; Shift+Return makes a new line. Return in an empty field does nothing. While an input method composes, Return belongs to it.
 - When more than one question is open (subagents), the oldest is shown, with "1 of 3". After an answer from the dropdown
   it stays open and shows the next one ("2 of 3"), and closes after the last. The next one's buttons and Return take effect
@@ -110,9 +111,12 @@ that ended plus one: "1 of 3", then "2 of 3".
 that text, compared by letters and digits only, in any case, joined over line ends. Only then it calls `sessions.answer`.
 - Codex can ask for several commands at once; it shows one dialog after the other, in the order in which the hooks end, which need not be
   Core's (tested with 0.163.0). Its dialog has the command in a line that starts with `$ `. So for a command Core sends
-  `dialog_command`, its first line. With it, and when the screen has lines that start with `$ `, at least one of these must fit: what follows `$ ` and
-  `dialog_command` are compared by letters and digits, over the length of the shorter one. If none fits, it is the dialog of another question: go on waiting.
-  Without `dialog_command` (an edit, another tool) or without such a line only the first rule counts. The same goes for `in_terminal`.
+  `dialog_command`, its first line. Compared by letters and digits:
+  - With `dialog_command`: take the **last** line of the screen that starts with `$ `. What follows on that line must be the beginning of `dialog_command` (never
+    more than it), and that line joined with the ones below it must begin with `dialog_command` (its first 120 letters and digits). So `rm -rf build` and
+    `rm -rf build/cache` are never taken for each other, and a wrapped command fits. Without any such line only the first rule counts.
+  - Without it (an edit, another tool): when the last twelve lines that are not empty hold "run the following command", it is a command's dialog.
+  If it does not fit, it is the dialog of another question: go on waiting. The same goes for `in_terminal`.
 - While it waits the dropdown shows that it is sending. The question stays open in Core, so the bar stays too.
 - After 15 s without it nothing is sent, and the dropdown says: "The question has not appeared in the terminal yet. Nothing was sent." The typed text is kept.
 - If the question ends meanwhile, or the owner leaves for another agent, nothing is sent.
