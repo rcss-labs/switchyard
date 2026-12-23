@@ -109,6 +109,13 @@ struct QuestionCard: View {
     @State private var footerHeight: CGFloat = 0
     @State private var windowBox = WindowBox()
 
+    /// As the screen names its line.
+    private var cardId: String { "\(session.id)/\(ask.key)" }
+    /// Every card has a Send, and one Command-Return: the card with the keyboard, else the open one.
+    private var takesSendShortcut: Bool {
+        guard let inline else { return true }
+        return store.questions.focusedCard.map { $0 == cardId } ?? (inline.skip != nil)
+    }
     private var draft: AnswerDraft { store.questions.draft(session.id, ask.key) }
     private var phase: AnswerPhase { store.questions.phase(session.id, ask.key) }
     private var controls: AnswerControls {
@@ -167,6 +174,11 @@ struct QuestionCard: View {
             if let inline = card.inline {
                 content.background { WindowFinder(box: card.windowBox) }
                     .onChange(of: inline.focusField) { _, _ in card.focus = card.controls.field == nil ? .own(0) : .field }
+                    .onChange(of: card.focus) { _, spot in
+                        if spot != nil { card.store.questions.focusedCard = card.cardId }
+                        else if card.store.questions.focusedCard == card.cardId { card.store.questions.focusedCard = nil }
+                    }
+                    .onDisappear { if card.store.questions.focusedCard == card.cardId { card.store.questions.focusedCard = nil } }
             } else {
                 content
                     .background {
@@ -360,8 +372,8 @@ struct QuestionCard: View {
 
     @ViewBuilder private func sendButton(_ button: AnswerControls.Button) -> some View {
         answerButton(button.title, primary: button.primary, spot: .button("send")) { send(button.answer) }
-            .keyboardShortcut(.return, modifiers: .command)
-            .help("Command-Return")
+            .keyboardShortcut(takesSendShortcut ? KeyboardShortcut(.return, modifiers: .command) : nil)
+            .help(takesSendShortcut ? "Command-Return" : "")
             .disabled(!button.enabled)
     }
 

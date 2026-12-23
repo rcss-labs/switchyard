@@ -206,6 +206,40 @@ import FakeCoreKit
         }
     }
 
+    /// Two cards of the Questions screen have something to send: Command-Return is the one's in whose field the
+    /// keyboard is, and else the open one's.
+    @Test func commandReturnSendsOnlyTheCardThatHasTheKeyboard() async throws {
+        try await withTerminal { shown in
+            shown.server.state.finishTurn("s3", saying: "Done.")
+            shown.model.terminals.start("s3")
+            #expect(await waitUntil { shown.store.session("s3")?.isFinishedTurn == true && shown.model.terminals.existing("s3")?.canType == true })
+            shown.store.finishedTurnsShown = true
+            shown.store.route = .questions
+            try await shown.settle()
+            var draft = AnswerDraft()
+            draft.text = "for the open one"
+            shown.store.questions.setDraft(draft, "s1", "p1")
+            draft.text = "for the finished one"
+            shown.store.questions.setDraft(draft, "s3", "finished")
+            try await shown.settle()
+            var fields: [NSTextField] = []
+            func walk(_ view: NSView) { if let f = view as? NSTextField, f.isEditable { fields.append(f) }; view.subviews.forEach(walk) }
+            walk(shown.window.contentView!)
+            fields.sort { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+            try #require(fields.count == 2)
+            shown.window.makeFirstResponder(fields[1])
+            try await shown.settle()
+            try await shown.key("\r", code: 36, .command)
+            #expect(await waitUntil { !shown.server.state.answers.isEmpty }, "nothing sent")
+            #expect(shown.server.state.answers.map(\.session) == ["s3"], "\(shown.server.state.answers)")
+            #expect(shown.store.questions.draft("s1", "p1").text == "for the open one")
+            shown.window.makeFirstResponder(nil)
+            try await Task.sleep(for: .milliseconds(2100))
+            try await shown.key("\r", code: 36, .command)
+            #expect(await waitUntil { shown.server.state.answers.map(\.session) == ["s3", "s1"] }, "\(shown.server.state.answers)")
+        }
+    }
+
     @Test func commandReturnSendsWhatIsInTheFieldIntoTheTerminal() async throws {
         try await withTerminal { shown in
             try await shown.open(message)
