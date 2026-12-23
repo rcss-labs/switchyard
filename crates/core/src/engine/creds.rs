@@ -227,6 +227,7 @@ impl Engine {
             body: why.to_string(),
             session_id: Some(session.id.clone()),
             connector: None,
+            question_id: None,
         });
     }
 }

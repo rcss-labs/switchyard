@@ -13,6 +13,7 @@ mod monitor;
 mod oldtmux;
 mod procs;
 mod programs;
+mod projects;
 mod questions;
 mod remove;
 pub(crate) mod runs;
@@ -115,6 +116,7 @@ pub struct Engine {
     questions: questions::Questions,
     /// What each connector's service last said.
     connectors: connectors::Connectors,
+    project_colors: projects::ProjectColors,
     /// Serialises read-modify-write of the settings.
     settings_lock: Mutex<()>,
     /// Serialises read-modify-write of session rows.
@@ -150,6 +152,7 @@ impl Engine {
         let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
         let digests = digest::Digests::new(cfg.data_dir.join("digest"));
         let connectors = connectors::Connectors::load(&cfg.data_dir);
+        let project_colors = projects::ProjectColors::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
@@ -176,6 +179,7 @@ impl Engine {
             questions: Default::default(),
             session_lock: Mutex::new(()),
             connectors,
+            project_colors,
             settings_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
@@ -277,9 +281,19 @@ impl Engine {
             .ok_or_else(|| not_found("session"))
     }
 
-    pub(crate) fn emit_session(&self, session: &Session) {
-        let session = self.shown(session.clone());
-        self.bus.publish(&Event::SessionChanged(session));
+    /// Tells the apps about a session, and the owner about a question it waits with that was
+    /// not announced yet. Gives the session as it was told.
+    pub(crate) fn emit_session(&self, session: &Session) -> Session {
+        let shown = self.shown(session.clone());
+        self.bus.publish(&Event::SessionChanged(shown.clone()));
+        if shown.state == SessionState::WaitingOnMe {
+            if let Some(question) = &shown.question {
+                if self.questions.first_notice(&shown.id, &question.id) {
+                    self.publish_waiting(&shown, None);
+                }
+            }
+        }
+        shown
     }
 
     /// Read-modify-write of a session row, then publish. `change` returns false for "no change".
@@ -303,9 +317,10 @@ impl Engine {
         let waited = session.state == SessionState::WaitingOnMe;
         if change(&mut session) {
             self.store.upsert_session(&session).map_err(store_err)?;
-            self.emit_session(&session);
-            if session.state == SessionState::WaitingOnMe && !waited {
-                self.publish_waiting(&session, question);
+            let shown = self.emit_session(&session);
+            // With a question, `emit_session` has said what has to be said.
+            if session.state == SessionState::WaitingOnMe && !waited && shown.question.is_none() {
+                self.publish_waiting(&shown, question);
             }
         }
         Ok(session)
@@ -369,6 +384,9 @@ impl Api for Engine {
             Call::SessionsList => self.sessions_list(),
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
+            Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
+            Call::ProjectsList => self.projects_list(),
+            Call::ProjectsSetColor(p) => self.projects_set_color(&p.path, p.color),
             Call::HookAnswer(p) => self.hook_answer(p).await,
             Call::SessionsCreate(req) => self.sessions_create(req).await,
             Call::SessionsAttachCommand(p) => self.sessions_attach_command(&p.id),

@@ -75,6 +75,7 @@ fn pushed_session_events_reach_the_state_and_notices_reach_the_listener() {
         body: "The agent is done".into(),
         session_id: Some(session.id.clone()),
         connector: None,
+        question_id: None,
     });
     let notice = loop {
         match changes

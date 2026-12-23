@@ -51,15 +51,18 @@ impl Engine {
         });
     }
 
-    /// One notice each time a session starts to wait for the owner.
-    pub(super) fn publish_waiting(&self, session: &Session, question: Option<String>) {
+    /// The notice that a session waits for the owner: about the question it shows, else with
+    /// what the agent last said, when that is known.
+    pub(super) fn publish_waiting(&self, session: &Session, message: Option<String>) {
         // An interruption that the owner's own "no" caused.
-        if question.as_deref() == Some(super::hooks::INTERRUPTED)
+        if session.question.is_none()
+            && message.as_deref() == Some(super::hooks::INTERRUPTED)
             && self.questions.take_declined(&session.id)
         {
             return;
         }
-        let body = question.unwrap_or_else(|| {
+        let asked = session.question.as_ref().map(super::questions::said);
+        let body = asked.or(message).unwrap_or_else(|| {
             match session.waiting_reason {
                 Some(WaitingReason::Terminal) => "Asks something in its terminal",
                 Some(WaitingReason::Interrupted) => "It was interrupted. Continue it to go on.",
@@ -73,6 +76,7 @@ impl Engine {
             body: shortened(&body),
             session_id: Some(session.id.clone()),
             connector: None,
+            question_id: session.question.as_ref().map(|q| q.id.clone()),
         });
     }
 
