@@ -244,9 +244,18 @@ QStringList TerminalHost::screen(const QString &agentId) const
     QWidget *view = display(agentId);
     if (view && view->isVisible()) return readRows(view, bar, bar->maximum(), INT_MAX);
     // Not on screen, its view need not have the size the program draws for: what was last written is what counts.
-    QStringList rows = readRows(view, bar, 0, INT_MAX);
-    while (!rows.isEmpty() && rows.last().trimmed().isEmpty()) rows.removeLast();
-    return rows.mid(qMax(qsizetype(0), rows.size() - bar->pageStep()));
+    // Read from the bottom, a screen at a time: the whole scrollback is too slow for this thread.
+    const int page = bar->pageStep();
+    for (int end = bar->maximum() + page; page > 0 && end > 0; end -= page) {
+        const int first = qMax(0, end - page);
+        QStringList rows = readRows(view, bar, first, end);
+        if (rows.isEmpty()) break;
+        while (!rows.isEmpty() && rows.last().trimmed().isEmpty()) rows.removeLast();
+        if (rows.isEmpty()) continue;
+        const int last = first + int(rows.size());
+        return readRows(view, bar, qMax(0, last - page), last);
+    }
+    return {};
 }
 
 void TerminalHost::showAsked(const QString &agentId, const QString &needle)

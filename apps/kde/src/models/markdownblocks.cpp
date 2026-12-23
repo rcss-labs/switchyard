@@ -49,6 +49,16 @@ class Reader {
 public:
     QVariantList blocks;
 
+    /// Gives the last code block its text.
+    void endCode()
+    {
+        if (m_lines.isEmpty()) return;
+        QVariantMap code = blocks.last().toMap();
+        code.insert("text", m_lines.join(QLatin1Char('\n')));
+        blocks.last() = code;
+        m_lines.clear();
+    }
+
     void frame(QTextFrame *frame)
     {
         for (auto it = frame->begin(); !it.atEnd(); ++it) {
@@ -64,6 +74,7 @@ public:
 private:
     void add(const QString &kind, int quote, int indent, QVariantMap data)
     {
+        endCode();
         const QVariantMap before = blocks.isEmpty() ? QVariantMap() : blocks.last().toMap();
         const bool joins = quote > 0 && before.value("quote").toInt() > 0;
         if (!joins) m_tone = kind == QLatin1String("text") && quote > 0 ? toneOf(data.value("plain").toString()) : QString();
@@ -91,18 +102,18 @@ private:
             const QString lang = format.stringProperty(QTextFormat::BlockCodeLanguage);
             QString text = block.text();
             text.replace(QChar::LineSeparator, QLatin1Char('\n'));
-            // The lines of one block of code come one by one.
+            // The lines of one block of code come one by one; they are joined once, at its end.
             if (m_code == block.blockNumber() && !blocks.isEmpty()) {
-                QVariantMap code = blocks.last().toMap();
+                const QVariantMap code = blocks.last().toMap();
                 if (code.value("kind") == QLatin1String("code") && code.value("lang") == lang && code.value("quote") == quote && code.value("indent") == indent) {
-                    code.insert("text", code.value("text").toString() + QLatin1Char('\n') + text);
-                    blocks.last() = code;
+                    m_lines << text;
                     ++m_code;
                     return;
                 }
             }
+            add(QStringLiteral("code"), quote, indent, {{"lang", lang}});
             m_code = block.blockNumber() + 1;
-            add(QStringLiteral("code"), quote, indent, {{"text", text}, {"lang", lang}});
+            m_lines << text;
             return;
         }
         if (format.hasProperty(QTextFormat::BlockTrailingHorizontalRulerWidth)) {
@@ -152,12 +163,21 @@ private:
                 words << all;
             }
         }
-        add(QStringLiteral("table"), 0, 0,
-            {{"columns", table->columns()}, {"cells", cells}, {"longest", longest}, {"longestWord", longestWord},
-             {"plain", words.join(QLatin1Char(' '))}, {"rtl", !words.isEmpty() && words.first().isRightToLeft()}});
+        // A very long table is several, each under the heading row: the Inbox draws only so many rows at a time.
+        constexpr int kRows = 100;
+        const int columns = table->columns(), body = table->rows() - 1;
+        for (int from = 0; from == 0 || from < body; from += kRows) {
+            const int count = qBound(0, body - from, kRows);
+            const QStringList part = cells.mid(0, columns) + cells.mid(columns * (1 + from), columns * count);
+            const QStringList text = words.mid(0, columns) + words.mid(columns * (1 + from), columns * count);
+            add(QStringLiteral("table"), 0, 0,
+                {{"columns", columns}, {"cells", part}, {"longest", longest}, {"longestWord", longestWord},
+                 {"plain", text.join(QLatin1Char(' '))}, {"rtl", !words.isEmpty() && words.first().isRightToLeft()}});
+        }
     }
 
     QString m_tone;
+    QStringList m_lines; // of the code block being read
     int m_code = -1; // the number of the block that would continue the last code block
 };
 
@@ -169,6 +189,7 @@ QVariantList markdownBlocks(const QString &markdown)
     document.setMarkdown(sanitizeMarkdown(markdown), QTextDocument::MarkdownFeatures(QTextDocument::MarkdownDialectGitHub | QTextDocument::MarkdownNoHTML));
     Reader reader;
     reader.frame(document.rootFrame());
+    reader.endCode();
     return reader.blocks;
 }
 

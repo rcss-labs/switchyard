@@ -58,6 +58,7 @@ AppController::AppController(QObject *parent)
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
     connect(this, &AppController::windowShownChanged, this, [this] { m_workers.setPaused(!m_windowShown); });
+    connect(this, &AppController::windowShownChanged, this, [this] { m_reader.setWindowShown(m_windowShown); });
     // The dropdown of the orange bar follows the agents, and it and a side panel are never open together.
     const auto sessionsChanged = [this] {
         for (const Session &session : m_agents.all()) m_questions.sessionChanged(session);
@@ -85,6 +86,7 @@ AppController::AppController(QObject *parent)
         else if (s && m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("questions")) m_questionsPage.report(s->name + ": " + sentence);
         else if (s && !onScreen) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
     });
+    connect(&m_questions, &QuestionsController::endedQuietly, this, [this](const QString &id) { m_fromNotice.remove(id); });
     // The Questions page follows the agents, what is sent for them, and their terminals.
     connect(this, &AppController::countsChanged, &m_questionsPage, &QuestionsPage::refresh);
     connect(&m_questions, &QuestionsController::changed, &m_questionsPage, &QuestionsPage::refresh);
@@ -509,7 +511,8 @@ void AppController::answerYes(const QString &entry)
 
 void AppController::answerFromNotice(const QString &id, const QJsonObject &answer)
 {
-    m_fromNotice.insert(id);
+    // While one is on the way nothing else is sent, and that one's outcome stays its own.
+    if (!m_questions.busy(id)) m_fromNotice.insert(id);
     m_questions.answerAgent(answer, id);
 }
 
