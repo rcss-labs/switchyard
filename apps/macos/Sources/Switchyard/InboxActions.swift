@@ -175,29 +175,26 @@ private struct PersonPicker: View {
     let item: SourceItem
     let action: ItemAction
     let pick: (String) -> Void
-    @State private var query = ""
-    @State private var found: [Person] = []
+    @State private var search = PeopleSearch()
     @FocusState private var searching: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             ForEach(action.options, id: \.self) { option in ChoiceRow(text: option.label) { pick(option.value) } }
             Divider().padding(.vertical, 4)
-            TextField("Search by name", text: $query).textFieldStyle(.roundedBorder).focused($searching)
-                .onSubmit { if let first = found.first { pick(first.id) } }
+            TextField("Search by name", text: $search.query).textFieldStyle(.roundedBorder).focused($searching)
+                .onSubmit { if let first = search.first { pick(first.id) } }
                 .padding(.horizontal, 4).padding(.bottom, 2)
-            ForEach(found) { person in ChoiceRow(text: person.name) { pick(person.id) } }
+            ForEach(search.shown) { person in ChoiceRow(text: person.name) { pick(person.id) } }
         }
         .padding(6)
         .frame(width: 240)
         .onAppear { searching = true }
-        .task(id: query) {
-            let typed = query.trimmingCharacters(in: .whitespaces)
-            guard !typed.isEmpty else { found = []; return }
+        .task(id: search.query) {
             // Asked when the typing pauses, not at every letter.
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
-            found = await store.itemActions.people(item.id, query: typed)
+            await search.search { await store.itemActions.people(item.id, query: $0) }
         }
     }
 }
@@ -251,7 +248,7 @@ struct InboxWriting: View {
                     }
                 }
                 .buttonStyle(QuietButtonStyle())
-                .disabled(drafting || store.connection != .connected)
+                .disabled(drafting || saving != nil || store.connection != .connected)
                 .help("Writes a comment into the field. Nothing is sent until you send it.")
                 ForEach(words) { action in
                     let label = saving == action.id ? "Saving…" : action.label

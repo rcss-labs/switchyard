@@ -17,7 +17,10 @@ QQC2.Button {
     onClicked: {
         if (doing.input === "choice") choices.popup(button, 0, button.height)
         else if (doing.input === "person") people.open()
-        else app.itemActions.act(item.id, doing.id)
+        else {
+            if (doing.id === "done") app.putAway([item.id]) // it puts the item away
+            app.itemActions.act(item.id, doing.id)
+        }
     }
 
     QQC2.Menu {
@@ -69,8 +72,18 @@ QQC2.Button {
                 objectName: "personSearch"
                 Layout.fillWidth: true
                 placeholderText: "Search by name"
-                onTextChanged: wait.restart()
+                // What was found for the text before goes at once, and an answer for it is not taken any more.
+                onTextChanged: { app.itemActions.searchPeople(button.item.id, ""); wait.restart() }
                 Timer { id: wait; interval: 250; onTriggered: app.itemActions.searchPeople(button.item.id, search.text) }
+            }
+            QQC2.Label {
+                objectName: "personError"
+                visible: text !== ""
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: app.itemActions.peopleError
+                color: Kirigami.Theme.negativeTextColor
             }
             Repeater {
                 model: app.itemActions.people

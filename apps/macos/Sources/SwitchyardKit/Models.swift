@@ -453,6 +453,13 @@ public extension AgentHost {
     /// Where an agent can run. Core lists the other computers only, so this one is added.
     static func choices(_ hosts: [AgentHost]) -> [String] { [localHostName] + hosts.map(\.name).filter { $0 != localHostName } }
 
+    /// With the one that is chosen, which may be gone.
+    static func choices(_ hosts: [AgentHost], including chosen: String) -> [String] {
+        let all = choices(hosts)
+        return all.contains(chosen) ? all : all + [chosen]
+    }
+    static func label(_ name: String, among hosts: [AgentHost]) -> String { choices(hosts).contains(name) ? label(name) : "\(name) (not found)" }
+
     static func label(_ name: String) -> String { name == localHostName ? "This Mac" : name }
 }
 

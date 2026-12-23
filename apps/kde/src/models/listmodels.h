@@ -149,6 +149,9 @@ public:
     QVariantMap filters() const { return m_filters; }
     void setFilters(const QVariantMap &filters);
     void setSearchRoles(const QStringList &roleNames);
+    /// Says of a row (its `itemId`) that it stays listed although the filter of this role rejects it.
+    void setExempt(std::function<bool(const QString &id, const QString &role)> exempt) { m_exempt = std::move(exempt); }
+    void refilter() { invalidateFilter(); }
     int count() const { return rowCount(); }
     Q_INVOKABLE QVariantMap get(int row) const;
 
@@ -163,6 +166,7 @@ private:
     QString m_search;
     QVariantMap m_filters;
     QStringList m_searchRoles;
+    std::function<bool(const QString &, const QString &)> m_exempt;
 };
 
 /// What names an item for a person. A Slack item has only ids that nobody reads, so its channel.

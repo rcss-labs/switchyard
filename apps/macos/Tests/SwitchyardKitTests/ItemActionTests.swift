@@ -146,4 +146,79 @@ import FakeCoreKit
         await store.openItem("i6")
         #expect(store.shownItem("i6")?.detail?.actions.isEmpty == true)
     }
+
+    private func impatient(_ server: FakeCoreServer, draft: Duration = .seconds(5)) async -> AppStore {
+        var policy = ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(100), requestTimeout: .milliseconds(300))
+        policy.draftTimeout = draft
+        let store = makeStore(server: server, policy: policy)
+        store.start()
+        #expect(await waitUntil { store.hasLoaded })
+        return store
+    }
+
+    @Test func aDraftMayTakeLongerThanOtherCallsAndTimesOutInItsOwnWords() async throws {
+        #expect(ReconnectPolicy().draftTimeout > .seconds(90))
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let store = await impatient(server, draft: .seconds(1)); defer { store.stop() }
+        await store.openItem("i6")
+        server.delays = ["inbox.draft_comment": .milliseconds(500)]
+        await store.itemActions.draft("i6")
+        #expect(!store.itemActions.text("i6").isEmpty)
+        server.delays = ["inbox.draft_comment": .seconds(2)]
+        await store.itemActions.draft("i6")
+        #expect(store.itemActions.problems["i6"] == "No draft came in time. Try again.")
+        server.delays = ["inbox.people": .milliseconds(600)]
+        _ = await store.itemActions.people("i6", query: "dana")
+        #expect(store.itemActions.problems["i6"] == "The search for people got no answer. Try again.")
+    }
+
+    @Test func aDraftAndASendExcludeEachOther() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        await store.openItem("i6")
+        let comment = try action(store, "i6", "comment")
+        store.itemActions.setText("Mine", for: "i6")
+        server.delays = ["inbox.draft_comment": .milliseconds(300), "inbox.act": .milliseconds(300)]
+        async let drafting: Void = store.itemActions.draft("i6")
+        #expect(await waitUntil { store.itemActions.drafting.contains("i6") })
+        #expect(!store.itemActions.canSend(comment, on: "i6"))
+        await store.itemActions.send(comment, on: "i6")
+        await drafting
+        #expect(count(server, "inbox.act") == 0)
+        async let sending: Void = store.itemActions.send(comment, on: "i6")
+        #expect(await waitUntil { store.itemActions.sending["i6"] != nil })
+        await store.itemActions.draft("i6")
+        await sending
+        #expect(count(server, "inbox.draft_comment") == 1)
+    }
+
+    @Test func peopleOfAnEarlierSearchAreNeverOnesToPick() async throws {
+        let search = PeopleSearch()
+        let dana = Person("1", "Dana Levi"), noa = Person("2", "Noa Cohen")
+        search.query = "dana"
+        await search.search { _ in [dana] }
+        #expect(search.first == dana)
+        search.query = "noa"
+        #expect(search.shown.isEmpty)
+        #expect(search.first == nil)
+        // An answer that comes after the query changed replaces nothing.
+        await search.search { _ in
+            search.query = "no"
+            await search.search { _ in [noa] }
+            return [dana]
+        }
+        #expect(search.shown == [noa])
+        search.query = "  "
+        #expect(search.shown.isEmpty)
+    }
+
+    @Test func aChangeThatCouldNotBeReadBackIsReadAgainByItself() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.inboxPause = { _ in }
+        await store.openItem("i6")
+        server.state.actDetailError = "The change was made, but Jira did not answer."
+        await store.itemActions.send(try action(store, "i6", "status"), value: "21", on: "i6")
+        #expect(await waitUntil { store.openErrors["i6"] == nil })
+        #expect(store.shownItem("i6")?.detail?.chips.first?.text == "In Progress")
+    }
 }

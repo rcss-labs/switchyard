@@ -17,11 +17,14 @@ class ItemActions : public QObject {
     Q_PROPERTY(int revision READ revision NOTIFY changed)
     /// {id, name} found for the last search.
     Q_PROPERTY(QVariantList people READ people NOTIFY peopleChanged)
+    Q_PROPERTY(QString peopleError READ peopleError NOTIFY peopleChanged)
 public:
     ItemActions(RpcFunction rpc, InboxReader *reader, QObject *parent = nullptr);
 
     int revision() const { return m_revision; }
     QVariantList people() const { return m_people; }
+    QString peopleError() const { return m_peopleError; }
+    bool hasDrafts() const;
 
     Q_INVOKABLE QString draft(const QString &item) const { return m_drafts.value(item); }
     Q_INVOKABLE void setDraft(const QString &item, const QString &text);
@@ -47,6 +50,7 @@ private:
     QHash<QString, QString> m_drafts, m_busy, m_errors;
     QSet<QString> m_drafting;
     QVariantList m_people;
+    QString m_peopleError;
     int m_revision = 0, m_search = 0;
 };
 

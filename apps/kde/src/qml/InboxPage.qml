@@ -56,7 +56,34 @@ Item {
         list.choose(id)
         app.reader.open(id)
     }
-    function refreshChosen() { app.reader.show(list.chosenId); dismissible = shownUndismissed() }
+    /// The ids as listed when the chosen one was last among them: where to go on when it leaves.
+    property var order: []
+    property string lastChosen: ""
+    // An item with an agent on it is not to be started again.
+    Connections {
+        target: app.startPlan
+        function onStarted(item) { page.picked = page.picked.filter(other => other !== item) }
+    }
+    function refreshChosen() {
+        if (listHas(list.chosenId)) {
+            const ids = []
+            for (let i = 0; i < list.count; ++i) ids.push(app.inbox.get(i).itemId)
+            order = ids
+            lastChosen = list.chosenId
+            app.holdInboxItem(list.chosenId)
+        }
+        app.reader.show(list.chosenId)
+        dismissible = shownUndismissed()
+    }
+    /// The next one still listed, else the one above, else the first.
+    function neighbour(id) {
+        const at = order.indexOf(id)
+        if (at >= 0) {
+            const near = order.slice(at + 1).concat(order.slice(0, at).reverse()).find(other => listHas(other))
+            if (near) return near
+        }
+        return list.count > 0 ? app.inbox.get(0).itemId || "" : "" // empty while the list is being replaced
+    }
     /// The items on screen that "Dismiss all" would dismiss.
     property var dismissible: []
     function shownUndismissed() {
@@ -66,7 +93,7 @@ Item {
     }
     function listHas(id) { for (let i = 0; i < list.count; ++i) if (app.inbox.get(i).itemId === id) return true; return false }
     function ensureChosen() {
-        if (list.chosenId === "" || !listHas(list.chosenId)) list.chosenId = list.count > 0 ? app.inbox.get(0).itemId || "" : "" // empty while the list is being replaced
+        if (list.chosenId === "" || !listHas(list.chosenId)) list.chosenId = neighbour(list.chosenId || lastChosen)
         refreshChosen()
     }
 
@@ -256,7 +283,7 @@ Item {
                         Layout.alignment: Qt.AlignHCenter
                         text: "Dismiss"
                         icon.name: "dialog-close"
-                        onClicked: app.call("inbox.dismiss_many", { ids: page.picked }, function(ok, r, m) { if (ok) page.picked = []; else page.actionError = m })
+                        onClicked: { app.putAway(page.picked); app.call("inbox.dismiss_many", { ids: page.picked }, function(ok, r, m) { if (ok) page.picked = []; else page.actionError = m }) }
                     }
                     QQC2.Button { Layout.alignment: Qt.AlignHCenter; flat: true; text: "Clear selection"; onClicked: page.picked = [] }
                 }
@@ -300,6 +327,7 @@ Item {
                 onRejected: dismissAll.close()
                 onAccepted: {
                     dismissAll.close()
+                    app.putAway(dismissAll.ids)
                     app.call("inbox.dismiss_many", { ids: dismissAll.ids }, function(ok, r, m) { if (!ok) page.actionError = m })
                 }
             }

@@ -55,8 +55,9 @@ public enum Blanks {
     public enum Part: Equatable, Sendable {
         case text(String), filled(String), blank(String)
     }
-    /// A word of letters, digits, spaces, `-` and `_` between braces.
-    private static let pattern = try! NSRegularExpression(pattern: "\\{([\\p{L}\\p{M}\\p{N} _\\-]*[\\p{L}\\p{N}_\\-][\\p{L}\\p{M}\\p{N} _\\-]*)\\}")
+    /// A word of letters, digits, spaces, `-` and `_` between braces, at most 64 long: with no bound, one `{` before
+    /// a long text takes seconds to look through.
+    private static let pattern = try! NSRegularExpression(pattern: "\\{(?=[\\p{M} ]{0,63}[\\p{L}\\p{N}_\\-])([\\p{L}\\p{M}\\p{N} _\\-]{1,64})\\}")
 
     /// The text cut at its blanks. Only the text given here is looked through, once.
     private static func split(_ text: String) -> [(text: String, blank: String?)] {
@@ -103,9 +104,11 @@ public struct TemplateFill: Sendable, Equatable {
     public var values: [String: String] = [:]
     private let ticket: [String: String]
 
-    public init(_ template: AgentTemplate, item: SourceItem?) {
+    /// `keeping`: what was typed for another template, which stays for the blanks of the same name.
+    public init(_ template: AgentTemplate, item: SourceItem?, keeping: TemplateFill? = nil) {
         self.template = template
         ticket = item.map(Self.values(of:)) ?? [:]
+        values = keeping?.values ?? [:]
     }
 
     private static func values(of item: SourceItem) -> [String: String] {
@@ -119,12 +122,17 @@ public struct TemplateFill: Sendable, Equatable {
     }
 
     /// Where an agent started from a ticket works: the template says whether it is a worktree at all.
-    public static func workspace(_ template: AgentTemplate?, repo: String, branch: String, baseBranch: String) -> WorkspaceRequest {
+    public static func workspace(_ template: AgentTemplate?, repo: String, branch: String, baseBranch: String, folder: String = "") -> WorkspaceRequest {
         switch template?.workspace ?? .worktree {
         case .worktree: return .worktree(repoPath: repo, branch: branch.isEmpty ? nil : branch, baseBranch: baseBranch.isEmpty ? nil : baseBranch)
-        case .folder: return .folder(path: template?.repoPath ?? repo)
+        case .folder: return .folder(path: needsFolder(template) ? folder : template?.repoPath ?? "")
         case .scratch: return .scratch
         }
+    }
+
+    /// An "Existing folder" template that names none: the owner says which, never a folder that is not shown.
+    public static func needsFolder(_ template: AgentTemplate?) -> Bool {
+        template?.workspace == .folder && (template?.repoPath ?? "").isEmpty
     }
 
     /// The blanks the owner fills, in the order they first appear.
@@ -134,7 +142,7 @@ public struct TemplateFill: Sendable, Equatable {
 
     /// What every filled blank stands for.
     public var filled: [String: String] {
-        ticket.merging(values.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { _, typed in typed }
+        ticket.merging(values.filter { !$0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }) { own, _ in own }
     }
 
     public var isComplete: Bool { blanks.allSatisfy { filled[$0] != nil } }
@@ -153,12 +161,20 @@ public struct TemplateFill: Sendable, Equatable {
             case .blank: return ""
             }
         }.joined()
-        let trim = CharacterSet(charactersIn: "-.")
-        let cut = name.split(separator: "/").map { part in
-            part.split(separator: "-", omittingEmptySubsequences: true).joined(separator: "-").trimmingCharacters(in: trim)
-        }.filter { !$0.isEmpty }.joined(separator: "/")
-        let short = String(cut.prefix(100)).trimmingCharacters(in: CharacterSet(charactersIn: "-./"))
+        // The cut may end in a dot or in ".lock" again.
+        let short = Self.gitName(String(Self.gitName(name).prefix(100)))
         return short.isEmpty ? nil : short
+    }
+
+    /// What git takes as a branch: no empty part, no "..", no part that starts or ends with a dot or ends in ".lock".
+    private static func gitName(_ name: String) -> String {
+        let trim = CharacterSet(charactersIn: "-.")
+        return name.split(separator: "/").map { part in
+            var out = part.split(separator: "-").joined(separator: "-").split(separator: ".", omittingEmptySubsequences: true)
+                .joined(separator: ".").trimmingCharacters(in: trim)
+            while out.hasSuffix(".lock") { out = String(out.dropLast(5)).trimmingCharacters(in: trim) }
+            return out
+        }.filter { !$0.isEmpty }.joined(separator: "/")
     }
 
     private static func safe(_ text: String, keeping: String) -> String {
@@ -194,15 +210,29 @@ public final class TemplatesModel {
     /// "Save as template" of an agent: what would be saved, for the owner to look at first.
     public var proposal: AgentTemplate?
     public private(set) var problem: String?
-    public private(set) var deleted: AgentTemplate?
+    /// What "Undo" brings back next.
+    public var deleted: AgentTemplate? { gone.last.flatMap { $0.draft ?? $0.template } }
 
     /// Edits not saved yet, by row: a template's id, or a key of its own for a new one.
     private var drafts: [String: AgentTemplate] = [:]
     private var newKeys: [String] = []
+    /// The rows being saved: one save of a row at a time, or a new one would be made twice.
+    public private(set) var saving: Set<String> = []
     @ObservationIgnored private var made = 0
     @ObservationIgnored private var asked = 0
-    /// The order before the last delete, to put it back.
-    @ObservationIgnored private var orderBeforeDelete: [String] = []
+    /// One deleted template: saved, or new and never saved.
+    private struct Gone {
+        let key: String
+        /// nil: it was never saved.
+        var template: AgentTemplate?
+        var draft: AgentTemplate?
+        /// The order before the delete, to put it back.
+        var order: [String] = []
+    }
+    /// Every delete of the visit, the last one at the end.
+    private var gone: [Gone] = []
+    @ObservationIgnored private var deleting: Set<String> = []
+    @ObservationIgnored private var undoing = false
 
     /// What the settings list: the saved ones, then the new ones.
     public var rows: [Row] {
@@ -244,6 +274,8 @@ public final class TemplatesModel {
     @discardableResult
     public func save(_ key: String) async -> String? {
         guard let draft = drafts[key] else { return list.first { $0.id == key }?.id }
+        guard saving.insert(key).inserted else { return nil }
+        defer { saving.remove(key) }
         guard let saved = await write(draft) else { return nil }
         // What was typed while it was on its way is still to be saved.
         if drafts[key] == draft {
@@ -280,13 +312,42 @@ public final class TemplatesModel {
         do {
             let new = try await store.client.listTemplates()
             guard mine == asked else { return }
-            list = new
+            take(new)
             supported = true
             if selection == nil { selection = new.first?.id }
         } catch let e as CoreError where e.isMethodNotFound {
             list = []
             supported = false
         } catch {}
+    }
+
+    /// The list as Core has it now. Another app may have changed what is being edited here: the fields edited here
+    /// stay, the others are theirs.
+    private func take(_ new: [AgentTemplate]) {
+        for (key, draft) in drafts where !newKeys.contains(key) && !deleting.contains(key) {
+            guard let old = list.first(where: { $0.id == key }) else { continue }
+            if let theirs = new.first(where: { $0.id == key }) {
+                guard theirs != old else { continue }
+                let merged = Self.merge(draft, since: old, onto: theirs)
+                drafts[key] = merged == theirs ? nil : merged
+            } else {
+                var copy = draft
+                copy.id = ""
+                drafts[key] = nil
+                let selected = selection
+                let made = add(copy)
+                selection = selected == key ? made : selected
+                problem = "“\(old.name)” was deleted elsewhere. Your edits are kept as a new template."
+            }
+        }
+        list = new
+    }
+
+    private static func merge(_ mine: AgentTemplate, since base: AgentTemplate, onto theirs: AgentTemplate) -> AgentTemplate {
+        guard case .object(let edited)? = try? JSONValue(encoding: mine), case .object(let before)? = try? JSONValue(encoding: base),
+              case .object(var out)? = try? JSONValue(encoding: theirs) else { return mine }
+        for field in Set(edited.keys).union(before.keys) where edited[field] != before[field] { out[field] = edited[field] }
+        return (try? CoreJSON.decoder.decode(AgentTemplate.self, from: CoreJSON.encoder.encode(JSONValue.object(out)))) ?? mine
     }
 
     private func attempt(_ work: (CoreClient) async throws -> Void) async -> Bool {
@@ -297,26 +358,39 @@ public final class TemplatesModel {
     }
 
     public func delete(_ id: String) async {
-        if newKeys.contains(id) { return revert(id) }
-        guard let gone = list.first(where: { $0.id == id }) else { return }
+        if newKeys.contains(id) {
+            // One with nothing written into it is not worth an "Undo".
+            if let draft = drafts[id], draft != AgentTemplate(name: "", firstPrompt: "") { gone.append(Gone(key: id, draft: draft)) }
+            return revert(id)
+        }
+        guard let template = list.first(where: { $0.id == id }), deleting.insert(id).inserted else { return }
+        defer { deleting.remove(id) }
         let order = list.map(\.id)
         guard await attempt({ try await $0.deleteTemplate(id) }) else { return }
-        orderBeforeDelete = order
-        deleted = gone
+        gone.append(Gone(key: id, template: template, draft: drafts[id], order: order))
         drafts[id] = nil
         list.removeAll { $0.id == id }
         if selection == id { selection = list.indices.contains(order.firstIndex(of: id) ?? 0) ? list[order.firstIndex(of: id) ?? 0].id : list.last?.id }
     }
 
     public func undoDelete() async {
-        guard let template = deleted, await write(template) != nil else { return }
-        deleted = nil
-        await sort(orderBeforeDelete)
-        selection = template.id
+        guard !undoing, let last = gone.last else { return }
+        undoing = true
+        defer { undoing = false }
+        if let template = last.template {
+            guard await write(template) != nil else { return }
+            drafts[last.key] = last.draft
+            await sort(last.order)
+        } else {
+            drafts[last.key] = last.draft
+            newKeys.append(last.key)
+        }
+        gone.removeLast()
+        selection = last.key
     }
 
     private func sort(_ ids: [String]) async {
-        _ = await attempt { client in list = try await client.sortTemplates(ids) }
+        _ = await attempt { client in take(try await client.sortTemplates(ids)) }
     }
 
     public func duplicate(_ key: String) async {
@@ -348,8 +422,12 @@ public final class TemplatesModel {
 
     /// Adds what is not there yet and never changes a template that is. The answer says what happened.
     public func importFile(_ data: Data) async -> String {
-        let found = (try? CoreJSON.decoder.decode([Lossy<AgentTemplate>].self, from: data))?.compactMap(\.value) ?? []
-        guard !found.isEmpty else { return "This file has no templates." }
+        let entries = (try? CoreJSON.decoder.decode([JSONValue].self, from: data)) ?? []
+        let found = entries.compactMap(Self.imported)
+        let unread = entries.count - found.count
+        guard !found.isEmpty else {
+            return unread == 0 ? "This file has no templates." : "\(unread) \(unread == 1 ? "entry" : "entries") could not be read."
+        }
         var added = 0, there = 0, failed = 0
         for var template in found {
             var same = template
@@ -359,8 +437,15 @@ public final class TemplatesModel {
         }
         var report = "\(added) \(added == 1 ? "template" : "templates") added"
         if there > 0 { report += ", \(there) already there" }
+        if unread > 0 { report += ", \(unread) could not be read" }
         if failed > 0 { report += ", \(failed) could not be added: \(problem ?? "")" }
         return report + (failed > 0 ? "" : ".")
+    }
+
+    /// nil: not a template this app can read. A workspace of a newer app must not become a worktree here.
+    private static func imported(_ entry: JSONValue) -> AgentTemplate? {
+        if let workspace = entry["workspace"]?.stringValue, WorkspaceKind(rawValue: workspace) == nil { return nil }
+        return try? CoreJSON.decoder.decode(AgentTemplate.self, from: CoreJSON.encoder.encode(entry))
     }
 
     public func fromSession(_ id: String) async -> AgentTemplate? {
@@ -369,4 +454,12 @@ public final class TemplatesModel {
         if template == nil, let store, let problem { store.showToast(problem, isError: true) }
         return template
     }
+}
+
+/// A branch field that follows what the template makes until it is edited.
+public struct BranchField: Equatable, Sendable {
+    private var typed: String?
+    public init() {}
+    public func shown(_ auto: String) -> String { typed ?? auto }
+    public mutating func set(_ new: String, auto: String) { typed = new == auto ? nil : new }
 }

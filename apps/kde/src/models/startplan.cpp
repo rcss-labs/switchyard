@@ -41,6 +41,19 @@ QVariantMap StartPlan::theTemplate() const { return m_template.isEmpty() ? QVari
 
 bool StartPlan::needsRepo() const { return theTemplate().value("workspace", "worktree").toString() == "worktree"; }
 
+bool StartPlan::needsFolder() const
+{
+    const QVariantMap t = theTemplate();
+    return t.value("workspace").toString() == "folder" && t.value("repo_path").toString().isEmpty();
+}
+
+void StartPlan::setFolder(const QString &path)
+{
+    if (m_folder == path) return;
+    m_folder = path;
+    emit changed();
+}
+
 QString StartPlan::repoOf(const Line &l) const
 {
     const QString id = l.item.id;
@@ -136,6 +149,7 @@ bool StartPlan::ready(const Line &l) const
     // One that was set up and failed is retried as it was.
     if (!l.sessionId.isEmpty()) return true;
     if (needsRepo() && (repoOf(l).trimmed().isEmpty() || branchOf(l).trimmed().isEmpty())) return false;
+    if (needsFolder() && m_folder.trimmed().isEmpty()) return false;
     return m_template.isEmpty() || useOf(l).value("complete").toBool();
 }
 
@@ -161,6 +175,7 @@ void StartPlan::begin(const QStringList &items)
     ++m_plan;
     m_lines.clear();
     m_template.clear();
+    m_folder.clear();
     m_values.clear();
     m_repos.clear(); m_suggested.clear(); m_agents.clear(); m_hosts.clear(); m_branches.clear();
     m_toAsk.clear();
@@ -276,10 +291,25 @@ void StartPlan::retry(const QString &item)
     if (l && open().contains(item) && ready(*l)) launch({item});
 }
 
+bool StartPlan::takeAppeared(Line &l)
+{
+    if (!l.unsure) return false;
+    for (const QString &session : m_world.sessionsOf(l.item.id)) {
+        if (l.before.contains(session)) continue;
+        l.sessionId = session;
+        l.unsure = false;
+        l.error.clear();
+        emit started(l.item.id);
+        return true;
+    }
+    return false;
+}
+
 void StartPlan::launch(const QStringList &ids)
 {
     for (const QString &id : ids) {
         Line *l = line(id);
+        if (takeAppeared(*l)) continue;
         // A late suggestion must not change a line that was sent.
         if (!m_repos.contains(id)) m_repos.insert(id, repoOf(*l));
         const QString method = l->sessionId.isEmpty() ? QString::fromLatin1(method::SessionsCreate) : QString::fromLatin1(method::SessionsRetry);
@@ -297,7 +327,8 @@ void StartPlan::launch(const QStringList &ids)
                 for (const RepoConfig &r : m_world.repos())
                     if (request.baseBranch.isEmpty() && r.path == repo) request.baseBranch = r.defaultBaseBranch;
             } else if (request.workspace == WorkspaceKind::Folder) {
-                request.folderPath = t.value("repo_path", repo).toString();
+                const QString named = t.value("repo_path").toString();
+                request.folderPath = named.isEmpty() ? m_folder.trimmed() : named; // never some repository's own folder
             }
             request.sourceItemId = id;
             request.agent = agentOf(*l);
@@ -308,13 +339,17 @@ void StartPlan::launch(const QStringList &ids)
             params = request.toJson();
         }
         l->error.clear();
+        l->unsure = false;
+        l->before = m_world.sessionsOf(id);
         m_starting.insert(id);
         m_rpc(method, params, [this, id, plan = m_plan](const RpcResult &r) {
             if (plan != m_plan) return;
             m_starting.remove(id);
             if (Line *l = line(id)) {
-                if (r.ok) l->sessionId = r.result.toObject().value("id").toString();
-                else l->error = r.sent ? QStringLiteral("Not sure whether it started. Look at the agents before you try again.") : r.errorMessage;
+                if (r.ok) {
+                    l->sessionId = r.result.toObject().value("id").toString();
+                    emit started(id);
+                } else l->unsure = r.sent && r.errorCode == error_code::Disconnected, l->error = r.sent ? QStringLiteral("Not sure whether it started. Look at the agents before you try again.") : r.errorMessage;
             }
             emit changed();
         });
