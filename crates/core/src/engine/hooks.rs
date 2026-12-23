@@ -77,6 +77,9 @@ impl Engine {
         };
         let agent_id = agent_of(&event.payload);
         let mut asked = None;
+        if event.event == "SessionEnd" && agent_id.is_none() {
+            self.questions.drop_answers(id);
+        }
         let ended = match event.event.as_str() {
             "UserPromptSubmit" | "Stop" | "StopFailure" | "Interrupt" | "SessionEnd" => {
                 self.end_turn_questions(id, agent_id.as_deref())

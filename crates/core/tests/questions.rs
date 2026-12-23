@@ -6,6 +6,10 @@ use common::direct::{id_of, rig, Rig};
 use common::{Client, PATIENCE};
 use serde_json::{json, Value};
 use std::time::Duration;
+use switchyard_core::api::{Api, Scope};
+use switchyard_core::call::Call;
+use switchyard_runner::caller;
+use tokio::sync::watch;
 
 async fn agent(rig: &mut Rig, kind: &str) -> String {
     id_of(&rig.scratch(json!({"agent": kind})).await)
@@ -609,4 +613,105 @@ async fn many_hooks_wait_without_delaying_anything_else() {
     assert!(started.elapsed() < Duration::from_secs(15));
     let s = rig.session(&id).await;
     assert!(runs_again(&s), "{s}");
+}
+
+/// Sends a `hook.answer` and lets Core hold it; then the hook dies (SIGKILL, SIGHUP).
+async fn hook_that_dies(rig: &Rig, id: &str, question: &str) {
+    let hook = Hook::wait(rig, id, question).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    drop(hook);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hook_whose_connection_closed_does_not_wait() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let q = ask(&mut rig, &id, bash("make")).await;
+    hook_that_dies(&rig, &id, &q).await;
+    assert_eq!(
+        refused(&mut rig, &id, json!(q), json!({"yes": {}})).await,
+        -32010
+    );
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "terminal"), "{s}");
+    assert_eq!(s["question"]["id"], q.as_str());
+}
+
+/// Holds a `hook.answer` in this process, so that a test decides when its caller goes away
+/// relative to the owner's answer.
+async fn held_here(
+    rig: &Rig,
+    id: &str,
+    question: &str,
+) -> (watch::Sender<()>, tokio::task::JoinHandle<Value>) {
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let call = Call::parse(
+        "hook.answer",
+        &json!({"session_id": id, "question_id": question}),
+    )
+    .unwrap();
+    let (here, gone) = watch::channel(());
+    let held = tokio::spawn(caller::serve(gone, async move {
+        engine.call(&Scope::Local, call).await.unwrap()
+    }));
+    // Until it is held.
+    tokio::task::yield_now().await;
+    (here, held)
+}
+
+async fn core(rig: &Rig, method: &str, params: Value) -> Value {
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    let call = Call::parse(method, &params).unwrap();
+    engine.call(&Scope::Local, call).await.unwrap()
+}
+
+/// On one thread the held call does not run again before both lines after it are done.
+#[tokio::test]
+async fn an_answer_that_no_hook_can_take_any_more_brings_the_question_back() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let q = ask(&mut rig, &id, bash("make")).await;
+    let (here, held) = held_here(&rig, &id, &q).await;
+    let yes = json!({"id": id, "question_id": q, "answer": {"yes": {}}});
+    core(&rig, "sessions.answer", yes).await;
+    drop(here);
+    assert_eq!(held.await.unwrap(), json!({"gone": true}));
+    let s = rig.session(&id).await;
+    assert!(waits(&s, "terminal"), "{s}");
+    assert_eq!(s["question"]["id"], q.as_str());
+    assert_eq!(
+        refused(&mut rig, &id, json!(q), json!({"yes": {}})).await,
+        -32010
+    );
+}
+
+#[tokio::test]
+async fn the_end_of_a_session_drops_the_answers_nobody_fetched() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let q = ask(&mut rig, &id, bash("make")).await;
+    let (_here, held) = held_here(&rig, &id, &q).await;
+    let yes = json!({"id": id, "question_id": q, "answer": {"yes": {}}});
+    core(&rig, "sessions.answer", yes).await;
+    let end = json!({"session_id": id, "event": "SessionEnd", "payload": {}});
+    core(&rig, "hook.event", end).await;
+    assert_eq!(held.await.unwrap(), json!({"gone": true}));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_command_that_is_one_text_is_looked_for_in_a_dialog() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "codex").await;
+    for input in [
+        json!({"path": "/tmp/x"}),
+        json!({"command": ["bash", "-lc", "make"]}),
+    ] {
+        rig.event(&id, "UserPromptSubmit", json!({})).await;
+        rig.event(&id, "PermissionRequest", call_of("shell", input))
+            .await;
+        let shown = rig.session(&id).await["question"].clone();
+        assert_eq!(shown["dialog"], "esc to cancel");
+        assert!(shown.get("dialog_command").is_none(), "{shown}");
+    }
 }

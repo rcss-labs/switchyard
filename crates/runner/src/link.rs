@@ -268,6 +268,7 @@ async fn run_once(
             _ = peer.closed() => return Ok(()),
             _ = ticker.tick() => {
                 if peer.call("runner.ping", Value::Null, timings.ping_timeout).await.is_err() {
+                    peer.give_up_held();
                     return Err("keepalive failed".into());
                 }
             }

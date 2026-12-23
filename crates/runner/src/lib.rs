@@ -4,6 +4,7 @@
 //! reconnecting link supervisor) lives here so Core can reuse it. See `docs/remote.md`.
 
 pub mod bridge;
+pub mod caller;
 pub mod check;
 pub mod link;
 pub use switchyard_proto::linkkey;

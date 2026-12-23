@@ -127,7 +127,8 @@ that text, compared by letters and digits only, in any case, joined over line en
 asks `hook.answer {session_id, question_id}` (the id is in the answer of `hook.event`) again and again (each call at most 20 s) until there is an answer, the
 question is gone, or Core does not know the call; then it prints the answer or nothing and ends with 0. The hook's own timeout
 is 24 hours. A Core that restarts or is away: nothing is printed, the terminal still has the dialog. SIGTERM: Core is told the question is over
-(`hook.answer` with `over: true`). `hook.answer` answers `{}` (ask again), `{"gone": true}` or `{"output": …}` (what the hook prints).
+(`hook.answer` with `over: true`). `hook.answer` answers `{}` (ask again), `{"gone": true}` or `{"output": …}` (what the hook prints). A held call ends when its connection
+or the host's link closes: then no hook waits, and an accepted answer that was not yet handed out brings the question back.
 
 **A question is over** when: it was answered; its hook got SIGTERM; `PostToolUse` or `PostToolUseFailure` of the same
 agent with the same `tool_name` and `tool_input` came (without the `answers` Claude adds to `AskUserQuestion`; the end of

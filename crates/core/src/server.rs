@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 use switchyard_proto::{error_code, Response};
+use switchyard_runner::caller;
 use switchyard_runner::secure_socket::{
     bind_secure, current_uid, peer_uid_matches, BindError, SocketGuard,
 };
@@ -171,6 +172,8 @@ async fn serve_connection(
         let conn = conn.clone();
         let dispatcher = dispatcher.clone();
         async move {
+            // Dropped with the reading: then whoever asked on this connection is gone.
+            let here = watch::channel(()).0;
             let mut reader = BufReader::new(read_half);
             let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT_PER_CONNECTION));
             loop {
@@ -190,9 +193,10 @@ async fn serve_connection(
                                 };
                                 let (out, conn, dispatcher) =
                                     (out.clone(), conn.clone(), dispatcher.clone());
+                                let gone = here.subscribe();
                                 tokio::spawn(async move {
-                                    let resp =
-                                        dispatcher.handle(&Scope::Local, Some(&conn), req).await;
+                                    let serve = dispatcher.handle(&Scope::Local, Some(&conn), req);
+                                    let resp = caller::serve(gone, serve).await;
                                     let _ = out.send(encode(&resp)).await;
                                     drop(permit);
                                 });
