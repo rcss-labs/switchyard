@@ -95,6 +95,15 @@ pub struct SlackSource {
     trigger_emoji: String,
     retry: RetryPolicy,
     people: Arc<SlackPeople>,
+    unnamed: Mutex<Unnamed>,
+}
+
+/// The names that could not be had, so that one poll does not ask for them again.
+#[derive(Default)]
+struct Unnamed {
+    ids: HashSet<String>,
+    /// The token may not ask for any.
+    all: bool,
 }
 
 impl SlackSource {
@@ -106,6 +115,7 @@ impl SlackSource {
             trigger_emoji: trigger_emoji.trim_matches(':').to_string(),
             retry: RetryPolicy::default(),
             people: Arc::default(),
+            unnamed: Mutex::default(),
         }
     }
 
@@ -152,6 +162,12 @@ impl SlackSource {
         if let Some(known) = self.people.0.lock().unwrap().get(id) {
             return known.clone();
         }
+        {
+            let unnamed = self.unnamed.lock().unwrap();
+            if unnamed.all || unnamed.ids.contains(id) {
+                return None;
+            }
+        }
         let name = match self.call_get("users.info", &[("user", id)]).await {
             Ok(answer) => {
                 let user = &answer["user"];
@@ -165,8 +181,17 @@ impl SlackSource {
                 .find_map(|v| v.as_str().map(plain_name).filter(|n| !n.is_empty()))
             }
             Err(IntakeError::Api { message, .. }) if message.starts_with("user_not") => None,
-            // Not known now; asked again next time.
-            Err(_) => return None,
+            // Not known now; the next poll asks again.
+            Err(e) => {
+                let mut unnamed = self.unnamed.lock().unwrap();
+                if matches!(&e, IntakeError::Api { message, .. } if message.starts_with("missing_scope"))
+                {
+                    unnamed.all = true;
+                } else {
+                    unnamed.ids.insert(id.to_string());
+                }
+                return None;
+            }
         };
         self.people
             .0
@@ -225,7 +250,12 @@ impl SlackSource {
                 query.push(("cursor", cursor.as_str()));
             }
             let answer = self.call_get("conversations.replies", &query).await?;
-            messages.extend(answer["messages"].as_array().cloned().unwrap_or_default());
+            // Every page may start with the parent again.
+            for message in answer["messages"].as_array().into_iter().flatten() {
+                if !messages.iter().any(|kept| kept["ts"] == message["ts"]) {
+                    messages.push(message.clone());
+                }
+            }
             while messages.len() > THREAD_LIMIT {
                 // The oldest reply that is not the marked one.
                 let drop = if messages[1]["ts"] == keep { 2 } else { 1 };
@@ -341,6 +371,7 @@ impl Source for SlackSource {
     }
 
     async fn poll(&self) -> Result<Vec<SourceItem>, IntakeError> {
+        *self.unnamed.lock().unwrap() = Unnamed::default();
         let auth = self.call_get("auth.test", &[]).await?;
         let user_id = auth["user_id"]
             .as_str()
@@ -768,6 +799,59 @@ mod tests {
         assert_eq!(got.messages[0].markdown, "m0");
         assert!(got.messages.iter().any(|m| m.marked));
         assert_eq!(got.messages[199].markdown, "m399");
+    }
+
+    #[tokio::test]
+    async fn a_parent_that_comes_with_every_page_is_kept_once() {
+        let (slack, _) = source(|request| {
+            if method(request) == "conversations.history" {
+                return Some(json!({"ok": true, "messages": []}));
+            }
+            (method(request) == "conversations.replies").then(|| {
+                let mut parent = message(MARKED, "U2", "parent");
+                parent["thread_ts"] = json!(MARKED);
+                parent["reply_count"] = json!(2);
+                let reply = |ts: &str| message(ts, "U1", ts);
+                if param(request, "cursor").is_empty() {
+                    json!({"ok": true, "messages": [parent, reply("1766500000.1")],
+                           "response_metadata": {"next_cursor": "next"}})
+                } else {
+                    json!({"ok": true, "messages": [parent, reply("1766500001.1")]})
+                }
+            })
+        });
+        let got = slack.conversation(&marked_item()).await.unwrap();
+        let parents = got.messages.iter().filter(|m| m.marked).count();
+        assert_eq!((parents, got.messages.len()), (1, 3), "{got:?}");
+    }
+
+    #[tokio::test]
+    async fn a_name_that_cannot_be_had_is_asked_for_once_in_a_poll() {
+        for (error, asked_per_poll) in [("missing_scope", 1), ("internal_error", 2)] {
+            let (slack, fake) = source(move |request| match method(request).as_str() {
+                "reactions.list" => {
+                    let item = |ts: &str, user: &str| {
+                        let text = message(ts, user, "<@U2> hi");
+                        reacted("C1", text, "robot_face", "U1")
+                    };
+                    Some(json!({"ok": true, "items":
+                        [item("1.1", "U2"), item("1.2", "U3"), item("1.3", "U2")]}))
+                }
+                "users.info" => Some(json!({"ok": false, "error": error})),
+                _ => None,
+            });
+            let asked = || {
+                let requests = fake.requests();
+                requests
+                    .iter()
+                    .filter(|r| method(r) == "users.info")
+                    .count()
+            };
+            slack.poll().await.unwrap();
+            assert_eq!(asked(), asked_per_poll, "{error}");
+            slack.poll().await.unwrap();
+            assert_eq!(asked(), 2 * asked_per_poll, "{error}");
+        }
     }
 
     #[tokio::test]
