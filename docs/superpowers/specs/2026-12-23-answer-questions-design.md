@@ -1,0 +1,104 @@
+# Answering an agent's question from the orange bar
+
+**Why.** The bar says "Has a question" whenever a turn ends, also when nothing was asked, and never shows the
+question. The owner cannot tell what is asked or where. (Owner, 2026-12-23; approved the same day.)
+
+**Goal.** The bar says what the agent wants. A click opens an orange dropdown over the terminal with the question,
+the answers as buttons, a text field, and "Show in terminal".
+**Not a goal.** Any rule about what an agent may do. A hook gives an answer only after the owner clicked it. Nothing is
+answered, refused or held back by Switchyard itself, and the terminal can always be used instead.
+
+## What the owner sees
+
+| Situation | `question.kind` | Bar |
+|---|---|---|
+| a permission | `permission` | "Wants to run a command" / "Wants to edit a file" / "Wants to use X" |
+| Claude's AskUserQuestion | `choice` | the first question itself |
+| a plan to approve | `plan` | "Has a plan for you" |
+| the turn ended with a question | `message` | that question |
+| the turn ended, nothing asked | none, `waiting_reason: question` | "Finished, your turn" |
+| something Switchyard has no text for (trust dialog, login) | none, `waiting_reason: terminal` | "Asks something in its terminal" |
+
+- The whole bar is the button, with an arrow that turns. The dropdown hangs from the bar, over the terminal, which
+  keeps its size. It is as high as its content, at most 60 % of the terminal area, then it scrolls; the answers stay in view.
+  It is not opened by itself. The side panel and the dropdown are not open together: opening one closes the other.
+- **permission**: what it is for, the command or the file (monospace, plain text), `Yes`, `No`, text field.
+  Text means "no, do this instead"; the field says so.
+- **choice**: each question with its options (label, description) as buttons, several when `multi`, and a field for an own
+  answer for each. One question with one choice is sent by the click; otherwise `Send` is enabled when all are answered.
+- **plan**: the plan, `Yes, auto mode`, `Yes, ask me about edits`, text field for what to change.
+- **message**: the end of the message with the question; `Yes`, `No` only when it can be answered with them (a rule on the
+  first word of the question: do, does, did, is, are, was, should, shall, can, could, would, will, want, may); text field.
+- **Finished, your turn**: the last message and the text field. Sidebar and notifications use the same words as the bar.
+- Escape closes the dropdown while the keyboard is in it. Another agent, or an answer from anywhere, closes it.
+  Text that was typed and not sent stays for that question while the app runs.
+- When more than one question is open (subagents), the oldest is shown, with "1 of 3"; the next follows after the answer.
+- After a click the buttons are disabled until the question is gone. If it could not be delivered, the dropdown says so in a
+  sentence and offers "Show in terminal".
+- **Show in terminal** closes the dropdown, gives the terminal the keyboard, and scrolls: to the bottom for a dialog that is
+  open; for a message, to the line where the question begins, found by its text; to the bottom when it is not found.
+
+## Facts, tested on 2026-12-23 with Claude Code 2.1.357 and Codex 0.163.0
+
+Claude:
+- `PermissionRequest` fires for permissions, `AskUserQuestion` and `ExitPlanMode`, at once, with the whole `tool_input`,
+  without `tool_use_id`. **Its dialog is shown and can be answered in the terminal while the hook still runs.**
+- `allow` answers yes. For `AskUserQuestion`: `updatedInput` = the input plus `answers` {question: text}; free text is
+  accepted; several choices joined with ", ". For `ExitPlanMode`: `updatedInput` = the input; with `updatedPermissions`
+  `[{"type":"setMode","mode":"auto","destination":"session"}]` it goes on in auto mode.
+- `deny` with `interrupt: true` ends as "No" in the terminal does: an `Interrupt` event, then the prompt.
+- **Text in `message` of a deny is not followed: Claude says it did not come from the user.** So text is typed into the terminal.
+- `No` or Escape in the terminal: the hook gets SIGTERM at once. `Yes` in the terminal: the hook is told nothing and
+  runs on; `PostToolUse` comes only when the command ends.
+Codex:
+- **While its `PermissionRequest` hook runs, its terminal shows no dialog.** The hook must return at once, as today.
+- Then its dialog takes `y` for yes; Escape for no, followed by an `Interrupt` event and the prompt.
+
+## Contract
+
+`Session.question` (omitted when none): the oldest open question.
+`{id, kind, title, text, detail?, yes_no, questions?: [{question, header, multi, options: [{label, description}]}], from?, position, count, asked_at}`
+- `title`: the bar's words. `text`: what is asked, shown whole. `detail`: command, path or the like. `yes_no`: offer Yes and No.
+- `from`: the kind of subagent that asks. `id` is new for every question.
+- Texts are capped at 16 KB each, `detail` too, and marked with "…" when cut. They are plain text everywhere.
+
+`waiting_reason` keeps its values. An app without `question` works as before.
+
+`sessions.answer {id, question_id, answer}` → `{type: Step[]}`
+- `answer` is one of `{"yes":{}}`, `{"yes":{"mode":"auto"}}`, `{"no":{}}`, `{"choices":{"<question>":"<text>"}}`, `{"text":"…"}`,
+  `{"in_terminal":{}}` (the owner answered there; Core only forgets the question).
+- For "Finished, your turn" there is no question: `question_id` is null and only `text` is allowed.
+- -32009 when that question is not open any more. Nothing is delivered then.
+- `Step`s are what the app now types into the agent's terminal, in order: `{"key":"y"|"escape"|"enter"}`, `{"paste":"…"}`,
+  `{"wait":"prompt"}` (wait until the session has `waiting_reason: question` and no `permission`, `choice` or `plan` open, at most 5 s; else stop
+  and say that the text was not sent). Core decides the steps, so the three apps do not each know the CLIs.
+
+| | Claude | Codex |
+|---|---|---|
+| yes, choices, plan | through the hook, no steps | `y` |
+| no | through the hook with `interrupt`, no steps | `escape` |
+| text to a permission or plan | as no, then `wait`, `paste`, `enter` | `escape`, `wait`, `paste`, `enter` |
+| text, yes or no to a message | `paste`, `enter` | `paste`, `enter` |
+
+- Claude without a waiting hook (older Runner, hook timed out, Core restarted): `sessions.answer` gives -32010 for yes, no and
+  choices; the dropdown then offers only "Show in terminal".
+- `paste` is a bracketed paste: a line break in the text does not send it.
+- The app that has the agent's terminal types. With the terminal elsewhere, steps cannot be carried out: the text field and
+  Codex's buttons are disabled, with the reason.
+
+**The waiting hook (Claude only).** `yard hook event` delivers the event as today, then, for a `PermissionRequest` of Claude,
+asks `hook.answer {session_id, question_id}` again and again (each call at most 20 s) until there is an answer, the
+question is gone, or Core does not know the call; then it prints the answer or nothing and ends with 0. The hook's own timeout
+is 24 hours. A Core that restarts or is away: nothing is printed, the terminal still has the dialog. SIGTERM: Core is told the question is over.
+
+**A question is over** when: it was answered; its hook got SIGTERM; `PostToolUse` or `PostToolUseFailure` with the same
+`tool_name` and `tool_input` came; `UserPromptSubmit`, `Stop`, `Interrupt`, `SessionEnd` or the run's end came (for the main agent: all; with an
+`agent_id`: that agent's); or the app said `in_terminal`. The session runs again when no question is open.
+The app says `in_terminal` when, with a `permission` or `plan` open, the owner presses Enter, `y` or a digit in that terminal.
+
+**A question in a message.** The last paragraph that is not a code block or a list of options after it: its last sentence that ends with "?"; within the
+last 600 characters of the message. It can miss one or be wrong; the dropdown shows the message's end either way.
+
+## Known limits
+- A draft in the agent's prompt is sent together with a text from the dropdown.
+- Codex's own multiple-choice questions reach no hook: "Asks something in its terminal" at most.
