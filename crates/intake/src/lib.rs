@@ -1,6 +1,7 @@
 //! Intake: source polling (Jira, GitHub, Slack), task briefs, finish actions,
 //! Obsidian export and token usage parsing.
 
+pub mod adf;
 pub mod brief;
 pub mod check;
 pub mod error;
@@ -8,6 +9,7 @@ pub mod finish;
 pub mod github;
 pub mod http;
 pub mod jira;
+pub mod markdown;
 pub mod obsidian;
 pub mod slack;
 pub mod source;
