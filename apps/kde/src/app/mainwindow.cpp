@@ -9,6 +9,8 @@
 #include <QMouseEvent>
 #include <QEventLoop>
 #include <QGuiApplication>
+#include <QKeyEvent>
+#include <utility>
 #include <QMenu>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -72,6 +74,16 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     connect(controller, &AppController::notify, this, &MainWindow::showNotification);
     connect(controller, &AppController::updateChanged, this, &MainWindow::rebuildTrayMenu);
     connect(controller, &AppController::relaunchRequested, this, &MainWindow::relaunch);
+    connect(controller, &AppController::jumpRequested, this, [this] {
+        QWidget *focus = QApplication::focusWidget();
+        if (focus && focus != m_quick) m_beforeJump = focus;
+        m_quick->setFocus();
+    });
+    connect(controller, &AppController::jumpFinished, this, [this](bool restore) {
+        const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
+        // After the terminal is on screen again: it hides while the field is open.
+        if (restore && before) QTimer::singleShot(50, this, [before] { if (before && before->isVisible()) before->setFocus(); });
+    });
     updateTray();
 }
 
@@ -118,6 +130,16 @@ void MainWindow::resizeEvent(QResizeEvent *event)
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     const auto type = event->type();
+    // Ctrl+Shift+K opens the jump field wherever the keyboard is, the terminal included (which would clear itself).
+    if (type == QEvent::ShortcutOverride || type == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const auto *widget = qobject_cast<QWidget *>(watched);
+        if (key->key() == Qt::Key_K && key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier) && widget && widget->window() == this) {
+            event->accept();
+            if (type == QEvent::KeyPress && !key->isAutoRepeat()) m_controller->requestJump();
+            return true;
+        }
+    }
     if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease) {
         const auto *widget = qobject_cast<QWidget *>(watched);
         if (widget && widget->window() == this) {
@@ -277,6 +299,8 @@ void MainWindow::rebuildTrayMenu()
     }
     m_trayMenu->addSeparator();
     m_trayMenu->addAction(QStringLiteral("Show Switchyard"), this, [this] { showMainWindow(); });
+    m_trayMenu->addAction(QStringLiteral("Jump to\u2026"), this, [this] { showMainWindow(); m_controller->requestJump(); })
+        ->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K));
     m_trayMenu->addAction(QStringLiteral("Quit"), this, [this] { requestQuit(); });
 }
 

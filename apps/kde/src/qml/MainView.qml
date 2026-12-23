@@ -88,6 +88,7 @@ Item {
                 onOpenAgent: (id) => view.openAgentPage(id)
             }
             InboxPage {
+                id: inboxPage
                 anchors.fill: parent
                 visible: view.connected && !view.agentSelected && view.section === "inbox"
                 onSendToAgent: (item) => view.newAgent(item)
@@ -114,6 +115,7 @@ Item {
                 onSectionChanged: app.settingsSection = section
             }
             AgentPage {
+                id: agentPage
                 anchors.fill: parent
                 visible: view.connected && view.agentSelected
                 agent: app.selectedAgent
@@ -121,6 +123,24 @@ Item {
                 onOpenSettings: (name) => view.openSettings(name)
             }
         }
+    }
+
+    JumpField {
+        id: jumpField
+        objectName: "jumpField"
+        onChosen: (entry) => view.jumpTo(entry)
+    }
+    Connections { target: app; function onJumpRequested() { jumpField.open() } }
+    function jumpTo(entry) {
+        if (entry.kind === "agent") openAgentPage(entry.id)
+        else if (entry.kind === "item") { openInbox(); inboxPage.reveal(entry.id) }
+        else if (entry.kind === "new") { newAgent(null); if (entry.id) agentSheet.task = entry.id }
+        else if (entry.kind === "yes") app.answerYes(entry.id)
+        else if (entry.kind === "questions") openQuestions()
+        else if (entry.kind === "refresh") app.refreshInbox()
+        else if (entry.kind === "update") app.checkForUpdates()
+        else if (entry.kind === "settings") openSettings(entry.id)
+        else if (entry.kind === "finish") { openAgentPage(entry.id); Qt.callLater(() => agentPage.finish()) }
     }
 
     AgentSheet {

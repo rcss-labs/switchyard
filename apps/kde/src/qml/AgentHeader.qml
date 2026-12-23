@@ -124,6 +124,8 @@ RowLayout {
     Item { implicitWidth: Kirigami.Units.smallSpacing }
 
     RemoveDialog { id: remove }
+    /// "Finish" of the jump field: what the header's own button does.
+    function finishAgent() { if (agent.isScratch) discard.open(); else finish.open() }
     GraduateDialog { id: graduate; agent: header.agent }
     DiscardDialog { id: discard; agent: header.agent }
     FinishDialog { id: finish; agent: header.agent }

@@ -3907,6 +3907,43 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(fileContent(typed), QByteArray("y"), 8000);
     }
 
+
+    // ---- the jump field (section 5) ----
+
+    void ctrlShiftKJumpsFromTheTerminalAndEscapeGivesTheKeyboardBack()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("echo KEEP; stty raw -echo; exec dd bs=1 count=1 of=%1").arg(typed));
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        QVERIFY(terminal);
+        terminal->setFocus();
+        QTest::keyClick(terminal, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        auto *jump = s.window->quickWidget()->rootObject()->findChild<QObject *>("jumpField");
+        QVERIFY(jump);
+        QTRY_VERIFY(jump->property("opened").toBool());
+        QVERIFY2(s.window->terminalHost()->rows("s3").join('\n').contains("KEEP"), "Konsole cleared itself");
+        QQuickItem *field = s.itemNamed("jumpText");
+        QTRY_VERIFY(field->hasActiveFocus());
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!jump->property("opened").toBool());
+        QTRY_VERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_A);
+        QTRY_COMPARE(fileContent(typed), QByteArray("a"));
+
+        // Typed words and Return open what is first.
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(field->hasActiveFocus());
+        field->setProperty("text", "docdb migr");
+        QTRY_VERIFY(shown(s, "jump_agent_s1"));
+        QVERIFY2(shown(s, "jumpGroup_Agents") && shown(s, "jumpGroup_Do"), "the groups are not named");
+        s.shot("jump-search");
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        QTRY_COMPARE(s.controller.selectedAgentId(), QString("s1"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
 };
 
 int main(int argc, char **argv)

@@ -7,6 +7,8 @@ import org.kde.kirigami as Kirigami
 /// "New agent" (blank, design 12.4 screen 2a) and, when `sourceItem` is set, "Send to agent" (screen 2).
 SyDialog {
     id: sheet
+    /// The task, as the jump field fills it in.
+    property alias task: prompt.text
     property var sourceItem: null
     readonly property bool sourced: sourceItem !== null && sourceItem !== undefined
     property bool busy: false

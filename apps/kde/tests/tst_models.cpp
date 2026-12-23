@@ -1,7 +1,9 @@
 #include <QAbstractItemModelTester>
 #include <QSignalSpy>
 #include <QtTest>
+#include <QElapsedTimer>
 
+#include "models/jump.h"
 #include "models/listmodels.h"
 
 using namespace sy;
@@ -213,6 +215,46 @@ private slots:
         agents.upsert(pinned);
         QCOMPARE(titles(), QStringList({"This computer", "debian-box"}));
     }
+
+    void theJumpFieldFindsEveryWordAndPutsWaitingAgentsFirst()
+    {
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        auto entry = [&](const QString &group, const QString &id, const QString &title, bool waiting = false, int age = 0) {
+            JumpEntry e;
+            e.group = group; e.kind = group == "Agents" ? "agent" : "item"; e.id = id; e.title = title; e.waiting = waiting; e.latest = now.addSecs(-age);
+            return e;
+        };
+        auto found = [](const QList<JumpEntry> &all, const QString &query) {
+            QStringList out;
+            for (const auto &e : jumpMatches(all, query)) out << e.id;
+            return out;
+        };
+        QList<JumpEntry> all{entry("Inbox", "i", "Renew the wildcard certificate"), entry("Agents", "mid", "Concert tickets", true),
+                             entry("Agents", "old", "Rotate certificates", false, 100), entry("Agents", "new", "Check cert expiry", false, 1),
+                             entry("Agents", "asks", "Sign the certificate", true, 500)};
+        all[2].words = "OPS-118 infra";
+        // A start of a word before the middle, then waiting, then the latest; agents before the Inbox.
+        QCOMPARE(found(all, "cert"), QStringList({"asks", "new", "old", "mid", "i"}));
+        QCOMPARE(found(all, "infra CERT"), QStringList({"old"}));
+        QCOMPARE(found(all, "cert nothing"), QStringList());
+
+        JumpEntry create = entry("Do", "", "New agent");
+        create.kind = "new"; create.withEmptyField = true;
+        all << create;
+        all[3].used = 2;
+        all[2].used = 1;
+        // Empty: agents that ask, the last used ones, then the usual actions.
+        QCOMPARE(found(all, ""), QStringList({"mid", "asks", "new", "old", ""}));
+        QCOMPARE(found(all, "zebra"), QStringList({""}));
+
+        QList<JumpEntry> many;
+        for (int i = 0; i < 500; ++i) many << entry("Agents", QString::number(i), "agent " + QString::number(i), false, i);
+        QElapsedTimer timer;
+        timer.start();
+        QCOMPARE(jumpMatches(many, "agent").size(), 6);
+        QVERIFY(timer.elapsed() < 100);
+    }
+
 };
 
 QTEST_MAIN(TstModels)

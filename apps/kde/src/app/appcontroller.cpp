@@ -9,6 +9,7 @@
 #include <QUrl>
 
 #include "client/markdown.h"
+#include "models/jump.h"
 
 #include <QJSEngine>
 #include <QJsonDocument>
@@ -405,6 +406,84 @@ QVariantMap AppController::aboutAgent(const Session &s) const
     return {{"name", s.name}, {"meta", meta.join(QStringLiteral(" \u00b7 "))}, {"color", m_agentsFiltered.colorOf(s.repoPath)}};
 }
 
+QVariantList AppController::jump(const QString &query, const QVariantList &pages) const
+{
+    QList<JumpEntry> entries;
+    auto add = [&](const QString &group, const QString &kind, const QString &id, const QString &title) -> JumpEntry & {
+        JumpEntry e;
+        e.group = group; e.kind = kind; e.id = id; e.title = title;
+        entries << e;
+        return entries.last();
+    };
+    for (const Session &s : m_agents.all()) {
+        const auto item = m_inbox.find(s.sourceItemId);
+        const QString project = s.repoPath.isEmpty() ? QString() : m_agentsFiltered.projectOf(s);
+        const QString ticket = item ? item->externalId : QString();
+        QStringList note{ticket, project};
+        note.removeAll(QString());
+        const bool waiting = s.state == SessionState::WaitingOnMe && !isFinishedTurn(s);
+        JumpEntry &agent = add("Agents", "agent", s.id, s.name);
+        agent.note = note.join(QStringLiteral(" \u00b7 "));
+        agent.words = QStringList{ticket, project, s.branch, item ? item->title : QString()}.join(' ');
+        agent.waiting = waiting;
+        agent.used = int(m_recent.indexOf(s.id)) + 1;
+        agent.latest = s.lastEventAt.isValid() ? s.lastEventAt : s.createdAt;
+        const auto ask = askOf(s);
+        if (ask && ask->yesNo && (ask->kind == AgentAsk::Kind::Permission || ask->kind == AgentAsk::Kind::Message)) {
+            const QVariantList buttons = m_questions.controlsOf(s.id).value("buttons").toList();
+            if (!buttons.isEmpty() && buttons.first().toMap().value("enabled").toBool()) {
+                JumpEntry &yes = add("Do", "yes", s.id, "Answer Yes to " + s.name);
+                yes.note = ticket;
+                yes.detail = (ask->detail.isEmpty() ? ask->title : ask->detail).simplified().left(200);
+                yes.words = agent.words;
+                yes.waiting = true;
+            }
+        }
+        if (s.state != SessionState::Done && s.state != SessionState::Failed) {
+            JumpEntry &finish = add("Do", "finish", s.id, "Finish " + s.name);
+            finish.words = agent.words;
+        }
+    }
+    for (const SourceItem &i : m_inbox.all()) {
+        if (i.dismissed) continue;
+        JumpEntry &item = add("Inbox", "item", i.id, i.title);
+        item.note = i.externalId;
+        item.words = i.externalId + ' ' + toWire(i.source);
+        item.latest = i.updatedAt;
+    }
+    // Always offered, with what was typed as its task.
+    const QString typed = query.trimmed();
+    // The usual actions, in this order.
+    int order = 10;
+    auto action = [&](const QString &kind, const QString &title) {
+        JumpEntry &e = add("Do", kind, {}, title);
+        e.withEmptyField = true;
+        e.latest = QDateTime::fromSecsSinceEpoch(order--);
+        return &e;
+    };
+    JumpEntry *create = action("new", typed.isEmpty() ? QStringLiteral("New agent") : QStringLiteral("New agent: \u201c%1\u201d").arg(typed));
+    create->id = typed;
+    create->shortcut = QStringLiteral("Ctrl+N");
+    action("questions", "Questions");
+    action("refresh", "Refresh Inbox");
+    if (m_updateSupported) action("update", "Check for updates");
+    for (const QVariant &page : pages) {
+        const QVariantMap p = page.toMap();
+        add("Settings", "settings", p.value("id").toString(), p.value("label").toString()).words = QStringLiteral("settings");
+    }
+    QVariantList out;
+    for (const JumpEntry &e : jumpMatches(entries, query))
+        out << QVariantMap{{"group", e.group}, {"kind", e.kind}, {"id", e.id}, {"title", e.title}, {"note", e.note},
+                           {"detail", e.detail}, {"shortcut", e.shortcut}, {"waiting", e.waiting}};
+    return out;
+}
+
+void AppController::answerYes(const QString &id)
+{
+    const auto ask = m_questions.ask(id);
+    if (ask && ask->yesNo) m_questions.answerAgent(sy::answer::yes(), id);
+}
+
 QVariantMap AppController::groupCounts() const
 {
     QVariantMap counts;
@@ -588,6 +667,12 @@ void AppController::selectAgent(const QString &id)
     m_selected = id;
     if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
     if (m_view) m_view->setSelectedAgent(id);
+    if (!id.isEmpty()) {
+        m_recent.removeAll(id);
+        m_recent << id;
+        while (m_recent.size() > 20) m_recent.removeFirst();
+        if (m_view) m_view->setRecentAgents(m_recent);
+    }
     closePanel(); // before the new agent is told, so it is never drawn with the last one's panel
     Q_EMIT selectedAgentChanged();
 }
@@ -746,6 +831,7 @@ void AppController::setViewState(ViewState *state)
     const auto f = m_view->inboxFilter();
     setInboxFilter(f.value("source").toString(), f.value("unseenOnly").toBool(), f.value("showDismissed").toBool());
     setAgentSearch(m_view->agentSearch());
+    m_recent = m_view->recentAgents();
     m_agentsFiltered.setGroupBy(m_view->groupAgentsBy());
     Q_EMIT viewChanged();
 }

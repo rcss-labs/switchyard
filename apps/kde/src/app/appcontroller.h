@@ -253,6 +253,12 @@ public:
     // QML entry points. Callbacks are `function(ok, result, errorMessage)`.
     Q_INVOKABLE void call(const QString &method, const QVariantMap &params, const QJSValue &callback = {});
     Q_INVOKABLE void selectAgent(const QString &id);
+    // The jump field (Ctrl+Shift+K). `pages` are the settings pages, {id, label}.
+    Q_INVOKABLE QVariantList jump(const QString &query, const QVariantList &pages) const;
+    Q_INVOKABLE void answerYes(const QString &id);
+    Q_INVOKABLE void requestJump() { Q_EMIT jumpRequested(); }
+    /// The field closed; `restore` when nothing was chosen, and the keyboard goes back where it was.
+    Q_INVOKABLE void jumpClosed(bool restore) { Q_EMIT jumpFinished(restore); }
     /// True for a done or failed agent when Core can remove agents from the list.
     Q_INVOKABLE bool canRemove(const QString &id) const;
     /// The agents of the Done group as the sidebar shows them (the search applies), in the order shown.
@@ -327,6 +333,8 @@ Q_SIGNALS:
     /// A native notification should be shown.
     void notify(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector = {});
     void agentRemoved(const QString &id);
+    void jumpRequested();
+    void jumpFinished(bool restore);
     /// Something went wrong that the user should see, outside any one screen.
     void errorMessage(const QString &text);
 
@@ -364,6 +372,7 @@ private:
     sy::AgentListModel m_agentsFiltered{&m_agents};
     sy::ListFilterModel m_inboxFiltered;
     bool m_projectsSupported = false;
+    QStringList m_recent; // agents looked at, the latest last
     void loadProjects();
     void applyProjects(const QJsonValue &list);
     sy::UsageController m_usageHistory;
