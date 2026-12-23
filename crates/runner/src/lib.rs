@@ -4,6 +4,7 @@
 //! reconnecting link supervisor) lives here so Core can reuse it. See `docs/remote.md`.
 
 mod attachments;
+pub use attachments::PART as ATTACHMENT_PART;
 pub mod bridge;
 pub mod caller;
 pub mod check;

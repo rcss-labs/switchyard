@@ -38,6 +38,7 @@ async-trait = "0.1"
 libc = "0.2"
 toml = { version = "1.2.3", default-features = false, features = ["parse", "display", "serde"] }
 ring = "0.17"
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

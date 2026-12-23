@@ -50,9 +50,41 @@ fn there(dir: &Path, name: &str, other: &str) -> There {
     }
 }
 
+/// The text outside code blocks and code spans, where Claude Code reads no import.
+fn prose(text: &str) -> String {
+    let mut fenced = false;
+    let mut prose = String::new();
+    for line in text.lines() {
+        let start = line.trim_start();
+        if start.starts_with("```") || start.starts_with("~~~") {
+            fenced = !fenced;
+        } else if !fenced {
+            for (n, part) in line.split('`').enumerate() {
+                // A span is cut out whole, so that nothing joins across it.
+                prose.push_str(if n % 2 == 0 { part } else { "`" });
+            }
+            prose.push('\n');
+        }
+    }
+    prose
+}
+
+/// Whether the text has `@AGENTS.md` as an import, punctuation around it or not.
 fn imports_agents(text: &str) -> bool {
-    text.split_whitespace()
-        .any(|word| word == "@AGENTS.md" || word == "@./AGENTS.md")
+    let text = prose(text);
+    let word = |c: char| c.is_alphanumeric() || c == '_';
+    ["@AGENTS.md", "@./AGENTS.md"].iter().any(|import| {
+        text.match_indices(import).any(|(at, _)| {
+            let before = text[..at].chars().next_back();
+            let mut after = text[at + import.len()..].chars();
+            let goes_on = match after.next() {
+                Some('.') => after.next().is_some_and(word),
+                Some(c) => word(c) || c == '/' || c == '-',
+                None => false,
+            };
+            !before.is_some_and(word) && !goes_on
+        })
+    })
 }
 
 fn targets(dir: &Path) -> Vec<&'static str> {
@@ -75,6 +107,7 @@ fn targets(dir: &Path) -> Vec<&'static str> {
 
 /// `text` with the line as a list item under the heading.
 fn with(text: &str, line: &str) -> String {
+    let end_of_line = if text.contains("\r\n") { "\r\n" } else { "\n" };
     let mut lines: Vec<&str> = text.lines().collect();
     let item = format!("- {line}");
     match lines.iter().position(|l| l.trim() == HEADING) {
@@ -102,7 +135,7 @@ fn with(text: &str, line: &str) -> String {
             lines.extend([HEADING, "", &item]);
         }
     }
-    lines.join("\n") + "\n"
+    lines.join(end_of_line) + end_of_line
 }
 
 /// Writes the line into the files of `dir` that do not have it, and names them.
@@ -121,4 +154,46 @@ pub(super) fn write(dir: &Path, line: &str) -> std::io::Result<Vec<String>> {
         }
     }
     Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn written(claude: &str, agents: Option<&str>) -> (Vec<String>, String, String) {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(CLAUDE), claude).unwrap();
+        if let Some(agents) = agents {
+            std::fs::write(dir.path().join(AGENTS), agents).unwrap();
+        }
+        let files = write(dir.path(), "A line.").unwrap();
+        let read = |name| std::fs::read_to_string(dir.path().join(name)).unwrap_or_default();
+        (files, read(CLAUDE), read(AGENTS))
+    }
+
+    #[test]
+    fn windows_line_ends_stay() {
+        let text = "# Shop\r\n\r\nText.\r\n";
+        let (_, claude, _) = written(text, None);
+        assert_eq!(claude, format!("{text}\r\n{HEADING}\r\n\r\n- A line.\r\n"));
+    }
+
+    #[test]
+    fn an_import_next_to_punctuation_is_one_and_code_is_none() {
+        for text in [
+            "See @AGENTS.md.\n",
+            "(@AGENTS.md)\n",
+            "rules: @./AGENTS.md, then this\n",
+        ] {
+            assert_eq!(written(text, Some("x\n")).0, [AGENTS], "{text:?}");
+        }
+        for text in [
+            "Write `@AGENTS.md` to import.\n",
+            "```\n@AGENTS.md\n```\n",
+            "me@AGENTS.md\n",
+            "@AGENTS.md.bak\n",
+        ] {
+            assert_eq!(written(text, Some("x\n")).0, [CLAUDE, AGENTS], "{text:?}");
+        }
+    }
 }

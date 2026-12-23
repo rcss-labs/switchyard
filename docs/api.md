@@ -333,7 +333,7 @@ ProgressList       {worker, role?, steps: {text, state}[], updated_at}
 **Setting `step_lists`** (on unless switched off): an agent that Switchyard starts or continues gets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (Claude Code) or `-c tools.update_plan.enabled=true` (Codex). Nothing is written into `~/.claude` or `~/.codex`. The owner's own word wins:
 
 - Claude Code: `env.CLAUDE_CODE_ENABLE_TODO_TOOLS` in a `settings.json` goes over the environment Switchyard gives, and so does a `permissions.deny` of a task tool (both are Claude Code's own order). The variable set in the owner's shell or in the terminal is kept as it is.
-- Codex: `-c` would go over `config.toml`, so Switchyard leaves the option out when a `config.toml` it reads (the owner's, `/etc/codex`, or a `.codex` folder of the repository; also the selected profile) names `tools.update_plan`, on or off. Also left out on a host whose Runner is too old to say.
+- Codex: `-c` would go over `config.toml`, so Switchyard leaves the option out when a `config.toml` it reads (the owner's, `/etc/codex`, or a `.codex` folder of the repository; also the selected profile) names `tools.update_plan`, on or off. Also left out on a host whose Runner is too old to say, and for a Codex older than 0.152 or one whose version cannot be told.
 - An older Runner on a host does not keep a variable of the owner's environment there.
 
 While no running agent has a list and the setting is off, the app says once, under the rows: "No agent keeps a step list. Turn it on in Settings."
@@ -366,6 +366,8 @@ TeachEntry {id, said, conversations, line, state, files?: string[], branch?, pul
 - `project` is the path, as in `projects.list`. `state` of the view: `idle`, `looking`, `failed`. Of an entry: `open`, `adding`, `branch` ("On branch …: merge it"), `pull_request`, `merged`, `already_there`, `refused` (show only under "Show refused"; `undo: true` is "Propose again").
 - `teach.list` looks by itself when the last look is more than a day old; `teach.look` is "Look again". `teach_changed {project, open}` follows every change.
 - `teach.add` makes one commit on the branch `switchyard/agents-know` from the base branch, in a worktree of Core's own; the owner's checkout, index and branch are not touched. With GitHub and an `origin` the branch is pushed and a pull request opened. In a folder that is not a git repository the files are written directly.
+- A relative `core.hooksPath` whose folder git does not track is not in Core's own worktree: those hooks do not run for this commit.
+- When the pushed branch is gone from `origin` (its pull request was merged or closed), the next line starts from the base branch again.
 - After -32012 the entry is `branch`: `teach.add` for it again pushes and opens the pull request. A line that is already in the files of the base branch is not proposed.
 - Messages of Claude Code conversations are judged by `claude`, those of Codex by `codex`. Only conversations and repositories on Core's computer; `notes` names what was not looked at.
 - Errors: -32005 the base branch moved, the commit was refused (with the words of the repository's hook) or an add for this project is running; -32012 GitHub not reachable (the commit stays on the local branch); -32602 a line that is empty, longer than 200 characters or more than one line.
@@ -383,6 +385,7 @@ AttachedFile  {name, path, bytes, kind}        kind: image, text, other
 - `sessions.attach` copies them for a running agent. Type `type` into its terminal: one paste of the quoted paths, without Return.
 - Copies are in `.switchyard/attachments/` of the agent's folder, which git does not see.
 - At most 20 files for one message, 25 MB a file, 200 MB for one agent.
+- Names that differ only in case or in Unicode form count as the same: the later gets "-2".
 - The files are read while the call runs, so the app may remove its own at once. A retry of a failed start uses Core's own copy of them. Codex: a comma in a picture's name becomes `_`.
 - Errors: -32602 with `data` `{path, reason}` (not a file, a link out of its folder, too large, too many); -32005 the session is over or has no folder yet, or the Runner of its host is too old ("Update Switchyard on HOST": ask the owner whether to start without the files); -32012 its computer is not connected. A start whose copy fails runs no agent and leaves no copies.
 

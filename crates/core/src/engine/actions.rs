@@ -211,7 +211,7 @@ impl Engine {
             let now = read
                 .as_ref()
                 .map_or(item.updated_at, |read| read.updated_at);
-            self.note_asked(&item.id, now);
+            self.note_asked(&item.id, now, read.is_ok());
         }
         // Other apps show the item too.
         self.publish_unseen();

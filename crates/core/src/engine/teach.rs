@@ -17,6 +17,7 @@ use switchyard_proto::{
     LOCAL_HOST,
 };
 use switchyard_search::OwnerMessage;
+use switchyard_workspace::branch::OwnBranch;
 use switchyard_workspace::git::Git;
 
 const BRANCH: &str = "switchyard/agents-know";
@@ -42,16 +43,73 @@ pub(super) struct Teach {
     file: PathBuf,
     projects: Mutex<BTreeMap<String, Kept>>,
     looking: Mutex<HashSet<String>>,
+    fetching: Mutex<HashSet<String>>,
     adding: Mutex<HashSet<String>>,
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
-#[serde(default)]
+#[serde(from = "Stored", into = "Stored")]
 struct Kept {
     looked_at: Option<DateTime<Utc>>,
     problem: Option<String>,
     notes: Vec<String>,
     entries: Vec<TeachEntry>,
+    /// Entries of a later version: kept as they are.
+    unread: Vec<Value>,
+    /// Which tool's conversations an entry came from, by its id.
+    tools: BTreeMap<String, AgentKind>,
+    /// The tip of the branch when it was last pushed.
+    published: Option<String>,
+}
+
+/// `Kept` as it stands in the file.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Stored {
+    looked_at: Option<DateTime<Utc>>,
+    problem: Option<String>,
+    notes: Vec<String>,
+    entries: Vec<Value>,
+    tools: BTreeMap<String, AgentKind>,
+    published: Option<String>,
+}
+
+impl From<Stored> for Kept {
+    fn from(stored: Stored) -> Self {
+        let (mut entries, mut unread) = (Vec::new(), Vec::new());
+        for value in stored.entries {
+            match TeachEntry::deserialize(&value) {
+                Ok(entry) => entries.push(entry),
+                Err(_) => unread.push(value),
+            }
+        }
+        Self {
+            looked_at: stored.looked_at,
+            problem: stored.problem,
+            notes: stored.notes,
+            entries,
+            unread,
+            tools: stored.tools,
+            published: stored.published,
+        }
+    }
+}
+
+impl From<Kept> for Stored {
+    fn from(kept: Kept) -> Self {
+        let known = kept
+            .entries
+            .iter()
+            .filter_map(|e| serde_json::to_value(e).ok());
+        Self {
+            looked_at: kept.looked_at,
+            problem: kept.problem,
+            notes: kept.notes,
+            entries: known.chain(kept.unread).collect(),
+            tools: kept.tools,
+            published: kept.published,
+        }
+    }
 }
 
 impl Teach {
@@ -68,6 +126,7 @@ impl Teach {
             file,
             projects: Mutex::new(projects),
             looking: Mutex::default(),
+            fetching: Mutex::default(),
             adding: Mutex::default(),
         }
     }
@@ -83,13 +142,26 @@ impl Teach {
         let new = self.file.with_extension("json.new");
         let written = serde_json::to_vec(&*projects)
             .map_err(std::io::Error::from)
-            .and_then(|bytes| std::fs::write(&new, bytes))
+            .and_then(|bytes| write_private(&new, &bytes))
             .and_then(|()| std::fs::rename(&new, &self.file));
         if let Err(e) = written {
             tracing::warn!("what agents should know is not kept: {e}");
         }
         done
     }
+}
+
+/// A new file that only the owner reads.
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(path);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?
+        .write_all(bytes)
 }
 
 struct Adding<'a> {
@@ -250,6 +322,15 @@ struct Committed {
     base: Option<String>,
 }
 
+/// What the branch is known to hold, for a commit to it.
+#[derive(Default)]
+struct Earlier {
+    /// Its tip when it was last pushed.
+    published: Option<String>,
+    /// Lines that are committed and were never pushed.
+    unpushed: Vec<String>,
+}
+
 /// Writes the line: on the branch of a repository, or into a plain folder. Blocks.
 fn commit(
     git: &Git,
@@ -257,6 +338,7 @@ fn commit(
     scratch: &Path,
     line: &str,
     retried: bool,
+    earlier: Earlier,
 ) -> Result<Committed, String> {
     if !git.is_repository(project) {
         let written = files::write(project, line).map_err(|e| e.to_string())?;
@@ -272,11 +354,26 @@ fn commit(
     }
     git.fetch_origin(project);
     let base = git.base_of(project).ok_or("the repository has no commit")?;
-    let written = git
-        .commit_on_branch(project, scratch, BRANCH, &base.rev, COMMIT, |dir| {
-            files::write(dir, line)
-        })
-        .map_err(|e| e.to_string())?;
+    let mut new_line = Vec::new();
+    let branch = OwnBranch {
+        name: BRANCH,
+        published: earlier.published.as_deref(),
+    };
+    git.commit_on_branch(project, scratch, branch, &base.rev, COMMIT, |dir, anew| {
+        let mut all = Vec::new();
+        for carried in earlier.unpushed.iter().filter(|_| anew) {
+            all.extend(files::write(dir, carried)?);
+        }
+        new_line = files::write(dir, line)?;
+        all.extend(new_line.iter().cloned());
+        all.sort();
+        all.dedup();
+        Ok(all)
+    })
+    .map_err(|e| e.to_string())?;
+    // `CLAUDE.md` first, as the files are written.
+    let mut written = new_line;
+    written.sort_by_key(|file| file != files::CLAUDE);
     // A push that failed is made again, although the line is committed already.
     let there = written.is_empty() && !retried;
     Ok(Committed {
@@ -301,7 +398,10 @@ pub(super) async fn weekly_loop(engine: Arc<Engine>) {
         }
         let sessions = engine.store.list_sessions().unwrap_or_default();
         for project in due(&sessions, engine.now(), |p| engine.teach.kept(p).looked_at) {
-            engine.start_look(&project);
+            // One after another.
+            if let Some(look) = engine.start_look(&project) {
+                let _ = look.await;
+            }
         }
     }
 }
@@ -333,6 +433,22 @@ impl Engine {
         Git::new(env)
     }
 
+    /// What a stopped Core left of its own worktrees: only those in its data folder.
+    pub(super) fn teach_leftovers(&self) {
+        let Ok(entries) = std::fs::read_dir(&self.teach.dir) else {
+            return;
+        };
+        let git = self.teach_git();
+        for entry in entries.flatten() {
+            let ours = entry.file_name().to_string_lossy().starts_with("wt-");
+            if ours {
+                if let Err(e) = git.remove_leftover_worktree(&entry.path()) {
+                    tracing::warn!("a worktree of Switchyard's own stays: {e}");
+                }
+            }
+        }
+    }
+
     fn view(&self, project: &str) -> TeachView {
         let kept = self.teach.kept(project);
         let state = if self.teach.looking.lock().unwrap().contains(project) {
@@ -362,7 +478,8 @@ impl Engine {
         });
     }
 
-    fn start_look(&self, project: &str) {
+    /// Starts a look unless one runs; what is returned ends with it.
+    fn start_look(&self, project: &str) -> Option<tokio::task::JoinHandle<()>> {
         if !self
             .teach
             .looking
@@ -370,12 +487,12 @@ impl Engine {
             .unwrap()
             .insert(project.to_string())
         {
-            return;
+            return None;
         }
         self.tell_teach(project);
         let engine = self.arc();
         let project = project.to_string();
-        tokio::spawn(async move {
+        Some(tokio::spawn(async move {
             let working = engine.clone();
             let at = project.clone();
             let looked = tokio::task::spawn_blocking(move || working.look(&at)).await;
@@ -384,7 +501,7 @@ impl Engine {
                 tracing::warn!("a look for what agents should know failed: {e}");
             }
             engine.tell_teach(&project);
-        });
+        }))
     }
 
     /// One look over the owner's messages of the last days. Blocks.
@@ -434,24 +551,29 @@ impl Engine {
                 return;
             }
         };
-        let mut known = file_lines(&git, folder);
-        let before = self.teach.kept(project).entries;
-        known.extend(
-            before
-                .iter()
-                .filter(|e| e.state != TeachEntryState::Open)
-                .map(|e| e.line.clone()),
-        );
+        let in_files = file_lines(&git, folder);
+        let before = self.teach.kept(project);
+        let answered = || {
+            let entries = before.entries.iter();
+            entries.filter(|e| e.state != TeachEntryState::Open)
+        };
+        let mut known = in_files.clone();
+        known.extend(answered().map(|e| e.line.clone()));
         let (mut found, mut problems, mut judged) = (Vec::new(), Vec::new(), 0);
         for agent in [AgentKind::Claude, AgentKind::Codex] {
             let candidates = candidates(&messages, agent);
             if candidates.ids.len() < 2 {
                 continue;
             }
-            match self.judge_corrections(agent, &candidates, &known) {
+            // A line that came from the other tool's conversations is not sent to this one.
+            let mut told = in_files.clone();
+            let own = answered().filter(|e| before.tools.get(&e.id) == Some(&agent));
+            told.extend(own.map(|e| e.line.clone()));
+            match self.judge_corrections(agent, &candidates, &told) {
                 Ok(groups) => {
                     judged += 1;
-                    found.extend(groups.into_iter().filter_map(|g| kept_of(g, &candidates)));
+                    let kept = groups.into_iter().filter_map(|g| kept_of(g, &candidates));
+                    found.extend(kept.map(|entry| (agent, entry)));
                 }
                 Err(problem) => problems.push(one_line(&problem, LINE)),
             }
@@ -473,23 +595,25 @@ impl Engine {
             if problem.is_some() {
                 return;
             }
-            let (open, mut entries): (Vec<_>, Vec<_>) = kept
-                .entries
-                .drain(..)
-                .partition(|e| e.state == TeachEntryState::Open);
-            for mut entry in found {
-                let there = known
-                    .iter()
-                    .any(|l| files::key(l) == files::key(&entry.line));
-                if there || entries.iter().any(|e| same(e, &entry)) {
+            // A proposal stays until the owner answers it, or the files say it already.
+            let is_known = |line: &str| known.iter().any(|l| files::key(l) == files::key(line));
+            kept.entries
+                .retain(|e| e.state != TeachEntryState::Open || !is_known(&e.line));
+            for (agent, entry) in found {
+                if is_known(&entry.line) {
                     continue;
                 }
-                if let Some(old) = open.iter().find(|e| same(e, &entry)) {
-                    entry.id = old.id.clone();
+                match kept.entries.iter_mut().find(|e| same(e, &entry)) {
+                    Some(old) if old.state == TeachEntryState::Open => {
+                        old.conversations = entry.conversations;
+                    }
+                    Some(_) => {}
+                    None => {
+                        kept.tools.insert(entry.id.clone(), agent);
+                        kept.entries.push(entry);
+                    }
                 }
-                entries.push(entry);
             }
-            kept.entries = entries;
         });
     }
 
@@ -514,6 +638,68 @@ impl Engine {
         };
         let judged: Judged = self.teach.headless.run(&run, LIMIT)?;
         Ok(judged.groups)
+    }
+
+    /// Entries that a stopped Core left in `adding`: committed, or not.
+    fn recover_adding(&self, project: &str) {
+        if self.teach.adding.lock().unwrap().contains(project) {
+            return;
+        }
+        let entries = self.teach.kept(project).entries;
+        let left: Vec<TeachEntry> = entries
+            .into_iter()
+            .filter(|e| e.state == TeachEntryState::Adding)
+            .collect();
+        if left.is_empty() {
+            return;
+        }
+        let git = self.teach_git();
+        let folder = Path::new(project);
+        let repository = git.is_repository(folder);
+        for entry in left {
+            let there = [files::CLAUDE, files::AGENTS].iter().any(|file| {
+                let text = match repository {
+                    true => git.file_at(folder, BRANCH, file),
+                    false => std::fs::read_to_string(folder.join(file)).ok(),
+                };
+                text.is_some_and(|text| files::has(&text, &entry.line))
+            });
+            self.set_entry(project, &entry.id, |e| {
+                e.state = match (there, repository) {
+                    (false, _) => TeachEntryState::Open,
+                    (true, true) => TeachEntryState::Branch,
+                    (true, false) => TeachEntryState::Merged,
+                };
+                e.branch = (there && repository).then(|| BRANCH.to_string());
+            });
+        }
+    }
+
+    /// Fetches, and looks again for lines that arrived: merged on another computer.
+    fn fetch_merged(&self, project: &str) {
+        let waits = self.teach.kept(project).entries.iter().any(|e| {
+            matches!(
+                e.state,
+                TeachEntryState::Branch | TeachEntryState::PullRequest
+            )
+        });
+        if !waits
+            || !self
+                .teach
+                .fetching
+                .lock()
+                .unwrap()
+                .insert(project.to_string())
+        {
+            return;
+        }
+        let engine = self.arc();
+        let project = project.to_string();
+        tokio::task::spawn_blocking(move || {
+            engine.teach_git().fetch_origin(Path::new(&project));
+            engine.note_merged(&project);
+            engine.teach.fetching.lock().unwrap().remove(&project);
+        });
     }
 
     /// Entries whose line has arrived in the base branch.
@@ -562,9 +748,13 @@ impl Engine {
     pub(super) async fn teach_list(&self, project: String) -> ApiResult {
         let engine = self.arc();
         let at = project.clone();
-        tokio::task::spawn_blocking(move || engine.note_merged(&at))
-            .await
-            .map_err(internal)?;
+        tokio::task::spawn_blocking(move || {
+            engine.recover_adding(&at);
+            engine.note_merged(&at);
+        })
+        .await
+        .map_err(internal)?;
+        self.fetch_merged(&project);
         let old = |at: DateTime<Utc>| self.now() - at > chrono::Duration::days(1);
         if self.teach.kept(&project).looked_at.is_none_or(old) {
             self.start_look(&project);
@@ -641,12 +831,23 @@ impl Engine {
         let folder = PathBuf::from(&project);
         let scratch = self.teach.dir.join(format!("wt-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&self.teach.dir).map_err(internal)?;
+        let kept = self.teach.kept(&project);
+        let earlier = Earlier {
+            published: kept.published,
+            unpushed: kept
+                .entries
+                .iter()
+                .filter(|e| e.state == TeachEntryState::Branch && e.id != p.id)
+                .map(|e| e.line.clone())
+                .collect(),
+        };
         let (working, at, written) = (git.clone(), folder.clone(), line.clone());
-        let committed =
-            tokio::task::spawn_blocking(move || commit(&working, &at, &scratch, &written, retried))
-                .await
-                .map_err(internal)
-                .and_then(|done| done.map_err(conflict));
+        let committed = tokio::task::spawn_blocking(move || {
+            commit(&working, &at, &scratch, &written, retried, earlier)
+        })
+        .await
+        .map_err(internal)
+        .and_then(|done| done.map_err(conflict));
         let committed = match committed {
             Ok(committed) => committed,
             Err(e) => {
@@ -696,11 +897,17 @@ impl Engine {
                 ),
             )
         };
+        let pushed = git.clone();
         let (git, at) = (git.clone(), folder.to_path_buf());
         tokio::task::spawn_blocking(move || git.push(&at, BRANCH))
             .await
             .map_err(internal)?
             .map_err(|e| unreachable(format!("it could not be pushed: {e}")))?;
+        if let Some(tip) = pushed.branch_tip(folder, BRANCH) {
+            let project = folder.to_string_lossy();
+            self.teach
+                .change(&project, |kept| kept.published = Some(tip));
+        }
         let found = github.find(&repo, BRANCH, Utc::now()).await;
         let found: Option<PullRef> =
             found.map_err(|e| unreachable(format!("GitHub was not reached: {e}")))?;

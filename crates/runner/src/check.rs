@@ -85,6 +85,33 @@ fn version_in(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+/// Whether this Codex has the setting `tools.update_plan` (from 0.152). One whose version
+/// cannot be told counts as one without.
+pub(crate) fn codex_knows_plan_tool(
+    chosen: Option<&Path>,
+    programs: &ProgramFinder,
+    home: &Path,
+    limit: Duration,
+) -> bool {
+    let Some(path) = chosen
+        .map(Path::to_path_buf)
+        .or_else(|| programs.find("codex"))
+    else {
+        return false;
+    };
+    let path_var = programs.path_for(&path);
+    let home = home.to_string_lossy();
+    let env = [("PATH", path_var.as_str()), ("HOME", &home)];
+    run_limited_in(&path, &["--version"], &env, limit)
+        .filter(|f| f.status.success())
+        .and_then(|f| version_in(&f.stdout))
+        .is_some_and(|version| {
+            let mut parts = version.split(['.', '-']).map(|p| p.parse::<u32>().ok());
+            matches!((parts.next(), parts.next()),
+                     (Some(Some(major)), Some(Some(minor))) if (major, minor) >= (0, 152))
+        })
+}
+
 fn claude_logged_in(output: &str) -> Option<bool> {
     serde_json::from_str::<serde_json::Value>(output.trim())
         .ok()?
