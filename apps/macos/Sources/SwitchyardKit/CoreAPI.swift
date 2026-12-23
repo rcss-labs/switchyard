@@ -134,6 +134,15 @@ extension CoreClient {
     }
     public func continueSession(_ id: String) async throws -> Session { try await call("sessions.continue", params: idParams(id)) }
 
+    public func listProjects() async throws -> [Project] { try await lossyList("projects.list") }
+    public func setProjectColor(_ path: String, _ color: ProjectColor?) async throws -> [Project] {
+        var p: [String: JSONValue] = ["path": .string(path)]
+        if let color { p["color"] = .string(color.rawValue) }
+        return try await call("projects.set_color", params: .object(p))
+    }
+    public func pinSession(_ id: String, _ pinned: Bool) async throws -> Session {
+        try await call("sessions.pin", params: idParams(id, ["pinned": .bool(pinned)]))
+    }
     public func listSessions() async throws -> [Session] { try await lossyList("sessions.list") }
     public func getSession(_ id: String) async throws -> Session { try await call("sessions.get", params: idParams(id)) }
     public func createSession(_ request: CreateSession) async throws -> Session {

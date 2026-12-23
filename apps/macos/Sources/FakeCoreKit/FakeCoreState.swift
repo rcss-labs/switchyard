@@ -47,6 +47,9 @@ public final class FakeCoreState: @unchecked Sendable {
     var failingAnswers: Set<String> = []
     /// false: `sessions.workers` answers "method not found", as an older Core does.
     public var workersEnabled = true
+    /// false: pins and project colours answer "method not found", as an older Core does.
+    public var projectsEnabled = true
+    private var projectColors: [String: ProjectColor] = [:]
     /// The times of the made-up workers count from here, so that an answer asked again is the same.
     private let workersEpoch = Date()
     /// Agents whose process is still alive: `sessions.remove` keeps them.
@@ -307,6 +310,22 @@ public final class FakeCoreState: @unchecked Sendable {
         case "sessions.answer":
             guard answersEnabled else { throw RPCFailure(-32601, "unknown method sessions.answer") }
             return try answer(try str("id"), params: params)
+        case "sessions.pin":
+            guard projectsEnabled else { throw RPCFailure(-32601, "unknown method sessions.pin") }
+            guard case .bool(let pinned)? = params["pinned"] else { throw RPCFailure(-32602, "missing pinned") }
+            return try enc(try mutate(try str("id")) { $0.pinned = pinned })
+        case "projects.list", "projects.set_color":
+            guard projectsEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
+            if method == "projects.set_color" {
+                let path = try str("path")
+                let color = try params["color"]?.stringValue.map { word in
+                    guard let color = ProjectColor(rawValue: word) else { throw RPCFailure(-32602, "no such colour") }
+                    return color
+                }
+                lock.withLock { projectColors[path] = color }
+                emit?(.projectsChanged)
+            }
+            return try enc(lock.withLock { projectColors.map { Project(path: $0.key, color: $0.value) } })
         case "sessions.list": return try enc(lock.withLock { sessions })
         case "sessions.get": return try enc(try find(try str("id")))
         case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)
@@ -315,7 +334,7 @@ public final class FakeCoreState: @unchecked Sendable {
             return try enc(try mutate(try str("id")) { $0.failureReason = nil; $0.state = .running })
         case "sessions.finish":
             let id = try str("id")
-            let s = try mutate(id) { $0.state = $0.workspaceKind == .scratch ? .done : .review; if $0.state == .review { $0.prUrl = "https://github.com/acme/infra/pull/999" } }
+            let s = try mutate(id) { $0.pinned = false; $0.state = $0.workspaceKind == .scratch ? .done : .review; if $0.state == .review { $0.prUrl = "https://github.com/acme/infra/pull/999" } }
             return try enc(FinishResult(session: s, warnings: s.workspaceKind == .scratch ? [] : ["Comment-back skipped: no source linked."]))
         case "sessions.graduate":
             let dest = params["destination"]?.stringValue ?? "~/IdeaProjects/graduated"
@@ -325,7 +344,7 @@ public final class FakeCoreState: @unchecked Sendable {
             let s = try find(id)
             guard s.workspaceKind == .scratch else { throw RPCFailure(CoreError.conflictCode, "only scratch agents can be discarded") }
             // Like Core: the agent ends and stays on the list as done until it is removed.
-            _ = try mutate(id) { $0.state = .done; $0.waitingReason = nil; $0.endedAt = Date() }
+            _ = try mutate(id) { $0.pinned = false; $0.state = .done; $0.waitingReason = nil; $0.endedAt = Date() }
             return [:]
         case "sessions.remove":
             guard removeEnabled else { throw RPCFailure(-32601, "unknown method sessions.remove") }

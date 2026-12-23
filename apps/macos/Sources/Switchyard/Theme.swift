@@ -161,3 +161,8 @@ func costText(_ usage: UsageSummary) -> String {
         ? "\(formatCost(usage.total.estimatedCostUsd)) + cost unknown for \(names)"
         : "cost unknown for \(names)"
 }
+
+extension Session {
+    /// The dot that says its state: orange asks, teal only finished.
+    var dotColor: Color { state == .waitingOnMe ? AskPalette.of(self).accent : state.color }
+}

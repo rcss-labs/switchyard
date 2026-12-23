@@ -142,6 +142,28 @@ import FakeCoreKit
         }
     }
 
+    /// The Questions screen, with real keys: a letter answers the open question and a held one never the next.
+    @Test func onTheQuestionsScreenALetterAnswersAndAHeldKeyDoesNot() async throws {
+        try await withTerminal { shown in
+            shown.server.state.ask("s1", permission, then: [message])
+            #expect(await waitUntil { shown.store.session("s1")?.question?.id == "p1" })
+            shown.store.route = .questions
+            try await shown.settle()
+            func press(_ letter: String, repeated: Bool = false) async throws {
+                try await shown.send(try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                   windowNumber: shown.window.windowNumber, context: nil, characters: letter,
+                                                                   charactersIgnoringModifiers: letter, isARepeat: repeated, keyCode: letter == "y" ? 16 : 45)))
+            }
+            try await press("y")
+            #expect(await waitUntil { shown.store.session("s1")?.question?.id == "m1" }, "\(shown.server.state.answers)")
+            try await shown.settle()
+            try await press("y", repeated: true)
+            #expect(shown.server.state.answers.map(\.question) == ["p1"])
+            try await press("n")
+            #expect(await waitUntil { shown.server.state.answers.map(\.question) == ["p1", "m1"] })
+        }
+    }
+
     @Test func commandReturnSendsWhatIsInTheFieldIntoTheTerminal() async throws {
         try await withTerminal { shown in
             try await shown.open(message)
@@ -317,6 +339,24 @@ import FakeCoreKit
             try commandReturn(repeated: false)
             #expect(await waitUntil { shown.server.state.answers.count == 2 })
             #expect(shown.server.state.answers.last?.question == "p2")
+        }
+    }
+
+    @Test func cmdKIsNotTheTerminalsAndEscapeGivesTheKeyboardBack() async throws {
+        try await withTerminal { shown in
+            shown.window.makeFirstResponder(shown.terminal)
+            let commandK = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: shown.window.windowNumber, context: nil, characters: "k",
+                                                        charactersIgnoringModifiers: "k", isARepeat: false, keyCode: 40))
+            // Left to the menu, whose entry opens the field.
+            #expect(!shown.window.performKeyEquivalent(with: commandK))
+            shown.store.jumpShown = true
+            try await shown.settle()
+            #expect((shown.window.firstResponder as? NSTextView)?.isFieldEditor == true)
+            try await shown.key("z", code: 6)
+            #expect((shown.window.firstResponder as? NSTextView)?.string == "z")
+            try await shown.key("\u{1b}", code: 53)
+            #expect(!shown.store.jumpShown && shown.window.firstResponder === shown.terminal)
         }
     }
 

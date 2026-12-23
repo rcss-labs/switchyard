@@ -287,6 +287,8 @@ struct NewAgentSheet: View {
     @State private var agent = AgentKind.claude
     @State private var host = localHostName
     @State private var prompt = ""
+    /// A task typed into the Cmd-K field.
+    private func takeTask() { if !store.newAgentTask.isEmpty { prompt = store.newAgentTask; store.newAgentTask = "" } }
     @State private var remoteControl: Bool?
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
@@ -302,7 +304,7 @@ struct NewAgentSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("New agent").font(.title3.weight(.semibold))
+            Text("New agent").font(.title3.weight(.semibold)).onAppear(perform: takeTask)
             VStack(alignment: .leading, spacing: 4) {
                 Text("What should it do?").font(.headline)
                 TextEditor(text: $prompt).font(.body).scrollContentBackground(.hidden).padding(6).frame(height: 66)

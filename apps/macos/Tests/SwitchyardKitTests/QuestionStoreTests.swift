@@ -27,6 +27,7 @@ extension AppStore {
         let server: FakeCoreServer
         let store: AppStore
         let terminals: [String: RecordingTerminal]
+        let notifier: RecordingNotifier
         var core: FakeCoreState { server.state }
         func terminal(_ id: String) -> RecordingTerminal { terminals[id]! }
         func question(_ id: String) -> Question? { store.session(id)?.question }
@@ -40,12 +41,13 @@ extension AppStore {
         let server = FakeCoreServer(socketPath: tempSocketPath())
         server.state.answersEnabled = !older
         try server.start(); defer { server.stop() }
-        let store = makeStore(server: server, policy: policy)
+        let notifier = RecordingNotifier()
+        let store = makeStore(server: server, notifier: notifier, policy: policy)
         let terminals = Dictionary(uniqueKeysWithValues: ["s1", "s2", "s3"].map { ($0, RecordingTerminal()) })
         store.questions.terminal = { terminals[$0] }
         store.start(); defer { store.stop() }
         #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
-        try await body(Setup(server: server, store: store, terminals: terminals))
+        try await body(Setup(server: server, store: store, terminals: terminals, notifier: notifier))
     }
 
     private let permission = Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "Lists files", detail: "ls", yesNo: true)
@@ -54,6 +56,112 @@ extension AppStore {
     private func open(_ t: Setup, _ id: String) {
         t.store.open(agent: id)
         t.store.toggleQuestion()
+    }
+
+    @Test func theScreenListsTheOldestFirstAndSkippingSendsNothing() async throws {
+        try await setup { t in
+            var old = permission; old.askedAt = Date(timeIntervalSinceNow: -600)
+            var young = message; young.askedAt = Date(timeIntervalSinceNow: -60)
+            t.core.ask("s3", young)
+            t.core.ask("s2", old)
+            t.core.finishTurn("s1", saying: "Done.")
+            #expect(await waitUntil { t.store.openQuestions.map(\.session.id) == ["s2", "s3"] })
+            #expect(t.store.finishedTurns.map(\.session.id) == ["s1"])
+            t.store.skipQuestion()
+            #expect(t.store.openQuestions.map(\.session.id) == ["s3", "s2"] && t.store.activeQuestion?.session.id == "s3")
+            #expect(t.answers.isEmpty)
+        }
+    }
+
+    /// A key held down, or one that was already down when the next question came up, answers nothing.
+    @Test func aKeyAnswersOnlyTheQuestionThatWasDrawnWhenItWentDown() async throws {
+        try await setup { t in
+            var second = message; second.askedAt = Date()
+            t.core.ask("s2", permission)
+            t.core.ask("s3", second)
+            #expect(await waitUntil { t.store.openQuestions.count == 2 })
+            let first = try #require(t.store.activeQuestion)
+            #expect(t.store.pressQuestionKey(.yes, began: 10) == nil, "not drawn yet")
+            t.store.questionDrawn(first.id, at: 100)
+            #expect(t.store.pressQuestionKey(.yes, began: 99) == nil)
+            await t.store.pressQuestionKey(.yes, began: 101)?.value
+            #expect(t.answers.map(\.question) == ["p1"])
+            #expect(await waitUntil { t.store.openQuestions.map(\.session.id) == ["s3"] })
+            t.store.questionDrawn(try #require(t.store.activeQuestion).id, at: 200)
+            #expect(t.store.pressQuestionKey(.yes, began: 201, isRepeat: true) == nil)
+            #expect(t.store.pressQuestionKey(.yes, began: 200.2) == nil, "half a second, as in the dropdown")
+            await t.store.pressQuestionKey(.no, began: 201)?.value
+            #expect(t.answers.map(\.question) == ["p1", "m1"])
+        }
+    }
+
+    /// The terminal runs here but is not on screen: Codex's key is typed into it all the same.
+    @Test func anAnswerIsTypedIntoATerminalThatIsNotShown() async throws {
+        try await setup { t in
+            var codex = permission; codex.dialog = "Would you like to run"; codex.dialogCommand = "ls"
+            t.core.ask("s2", codex)
+            t.terminal("s2").screen = "Would you like to run the following command?\n$ ls\nesc to cancel"
+            #expect(await t.shows("s2", "p1"))
+            t.store.route = .questions
+            await t.store.answer(.yes(auto: false), session: "s2")
+            #expect(t.terminal("s2").typed == [.key(.y)])
+        }
+    }
+
+    /// The agent asks and Core says so.
+    private func notify(_ t: Setup, _ id: String, _ question: Question) async -> AskNotice? {
+        let before = t.notifier.asked.count
+        t.core.ask(id, question)
+        t.server.broadcast(.notice(kind: .waitingOnYou, title: "n", body: "b", sessionId: id, questionId: question.id))
+        #expect(await waitUntil { t.notifier.asked.count > before })
+        return t.notifier.asked.last
+    }
+
+    @Test func aNotificationOffersTheAnswersOfItsQuestion() async throws {
+        try await setup { t in
+            let permit = try #require(await notify(t, "s1", permission))
+            #expect(permit.choices.map(\.title) == ["Yes", "No"] && permit.reply && permit.stays && !permit.open)
+            #expect(permit.body == "Wants to run a command: ls")
+            let four = ChoiceQuestion(question: "Which?", header: "", options: ["a", "b", "c", "d"].map { .init(label: $0) })
+            let choice = try #require(await notify(t, "s2", Question(id: "c4", kind: .choice, title: "Which?", text: "Which?", questions: [four])))
+            #expect(choice.choices.map(\.title) == ["a", "b"] && choice.open && choice.answer(reply: "e") == .choices(["Which?": "e"]))
+            t.terminal("s3").canType = false
+            let away = try #require(await notify(t, "s3", message))
+            #expect(away.choices.isEmpty && !away.reply && away.open)
+        }
+    }
+
+    @Test func anAnswerFromANotificationGoesOnlyToTheQuestionItShowed() async throws {
+        try await setup { t in
+            let first = try #require(await notify(t, "s1", permission))
+            await t.store.answerFromNotice(first, .button(0))
+            #expect(t.answers.map(\.question) == ["p1"] && t.notifier.told.isEmpty)
+            let old = try #require(await notify(t, "s2", message))
+            var new = message; new.id = "m2"
+            t.core.ask("s2", new)
+            #expect(await t.shows("s2", "m2"))
+            #expect(t.notifier.withdrawn.contains(old.id), "its question ended")
+            await t.store.answerFromNotice(old, .text("do it"))
+            #expect(t.answers.count == 1 && t.terminal("s2").typed.isEmpty)
+            #expect(t.notifier.told == ["That question is already answered."])
+        }
+    }
+
+    @Test func aClickOnAQuestionsNotificationOpensTheAgentWithItsDropdown() async throws {
+        try await setup { t in
+            _ = await notify(t, "s1", permission)
+            t.store.openFromNotice(kind: .waitingOnYou, sessionId: "s1")
+            #expect(t.store.onScreenAgent == "s1" && t.store.questionOpen)
+        }
+    }
+
+    @Test func aFailedAnswerFromANotificationSaysSo() async throws {
+        try await setup { t in
+            let notice = try #require(await notify(t, "s1", permission))
+            t.core.answerFailure = RPCFailure(-32603, "the Runner of this agent did not answer")
+            await t.store.answerFromNotice(notice, .button(1))
+            #expect(t.notifier.told == ["The answer was not sent: the Runner of this agent did not answer"])
+        }
     }
 
     @Test func theDropdownAndThePanelAreNeverOpenTogether() async throws {

@@ -37,7 +37,7 @@ struct MenuBarView: View {
             HStack {
                 Text("Waiting for you").font(.headline)
                 Spacer()
-                CountBadge(count: store.waitingCount, highlighted: store.waitingCount > 0)
+                if store.waitingCount > 0 { CountBadge(count: store.waitingCount, highlighted: true) }
             }
             MenuBarUpdateRow()
             if case .disconnected = store.connection {
