@@ -40,6 +40,17 @@ pub(super) const WRITES: &[&str] = &[
     "exec_command",
 ];
 
+/// The tools that keep the list of steps: neither work on the task nor a try at it.
+const BOOKKEEPING: &[&str] = &[
+    "TaskCreate",
+    "TaskUpdate",
+    "TaskList",
+    "TaskGet",
+    "TodoWrite",
+    "update_plan",
+    "ToolSearch",
+];
+
 /// One error of one agent or subagent.
 struct Repeated {
     mark: String,
@@ -287,7 +298,10 @@ impl Engine {
                     self.look_at_folder(session);
                 }
             }
-            "PostToolUse" | "PostToolUseFailure" if !self.circles_quiet(id) => {
+            "PostToolUse" | "PostToolUseFailure"
+                if !BOOKKEEPING.iter().any(|t| event.payload["tool_name"] == *t)
+                    && !self.circles_quiet(id) =>
+            {
                 let failed = (event.event == "PostToolUseFailure")
                     .then(|| failure(&event.payload))
                     .flatten();

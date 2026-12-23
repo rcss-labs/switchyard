@@ -355,6 +355,7 @@ calls! {
         SessionsPin(PinParams) = "sessions.pin",
         ProjectsSetColor(ProjectColorParams) = "projects.set_color",
         SessionsBrief(IdParams) = "sessions.brief",
+        SessionsProgress(IdParams) = "sessions.progress",
         SessionsDiff(IdParams) = "sessions.diff",
         SessionsRules(IdParams) = "sessions.rules",
         SessionsWorkers(IdParams) = "sessions.workers",
@@ -381,6 +382,12 @@ calls! {
         InboxDigest(IdParams) = "inbox.digest",
         InboxOpen(IdParams) = "inbox.open",
         InboxAct(InboxAct) = "inbox.act",
+        InboxReady(switchyard_proto::InboxReady) = "inbox.ready",
+        TeachList(switchyard_proto::TeachProject) = "teach.list",
+        TeachLook(switchyard_proto::TeachProject) = "teach.look",
+        TeachAdd(switchyard_proto::TeachAdd) = "teach.add",
+        TeachRefuse(switchyard_proto::TeachRefuse) = "teach.refuse",
+        SessionsAttach(switchyard_proto::AttachFiles) = "sessions.attach",
         InboxPeople(InboxPeople) = "inbox.people",
         InboxDraftComment(IdParams) = "inbox.draft_comment",
         TemplatesSave(SaveTemplate) = "templates.save",
@@ -491,6 +498,7 @@ impl Call {
             | Call::SessionsAttachCommand(p)
             | Call::SessionsDiscard(p)
             | Call::SessionsBrief(p)
+            | Call::SessionsProgress(p)
             | Call::SessionsDiff(p)
             | Call::SessionsRules(p)
             | Call::SessionsWorkers(p)
@@ -510,6 +518,7 @@ impl Call {
             {
                 bad("id must be 1 to 256 characters")
             }
+            Call::InboxReady(r) if !id_ok(&r.id) => bad("id must be 1 to 256 characters"),
             Call::InboxAct(a) if !id_ok(&a.id) || !id_ok(&a.action) => {
                 bad("id and action must be 1 to 256 characters")
             }
@@ -857,6 +866,13 @@ mod tests {
             SEARCH_CONTINUE,
             SEARCH_STATUS,
             SEARCH_REBUILD,
+            SESSIONS_PROGRESS,
+            INBOX_READY,
+            TEACH_LIST,
+            TEACH_LOOK,
+            TEACH_ADD,
+            TEACH_REFUSE,
+            SESSIONS_ATTACH,
             SYSTEM_PING,
             EVENTS_SUBSCRIBE,
             SESSIONS_LIST,

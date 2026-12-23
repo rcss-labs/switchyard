@@ -859,3 +859,63 @@ async fn a_scratch_agent_on_a_host_becomes_a_project_there() {
         .await;
     assert_eq!(again["error"]["code"], error_code::CONFLICT, "{again}");
 }
+
+/// A file of the owner, on this computer.
+fn picked(rig: &Rig, name: &str, bytes: usize) -> String {
+    let path = rig.root.join(name);
+    let content: Vec<u8> = (0..bytes).map(|n| (n % 251) as u8).collect();
+    std::fs::write(&path, content).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+#[tokio::test]
+async fn a_file_reaches_a_host_in_parts() {
+    let (mut rig, host) = remote().await;
+    // More than a line of the link holds.
+    let file = picked(&rig, "big.bin", 3 * 1024 * 1024 + 17);
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "x", "attachments": [file]}))
+        .await;
+    assert_ne!(s["state"], "failed", "{s}");
+    let folder = std::path::Path::new(s["path"].as_str().unwrap());
+    assert!(folder.starts_with(host.home.canonicalize().unwrap()), "{s}");
+    let copy = folder.join(".switchyard/attachments/big.bin");
+    assert_eq!(std::fs::read(copy).unwrap(), std::fs::read(&file).unwrap());
+    let small = picked(&rig, "empty.txt", 0);
+    let done = rig
+        .ok(
+            "sessions.attach",
+            json!({"id": id_of(&s), "paths": [small]}),
+        )
+        .await;
+    assert_eq!(done["files"][0]["bytes"], 0);
+    assert!(std::path::Path::new(done["files"][0]["path"].as_str().unwrap()).exists());
+}
+
+#[tokio::test]
+async fn an_older_runner_is_said() {
+    let (mut rig, mut host) = remote().await;
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    let file = picked(&rig, "a.txt", 1);
+    host.stop_runner().await;
+    rig.wait_host("box", "disconnected").await;
+    let (code, _) = rig
+        .err("sessions.attach", json!({"id": id_of(&s), "paths": [file]}))
+        .await;
+    assert_eq!(code, error_code::CONNECTOR_UNREACHABLE);
+    old_runner(&host);
+    rig.wait_host("box", "needs_update").await;
+    for (method, params) in [
+        ("sessions.attach", json!({"id": id_of(&s), "paths": [file]})),
+        (
+            "sessions.create",
+            json!({"host": "box", "workspace": {"kind": "scratch"}, "attachments": [file]}),
+        ),
+    ] {
+        let (code, message) = rig.err(method, params).await;
+        assert_eq!(code, error_code::CONFLICT, "{method}: {message}");
+        assert!(message.contains("Update Switchyard on box"), "{message}");
+    }
+}

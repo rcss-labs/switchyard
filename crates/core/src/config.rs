@@ -49,6 +49,8 @@ pub struct CoreConfig {
     /// How long one check of a connector's login may take.
     pub connector_check_timeout: Duration,
     pub monitor_interval: Duration,
+    /// At most one `session_changed` for a change of progress in this time, for each session.
+    pub progress_interval: Duration,
     pub usage_interval: Duration,
     /// How often `machine.status` samples the computer; `None` turns sampling off (tests).
     pub machine_interval: Option<Duration>,
@@ -144,6 +146,7 @@ impl CoreConfig {
             secret_timeout: std::time::Duration::from_secs(20),
             connector_check_timeout: Duration::from_secs(20),
             monitor_interval: Duration::from_secs(2),
+            progress_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),
             machine_interval: Some(Duration::from_secs(10)),
             docker: DockerConfig::standard(),

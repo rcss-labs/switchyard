@@ -329,3 +329,18 @@ async fn a_codex_turn_that_a_limit_ended_is_found_in_its_log() {
     assert_eq!(s["state"], "waiting_on_me", "{s}");
     assert_eq!(s["limit_stop"]["window"], "five_hours");
 }
+
+/// A pasted file waits at the prompt: Switchyard's line and its Return would send it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_given_to_a_stopped_agent_keeps_switchyard_from_typing() {
+    let mut rig = rig().await;
+    switch_on(&mut rig).await;
+    let (id, mut app, _yard, _) = stopped(&mut rig).await;
+    let file = rig.root.join("note.txt");
+    std::fs::write(&file, "see this").unwrap();
+    rig.ok("sessions.attach", json!({"id": id, "paths": [file]}))
+        .await;
+    later(&rig, 10 * MINUTE);
+    assert_eq!(typed(&mut app).await, None);
+    assert!(rig.session(&id).await.get("limit_stop").is_some());
+}

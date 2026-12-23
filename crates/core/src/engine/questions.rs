@@ -427,6 +427,7 @@ impl Engine {
         self.show_circles_on(&mut session);
         self.count_collisions_on(&mut session);
         self.show_limit_stop_on(&mut session);
+        session.progress = self.progress_shown(&session);
         session
     }
 

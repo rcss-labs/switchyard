@@ -391,6 +391,7 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
             (_, true) => Some(false),
             _ => None,
         },
+        attachments: Vec::new(),
     };
     let result = ctx.call(
         method::SESSIONS_CREATE,

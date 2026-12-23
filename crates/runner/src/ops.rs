@@ -165,6 +165,12 @@ pub enum Op {
         session_id: String,
         id: String,
     },
+    /// Whether the owner's Codex configuration says something about the plan tool.
+    CodexNamesPlanTool {
+        cwd: String,
+        #[serde(default)]
+        codex_home: Option<String>,
+    },
     /// Writes the owner's AWS configuration and `profiles` after it to `path`. Answers the names
     /// that were left out because the owner has a profile of that name.
     WriteAwsConfig {
@@ -198,6 +204,23 @@ pub enum Op {
     },
     ReadFile {
         path: String,
+    },
+    /// The names in `.switchyard/attachments/` of a folder.
+    Attachments {
+        folder: String,
+    },
+    /// One part of a copy there.
+    PutAttachment {
+        folder: String,
+        name: String,
+        offset: u64,
+        /// Base64.
+        data: String,
+        last: bool,
+    },
+    RemoveAttachments {
+        folder: String,
+        names: Vec<String>,
     },
     IsDir {
         path: String,
@@ -532,6 +555,12 @@ impl LocalBackend {
             Op::FindCodexConversation { session_id, id } => {
                 json!(self.find_codex_conversation(&session_id, &id))
             }
+            Op::CodexNamesPlanTool { cwd, codex_home } => {
+                let home = codex_home
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.programs.codex_home(&self.home));
+                json!(crate::codex_config::names_plan_tool(&home, Path::new(&cwd)))
+            }
             Op::Usage {
                 sessions,
                 zone,
@@ -582,6 +611,21 @@ impl LocalBackend {
                 }
             }
             Op::IsDir { path } => json!(Path::new(&path).is_dir()),
+            Op::Attachments { folder } => json!(crate::attachments::list(&folder)?),
+            Op::PutAttachment {
+                folder,
+                name,
+                offset,
+                data,
+                last,
+            } => {
+                crate::attachments::put(&folder, &name, offset, &data, last)?;
+                json!({})
+            }
+            Op::RemoveAttachments { folder, names } => {
+                crate::attachments::remove(&folder, &names)?;
+                json!({})
+            }
             Op::Rules { agent, repo, cwd } => {
                 json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))
             }
@@ -811,6 +855,15 @@ impl Workspace {
         });
         done.await.map(|_| ())
     }
+    /// A Runner too old to say is taken as "yes": the owner's configuration is not overruled.
+    pub async fn codex_names_plan_tool(&self, cwd: &str, codex_home: Option<String>) -> bool {
+        self.typed(Op::CodexNamesPlanTool {
+            cwd: cwd.into(),
+            codex_home,
+        })
+        .await
+        .unwrap_or(true)
+    }
     pub async fn find_codex_conversation(
         &self,
         session_id: &str,
@@ -898,6 +951,38 @@ impl Workspace {
         self.typed::<Value>(Op::RemoveFile { path: path.into() })
             .await
             .map(|_| ())
+    }
+    pub async fn attachments(&self, folder: &str) -> OpResult<Vec<String>> {
+        self.typed(Op::Attachments {
+            folder: folder.into(),
+        })
+        .await
+    }
+    pub async fn put_attachment(
+        &self,
+        folder: &str,
+        name: &str,
+        offset: u64,
+        data: String,
+        last: bool,
+    ) -> OpResult<()> {
+        self.typed::<Value>(Op::PutAttachment {
+            folder: folder.into(),
+            name: name.into(),
+            offset,
+            data,
+            last,
+        })
+        .await
+        .map(|_| ())
+    }
+    pub async fn remove_attachments(&self, folder: &str, names: Vec<String>) -> OpResult<()> {
+        self.typed::<Value>(Op::RemoveAttachments {
+            folder: folder.into(),
+            names,
+        })
+        .await
+        .map(|_| ())
     }
     pub async fn is_dir(&self, path: &str) -> OpResult<bool> {
         self.typed(Op::IsDir { path: path.into() }).await

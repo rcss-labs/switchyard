@@ -400,6 +400,19 @@ impl Engine {
         }
     }
 
+    /// Something of the owner waits at the agent's prompt, unsent: a line that Switchyard types
+    /// would send it along.
+    pub(super) fn limits_owner_wrote(&self, id: &str) {
+        if !self.limits.state.lock().unwrap().stops.contains_key(id) {
+            return;
+        }
+        self.limits.change(|state| {
+            if let Some(stop) = state.stops.get_mut(id) {
+                stop.sent = true;
+            }
+        });
+    }
+
     fn stopped_for_limit(&self, session: &Session, at: DateTime<Utc>) {
         let hosts = self.limit_hosts();
         let now = self.now();

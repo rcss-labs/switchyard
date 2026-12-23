@@ -37,7 +37,11 @@ async fn claim_returns_what_launch_agent_built_and_only_once() {
             "search",
             "circles",
             "collisions",
-            "limits"
+            "limits",
+            "progress",
+            "ticket_check",
+            "teach",
+            "attachments"
         ])
     );
     let s = rig.scratch(json!({"first_prompt": "do it"})).await;

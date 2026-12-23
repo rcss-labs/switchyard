@@ -558,6 +558,9 @@ pub struct Session {
     pub ended_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub usage: TokenUsage,
+    /// How far the agent is. Core keeps it apart from the stored session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::progress::Progress>,
 }
 
 fn is_zero(n: &u32) -> bool {
@@ -914,6 +917,14 @@ pub struct Settings {
     pub continue_after_limit: bool,
     /// The New agent form starts with the tool that has more of its limit left.
     pub suggest_agent_by_limits: bool,
+    /// Agents that Switchyard starts or continues keep a list of their steps, unless the owner's
+    /// own setting of the tool says otherwise.
+    pub step_lists: bool,
+    /// An opened ticket is checked for what an agent would miss (`inbox.ready`). Off: nothing is
+    /// sent anywhere.
+    pub ticket_check: bool,
+    /// Look by itself, once a week, for what agents should know (`teach.*`).
+    pub teach_suggestions: bool,
 }
 
 impl Default for Settings {
@@ -939,6 +950,9 @@ impl Default for Settings {
             limit_notices: true,
             continue_after_limit: false,
             suggest_agent_by_limits: false,
+            step_lists: true,
+            ticket_check: true,
+            teach_suggestions: true,
         }
     }
 }

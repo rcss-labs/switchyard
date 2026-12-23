@@ -112,6 +112,10 @@ impl ProgramFinder {
         };
         let (owners, ours) = (count(&env), count(&added));
         for (name, value) in added {
+            // What the owner set about step lists stays.
+            if name == switchyard_proto::CLAUDE_STEP_LISTS_VARIABLE && env.contains_key(&name) {
+                continue;
+            }
             let place = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_"]
                 .iter()
                 .find_map(|kind| Some((*kind, name.strip_prefix(kind)?.parse::<usize>().ok()?)));
@@ -429,5 +433,16 @@ mod tests {
             "/usr/bin:/h/.local/bin:/h/bin:/n/bin"
         );
         assert_eq!(f.path_for(Path::new("/usr/bin/claude")), f.path());
+    }
+    #[test]
+    fn what_the_owner_set_about_step_lists_stays() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = switchyard_proto::CLAUDE_STEP_LISTS_VARIABLE;
+        let added = || Env::from([(name.to_string(), "1".to_string())]);
+        let set = finder(dir.path(), &format!("export {name}=0"))
+            .environment_for(Path::new("/n/bin/x"), added());
+        assert_eq!(set[name], "0");
+        let unset = finder(dir.path(), "").environment_for(Path::new("/n/bin/x"), added());
+        assert_eq!(unset[name], "1");
     }
 }

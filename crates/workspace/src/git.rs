@@ -119,7 +119,13 @@ impl Git {
     }
 
     /// Runs git; exit codes in `ok_codes` count as success besides 0.
-    fn output(&self, dir: &Path, args: &[&str], ok_codes: &[i32], limit: Duration) -> Result<Out> {
+    pub(crate) fn output(
+        &self,
+        dir: &Path,
+        args: &[&str],
+        ok_codes: &[i32],
+        limit: Duration,
+    ) -> Result<Out> {
         let mut cmd = self.command(dir);
         cmd.args(args);
         let out = run_bounded(cmd, MAX_OUTPUT, limit)?;
@@ -137,11 +143,11 @@ impl Git {
         })
     }
 
-    fn run(&self, dir: &Path, args: &[&str]) -> Result<String> {
+    pub(crate) fn run(&self, dir: &Path, args: &[&str]) -> Result<String> {
         Ok(self.output(dir, args, &[], QUICK)?.text())
     }
 
-    fn commit_of(&self, dir: &Path, name: &str) -> Option<String> {
+    pub(crate) fn commit_of(&self, dir: &Path, name: &str) -> Option<String> {
         let name = format!("{name}^{{commit}}");
         let args = [
             "rev-parse",
@@ -486,10 +492,10 @@ fn copy_dir(source: &Path, destination: &Path) -> std::io::Result<()> {
 
 // ---------------------------------------------------------------- processes
 
-struct Out {
-    code: i32,
+pub(crate) struct Out {
+    pub(crate) code: i32,
     stdout: Vec<u8>,
-    stderr: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
     /// The command was killed at the time limit: its result is unknown.
     timed_out: bool,
     /// Standard output hit the size cap: it is incomplete but non-empty.
@@ -497,7 +503,7 @@ struct Out {
 }
 
 impl Out {
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.stdout).trim_end().to_string()
     }
 }

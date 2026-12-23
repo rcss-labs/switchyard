@@ -94,6 +94,17 @@ pub struct About {
     pub gone: bool,
 }
 
+/// Something the owner wrote in a conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OwnerMessage {
+    pub agent: AgentKind,
+    /// Which conversation: its key in the index.
+    pub conversation: String,
+    pub folder: String,
+    pub at: DateTime<Utc>,
+    pub text: String,
+}
+
 pub struct Index {
     path: PathBuf,
     write: Mutex<Connection>,
@@ -774,6 +785,48 @@ impl Index {
             })?);
         }
         Ok(results)
+    }
+
+    /// What the owner wrote since `since` in conversations of these folders or below them, the
+    /// newest first. The first message of a conversation is its task and is not given.
+    pub fn owner_messages(
+        &self,
+        folders: &[String],
+        since: DateTime<Utc>,
+    ) -> Result<Vec<OwnerMessage>> {
+        let db = self.read();
+        let mut all = db.prepare(
+            "SELECT c.agent, c.key, c.folder, m.at, m.text FROM messages m
+             JOIN conversations c ON c.id = m.id >> ?1
+             WHERE m.id & 3 = 0 AND m.at >= ?2 AND m.id > (
+                 SELECT MIN(id) FROM messages
+                 WHERE id & 3 = 0 AND id BETWEEN c.id << ?1 AND ((c.id + 1) << ?1) - 1)
+             ORDER BY m.at DESC, m.id DESC",
+        )?;
+        let inside = |folder: &str| {
+            folders.iter().any(|asked| {
+                folder
+                    .strip_prefix(asked.as_str())
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+            })
+        };
+        let rows = all.query_map(params![MESSAGE_BITS, since.timestamp_millis()], |r| {
+            Ok(OwnerMessage {
+                agent: agent_of(&r.get::<_, String>(0)?),
+                conversation: r.get(1)?,
+                folder: r.get(2)?,
+                at: when(r.get(3)?),
+                text: r.get(4)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for message in rows {
+            let message = message?;
+            if inside(&message.folder) {
+                out.push(message);
+            }
+        }
+        Ok(out)
     }
 
     pub fn about(&self, key: &str) -> Result<Option<About>> {

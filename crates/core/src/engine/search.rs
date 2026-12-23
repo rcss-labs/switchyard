@@ -42,7 +42,7 @@ impl Searcher {
         }
     }
 
-    fn open(&self) -> Result<Arc<Index>, SearchError> {
+    pub(super) fn open(&self) -> Result<Arc<Index>, SearchError> {
         if let Some(index) = self.index.get() {
             return Ok(index.clone());
         }
@@ -131,7 +131,7 @@ impl Engine {
     }
 
     /// One look over the files. Blocks.
-    fn index_pass(&self) {
+    pub(super) fn index_pass(&self) {
         let _pass = self.search.pass.lock().unwrap_or_else(|e| e.into_inner());
         let generation = self.search.generation.load(Ordering::SeqCst);
         let index = match self.search.open() {
@@ -318,6 +318,7 @@ impl Engine {
             host: None,
             first_prompt: None,
             remote_control: None,
+            attachments: Vec::new(),
         };
         self.sessions_create_resuming(request, Some(about.conversation))
             .await

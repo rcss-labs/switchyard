@@ -212,3 +212,40 @@ async fn nothing_is_ever_sent_or_stopped() {
         assert_ne!(line["params"]["type"], "terminal_type", "{line}");
     }
 }
+
+/// Keeping the list of steps is neither work on the task nor a try at it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_calls_that_keep_the_step_list_do_not_count() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    for _ in 0..5 {
+        later(&rig, 4);
+        for tool in ["TaskUpdate", "TodoWrite"] {
+            let payload = json!({"tool_name": tool, "tool_input": {}, "error": "no such task"});
+            rig.event(&id, "PostToolUseFailure", payload).await;
+        }
+    }
+    later(&rig, 31);
+    for _ in 0..8 {
+        for tool in [
+            "TaskCreate",
+            "TaskUpdate",
+            "TaskList",
+            "TaskGet",
+            "TodoWrite",
+        ] {
+            calls(&mut rig, &id, tool).await;
+        }
+        calls(&mut rig, &id, "update_plan").await;
+    }
+    for _ in 0..29 {
+        calls(&mut rig, &id, "Read").await;
+    }
+    assert!(rig.session(&id).await.get("circles").is_none());
+    calls(&mut rig, &id, "Read").await;
+    let circles = goes_in_circles(&mut rig, &id).await;
+    assert_eq!(
+        (&circles["kind"], &circles["calls"]),
+        (&json!("no_change"), &json!(30))
+    );
+}
