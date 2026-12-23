@@ -90,10 +90,21 @@ struct StartAgentsSheet: View {
             if !plan.blanks.isEmpty {
                 SheetBody(height: plan.blanks.count > 3 ? 110 : nil) {
                     ForEach(plan.blanks, id: \.self) { blank in
-                        TextField(blank.prefix(1).uppercased() + blank.dropFirst(),
-                                  text: Binding(get: { plan.values[blank] ?? "" }, set: { plan.values[blank] = $0 }), prompt: Text("{\(blank)}"))
-                            .textFieldStyle(.roundedBorder)
+                        HStack(spacing: 8) {
+                            TextField(blank.prefix(1).uppercased() + blank.dropFirst(),
+                                      text: Binding(get: { plan.values[blank] ?? "" }, set: { plan.values[blank] = $0 }), prompt: Text("{\(blank)}"))
+                                .textFieldStyle(.roundedBorder)
+                            if let used = plan.use(of: blank) {
+                                Text(used).font(.caption).foregroundStyle(.secondary).lineLimit(1).help(used).frame(maxWidth: 260, alignment: .leading)
+                            }
+                        }
                     }
+                }
+            }
+            if plan.needsFolder {
+                HStack {
+                    TextField("Folder", text: $plan.folder, prompt: Text("The folder the agents work in")).textFieldStyle(.roundedBorder).font(.body.monospaced())
+                    Button("Choose…") { if let p = pickFolder(message: "Choose the folder the agents work in") { plan.folder = p } }
                 }
             }
             VStack(alignment: .leading, spacing: 0) {
@@ -107,7 +118,7 @@ struct StartAgentsSheet: View {
                         }
                     }
                 }
-                .frame(height: min(CGFloat(plan.lines.count) * 62, plan.blanks.isEmpty ? 372 : 248))
+                .frame(height: min(CGFloat(plan.lines.count) * 62, plan.blanks.isEmpty ? (plan.needsFolder ? 310 : 372) : 248))
             }
             .padding(.horizontal, 10)
             .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.035)))
@@ -130,6 +141,7 @@ struct StartAgentsSheet: View {
         .frame(width: 940)
         .task { await plan.suggest() }
         .onDisappear { plan.close() }
+        .onChange(of: store.sessions.map(\.id)) { plan.settle() }
     }
 
     private var header: some View {
@@ -166,7 +178,7 @@ struct StartAgentsSheet: View {
                     ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) }
                 }.labelsHidden().frame(width: Self.widths.agent, alignment: .leading)
                 Picker("Computer", selection: Binding(get: { plan.host(of: id) }, set: { plan.setHost($0, for: id) })) {
-                    ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) }
+                    ForEach(AgentHost.choices(store.hosts, including: plan.host(of: id)), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) }
                 }.labelsHidden().frame(width: Self.widths.host, alignment: .leading)
                 if plan.needsRepo {
                     TextField("Branch", text: Binding(get: { plan.branch(of: id) }, set: { plan.setBranch($0, for: id) }))
