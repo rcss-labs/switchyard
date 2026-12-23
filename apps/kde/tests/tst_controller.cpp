@@ -156,6 +156,33 @@ private slots:
         QCOMPARE(env.controller.inboxUnseen(), 2);
     }
 
+    void anItemTheAppSelectedIsReadOnceItHasStayedOnScreenForAMoment()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        auto *reader = env.controller.reader();
+        auto opened = [&] { return env.server.countOf("inbox.open"); };
+        // Dismissing several quickly: the ones selected in between are not opened.
+        reader->show("i1");
+        QTest::qWait(500);
+        reader->show("i2");
+        QTest::qWait(700);
+        QCOMPARE(opened(), 0);
+        // Leaving the Inbox cancels it; back again, it counts from the start.
+        reader->setOnScreen(false);
+        QTest::qWait(1500);
+        QCOMPARE(opened(), 0);
+        reader->setOnScreen(true);
+        QTest::qWait(900);
+        QCOMPARE(opened(), 0);
+        QTRY_COMPARE_WITH_TIMEOUT(opened(), 1, 2000);
+        QCOMPARE(env.server.requests().last().second.value("id").toString(), QString("i2"));
+        QTRY_COMPARE(env.controller.inboxUnseen(), 1);
+        // A click opens at once.
+        reader->open("i1");
+        QTRY_COMPARE_WITH_TIMEOUT(opened(), 2, 500);
+    }
+
     void aSourceThatDoesNotAnswerIsSaidAndCanBeTriedAgain()
     {
         Env env;

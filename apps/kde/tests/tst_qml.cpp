@@ -2250,7 +2250,30 @@ private slots:
         const auto first = s.controller.inbox()->get(0);
         QCOMPARE(s.controller.inboxItem(first.value("itemId").toString()).value("seen").toBool(), first.value("seen").toBool());
         QCOMPARE(s.server.countOf("inbox.mark_seen"), 0);
+        QCOMPARE(s.server.countOf("inbox.open"), 0);
         s.shot("87-inbox-first-chosen");
+        // Left on screen, it is read whole and so counts as seen.
+        QVERIFY(!first.value("seen").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(s.controller.inboxItem(first.value("itemId").toString()).value("seen").toBool(), 4000);
+        QCOMPARE(s.server.countOf("inbox.open"), 1);
+    }
+
+    void anItemNobodyCanSeeIsNotReadByItself_data()
+    {
+        QTest::addColumn<bool>("hidden");
+        QTest::newRow("another screen") << false;
+        QTest::newRow("window in the tray") << true;
+    }
+    void anItemNobodyCanSeeIsNotReadByItself()
+    {
+        QFETCH(bool, hidden);
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.settle(300);
+        if (hidden) s.window->hide();
+        else s.controller.openAgent("s3", "terminal");
+        s.settle(2200);
+        QCOMPARE(s.server.countOf("inbox.open"), 0);
     }
 
     void theThemeChoiceIsAppliedAtOnce()

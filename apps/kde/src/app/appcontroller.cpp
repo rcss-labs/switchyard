@@ -46,6 +46,7 @@ AppController::AppController(QObject *parent)
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
     connect(this, &AppController::windowShownChanged, this, [this] { m_workers.setPaused(!m_windowShown); });
+    connect(this, &AppController::windowShownChanged, this, [this] { m_reader.setWindowShown(m_windowShown); });
     // The dropdown of the orange bar follows the agents, and it and a side panel are never open together.
     const auto sessionsChanged = [this] {
         for (const Session &session : m_agents.all()) m_questions.sessionChanged(session);

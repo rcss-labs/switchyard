@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QSet>
+#include <QTimer>
 #include <QVariantMap>
 
 #include "insightcontrollers.h"
@@ -67,7 +68,8 @@ public:
     bool loading() const { return m_loading.contains(m_id); }
     bool unopened() const;
 
-    /// The item the app shows by itself: it is read whole only when that does not mark it seen.
+    /// The item the app shows by itself: read whole at once when that does not mark it seen, else once it has
+    /// stayed on screen for a moment.
     Q_INVOKABLE void show(const QString &id);
     /// The owner chose this item.
     Q_INVOKABLE void open(const QString &id);
@@ -77,6 +79,8 @@ public:
     Q_INVOKABLE void toggle(const QString &section);
     /// Whether the detail is on screen; an item off screen is not read again behind the owner's back.
     Q_INVOKABLE void setOnScreen(bool onScreen);
+    /// Whether the window is there to be looked at: not in the tray, not minimised.
+    void setWindowShown(bool shown);
     /// A new connection: Core may have been updated.
     void reset() { m_supported = true; }
 
@@ -89,6 +93,7 @@ private:
     void read(const QString &id);
     void keep(const SourceItem &answer);
     void readAgainIfChanged();
+    void startDwell();
     QVariantList rows(const QJsonObject &detail, const QString &body);
     QVariantList markdown(const QString &text);
 
@@ -103,7 +108,8 @@ private:
     QHash<QString, int> m_requests;
     QHash<QString, QVariantList> m_parsed;            // the blocks of the shown item's texts
     QSet<QString> m_loading, m_toggled;
-    bool m_supported = true, m_onScreen = true, m_chosen = false;
+    bool m_supported = true, m_onScreen = true, m_windowShown = true, m_chosen = false;
+    QTimer m_dwell; // runs while an unseen item that the app selected is on screen
 };
 
 } // namespace sy

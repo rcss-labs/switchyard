@@ -28,7 +28,6 @@ Item {
         app.reader.open(id)
     }
     function refreshChosen() { app.reader.show(list.chosenId); dismissible = shownUndismissed() }
-    onVisibleChanged: app.reader.setOnScreen(visible)
     /// The items on screen that "Dismiss all" would dismiss.
     property var dismissible: []
     function shownUndismissed() {
@@ -207,6 +206,9 @@ Item {
                 Layout.minimumWidth: 0
                 onSend: (item) => page.sendToAgent(item)
                 onFailed: (message) => page.actionError = message
+                // Only what can be seen counts as looked at; also when the app starts on another screen.
+                onVisibleChanged: app.reader.setOnScreen(visible)
+                Component.onCompleted: app.reader.setOnScreen(visible)
             }
         }
     }

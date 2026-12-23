@@ -84,6 +84,20 @@ InboxReader::InboxReader(RpcFunction rpc, InboxModel *inbox, QObject *parent) : 
         refresh();
     });
     connect(m_inbox, &QAbstractItemModel::dataChanged, this, &InboxReader::refresh);
+    m_dwell.setSingleShot(true);
+    m_dwell.setInterval(1500);
+    connect(&m_dwell, &QTimer::timeout, this, [this] {
+        m_chosen = true; // looked at, so it is read as a chosen one
+        read(m_id);
+    });
+}
+
+/// From the start: what was on screen before does not count.
+void InboxReader::startDwell()
+{
+    const auto item = m_inbox->find(m_id);
+    if (!m_chosen && m_onScreen && m_windowShown && item && !item->seen && !m_read.contains(m_id)) m_dwell.start();
+    else m_dwell.stop();
 }
 
 bool InboxReader::unopened() const
@@ -103,6 +117,7 @@ void InboxReader::show(const QString &id)
     refresh();
     const auto item = m_inbox->find(id);
     if (item && item->seen && !m_read.contains(id)) read(id);
+    startDwell();
 }
 
 void InboxReader::open(const QString &id)
@@ -113,6 +128,7 @@ void InboxReader::open(const QString &id)
         m_toggled.clear();
     }
     m_chosen = true;
+    m_dwell.stop();
     refresh();
     read(id);
 }
@@ -208,7 +224,19 @@ void InboxReader::toggle(const QString &section)
     refresh();
 }
 
-void InboxReader::setOnScreen(bool onScreen) { m_onScreen = onScreen; }
+void InboxReader::setOnScreen(bool onScreen)
+{
+    if (onScreen == m_onScreen) return;
+    m_onScreen = onScreen;
+    startDwell();
+}
+
+void InboxReader::setWindowShown(bool shown)
+{
+    if (shown == m_windowShown) return;
+    m_windowShown = shown;
+    startDwell();
+}
 
 void InboxReader::refresh()
 {
