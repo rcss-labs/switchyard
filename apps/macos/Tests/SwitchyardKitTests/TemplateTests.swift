@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import FakeCoreKit
 @testable import SwitchyardKit
@@ -187,6 +188,46 @@ extension BlankTests {
         #expect(report == "2 templates added, 3 already there.")
         #expect(templates.list.map(\.name).sorted() == (seeded + ["Changed here"]).sorted())
         #expect(await templates.importFile(Data("nonsense".utf8)) == "This file has no templates.")
+    }
+
+    /// Holds back the answer of one reload, with the list as it is now, so that it comes after a change made here.
+    private func lateReload(_ server: FakeCoreServer, _ templates: TemplatesModel) async -> Task<Void, Never> {
+        let before = templates.list
+        let answered = Mutex(false)
+        server.delays["templates.list"] = .milliseconds(300)
+        server.override = { method, _ in
+            guard method == "templates.list", answered.withLock({ done in defer { done = true }; return !done }) else { return nil }
+            return .success(try! JSONValue(encoding: before))
+        }
+        let asked = server.receivedMethods.filter { $0 == "templates.list" }.count
+        let reload = Task { await templates.reload() }
+        _ = await waitUntil { server.receivedMethods.filter { $0 == "templates.list" }.count > asked }
+        // The change's own event is not here yet.
+        server.state.emit = nil
+        return reload
+    }
+
+    @Test func aReloadAskedBeforeADeleteDoesNotBringTheTemplateBack() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let templates = store.templates
+        let reload = await lateReload(server, templates)
+        await templates.delete(templates.list[1].id)
+        await reload.value
+        #expect(templates.list.map(\.name) == seeded.filter { $0 != "Find a bug" })
+    }
+
+    @Test func aReloadAskedBeforeANewTemplateWasSavedMakesNoCopyOfIt() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let templates = store.templates
+        let reload = await lateReload(server, templates)
+        let id = try #require(await templates.save(templates.add(AgentTemplate(name: "Deploy", firstPrompt: "go"))))
+        var draft = try #require(templates.shown(id))
+        draft.firstPrompt = "go on"
+        templates.edit(draft)
+        await reload.value
+        #expect(templates.rows.map(\.template.name) == seeded + ["Deploy"])
+        #expect(templates.selection == id)
+        #expect(templates.problem == nil)
     }
 
     @Test func aRunningAgentGivesATemplateThatIsNotSavedYet() async throws {

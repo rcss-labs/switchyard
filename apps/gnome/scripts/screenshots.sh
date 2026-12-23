@@ -44,7 +44,8 @@ shot() { # name scheme screen [core flags...]
     mkdir -p "$HOME/.local/state/switchyard"
     # WINDOW=WIDTHxHEIGHT opens a smaller window on the same screen.
     local window=${WINDOW:-$size}
-    printf '{"window_width":%d,"window_height":%d}' "$(( ${window%x*} / ${SCALE:-1} ))" "$(( ${window#*x} / ${SCALE:-1} ))" \
+    # GROUPING=project|computer: how the sidebar groups the agents.
+    printf '{"window_width":%d,"window_height":%d,"agent_grouping":"%s"}' "$(( ${window%x*} / ${SCALE:-1} ))" "$(( ${window#*x} / ${SCALE:-1} ))" "${GROUPING:-state}" \
         >"$HOME/.local/state/switchyard/gnome-view.json"
     export SWITCHYARD_SOCKET="$work/core-$name-$scheme.sock"
     local core_pid=""
@@ -201,6 +202,15 @@ for scheme in ${SCHEMES:-light dark}; do
     shot update-blocked "$scheme" inbox --update-blocked
     shot update-notes "$scheme" update-notes --update
     shot settings-general-update "$scheme" "settings:general" --update
+    # Questions: four open and one finished, with project colours.
+    asking=q-command,q-choice,q-plan,q-edit,q-finished
+    WAIT=7 shot questions "$scheme" questions --questions --projects --asking "$asking"
+    WAIT=7 shot questions-finished "$scheme" questions:finished --questions --projects --asking "$asking"
+    WAIT=7 shot jump-empty "$scheme" jump --questions --projects --asking "$asking"
+    WAIT=7 shot jump-search "$scheme" "jump:dev" --questions --projects --asking "$asking"
+    WAIT=7 shot jump-yes "$scheme" "jump:answer yes" --questions --projects --asking "$asking"
+    GROUPING=project shot sidebar-project "$scheme" "agent:ag-docdb" --projects
+    GROUPING=computer shot sidebar-computer "$scheme" "agent:ag-docdb" --projects
     NO_CORE=1 WAIT=3 shot disconnected "$scheme" inbox
 done
 echo "screenshots in $out"

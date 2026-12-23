@@ -220,6 +220,8 @@ public final class TemplatesModel {
     public private(set) var saving: Set<String> = []
     @ObservationIgnored private var made = 0
     @ObservationIgnored private var asked = 0
+    /// Counts what was changed from here, so that a list asked before a change is asked again.
+    @ObservationIgnored private var changes = 0
     /// One deleted template: saved, or new and never saved.
     private struct Gone {
         let key: String
@@ -297,6 +299,7 @@ public final class TemplatesModel {
         problem = nil
         do {
             let saved = try await store.client.saveTemplate(template)
+            changes += 1
             if let i = list.firstIndex(where: { $0.id == saved.id }) { list[i] = saved } else { list.append(saved) }
             return saved
         } catch {
@@ -309,9 +312,12 @@ public final class TemplatesModel {
         guard let store else { return }
         asked += 1
         let mine = asked
+        let before = changes
         do {
             let new = try await store.client.listTemplates()
             guard mine == asked else { return }
+            // It may be the list from before that change.
+            guard before == changes else { return await reload() }
             take(new)
             supported = true
             if selection == nil { selection = new.first?.id }
@@ -353,7 +359,7 @@ public final class TemplatesModel {
     private func attempt(_ work: (CoreClient) async throws -> Void) async -> Bool {
         guard let store else { return false }
         problem = nil
-        do { try await work(store.client); return true }
+        do { try await work(store.client); changes += 1; return true }
         catch { problem = error.localizedDescription; return false }
     }
 

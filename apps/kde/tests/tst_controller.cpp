@@ -2416,6 +2416,57 @@ private slots:
         QCOMPARE(changed.size(), 0);
     }
 
+    // A list asked before a change made here and answered after it is the old one.
+    void aTemplateListAskedBeforeAChangeHereIsAskedAgain()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        // Core tells of a change only later than it answers it.
+        env.server.setHandler("templates.delete", [&](const QJsonObject &p) {
+            env.daemon.templates.removeIf([&](const QJsonObject &o) { return o.value("id") == p.value("id"); });
+            return FakeReply::ok();
+        });
+        env.server.setHandler("templates.save", [&](const QJsonObject &p) {
+            QJsonObject saved = p.value("template").toObject();
+            saved.insert("id", "t9");
+            env.daemon.templates << saved;
+            return FakeReply::ok(saved);
+        });
+        QJsonArray old;
+        bool hold = true;
+        env.server.setHandler("templates.list", [&](const QJsonObject &) {
+            QJsonArray now;
+            for (const auto &one : std::as_const(env.daemon.templates)) now << one;
+            if (!std::exchange(hold, false)) return FakeReply::ok(now);
+            old = now;
+            return FakeReply::defer();
+        });
+        auto answerTheOldOne = [&] {
+            QVERIFY(env.server.release("templates.list", FakeReply::ok(old)));
+            QTest::qWait(200);
+        };
+
+        t->reload();
+        t->remove("t1");
+        QTRY_COMPARE(t->list().size(), 1);
+        answerTheOldOne();
+        QCOMPARE(t->list().size(), 1); // the deleted one does not come back
+
+        hold = true;
+        t->reload();
+        const QString added = t->add({{"name", "New one"}});
+        t->save(added);
+        QTRY_COMPARE(t->list().size(), 2);
+        t->edit("t9", "name", "New one, renamed");
+        answerTheOldOne();
+        QCOMPARE(t->report(), QString()); // not taken for deleted elsewhere
+        QCOMPARE(t->rows().size(), 2);
+        QCOMPARE(t->get("t9").value("name").toString(), QString("New one, renamed"));
+    }
+
 };
 
 QTEST_MAIN(TstController)
