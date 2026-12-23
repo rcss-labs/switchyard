@@ -16,7 +16,7 @@ extension FakeCoreState {
         case .jira: who = ("Sam Example", "acme.atlassian.net")
         case .github: who = ("sam-example", "github.com")
         case .slack: who = ("sam", "Acme workspace")
-        case .onepassword: who = (nil, "3 vaults")
+        case .onepassword: who = ("service account", "3 vaults")
         }
         switch state {
         case .notSet, .unchecked: e.checkedAt = nil
@@ -35,6 +35,8 @@ extension FakeCoreState {
     public func setConnector(_ entry: ConnectorStatus) {
         lock.withLock { if let i = connectors.firstIndex(where: { $0.name == entry.name }) { connectors[i] = entry } else { connectors.append(entry) } }
     }
+
+    public func setSettings(_ new: CoreSettings) { lock.withLock { settings = new } }
 
     public func setJira(site: String, email: String) {
         lock.withLock { settings.jiraBaseUrl = site; settings.jiraEmail = email }

@@ -145,6 +145,26 @@ import FakeCoreKit
             #expect(!model.finished)
         }
     }
+
+    /// From the Inbox or a notification: the Sources page shows that card, also in a small window.
+    @Test func aCardTheOwnerIsSentToIsScrolledIntoView() async throws {
+        try await withForm(.github) { shown in
+            shown.store.closeConnectorForm()
+            UserDefaults.standard.set("General", forKey: "settings.pane")
+            shown.window.setContentSize(NSSize(width: 800, height: 420))
+            try await shown.settle()
+            shown.store.focusedConnector = .slack
+            try await shown.settle(1500)
+            #expect(shown.store.focusedConnector == nil)
+            #expect(UserDefaults.standard.string(forKey: "settings.pane") == "Sources")
+            let offset = scrollViews(shown.window.contentView!).map(\.contentView.bounds.origin.y).max() ?? 0
+            #expect(offset > 100, "scrolled by \(offset)")
+        }
+    }
+
+    private func scrollViews(_ view: NSView) -> [NSScrollView] {
+        ((view as? NSScrollView).map { [$0] } ?? []) + view.subviews.flatMap { scrollViews($0) }
+    }
 }
 
 private struct NoConnectorNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {} }

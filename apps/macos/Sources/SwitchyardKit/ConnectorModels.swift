@@ -28,6 +28,8 @@ public final class ConnectorFormModel: Identifiable {
     public private(set) var finished = false
     /// Cancelled or gone: an answer that still arrives changes nothing.
     @ObservationIgnored private var closed = false
+    /// The check that runs. Cancelling it closes its connection, and Core saves nothing.
+    @ObservationIgnored private var sending: Task<ConnectorStatus, Error>?
     private let store: AppStore
 
     init(_ form: ConnectorForm, store: AppStore) { typed = form; self.store = store }
@@ -43,8 +45,11 @@ public final class ConnectorFormModel: Identifiable {
         failure = nil
         checking = true
         let request = form.request(unchecked: unchecked)
+        let store = store
+        let sending = Task { try await store.sendConnect(request) }
+        self.sending = sending
         do {
-            let entry = try await store.sendConnect(request)
+            let entry = try await sending.value
             guard !closed else { return }
             await store.tookConnector(entry)
             guard !closed else { return }
@@ -65,6 +70,7 @@ public final class ConnectorFormModel: Identifiable {
 
     public func close() {
         closed = true
+        sending?.cancel()
         checking = false
         form.token = ""
     }

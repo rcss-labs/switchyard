@@ -120,6 +120,8 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case agentFailed = "agent_failed", credentialUnavailable = "credential_unavailable"
     case updateAvailable = "update_available"
     case waitingOnYou = "waiting_on_you"
+    /// Jira, GitHub or Slack no longer accepts the login.
+    case connectorRefused = "connector_refused"
     /// A kind from a newer Core. Still shown as a plain notification.
     case unknown
 

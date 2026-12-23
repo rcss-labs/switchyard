@@ -39,6 +39,7 @@ public final class FakeCoreServer: @unchecked Sendable {
     private final class Client: @unchecked Sendable {
         let connection: SocketConnection
         var subscribed = false
+        var gone = false
         init(_ c: SocketConnection) { connection = c }
     }
 
@@ -118,7 +119,7 @@ public final class FakeCoreServer: @unchecked Sendable {
                 guard let self else { break }
                 Task.detached { await self.respond(to: line, client: client) }
             }
-            self?.lock.withLock { _ = self?.clients.removeValue(forKey: key) }
+            self?.lock.withLock { client.gone = true; _ = self?.clients.removeValue(forKey: key) }
         }
     }
 
@@ -132,6 +133,8 @@ public final class FakeCoreServer: @unchecked Sendable {
         lock.withLock { _received.append(method) }
         if let d = delays[method] { try? await Task.sleep(for: d) }
         if let d = state.extraDelay(method: method, params: params) { try? await Task.sleep(for: d) }
+        // Like Core: a check whose connection closed saves nothing.
+        if method == "connectors.connect", lock.withLock({ client.gone }) { return }
         let outcome: Result<JSONValue, RPCFailure>
         if method == "events.subscribe" {
             client.subscribed = true

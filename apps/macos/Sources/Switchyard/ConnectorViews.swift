@@ -49,12 +49,44 @@ struct ConnectorCardSection<Options: View>: View {
             }
             options
         } header: {
-            Text(service.title).id(service)
+            Text(service.title)
         }
         .confirmation(disconnect, onEnded: { disconnect = nil })
     }
 
     @State private var disconnect: ConfirmationQuestion?
+}
+
+/// Scrolls the page so that this view is seen. ScrollViewReader does not find rows inside a grouped Form.
+private struct ScrollHere: NSViewRepresentable {
+    let wanted: Bool
+    let done: @MainActor () -> Void
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ view: NSView, context: Context) {
+        guard wanted else { return }
+        Task { @MainActor in
+            // After the page is laid out.
+            try? await Task.sleep(for: .milliseconds(300))
+            // SwiftUI also makes copies to measure them; only the one on screen can scroll.
+            guard view.window != nil else { return }
+            // The page's scroll view is the outermost one: the form has one of its own, which cannot move.
+            var page: NSScrollView?
+            var above = view.superview
+            while let next = above {
+                page = (next as? NSScrollView) ?? page
+                above = next.superview
+            }
+            if let document = page?.documentView {
+                // With room above for the service's name, and as much of the card below as fits.
+                let top = view.convert(view.bounds, to: document).insetBy(dx: 0, dy: -60)
+                document.scrollToVisible(NSRect(x: top.minX, y: document.isFlipped ? top.minY : top.maxY - page!.contentSize.height,
+                                                width: top.width, height: page!.contentSize.height))
+            }
+            done()
+        }
+    }
 }
 
 /// The shape, the words and the buttons of one state.
@@ -68,23 +100,29 @@ private struct ConnectorStateRow: View {
         let card = ConnectorCard(service, status)
         let checking = store.checkingConnectors.contains(service.rawValue)
         // The buttons go under the words when a narrow card has no room for both.
-        ViewThatFits(in: .horizontal) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                words(card).fixedSize()
-                Spacer(minLength: 0)
-                buttons(card, checking: checking)
+        VStack(alignment: .leading, spacing: 8) {
+            ViewThatFits(in: .horizontal) {
+                HStack(alignment: .firstTextBaseline, spacing: 12) {
+                    words(card).fixedSize()
+                    Spacer(minLength: 0)
+                    buttons(card, checking: checking)
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    words(card)
+                    HStack { Spacer(minLength: 0); buttons(card, checking: checking) }
+                }
             }
-            VStack(alignment: .leading, spacing: 8) {
-                words(card)
-                HStack { Spacer(minLength: 0); buttons(card, checking: checking) }
-            }
+            if let note = card.note { ProblemLine(text: note) }
         }
+        // The Inbox and the notification send the owner here.
+        .background(ScrollHere(wanted: store.focusedConnector == service) { store.focusedConnector = nil })
     }
 
     private func words(_ card: ConnectorCard) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
             Image(systemName: symbol(card.shape)).foregroundStyle(ink(card.shape)).accessibilityHidden(true)
-            Text(card.words).fontWeight(.medium).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            // No fixedSize here: the Credentials pane measures the card narrow, and would grow past the window.
+            Text(card.words).fontWeight(.medium).textSelection(.enabled).lineLimit(4).help(card.words)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(service.title): \(card.words)")
@@ -156,11 +194,7 @@ struct JqlField: View {
             switch test.result {
             case .count(let words): ProblemLine(text: words, symbol: "checkmark.circle.fill", ink: Brand.okInk)
             case .failed(let words): ProblemLine(text: words)
-            case nil:
-                // What Jira said about the saved query at the last poll.
-                if let status = store.connector("jira"), status.state == .connected, let problem = status.problem, !problem.isEmpty {
-                    ProblemLine(text: problem)
-                }
+            case nil: EmptyView()
             }
         }
         .onChange(of: jql) { _, _ in test.edited() }
@@ -292,8 +326,9 @@ struct SourceProblemRows: View {
                 ForEach(problems) { problem in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Brand.problemInk).accessibilityHidden(true)
+                        // A line limit and no fixedSize: measured narrow, that asks for a word per line.
                         Text(problem.line).font(.callout).textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(3).help(problem.line)
                         Spacer(minLength: 8)
                         Button(problem.button) { show(problem.service) }.controlSize(.small).fixedSize()
                     }
@@ -305,7 +340,6 @@ struct SourceProblemRows: View {
     }
 
     private func show(_ service: ConnectorService) {
-        UserDefaults.standard.set("Sources", forKey: "settings.pane")
         store.focusedConnector = service
         store.route = .settings
     }

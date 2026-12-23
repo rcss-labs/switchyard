@@ -21,9 +21,10 @@ import FakeCoreKit
         return try #require(view.subviews.map(\.frame.height).max())
     }
 
-    private func withModel(_ body: @MainActor (AppModel) async throws -> Void) async throws {
+    private func withModel(prepare: (FakeCoreState) -> Void = { _ in }, _ body: @MainActor (AppModel) async throws -> Void) async throws {
         let server = FakeCoreServer(socketPath: "/tmp/sy-height-\(getpid()).sock", state: .sample(moreCases: true))
         server.state.enableDirectTerminals()
+        prepare(server.state)
         try server.start(); defer { server.stop() }
         let store = AppStore(client: CoreClient(socketPath: server.socketPath), notifier: NoNotifier())
         let terminals = TerminalRegistry()
@@ -54,6 +55,37 @@ import FakeCoreKit
             store.coreIsTooOld = false
             model.terminals.start("d1") // there is no yard, so it says why it could not be opened
             try await check(.terminal) { $0.terminal = .wanted }
+        }
+    }
+
+    /// The rows about sources with a problem stand above the list of items.
+    @Test func theInboxWithSourceProblemsFitsTheSmallestWindow() async throws {
+        try await withModel { model in
+            let store = model.store
+            store.route = .inbox
+            #expect(!store.shownInbox.isEmpty)
+            let plain = try await height(of: model)
+            #expect(plain == Self.smallest.height, "without problems")
+            store.previewConnectors([
+                ConnectorStatus(name: "jira", configured: true, state: .connected, problem: "The value 'ABX' does not exist for the field 'project'."),
+                ConnectorStatus(name: "github", configured: true, state: .refused, problem: "GitHub no longer accepts this token."),
+                ConnectorStatus(name: "slack", configured: true, state: .incomplete, account: "sam", missing: ["todos:read"])])
+            #expect(store.sourceProblems.count == 3)
+            let marked = try await height(of: model)
+            #expect(marked == Self.smallest.height, "with problems")
+        }
+    }
+
+    @Test(arguments: ["Sources", "Credentials"])
+    func thePanesWithConnectorCardsFitTheSmallestWindow(pane: String) async throws {
+        // Connected cards are the widest: two buttons beside the words.
+        try await withModel(prepare: { state in for name in ["jira", "github", "slack", "onepassword"] { state.setConnector(name, .connected) } }) { model in
+            let before = UserDefaults.standard.string(forKey: "settings.pane")
+            defer { UserDefaults.standard.set(before, forKey: "settings.pane") }
+            UserDefaults.standard.set(pane, forKey: "settings.pane")
+            model.store.route = .settings
+            let measured = try await height(of: model)
+            #expect(measured == Self.smallest.height)
         }
     }
 

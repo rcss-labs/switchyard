@@ -29,6 +29,10 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        // Sent to a card, from the Inbox or a notification.
+        .onChange(of: store.focusedConnector, initial: true) { _, card in if card != nil { paneName = Pane.sources.rawValue } }
+        // Core sends no event when only the times changed.
+        .task { await store.reloadConnectors() }
         .sheet(item: Binding(get: { store.connectorForm }, set: { if $0 == nil { store.closeConnectorForm() } })) { ConnectorFormView(model: $0) }
     }
 }
@@ -43,16 +47,7 @@ private struct SettingsDraft<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollViewReader { scroller in
-                ScrollView { content($draft).padding(16).frame(maxWidth: 1240, alignment: .leading).frame(maxWidth: .infinity) }
-                    // Sent here from the Inbox: that card is shown.
-                    .task(id: store.focusedConnector) {
-                        guard let card = store.focusedConnector else { return }
-                        try? await Task.sleep(for: .milliseconds(100))
-                        scroller.scrollTo(card, anchor: .top)
-                        store.focusedConnector = nil
-                    }
-            }
+            ScrollView { content($draft).padding(16).frame(maxWidth: 1240, alignment: .leading).frame(maxWidth: .infinity) }
             Divider()
             if let error = store.settingsError {
                 Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)

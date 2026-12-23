@@ -843,8 +843,14 @@ public final class AppStore {
     public func toggleFill() { if panel != nil { panelFilled.toggle() } }
 
     /// What a click on a notification shows.
-    public func openFromNotice(kind: NoticeKind, sessionId: String?) {
-        if let sessionId { open(agent: sessionId) }
+    public func openFromNotice(kind: NoticeKind, sessionId: String?, title: String = "") {
+        if kind == .connectorRefused {
+            // The notice names its service in the first word of its title.
+            let named = ConnectorService.allCases.first { $0.source != nil && title.hasPrefix($0.title) }
+            focusedConnector = named ?? sourceProblems.first?.service
+            route = .settings
+        }
+        else if let sessionId { open(agent: sessionId) }
         else if kind != .updateAvailable { route = kind == .credentialUnavailable ? .settings : .inbox }
         onShowMainWindow?()
     }
@@ -947,8 +953,14 @@ public final class AppStore {
     public func saveSettings(_ new: CoreSettings) async -> Bool {
         var draft = new
         draft.jiraJql = ConnectorInput.jql(draft.jiraJql)
-        let changes = draft.changes(from: settings)
+        // Core cannot tell an old value from a changed one, and an event can be late: the changes go on top of
+        // what is stored now.
+        let stored = (try? await client.getSettings()) ?? settings
+        let changes = draft.rebased(from: settings, onto: stored).changes(from: stored)
         guard !changes.isEmpty else {
+            asked += 1
+            settingsAt = asked
+            settings = stored
             settingsError = nil
             return true
         }
@@ -1041,6 +1053,7 @@ public final class AppStore {
     func sendConnect(_ request: ConnectorRequest) async throws -> ConnectorStatus {
         do { return try await client.connectService(request) }
         catch let e as CoreError where e.isMethodNotFound {
+            try Task.checkCancellation()
             if let token = request.token { try await client.setConnectorToken(request.name, token: token) }
             var new = try await client.getSettings()
             let before = new

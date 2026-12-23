@@ -36,6 +36,31 @@ struct ConnectorRulesTests {
         #expect(c.actions.map(\.title) == ["Edit", "Disconnect"])
     }
 
+    /// Signed in, and Jira does not accept the query.
+    @Test func connectedWithAWrongQuery() {
+        let c = card(.jira, status("jira", .connected, account: "Sam", place: "acme.atlassian.net", problem: "The value 'ABX' does not exist for the field 'project'."))
+        #expect(c.shape == .warning)
+        #expect(c.words == "Connected as Sam · acme.atlassian.net")
+        #expect(c.note == "Jira does not accept the query: The value 'ABX' does not exist for the field 'project'.")
+        #expect(c.actions.map(\.title) == ["Edit", "Disconnect"])
+        #expect(card(.github, status("github", .connected, problem: "x")).note == nil)
+        #expect(card(.jira, status("jira", .connected)).note == nil)
+    }
+
+    @Test(arguments: [
+        (ConnectorService.github, ["repo"], "Connected as sam, but it may not read your private repositories (repo)."),
+        (.slack, ["search:read", "todos:read", "reactions:read"],
+         "Connected as sam, but it may not read your mentions (search:read), your saved items (todos:read), your reactions (reactions:read)."),
+        (.slack, ["channels:later"], "Connected as sam, but it may not read channels:later."),
+    ])
+    func missingPermissionsInPlainWords(service: ConnectorService, missing: [String], words: String) {
+        #expect(card(service, status(service.rawValue, .incomplete, account: "sam", missing: missing)).words == words)
+    }
+
+    @Test func theNoticeKindOfCore() throws {
+        #expect(try CoreJSON.decoder.decode([NoticeKind].self, from: Data(#"["connector_refused"]"#.utf8)) == [.connectorRefused])
+    }
+
     @Test func connectedWithoutANameOrPlace() {
         #expect(card(.onepassword, status("onepassword", .connected, place: "3 vaults")).words == "Connected · 3 vaults")
         #expect(card(.slack, status("slack", .connected, account: "sam")).words == "Connected as sam")
@@ -53,9 +78,9 @@ struct ConnectorRulesTests {
     @Test func incomplete() {
         let c = card(.slack, status("slack", .incomplete, account: "sam", missing: ["search:read", "todos:read"]))
         #expect(c.shape == .warning)
-        #expect(c.words == "Connected as sam, but it may not read search:read, todos:read.")
+        #expect(c.words == "Connected as sam, but it may not read your mentions (search:read), your saved items (todos:read).")
         #expect(c.actions.map(\.title) == ["Replace token"])
-        #expect(card(.slack, status("slack", .incomplete, missing: ["todos:read"])).words == "Connected, but it may not read todos:read.")
+        #expect(card(.slack, status("slack", .incomplete, missing: ["todos:read"])).words == "Connected, but it may not read your saved items (todos:read).")
     }
 
     @Test func unreachable() {
@@ -255,8 +280,8 @@ struct ConnectorRulesTests {
         ]
         let rows = SourceProblem.all(connectors, enabled: [.jira, .github, .slack], now: now, timeZone: utc)
         #expect(rows.map(\.service) == [.jira, .github, .slack])
-        #expect(rows.map(\.words) == ["The value 'ABX' does not exist for the field 'project'.", "GitHub no longer accepts this token.",
-                                      "Connected as sam, but it may not read todos:read."])
+        #expect(rows.map(\.words) == ["Jira does not accept the query: The value 'ABX' does not exist for the field 'project'.",
+                                      "GitHub no longer accepts this token.", "Connected as sam, but it may not read your saved items (todos:read)."])
         #expect(rows.map(\.button) == ["Open Jira settings", "Open GitHub settings", "Open Slack settings"])
         #expect(SourceProblem.all(connectors, enabled: [.slack], now: now).map(\.service) == [.slack])
     }

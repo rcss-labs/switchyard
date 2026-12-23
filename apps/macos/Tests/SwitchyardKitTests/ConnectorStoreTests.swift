@@ -128,6 +128,33 @@ import FakeCoreKit
         #expect(next.failure == nil && !next.finished && next.form.token == "typed-for-slack")
     }
 
+    /// Core has no call to cancel with: closing the connection of the check is how it is told.
+    @Test func cancelClosesTheConnectionOfTheCheckAndNothingIsSaved() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        server.delays = ["connectors.connect": .milliseconds(400)]
+        let before = store.connector("github")
+        let model = try form(store, .github)
+        let running = Task { await model.submit() }
+        #expect(await waitUntil { server.receivedMethods.contains("connectors.connect") })
+        #expect(server.clientCount == 2, "the check has a connection of its own")
+        store.closeConnectorForm()
+        #expect(await waitUntil { server.clientCount == 1 })
+        await running.value
+        try await Task.sleep(for: .milliseconds(600))
+        #expect(server.state.connectors.first { $0.name == "github" }?.state == .notSet)
+        #expect(store.connector("github") == before)
+        #expect(store.connection == .connected)
+    }
+
+    @Test func aFinishedCheckLeavesNoConnectionBehind() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        try await form(store, .github).submit()
+        try await form(store, .github, token: "bad-made-up").submit()
+        #expect(await waitUntil { server.clientCount == 1 })
+    }
+
     /// A check that hangs ends with a message; the form stays usable and nothing typed is lost.
     @Test func aCheckThatHangs() async throws {
         let server = FakeCoreServer(socketPath: tempSocketPath())
@@ -186,6 +213,35 @@ import FakeCoreKit
         #expect(server.state.settings.pollIntervalSeconds == 60)
         let keys = server.state.savedSettingsKeys.last ?? []
         #expect(!keys.contains("jira_base_url") && !keys.contains("jira_email"))
+    }
+
+    /// An event can be late or missing, so a save reads the stored settings first and puts the changes on those.
+    @Test func changesAreSentOnTopOfWhatIsStoredNow() async throws {
+        let (server, store) = try await loaded { $0.setConnector("jira", .notSet) }
+        defer { store.stop(); server.stop() }
+        var draft = store.settings
+        draft.enabledSources = []
+        #expect(await store.saveSettings(draft))
+        draft = store.settings
+        draft.enabledSources = [.slack]                                  // the owner turns Slack on
+        var other = server.state.settings
+        other.enabledSources = [.jira]                                   // meanwhile Jira was connected elsewhere
+        server.state.setSettings(other)
+        #expect(await store.saveSettings(draft))
+        #expect(Set(server.state.settings.enabledSources) == [.jira, .slack])
+    }
+
+    @Test func aNoticeAboutARefusedLoginOpensItsCard() async throws {
+        let (server, store) = try await loaded { $0.setConnector("slack", .refused) }
+        defer { store.stop(); server.stop() }
+        var shown = false
+        store.onShowMainWindow = { shown = true }
+        store.openFromNotice(kind: .connectorRefused, sessionId: nil, title: "Slack is not connected any more")
+        #expect(store.route == .settings && store.focusedConnector == .slack && shown)
+        // A notice whose words do not name it still opens a card that needs the owner.
+        store.route = .inbox; store.focusedConnector = nil
+        store.openFromNotice(kind: .connectorRefused, sessionId: nil)
+        #expect(store.route == .settings && store.focusedConnector == .slack)
     }
 
     @Test func anOlderCoreSavesByTheOldCalls() async throws {

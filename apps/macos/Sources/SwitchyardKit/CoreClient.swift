@@ -163,6 +163,33 @@ public actor CoreClient {
         let _: Empty = try await call(method, params: params)
     }
 
+    /// One call on a connection of its own, which cancelling the task closes: that is how Core is told to stop
+    /// `connectors.connect` and to save nothing (docs/api.md, "Connectors"). A call that takes too long ends the same way.
+    public nonisolated func callAlone<R: Decodable & Sendable>(_ method: String, params: JSONValue?) async throws -> R {
+        let connection = try SocketConnection.connect(path: socketPath)
+        defer { connection.close() }
+        let frame = try CoreJSON.encoder.encode(RequestEnvelope(id: 1, method: method, params: params))
+        let timeout = policy.requestTimeout
+        let late = OnceFlag()
+        let timer = Task {
+            try await Task.sleep(for: timeout)
+            if late.take() { connection.close() }
+        }
+        defer { timer.cancel() }
+        let line: Data? = try await withTaskCancellationHandler {
+            try connection.send(frame)
+            for await line in connection.lines {
+                if let peek = try? CoreJSON.decoder.decode(Peek.self, from: line), peek.id == 1, peek.method == nil { return line }
+            }
+            return nil
+        } onCancel: {
+            connection.close()
+        }
+        try Task.checkCancellation()
+        guard let line else { throw late.take() ? CoreError.notConnected : CoreError.timeout }
+        return try Self.result(of: line, method: method)
+    }
+
     private struct RequestEnvelope: Encodable {
         let jsonrpc = "2.0"
         let id: UInt64
@@ -207,6 +234,10 @@ public actor CoreClient {
                 cont.resume(throwing: error)
             }
         }
+        return try Self.result(of: data, method: method)
+    }
+
+    private nonisolated static func result<R: Decodable & Sendable>(of data: Data, method: String) throws -> R {
         do {
             let envelope = try CoreJSON.decoder.decode(ResponseEnvelope<R>.self, from: data)
             if let e = envelope.error {

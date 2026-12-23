@@ -66,7 +66,8 @@ extension CoreClient {
         try await call("connectors.set_token", params: ["name": .string(name), "token": .string(token)])
     }
     public func connectService(_ request: ConnectorRequest) async throws -> ConnectorStatus {
-        try await call("connectors.connect", params: try JSONValue(encoding: request))
+        // On its own connection, so that Cancel can close it.
+        try await callAlone("connectors.connect", params: try JSONValue(encoding: request))
     }
     public func checkService(_ name: String) async throws -> ConnectorStatus {
         try await call("connectors.check", params: ["name": .string(name)])

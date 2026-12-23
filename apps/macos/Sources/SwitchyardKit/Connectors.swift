@@ -136,6 +136,8 @@ public struct ConnectorCard: Equatable, Sendable {
     public var shape: Shape
     public var words: String
     public var actions: [ConnectorCardAction]
+    /// What is wrong although the login works.
+    public var note: String?
 
     public init(_ service: ConnectorService, _ status: ConnectorStatus, now: Date = Date(), timeZone: TimeZone = .current) {
         // No state: an older Core, which knows only whether a token is there.
@@ -147,12 +149,14 @@ public struct ConnectorCard: Equatable, Sendable {
             if let account = status.account, !account.isEmpty { text += " as \(account)" }
             if let place = status.place, !place.isEmpty { text += " · \(place)" }
             (shape, words, actions) = (.filled, text, [.edit, .disconnect])
+            // Signed in, and still nothing arrives.
+            if service == .jira, let problem = status.problem.nonEmpty { (shape, note) = (.warning, "Jira does not accept the query: \(problem)") }
         case .refused:
             (shape, words, actions) = (.warning, status.problem.nonEmpty ?? "\(service.title) no longer accepts this token.", [.replaceToken])
         case .incomplete:
             let who = status.account.nonEmpty.map { "Connected as \($0)" } ?? "Connected"
             let text = status.missing.isEmpty ? status.problem.nonEmpty ?? "\(who), but it lacks a permission."
-                : "\(who), but it may not read \(status.missing.joined(separator: ", "))."
+                : "\(who), but it may not read \(status.missing.map(Self.permission).joined(separator: ", "))."
             (shape, words, actions) = (.warning, text, [.replaceToken])
         case .unreachable:
             var text = status.problem.nonEmpty ?? "\(service.title) cannot be reached."
@@ -162,6 +166,17 @@ public struct ConnectorCard: Equatable, Sendable {
         case .unchecked:
             // Without a state Core cannot check either.
             (shape, words, actions) = status.state == nil ? (.empty, "Saved, not checked", [.edit]) : (.empty, "Saved, not checked yet", [.checkNow, .edit])
+        }
+    }
+
+    /// A scope of `missing` in plain words, with its name.
+    private static func permission(_ scope: String) -> String {
+        switch scope {
+        case "repo": return "your private repositories (repo)"
+        case "search:read": return "your mentions (search:read)"
+        case "todos:read": return "your saved items (todos:read)"
+        case "reactions:read": return "your reactions (reactions:read)"
+        default: return scope
         }
     }
 
@@ -311,7 +326,7 @@ public struct SourceProblem: Equatable, Sendable, Identifiable {
                 return SourceProblem(service: service, words: ConnectorCard(service, status, now: now, timeZone: timeZone).words)
             // Signed in, and something is still wrong: Jira does not accept the query.
             case .connected where service == .jira:
-                return status.problem.nonEmpty.map { SourceProblem(service: service, words: $0) }
+                return ConnectorCard(service, status, now: now, timeZone: timeZone).note.map { SourceProblem(service: service, words: $0) }
             default:
                 return nil
             }

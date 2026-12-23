@@ -16,7 +16,9 @@ enum ConnectorTour {
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1500, height: 900), styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.title = "Switchyard"
-        window.contentViewController = NSHostingController(rootView: RootView().environment(store).environment(model))
+        let root = NSHostingController(rootView: RootView().environment(store).environment(model))
+        root.sizingOptions = []     // the pictures have the size set here, not the size of a long list
+        window.contentViewController = root
         window.setContentSize(NSSize(width: 1500, height: 900))
         window.orderFrontRegardless()
         window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
@@ -27,7 +29,8 @@ enum ConnectorTour {
             await wait()
             Snapshotter.shoot(window.attachedSheet ?? window, to: "\(dir)/\(name).png")
         }
-        func pane(_ name: String) { UserDefaults.standard.set(name, forKey: "settings.pane"); store.route = .settings }
+        // The page asks Core for the cards when it appears, so the made-up states are set after that.
+        func pane(_ name: String) async { UserDefaults.standard.set(name, forKey: "settings.pane"); store.route = .settings; await wait() }
         func entry(_ name: String, _ state: ConnectorState, account: String? = nil, place: String? = nil, problem: String? = nil, missing: [String] = []) -> ConnectorStatus {
             ConnectorStatus(name: name, configured: state != .notSet, state: state, account: account, place: place, problem: problem, missing: missing,
                             workedAt: state == .unreachable ? Date().addingTimeInterval(-5400) : nil)
@@ -35,9 +38,9 @@ enum ConnectorTour {
         let jira = entry("jira", .connected, account: "Sam Example", place: "acme.atlassian.net")
         let github = entry("github", .connected, account: "sam-example", place: "github.com")
         let slack = entry("slack", .connected, account: "sam", place: "Acme workspace")
-        let onePassword = entry("onepassword", .connected, place: "3 vaults")
+        let onePassword = entry("onepassword", .connected, account: "service account", place: "3 vaults")
 
-        pane("Sources")
+        await pane("Sources")
         store.previewConnectors([jira, entry("github", .notSet), entry("slack", .unreachable), onePassword])
         await shot("sources-connected-notset-unreachable")
         store.previewConnectors([entry("jira", .refused, problem: "Jira no longer accepts this email and token."),
@@ -47,14 +50,14 @@ enum ConnectorTour {
         await shot("sources-narrow")
         await size(1500, 900)
 
-        pane("Credentials")
+        await pane("Credentials")
         store.previewConnectors([jira, github, slack, onePassword])
         await shot("credentials-1password-connected")
         store.previewConnectors([jira, github, slack, entry("onepassword", .notSet)])
         await shot("credentials-1password-notset")
 
         // The form, in the states an owner meets.
-        pane("Sources")
+        await pane("Sources")
         store.previewConnectors([entry("jira", .notSet), github, entry("slack", .notSet), onePassword])
         await wait()
         func open(_ service: ConnectorService, _ fill: (ConnectorFormModel) -> Void = { _ in }) async -> ConnectorFormModel? {
@@ -110,17 +113,24 @@ enum ConnectorTour {
         store.jqlTest.edited()
 
         store.route = .inbox
-        store.previewConnectors([entry("jira", .connected, account: "Sam Example", problem: "Jira did not accept the query: the value \"ABX\" does not exist for the field \"project\"."),
+        await wait(2)
+        store.previewConnectors([entry("jira", .connected, account: "Sam Example", place: "acme.atlassian.net", problem: "The value 'ABX' does not exist for the field 'project'."),
                                  entry("github", .refused, problem: "GitHub no longer accepts this token."),
                                  entry("slack", .incomplete, account: "sam", missing: ["todos:read"]), onePassword])
         await shot("inbox-problem-rows")
+        let marked = store.connectors
+        await pane("Sources")
+        store.previewConnectors(marked)
+        await shot("sources-wrong-query")
+        store.route = .inbox
+        await wait(2)
         store.previewConnectors([jira, entry("github", .refused, problem: "GitHub no longer accepts this token."), slack, onePassword])
         store.searchText = "zzzz"
         await shot("inbox-empty-with-problem")
         store.searchText = ""
-        store.focusedConnector = .slack
         await size(1000, 620)
-        pane("Sources")
+        store.route = .settings
+        store.focusedConnector = .slack
         await shot("sources-opened-from-inbox-slack")
         AppQuit.request()
     }

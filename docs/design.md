@@ -245,6 +245,12 @@ Each step is optional, with defaults in settings:
 - Intake uses direct APIs with my tokens (Jira API token, GitHub token, Slack user token) stored in Keychain / KWallet.
 - Agents use MCP servers (Atlassian, GitHub, Slack) for lookups while they work.
 - Inbox items show what changed since I last saw them and whether an agent is already working on them.
+- **Connecting a source** (the contract is in [api.md](api.md), "Connectors"): Settings has one card per service (Jira, GitHub and Slack under Sources, 1Password under Credentials) that says whether the login really works, as words and a shape, not by colour alone. One form asks for what the service needs and has Core check it before anything is stored; a refusal stays in the form beside its field. The token is never shown again. In the Mac app:
+  - The form cleans a pasted token, takes the site out of a pasted address, and sends the check on a connection of its own, so Cancel closes it and nothing is saved.
+  - A source that is on and has a problem gets a row above the Inbox with a button that opens its card; the notification about a refused login does the same.
+  - With a Core that cannot check, the form saves as before and the card says "Saved, not checked".
+  - Core cannot tell an old site or email from a changed one, so the app reads the stored settings again before it saves and sends only what the owner changed.
+  - The words, buttons and input rules are in `SwitchyardKit/Connectors.swift` with their tests; the GNOME and KDE apps take over the same cases.
 - **To verify early:** Slack's current API for saved items and the user-token scopes needed to read reactions.
 
 ## 8. What an agent may do
