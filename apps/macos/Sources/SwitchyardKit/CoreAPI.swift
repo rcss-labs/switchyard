@@ -30,20 +30,13 @@ public struct UsageSummary: Codable, Sendable, Equatable {
         unpricedModels = try c.decodeIfPresent([String].self, forKey: .unpricedModels) ?? []
     }
 }
-public struct ConnectorStatus: Codable, Sendable, Equatable, Identifiable, Hashable {
-    public var name: String
-    public var configured: Bool
-    public var id: String { name }
-    enum CodingKeys: String, CodingKey { case name, configured = "is_set" }
-    public init(name: String, configured: Bool) { self.name = name; self.configured = configured }
-}
-
 /// Decodes to nil instead of throwing, so one unreadable element does not hide a whole list.
 struct Lossy<T: Decodable & Sendable>: Decodable, Sendable {
     let value: T?
     init(from decoder: Decoder) throws { value = try? T(from: decoder) }
 }
 struct PathResult: Codable { var path: String }
+struct QueryCount: Codable { var count: Int }
 struct VersionResult: Codable { var version: String }
 
 extension JSONValue {
@@ -71,6 +64,19 @@ extension CoreClient {
     /// The token is only ever sent, never logged or kept.
     public func setConnectorToken(_ name: String, token: String) async throws {
         try await call("connectors.set_token", params: ["name": .string(name), "token": .string(token)])
+    }
+    public func connectService(_ request: ConnectorRequest) async throws -> ConnectorStatus {
+        try await call("connectors.connect", params: try JSONValue(encoding: request))
+    }
+    public func checkService(_ name: String) async throws -> ConnectorStatus {
+        try await call("connectors.check", params: ["name": .string(name)])
+    }
+    public func disconnectService(_ name: String) async throws -> ConnectorStatus {
+        try await call("connectors.disconnect", params: ["name": .string(name)])
+    }
+    public func testQuery(_ jql: String) async throws -> Int {
+        let answer: QueryCount = try await call("connectors.test_query", params: ["jql": .string(jql)])
+        return answer.count
     }
 
     // MARK: Skills and plugins
@@ -169,6 +175,10 @@ extension CoreClient {
     public func getSettings() async throws -> CoreSettings { try await call("settings.get") }
     public func saveSettings(_ settings: CoreSettings) async throws -> CoreSettings {
         try await call("settings.save", params: ["settings": try JSONValue(encoding: settings)])
+    }
+    /// Only these keys; Core keeps the others as stored.
+    public func saveSettings(changes: [String: JSONValue]) async throws -> CoreSettings {
+        try await call("settings.save", params: ["settings": .object(changes)])
     }
 
     /// A Core without the method answers "method not found": callers hide the status line.

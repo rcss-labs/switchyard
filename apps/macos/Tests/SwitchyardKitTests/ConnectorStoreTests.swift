@@ -1,0 +1,279 @@
+import Foundation
+import Testing
+import FakeCoreKit
+@testable import SwitchyardKit
+
+/// Connecting, checking and disconnecting against the fake Core. The review focus of the plan that is the app's:
+/// cancel during a check, a check that hangs, a Core restart, two apps open at once.
+@MainActor @Suite(.serialized) struct ConnectorStoreTests {
+    private func loaded(_ setUp: (FakeCoreState) -> Void = { _ in }) async throws -> (FakeCoreServer, AppStore) {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        setUp(server.state)
+        try server.start()
+        let store = makeStore(server: server)
+        store.start()
+        #expect(await waitUntil { store.hasLoaded })
+        return (server, store)
+    }
+
+    private func form(_ store: AppStore, _ service: ConnectorService, token: String = "good-made-up-token") throws -> ConnectorFormModel {
+        store.openConnectorForm(service)
+        let model = try #require(store.connectorForm)
+        if service == .jira { model.form.site = "https://acme.atlassian.net/jira/your-work"; model.form.email = "sam@acme.example" }
+        model.form.token = token
+        return model
+    }
+
+    private func sent(_ server: FakeCoreServer, _ method: String) -> Int { server.receivedMethods.filter { $0 == method }.count }
+
+    @Test func connectingChecksSavesAndTakesOverTheSettings() async throws {
+        let (server, store) = try await loaded { $0.setConnector("jira", .notSet) }
+        defer { store.stop(); server.stop() }
+        let model = try form(store, .jira)
+        await model.submit()
+        #expect(model.finished)
+        #expect(model.form.token.isEmpty)
+        #expect(store.connector("jira")?.state == .connected)
+        #expect(store.settings.jiraBaseUrl == "https://acme.atlassian.net")
+        #expect(store.settings.jiraEmail == "sam@acme.example")
+        #expect(store.settings.enabledSources.contains(.jira))
+    }
+
+    @Test(arguments: [("bad-made-up", ConnectorField.token), ("good", .site)])
+    func aRefusalStaysUnderItsFieldAndKeepsWhatWasTyped(token: String, field: ConnectorField) async throws {
+        let (server, store) = try await loaded { $0.setConnector("jira", .notSet) }
+        defer { store.stop(); server.stop() }
+        let model = try form(store, .jira, token: token)
+        if field == .site { model.form.site = "nosuch" }
+        await model.submit()
+        #expect(!model.finished)
+        guard case .field(let where_, let words) = model.failure else { Issue.record("\(String(describing: model.failure))"); return }
+        #expect(where_ == field && !words.isEmpty)
+        #expect(model.form.token == token && !model.form.email.isEmpty)
+        #expect(!model.offersUnchecked)
+        #expect(store.connector("jira")?.state == .notSet)
+        #expect(store.settings.jiraEmail != "sam@acme.example")
+        // Another try after an edit: the old words go away.
+        model.form.token = token + "2"
+        #expect(model.failure == nil)
+    }
+
+    @Test func onlyAnUnreachableServiceOffersSavingWithoutChecking() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let model = try form(store, .slack, token: "offline-made-up")
+        await model.submit()
+        #expect(model.offersUnchecked)
+        guard case .unreachable = model.failure else { Issue.record("\(String(describing: model.failure))"); return }
+        await model.submit(unchecked: true)
+        #expect(model.finished)
+        #expect(store.connector("slack")?.state == .unchecked)
+    }
+
+    @Test func missingPermissionsAreSavedAsIncomplete() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let model = try form(store, .slack, token: "limited-made-up")
+        await model.submit()
+        #expect(model.finished)
+        #expect(store.connector("slack")?.state == .incomplete)
+        #expect(store.connector("slack")?.missing.isEmpty == false)
+        #expect(store.sourceProblems.map(\.service) == [.slack])
+    }
+
+    @Test func aSecondReturnWhileCheckingSendsNothingMore() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        server.delays = ["connectors.connect": .milliseconds(300)]
+        let model = try form(store, .github)
+        let first = Task { await model.submit() }
+        #expect(await waitUntil { model.checking })
+        await model.submit()
+        await first.value
+        #expect(sent(server, "connectors.connect") == 1)
+    }
+
+    /// The answer is about what was sent, so the fields do not change under it.
+    @Test func nothingCanBeChangedDuringACheck() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        server.delays = ["connectors.connect": .milliseconds(300)]
+        let model = try form(store, .github, token: "bad-made-up")
+        let running = Task { await model.submit() }
+        #expect(await waitUntil { model.checking })
+        model.form.token = "something-else"
+        #expect(model.form.token == "bad-made-up")
+        await running.value
+        #expect(model.form.token == "bad-made-up")
+    }
+
+    /// Cancel, then the answer: nothing on screen changes, neither for this form nor for the next one.
+    @Test(arguments: ["good-made-up", "bad-made-up"])
+    func anAnswerAfterCancelChangesNothing(token: String) async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        server.delays = ["connectors.connect": .milliseconds(300)]
+        server.state.silentConnectors = true        // no event: only the answer could change the card
+        let before = store.connector("github")
+        let model = try form(store, .github, token: token)
+        let running = Task { await model.submit() }
+        #expect(await waitUntil { model.checking })
+        store.closeConnectorForm()
+        #expect(model.form.token.isEmpty)
+        let next = try form(store, .slack, token: "typed-for-slack")
+        await running.value
+        #expect(!model.finished && model.failure == nil)
+        #expect(store.connector("github") == before)
+        #expect(store.connectorForm === next)
+        #expect(next.failure == nil && !next.finished && next.form.token == "typed-for-slack")
+    }
+
+    /// A check that hangs ends with a message; the form stays usable and nothing typed is lost.
+    @Test func aCheckThatHangs() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server, policy: ReconnectPolicy(initialDelay: .milliseconds(50), requestTimeout: .seconds(1)))
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        server.delays = ["connectors.connect": .seconds(30)]
+        let model = try form(store, .github)
+        await model.submit()
+        guard case .other(let words) = model.failure else { Issue.record("\(String(describing: model.failure))"); return }
+        #expect(!words.isEmpty && !model.checking && !model.offersUnchecked)
+        #expect(model.form.token == "good-made-up-token")
+    }
+
+    @Test func coreRestartsDuringACheck() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        server.delays = ["connectors.connect": .seconds(30)]
+        let model = try form(store, .github)
+        let running = Task { await model.submit() }
+        #expect(await waitUntil { server.receivedMethods.contains("connectors.connect") })
+        server.dropClients()
+        await running.value
+        #expect(!model.checking && model.failure != nil && model.form.token == "good-made-up-token")
+        #expect(await waitUntil { store.connection == .connected })
+        server.delays = [:]
+        await model.submit()
+        #expect(model.finished)
+    }
+
+    @Test func anotherAppConnectsAndThisOneShowsIt() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let other = CoreClient(socketPath: server.socketPath, policy: fastPolicy)
+        await other.start(); defer { Task { await other.stop() } }
+        _ = await other.states.first { $0 == .connected }
+        _ = try await other.connectService(ConnectorRequest(name: "jira", token: "good", site: "other.atlassian.net", email: "alex@acme.example", unchecked: false))
+        #expect(await waitUntil { store.settings.jiraEmail == "alex@acme.example" && store.connector("jira")?.account != nil })
+        _ = try await other.disconnectService("jira")
+        #expect(await waitUntil { store.connector("jira")?.state == .notSet })
+    }
+
+    /// The last contract point: settings saved by an app that read them before a connect keep the new site and email.
+    @Test func savingOtherSettingsDoesNotPutAnOldSiteBack() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        server.state.silentConnectors = true
+        var draft = store.settings
+        // Behind this app's back.
+        server.state.setJira(site: "https://new.atlassian.net", email: "new@acme.example")
+        draft.pollIntervalSeconds = 60
+        #expect(await store.saveSettings(draft))
+        #expect(server.state.settings.jiraBaseUrl == "https://new.atlassian.net")
+        #expect(server.state.settings.jiraEmail == "new@acme.example")
+        #expect(server.state.settings.pollIntervalSeconds == 60)
+        let keys = server.state.savedSettingsKeys.last ?? []
+        #expect(!keys.contains("jira_base_url") && !keys.contains("jira_email"))
+    }
+
+    @Test func anOlderCoreSavesByTheOldCalls() async throws {
+        let (server, store) = try await loaded { $0.connectEnabled = false; $0.setConnector("jira", .notSet) }
+        defer { store.stop(); server.stop() }
+        #expect(store.connector("jira")?.state == nil)
+        let model = try form(store, .jira)
+        #expect(model.form.submitTitle == "Save")
+        await model.submit()
+        #expect(model.finished && model.failure == nil)
+        #expect(sent(server, "connectors.set_token") == 1)
+        #expect(server.state.settings.jiraBaseUrl == "https://acme.atlassian.net")
+        #expect(server.state.settings.jiraEmail == "sam@acme.example")
+        #expect(server.state.settings.enabledSources.contains(.jira))
+        let card = ConnectorCard(.jira, try #require(store.connector("jira")))
+        #expect(card.words == "Saved, not checked")
+    }
+
+    @Test func disconnectingAsksOnceThenTurnsTheSourceOff() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let email = store.settings.jiraEmail
+        let question = store.disconnectQuestion(.jira)
+        #expect(question.title == "Disconnect Jira?")
+        #expect(question.buttons.map(\.title) == ["Disconnect", "Cancel"])
+        #expect(sent(server, "connectors.disconnect") == 0)
+        await store.disconnectConnector(.jira)
+        #expect(store.connector("jira")?.state == .notSet)
+        #expect(!store.settings.enabledSources.contains(.jira))
+        #expect(store.settings.jiraEmail == email)
+    }
+
+    @Test func checkingAgain() async throws {
+        let (server, store) = try await loaded { $0.setConnector("slack", .unreachable) }
+        defer { store.stop(); server.stop() }
+        server.delays = ["connectors.check": .milliseconds(200)]
+        let running = Task { await store.checkConnector(.slack) }
+        #expect(await waitUntil { store.checkingConnectors.contains("slack") })
+        await running.value
+        #expect(store.checkingConnectors.isEmpty)
+        #expect(store.connector("slack")?.state == .connected)
+    }
+
+    /// A list asked before a change must not overwrite what came after it.
+    @Test func aSlowOlderListDoesNotWin() async throws {
+        let (server, store) = try await loaded { $0.setConnector("slack", .unreachable) }
+        defer { store.stop(); server.stop() }
+        server.state.silentConnectors = true
+        let stale = try JSONValue(encoding: store.connectors)
+        server.state.delayNextList(.milliseconds(400), answering: stale)
+        let slow = Task { await store.reloadConnectors() }
+        #expect(await waitUntil { server.receivedMethods.last == "connectors.list" })
+        await store.checkConnector(.slack)
+        await slow.value
+        #expect(store.connector("slack")?.state == .connected)
+    }
+
+    @Test func theQueryIsTested() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        await store.jqlTest.run("project = ABC")
+        #expect(store.jqlTest.result == .count("Finds 23 tickets"))
+        await store.jqlTest.run("nonsense ===")
+        guard case .failed(let words) = store.jqlTest.result else { Issue.record("\(String(describing: store.jqlTest.result))"); return }
+        #expect(!words.isEmpty)
+    }
+
+    @Test func anAnswerForAQueryThatWasEditedIsDropped() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        server.delays = ["connectors.test_query": .milliseconds(300)]
+        let running = Task { await store.jqlTest.run("project = ABC") }
+        #expect(await waitUntil { store.jqlTest.running })
+        store.jqlTest.edited()
+        await running.value
+        #expect(store.jqlTest.result == nil && !store.jqlTest.running)
+    }
+
+    @Test func nothingToShowNamesTheToken() async throws {
+        let (server, store) = try await loaded()
+        defer { store.stop(); server.stop() }
+        let secret = "bad-made-up-SECRET"
+        server.override = { method, _ in method == "connectors.connect" ? .failure(RPCFailure(-32603, "could not save \(secret)")) : nil }
+        let model = try form(store, .github, token: secret)
+        await model.submit()
+        guard case .other(let words) = model.failure else { Issue.record("\(String(describing: model.failure))"); return }
+        #expect(!words.contains(secret))
+        #expect(store.toast == nil)
+        #expect(!"\(model.form)".contains(secret))
+    }
+}

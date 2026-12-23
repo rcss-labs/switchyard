@@ -4,7 +4,8 @@ import SwitchyardKit
 public struct RPCFailure: Error {
     public var code: Int
     public var message: String
-    public init(_ code: Int, _ message: String) { self.code = code; self.message = message }
+    public var data: JSONValue?
+    public init(_ code: Int, _ message: String, data: JSONValue? = nil) { self.code = code; self.message = message; self.data = data }
 }
 
 /// A Unix-socket server that speaks docs/api.md against in-memory sample data. Used by the
@@ -144,7 +145,10 @@ public final class FakeCoreServer: @unchecked Sendable {
         }
         switch outcome {
         case .success(let v): send(["jsonrpc": "2.0", "id": .number(idNum), "result": v], to: client)
-        case .failure(let f): send(["jsonrpc": "2.0", "id": .number(idNum), "error": ["code": .number(Double(f.code)), "message": .string(f.message)]], to: client)
+        case .failure(let f):
+            var error: [String: JSONValue] = ["code": .number(Double(f.code)), "message": .string(f.message)]
+            error["data"] = f.data
+            send(["jsonrpc": "2.0", "id": .number(idNum), "error": .object(error)], to: client)
         }
     }
 
