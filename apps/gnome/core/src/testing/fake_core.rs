@@ -831,6 +831,12 @@ fn connect(data: &mut FakeData, params: &Value, events: &mut Vec<Event>) -> Outc
         let host = text("site").unwrap_or_default();
         return Err(refused("site", format!("There is no Jira site at {host}.")));
     }
+    if !unchecked && token.starts_with("xoxb") {
+        return Err(refused(
+            "token",
+            "This is a bot token. Copy the User OAuth Token.",
+        ));
+    }
     if !unchecked && token.contains("bad") {
         let words = if service == Service::Jira {
             "Jira did not accept this email and token.".to_string()

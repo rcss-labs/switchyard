@@ -67,6 +67,8 @@ pub enum UiCommand {
     /// The agent at its terminal, with a panel over it when one is named.
     OpenAgent(String, Option<app_core::panel::Panel>),
     OpenSettings(SettingsPage),
+    /// The settings at the card of a connector.
+    OpenConnector(app_core::connectors::Service),
     OpenExtensions,
     /// Skills & Plugins on its "Global files" tab.
     OpenGlobalFiles,

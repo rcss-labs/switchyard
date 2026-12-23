@@ -15,8 +15,10 @@ use crate::updates::UpdateBanner;
 use crate::usage::UsageView;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::connectors::{notice_service, source_problems, Service};
 use app_core::controller::{Change, Controller};
 use app_core::panel::Panel;
+use app_core::state::Connectors;
 use app_core::state::{AppState, Connection};
 use app_core::terminalhost::{
     close_action, quit_dialog, CloseAction, QuitAnswer, QuitReason, STOP_ALL_LIMIT,
@@ -354,6 +356,11 @@ impl MainWindow {
                 self.select(Selection::Settings(page), None);
                 self.settings.show_page(page);
             }
+            UiCommand::OpenConnector(service) => {
+                let page = crate::settings::connector_page(service);
+                self.select(Selection::Settings(page), None);
+                self.settings.show_connector(service);
+            }
             UiCommand::OpenExtensions => self.select(Selection::Extensions, None),
             UiCommand::OpenGlobalFiles => {
                 self.select(Selection::Extensions, None);
@@ -568,6 +575,88 @@ impl MainWindow {
                     parts.next().unwrap_or_default().to_string(),
                 ));
             }
+            // `connect:SERVICE[:SITE,EMAIL,TOKEN[:submit]]`: the form, filled and sent.
+            Some("connect") => {
+                let Some(service) = parts.next().and_then(Service::from_name) else {
+                    return;
+                };
+                let filled = parts.next().unwrap_or_default().to_string();
+                let submit = parts.next() == Some("submit");
+                self.handle(UiCommand::OpenSettings(SettingsPage::Sources));
+                let win = self.clone();
+                later(1500, move || {
+                    crate::connectors::open_form(&win.ctx, &win.settings.root, service);
+                    let window = win.window.clone();
+                    later(800, move || {
+                        let root = window.upcast_ref::<gtk::Widget>().clone();
+                        for (name, value) in
+                            ["site", "email", "token"].iter().zip(filled.split(','))
+                        {
+                            if let Some(entry) = find(&root, &format!("sy-field-{name}"))
+                                .and_downcast::<gtk::Entry>()
+                            {
+                                entry.set_text(value);
+                            }
+                        }
+                        if submit {
+                            later(300, move || click(&root, "sy-connect-submit"));
+                        }
+                    });
+                });
+            }
+            Some("jql") => {
+                let query = spec.strip_prefix("jql:").unwrap_or_default().to_string();
+                self.handle(UiCommand::OpenSettings(SettingsPage::Sources));
+                let window = self.window.clone();
+                later(1500, move || {
+                    let root = window.upcast_ref::<gtk::Widget>().clone();
+                    if let Some(row) = find(&root, "sy-jql").and_downcast::<adw::EntryRow>() {
+                        row.set_text(&query);
+                        click(&root, "sy-jql-test");
+                    }
+                });
+            }
+            Some("connector") => {
+                if let Some(service) = parts.next().and_then(Service::from_name) {
+                    let win = self.clone();
+                    later(1500, move || win.handle(UiCommand::OpenConnector(service)));
+                }
+            }
+            // `credential:new|aws|hidden|shown`: the dialog of a credential.
+            Some("credential") => {
+                let which = parts.next().unwrap_or_default().to_string();
+                self.handle(UiCommand::OpenSettings(SettingsPage::Credentials));
+                let win = self.clone();
+                later(1500, move || {
+                    let state = win.ctx.controller.snapshot();
+                    let aws = state
+                        .credentials
+                        .first()
+                        .cloned()
+                        .filter(|_| which == "aws");
+                    crate::settings::credential_dialog(&win.ctx, &win.settings.root, aws.as_ref());
+                    let window = win.window.clone();
+                    later(800, move || {
+                        let root = window.upcast_ref::<gtk::Widget>().clone();
+                        let type_in = |name: &str, value: &str| {
+                            if let Some(entry) = find(&root, name).and_downcast::<gtk::Entry>() {
+                                entry.set_text(value);
+                            }
+                        };
+                        if which == "hidden" || which == "shown" {
+                            type_in("sy-cred-name", "deploy-key");
+                            type_in("sy-cred-env", "DEPLOY_KEY");
+                            type_in(
+                                "sy-cred-value",
+                                "-----BEGIN MADE UP KEY-----\nbm90IGEgcmVhbCBrZXk=\n-----END MADE UP KEY-----",
+                            );
+                        }
+                        if which == "shown" {
+                            click(&root, "sy-cred-show");
+                        }
+                    });
+                });
+            }
             _ => {}
         }
     }
@@ -690,7 +779,19 @@ impl MainWindow {
             return;
         }
         self.notice_counter.set(self.notice_counter.get() + 1);
-        crate::notify::show(&self.app, notice, self.notice_counter.get());
+        let connector = (notice.kind == switchyard_proto::NoticeKind::ConnectorRefused)
+            .then(|| {
+                let state = self.ctx.controller.snapshot();
+                let problems = match (&state.connectors, &state.settings) {
+                    (Connectors::Loaded(list), Some(settings)) => {
+                        source_problems(list, &settings.enabled_sources, &chrono::Local::now())
+                    }
+                    _ => vec![],
+                };
+                notice_service(notice, &problems)
+            })
+            .flatten();
+        crate::notify::show(&self.app, notice, connector, self.notice_counter.get());
     }
 
     pub fn attach_tray(self: &Rc<Self>, handle: TrayHandle) {
@@ -869,3 +970,28 @@ impl MainWindow {
 }
 
 use std::sync::Arc;
+
+fn later(ms: u64, then: impl FnOnce() + 'static) {
+    glib::timeout_add_local_once(std::time::Duration::from_millis(ms), then);
+}
+
+/// The first widget with that name, for the screens that fill in a form.
+fn find(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if widget.widget_name() == name {
+            return Some(widget);
+        }
+        if let Some(found) = find(&widget, name) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+fn click(root: &gtk::Widget, name: &str) {
+    if let Some(button) = find(root, name).and_downcast::<gtk::Button>() {
+        button.emit_clicked();
+    }
+}

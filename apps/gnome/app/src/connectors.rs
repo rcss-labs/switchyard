@@ -1,0 +1,613 @@
+//! The connector cards and the one form that connects Jira, GitHub, Slack and 1Password.
+//! The words and rules are in `app_core::connectors`. Text of a service is always plain text.
+
+use crate::ctx::Ctx;
+use crate::util::*;
+use adw::prelude::*;
+use app_core::connectors::*;
+use app_core::controller::ConnectHandle;
+use app_core::state::{AppState, Area, Connectors};
+use app_core::RpcResult;
+use gtk::glib;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use switchyard_proto::ConnectorStatus;
+
+/// A wrapped line of text that is never read as markup.
+pub fn plain(text: &str) -> gtk::Label {
+    let l = label(text);
+    l.set_wrap(true);
+    l.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+    l
+}
+
+fn shape_glyph(shape: Shape) -> (&'static str, &'static str) {
+    match shape {
+        Shape::Empty => ("○", "sy-conn-quiet"),
+        Shape::Filled => ("●", "sy-conn-ok"),
+        Shape::Warning => ("▲", "sy-conn-problem"),
+    }
+}
+
+/// The state of one connector with what can be done about it: the first row of its card.
+pub struct CardView {
+    ctx: Rc<Ctx>,
+    service: Service,
+    pub row: adw::PreferencesRow,
+    glyph: gtk::Label,
+    words: gtk::Label,
+    note: gtk::Label,
+    buttons: gtk::Box,
+    parent: gtk::Widget,
+    checking: Cell<bool>,
+    last: Cell<u64>,
+}
+
+impl CardView {
+    pub fn new(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, service: Service) -> Rc<CardView> {
+        let name = service.name();
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        column.set_margin_top(10);
+        column.set_margin_bottom(10);
+        column.set_margin_start(12);
+        column.set_margin_end(12);
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let glyph = gtk::Label::new(None);
+        glyph.set_valign(gtk::Align::Start);
+        let words = plain("Loading...");
+        words.set_hexpand(true);
+        words.set_widget_name(&format!("sy-conn-words-{name}"));
+        line.append(&glyph);
+        line.append(&words);
+        let note = plain("");
+        note.add_css_class("sy-conn-problem");
+        note.set_visible(false);
+        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        buttons.set_halign(gtk::Align::End);
+        column.append(&line);
+        column.append(&note);
+        column.append(&buttons);
+        let row = adw::PreferencesRow::new();
+        row.set_activatable(false);
+        row.set_focusable(false);
+        row.set_child(Some(&column));
+        Rc::new(CardView {
+            ctx: ctx.clone(),
+            service,
+            row,
+            glyph,
+            words,
+            note,
+            buttons,
+            parent: parent.clone().upcast(),
+            checking: Cell::new(false),
+            last: Cell::new(0),
+        })
+    }
+
+    fn say(&self, shape: Shape, words: &str, note: Option<&str>) {
+        let (glyph, css) = shape_glyph(shape);
+        self.glyph.set_text(glyph);
+        self.glyph.set_css_classes(&[css]);
+        self.words.set_text(words);
+        self.note.set_text(note.unwrap_or_default());
+        self.note.set_visible(note.is_some());
+    }
+
+    pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        let status = status_of(state, self.service);
+        let error = state.load_errors.get(&Area::Connectors);
+        let sig = crate::ctx::signature(&(
+            &status,
+            state.connect_supported,
+            state.connectors == Connectors::Unsupported,
+            error,
+            self.checking.get(),
+        ));
+        if sig == self.last.replace(sig) {
+            return;
+        }
+        clear_box(&self.buttons);
+        if let Some(error) = error {
+            let words = format!("Could not read the connector list: {error}");
+            self.say(Shape::Warning, &words, None);
+            return;
+        }
+        if state.connectors == Connectors::Unsupported {
+            self.say(Shape::Empty, "This version of Switchyard Core cannot store connector tokens yet. Update Core to enter them here.", None);
+            return;
+        }
+        let Some(status) = status else {
+            self.say(Shape::Empty, "Loading...", None);
+            return;
+        };
+        let now = chrono::Local::now();
+        let card = card(self.service, &status, state.connect_supported, &now);
+        self.say(card.shape, &card.words, card.note.as_deref());
+        for action in card.actions {
+            let checking =
+                self.checking.get() && matches!(action, Action::CheckAgain | Action::CheckNow);
+            let button = gtk::Button::with_label(if checking {
+                "Checking…"
+            } else {
+                action.title()
+            });
+            button.set_sensitive(!checking);
+            let what = match action {
+                Action::Connect => "connect",
+                Action::Edit => "edit",
+                Action::Disconnect => "disconnect",
+                Action::ReplaceToken => "replace",
+                Action::CheckAgain | Action::CheckNow => "check",
+            };
+            button.set_widget_name(&format!("sy-conn-{what}-{}", self.service.name()));
+            if matches!(action, Action::Connect | Action::ReplaceToken) {
+                button.add_css_class("suggested-action");
+            }
+            let weak = Rc::downgrade(self);
+            button.connect_clicked(move |_| {
+                let Some(card) = weak.upgrade() else {
+                    return;
+                };
+                match action {
+                    Action::Connect | Action::Edit | Action::ReplaceToken => {
+                        open_form(&card.ctx, &card.parent, card.service)
+                    }
+                    Action::Disconnect => card.confirm_disconnect(),
+                    Action::CheckAgain | Action::CheckNow => card.check(),
+                }
+            });
+            self.buttons.append(&button);
+        }
+    }
+
+    /// Gives the keyboard to the card, which also scrolls it into view.
+    pub fn focus(&self) {
+        if let Some(button) = self.buttons.first_child() {
+            button.grab_focus();
+        }
+    }
+
+    fn check(self: &Rc<Self>) {
+        self.checking.set(true);
+        self.refresh(&self.ctx.controller.snapshot());
+        let (service, controller) = (self.service, self.ctx.controller.clone());
+        let card = self.clone();
+        crate::ctx::on_main(
+            move |done| controller.check_connector(service, done),
+            move |result: RpcResult<()>| {
+                card.checking.set(false);
+                card.ctx.handle(result, |_| {});
+                card.refresh(&card.ctx.controller.snapshot());
+            },
+        );
+    }
+
+    fn confirm_disconnect(&self) {
+        let dialog = adw::AlertDialog::new(
+            Some(&format!("Disconnect {}?", self.service.title())),
+            Some(&disconnect_message(self.service)),
+        );
+        dialog.add_responses(&[("cancel", "Cancel"), ("disconnect", "Disconnect")]);
+        dialog.set_response_appearance("disconnect", adw::ResponseAppearance::Destructive);
+        dialog.set_default_response(Some("cancel"));
+        dialog.set_close_response("cancel");
+        let (ctx, service) = (self.ctx.clone(), self.service);
+        dialog.connect_response(Some("disconnect"), move |_, _| {
+            let (ctx, controller) = (ctx.clone(), ctx.controller.clone());
+            crate::ctx::on_main(
+                move |done| controller.disconnect_connector(service, done),
+                move |result: RpcResult<()>| ctx.handle(result, |_| {}),
+            );
+        });
+        dialog.present(Some(&self.parent));
+    }
+}
+
+fn status_of(state: &AppState, service: Service) -> Option<ConnectorStatus> {
+    match &state.connectors {
+        Connectors::Loaded(list) => list.iter().find(|c| c.name == service.name()).cloned(),
+        _ => None,
+    }
+}
+
+/// A field with a border and a focus ring.
+pub fn field_entry() -> gtk::Entry {
+    let entry = gtk::Entry::new();
+    entry.add_css_class("sy-field");
+    entry.set_hexpand(true);
+    entry
+}
+
+/// A label above an input of the full width; what belongs to it is appended below.
+pub fn field_box(title: &str, input: &impl IsA<gtk::Widget>) -> gtk::Box {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let heading = plain(title);
+    heading.add_css_class("heading");
+    column.append(&heading);
+    column.append(input);
+    column
+}
+
+/// The Show button of a hidden value. A click leaves the keyboard where it is, so that the text of
+/// the field is not selected.
+pub fn show_button(entry: &gtk::Entry) -> gtk::Button {
+    entry.set_visibility(false);
+    entry.set_input_purpose(gtk::InputPurpose::Password);
+    let show = gtk::Button::with_label("Show");
+    show.set_focus_on_click(false);
+    show.set_valign(gtk::Align::Start);
+    show.set_sensitive(!entry.text().is_empty());
+    let weak = show.downgrade();
+    entry.connect_changed(move |entry| {
+        if let Some(show) = weak.upgrade() {
+            show.set_sensitive(!entry.text().is_empty());
+        }
+    });
+    show
+}
+
+struct FieldView {
+    field: Field,
+    entry: gtk::Entry,
+    error: gtk::Label,
+}
+
+struct FormView {
+    ctx: Rc<Ctx>,
+    state: RefCell<FormState>,
+    handle: RefCell<Option<ConnectHandle>>,
+    dialog: adw::Dialog,
+    content: gtk::Box,
+    fields: Vec<FieldView>,
+    submit: gtk::Button,
+    unchecked: gtk::Button,
+    error: gtk::Label,
+}
+
+impl FormView {
+    fn field(&self, field: Field) -> Option<&FieldView> {
+        self.fields.iter().find(|f| f.field == field)
+    }
+
+    fn read(&self) {
+        let mut state = self.state.borrow_mut();
+        for view in &self.fields {
+            let text = view.entry.text().to_string();
+            match view.field {
+                Field::Site => state.form.site = text,
+                Field::Email => state.form.email = text,
+                Field::Token => state.form.token = text,
+            }
+        }
+    }
+
+    fn render(&self) {
+        let state = self.state.borrow();
+        for view in &self.fields {
+            let message = match &state.failure {
+                Some(Failure::Field(field, message)) if *field == view.field => Some(message),
+                _ => None,
+            };
+            view.error
+                .set_text(message.map(String::as_str).unwrap_or_default());
+            view.error.set_visible(message.is_some());
+            if message.is_some() {
+                view.entry.add_css_class("sy-bad");
+            } else {
+                view.entry.remove_css_class("sy-bad");
+            }
+        }
+        let general = match &state.failure {
+            Some(Failure::Unreachable(m) | Failure::Other(m)) => Some(m.as_str()),
+            _ => None,
+        };
+        self.error.set_text(general.unwrap_or_default());
+        self.error.set_visible(general.is_some());
+        self.content.set_sensitive(!state.checking);
+        self.unchecked.set_visible(state.offers_unchecked());
+        self.unchecked.set_sensitive(!state.checking);
+        self.submit
+            .set_sensitive(!state.checking && state.form.can_submit());
+        if state.checking {
+            let busy = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let spinner = gtk::Spinner::new();
+            spinner.set_spinning(true);
+            busy.append(&spinner);
+            busy.append(&gtk::Label::new(Some("Checking…")));
+            self.submit.set_child(Some(&busy));
+        } else {
+            self.submit.set_label(state.form.submit_title());
+        }
+    }
+
+    fn changed(&self) {
+        self.read();
+        self.state.borrow_mut().edited();
+        self.render();
+    }
+
+    fn send(self: &Rc<Self>, unchecked: bool) {
+        self.read();
+        let request = self.state.borrow_mut().begin(unchecked);
+        let Some(request) = request else {
+            return;
+        };
+        self.render();
+        let (tx, rx) = async_channel::bounded::<RpcResult<()>>(1);
+        let handle = self.ctx.controller.connect(request, move |result| {
+            let _ = tx.send_blocking(result);
+        });
+        *self.handle.borrow_mut() = Some(handle);
+        let weak = Rc::downgrade(self);
+        // A cancelled check drops the sender, which ends this without an answer.
+        glib::spawn_future_local(async move {
+            let Ok(result) = rx.recv().await else {
+                return;
+            };
+            if let Some(form) = weak.upgrade() {
+                form.answered(result);
+            }
+        });
+    }
+
+    fn answered(&self, result: RpcResult<()>) {
+        self.handle.borrow_mut().take();
+        let Err(error) = result else {
+            self.dialog.close();
+            return;
+        };
+        let token = self.state.borrow().form.token.clone();
+        self.state.borrow_mut().failed(&error, &token);
+        self.render();
+        let refused = match &self.state.borrow().failure {
+            Some(Failure::Field(field, _)) => Some(*field),
+            _ => None,
+        };
+        if let Some(view) = refused.and_then(|f| self.field(f)) {
+            view.entry.grab_focus();
+            view.entry.select_region(0, -1);
+        }
+    }
+
+    /// The dialog is gone: the check is dropped and nothing typed is kept.
+    fn closed(&self) {
+        if let Some(handle) = self.handle.borrow_mut().take() {
+            handle.cancel();
+        }
+        self.state.borrow_mut().close();
+        for view in &self.fields {
+            if view.field == Field::Token {
+                view.entry.set_text("");
+            }
+        }
+    }
+}
+
+/// The one form of all services.
+pub fn open_form(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, service: Service) {
+    let snapshot = ctx.controller.snapshot();
+    let status = status_of(&snapshot, service);
+    let saved = status.as_ref().is_some_and(|s| s.is_set);
+    let mut form = Form::new(
+        service,
+        form_mode(status.as_ref()),
+        saved,
+        snapshot.connect_supported,
+    );
+    if let (Service::Jira, Some(settings)) = (service, &snapshot.settings) {
+        form.site = clean_site(&settings.jira_base_url);
+        form.email = settings.jira_email.clone();
+    }
+
+    let content = gtk::Box::new(gtk::Orientation::Vertical, 16);
+    let mut fields = vec![];
+    for &field in service.fields() {
+        let entry = field_entry();
+        entry.set_activates_default(true);
+        let (title, name, text) = match field {
+            Field::Site => ("Site", "site", form.site.as_str()),
+            Field::Email => ("Email", "email", form.email.as_str()),
+            Field::Token => ("Token", "token", ""),
+        };
+        entry.set_widget_name(&format!("sy-field-{name}"));
+        entry.set_text(text);
+        if field == Field::Site {
+            entry.set_placeholder_text(Some("team.atlassian.net"));
+        }
+        let column = if field == Field::Token {
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let show = show_button(&entry);
+            show.set_widget_name("sy-field-show");
+            let shown = entry.downgrade();
+            show.connect_clicked(move |button| {
+                if let Some(entry) = shown.upgrade() {
+                    let visible = !entry.property::<bool>("visibility");
+                    entry.set_visibility(visible);
+                    button.set_label(if visible { "Hide" } else { "Show" });
+                }
+            });
+            line.append(&entry);
+            line.append(&show);
+            field_box(title, &line)
+        } else {
+            field_box(title, &entry)
+        };
+        let error = plain("");
+        error.add_css_class("sy-conn-problem");
+        error.set_widget_name(&format!("sy-error-{name}"));
+        error.set_visible(false);
+        column.append(&error);
+        if field == Field::Token {
+            if let Some(hint) = form.token_hint() {
+                let hint = plain(hint);
+                hint.add_css_class("dim-label");
+                column.append(&hint);
+            }
+            // Where the token is made, and what it needs, right under the field.
+            let link =
+                gtk::LinkButton::with_label(&service.token_page(), service.token_page_title());
+            link.set_halign(gtk::Align::Start);
+            link.add_css_class("sy-link");
+            column.append(&link);
+            let help = plain(service.permissions());
+            help.add_css_class("dim-label");
+            column.append(&help);
+        }
+        content.append(&column);
+        fields.push(FieldView {
+            field,
+            entry,
+            error,
+        });
+    }
+
+    let height = match (service, form.token_hint()) {
+        (Service::Jira, None) => 530,
+        (Service::Jira, Some(_)) => 560,
+        _ => 360,
+    };
+    let dialog = form_dialog(&form.title(), form.submit_title(), &content, 520, height);
+    dialog.error.set_widget_name("sy-error-form");
+    // The offer comes after the error it follows from.
+    let unchecked = gtk::Button::with_label("Save without checking");
+    unchecked.set_widget_name("sy-connect-unchecked");
+    unchecked.set_halign(gtk::Align::Start);
+    unchecked.set_visible(false);
+    if let Some(column) = dialog.error.parent().and_downcast::<gtk::Box>() {
+        column.append(&unchecked);
+    }
+    dialog.primary.set_widget_name("sy-connect-submit");
+    dialog.cancel.set_widget_name("sy-connect-cancel");
+
+    let first = form.first_empty_field();
+    let view = Rc::new(FormView {
+        ctx: ctx.clone(),
+        state: RefCell::new(FormState::new(form)),
+        handle: RefCell::new(None),
+        dialog: dialog.dialog.clone(),
+        content,
+        fields,
+        submit: dialog.primary.clone(),
+        unchecked,
+        error: dialog.error.clone(),
+    });
+    for field in &view.fields {
+        let weak = Rc::downgrade(&view);
+        let last = RefCell::new(field.entry.text().to_string());
+        let kind = field.field;
+        field.entry.connect_changed(move |entry| {
+            let text = entry.text().to_string();
+            let old = last.replace(text.clone());
+            let cleaned = match kind {
+                Field::Site => site_after_paste(&old, &text),
+                Field::Email | Field::Token => Some(clean_token(&text)).filter(|c| *c != text),
+            };
+            if let Some(cleaned) = cleaned {
+                // Not from inside the change itself, which GTK does not take.
+                let entry = entry.downgrade();
+                glib::idle_add_local_once(move || {
+                    if let Some(entry) = entry.upgrade() {
+                        entry.set_text(&cleaned);
+                        entry.set_position(-1);
+                    }
+                });
+            }
+            if let Some(form) = weak.upgrade() {
+                form.changed();
+            }
+        });
+        if kind == Field::Site {
+            // A typed address is cut when the field is left.
+            let leave = gtk::EventControllerFocus::new();
+            let entry = field.entry.downgrade();
+            leave.connect_leave(move |_| {
+                if let Some(entry) = entry.upgrade() {
+                    let host = clean_site(&entry.text());
+                    if host != entry.text() {
+                        entry.set_text(&host);
+                    }
+                }
+            });
+            field.entry.add_controller(leave);
+        }
+    }
+    // The dialog's button owns the form; the other widgets hold it weakly.
+    let held = RefCell::new(Some(view.clone()));
+    let weak = Rc::downgrade(&view);
+    dialog.primary.connect_clicked(move |_| {
+        if let Some(form) = weak.upgrade() {
+            form.send(false);
+        }
+    });
+    let weak = Rc::downgrade(&view);
+    view.unchecked.connect_clicked(move |_| {
+        if let Some(form) = weak.upgrade() {
+            form.send(true);
+        }
+    });
+    view.dialog.connect_closed(move |_| {
+        if let Some(form) = held.borrow_mut().take() {
+            form.closed();
+        }
+    });
+    view.render();
+    view.dialog.present(Some(parent));
+    if let Some(field) = first.and_then(|f| view.field(f)) {
+        field.entry.grab_focus();
+    }
+}
+
+/// The "Test" button of Jira's query, and the row that says what it found.
+pub fn jql_test(ctx: &Rc<Ctx>, row: &adw::EntryRow) -> (gtk::Button, adw::PreferencesRow) {
+    let button = gtk::Button::with_label("Test");
+    button.set_valign(gtk::Align::Center);
+    button.set_widget_name("sy-jql-test");
+    let found = plain("");
+    found.set_widget_name("sy-jql-result");
+    found.set_margin_top(8);
+    found.set_margin_bottom(8);
+    found.set_margin_start(12);
+    found.set_margin_end(12);
+    let result = adw::PreferencesRow::new();
+    result.set_activatable(false);
+    result.set_child(Some(&found));
+    result.set_visible(false);
+    let test = Rc::new(RefCell::new(JqlTest::default()));
+    let (asked, shown, idle) = (test.clone(), result.clone(), button.clone());
+    row.connect_changed(move |_| {
+        asked.borrow_mut().edited();
+        idle.set_label("Test");
+        shown.set_visible(false);
+    });
+    let (ctx, row, shown) = (ctx.clone(), row.downgrade(), result.clone());
+    button.connect_clicked(move |button| {
+        let Some(row) = row.upgrade() else {
+            return;
+        };
+        let ticket = test.borrow_mut().start();
+        shown.set_visible(false);
+        button.set_label("Testing…");
+        let jql = query_or_default(&row.text());
+        let controller = ctx.controller.clone();
+        let (test, shown, found, button) =
+            (test.clone(), shown.clone(), found.clone(), button.clone());
+        crate::ctx::on_main(
+            move |done| controller.test_query(&jql, done),
+            move |result: RpcResult<u64>| {
+                if !test.borrow_mut().accepts(ticket) {
+                    return;
+                }
+                button.set_label("Test");
+                let (text, css) = match result {
+                    Ok(count) => (ticket_count(count), "sy-conn-ok"),
+                    Err(e) => (e.user_message(), "sy-conn-problem"),
+                };
+                found.set_text(&text);
+                found.set_css_classes(&[css]);
+                shown.set_visible(true);
+            },
+        );
+    });
+    (button, result)
+}

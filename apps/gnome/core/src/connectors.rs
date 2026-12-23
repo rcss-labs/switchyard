@@ -384,6 +384,18 @@ pub enum Mode {
     Replace,
 }
 
+/// What Disconnect asks before it does.
+pub fn disconnect_message(service: Service) -> String {
+    match service {
+        Service::Jira => "The token is deleted and Jira is turned off. Site, email and JQL are kept. Items in the Inbox stay.".into(),
+        Service::Github | Service::Slack => format!(
+            "The token is deleted and {} is turned off. Items in the Inbox stay.",
+            service.title()
+        ),
+        Service::Onepassword => "The token is deleted.".into(),
+    }
+}
+
 /// Which form a card opens: a refused or incomplete login wants a new token.
 pub fn form_mode(status: Option<&ConnectorStatus>) -> Mode {
     match status {
