@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+mod watch;
+
 const EXCLUDE_LINE: &str = ".switchyard/";
 const QUICK: Duration = Duration::from_secs(60);
 /// For what copies files or talks to another computer.
@@ -941,5 +943,42 @@ mod tests {
             &["branch", "-q", "--set-upstream-to", "origin/develop"],
         );
         assert_eq!(pushed(), None);
+    }
+
+    #[test]
+    fn a_mark_leaves_the_index_byte_for_byte() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path();
+        run(repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("a b.txt"), "one\n").unwrap();
+        run(repo, &["add", "."]);
+        run(repo, &["commit", "-q", "-m", "one"]);
+        // Same content, another time: a plain `git status` would now write the index again.
+        let later = std::time::SystemTime::now() + Duration::from_secs(5);
+        fs::File::options()
+            .write(true)
+            .open(repo.join("a b.txt"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let index = || fs::read(repo.join(".git/index")).unwrap();
+        let before = index();
+        let git = Git::default();
+        let first = git.folder_mark(repo).unwrap().unwrap();
+        assert_eq!(index(), before);
+        assert_eq!(git.folder_mark(repo).unwrap().unwrap(), first);
+        fs::write(repo.join("new\nfile"), "x").unwrap();
+        let second = git.folder_mark(repo).unwrap().unwrap();
+        assert_ne!(second, first);
+        // A file that was already changed, changed again.
+        fs::write(repo.join("new\nfile"), "xy").unwrap();
+        assert_ne!(git.folder_mark(repo).unwrap().unwrap(), second);
+        run(repo, &["add", "."]);
+        run(repo, &["commit", "-q", "-m", "two"]);
+        assert_ne!(git.folder_mark(repo).unwrap().unwrap(), second);
+        assert_eq!(
+            git.folder_mark(TempDir::new().unwrap().path()).unwrap(),
+            None
+        );
     }
 }

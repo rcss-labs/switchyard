@@ -47,6 +47,7 @@ impl Engine {
             }
         }
         let asked = self.apply_event(&session, &event);
+        self.watch_circles(&session, &event);
         match asked {
             // Claude shows its dialog while this hook runs on: it can wait for the answer.
             Some(question) if session.agent == AgentKind::Claude => {
@@ -213,6 +214,7 @@ impl Engine {
     /// A run began (`runs.started`): the 5 s without a `SessionStart` count from now.
     pub fn note_run_started(&self, session_id: &str) {
         self.end_questions(session_id);
+        self.forget_circles(session_id);
         let mut watch = self.direct_watch.lock().unwrap();
         watch.since.insert(session_id.to_string(), Instant::now());
         watch.spoke.remove(session_id);
@@ -220,6 +222,7 @@ impl Engine {
 
     pub(crate) fn forget_watch(&self, session_id: &str) {
         self.questions.forget(session_id);
+        self.forget_circles(session_id);
         let mut watch = self.direct_watch.lock().unwrap();
         watch.since.remove(session_id);
         watch.spoke.remove(session_id);

@@ -3,6 +3,7 @@
 
 mod actions;
 mod admin;
+mod circles;
 mod connectors;
 mod creds;
 mod digest;
@@ -40,6 +41,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use switchyard_intake::HttpClient;
 use switchyard_proto::SessionState;
@@ -149,6 +151,7 @@ pub struct Engine {
     pulls: pulls::Pulls,
     /// The index of old conversations.
     search: search::Searcher,
+    circles: circles::Watcher,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -209,6 +212,7 @@ impl Engine {
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
             updates: Default::default(),
+            circles: Default::default(),
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -293,7 +297,8 @@ impl Engine {
     }
 
     pub(crate) fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+        let ahead = self.cfg.clock_ahead.load(Ordering::SeqCst);
+        Utc::now() + chrono::TimeDelta::seconds(ahead)
     }
 
     pub(crate) fn settings(&self) -> Settings {
@@ -394,6 +399,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_DIRECT_TERMINAL,
             switchyard_proto::CAPABILITY_PULLS,
             switchyard_proto::CAPABILITY_SEARCH,
+            switchyard_proto::CAPABILITY_CIRCLES,
         ]
         .map(str::to_string)
         .to_vec()
@@ -417,6 +423,8 @@ impl Api for Engine {
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),
+            Call::SessionsCircles(p) => self.sessions_circles(&p.id),
+            Call::SessionsCirclesQuiet(p) => self.sessions_circles_quiet(&p.id, p.quiet),
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),
             Call::ProjectsSetColor(p) => self.projects_set_color(&p.path, p.color),

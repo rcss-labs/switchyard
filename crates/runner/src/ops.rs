@@ -133,6 +133,10 @@ pub enum Op {
         path: String,
         branch: String,
     },
+    /// See `Git::folder_mark`.
+    FolderMark {
+        path: String,
+    },
     /// Where Codex has this conversation; null when it does not.
     FindCodexConversation {
         session_id: String,
@@ -445,6 +449,7 @@ impl LocalBackend {
                 })
             }
             Op::OriginUrl { path } => json!(self.git().origin_url(&p(&path))),
+            Op::FolderMark { path } => json!(self.git().folder_mark(&p(&path))?),
             Op::PushedBranch { path } => {
                 let git = self.git();
                 let path = p(&path);
@@ -721,6 +726,13 @@ impl Workspace {
     }
     pub async fn origin_url(&self, path: &str) -> OpResult<Option<String>> {
         self.typed(Op::OriginUrl { path: path.into() }).await
+    }
+    /// None also for a Runner that is too old to look.
+    pub async fn folder_mark(&self, path: &str) -> OpResult<Option<String>> {
+        match self.typed(Op::FolderMark { path: path.into() }).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(None),
+            found => found,
+        }
     }
     pub async fn pushed_branch(&self, path: &str) -> OpResult<Option<(String, String)>> {
         self.typed(Op::PushedBranch { path: path.into() }).await

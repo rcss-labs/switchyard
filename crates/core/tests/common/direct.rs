@@ -99,6 +99,7 @@ pub fn config(root: &Path) -> CoreConfig {
     CoreConfig {
         adopt_window: Duration::from_secs(1),
         offer_fresh: Duration::from_secs(30),
+        clock_ahead: Default::default(),
         sweep: switchyard_core::config::sweep_session,
         home: root.join("home"),
         data_dir: root.join("data"),

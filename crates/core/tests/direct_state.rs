@@ -46,6 +46,7 @@ async fn rig() -> Rig {
     let cfg = CoreConfig {
         adopt_window: Duration::from_secs(5),
         offer_fresh: Duration::from_secs(30),
+        clock_ahead: Default::default(),
         sweep: switchyard_core::config::sweep_session,
         home: root.join("home"),
         data_dir: root.join("data"),

@@ -376,7 +376,7 @@ sessions.circles {id} -> {tries: [{at, command, error, changed_before?}]}   (new
 sessions.circles_quiet {id, quiet} -> Session
 ```
 
-- `kind`: `same_error` (the same command failed with the same error 4 times, the first and the last at least 10 minutes apart; `tries` says how often) or `no_change` (30 minutes and 30 tool calls of one turn, no file changed, no commit; `calls` says how many, `tries` is 0). `since` is the first of those tries, or the start of the turn. The app makes the sentence from the numbers.
+- `kind`: `same_error` (the same command failed with the same error 4 times, the first and the last at least 10 minutes apart; `tries` says how often) or `no_change` (30 minutes and 30 tool calls of one turn, no file changed, no commit; `calls` says how many, `tries` is 0). `since` is the first of those tries, or for `no_change` the start of the turn or the last change. The app makes the sentence from the numbers.
 - `changed_after_try`: nothing in the folder changed since the try with this number (1 is the first); left out: not known. Texts are at most 300 characters.
 - It ends by itself when a file changes, a commit is made, the owner sends a message or the turn ends. "It is fine" is `quiet: true`, kept for this agent until `quiet: false`.
 - Codex tells no exit code to its hooks: Codex agents get only `no_change`.
