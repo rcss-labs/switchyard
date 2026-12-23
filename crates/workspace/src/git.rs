@@ -242,7 +242,7 @@ impl Git {
 
     /// Removes a worktree that holds nothing to lose; `build_names` are what else counts as
     /// build output.
-    pub(crate) fn remove_clean_worktree(
+    pub fn remove_clean_worktree(
         &self,
         repo: &Path,
         path: &Path,

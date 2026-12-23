@@ -6,8 +6,11 @@ use crate::git::ignored::NAMES;
 use crate::git::{discard_scratch, Git, LONG, QUICK};
 use crate::Result;
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 use std::fs;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use switchyard_proto::{CopyKind, MergedState, Reason, ReasonKind};
 
 /// The longest name that is said.
@@ -30,6 +33,160 @@ pub struct CopyAsk {
     /// Names the owner counts as build output in this project.
     #[serde(default)]
     pub build_names: Vec<String>,
+    /// The agents that have this folder: a process of one still running keeps it.
+    #[serde(default)]
+    pub session_ids: Vec<String>,
+}
+
+/// The size of a folder as far as it was counted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderSize {
+    pub bytes: u64,
+    /// False when the time ran out: it is more than `bytes`.
+    pub complete: bool,
+}
+
+/// What is allocated on disk below `root`: links are not followed, a file with several names
+/// counts once. `None` when it is no folder.
+pub fn folder_size(root: &Path, limit: Duration) -> Option<FolderSize> {
+    let deadline = Instant::now() + limit;
+    let top = fs::symlink_metadata(root).ok()?;
+    if !top.is_dir() {
+        return None;
+    }
+    let mut bytes = top.blocks() * 512;
+    let mut linked: HashSet<(u64, u64)> = HashSet::new();
+    let mut stack = vec![root.to_path_buf()];
+    let mut seen = 0u32;
+    while let Some(dir) = stack.pop() {
+        if Instant::now() > deadline {
+            return Some(FolderSize {
+                bytes,
+                complete: false,
+            });
+        }
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            seen += 1;
+            if seen & 255 == 0 && Instant::now() > deadline {
+                return Some(FolderSize {
+                    bytes,
+                    complete: false,
+                });
+            }
+            let Ok(meta) = fs::symlink_metadata(entry.path()) else {
+                continue;
+            };
+            if meta.nlink() > 1 && !meta.is_dir() && !linked.insert((meta.dev(), meta.ino())) {
+                continue;
+            }
+            bytes += meta.blocks() * 512;
+            if meta.is_dir() {
+                stack.push(entry.path());
+            }
+        }
+    }
+    Some(FolderSize {
+        bytes,
+        complete: Instant::now() <= deadline,
+    })
+}
+
+/// Runs `work` with the lowest disk priority for this thread.
+pub fn with_low_disk_priority<T>(work: impl FnOnce() -> T) -> T {
+    disk_priority(true);
+    let result = work();
+    disk_priority(false);
+    result
+}
+
+#[cfg(target_os = "macos")]
+fn disk_priority(low: bool) {
+    extern "C" {
+        fn setiopolicy_np(iotype: i32, scope: i32, policy: i32) -> i32;
+    }
+    // IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD; IOPOL_THROTTLE or IOPOL_DEFAULT.
+    // SAFETY: sets how the system treats this thread's own disk requests.
+    unsafe { setiopolicy_np(0, 1, if low { 3 } else { 0 }) };
+}
+
+#[cfg(target_os = "linux")]
+fn disk_priority(low: bool) {
+    // IOPRIO_WHO_PROCESS, this thread; the idle class, or none.
+    let class: libc::c_int = if low { 3 << 13 } else { 0 };
+    // SAFETY: sets the disk priority of this thread alone.
+    unsafe { libc::syscall(libc::SYS_ioprio_set, 1, 0, class) };
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn disk_priority(_low: bool) {}
+
+/// Whether a process still runs that was started for one of these agents: each carries the
+/// agent's id in its environment, also one it left behind.
+pub fn agent_process_runs(session_ids: &[String]) -> bool {
+    if session_ids.is_empty() {
+        return false;
+    }
+    let marks: Vec<Vec<u8>> = session_ids
+        .iter()
+        .map(|id| format!("SWITCHYARD_SESSION_ID={id}\0").into_bytes())
+        .collect();
+    any_environment(|environment| {
+        marks
+            .iter()
+            .any(|mark| environment.windows(mark.len()).any(|at| at == mark))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn any_environment(mut found: impl FnMut(&[u8]) -> bool) -> bool {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let name = entry.file_name();
+        let pid = name.to_string_lossy().parse::<u32>();
+        pid.is_ok_and(|pid| {
+            pid != std::process::id()
+                && fs::read(entry.path().join("environ")).is_ok_and(|e| found(&e))
+        })
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn any_environment(mut found: impl FnMut(&[u8]) -> bool) -> bool {
+    let mut pids = vec![0 as libc::pid_t; 16 * 1024];
+    let size = std::mem::size_of_val(&pids[..]) as libc::c_int;
+    // SAFETY: the buffer is as long as it is said to be.
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    pids.truncate(usize::try_from(count).unwrap_or(0));
+    let mut buffer = vec![0u8; 1024 * 1024];
+    pids.into_iter().any(|pid| {
+        if u32::try_from(pid).is_ok_and(|pid| pid == std::process::id()) {
+            return false;
+        }
+        let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+        let mut length = buffer.len();
+        // SAFETY: `length` says how much of the buffer may be written, and nothing is set.
+        let answer = unsafe {
+            libc::sysctl(
+                name.as_mut_ptr(),
+                name.len() as libc::c_uint,
+                buffer.as_mut_ptr().cast(),
+                &mut length,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
+        answer == 0 && found(&buffer[..length.min(buffer.len())])
+    })
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn any_environment(_found: impl FnMut(&[u8]) -> bool) -> bool {
+    false
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -193,10 +350,14 @@ impl Git {
         if !own_place(Path::new(&ask.root), path) {
             return None;
         }
-        match ask.kind {
+        let mut facts = match ask.kind {
             CopyKind::Scratch => self.scratch_facts(path),
             CopyKind::Worktree => self.worktree_facts(ask, path),
+        }?;
+        if agent_process_runs(&ask.session_ids) {
+            facts.only_here.insert(0, reason(ReasonKind::Agent));
         }
+        Some(facts)
     }
 
     fn scratch_facts(&self, path: &Path) -> Option<CopyFacts> {
@@ -600,6 +761,7 @@ mod tests {
                 base: Some("main".into()),
                 pr_head: None,
                 build_names: Vec::new(),
+                session_ids: Vec::new(),
             }
         }
 
@@ -907,6 +1069,7 @@ mod tests {
             base: None,
             pr_head: None,
             build_names: Vec::new(),
+            session_ids: Vec::new(),
         };
         let empty = git.init_scratch(&root, "empty").unwrap();
         put(&empty, ".switchyard/brief.md", "x");
@@ -951,5 +1114,54 @@ mod tests {
         let why = back(&ask).unwrap_err();
         assert!(why.contains("branch feat is gone"), "{why}");
         assert!(!path.exists());
+    }
+
+    /// Stands for an agent's process: it only waits.
+    #[test]
+    #[ignore = "started by the test below"]
+    fn helper_waits() {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
+
+    #[test]
+    fn an_agent_process_that_still_runs_keeps_the_copy() {
+        let w = world();
+        let (path, mut ask) = w.copy("feat");
+        let id = format!("copy-test-{}", std::process::id());
+        ask.session_ids = vec![id.clone()];
+        assert_eq!(kinds(&ask), []);
+        let mut agent = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "copies::tests::helper_waits", "--ignored"])
+            .env("SWITCHYARD_SESSION_ID", &id)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(500));
+        let seen = kinds(&ask);
+        let removed = remove(&ask);
+        agent.kill().unwrap();
+        agent.wait().unwrap();
+        assert_eq!(seen, [ReasonKind::Agent]);
+        assert!(removed.is_err() && path.exists());
+        assert_eq!(kinds(&ask), []);
+    }
+
+    #[test]
+    fn a_size_is_what_is_on_disk_and_stops_at_its_time() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("copy");
+        put(&dir, "a/big", &"x".repeat(300_000));
+        let outside = tmp.path().join("outside");
+        put(&outside, "huge", &"x".repeat(2_000_000));
+        std::os::unix::fs::symlink(&outside, dir.join("link")).unwrap();
+        let limit = std::time::Duration::from_secs(30);
+        let size = with_low_disk_priority(|| folder_size(&dir, limit)).unwrap();
+        assert!(
+            size.complete && (300_000..1_000_000).contains(&size.bytes),
+            "{size:?}"
+        );
+        let cut = folder_size(&dir, std::time::Duration::ZERO).unwrap();
+        assert!(!cut.complete && cut.bytes < size.bytes, "{cut:?}");
+        assert_eq!(folder_size(&dir.join("link"), limit), None);
     }
 }
