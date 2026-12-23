@@ -37,6 +37,7 @@ toml = { version = "1.2.3", default-features = false, features = ["parse", "disp
 ring = "0.17"
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 rusqlite = { version = "0.32", features = ["bundled"] }
 tempfile.workspace = true
 base64 = "0.23.1"
