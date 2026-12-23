@@ -1,22 +1,28 @@
-/// Codex's dialog comes only after all its hooks have ended. Until its closing words are on the screen, a key
-/// typed for it is lost. With several commands asked at once the dialogs come one after the other, in the order in
-/// which the hooks end, so the command on the screen has to be the question's own.
+/// Whether the dialog of the question is what the terminal shows. A CLI wraps and indents what it prints, so only
+/// letters and digits are compared.
+///
+/// Codex asks for several commands at once and shows their dialogs in an order of its own. A command's dialog has
+/// it in a line that starts with `$ `; the last such line is the dialog's, older ones are further up.
 public enum DialogText {
+    /// The dialog's closing words are in this many lines at the end.
     static let lines = 5
+    /// And the header of a command's dialog in this many.
+    static let headerLines = 12
+    /// This much of a long command is compared.
+    static let commandLength = 120
 
     public static func isOn(_ screen: String, text: String, command: String? = nil) -> Bool {
         let shown = screen.split(whereSeparator: \.isNewline).filter { !$0.allSatisfy(\.isWhitespace) }
-        // Joined, so that a wrap in the middle of the words is no matter.
         guard words(shown.suffix(lines).joined()).contains(words(text)) else { return false }
         let wanted = words(command ?? "")
-        let commands = shown.compactMap { line -> String? in
-            let line = line.drop(while: \.isWhitespace)
-            return line.hasPrefix("$ ") ? words(line.dropFirst(2)) : nil
-        }
-        // Without a command (an edit) such a line is an earlier command's.
-        guard !wanted.isEmpty, !commands.isEmpty else { return true }
-        // A terminal cuts or wraps a long command: the shorter of the two counts.
-        return commands.contains { !$0.isEmpty && (wanted.hasPrefix($0) || $0.hasPrefix(wanted)) }
+        // An edit or another tool: a command's dialog is not its own.
+        guard !wanted.isEmpty else { return !words(shown.suffix(headerLines).joined()).contains(words("run the following command")) }
+        let trimmed = shown.map { $0.drop(while: \.isWhitespace) }
+        guard let start = trimmed.lastIndex(where: { $0.hasPrefix("$ ") }) else { return true }
+        // Never more than the command on its line, and all of it from there on: `rm -rf build` is not
+        // `rm -rf build/cache`.
+        return wanted.hasPrefix(words(trimmed[start].dropFirst(2)))
+            && words(trimmed[start...].joined().dropFirst(2)).hasPrefix(wanted.prefix(commandLength))
     }
 
     private static func words(_ text: some StringProtocol) -> String { String(text.filter { $0.isLetter || $0.isNumber }).lowercased() }

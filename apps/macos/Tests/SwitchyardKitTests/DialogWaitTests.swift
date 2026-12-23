@@ -32,24 +32,37 @@ import FakeCoreKit
         }
     }
 
+    static let long = "aws s3 sync ./build s3://acme-static --delete --profile dev"
+    static let veryLong = "echo " + String(repeating: "abcdefghij", count: 15)
+
     static let cases: [Case] = [
-        Case("its own command", command: "ls -la", dialog: "  $ ls -la", isItsOwn: true),
-        Case("another command", command: "ls -la", dialog: "  $ rm -rf build", isItsOwn: false),
-        Case("the command cut off by the terminal", command: "aws s3 sync ./build s3://acme-static --delete --profile dev",
-             dialog: "  $ aws s3 sync ./build s3://acme-sta…", isItsOwn: true),
-        Case("the command wrapped onto a second line", command: "aws s3 sync ./build s3://acme-static --delete --profile dev",
-             dialog: "  $ aws s3 sync ./build s3://acme-static\n  --delete --profile dev", isItsOwn: true),
-        Case("a command of several lines", command: "set -e", dialog: "  $ set -e\n  make build\n  make test", isItsOwn: true),
-        Case("another command of several lines", command: "set -e", dialog: "  $ cd infra\n  make build", isItsOwn: false),
-        Case("one of several command lines fits", command: "ls -la", dialog: "  $ pwd\n  done\n  $ ls -la", isItsOwn: true),
-        Case("an edit, which has no command line", command: nil, dialog: "  Would you like to make these edits?", isItsOwn: true),
-        Case("an edit while an old command line is on the screen", command: nil, dialog: "  $ rm -rf build\n  Would you like to make these edits?",
-             isItsOwn: true),
+        Case("its own command", command: "ls -la", dialog: command("  $ ls -la"), isItsOwn: true),
+        Case("another command", command: "ls -la", dialog: command("  $ rm -rf build"), isItsOwn: false),
+        Case("a longer command in the dialog", command: "rm -rf build", dialog: command("  $ rm -rf build/cache"), isItsOwn: false),
+        Case("a shorter command in the dialog", command: "rm -rf build/cache", dialog: command("  $ rm -rf build"), isItsOwn: false),
+        Case("the command wrapped onto a second line", command: long,
+             dialog: command("  $ aws s3 sync ./build s3://acme-static\n  --delete --profile dev"), isItsOwn: true),
+        Case("only the beginning of the command", command: long, dialog: command("  $ aws s3 sync ./build s3://acme-sta…"), isItsOwn: false),
+        Case("more than 120 letters are not compared", command: veryLong, dialog: command("  $ " + veryLong.prefix(135)), isItsOwn: true),
+        Case("a command of several lines", command: "set -e", dialog: command("  $ set -e\n  make build\n  make test"), isItsOwn: true),
+        Case("another command of several lines", command: "set -e", dialog: command("  $ cd infra\n  make build"), isItsOwn: false),
+        Case("the last command line is its own", command: "ls -la", dialog: command("  $ pwd\n  done\n  $ ls -la"), isItsOwn: true),
+        Case("its own command line is an older one further up", command: "ls -la", dialog: "  $ ls -la\n  done\n" + command("  $ rm -rf build"), isItsOwn: false),
+        Case("no command line at all", command: "ls -la", dialog: command("  ls -la"), isItsOwn: true),
+        Case("an edit", command: nil, dialog: "  Would you like to make these edits?", isItsOwn: true),
+        Case("an edit while an old command line is on the screen", command: nil,
+             dialog: "  $ rm -rf build\n  Would you like to make these edits?", isItsOwn: true),
+        Case("an edit while a command's dialog is up", command: nil, dialog: command("  $ rm -rf build"), isItsOwn: false),
+        Case("an edit after a command's dialog scrolled away", command: nil,
+             dialog: command("  $ rm -rf build") + "\n" + (1...12).map { "  line \($0)" }.joined(separator: "\n"), isItsOwn: true),
     ]
+
+    /// How Codex asks for a command.
+    static func command(_ lines: some StringProtocol) -> String { "  Would you like to run the following command?\n\n\(lines)\n" }
 
     @Test(arguments: cases)
     func theDialogIsOnlyTheCommandsOwn(_ c: Case) {
-        let screen = "Would you like to run the following command?\n\n\(c.dialog)\n\n  Press enter to confirm or esc to cancel"
+        let screen = "\(c.dialog)\n\n  Press enter to confirm or esc to cancel"
         #expect(DialogText.isOn(screen, text: "esc to cancel", command: c.command) == c.isItsOwn)
     }
 }

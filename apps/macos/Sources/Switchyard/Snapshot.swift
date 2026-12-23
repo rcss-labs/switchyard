@@ -173,7 +173,7 @@ enum Snapshotter {
                     shown("question-finished-open", "q-finished"),
                     shown("question-long", "q-long"),
                     shown("question-one-of-three", "q-many"),
-                    shown("question-failed", "q-failed") { Task { await store.answer(.yes(auto: false), session: "q-failed") } },
+                    shown("question-failed", "q-failed") { Task { await store.answer(.yes(auto: false), session: "q-failed", question: store.ask(for: "q-failed")?.key ?? "") } },
                     shown("question-elsewhere", "q-elsewhere"),
                     shown("question-command-closed", "q-command", open: false),
                 ]

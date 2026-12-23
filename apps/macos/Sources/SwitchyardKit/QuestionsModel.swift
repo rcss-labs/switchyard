@@ -71,8 +71,17 @@ public final class QuestionsModel {
     private var busy: Set<String> = []
     /// What could not be delivered. It can outlive its question, which Core forgets when it takes the answer.
     private var failures: [String: String] = [:]
+    /// Drops what was kept for the agents that are not in `live`: they ended.
+    func keep(_ live: Set<String>) {
+        // Only when there is something to drop: a write redraws the views that read these.
+        if drafts.keys.contains(where: { !live.contains($0.session) }) { drafts = drafts.filter { live.contains($0.key.session) } }
+        if phases.keys.contains(where: { !live.contains($0.session) }) { phases = phases.filter { live.contains($0.key.session) } }
+        if failures.keys.contains(where: { !live.contains($0) }) { failures = failures.filter { live.contains($0.key) } }
+        reported = reported.filter { live.contains($0.key) }
+    }
+
     /// Dialogs that Core was already told the owner answered.
-    @ObservationIgnored var reported: Set<String> = []
+    @ObservationIgnored var reported: [String: Set<String>] = [:]
 
     public func draft(_ session: String, _ key: String) -> AnswerDraft { drafts[Place(session: session, key: key)] ?? AnswerDraft() }
     public func setDraft(_ draft: AnswerDraft, _ session: String, _ key: String) {

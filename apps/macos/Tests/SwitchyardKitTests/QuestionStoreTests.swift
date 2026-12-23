@@ -14,6 +14,13 @@ import FakeCoreKit
     func paste(_ text: String) { typed.append(.paste(text)); onType?() }
 }
 
+extension AppStore {
+    /// A click on the question that is on screen now.
+    func answer(_ answer: QuestionAnswer, session id: String) async {
+        await self.answer(answer, session: id, question: ask(for: id)?.key ?? "")
+    }
+}
+
 /// Opening the dropdown, sending an answer and typing what Core says to type.
 @MainActor @Suite(.serialized) struct QuestionStoreTests {
     @MainActor private struct Setup {
@@ -29,11 +36,11 @@ import FakeCoreKit
         var answers: [FakeAnswer] { core.answers }
     }
 
-    private func setup(older: Bool = false, _ body: (Setup) async throws -> Void) async throws {
+    private func setup(older: Bool = false, policy: ReconnectPolicy = fastPolicy, _ body: (Setup) async throws -> Void) async throws {
         let server = FakeCoreServer(socketPath: tempSocketPath())
         server.state.answersEnabled = !older
         try server.start(); defer { server.stop() }
-        let store = makeStore(server: server)
+        let store = makeStore(server: server, policy: policy)
         let terminals = Dictionary(uniqueKeysWithValues: ["s1", "s2", "s3"].map { ($0, RecordingTerminal()) })
         store.questions.terminal = { terminals[$0] }
         store.start(); defer { store.stop() }
@@ -343,6 +350,83 @@ import FakeCoreKit
             await t.store.answer(.text("now the tests"), session: "s1")
             #expect(t.answers == [FakeAnswer(session: "s1", question: nil, answer: ["text": "now the tests"])])
             #expect(t.terminal("s1").typed == [.paste("now the tests"), .key(.enter)])
+        }
+    }
+
+    @Test func aClickIsForTheQuestionThatWasOnScreen() async throws {
+        try await setup { t in
+            let (_, second) = await two(t)
+            open(t, "s1")
+            // Another one took its place before the click was carried out.
+            t.core.ask("s1", second)
+            #expect(await t.shows("s1", "p2"))
+            await t.store.answer(.yes(auto: false), session: "s1", question: "p1")
+            await t.store.answer(.text("for the first"), session: "s1", question: "p1")
+            #expect(t.answers.isEmpty && t.terminal("s1").typed.isEmpty)
+            #expect(!t.store.questions.isBusy("s1"))
+        }
+    }
+
+    @Test func aKeyIsForTheQuestionThatWasOnScreen() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            let reporting = t.store.ownerPressedAnswerKey("s1")
+            // Before the call is made, the app hears of another question.
+            let index = try #require(t.store.sessions.firstIndex { $0.id == "s1" })
+            t.store.sessions[index].question?.id = "p2"
+            await reporting?.value
+            #expect(t.answers.isEmpty)
+        }
+    }
+
+    @Test func aKeyCountsAgainAfterCoreCouldNotBeTold() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            t.core.answerFailure = RPCFailure(-32603, "Core is busy")
+            await t.store.ownerAnsweredInTerminal("s1")
+            t.core.answerFailure = nil
+            await t.store.ownerAnsweredInTerminal("s1")
+            await t.store.ownerAnsweredInTerminal("s1")
+            #expect(t.answers == [FakeAnswer(session: "s1", question: "p1", answer: ["in_terminal": [:]])])
+        }
+    }
+
+    @Test func afterATimeoutItIsNotSaidThatNothingWasSent() async throws {
+        var policy = fastPolicy
+        policy.requestTimeout = .milliseconds(400)
+        try await setup(policy: policy) { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            t.server.delays = ["sessions.answer": .seconds(2)]
+            await t.store.answer(.text("use find"), session: "s1")
+            #expect(t.store.questions.phase("s1", "p1") == .failed("It is not known whether the answer arrived. Look in the terminal."))
+            #expect(t.store.questions.draft("s1", "p1").text == "use find")
+            #expect(t.terminal("s1").typed.isEmpty && !t.store.questions.isBusy("s1"))
+        }
+    }
+
+    @Test(arguments: [SessionState.done, .failed, nil])
+    func whatWasKeptForAnAgentGoesWhenItEnds(end: SessionState?) async throws {
+        try await setup { t in
+            for id in ["s1", "s3"] {
+                t.core.ask(id, permission)
+                #expect(await t.shows(id, "p1"))
+                var draft = AnswerDraft(); draft.text = "half"
+                t.store.questions.setDraft(draft, id, "p1")
+                t.store.questions.failed(id, "not sent")
+                await t.store.ownerAnsweredInTerminal(id)
+                t.core.ask(id, permission)
+                #expect(await t.shows(id, "p1"))
+            }
+            let index = try #require(t.store.sessions.firstIndex { $0.id == "s1" })
+            if let end { t.store.sessions[index].state = end } else { t.store.sessions.remove(at: index) }
+            #expect(t.store.questions.draft("s1", "p1") == AnswerDraft() && t.store.questions.phase("s1", "p1") == .ready)
+            #expect(t.store.questions.reported["s1"] == nil)
+            #expect(t.store.questions.draft("s3", "p1").text == "half" && t.store.questions.phase("s3", "p1") == .failed("not sent"))
+            #expect(t.store.questions.reported["s3"] == ["p1"])
         }
     }
 

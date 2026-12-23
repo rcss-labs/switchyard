@@ -23,6 +23,7 @@ extension AppStore {
     /// The dropdown closes when its question ends, except after an answer from it while the agent has another
     /// question waiting: that one is shown instead.
     func noteQuestionChanges(since old: [Session]) {
+        questions.keep(Set(sessions.filter { $0.state != .done && $0.state != .failed }.map(\.id)))
         let before = Dictionary(old.map { ($0.id, AgentAsk.of($0)?.key) }, uniquingKeysWith: { a, _ in a })
         for session in sessions {
             guard let had = before[session.id], had != AgentAsk.of(session)?.key else { continue }
@@ -50,8 +51,9 @@ extension AppStore {
     }
 
     /// Sends a click of the dropdown to Core, then types what Core says, into this agent's terminal only.
-    public func answer(_ answer: QuestionAnswer, session id: String) async {
-        guard let ask = ask(for: id), !questions.isBusy(id) else { return }
+    /// `key` is that of the question that was clicked: nothing is sent once another has taken its place.
+    public func answer(_ answer: QuestionAnswer, session id: String, question key: String) async {
+        guard let ask = ask(for: id), ask.key == key, !questions.isBusy(id) else { return }
         // Before the call: the steps go to the terminal that was there at the click, or nowhere.
         let terminal = questions.terminal?(id)
         questions.began(id, ask.key)
@@ -82,10 +84,14 @@ extension AppStore {
             questions.ended(id, ask.key, .terminalOnly("Switchyard can no longer answer this one. Answer it in the terminal."))
             return
         } catch {
-            let reason = if case CoreError.rpc(_, let message) = error { message } else { error.localizedDescription }
+            let sentence = switch error {
+            case CoreError.timeout: "It is not known whether the answer arrived. Look in the terminal."
+            case CoreError.rpc(_, let message): "The answer was not sent: \(message)"
+            default: "The answer was not sent: \(error.localizedDescription)"
+            }
             questions.answering[id] = nil
             questions.ended(id, ask.key, .ready)
-            report("The answer was not sent: \(reason)", session: id, asked: ask.key, unsent: answer)
+            report(sentence, session: id, asked: ask.key, unsent: answer)
             return
         }
         let problem = await type(steps, into: terminal, session: id)
@@ -187,7 +193,13 @@ extension AppStore {
         if let dialog = question.dialog {
             guard let terminal = questions.terminal?(id), DialogText.isOn(terminal.activeScreen, text: dialog, command: question.dialogCommand) else { return nil }
         }
-        guard questions.reported.insert(question.id).inserted else { return nil }
-        return Task { _ = try? await client.answerQuestion(id, questionId: question.id, answer: .inTerminal) }
+        guard questions.reported[id, default: []].insert(question.id).inserted else { return nil }
+        return Task {
+            // The key was for the question that was there when it was pressed.
+            if session(id)?.question?.id == question.id,
+               (try? await client.answerQuestion(id, questionId: question.id, answer: .inTerminal)) != nil { return }
+            // Core was not told, so the next key tries again.
+            questions.reported[id]?.remove(question.id)
+        }
     }
 }

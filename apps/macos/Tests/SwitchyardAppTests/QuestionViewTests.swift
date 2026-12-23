@@ -232,7 +232,7 @@ import FakeCoreKit
             #expect(await waitUntil { shown.store.session("s1")?.question?.count == 2 })
             shown.store.toggleQuestion()
             try await shown.settle()
-            await shown.store.answer(.yes(auto: false), session: "s1")
+            await shown.store.answer(.yes(auto: false), session: "s1", question: shown.store.ask(for: "s1")?.key ?? "")
             #expect(await waitUntil { shown.store.session("s1")?.question?.id == "p2" })
             var draft = AnswerDraft(); draft.text = "for the second"
             shown.store.questions.setDraft(draft, "s1", "p2")
