@@ -387,6 +387,7 @@ private struct AgentRow: View {
         .padding(.vertical, 1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .projectBar(session, inset: -7)
+        .help(store.ask(for: session.id)?.summary ?? store.title(for: session))
         .contextMenu {
             if store.projectsSupported == true {
                 Button(session.pinned ? "Unpin" : "Pin") { Task { await store.setPinned(session.id, !session.pinned) } }

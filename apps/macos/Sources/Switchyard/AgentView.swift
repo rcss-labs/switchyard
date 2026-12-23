@@ -36,7 +36,8 @@ struct AgentView: View {
                 AgentPanelStrip()
             }
         }
-        .navigationTitle(session.name)
+        // A Slack item's name starts with an id that nobody reads.
+        .navigationTitle(store.sourceItem(session.sourceItemId)?.source == .slack ? store.title(for: session) : session.name)
         // However the panel was closed, typing goes to the agent again.
         .onChange(of: store.panel) { _, panel in
             guard panel == nil, !store.questionOpen, let terminal = model.terminals.existing(session.id)?.view else { return }
@@ -198,7 +199,7 @@ struct LinkTicketSheet: View {
                 List(candidates, selection: $choice) { item in
                     HStack {
                         Image(systemName: item.source.symbol).foregroundStyle(.secondary)
-                        Text(item.externalId).font(.system(.callout, design: .monospaced))
+                        Text(item.readableId).font(.system(.callout, design: .monospaced))
                         Text(item.title).lineLimit(1)
                     }.tag(item.id as String?)
                 }

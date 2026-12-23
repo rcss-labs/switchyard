@@ -119,7 +119,7 @@ public final class AppStore {
     public private(set) var hasLoaded = false
     private var extensionsLoad: Task<Void, Never>?
     public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue); withdrawAnswered() } }
-    public private(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
+    public internal(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
     public private(set) var hosts: [AgentHost] = []
     public private(set) var credentials: [CredentialBinding] = []
     public private(set) var repos: [RepoConfig] = []
@@ -582,10 +582,12 @@ public final class AppStore {
     }
 
     /// Short label for an agent: the ticket key when sourced, else the id.
-    public func key(for s: Session) -> String { sourceItem(s.sourceItemId)?.externalId ?? AgentKey.fallback(forId: s.id) }
+    public func key(for s: Session) -> String { sourceItem(s.sourceItemId)?.readableId ?? AgentKey.fallback(forId: s.id) }
 
     /// The agent's name without a leading copy of its key.
-    public func title(for s: Session) -> String { AgentTitle.display(name: s.name, key: key(for: s)) }
+    public func title(for s: Session) -> String {
+        AgentTitle.display(name: s.name, key: sourceItem(s.sourceItemId)?.externalId ?? AgentKey.fallback(forId: s.id))
+    }
 
     // MARK: Loading and events
 

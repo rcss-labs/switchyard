@@ -19,6 +19,17 @@ public struct AgentAsk: Equatable, Sendable {
     /// "1 of 3".
     public var place: String?
 
+    /// The title, and in one line what it is about.
+    public var summary: String {
+        func firstLine(_ text: String) -> String {
+            let lines = text.split(whereSeparator: \.isNewline)
+            return lines.first.map(String.init) ?? text
+        }
+        if kind == .choice, let question = questions.first { return firstLine(question.question) }
+        if kind == .permission, let detail { return "\(title): \(firstLine(detail))" }
+        return title
+    }
+
     /// nil when the agent does not wait for an answer (it works, or was interrupted).
     public static func of(_ session: Session, lastMessage: String? = nil) -> AgentAsk? {
         guard session.state == .waitingOnMe, session.waitingReason != .interrupted else { return nil }
