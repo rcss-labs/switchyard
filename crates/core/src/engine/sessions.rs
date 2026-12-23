@@ -960,7 +960,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// `owner/name` of a GitHub URL.
-fn github_repo(url: &str) -> Option<String> {
+pub(super) fn github_repo(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("https://github.com/")
         .or_else(|| url.strip_prefix("ssh://git@github.com/"))

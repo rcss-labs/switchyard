@@ -13,6 +13,7 @@ use switchyard_proto::{
     AdoptRun, AnswerQuestion, ClaimRun, HookAnswer, RegisterTerminal, RunExited, RunStarted,
     StopAll,
 };
+use switchyard_proto::{PullsGet, PullsLog, PullsMerge, PullsSend, PullsSetUrl};
 use switchyard_secrets::Secret;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -398,6 +399,12 @@ calls! {
         MarketplacesRemove(MarketplaceRemoveParams) = "marketplaces.remove",
         UpdatesInstall(InstallUpdate) = "updates.install",
         WorkspaceSuggest(WorkspaceSuggestParams) = "workspace.suggest",
+        PullsGet(PullsGet) = "pulls.get",
+        PullsSetUrl(PullsSetUrl) = "pulls.set_url",
+        PullsLog(PullsLog) = "pulls.log",
+        PullsSend(PullsSend) = "pulls.send",
+        PullsReady(IdParams) = "pulls.ready",
+        PullsMerge(PullsMerge) = "pulls.merge",
     }
 }
 

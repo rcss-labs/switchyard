@@ -325,6 +325,23 @@ impl Git {
         self.run(path, &["remote", "get-url", "origin"]).ok()
     }
 
+    /// The name on `origin` of the branch checked out at `path`, when it is there.
+    pub fn pushed_branch(&self, path: &Path) -> Option<String> {
+        let current = self
+            .run(path, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .ok()?;
+        let there = format!("refs/remotes/origin/{current}");
+        if self.commit_of(path, &there).is_some() {
+            return Some(current);
+        }
+        // Pushed under another name. A branch that only started from one of origin's tracks
+        // that one, which the caller knows as the default branch.
+        let upstream = self
+            .run(path, &["rev-parse", "--abbrev-ref", "@{upstream}"])
+            .ok()?;
+        upstream.strip_prefix("origin/").map(str::to_string)
+    }
+
     /// Pushes `branch` to `origin` under the same name.
     pub fn push(&self, path: &Path, branch: &str) -> Result<()> {
         let branch = format!("refs/heads/{branch}");

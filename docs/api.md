@@ -128,10 +128,10 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `update_available` | A new version was found | |
 | `connector_refused` | Jira, GitHub or Slack no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem` |
 
-| `pull_request_checks` | Checks of a pull request failed; once for each commit | The session's name; which failed |
-| `pull_request_review` | A review comment that is not resolved arrived; once for each commit | The session's name; who |
-| `pull_request_ready` | It is ready to merge; once for each commit | The session's name; the title of the pull request |
-| `pull_request_merged` | It was merged | The session's name; the title of the pull request |
+| `pull_request_checks` | Checks of a pull request failed; once for each commit | The session's name and "checks failed"; which failed |
+| `pull_request_review` | A review comment that is not resolved arrived; once for each commit | The session's name and "a review arrived"; the title of the pull request |
+| `pull_request_ready` | It is ready to merge; once for each commit | The session's name and "ready to merge"; the title of the pull request |
+| `pull_request_merged` | It was merged | The session's name and "merged"; the title of the pull request |
 
 Clients ignore a kind they do not know.
 
