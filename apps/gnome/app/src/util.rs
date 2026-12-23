@@ -2,6 +2,7 @@
 
 use adw::prelude::*;
 use gtk::glib;
+use gtk::subclass::prelude::ObjectSubclassIsExt;
 
 pub fn label(text: &str) -> gtk::Label {
     let l = gtk::Label::new(Some(text));
@@ -420,4 +421,100 @@ pub fn swatch(css: &str) -> gtk::Box {
     dot.add_css_class(css);
     dot.set_valign(gtk::Align::Center);
     dot
+}
+
+/// Children side by side, continued on the next line when the width ends.
+pub fn wrap_box(column_spacing: i32, row_spacing: i32) -> gtk::Box {
+    let layout = glib::Object::new::<wrap::WrapLayout>();
+    layout.imp().spacing.set((column_spacing, row_spacing));
+    let wrap = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+    wrap.set_layout_manager(Some(layout));
+    wrap
+}
+
+/// GTK 4.14 and libadwaita 1.5 have no box that wraps with children at their own width.
+mod wrap {
+    use super::{flow, shown_children};
+    use gtk::glib;
+    use gtk::prelude::*;
+    use gtk::subclass::prelude::*;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    pub struct Imp {
+        /// Between children, and between lines.
+        pub spacing: Cell<(i32, i32)>,
+    }
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Imp {
+        const NAME: &'static str = "SyWrapLayout";
+        type Type = WrapLayout;
+        type ParentType = gtk::LayoutManager;
+    }
+
+    impl ObjectImpl for Imp {}
+
+    impl LayoutManagerImpl for Imp {
+        fn request_mode(&self, _: &gtk::Widget) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(
+            &self,
+            widget: &gtk::Widget,
+            orientation: gtk::Orientation,
+            for_size: i32,
+        ) -> (i32, i32, i32, i32) {
+            let (across, down) = self.spacing.get();
+            if orientation == gtk::Orientation::Vertical {
+                let width = if for_size < 0 { i32::MAX } else { for_size };
+                let height = flow(widget, width, across, down, false);
+                return (height, height, -1, -1);
+            }
+            let (mut widest, mut all) = (0, 0);
+            for child in shown_children(widget) {
+                let (min, natural, ..) = child.measure(gtk::Orientation::Horizontal, -1);
+                widest = widest.max(min);
+                all += natural + if all > 0 { across } else { 0 };
+            }
+            (widest, all.max(widest), -1, -1)
+        }
+
+        fn allocate(&self, widget: &gtk::Widget, width: i32, _height: i32, _baseline: i32) {
+            let (across, down) = self.spacing.get();
+            flow(widget, width, across, down, true);
+        }
+    }
+
+    glib::wrapper! {
+        pub struct WrapLayout(ObjectSubclass<Imp>) @extends gtk::LayoutManager;
+    }
+}
+
+fn shown_children(widget: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> {
+    std::iter::successors(widget.first_child(), |w| w.next_sibling()).filter(|w| w.should_layout())
+}
+
+/// Lays the children out in lines of `width`, and says how high that is.
+fn flow(widget: &gtk::Widget, width: i32, across: i32, down: i32, place: bool) -> i32 {
+    let rtl = widget.direction() == gtk::TextDirection::Rtl;
+    let (mut x, mut y, mut line) = (0_i32, 0, 0);
+    for child in shown_children(widget) {
+        let (min, natural, ..) = child.measure(gtk::Orientation::Horizontal, -1);
+        let w = natural.min(width).max(min);
+        let (h, ..) = child.measure(gtk::Orientation::Vertical, w);
+        if x > 0 && x.saturating_add(w) > width {
+            x = 0;
+            y += line + down;
+            line = 0;
+        }
+        if place {
+            let left = if rtl { width - x - w } else { x };
+            child.size_allocate(&gtk::Allocation::new(left, y, w, h), -1);
+        }
+        x += w + across;
+        line = line.max(h);
+    }
+    y + line
 }

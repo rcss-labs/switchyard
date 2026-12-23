@@ -1,0 +1,536 @@
+//! One item of the inbox as its source shows it: what it is, its facts, then section by section.
+
+use crate::ctx::{Ctx, UiCommand};
+use crate::markdown_view;
+use crate::util::*;
+use adw::prelude::*;
+use app_core::state::Reading;
+use app_core::viewmodel::*;
+use chrono::{DateTime, Utc};
+use gtk::{glib, pango};
+use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use switchyard_proto::*;
+
+pub struct ItemView {
+    pub root: gtk::ScrolledWindow,
+    page: gtk::Box,
+    /// Turns while the item is read; apart from the page, which it must not rebuild.
+    spinner: gtk::Spinner,
+    ctx: Rc<Ctx>,
+    shown: RefCell<Option<String>>,
+    /// Sections the owner opened or closed, by item and title.
+    opened: Rc<RefCell<HashMap<(String, String), bool>>>,
+}
+
+/// The CSS class of a chip.
+pub fn tone_class(tone: Tone) -> &'static str {
+    match tone {
+        Tone::Info => "sy-tone-info",
+        Tone::Good => "sy-tone-good",
+        Tone::Bad => "sy-tone-bad",
+        Tone::Attention => "sy-tone-attention",
+        Tone::Neutral => "sy-tone-neutral",
+    }
+}
+
+pub fn tone_chip(chip_of: &ItemChip) -> gtk::Label {
+    let l = chip(&chip_of.text, tone_class(chip_of.tone));
+    l.set_ellipsize(pango::EllipsizeMode::End);
+    l.set_max_width_chars(28);
+    l
+}
+
+/// "DEMO-142", "#57"; a Slack message has an address, not a number.
+pub fn item_number(item: &SourceItem) -> Option<&str> {
+    match item.source {
+        SourceKind::Slack => None,
+        _ => Some(
+            item.external_id
+                .rfind('#')
+                .map_or(item.external_id.as_str(), |at| &item.external_id[at..]),
+        ),
+    }
+}
+
+fn text_rtl(text: &str) -> gtk::TextDirection {
+    match app_core::markdown::is_rtl(text) {
+        true => gtk::TextDirection::Rtl,
+        false => gtk::TextDirection::Ltr,
+    }
+}
+
+/// Plain outside text that wraps and can be copied.
+fn words(text: &str) -> gtk::Label {
+    let l = label(text);
+    l.set_wrap(true);
+    l.set_wrap_mode(pango::WrapMode::WordChar);
+    l.set_selectable(true);
+    l.set_direction(text_rtl(text));
+    l
+}
+
+impl ItemView {
+    pub fn new(ctx: Rc<Ctx>) -> ItemView {
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        let clamp = adw::Clamp::new();
+        clamp.set_maximum_size(760);
+        clamp.set_tightening_threshold(700);
+        clamp.set_child(Some(&page));
+        clamp.set_margin_top(16);
+        clamp.set_margin_bottom(32);
+        clamp.set_margin_start(20);
+        clamp.set_margin_end(20);
+        let root = scrolled(&clamp);
+        // A click on a paragraph must not move the page.
+        if let Some(viewport) = root.child().and_downcast::<gtk::Viewport>() {
+            viewport.set_scroll_to_focus(false);
+        }
+        let spinner = gtk::Spinner::new();
+        spinner.set_tooltip_text(Some("Reading the item"));
+        ItemView {
+            root,
+            page,
+            spinner,
+            ctx,
+            shown: RefCell::new(None),
+            opened: Rc::default(),
+        }
+    }
+
+    pub fn set_reading(&self, reading: bool) {
+        self.spinner.set_visible(reading);
+        self.spinner.set_spinning(reading);
+    }
+
+    /// Draws the item. The same item keeps its place; another one starts at its top.
+    pub fn show(&self, item: &SourceItem, reading: Option<&Reading>, settings: Option<&Settings>) {
+        let same = self.shown.borrow().as_deref() == Some(item.id.as_str());
+        *self.shown.borrow_mut() = Some(item.id.clone());
+        let place = if same {
+            self.root.vadjustment().value()
+        } else {
+            0.0
+        };
+        // The spinner is moved to the new header, not made again.
+        if let Some(parent) = self.spinner.parent().and_downcast::<gtk::Box>() {
+            parent.remove(&self.spinner);
+        }
+        clear_box(&self.page);
+        let detail = item.detail.clone().unwrap_or_default();
+        let jira_base = settings.map(|s| s.jira_base_url.as_str()).unwrap_or("");
+
+        self.page.append(&self.header(item, &detail, settings));
+        self.page.append(&title(item, &detail));
+        self.page.append(&chips(item, &detail));
+        if !detail.facts.is_empty() {
+            self.page.append(&facts(&detail.facts));
+        }
+        if let Some(changes) = changes(item, reading) {
+            self.page.append(&changes);
+        }
+        self.page.append(&self.actions(item));
+        if let Some(error) = reading.and_then(|r| r.error.as_deref()) {
+            self.page.append(&self.source_error(&item.id, error));
+        }
+        if let Some(banner) = detail
+            .digest
+            .as_ref()
+            .and_then(|d| self.digest(&item.id, d))
+        {
+            self.page.append(&banner);
+        }
+        if detail.sections.is_empty() {
+            // Not read whole yet, or an older Core: what the list has.
+            if !item.body.trim().is_empty() {
+                let body = markdown_view::view(&item.body);
+                body.set_margin_top(6);
+                self.page.append(&body);
+            }
+        }
+        for section in &detail.sections {
+            self.page.append(&self.section(item, section, jira_base));
+        }
+        let adjustment = self.root.vadjustment();
+        adjustment.set_value(place);
+        if place > 0.0 {
+            glib::idle_add_local_once(move || adjustment.set_value(place));
+        }
+    }
+
+    fn header(
+        &self,
+        item: &SourceItem,
+        detail: &ItemDetail,
+        settings: Option<&Settings>,
+    ) -> gtk::Box {
+        let header = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let mut kind = source_kind_label(item.source).to_string();
+        if !detail.type_label.is_empty() {
+            kind = format!("{kind} \u{b7} {}", detail.type_label);
+        }
+        let kind = dim_label(&kind);
+        kind.set_ellipsize(pango::EllipsizeMode::End);
+        header.append(&kind);
+        if let Some(number) = item_number(item) {
+            let key = label(number);
+            key.add_css_class("sy-key");
+            key.set_selectable(true);
+            key.set_ellipsize(pango::EllipsizeMode::Middle);
+            header.append(&key);
+        }
+        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+        spacer.set_hexpand(true);
+        header.append(&spacer);
+        header.append(&self.spinner);
+        if let Some(link) = item_link(item, settings) {
+            let open = gtk::Button::new();
+            let content = adw::ButtonContent::new();
+            content.set_icon_name("adw-external-link-symbolic");
+            content.set_label(&link.label);
+            open.set_child(Some(&content));
+            open.add_css_class("flat");
+            open.set_widget_name("sy-item-open");
+            open.set_tooltip_text(Some(&link.url));
+            open.connect_clicked(move |_| open_uri(&link.url));
+            header.append(&open);
+        }
+        header
+    }
+
+    fn actions(&self, item: &SourceItem) -> gtk::Box {
+        let actions = wrap_box(8, 8);
+        match &item.session_id {
+            Some(session) => {
+                let open = gtk::Button::with_label("Open agent");
+                let (ctx, session) = (self.ctx.clone(), session.clone());
+                open.connect_clicked(move |_| {
+                    ctx.command(UiCommand::OpenAgent(session.clone(), None))
+                });
+                actions.append(&open);
+            }
+            None => {
+                let send = gtk::Button::with_label("Send to agent");
+                send.add_css_class("suggested-action");
+                let (ctx, id) = (self.ctx.clone(), item.id.clone());
+                send.connect_clicked(move |_| ctx.command(UiCommand::SendToAgent(id.clone())));
+                actions.append(&send);
+            }
+        }
+        if !item.dismissed {
+            let dismiss = gtk::Button::with_label("Dismiss");
+            let (ctx, id) = (self.ctx.clone(), item.id.clone());
+            dismiss.connect_clicked(move |_| {
+                let ctx2 = ctx.clone();
+                ctx.call::<Value>(method::INBOX_DISMISS, json!({"id": id}), move |r| {
+                    ctx2.handle(r, |_| {})
+                });
+            });
+            actions.append(&dismiss);
+        }
+        actions
+    }
+
+    fn source_error(&self, id: &str, error: &str) -> gtk::Box {
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        line.set_widget_name("sy-item-error");
+        line.add_css_class("sy-quiet-line");
+        line.append(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+        let text = words(error);
+        text.set_hexpand(true);
+        line.append(&text);
+        let again = gtk::Button::with_label("Try again");
+        again.add_css_class("flat");
+        again.set_valign(gtk::Align::Center);
+        let (ctx, id) = (self.ctx.clone(), id.to_string());
+        again.connect_clicked(move |_| ctx.controller.open_item(&id));
+        line.append(&again);
+        line
+    }
+
+    fn digest(&self, id: &str, digest: &Digest) -> Option<gtk::Box> {
+        let banner = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        banner.set_widget_name("sy-item-digest");
+        banner.add_css_class("sy-digest");
+        match digest.state {
+            DigestState::Ready => return None,
+            DigestState::Working => {
+                banner.add_css_class("working");
+                let spinner = gtk::Spinner::new();
+                spinner.set_spinning(true);
+                banner.append(&spinner);
+                let text = words("Summarizing\u{2026}");
+                text.set_hexpand(true);
+                banner.append(&text);
+            }
+            DigestState::Failed => {
+                banner.add_css_class("failed");
+                banner.append(&gtk::Image::from_icon_name("dialog-warning-symbolic"));
+                let problem = digest.problem.as_deref().unwrap_or("it did not say why");
+                let text = words(&format!("No summary. {problem}"));
+                text.set_hexpand(true);
+                banner.append(&text);
+                let again = gtk::Button::with_label("Try again");
+                again.set_valign(gtk::Align::Center);
+                let (ctx, id) = (self.ctx.clone(), id.to_string());
+                again.connect_clicked(move |_| ctx.controller.retry_digest(&id));
+                banner.append(&again);
+            }
+        }
+        Some(banner)
+    }
+
+    fn section(&self, item: &SourceItem, section: &ItemSection, jira_base: &str) -> gtk::Box {
+        let outer = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        outer.set_widget_name("sy-section");
+        outer.add_css_class("sy-section");
+
+        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let name = label(&section.title);
+        name.add_css_class("sy-section-title");
+        name.set_wrap(true);
+        heading.append(&name);
+        if let Some(count) = &section.count {
+            let count = chip(count, "sy-tone-neutral");
+            heading.append(&count);
+        }
+
+        let body = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        if let Some(markdown) = &section.markdown {
+            body.append(&markdown_view::view(markdown));
+        }
+        if !section.links.is_empty() {
+            body.append(&links(&section.links, item.source, jira_base));
+        }
+        if !section.comments.is_empty() {
+            body.append(&comments(&section.comments));
+        }
+        if let Some(note) = &section.note {
+            let note = words(note);
+            note.add_css_class("dim-label");
+            note.add_css_class("caption");
+            body.append(&note);
+        }
+
+        // Every section folds; one that Core marks starts closed.
+        let key = (item.id.clone(), section.title.clone());
+        let open = self
+            .opened
+            .borrow()
+            .get(&key)
+            .copied()
+            .unwrap_or(!section.collapsed);
+        let arrow = gtk::Image::from_icon_name(arrow_icon(open));
+        heading.prepend(&arrow);
+        let toggle = gtk::ToggleButton::new();
+        toggle.set_child(Some(&heading));
+        toggle.set_active(open);
+        toggle.add_css_class("flat");
+        toggle.add_css_class("sy-section-toggle");
+        toggle.set_halign(gtk::Align::Start);
+        toggle.set_widget_name("sy-section-toggle");
+        body.set_visible(open);
+        let (opened, shown) = (self.opened.clone(), body.clone());
+        toggle.connect_toggled(move |t| {
+            let open = t.is_active();
+            opened.borrow_mut().insert(key.clone(), open);
+            arrow.set_icon_name(Some(arrow_icon(open)));
+            shown.set_visible(open);
+        });
+        outer.append(&toggle);
+        outer.append(&body);
+        outer
+    }
+}
+
+fn arrow_icon(open: bool) -> &'static str {
+    match open {
+        true => "pan-down-symbolic",
+        false => "pan-end-symbolic",
+    }
+}
+
+fn title(item: &SourceItem, detail: &ItemDetail) -> gtk::Box {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    let title = words(&item.title);
+    title.set_widget_name("sy-item-title");
+    title.add_css_class("sy-item-title");
+    column.append(&title);
+    if let Some(subtitle) = &detail.subtitle {
+        let subtitle = words(subtitle);
+        subtitle.add_css_class("dim-label");
+        column.append(&subtitle);
+    }
+    column
+}
+
+fn chips(item: &SourceItem, detail: &ItemDetail) -> gtk::Box {
+    let row = wrap_box(6, 6);
+    for chip_of in &detail.chips {
+        row.append(&tone_chip(chip_of));
+    }
+    // An older Core sends no chips; a Slack status says only how the message got here.
+    if item.detail.is_none() && item.source != SourceKind::Slack {
+        row.append(&chip(&item.status, "sy-tone-neutral"));
+    }
+    if item.dismissed {
+        row.append(&chip("Dismissed", "sy-tone-neutral"));
+    }
+    row.set_visible(row.first_child().is_some());
+    row
+}
+
+fn facts(facts: &[ItemFact]) -> gtk::Box {
+    let row = wrap_box(28, 10);
+    row.set_widget_name("sy-facts");
+    row.add_css_class("sy-facts");
+    for fact in facts {
+        let pair = gtk::Box::new(gtk::Orientation::Vertical, 1);
+        let name = dim_label(&fact.label);
+        name.add_css_class("caption");
+        pair.append(&name);
+        let value = words(&fact.text);
+        value.set_max_width_chars(34);
+        value.set_width_chars(fact.text.chars().count().clamp(1, 12) as i32);
+        pair.append(&value);
+        row.append(&pair);
+    }
+    row
+}
+
+/// What is new since the owner last looked, kept although opening marked the item seen.
+fn changes(item: &SourceItem, reading: Option<&Reading>) -> Option<gtk::Box> {
+    let changes = reading
+        .map(|r| &r.changes)
+        .filter(|c| !c.is_empty())
+        .unwrap_or(&item.changes);
+    if changes.is_empty() {
+        return None;
+    }
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 2);
+    column.set_widget_name("sy-changes");
+    column.add_css_class("sy-changes");
+    let heading = label("Changed since you last looked");
+    heading.add_css_class("caption-heading");
+    column.append(&heading);
+    for change in changes {
+        column.append(&words(change));
+    }
+    Some(column)
+}
+
+/// Subtasks, linked issues, checks, attachments: one row each.
+fn links(links: &[ItemLink], source: SourceKind, jira_base: &str) -> gtk::ListBox {
+    let list = gtk::ListBox::new();
+    list.add_css_class("boxed-list");
+    list.set_selection_mode(gtk::SelectionMode::None);
+    let mut urls = Vec::new();
+    for link in links {
+        let url = link
+            .url
+            .clone()
+            .filter(|u| safe_link_url(u, Some(source), jira_base));
+        let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        line.add_css_class("sy-link-row");
+        if let Some(key) = &link.key {
+            let key = label(key);
+            key.add_css_class("sy-key");
+            key.add_css_class("caption");
+            key.set_ellipsize(pango::EllipsizeMode::Middle);
+            key.set_width_chars(key.text().chars().count().min(14) as i32);
+            line.append(&key);
+        }
+        let title = label(&link.title);
+        title.set_wrap(true);
+        title.set_wrap_mode(pango::WrapMode::WordChar);
+        title.set_hexpand(true);
+        title.set_direction(text_rtl(&link.title));
+        line.append(&title);
+        if let Some(chip_of) = &link.chip {
+            line.append(&tone_chip(chip_of));
+        }
+        let icon = gtk::Image::from_icon_name("adw-external-link-symbolic");
+        icon.add_css_class("dim-label");
+        // Kept without an address too, so that the chips of all rows stand in one line.
+        icon.set_opacity(if url.is_some() { 1.0 } else { 0.0 });
+        line.append(&icon);
+        let row = gtk::ListBoxRow::new();
+        row.set_child(Some(&line));
+        row.set_activatable(url.is_some());
+        row.set_focusable(url.is_some());
+        row.set_tooltip_text(url.as_deref());
+        list.append(&row);
+        urls.push(url);
+    }
+    list.connect_row_activated(move |_, row| {
+        if let Some(Some(url)) = usize::try_from(row.index()).ok().and_then(|i| urls.get(i)) {
+            open_uri(url);
+        }
+    });
+    list
+}
+
+fn comments(comments: &[ItemComment]) -> gtk::Box {
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    let now = Utc::now();
+    for (i, comment) in comments.iter().enumerate() {
+        if i > 0 {
+            column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        }
+        column.append(&comment_view(comment, now));
+    }
+    column
+}
+
+fn comment_view(comment: &ItemComment, now: DateTime<Utc>) -> gtk::Box {
+    let view = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+    view.set_widget_name("sy-comment");
+    view.add_css_class("sy-comment");
+    let avatar = adw::Avatar::new(28, Some(&comment.author), true);
+    avatar.set_valign(gtk::Align::Start);
+    view.append(&avatar);
+    let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+    column.set_hexpand(true);
+    view.append(&column);
+    // One line on one baseline: a long name or place is cut, not wrapped.
+    let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    let author = label(&comment.author);
+    author.add_css_class("heading");
+    author.set_ellipsize(pango::EllipsizeMode::End);
+    author.set_valign(gtk::Align::Baseline);
+    head.append(&author);
+    if let Some(at) = comment.at {
+        let time = dim_label(&relative_time(at, now));
+        time.add_css_class("caption");
+        time.set_valign(gtk::Align::Baseline);
+        time.set_tooltip_text(Some(
+            &at.with_timezone(&chrono::Local)
+                .format("%e %b %Y, %H:%M")
+                .to_string(),
+        ));
+        head.append(&time);
+    }
+    if let Some(chip_of) = &comment.chip {
+        head.append(&tone_chip(chip_of));
+    }
+    if let Some(place) = &comment.place {
+        let place = dim_label(place);
+        place.add_css_class("caption");
+        place.add_css_class("sy-mono");
+        place.set_ellipsize(pango::EllipsizeMode::Start);
+        place.set_selectable(true);
+        place.set_valign(gtk::Align::Baseline);
+        head.append(&place);
+    }
+    column.append(&head);
+    if !comment.markdown.trim().is_empty() {
+        column.append(&markdown_view::view(&comment.markdown));
+    }
+    if comment.marked {
+        view.add_css_class("sy-marked");
+        view.set_tooltip_text(Some("The message you reacted to"));
+    }
+    view
+}

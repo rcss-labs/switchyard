@@ -490,11 +490,18 @@ impl MainWindow {
         });
     }
 
-    /// `--screen` for documentation and screenshots: inbox, agent:ID[:PANEL], settings[:PAGE], new-agent, send:ITEM.
+    /// `--screen` for documentation and screenshots: inbox[:ITEM[:PIXELS]], agent:ID[:PANEL], settings[:PAGE], new-agent, send:ITEM.
     fn apply_screen(self: &Rc<Self>, spec: &str) {
         let mut parts = spec.split(':');
         match parts.next() {
-            Some("inbox") => self.select(Selection::Inbox, None),
+            // `inbox:ITEM[:PIXELS]` opens that item, scrolled that far down.
+            Some("inbox") => {
+                self.select(Selection::Inbox, None);
+                if let Some(id) = parts.next() {
+                    let scroll = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0.0);
+                    self.inbox.show_for_screen(id, scroll);
+                }
+            }
             Some("agent") => {
                 let id = parts.next().unwrap_or_default().to_string();
                 let panel = parts.next().and_then(Panel::from_name);
