@@ -501,11 +501,12 @@ impl Call {
                 if !matches!(t.name.as_str(), "jira" | "github" | "slack" | "onepassword") {
                     return bad("name must be jira, github, slack or onepassword");
                 }
-                if t.token.trim().is_empty()
-                    || t.token.len() > 8192
-                    || t.token.chars().any(char::is_control)
-                {
-                    return bad("token must be 1 to 8192 printable characters");
+                let length = bare_token(&t.token).len();
+                if length == 0 {
+                    return bad("the token is empty");
+                }
+                if length > 8192 {
+                    return bad("the token is longer than 8192 characters");
                 }
                 Ok(())
             }
@@ -533,6 +534,16 @@ pub fn valid_host_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// A token holds no white space: what a paste brought along is left out.
+pub(crate) fn bare_token(pasted: &str) -> String {
+    let invisible = |c: char| {
+        c.is_whitespace()
+            || c.is_control()
+            || matches!(c, '\u{200b}'..='\u{200d}' | '\u{2060}' | '\u{feff}')
+    };
+    pasted.chars().filter(|c| !invisible(*c)).collect()
 }
 
 #[cfg(test)]
@@ -739,6 +750,16 @@ mod tests {
                 "{m} {p}"
             );
         }
+    }
+
+    /// Copied from a page or a terminal, a token often brings line breaks along.
+    #[test]
+    fn what_is_invisible_in_a_pasted_token_is_left_out() {
+        let pasted = "\u{feff} ATATT-abc\n\tdef=12\u{200b}\r\n";
+        let params = json!({"name": "jira", "token": pasted});
+        let call = Call::parse("connectors.set_token", &params).unwrap();
+        call.validate().unwrap();
+        assert_eq!(bare_token(pasted), "ATATT-abcdef=12");
     }
 
     #[test]

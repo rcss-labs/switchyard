@@ -368,7 +368,8 @@ impl Engine {
     pub(crate) async fn connectors_set_token(&self, p: SetTokenParams) -> ApiResult {
         let broker = self.broker.clone();
         let name = p.name.clone();
-        let secret = Secret::new(p.token);
+        let pasted = Secret::new(p.token);
+        let secret = Secret::new(crate::call::bare_token(pasted.expose()));
         let result = super::blocking(self.cfg.secret_timeout, move || match source_kind(&name) {
             Some(kind) => broker.set_connector_token(kind, secret),
             None => broker.set_op_service_account_token(secret),

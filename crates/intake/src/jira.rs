@@ -85,8 +85,9 @@ impl Source for JiraSource {
             let request = HttpRequest::post_json(&url, &body)
                 .header("Authorization", self.auth_header())
                 .header("Accept", "application/json");
-            let response =
-                send_checked(self.client.as_ref(), SERVICE, request, &self.retry).await?;
+            let response = send_checked(self.client.as_ref(), SERVICE, request, &self.retry)
+                .await
+                .map_err(about_the_query)?;
             let page = response.parse_json(SERVICE)?;
             for issue in page["issues"].as_array().into_iter().flatten() {
                 items.push(self.parse_issue(issue)?);
@@ -95,6 +96,9 @@ impl Source for JiraSource {
             let is_last = page["isLast"].as_bool().unwrap_or(next.is_none());
             // A repeated token would loop forever; treat it as the end.
             if is_last || next.is_none() || next == page_token {
+                if items.is_empty() {
+                    self.check_login().await?;
+                }
                 return Ok(items);
             }
             page_token = next;
@@ -123,7 +127,36 @@ impl Source for JiraSource {
     }
 }
 
+fn about_the_query(error: IntakeError) -> IntakeError {
+    match error {
+        IntakeError::Refused {
+            service,
+            status: 400,
+            reason,
+        } => IntakeError::Refused {
+            service,
+            status: 400,
+            reason: format!(
+                "{}. Check the JQL in Settings, Sources.",
+                reason.trim_end_matches('.')
+            ),
+        },
+        other => other,
+    }
+}
+
 impl JiraSource {
+    /// Jira answers a search with a wrong login as one that found nothing.
+    async fn check_login(&self) -> Result<(), IntakeError> {
+        let request = HttpRequest::get(format!("{}/rest/api/3/myself", self.base_url))
+            .header("Authorization", self.auth_header())
+            .header("Accept", "application/json");
+        match self.client.send(request).await?.status {
+            401 => Err(IntakeError::Login { service: SERVICE }),
+            _ => Ok(()),
+        }
+    }
+
     fn parse_issue(&self, issue: &Value) -> Result<SourceItem, IntakeError> {
         let key = issue["key"]
             .as_str()
@@ -340,10 +373,13 @@ mod tests {
             if first.swap(false, std::sync::atomic::Ordering::SeqCst) {
                 HttpResponse::json(429, &json!({})).with_header("Retry-After", "0")
             } else {
-                HttpResponse::json(200, &json!({"issues": [], "isLast": true}))
+                HttpResponse::json(
+                    200,
+                    &json!({"issues": [issue("DO-1", "x")], "isLast": true}),
+                )
             }
         }));
-        assert!(source(fake.clone()).poll().await.unwrap().is_empty());
+        assert_eq!(source(fake.clone()).poll().await.unwrap().len(), 1);
         assert_eq!(fake.requests().len(), 2);
     }
 
@@ -378,6 +414,47 @@ mod tests {
         item.external_id = "DO-7/../../x".into();
         assert!(src.comment(&item, "x").await.is_err());
         assert!(fake.requests().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_query_says_what_jira_said() {
+        let fake = Arc::new(FakeHttp::new(|_| {
+            HttpResponse::json(
+                400,
+                &json!({"errorMessages": ["Error in the JQL Query: x"]}),
+            )
+        }));
+        let error = source(fake).poll().await.unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "jira returned HTTP 400: Error in the JQL Query: x. Check the JQL in Settings, Sources."
+        );
+    }
+
+    /// With a wrong login Jira finds nothing and reports no error.
+    #[tokio::test]
+    async fn an_empty_answer_to_a_wrong_login_is_an_error() {
+        let fake = Arc::new(FakeHttp::new(|req| {
+            if req.url.ends_with("/rest/api/3/myself") {
+                assert!(req.header_value("authorization").is_some());
+                HttpResponse::json(401, &json!({}))
+            } else {
+                HttpResponse::json(200, &json!({"issues": [], "isLast": true}))
+            }
+        }));
+        let error = source(fake).poll().await.unwrap_err().to_string();
+        assert!(
+            error.contains("did not accept the email or the token"),
+            "{error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_answer_to_a_good_login_is_no_error() {
+        let fake = Arc::new(FakeHttp::new(|_| {
+            HttpResponse::json(200, &json!({"issues": [], "isLast": true}))
+        }));
+        assert!(source(fake).poll().await.unwrap().is_empty());
     }
 
     #[test]
