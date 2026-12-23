@@ -19,7 +19,10 @@ s.pop("remote_control", None)  # an old Core does not know it
 print(json.dumps({"settings": s}))' "$here" > "$HOME/settings-in.json"
 $R --admin settings.save "$(cat "$HOME/settings-in.json")" >/dev/null
 echo "settings saved"
-new() { yard new --json --scratch --no-plan-first "$@" | j 'x["id"]'; }
+# versions before 0.1.6 start with a plan unless told not to
+no_plan=()
+if yard new --help | grep -q -e --no-plan-first; then no_plan=(--no-plan-first); fi
+new() { yard new --json --scratch ${no_plan[@]+"${no_plan[@]}"} "$@" | j 'x["id"]'; }
 waitstate() { for _ in $(seq 1 100); do [[ "$($R sessions.get "{\"id\":\"$1\"}" | j 'x["state"]')" == "$2" ]] && return 0; sleep 0.3; done; echo "never $2: $1" >&2; return 1; }
 ready() { for _ in $(seq 1 100); do grep -q "$2" "$HOME/term-${1:0:8}.out" 2>/dev/null && return 0; sleep 0.3; done; echo "terminal of $1 never showed $2" >&2; return 1; }
 send() { python3 $here/ctl.py "$1" "$2"; }
