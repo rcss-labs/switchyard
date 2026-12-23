@@ -3112,7 +3112,7 @@ private slots:
         click(s, "askBar");
         QWidget *scene = s.window->quickWidget();
         for (const char c : QByteArray("use find")) QTest::keyClick(scene, c);
-        QTest::keyClick(scene, Qt::Key_Return); // a line break, not "send"
+        QTest::keyClick(scene, Qt::Key_Return, Qt::ShiftModifier); // a new line, not "send"
         for (const char c : QByteArray("instead")) QTest::keyClick(scene, c);
         s.settle(200);
         QVERIFY(s.daemon.answers.isEmpty());
@@ -3122,6 +3122,82 @@ private slots:
         QCOMPARE(s.daemon.answers.size(), 1);
         QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("m1"));
         QVERIFY(!shown(s, "questionDropdown"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// As in the terminal: Return and the keypad's Enter send, Shift+Return makes a new line.
+    void returnSendsFromTheAnswerFieldAndShiftReturnMakesANewLine()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(typed));
+        s.daemon.ask("s3", messageQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QWidget *scene = s.window->quickWidget();
+        QQuickItem *field = s.itemNamed("answerField");
+        QTRY_VERIFY(field->hasActiveFocus());
+        QTest::keyClick(scene, Qt::Key_Return);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QCOMPARE(::textOf(s, "answerField"), QString());
+        for (const char c : QByteArray("ni")) QTest::keyClick(scene, c);
+        // While an input method composes, Return is its own.
+        QInputMethodEvent composing("hao", {});
+        QCoreApplication::sendEvent(scene, &composing);
+        QVERIFY(field->property("inputMethodComposing").toBool());
+        QTest::keyClick(scene, Qt::Key_Return);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QInputMethodEvent done;
+        done.setCommitString("hao");
+        QCoreApplication::sendEvent(scene, &done);
+        QTRY_VERIFY(!field->property("inputMethodComposing").toBool());
+        field->setProperty("text", "ni");
+        field->setProperty("cursorPosition", 2);
+        QTest::keyClick(scene, Qt::Key_Return, Qt::ShiftModifier);
+        for (const char c : QByteArray("hao")) QTest::keyClick(scene, c);
+        QCOMPARE(::textOf(s, "answerField"), QString("ni\nhao"));
+        QVERIFY(s.daemon.answers.isEmpty());
+        QTest::keyClick(scene, Qt::Key_Enter, Qt::KeypadModifier);
+        QTRY_COMPARE(fileContent(typed), QByteArray("\x1b[200~ni\rhao\x1b[201~\r"));
+        QCOMPARE(s.daemon.answers.size(), 1);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// For choices, Return in an own answer sends only when everything is answered, as the Send button.
+    void returnInAnOwnAnswerSendsOnlyWhenEverythingIsAnswered()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        Question choice;
+        choice.id = "c2"; choice.kind = "choice"; choice.title = choice.text = "Which region?";
+        choice.questions = {{"Which region?", "", false, {{"eu-west-1", ""}}}, {"Which name?", "", false, {{"dev", ""}}}};
+        s.daemon.ask("s3", choice);
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QWidget *scene = s.window->quickWidget();
+        s.scrollTo("own_0");
+        click(s, "own_0");
+        for (const char c : QByteArray("us-east-1")) QTest::keyClick(scene, c);
+        QTest::keyClick(scene, Qt::Key_Return);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QCOMPARE(::textOf(s, "own_0"), QString("us-east-1"));
+        s.scrollTo("own_1");
+        click(s, "own_1");
+        QTest::keyClick(scene, Qt::Key_Return); // empty: nothing, though the other one is answered
+        for (const char c : QByteArray("one")) QTest::keyClick(scene, c);
+        QTest::keyClick(scene, Qt::Key_Return, Qt::ShiftModifier);
+        for (const char c : QByteArray("two")) QTest::keyClick(scene, c);
+        QCOMPARE(::textOf(s, "own_1"), QString("one\ntwo"));
+        QVERIFY(s.daemon.answers.isEmpty());
+        QTest::keyClick(scene, Qt::Key_Return);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        const QJsonObject chosen = s.daemon.answers[0].value("answer").toObject().value("choices").toObject();
+        QCOMPARE(chosen.value("Which region?").toString(), QString("us-east-1"));
+        QCOMPARE(chosen.value("Which name?").toString(), QString("one\ntwo"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
