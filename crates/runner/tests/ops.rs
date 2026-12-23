@@ -218,3 +218,30 @@ async fn an_older_runner_knows_no_workers_and_that_is_no_error() {
     assert!(!found.supported && found.workers.is_empty());
     assert_eq!(ws.worker(ask, "main").await.unwrap(), Default::default());
 }
+
+/// A Runner that only knows the removal that does not look at ignored files.
+struct OldRunner(std::sync::Mutex<Vec<String>>);
+
+#[async_trait::async_trait]
+impl switchyard_runner::ops::OpCaller for OldRunner {
+    async fn exec(&self, op: &str, _: Value) -> Result<Value, switchyard_proto::RpcError> {
+        self.0.lock().unwrap().push(op.to_string());
+        match op {
+            "remove_worktree" => Ok(json!({})),
+            _ => Err(switchyard_proto::RpcError {
+                code: -32602,
+                message: format!("bad op {op}: unknown variant `{op}`"),
+                data: None,
+            }),
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_older_runner_removes_no_worktree_without_force() {
+    let runner = Arc::new(OldRunner(Default::default()));
+    let ws = Workspace(Arc::new(RemoteBackend(runner.clone())));
+    let why = ws.remove_worktree("/r", "/w", false).await.unwrap_err();
+    assert_eq!(why.0, switchyard_runner::ops::NEEDS_UPDATE);
+    assert_eq!(*runner.0.lock().unwrap(), ["remove_clean_worktree"]);
+}

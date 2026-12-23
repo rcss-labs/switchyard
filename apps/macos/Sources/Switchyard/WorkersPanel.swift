@@ -27,9 +27,17 @@ struct WorkersTab: View {
     }
 }
 
+/// Written out, not with `@Entry`: that macro comes with Xcode only, not with the command line tools.
+private struct FinishedTurnKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 private extension EnvironmentValues {
     /// The agent only finished its turn: its own box waits in teal, with a check mark.
-    @Entry var finishedTurn = false
+    var finishedTurn: Bool {
+        get { self[FinishedTurnKey.self] }
+        set { self[FinishedTurnKey.self] = newValue }
+    }
 }
 
 private struct WorkersDiagram: View {
