@@ -6,6 +6,7 @@
 //! by other people can never produce a path.
 
 use super::*;
+use serde::de::DeserializeOwned;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
@@ -107,7 +108,7 @@ struct Flight {
 }
 
 pub(crate) struct Suggester {
-    dir: PathBuf,
+    headless: Headless,
     /// The limit for a whole call: waiting for a place and running together.
     timeout: Duration,
     cache: Mutex<HashMap<String, WorkspaceSuggestion>>,
@@ -116,11 +117,6 @@ pub(crate) struct Suggester {
     slot_freed: Condvar,
     /// Counts questions typed into a form (no inbox item): only the newest is answered.
     typed: AtomicU64,
-    stopping: AtomicBool,
-    /// Process groups of the runs in progress.
-    groups: Mutex<HashSet<i32>>,
-    /// Extra Codex features that exist in a given copy of Codex (program and its change time).
-    features: Mutex<HashMap<CodexCopy, Vec<String>>>,
 }
 
 struct Slot<'a>(&'a Suggester);
@@ -168,16 +164,13 @@ impl Suggester {
     /// `dir` is where the private folders of the runs are made.
     pub(crate) fn new(dir: PathBuf, timeout: Duration) -> Self {
         Self {
-            dir,
+            headless: Headless::new(dir),
             timeout,
             cache: Mutex::new(HashMap::new()),
             flights: Mutex::new(HashMap::new()),
             free_slots: Mutex::new(SLOTS),
             slot_freed: Condvar::new(),
             typed: AtomicU64::new(0),
-            stopping: AtomicBool::new(false),
-            groups: Mutex::new(HashSet::new()),
-            features: Mutex::new(HashMap::new()),
         }
     }
 
@@ -204,7 +197,7 @@ impl Suggester {
         if ask.candidates.is_empty() {
             return no_answer("No repositories were found on this computer.");
         }
-        if self.stopping.load(Ordering::SeqCst) {
+        if self.headless.stopping() {
             return no_answer("Core is stopping.");
         }
         let typed = ask
@@ -261,7 +254,7 @@ impl Suggester {
 
     /// A call that was replaced or is out of time or Core stopping, as an answer.
     fn give_up(&self, deadline: Instant, typed: Option<u64>) -> Option<WorkspaceSuggestion> {
-        if self.stopping.load(Ordering::SeqCst) {
+        if self.headless.stopping() {
             return Some(no_answer("Core is stopping."));
         }
         if typed.is_some_and(|n| self.typed.load(Ordering::SeqCst) != n) {
@@ -316,11 +309,78 @@ impl Suggester {
 
     /// Ends the runs in progress and refuses new ones (Core is stopping).
     pub(crate) fn stop(&self) {
+        self.headless.stop();
+        self.slot_freed.notify_all();
+    }
+
+    /// Removes what an earlier Core left in the private folders.
+    pub(crate) fn clear_leftovers(&self) {
+        self.headless.clear_leftovers();
+    }
+
+    fn ask_program(&self, ask: &Ask, left: Duration) -> Result<RawAnswer, String> {
+        let launch = (ask.launch)()?;
+        let run = Run {
+            agent: ask.agent,
+            prompt: &build_prompt(ask.text, ask.candidates),
+            schema: answer_schema(),
+            claude_model: "haiku",
+            launch: &launch,
+            home: ask.home,
+            user: ask.user,
+            limit: self.timeout,
+        };
+        self.headless.run(&run, left)
+    }
+}
+
+/// What one headless call asks, and of whom.
+pub(crate) struct Run<'a> {
+    pub agent: AgentKind,
+    /// Goes on stdin.
+    pub prompt: &'a str,
+    /// The JSON schema of the answer.
+    pub schema: Value,
+    pub claude_model: &'a str,
+    pub launch: &'a Launch,
+    pub home: &'a Path,
+    pub user: &'a str,
+    /// The limit that is named when the program is out of time.
+    pub limit: Duration,
+}
+
+/// Runs a headless Claude Code or Codex with no tools, in a private folder, and ends it with
+/// Core. Who may run at the same time and for how long is the caller's.
+pub(crate) struct Headless {
+    /// Where the private folders of the runs are made.
+    dir: PathBuf,
+    stopping: AtomicBool,
+    /// Process groups of the runs in progress.
+    groups: Mutex<HashSet<i32>>,
+    /// Extra Codex features that exist in a given copy of Codex (program and its change time).
+    features: Mutex<HashMap<CodexCopy, Vec<String>>>,
+}
+
+impl Headless {
+    pub(crate) fn new(dir: PathBuf) -> Self {
+        Self {
+            dir,
+            stopping: AtomicBool::new(false),
+            groups: Mutex::new(HashSet::new()),
+            features: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(crate) fn stopping(&self) -> bool {
+        self.stopping.load(Ordering::SeqCst)
+    }
+
+    /// Ends the runs in progress and refuses new ones (Core is stopping).
+    pub(crate) fn stop(&self) {
         self.stopping.store(true, Ordering::SeqCst);
         for group in self.groups.lock().unwrap().iter() {
             kill_group(*group);
         }
-        self.slot_freed.notify_all();
     }
 
     /// Removes what an earlier Core left in the private folders.
@@ -371,10 +431,10 @@ impl Suggester {
         listed
     }
 
-    fn ask_program(&self, ask: &Ask, left: Duration) -> Result<RawAnswer, String> {
+    /// Blocks for at most `left`; the answer is what the schema of the run describes.
+    pub(crate) fn run<T: DeserializeOwned>(&self, ask: &Run, left: Duration) -> Result<T, String> {
         let name = who(ask.agent);
-        let launch = (ask.launch)()?;
-        let prompt = build_prompt(ask.text, ask.candidates);
+        let launch = ask.launch;
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
@@ -389,10 +449,10 @@ impl Suggester {
         let schema_file = self.dir.join(format!("{id}.schema.json"));
         let codex_home = self.dir.join(format!("{id}.codex"));
         let _cleanup = Cleanup(cwd.clone(), schema_file.clone(), codex_home.clone());
-        let schema = answer_schema().to_string();
+        let schema = ask.schema.to_string();
         let mut env = ai_env(ask.home, &launch.path_env, ask.user);
         let args = match ask.agent {
-            AgentKind::Claude => claude_args(&schema),
+            AgentKind::Claude => claude_args_with(ask.claude_model, &schema),
             AgentKind::Codex => {
                 std::fs::write(&schema_file, &schema)
                     .map_err(|e| format!("{name}: cannot write its schema: {e}"))?;
@@ -410,12 +470,12 @@ impl Suggester {
                     "CODEX_HOME".into(),
                     codex_home.to_string_lossy().into_owned(),
                 ));
-                let extras = self.codex_extras(&launch, &env, &cwd, left);
+                let extras = self.codex_extras(launch, &env, &cwd, left);
                 codex_args(&schema_file, &extras)
             }
         };
         let spec = CommandSpec {
-            program: launch.program,
+            program: launch.program.clone(),
             args,
             env,
             cwd: Some(cwd),
@@ -429,7 +489,7 @@ impl Suggester {
                 kill_group(pid);
             }
         };
-        let ran = SystemRunner.run_isolated(&spec, Some(&prompt), true, Some(&started));
+        let ran = SystemRunner.run_isolated(&spec, Some(ask.prompt), true, Some(&started));
         self.groups.lock().unwrap().remove(&group.get());
         if self.stopping.load(Ordering::SeqCst) {
             return Err("Core is stopping.".into());
@@ -439,7 +499,7 @@ impl Suggester {
             Err(RunError::Timeout) => {
                 return Err(format!(
                     "{name}: did not answer within {} seconds",
-                    self.timeout.as_secs().max(1)
+                    ask.limit.as_secs().max(1)
                 ))
             }
             Err(RunError::Spawn(_)) => return Err(format!("{name}: could not be started")),
@@ -447,7 +507,7 @@ impl Suggester {
         if out.status != 0 {
             // Claude reports its own errors (not logged in, no quota) as JSON on stdout.
             if ask.agent == AgentKind::Claude {
-                if let Err(e) = parse_claude_output(&out.stdout) {
+                if let Err(e) = claude_answer::<Value>(&out.stdout) {
                     if e.starts_with("reported an error") {
                         return Err(format!("{name}: {e}"));
                     }
@@ -464,8 +524,8 @@ impl Suggester {
             });
         }
         let parsed = match ask.agent {
-            AgentKind::Claude => parse_claude_output(&out.stdout),
-            AgentKind::Codex => parse_codex_output(&out.stdout),
+            AgentKind::Claude => claude_answer(&out.stdout),
+            AgentKind::Codex => codex_answer(&out.stdout),
         };
         parsed.map_err(|e| format!("{name}: {e}"))
     }
@@ -506,11 +566,17 @@ pub(crate) fn answer_schema() -> Value {
 }
 
 /// The prompt goes on stdin; nothing here can run a tool, read a file or reach the network.
+#[cfg(test)]
 pub(crate) fn claude_args(schema: &str) -> Vec<String> {
+    claude_args_with("haiku", schema)
+}
+
+/// The same with a chosen model.
+pub(crate) fn claude_args_with(model: &str, schema: &str) -> Vec<String> {
     [
         "-p",
         "--model",
-        "haiku",
+        model,
         "--safe-mode",
         "--tools",
         "",
@@ -622,7 +688,12 @@ pub(crate) fn ai_env(home: &Path, path: &str, user: &str) -> Vec<(String, String
 
 const UNREADABLE: &str = "the answer could not be read";
 
+#[cfg(test)]
 pub(crate) fn parse_claude_output(output: &str) -> Result<RawAnswer, String> {
+    claude_answer(output)
+}
+
+fn claude_answer<T: DeserializeOwned>(output: &str) -> Result<T, String> {
     let value: Value = serde_json::from_str(output.trim()).map_err(|_| UNREADABLE.to_string())?;
     if value.get("is_error").and_then(Value::as_bool) == Some(true) {
         let detail = value.get("result").and_then(Value::as_str).unwrap_or("");
@@ -632,8 +703,13 @@ pub(crate) fn parse_claude_output(output: &str) -> Result<RawAnswer, String> {
     serde_json::from_value(structured.clone()).map_err(|_| UNREADABLE.to_string())
 }
 
-/// JSONL; the answer is the text of the last finished `agent_message`.
+#[cfg(test)]
 pub(crate) fn parse_codex_output(output: &str) -> Result<RawAnswer, String> {
+    codex_answer(output)
+}
+
+/// JSONL; the answer is the text of the last finished `agent_message`.
+fn codex_answer<T: DeserializeOwned>(output: &str) -> Result<T, String> {
     let text = output
         .lines()
         .filter_map(|l| serde_json::from_str::<Value>(l.trim()).ok())
@@ -1074,6 +1150,20 @@ pub(crate) fn earlier_repos(sessions: &[switchyard_proto::Session]) -> Vec<PathB
 
 impl Engine {
     /// `workspace.suggest`: this computer's repositories only.
+    /// How to start this agent headless, or why it cannot be. Blocking.
+    pub(super) fn ai_launch(&self, agent: AgentKind) -> Result<Launch, String> {
+        let program = self.program(agent);
+        match program.path {
+            Some(path) => Ok(Launch {
+                path_env: self.cfg.programs.path_for(Path::new(&path)),
+                program: path,
+            }),
+            None => Err(program
+                .problem
+                .unwrap_or_else(|| format!("{} was not found", super::programs::name(agent)))),
+        }
+    }
+
     pub(crate) async fn workspace_suggest(
         &self,
         p: crate::call::WorkspaceSuggestParams,
@@ -1121,18 +1211,7 @@ impl Engine {
         let engine = self.arc();
         let suggestion = tokio::task::spawn_blocking(move || {
             let candidates = discover(&seeds);
-            let launch = || {
-                let program = engine.program(agent);
-                match program.path {
-                    Some(path) => Ok(Launch {
-                        path_env: engine.cfg.programs.path_for(Path::new(&path)),
-                        program: path,
-                    }),
-                    None => Err(program.problem.unwrap_or_else(|| {
-                        format!("{} was not found", super::programs::name(agent))
-                    })),
-                }
-            };
+            let launch = || engine.ai_launch(agent);
             engine.suggest.suggest(&Ask {
                 item_key,
                 item_url: &item_url,

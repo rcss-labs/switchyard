@@ -6,9 +6,9 @@ use std::time::Duration;
 use switchyard_intake::check::{poll_failure, PollFailure};
 use switchyard_intake::github::GithubSource;
 use switchyard_intake::jira::JiraSource;
-use switchyard_intake::slack::{mention_cutoff, SlackOptions, SlackSource};
+use switchyard_intake::slack::SlackSource;
 use switchyard_intake::{Source, Token};
-use switchyard_proto::{Settings, SourceItem, SourceKind};
+use switchyard_proto::{SourceItem, SourceKind};
 use switchyard_secrets::Secret;
 
 pub(super) async fn poll_loop(engine: Arc<Engine>) {
@@ -30,37 +30,10 @@ pub(super) fn kind_name(kind: SourceKind) -> &'static str {
     }
 }
 
-/// Whether the Slack settings let an item through. They apply to what was fetched earlier too, so
-/// a changed setting works at once; an item a session works on is always listed.
-fn listed(item: &SourceItem, settings: &Settings) -> bool {
-    if item.source != SourceKind::Slack || item.session_id.is_some() {
-        return true;
-    }
-    match item.status.as_str() {
-        "mention" => {
-            settings.slack_mentions
-                && mention_cutoff(settings.slack_mention_days)
-                    .is_none_or(|cutoff| item.updated_at >= cutoff)
-        }
-        "saved" => settings.slack_saved,
-        "reacted" => settings.slack_reactions,
-        _ => true,
-    }
-}
-
 impl Engine {
     /// The source with the token it was made with.
     async fn source_for(&self, kind: SourceKind) -> Result<(Box<dyn Source>, Secret), String> {
-        let service = service_name(kind_name(kind));
-        let broker = self.broker.clone();
-        let token = super::blocking(self.cfg.secret_timeout, move || {
-            broker.connector_token(kind)
-        })
-        .await
-        .map_err(|e| e.to_string())?
-        .map_err(|e| format!("{service}: {e}"))?
-        .ok_or_else(|| format!("{service}: no token set"))?;
-        let secret = token;
+        let secret = self.source_token(kind).await?;
         let token = Token::new(secret.expose());
         let settings = self.settings();
         let http = self.http.clone();
@@ -76,18 +49,31 @@ impl Engine {
                 .map_err(|e| format!("Jira: {e}"))?,
             ),
             SourceKind::Github => Box::new(GithubSource::new(http, token)),
-            SourceKind::Slack => Box::new(
-                SlackSource::new(http, token, &settings.slack_trigger_emoji).with_options(
-                    SlackOptions {
-                        mentions: settings.slack_mentions,
-                        saved: settings.slack_saved,
-                        reactions: settings.slack_reactions,
-                        mention_days: settings.slack_mention_days,
-                    },
-                ),
-            ),
+            SourceKind::Slack => Box::new(self.slack_source(&secret)),
         };
         Ok((source, secret))
+    }
+
+    pub(super) fn slack_source(&self, secret: &Secret) -> SlackSource {
+        SlackSource::new(
+            self.http.clone(),
+            Token::new(secret.expose()),
+            &self.settings().slack_trigger_emoji,
+        )
+        .with_people(self.digests.people.clone())
+    }
+
+    pub(super) async fn source_token(&self, kind: SourceKind) -> Result<Secret, String> {
+        let service = service_name(kind_name(kind));
+        let broker = self.broker.clone();
+        let token = super::blocking(self.cfg.secret_timeout, move || {
+            broker.connector_token(kind)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{service}: {e}"))?
+        .ok_or_else(|| format!("{service}: no token set"))?;
+        Ok(token)
     }
 
     pub(crate) async fn comment_on(&self, item: &SourceItem, body: &str) -> Result<(), String> {
@@ -97,8 +83,7 @@ impl Engine {
 
     pub(crate) fn inbox_list(&self, include_dismissed: bool) -> ApiResult {
         let mut items = self.store.list_source_items().map_err(store_err)?;
-        let settings = self.settings();
-        items.retain(|i| (include_dismissed || !i.dismissed) && listed(i, &settings));
+        items.retain(|i| include_dismissed || !i.dismissed);
         items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
         to_value(&items)
     }
@@ -124,12 +109,11 @@ impl Engine {
     }
 
     pub(crate) fn publish_unseen(&self) {
-        let settings = self.settings();
         let unseen = self
             .store
             .list_source_items()
             .map(|items| {
-                let unseen = |i: &&SourceItem| !i.seen && !i.dismissed && listed(i, &settings);
+                let unseen = |i: &&SourceItem| !i.seen && !i.dismissed;
                 items.iter().filter(unseen).count() as u32
             })
             .unwrap_or(0);
@@ -139,6 +123,7 @@ impl Engine {
     /// Each poll also says whether its connection works.
     pub(crate) async fn inbox_refresh(&self) -> ApiResult {
         let mut errors = Vec::new();
+        self.forget_old_slack();
         for kind in self.settings().enabled_sources {
             let name = kind_name(kind);
             let generation = self.connector_generation(name);
@@ -156,16 +141,10 @@ impl Engine {
                     continue;
                 }
             };
-            // With every type off, Slack is not asked, so nothing is learnt about it.
-            let settings = self.settings();
-            let asked = kind != SourceKind::Slack
-                || settings.slack_mentions
-                || settings.slack_saved
-                || settings.slack_reactions;
             let failure = match source.poll().await {
                 Ok(items) => {
                     for item in items {
-                        if let Err(e) = self.store.upsert_source_item(&item) {
+                        if let Err(e) = self.store_polled(&item) {
                             errors.push(format!("{}: {e}", service_name(name)));
                         }
                     }
@@ -191,12 +170,11 @@ impl Engine {
                 }
                 other => other,
             });
-            if asked {
-                self.source_polled(kind, generation, &token, failure.as_ref())
-                    .await;
-            }
+            self.source_polled(kind, generation, &token, failure.as_ref())
+                .await;
         }
         self.publish_unseen();
+        self.summarize_waiting();
         Ok(json!({"errors": errors}))
     }
 }
