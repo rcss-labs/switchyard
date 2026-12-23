@@ -11,7 +11,7 @@ use switchyard_proto::{
 };
 use switchyard_proto::{
     AdoptRun, AnswerQuestion, ClaimRun, HookAnswer, RegisterTerminal, RunExited, RunStarted,
-    StopAll,
+    StopAll, TellSession,
 };
 use switchyard_proto::{InboxAct, InboxPeople, SaveTemplate};
 use switchyard_proto::{PullsGet, PullsLog, PullsMerge, PullsSend, PullsSetUrl};
@@ -360,6 +360,7 @@ calls! {
         HookAnswer(HookAnswer) = "hook.answer",
         SessionsAnswer(AnswerQuestion) = "sessions.answer",
         SessionsContinue(IdParams) = "sessions.continue",
+        SessionsTell(TellSession) = "sessions.tell",
         RunsClaim(ClaimRun) = "runs.claim",
         RunsStarted(RunStarted) = "runs.started",
         RunsExited(RunExited) = "runs.exited",
@@ -534,6 +535,9 @@ impl Call {
                 bad("session_id and question_id are required")
             }
             Call::SessionsAnswer(a) if !id_ok(&a.id) => bad("id must be 1 to 256 characters"),
+            Call::SessionsTell(t) if !id_ok(&t.id) || t.text.len() > 16 * 1024 => {
+                bad("id must be 1 to 256 characters and the text at most 16 KB")
+            }
             Call::RunsClaim(c)
                 if !id_ok(&c.session_id) || c.client_id.as_deref().is_some_and(|id| !id_ok(id)) =>
             {
@@ -703,6 +707,7 @@ mod tests {
                 "hook.answer",
                 json!({"session_id": "s", "question_id": "q"}),
             ),
+            ("sessions.tell", json!({"id": "s", "text": "t"})),
             (
                 "sessions.answer",
                 json!({"id": "s", "question_id": null, "answer": {"in_terminal": {}}}),
@@ -844,6 +849,7 @@ mod tests {
             SESSIONS_WORKERS,
             SESSIONS_WORKER,
             HOOK_EVENT,
+            SESSIONS_TELL,
             CREDS_AWS,
             CREDS_GIT,
             INBOX_LIST,

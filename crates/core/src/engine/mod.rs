@@ -22,6 +22,7 @@ pub(crate) mod runs;
 mod search;
 mod sessions;
 mod suggest;
+mod tell;
 mod templates;
 mod tool_files;
 pub mod updates;
@@ -415,6 +416,7 @@ impl Api for Engine {
             Call::SessionsList => self.sessions_list(),
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
+            Call::SessionsTell(p) => self.sessions_tell(&p),
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),
             Call::ProjectsSetColor(p) => self.projects_set_color(&p.path, p.color),

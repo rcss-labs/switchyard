@@ -225,6 +225,11 @@ impl Questions {
         })?
     }
 
+    /// An agent's dialog is open in its terminal.
+    pub(super) fn dialog_is_open(&self, session: &str) -> bool {
+        self.reason(session) == Some(WaitingReason::Terminal)
+    }
+
     /// Read by the notice of an interruption, and dropped by the owner's next message.
     pub(super) fn take_declined(&self, session: &str) -> bool {
         self.with(session, |a| std::mem::take(&mut a.declined))
@@ -319,7 +324,7 @@ fn deny() -> Value {
     hook_output(json!({"behavior": "deny", "interrupt": true}))
 }
 
-fn typed(text: &str) -> Result<String, RpcError> {
+pub(super) fn typed(text: &str) -> Result<String, RpcError> {
     let text = plain(&text.replace("\r\n", "\n"));
     match text.trim().is_empty() {
         true => Err(invalid("the answer is empty")),
