@@ -5,7 +5,7 @@ import SwitchyardKit
 import UserNotifications
 
 enum NotificationAction: Sendable {
-    case open(sessionId: String?, kind: NoticeKind)
+    case open(sessionId: String?, kind: NoticeKind, title: String)
 }
 
 /// The red number on the app's icon in the Dock: how many agents wait for the owner.
@@ -55,7 +55,7 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         let info = response.notification.request.content.userInfo
         let sid = (info["session_id"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         let kind = (info["kind"] as? String).flatMap(NoticeKind.init(rawValue:)) ?? .agentFinished
-        handler(.open(sessionId: sid, kind: kind))
+        handler(.open(sessionId: sid, kind: kind, title: response.notification.request.content.title))
     }
 }
 

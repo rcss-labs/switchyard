@@ -11,8 +11,8 @@ final class RecordingNotifier: Notifying, @unchecked Sendable {
 }
 
 @MainActor
-func makeStore(server: FakeCoreServer, notifier: RecordingNotifier = RecordingNotifier()) -> AppStore {
-    let client = CoreClient(socketPath: server.socketPath, policy: fastPolicy)
+func makeStore(server: FakeCoreServer, notifier: RecordingNotifier = RecordingNotifier(), policy: ReconnectPolicy = fastPolicy) -> AppStore {
+    let client = CoreClient(socketPath: server.socketPath, policy: policy)
     return AppStore(client: client, notifier: notifier)
 }
 

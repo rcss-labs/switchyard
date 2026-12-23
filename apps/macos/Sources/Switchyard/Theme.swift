@@ -21,7 +21,7 @@ enum Brand {
     static let askAccentText = dynamic(light: 0x8F4300, dark: 0xFFA14D)
     static let askEdge = dynamic(light: 0xE8CDB0, dark: 0x5A4531)
 
-    private static func dynamic(light: Int, dark: Int) -> Color {
+    static func dynamic(light: Int, dark: Int) -> Color {
         func color(_ rgb: Int) -> NSColor {
             NSColor(srgbRed: CGFloat(rgb >> 16 & 0xFF) / 255, green: CGFloat(rgb >> 8 & 0xFF) / 255, blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
         }

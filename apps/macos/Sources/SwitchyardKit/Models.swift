@@ -120,6 +120,8 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case agentFailed = "agent_failed", credentialUnavailable = "credential_unavailable"
     case updateAvailable = "update_available"
     case waitingOnYou = "waiting_on_you"
+    /// Jira, GitHub or Slack no longer accepts the login.
+    case connectorRefused = "connector_refused"
     /// A kind from a newer Core. Still shown as a plain notification.
     case unknown
 
@@ -676,6 +678,8 @@ public enum Event: Codable, Sendable, Equatable {
     case notice(kind: NoticeKind, title: String, body: String, sessionId: String?)
     /// The updater found a release, made progress, or failed.
     case updateChanged(UpdateStatus)
+    /// A connector's state, account or settings changed; clients re-list.
+    case connectorsChanged
     /// Core offers a launch: create a terminal for this agent, shown or not, and run `yard run`.
     case terminalWanted(sessionId: String)
 
@@ -697,6 +701,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "inbox_changed": self = .inboxChanged(unseen: try c.decode(InboxData.self, forKey: .data).unseen)
         case "host_changed": self = .hostChanged(try c.decode(AgentHost.self, forKey: .data))
         case "extensions_changed": self = .extensionsChanged
+        case "connectors_changed": self = .connectorsChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
         case "update_changed": self = .updateChanged(try c.decode(UpdateStatus.self, forKey: .data))
         case "notice":
@@ -715,6 +720,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .inboxChanged(let n): try c.encode("inbox_changed", forKey: .type); try c.encode(InboxData(unseen: n), forKey: .data)
         case .hostChanged(let h): try c.encode("host_changed", forKey: .type); try c.encode(h, forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .terminalWanted(let id): try c.encode("terminal_wanted", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .updateChanged(let u): try c.encode("update_changed", forKey: .type); try c.encode(u, forKey: .data)
         case .notice(let kind, let title, let body, let sid):

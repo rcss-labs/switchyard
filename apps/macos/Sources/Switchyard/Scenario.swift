@@ -21,6 +21,8 @@ enum Scenario {
         // `<name>.go` in the output folder says when: the test first looks at the running app.
         func go(_ which: String = "") async { await wait { FileManager.default.fileExists(atPath: "\(dir)/\(name)\(which).go") } }
         switch name {
+        case "connectors":
+            await ConnectorTour.run(model: model, dir: dir)
         case "quit":
             await go()
             AppQuit.request()

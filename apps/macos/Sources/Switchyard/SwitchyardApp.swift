@@ -58,9 +58,9 @@ final class AppModel {
 extension AppStore {
     func handle(_ action: NotificationAction) {
         switch action {
-        case .open(let sessionId, let kind):
+        case .open(let sessionId, let kind, let title):
             NSApp.activate()
-            openFromNotice(kind: kind, sessionId: sessionId)
+            openFromNotice(kind: kind, sessionId: sessionId, title: title)
         }
     }
 }

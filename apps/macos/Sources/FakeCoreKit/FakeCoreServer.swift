@@ -4,7 +4,8 @@ import SwitchyardKit
 public struct RPCFailure: Error {
     public var code: Int
     public var message: String
-    public init(_ code: Int, _ message: String) { self.code = code; self.message = message }
+    public var data: JSONValue?
+    public init(_ code: Int, _ message: String, data: JSONValue? = nil) { self.code = code; self.message = message; self.data = data }
 }
 
 /// A Unix-socket server that speaks docs/api.md against in-memory sample data. Used by the
@@ -38,6 +39,7 @@ public final class FakeCoreServer: @unchecked Sendable {
     private final class Client: @unchecked Sendable {
         let connection: SocketConnection
         var subscribed = false
+        var gone = false
         init(_ c: SocketConnection) { connection = c }
     }
 
@@ -117,7 +119,7 @@ public final class FakeCoreServer: @unchecked Sendable {
                 guard let self else { break }
                 Task.detached { await self.respond(to: line, client: client) }
             }
-            self?.lock.withLock { _ = self?.clients.removeValue(forKey: key) }
+            self?.lock.withLock { client.gone = true; _ = self?.clients.removeValue(forKey: key) }
         }
     }
 
@@ -131,6 +133,8 @@ public final class FakeCoreServer: @unchecked Sendable {
         lock.withLock { _received.append(method) }
         if let d = delays[method] { try? await Task.sleep(for: d) }
         if let d = state.extraDelay(method: method, params: params) { try? await Task.sleep(for: d) }
+        // Like Core: a check whose connection closed saves nothing.
+        if method == "connectors.connect", lock.withLock({ client.gone }) { return }
         let outcome: Result<JSONValue, RPCFailure>
         if method == "events.subscribe" {
             client.subscribed = true
@@ -144,7 +148,10 @@ public final class FakeCoreServer: @unchecked Sendable {
         }
         switch outcome {
         case .success(let v): send(["jsonrpc": "2.0", "id": .number(idNum), "result": v], to: client)
-        case .failure(let f): send(["jsonrpc": "2.0", "id": .number(idNum), "error": ["code": .number(Double(f.code)), "message": .string(f.message)]], to: client)
+        case .failure(let f):
+            var error: [String: JSONValue] = ["code": .number(Double(f.code)), "message": .string(f.message)]
+            error["data"] = f.data
+            send(["jsonrpc": "2.0", "id": .number(idNum), "error": .object(error)], to: client)
         }
     }
 

@@ -7,7 +7,12 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
     case rpc(code: Int, message: String)
     case decoding(String)
     case cancelledByUser
+    /// -32011: a service (or Jira's query) refused what was sent. `message` is the sentence to show.
+    case refused(field: String, message: String)
 
+    /// `connectors.connect` and `connectors.test_query`: refused, and the service cannot be reached.
+    public static let refusedCode = -32011
+    public static let unreachableCode = -32012
     public static let notFoundCode = -32001
     public static let credentialsUnavailableCode = -32004
     public static let conflictCode = -32005
@@ -32,6 +37,7 @@ public enum CoreError: Error, Equatable, Sendable, LocalizedError {
             }
         case .decoding(let m): return "Unexpected reply from Core: \(m)"
         case .cancelledByUser: return "Cancelled."
+        case .refused(_, let message): return message
         }
     }
 }
@@ -157,13 +163,52 @@ public actor CoreClient {
         let _: Empty = try await call(method, params: params)
     }
 
+    /// One call on a connection of its own, which cancelling the task closes: that is how Core is told to stop
+    /// `connectors.connect` and to save nothing (docs/api.md, "Connectors"). A call that takes too long ends the same way.
+    public nonisolated func callAlone<R: Decodable & Sendable>(_ method: String, params: JSONValue?) async throws -> R {
+        let connection = try SocketConnection.connect(path: socketPath)
+        defer { connection.close() }
+        let frame = try CoreJSON.encoder.encode(RequestEnvelope(id: 1, method: method, params: params))
+        let timeout = policy.requestTimeout
+        let late = OnceFlag()
+        let timer = Task {
+            try await Task.sleep(for: timeout)
+            if late.take() { connection.close() }
+        }
+        defer { timer.cancel() }
+        let line: Data? = try await withTaskCancellationHandler {
+            try connection.send(frame)
+            for await line in connection.lines {
+                if let peek = try? CoreJSON.decoder.decode(Peek.self, from: line), peek.id == 1, peek.method == nil { return line }
+            }
+            return nil
+        } onCancel: {
+            connection.close()
+        }
+        try Task.checkCancellation()
+        guard let line else { throw late.take() ? CoreError.notConnected : CoreError.timeout }
+        return try Self.result(of: line, method: method)
+    }
+
     private struct RequestEnvelope: Encodable {
         let jsonrpc = "2.0"
         let id: UInt64
         let method: String
         let params: JSONValue?
     }
-    private struct ErrorBody: Decodable { let code: Int; let message: String }
+    private struct ErrorBody: Decodable {
+        struct Details: Decodable { let field: String? }
+        let code: Int
+        let message: String
+        let data: Details?
+        enum CodingKeys: CodingKey { case code, message, data }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            code = try c.decode(Int.self, forKey: .code)
+            message = try c.decode(String.self, forKey: .message)
+            data = try? c.decodeIfPresent(Details.self, forKey: .data)
+        }
+    }
     private struct ResponseEnvelope<R: Decodable>: Decodable {
         let result: R?
         let error: ErrorBody?
@@ -189,9 +234,16 @@ public actor CoreClient {
                 cont.resume(throwing: error)
             }
         }
+        return try Self.result(of: data, method: method)
+    }
+
+    private nonisolated static func result<R: Decodable & Sendable>(of data: Data, method: String) throws -> R {
         do {
             let envelope = try CoreJSON.decoder.decode(ResponseEnvelope<R>.self, from: data)
-            if let e = envelope.error { throw CoreError.rpc(code: e.code, message: e.message) }
+            if let e = envelope.error {
+                if e.code == CoreError.refusedCode { throw CoreError.refused(field: e.data?.field ?? "", message: e.message) }
+                throw CoreError.rpc(code: e.code, message: e.message)
+            }
             if let result = envelope.result { return result }
             if R.self == Empty.self { return Empty() as! R }
             throw CoreError.decoding("missing result for \(method)")

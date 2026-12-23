@@ -17,9 +17,14 @@ public final class FakeCoreState: @unchecked Sendable {
     public var credentialFailure: String?
     public private(set) var hosts: [AgentHost]
     public private(set) var repos: [RepoConfig]
-    public private(set) var settings: CoreSettings
+    public internal(set) var settings: CoreSettings
     private var counter = 100
     public var connectorsEnabled = true
+    public var connectEnabled = true
+    public var silentConnectors = false
+    public var savedSettingsKeys: [[String]] = []
+    var nextList: (delay: Duration, answer: JSONValue)?
+    var staleList: JSONValue?
     public var extensionsEnabled = true
     /// false: `sessions.remove` answers "method not found", as an older Core does.
     public var removeEnabled = true
@@ -232,9 +237,9 @@ public final class FakeCoreState: @unchecked Sendable {
     public func addExtension(_ e: Extension) { lock.withLock { extensions.append(e) } }
     public func setExtensions(_ list: [Extension]) { lock.withLock { extensions = list } }
     public var unpricedModels: [String] = []
-    public private(set) var connectors: [ConnectorStatus] = [
-        ConnectorStatus(name: "jira", configured: true), ConnectorStatus(name: "github", configured: false),
-        ConnectorStatus(name: "slack", configured: false), ConnectorStatus(name: "onepassword", configured: false),
+    public internal(set) var connectors: [ConnectorStatus] = [
+        FakeCoreState.entry("jira", .connected), FakeCoreState.entry("github", .notSet),
+        FakeCoreState.entry("slack", .notSet), FakeCoreState.entry("onepassword", .notSet),
     ]
 
     public init(sessions: [Session], inbox: [SourceItem],
@@ -362,12 +367,16 @@ public final class FakeCoreState: @unchecked Sendable {
             return ["dismissed": .number(Double(try dismissMany(values.compactMap(\.stringValue))))]
         case "settings.get": return try enc(lock.withLock { settings })
         case "settings.save":
-            let s = try dec("settings", CoreSettings.self)
+            // Like Core: a key the request does not have keeps its stored value.
+            guard case .object(let sent)? = params["settings"] else { throw RPCFailure(-32602, "missing settings") }
             let old = lock.withLock { settings }
+            guard case .object(let stored) = try enc(old) else { throw RPCFailure(-32603, "settings") }
+            let merged = JSONValue.object(stored.merging(sent) { $1 })
+            let s = try CoreJSON.decoder.decode(CoreSettings.self, from: try CoreJSON.encoder.encode(merged))
             guard s.slackMentionDays <= 365 else { throw RPCFailure(-32602, "slack_mention_days must be 0 to 365") }
             try checkProgramPath(.claude, s.claudePath, was: old.claudePath)
             try checkProgramPath(.codex, s.codexPath, was: old.codexPath)
-            lock.withLock { settings = s }
+            lock.withLock { settings = s; savedSettingsKeys.append(Array(sent.keys)) }
             return try enc(s)
         case "agents.programs":
             guard programsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
@@ -397,16 +406,8 @@ public final class FakeCoreState: @unchecked Sendable {
             let n = try str("name")
             lock.withLock { hosts.removeAll { $0.name == n } }
             return [:]
-        case "connectors.list":
-            guard connectorsEnabled else { throw RPCFailure(-32601, "method not found: connectors.list") }
-            return try enc(lock.withLock { connectors })
-        case "connectors.set_token":
-            guard connectorsEnabled else { throw RPCFailure(-32601, "method not found: connectors.set_token") }
-            let n = try str("name")
-            guard !(try str("token")).isEmpty else { throw RPCFailure(-32602, "empty token") }
-            guard lock.withLock({ connectors.contains { $0.name == n } }) else { throw RPCFailure(CoreError.notFoundCode, "no such connector") }
-            lock.withLock { if let i = connectors.firstIndex(where: { $0.name == n }) { connectors[i].configured = true } }
-            return [:]
+        case "connectors.list", "connectors.set_token", "connectors.connect", "connectors.check", "connectors.disconnect", "connectors.test_query":
+            return try handleConnectors(method: method, params: params)
         case "extensions.list", "extensions.get", "extensions.set_enabled", "extensions.available", "extensions.install",
              "extensions.update", "extensions.remove", "marketplaces.list", "marketplaces.add", "marketplaces.remove":
             guard extensionsEnabled else { throw RPCFailure(-32601, "method not found: \(method)") }
@@ -600,6 +601,13 @@ public final class FakeCoreState: @unchecked Sendable {
 
     /// How long Core takes over this question (to see "Finding the right repository…"); nil is no wait.
     func extraDelay(method: String, params: JSONValue) -> Duration? {
+        if method == "connectors.list", let late = lock.withLock({ () -> (delay: Duration, answer: JSONValue)? in
+            defer { nextList = nil }
+            if let nextList { staleList = nextList.answer }
+            return nextList
+        }) { return late.delay }
+        // A check that takes long enough to be seen.
+        if method == "connectors.connect", params["token"]?.stringValue?.contains("slow") == true { return .seconds(20) }
         guard method == "workspace.suggest" else { return nil }
         if params["source_item_id"]?.stringValue == "i8" { return .seconds(20) }
         if params["text"]?.stringValue?.lowercased().contains("slow") == true { return .seconds(20) }
