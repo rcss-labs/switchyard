@@ -89,7 +89,7 @@ SyDialog {
     preferredWidth: Kirigami.Units.gridUnit * 40
 
     readonly property string chosenHost: hostChoices[hostBox.currentIndex] || "local"
-    onChosenHostChanged: if (opened) app.suggest.setHost(chosenHost)
+    onChosenHostChanged: if (visible) app.suggest.setHost(chosenHost)
     function slug(text) { return (text || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) }
     function suggestedBranch() {
         // A Slack item's number is an internal id: its title alone names the branch.
@@ -108,7 +108,7 @@ SyDialog {
     readonly property string agentName: agentBox.currentIndex === 1 ? "codex" : "claude"
     /// The suggestion for the repository arrived and the owner has chosen nothing since: put it in the field.
     function fillRepository(path) {
-        if (!sheet.opened || sheet.busy || workspace.current !== "worktree") return
+        if (!sheet.visible || sheet.busy || workspace.current !== "worktree") return
         const index = repo.find(path)
         if (index >= 0) repo.currentIndex = index
         else repo.editText = path
@@ -116,10 +116,12 @@ SyDialog {
         applyRepoDefaults()
     }
     Connections { target: app.suggest; function onRepositorySuggested(path) { sheet.fillRepository(path) } }
-    Connections { target: prompt.area; function onTextChanged() { if (sheet.opened && !sheet.sourced && sheet.templateKey === "") app.suggest.textEdited(prompt.text, sheet.agentName) } }
+    Connections { target: prompt.area; function onTextChanged() { if (sheet.visible && !sheet.sourced && sheet.templateKey === "") app.suggest.textEdited(prompt.text, sheet.agentName) } }
     Connections { target: repo.contentItem; function onTextEdited() { app.suggest.ownerChose() } }
     onClosed: app.suggest.reset()
-    onOpened: {
+    onOpened: if (!sourced && templateKey === "" && prompt.text !== "") app.suggest.textEdited(prompt.text, sheet.agentName)
+    // Before the sheet slides in: what is put into it from then on (the task of the jump field, typing) stays.
+    onAboutToShow: {
         app.suggest.reset()
         templateKey = ""; blankValues = ({})
         busy = false; error.text = ""
