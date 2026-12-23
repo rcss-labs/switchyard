@@ -26,6 +26,8 @@ SyDialog {
     readonly property var template: templateKey === "" || app.templates.revision < 0 ? ({}) : app.templates.get(templateKey)
     readonly property var use: templateKey === "" ? ({}) : app.templates.use(template, sourced ? sourceItem : {}, blankValues)
 
+    /// A template's computer stays a choice when it is gone: the start then fails, and never runs here instead.
+    readonly property var hostChoices: app.hostNames.concat(template.host && app.hostNames.indexOf(template.host) < 0 ? [template.host] : [])
     /// Fills the form from a template; "" empties it again.
     function useTemplate(key) {
         templateKey = key
@@ -45,7 +47,7 @@ SyDialog {
         applyRepoDefaults()
         if (t.base_branch) base.text = t.base_branch
         agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(t.agent || app.settings.default_agent || "claude"))
-        hostBox.currentIndex = Math.max(0, app.hostNames.indexOf(t.host || "local"))
+        hostBox.currentIndex = Math.max(0, hostChoices.indexOf(t.host || "local"))
         remoteOn = t.remote_control !== undefined ? t.remote_control : app.settings.remote_control !== false
     }
     /// What the form says, as app.createAgent takes it.
@@ -304,7 +306,7 @@ SyDialog {
             }
 
             QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
-            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: app.hostNames; onCurrentTextChanged: if (sheet.opened) app.suggest.setHost(currentText) }
+            QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: sheet.hostChoices; onCurrentTextChanged: if (sheet.opened) app.suggest.setHost(currentText) }
 
             ColumnLayout {
                 objectName: "remoteControl"

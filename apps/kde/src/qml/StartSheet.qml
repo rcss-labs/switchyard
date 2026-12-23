@@ -63,7 +63,7 @@ SyDialog {
                     if (repo.editText !== line.repo) repo.editText = line.repo
                     if (!branch.activeFocus) show(branch, line.branch)
                     agent.currentIndex = line.agent === "codex" ? 1 : 0
-                    host.currentIndex = Math.max(0, app.hostNames.indexOf(line.host))
+                    host.currentIndex = Math.max(0, host.model.indexOf(line.host))
                 }
                 onLineChanged: fill()
                 Component.onCompleted: fill()
@@ -130,7 +130,7 @@ SyDialog {
                             onTextEdited: sheet.plan.setBranch(card.line.id, text)
                         }
                         QQC2.ComboBox { id: agent; model: ["Claude Code", "Codex"]; Accessible.name: "Agent"; onActivated: sheet.plan.setAgent(card.line.id, currentIndex === 1 ? "codex" : "claude") }
-                        QQC2.ComboBox { id: host; model: app.hostNames; visible: app.hostNames.length > 1; Accessible.name: "Computer"; onActivated: sheet.plan.setHost(card.line.id, currentText) }
+                        QQC2.ComboBox { id: host; model: app.hostNames.concat(card.line.host && app.hostNames.indexOf(card.line.host) < 0 ? [card.line.host] : []); visible: count > 1; onModelChanged: card.fill(); Accessible.name: "Computer"; onActivated: sheet.plan.setHost(card.line.id, currentText) }
                     }
                     RowLayout {
                         visible: card.line.status === "failed"

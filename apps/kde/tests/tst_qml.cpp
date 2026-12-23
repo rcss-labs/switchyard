@@ -4056,6 +4056,7 @@ private slots:
     {
         Harness s;
         s.daemon.seedTemplates();
+        s.daemon.templates[1].insert("host", "gone-box"); // a computer that is not there any more
         QVERIFY(s.waitConnected());
         QTRY_VERIFY(s.controller.templates()->supported());
         // From a ticket: its values are filled by themselves.
@@ -4077,6 +4078,11 @@ private slots:
         QVERIFY(request.value("firstPrompt").toString().contains("Start in modules/network {title}."));
         QCOMPARE(request.value("sourceItemId").toString(), QString("i1"));
         QCOMPARE(request.value("repoPath").toString(), QString("/home/sam/IdeaProjects/infra"));
+        // A template keeps naming its computer, so that the start fails instead of running here.
+        click(s, "templateCard_t2");
+        QVariant gone;
+        QMetaObject::invokeMethod(sheet, "request", Q_RETURN_ARG(QVariant, gone));
+        QCOMPARE(gone.toMap().value("host").toString(), QString("gone-box"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
