@@ -299,7 +299,7 @@ fn a_poll_keeps_what_was_read_whole() {
 }
 
 #[test]
-fn a_change_the_poll_sees_leaves_how_a_pull_request_was_reviewed_and_ended() {
+fn a_poll_keeps_the_review_decision_only_of_an_untouched_pull_request() {
     let store = Store::open_in_memory().unwrap();
     let chips = |texts: &[&str]| ItemDetail {
         chips: texts
@@ -315,27 +315,34 @@ fn a_change_the_poll_sees_leaves_how_a_pull_request_was_reviewed_and_ended() {
         let chips = item.detail.iter().flat_map(|d| &d.chips);
         chips.map(|c| c.text.clone()).collect::<Vec<_>>()
     };
-    for (source, id, kept) in [
-        (
-            SourceKind::Github,
-            "A-1",
-            &["Draft", "Approved", "Merged"][..],
-        ),
+    let later = ts() + chrono::Duration::hours(1);
+    for (source, id, updated_at, kept) in [
+        (SourceKind::Github, "A-1", ts(), &["Open", "Approved"][..]),
+        // Touched at the source: what the reviews say now is not known until the next read.
+        (SourceKind::Github, "A-2", later, &["Open"][..]),
         // A status of a ticket may have any name.
-        (SourceKind::Jira, "A-2", &["Draft"][..]),
+        (SourceKind::Jira, "A-3", ts(), &["Open"][..]),
     ] {
         let mut first = item(id);
         first.source = source;
         first.detail = Some(ItemDetail {
             fetched_at: Some(ts()),
-            ..chips(&["Checks failing", "Approved", "Merged", "old label"])
+            ..chips(&[
+                "Checks failing",
+                "Approved",
+                "Merged",
+                "Closed",
+                "old label",
+            ])
         });
         store.upsert_source_item(&first).unwrap();
+        // A poll returns only what is open.
         let mut poll = first.clone();
         poll.status = "assigned".into();
-        poll.detail = Some(chips(&["Draft"]));
+        poll.updated_at = updated_at;
+        poll.detail = Some(chips(&["Open"]));
         let stored = store.upsert_source_item(&poll).unwrap();
-        assert_eq!(texts(&stored), kept, "{source:?}");
+        assert_eq!(texts(&stored), kept, "{id}");
     }
 }
 

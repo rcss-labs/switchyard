@@ -3,10 +3,19 @@
 use super::connectors::{no_longer_accepted, service_name};
 use super::inbox::{kind_name, OPEN_LIMIT};
 use super::*;
+use std::time::Duration;
+use switchyard_intake::error::in_words;
 use switchyard_intake::IntakeError;
 use switchyard_proto::{
     ActionInput, CommentDraft, InboxAct, InboxPeople, ItemAction, SourceItem, SourceKind,
 };
+use switchyard_secrets::Secret;
+use tokio::time::{timeout_at, Instant};
+
+/// Apps give up after about half a minute, so a change is over before that: this long for the
+/// change itself, and until `ALL` for reading the item after it.
+const CHANGE: Duration = Duration::from_secs(16);
+const ALL: Duration = Duration::from_secs(22);
 
 /// Keeps a second change of an item from starting while one is under way.
 pub(super) struct Acting<'a> {
@@ -54,6 +63,7 @@ fn refusal(item: &SourceItem, error: &IntakeError, token: &str) -> RpcError {
     let service = service_name(name);
     let words = match error {
         IntakeError::Invalid(words) => return invalid(words.clone()),
+        IntakeError::NotSent(why) => return nothing_sent(item, why, token),
         error if unclear(error) => {
             return rpc(
                 error_code::CONNECTOR_UNREACHABLE,
@@ -68,8 +78,8 @@ fn refusal(item: &SourceItem, error: &IntakeError, token: &str) -> RpcError {
             Some(scope) => lacks_scope(scope),
             None => format!("{service} refused: {message}"),
         },
-        IntakeError::RateLimited { .. } => {
-            format!("{service} takes no more requests for now. Nothing was done; try later.")
+        IntakeError::RateLimited { retry_after, .. } => {
+            format!("Nothing was sent; try again in {}.", in_words(retry_after))
         }
         IntakeError::Refused { reason, .. } => format!("{service} refused: {reason}"),
         IntakeError::Status {
@@ -80,6 +90,18 @@ fn refusal(item: &SourceItem, error: &IntakeError, token: &str) -> RpcError {
     match token {
         "" => declined(words),
         token => declined(words.replace(token, "[token]")),
+    }
+}
+
+/// What was to be read first was not, so there is nothing to be in doubt about.
+fn nothing_sent(item: &SourceItem, why: &IntakeError, token: &str) -> RpcError {
+    let service = service_name(kind_name(item.source));
+    match why {
+        IntakeError::RateLimited { .. } => refusal(item, why, token),
+        _ => rpc(
+            error_code::CONNECTOR_UNREACHABLE,
+            format!("{service} cannot be reached. Nothing was sent."),
+        ),
     }
 }
 
@@ -143,12 +165,30 @@ impl Engine {
             self.publish_unseen();
             return to_value(&self.with_slack_actions(done));
         }
-        let (source, token) = self.source_for(item.source).await.map_err(declined)?;
-        if let Err(error) = source.act(&item, &p.action, &value).await {
+        let started = Instant::now();
+        let changed = timeout_at(started + CHANGE, async {
+            let (source, token) = self.source_for(item.source).await.map_err(declined)?;
+            let sent = source.act(&item, &p.action, &value).await;
+            Ok::<_, RpcError>((sent, token))
+        });
+        let (sent, token) = match changed.await {
+            Ok(changed) => changed?,
+            Err(_) => {
+                let error = IntakeError::Transport("no answer in time".into());
+                (Err(error), Secret::new(String::new()))
+            }
+        };
+        let until = started + ALL;
+        if let Err(error) = sent {
             let mut answer = refusal(&item, &error, token.expose());
+            // A refusal may come of what somebody else did meanwhile.
+            if matches!(error, IntakeError::Declined(_)) {
+                let _ = self.reread(&item, until).await;
+                self.publish_unseen();
+            }
             if unclear(&error) {
                 // What it now is says whether it arrived; it is not sent again.
-                let read = self.reread(&item).await;
+                let read = self.reread(&item, until).await;
                 self.publish_unseen();
                 let name = service_name(kind_name(item.source));
                 answer.message = match read {
@@ -163,7 +203,7 @@ impl Engine {
             }
             return Err(answer);
         }
-        let read = self.reread(&item).await;
+        let read = self.reread(&item, until).await;
         // Other apps show the item too.
         self.publish_unseen();
         match read {
@@ -178,13 +218,16 @@ impl Engine {
     }
 
     /// The item as its source has it now.
-    async fn reread(&self, item: &SourceItem) -> Result<SourceItem, String> {
+    async fn reread(&self, item: &SourceItem, until: Instant) -> Result<SourceItem, String> {
+        let limit = OPEN_LIMIT.min(until.saturating_duration_since(Instant::now()));
         match item.source {
             SourceKind::Slack => {
-                let read = self.reread_slack(item).await?;
+                let read = tokio::time::timeout(limit, self.reread_slack(item))
+                    .await
+                    .map_err(|_| "Slack did not answer in time")??;
                 Ok(self.with_slack_actions(read))
             }
-            _ => self.read_whole(item, OPEN_LIMIT).await,
+            _ => self.read_whole(item, limit).await,
         }
     }
 

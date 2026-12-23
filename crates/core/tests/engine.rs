@@ -2119,10 +2119,20 @@ async fn many_agents_start_at_once_in_one_repository_and_each_fails_for_itself()
     let mut rig = rig().await;
     let repo = make_repo(&rig.root);
     git(&repo, &["branch", "taken"]);
+    // One repository, written in several ways.
+    let link = rig.root.join("link");
+    std::os::unix::fs::symlink(&repo, &link).unwrap();
+    let shown = repo.display().to_string();
+    let spellings = [
+        shown.clone(),
+        format!("{shown}/"),
+        format!("{shown}/."),
+        link.display().to_string(),
+    ];
     let mut ids = Vec::new();
     for n in 0..10 {
         // Nine want a branch of their own naming by Core, one wants a branch that is there.
-        let mut workspace = json!({"kind": "worktree", "repo_path": repo});
+        let mut workspace = json!({"kind": "worktree", "repo_path": spellings[n as usize % 4]});
         if n == 4 {
             workspace["branch"] = "taken".into();
         }

@@ -197,8 +197,21 @@ impl Engine {
         if read_at.is_some_and(|at| at >= item.updated_at) {
             return item;
         }
+        // A review is of the commit the owner saw, which this read is not shown to them.
+        let seen = item.detail.as_ref().and_then(|d| d.revision.clone());
         // Without an answer the agent starts with what is there.
-        self.read_whole(&item, BRIEF_LIMIT).await.unwrap_or(item)
+        let Ok(read) = self.read_whole(&item, BRIEF_LIMIT).await else {
+            return item;
+        };
+        let Some(seen) = seen else {
+            return read;
+        };
+        let kept = self.store.update_source_item(&read.id, |read| {
+            if let Some(detail) = &mut read.detail {
+                detail.revision = Some(seen);
+            }
+        });
+        kept.unwrap_or(read)
     }
 
     pub(crate) fn inbox_flags(

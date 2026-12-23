@@ -1,7 +1,7 @@
 //! GitHub intake: PRs requesting my review, my PRs with failing checks or
 //! review comments, and issues assigned to me.
 
-use crate::error::IntakeError;
+use crate::error::{first_read, IntakeError};
 use crate::http::{
     send_checked, send_write, HttpClient, HttpRequest, HttpResponse, Method, RetryPolicy,
 };
@@ -242,6 +242,9 @@ impl Source for GithubSource {
             self.issue_layout(&repo, number, &found).await?
         };
         detail.actions = self.actions(&repo, of_pull, &found).await;
+        detail.revision = of_pull
+            .then(|| found["head"]["sha"].as_str().map(str::to_string))
+            .flatten();
         let text = |field: &str| found[field].as_str().unwrap_or("");
         let mut read = item.clone();
         if !text("title").is_empty() {
@@ -264,6 +267,10 @@ impl Source for GithubSource {
             "" => Err(IntakeError::Invalid(format!("{action} needs a value"))),
             _ => Ok(()),
         };
+        let on = format!(
+            "{} of {repo}",
+            if of_pull { "pull requests" } else { "issues" }
+        );
         match action {
             "comment" => self.comment(item, value).await,
             "approve" | "request_changes" if of_pull => {
@@ -271,51 +278,72 @@ impl Source for GithubSource {
                 if !approve {
                     needs_value()?;
                 }
-                let pull = self.read(&pull_url).await?;
+                let seen = item.detail.as_ref().and_then(|d| d.revision.as_deref());
+                let Some(seen) = seen else {
+                    return declined("Open the pull request again before you review it.");
+                };
+                let reviews = format!("{pull_url}/reviews?per_page=100");
+                let (pull, me, reviews) = first_read(async {
+                    Ok((
+                        self.read(&pull_url).await?,
+                        self.login().await?,
+                        self.get_all(reviews, None).await?,
+                    ))
+                })
+                .await?;
                 if let Some(state) = ended(&pull) {
                     return declined(&format!("The pull request was {state} meanwhile."));
                 }
-                if pull["user"]["login"].as_str() == Some(&self.login().await?) {
+                if pull["user"]["login"].as_str() == Some(&me) {
                     return declined("GitHub takes no review of your own pull request.");
+                }
+                if pull["head"]["sha"].as_str() != Some(seen) {
+                    return declined(
+                        "New commits were pushed since you opened this. Look at them first.",
+                    );
+                }
+                if approve && approved(&reviews, &me, seen) {
+                    return declined("You approved this commit already.");
                 }
                 let event = if approve {
                     "APPROVE"
                 } else {
                     "REQUEST_CHANGES"
                 };
-                let mut body = json!({ "event": event });
+                let mut body = json!({ "event": event, "commit_id": seen });
                 if !value.is_empty() {
                     body["body"] = json!(value);
                 }
-                self.write(Method::Post, format!("{pull_url}/reviews"), &body)
+                self.write(Method::Post, format!("{pull_url}/reviews"), &body, &on)
                     .await?;
                 Ok(())
             }
             "ready" if of_pull => {
-                let pull = self.read(&pull_url).await?;
+                let pull = first_read(self.read(&pull_url)).await?;
                 if let Some(state) = ended(&pull) {
                     return declined(&format!("The pull request was {state} meanwhile."));
                 }
                 if pull["draft"] != true {
                     return declined("The pull request is no longer a draft.");
                 }
-                self.ready(pull["node_id"].as_str().unwrap_or("")).await
+                let id = pull["node_id"].as_str().unwrap_or("");
+                self.ready(id, &on).await
             }
             "close" | "reopen" if !of_pull => {
                 let state = if action == "close" { "closed" } else { "open" };
-                if self.read(&issue_url).await?["state"] == state {
+                if first_read(self.read(&issue_url)).await?["state"] == state {
                     let done = if state == "closed" { "closed" } else { "open" };
                     return declined(&format!("The issue is already {done}."));
                 }
-                self.write(Method::Patch, issue_url, &json!({ "state": state }))
+                self.write(Method::Patch, issue_url, &json!({ "state": state }), &on)
                     .await?;
                 Ok(())
             }
             "assign_me" if !of_pull => {
-                let me = self.login().await?;
+                let me = first_read(self.login()).await?;
                 let url = format!("{issue_url}/assignees");
                 let answer = self
-                    .write(Method::Post, url, &json!({ "assignees": [me] }))
+                    .write(Method::Post, url, &json!({ "assignees": [me] }), &on)
                     .await?;
                 // GitHub drops whom the token may not assign and still says yes.
                 match has_assignee(&answer.parse_json(SERVICE)?, &me) {
@@ -334,10 +362,51 @@ impl Source for GithubSource {
             return Err(IntakeError::Invalid("comment needs a value".into()));
         }
         let url = format!("{}/repos/{repo}/issues/{number}/comments", self.api_base);
-        self.write(Method::Post, url, &json!({ "body": body }))
+        let kind = match is_pull_url(&item.url) {
+            true => "pull requests",
+            false => "issues",
+        };
+        let on = format!("{kind} of {repo}");
+        self.write(Method::Post, url, &json!({ "body": body }), &on)
             .await?;
         Ok(())
     }
+}
+
+const ARCHIVED: &str = "This repository is archived: nothing can be changed in it.";
+
+fn may_not(on: &str) -> IntakeError {
+    IntakeError::Declined(format!(
+        "Your GitHub token may not do this. It needs write access to {on}."
+    ))
+}
+
+/// GitHub's refusals of a write, which name neither the right nor the place, in plain words.
+fn explained(error: IntakeError, on: &str) -> IntakeError {
+    match &error {
+        IntakeError::Refused {
+            status: 403,
+            reason,
+            ..
+        } if reason.contains("archived") => IntakeError::Declined(ARCHIVED.into()),
+        IntakeError::Status {
+            status: 403 | 404, ..
+        }
+        | IntakeError::Refused {
+            status: 403 | 404, ..
+        } => may_not(on),
+        _ => error,
+    }
+}
+
+/// Whether the last word of `login` on the pull request approves the commit `sha`.
+fn approved(reviews: &[Value], login: &str, sha: &str) -> bool {
+    let last = reviews.iter().rev().find(|r| {
+        let state = r["state"].as_str();
+        r["user"]["login"] == login
+            && matches!(state, Some("APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"))
+    });
+    last.is_some_and(|r| r["state"] == "APPROVED" && r["commit_id"] == sha)
 }
 
 /// "merged" or "closed", for a pull request that is over.
@@ -364,9 +433,12 @@ impl GithubSource {
         method: Method,
         url: String,
         body: &Value,
+        on: &str,
     ) -> Result<HttpResponse, IntakeError> {
         let request = self.request(HttpRequest::json(method, url, body));
-        send_write(self.client.as_ref(), SERVICE, request, &self.retry).await
+        send_write(self.client.as_ref(), SERVICE, request, &self.retry)
+            .await
+            .map_err(|e| explained(e, on))
     }
 
     /// Who the token belongs to.
@@ -382,7 +454,7 @@ impl GithubSource {
     }
 
     /// REST cannot end a draft; the GraphQL API can.
-    async fn ready(&self, id: &str) -> Result<(), IntakeError> {
+    async fn ready(&self, id: &str, on: &str) -> Result<(), IntakeError> {
         let url = match self.api_base.strip_suffix("/v3") {
             Some(enterprise) => format!("{enterprise}/graphql"),
             None => format!("{}/graphql", self.api_base),
@@ -391,11 +463,14 @@ impl GithubSource {
                      input: {pullRequestId: $id}) { pullRequest { isDraft } } }";
         let body = json!({"query": query, "variables": {"id": id}});
         let answer = self
-            .write(Method::Post, url, &body)
+            .write(Method::Post, url, &body, on)
             .await?
             .parse_json(SERVICE)?;
         let errors = answer["errors"].as_array().into_iter().flatten();
         let words: Vec<&str> = errors.filter_map(|e| e["message"].as_str()).collect();
+        if words.iter().any(|w| w.contains("not accessible")) {
+            return Err(may_not(on));
+        }
         match words.is_empty() {
             true => Ok(()),
             false => Err(IntakeError::Declined(words.join(" "))),
@@ -407,6 +482,9 @@ impl GithubSource {
         let repo_url = format!("{}/repos/{repo}", self.api_base);
         let (me, rights) = tokio::join!(self.login(), self.read(&repo_url));
         let me = me.ok();
+        // Unknown rights are taken as given: GitHub then says no when they are used.
+        let rights = rights.unwrap_or_default();
+        let archived = rights["archived"] == true;
         let own = me.as_deref().map(|me| found["user"]["login"] == me);
         let action = |id: &str, label: &str, input| ItemAction {
             id: id.into(),
@@ -429,8 +507,6 @@ impl GithubSource {
                 }
             }
         } else {
-            // Unknown rights are taken as given: GitHub then says no when they are used.
-            let rights = rights.unwrap_or_default();
             let permissions = &rights["permissions"];
             let may = permissions["push"] != false || permissions["triage"] == true;
             let blocked = |words: &str| Some(format!("You have no right to {words} here."));
@@ -454,6 +530,11 @@ impl GithubSource {
             }
         }
         actions.push(action("comment", "Comment", ActionInput::Text));
+        if archived {
+            for action in &mut actions {
+                action.blocked = Some(ARCHIVED.into());
+            }
+        }
         actions
     }
 }
@@ -1502,7 +1583,8 @@ mod tests {
             } else if url.ends_with("/repos/o/r") {
                 ok(json!({"permissions": {"push": push, "triage": push}}))
             } else if url.ends_with("/pulls/10") {
-                let base = json!({"state": "open", "node_id": "PR_1", "user": user(author)});
+                let base = json!({"state": "open", "node_id": "PR_1", "user": user(author),
+                    "head": {"sha": "abc123"}});
                 ok(merged(base, &pull))
             } else if url.ends_with("/issues/20") {
                 let base = json!({"state": "open", "user": user("dana"), "assignees": []});
@@ -1528,7 +1610,13 @@ mod tests {
             true => (10, json!({"pull_request": {}})),
             false => (20, json!({"html_url": "https://github.com/o/r/issues/20"})),
         };
-        item_from_issue(&issue("o/r", number, "t", extra), "o/r", number, "assigned")
+        let mut item =
+            item_from_issue(&issue("o/r", number, "t", extra), "o/r", number, "assigned");
+        // As the owner saw it.
+        if let Some(detail) = &mut item.detail {
+            detail.revision = of_pull.then(|| "abc123".into());
+        }
+        item
     }
 
     fn open_to(ids: &[&str]) -> Vec<(String, bool)> {
@@ -1596,8 +1684,8 @@ mod tests {
             let (answer, writes) = acted(true, action, value, theirs()).await;
             answer.unwrap();
             let body = match value {
-                "" => json!({"event": event}),
-                value => json!({"event": event, "body": value}),
+                "" => json!({"event": event, "commit_id": "abc123"}),
+                value => json!({"event": event, "commit_id": "abc123", "body": value}),
             };
             assert_eq!(
                 writes,
@@ -1694,5 +1782,77 @@ mod tests {
         };
         let (answer, _) = acted(true, "ready", "", handler).await;
         assert_eq!(answer.unwrap_err().to_string(), "Not permitted");
+    }
+
+    #[tokio::test]
+    async fn a_review_is_of_the_commit_the_owner_saw() {
+        let fake = Arc::new(FakeHttp::new(full_pull));
+        let item = item_from_issue(&issue("o/r", 10, "old", json!({})), "o/r", 10, "assigned");
+        let read = source(fake).detail(&item).await.unwrap();
+        assert_eq!(read.detail.unwrap().revision.as_deref(), Some("abc123"));
+
+        let moved = actionable("dana", json!({"head": {"sha": "new456"}}), json!({}), true);
+        let (answer, writes) = acted(true, "approve", "", moved).await;
+        let error = answer.unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "New commits were pushed since you opened this. Look at them first."
+        );
+        assert!(writes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_commit_that_is_approved_already_is_not_approved_again() {
+        let theirs = actionable("dana", json!({}), json!({}), true);
+        let approved = move |req: &HttpRequest| match req.url.contains("/pulls/10/reviews?") {
+            true => HttpResponse::json(
+                200,
+                &json!([{"user": user("me"), "state": "APPROVED", "commit_id": "abc123"}]),
+            ),
+            false => theirs(req),
+        };
+        let (answer, writes) = acted(true, "approve", "", approved).await;
+        let error = answer.unwrap_err().to_string();
+        assert!(error.contains("approved this commit already"), "{error}");
+        assert!(writes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_write_is_explained_and_an_unread_item_is_not_written() {
+        for status in [403, 404] {
+            let theirs = actionable("dana", json!({}), json!({}), true);
+            let refused = move |req: &HttpRequest| match req.method {
+                Method::Get => theirs(req),
+                _ => HttpResponse::json(
+                    status,
+                    &json!({"message": "Resource not accessible by personal access token"}),
+                ),
+            };
+            let (answer, _) = acted(true, "approve", "", refused).await;
+            assert_eq!(
+                answer.unwrap_err().to_string(),
+                "Your GitHub token may not do this. It needs write access to pull requests of o/r."
+            );
+        }
+        let down = |_: &HttpRequest| HttpResponse::json(502, &json!({}));
+        let (answer, writes) = acted(false, "close", "", down).await;
+        assert!(matches!(answer, Err(IntakeError::NotSent(_))), "{answer:?}");
+        assert!(writes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_archived_repository_says_that_nothing_can_be_changed() {
+        let theirs = actionable("dana", json!({}), json!({}), true);
+        let archived = move |req: &HttpRequest| match req.url.ends_with("/repos/o/r") {
+            true => HttpResponse::json(200, &json!({"archived": true})),
+            false => theirs(req),
+        };
+        let src = source(Arc::new(FakeHttp::new(archived)));
+        let detail = src.detail(&target(true)).await.unwrap().detail.unwrap();
+        assert!(!detail.actions.is_empty());
+        for action in detail.actions {
+            let words = action.blocked.expect(&action.id);
+            assert!(words.contains("archived"), "{words}");
+        }
     }
 }
