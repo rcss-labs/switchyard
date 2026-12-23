@@ -550,38 +550,6 @@ impl Store {
         Ok(())
     }
 
-    // ---- Project colours (keyed by path) ----
-
-    /// The projects that have a colour, by path. A colour of a later version is left out.
-    pub fn list_projects(&self) -> Result<Vec<Project>> {
-        let conn = self.conn();
-        let mut stmt = conn.prepare("SELECT path, color FROM project_colors ORDER BY path")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (path, color) = row?;
-            if let Ok(color) = serde_json::from_value(Value::String(color)) {
-                out.push(Project { path, color });
-            }
-        }
-        Ok(out)
-    }
-
-    /// Sets the colour of a project, or with `None` removes it. True when that changed something.
-    pub fn set_project_color(&self, path: &str, color: Option<ProjectColor>) -> Result<bool> {
-        let conn = self.conn();
-        let changed = match color {
-            Some(color) => conn.execute(
-                "INSERT INTO project_colors (path, color) VALUES (?1, ?2)
-                 ON CONFLICT(path) DO UPDATE SET color = excluded.color
-                 WHERE color != excluded.color",
-                params![path, enum_text(&color)],
-            )?,
-            None => conn.execute("DELETE FROM project_colors WHERE path = ?1", [path])?,
-        };
-        Ok(changed > 0)
-    }
-
     // ---- Notes ----
 
     pub fn get_note(&self, id: &str) -> Result<Option<Note>> {

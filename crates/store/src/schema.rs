@@ -56,8 +56,6 @@ const MIGRATIONS: &[&str] = &[
         created_at TEXT, ended_at TEXT, pull_request INTEGER NOT NULL DEFAULT 0);
      CREATE TABLE core_heartbeat (id INTEGER PRIMARY KEY CHECK (id = 1), at TEXT NOT NULL);
      CREATE TABLE recording_gaps (start TEXT NOT NULL, end TEXT NOT NULL);",
-    // 4: the colour of each project that has one. `path` is a session's `repo_path`, "" Scratch.
-    "CREATE TABLE project_colors (path TEXT PRIMARY KEY, color TEXT NOT NULL);",
 ];
 
 pub(crate) fn migrate(conn: &mut Connection) -> Result<()> {

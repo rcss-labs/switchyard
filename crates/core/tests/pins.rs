@@ -81,6 +81,8 @@ async fn project_colours_are_set_changed_removed_and_kept() {
     }
 
     rig.stop_core().await;
+    // An older Switchyard must still open the database.
+    assert_eq!(rig.store().schema_version().unwrap(), 3);
     rig.start_core().await;
     assert_eq!(rig.ok("projects.list", Value::Null).await, both);
 

@@ -110,7 +110,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 | Kind | When | `title` and `body` |
 |---|---|---|
-| `waiting_on_you` | A session starts to wait for the owner, for any reason. One notice for each change into `waiting_on_me`; none while it goes on waiting, also when the reason changes. | The session's name; The words of the bar, at most 500 characters: the question ("Wants to run a command: make", or the question of a choice or a message), "Has a plan for you", "Finished, your turn", "Asks something in its terminal"; the error of a turn that failed; "Interrupted." (not after the owner's own "no") |
+| `waiting_on_you` | A session starts to wait for the owner, for any reason; and a session that waits comes to show another question (the first one after "Finished, your turn", or the next in the queue). Never two notices for one `question_id`, and none when only the reason, the count or the position changes. | The session's name; The words of the bar, at most 500 characters: the question ("Wants to run a command: make", or the question of a choice or a message), "Has a plan for you", "Finished, your turn", "Asks something in its terminal"; the error of a turn that failed; "Interrupted." (not after the owner's own "no") |
 | `agent_finished` | The agent's program ended by itself | |
 | `agent_failed` | A session failed, or something about its start needs the owner (for example a Claude Code that does not know Remote Control) | |
 | `credential_unavailable` | A stored credential could not be read or used; the session goes on without it (see "Credentials") | The name of the credential, never its value; why |
@@ -124,7 +124,7 @@ Clients ignore a kind they do not know.
 Core stores both, so every app of the owner shows the same. A Core without them answers -32601: an app then offers neither.
 
 - `sessions.pin` sets `Session.pinned` (left out when false); `session_changed` follows a change. "Finish" (`sessions.finish`) removes the pin, and it goes with a removed session; an agent that ended by itself keeps it.
-- A project is a session's `repo_path`, stored as given; `""` is Scratch, the sessions without one. It has no colour until one is set. `color` is `blue`, `purple`, `pink`, `yellow`, `green`, `brown`, `indigo` or `grey`; `null` or no `color` removes it; another word is -32602. A colour stays when no session of the project is left. `projects_changed` follows a change; clients re-list. The same path on another computer is the same project here.
+- A project is a session's `repo_path`, stored as given; `""` is Scratch, the sessions without one. It has no colour until one is set. `color` is `blue`, `purple`, `pink`, `yellow`, `green`, `brown`, `indigo` or `grey`; `null` or no `color` removes it; another word is -32602. A colour stays when no session of the project is left. Colours are in `projects.json` in the data folder. `projects_changed` follows a change; clients re-list. The same path on another computer is the same project here.
 
 ## Connectors
 
