@@ -32,6 +32,7 @@ answered, refused or held back by Switchyard itself, and the terminal can always
 - **Finished, your turn**: the last message and the text field. Sidebar and notifications use the same words as the bar.
 - Escape closes the dropdown while the keyboard is in it. Another agent, or the end of its question, closes it.
   Text that was typed and not sent stays for that question while the app runs.
+- In a text field Return sends, as in the terminal; Shift+Return makes a new line. Return in an empty field does nothing. While an input method composes, Return belongs to it.
 - When more than one question is open (subagents), the oldest is shown, with "1 of 3". After an answer from the dropdown
   it stays open and shows the next one ("2 of 3"), and closes after the last. The next one's buttons and Return take effect
   only after half a second, and only for a press that began after it appeared; no text or selection is carried over. A
