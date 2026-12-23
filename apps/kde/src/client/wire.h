@@ -96,6 +96,26 @@ struct Interruption {
     QDateTime at;
 };
 
+struct QuestionOption { QString label, description; bool operator==(const QuestionOption &) const = default; };
+struct ChoiceQuestion {
+    QString question, header;
+    bool multi = false;
+    QList<QuestionOption> options;
+    bool operator==(const ChoiceQuestion &) const = default;
+};
+/// `Session.question`: the oldest open question of an agent. `kind` is kept as it came, so that one from a newer
+/// Core never hides the agent.
+struct Question {
+    QString id, kind, title, text, detail, from;
+    bool yesNo = false;
+    QList<ChoiceQuestion> questions;
+    int position = 1, count = 1;
+    QDateTime askedAt;
+    static std::optional<Question> fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+    bool operator==(const Question &) const = default;
+};
+
 struct Session {
     QString id, name, sourceItemId;
     AgentKind agent = AgentKind::Claude;
@@ -112,6 +132,7 @@ struct Session {
     std::optional<Interruption> interruption;
     QString lastMessage;              // the last message of the agent's latest turn
     QDateTime lastEventAt;
+    std::optional<Question> question;  // what the agent asks; none from a Core that does not say
     QStringList otherAgents;          // other running agents that already had this agent's folder; information only
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
@@ -422,6 +443,8 @@ namespace error_code {
 inline constexpr int Parse = -32700, MethodNotFound = -32601, InvalidParams = -32602, Internal = -32603;
 inline constexpr int NotFound = -32001;
 inline constexpr int CredentialsUnavailable = -32004, Conflict = -32005;
+/// sessions.answer: that question is not open any more; no hook waits for it.
+inline constexpr int QuestionGone = -32009, NoHook = -32010;
 /// Local, never sent by the daemon: the socket was not connected or dropped before the answer.
 inline constexpr int Disconnected = -1;
 } // namespace error_code

@@ -114,12 +114,18 @@ Item {
             Item {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                TerminalTab { anchors.fill: parent; agent: page.agent; covered: panel.covered }
+                TerminalTab { anchors.fill: parent; agent: page.agent; covered: panel.covered; coveredTop: dropdown.covered }
                 AgentPanel {
                     id: panel
                     anchors.fill: parent
                     panels: page.panels
                     agent: page.agent
+                }
+                QuestionDropdown {
+                    id: dropdown
+                    anchors { left: parent.left; right: parent.right; top: parent.top }
+                    /// Six tenths of the terminal area at most; what is longer scrolls.
+                    maximumHeight: Math.floor(parent.height * 0.6)
                 }
             }
             AgentPanelStrip { Layout.fillHeight: true; panels: page.panels }

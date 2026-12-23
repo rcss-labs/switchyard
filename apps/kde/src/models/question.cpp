@@ -1,0 +1,240 @@
+#include "models/question.h"
+
+#include <algorithm>
+
+namespace sy {
+
+namespace {
+
+bool isDialog(const Question &q) { return q.kind != QLatin1String("message"); }
+QString nonBlank(const QString &text) { return text.trimmed().isEmpty() ? QString() : text; }
+
+/// Without control characters but tab and newline, lines ended by "\n".
+QString printable(const QString &text)
+{
+    QString lines = text;
+    lines.replace(QLatin1String("\r\n"), QLatin1String("\n")).replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    QString out;
+    out.reserve(lines.size());
+    for (const QChar c : std::as_const(lines))
+        if (c == QLatin1Char('\n') || c == QLatin1Char('\t') || c.category() != QChar::Other_Control) out += c;
+    return out;
+}
+
+QString lettersAndDigits(const QString &text)
+{
+    QString out;
+    out.reserve(text.size());
+    for (const QChar c : text)
+        if (c.isLetterOrNumber()) out += c.toLower();
+    return out;
+}
+
+/// Claude takes yes, no and choices to a dialog through its hook. Everything else is typed.
+bool needsTyping(const QJsonObject &answer, AgentAsk::Kind kind, AgentKind agent)
+{
+    return kind == AgentAsk::Kind::Message || kind == AgentAsk::Kind::Finished || agent == AgentKind::Codex || answer.contains(QLatin1String("text"));
+}
+
+} // namespace
+
+QString waitingWords(const Session &session)
+{
+    const bool interrupted = session.waitingReason == WaitingReason::Interrupted;
+    if (!interrupted && session.question && !nonBlank(session.question->title).isEmpty()) return session.question->title;
+    if (!session.waitingReason) return QStringLiteral("Waiting for you");
+    switch (*session.waitingReason) {
+    case WaitingReason::Question: return QStringLiteral("Finished, your turn");
+    case WaitingReason::Terminal: return QStringLiteral("Asks something in its terminal");
+    case WaitingReason::Interrupted: return QStringLiteral("Stopped in the middle of its work");
+    default: return QStringLiteral("Waiting for you");
+    }
+}
+
+QString waitingShortWords(const Session &session)
+{
+    if (session.waitingReason == WaitingReason::Interrupted || !session.question) return waitingWords(session);
+    const QString &kind = session.question->kind;
+    if (kind == QLatin1String("choice") || kind == QLatin1String("message")) return QStringLiteral("Asks you");
+    if (kind == QLatin1String("permission") || kind == QLatin1String("plan")) return waitingWords(session);
+    return QStringLiteral("Asks something");
+}
+
+std::optional<AgentAsk> askOf(const Session &session)
+{
+    if (session.state != SessionState::WaitingOnMe || session.waitingReason == WaitingReason::Interrupted) return std::nullopt;
+    AgentAsk ask;
+    ask.title = waitingWords(session);
+    if (!session.question) {
+        if (session.waitingReason == WaitingReason::Question) {
+            ask.key = QStringLiteral("finished");
+            ask.kind = AgentAsk::Kind::Finished;
+            ask.text = nonBlank(session.lastMessage);
+        } else if (session.waitingReason == WaitingReason::Terminal) {
+            ask.key = QStringLiteral("terminal");
+            ask.kind = AgentAsk::Kind::Terminal;
+            ask.text = QString("%1 is asking something. Answer it in the terminal.").arg(session.agent == AgentKind::Codex ? "Codex" : "Claude Code");
+        } else {
+            return std::nullopt;
+        }
+        return ask;
+    }
+    const Question &q = *session.question;
+    static const QStringList kinds{"permission", "choice", "plan", "message"};
+    const int kind = int(kinds.indexOf(q.kind));
+    ask.kind = kind < 0 ? AgentAsk::Kind::Unknown : AgentAsk::Kind(kind);
+    ask.key = ask.questionId = q.id;
+    // A choice shows each question with its options; a permission without a description repeats its title.
+    if (ask.kind != AgentAsk::Kind::Choice && !(ask.kind == AgentAsk::Kind::Permission && q.text == q.title)) ask.text = nonBlank(q.text);
+    ask.detail = nonBlank(q.detail);
+    ask.questions = q.questions;
+    ask.yesNo = q.yesNo;
+    ask.asker = nonBlank(q.from);
+    if (q.count > 1) ask.place = QString("%1 of %2").arg(q.position).arg(q.count);
+    return ask;
+}
+
+QString plainAnswer(const QString &text) { return printable(text).trimmed(); }
+
+void AnswerDraft::pick(const QString &label, int question, bool multi)
+{
+    if (!multi) {
+        picked[question] = {label};
+        own.remove(question);
+        return;
+    }
+    QStringList &labels = picked[question];
+    if (!labels.removeOne(label)) labels << label;
+    if (labels.isEmpty()) picked.remove(question);
+}
+
+void AnswerDraft::setOwn(const QString &text, int question, bool multi)
+{
+    if (text.isEmpty()) own.remove(question);
+    else {
+        own[question] = text;
+        if (!multi) picked.remove(question);
+    }
+}
+
+std::optional<QJsonObject> AnswerDraft::choices(const QList<ChoiceQuestion> &questions) const
+{
+    QJsonObject chosen;
+    for (int i = 0; i < questions.size(); ++i) {
+        // In the options' own order, however they were clicked.
+        QStringList parts;
+        for (const auto &option : questions[i].options)
+            if (picked.value(i).contains(option.label)) parts << option.label;
+        if (const QString typed = plainAnswer(own.value(i)); !typed.isEmpty()) parts << typed;
+        if (parts.isEmpty()) return std::nullopt;
+        chosen.insert(questions[i].question, parts.join(QStringLiteral(", ")));
+    }
+    if (chosen.isEmpty()) return std::nullopt;
+    return chosen;
+}
+
+std::optional<QList<TerminalStep>> stepsFromJson(const QJsonArray &array)
+{
+    QList<TerminalStep> steps;
+    for (const auto &value : array) {
+        const QJsonObject o = value.toObject();
+        const QString key = o.value("key").toString();
+        if (!keyInput(key).isEmpty()) steps << TerminalStep{TerminalStep::Type::Key, key};
+        else if (o.value("paste").isString()) steps << TerminalStep{TerminalStep::Type::Paste, o.value("paste").toString()};
+        else if (o.value("wait").toString() == QLatin1String("prompt")) steps << TerminalStep{TerminalStep::Type::WaitForPrompt, {}};
+        else return std::nullopt;
+    }
+    return steps;
+}
+
+QString keyInput(const QString &key)
+{
+    if (key == QLatin1String("y")) return QStringLiteral("y");
+    if (key == QLatin1String("escape")) return QStringLiteral("\x1b");
+    if (key == QLatin1String("enter")) return QStringLiteral("\r");
+    return {};
+}
+
+QString pasteInput(const QString &text)
+{
+    // The marks of a bracketed paste; a terminal sends a pasted line break as a carriage return.
+    return QStringLiteral("\x1b[200~") + printable(text).replace(QLatin1Char('\n'), QLatin1Char('\r')) + QStringLiteral("\x1b[201~");
+}
+
+AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool canType, bool terminalOnly, bool busy, const AnswerDraft &draft)
+{
+    AnswerControls controls;
+    if (terminalOnly) return controls;
+    bool held = false;
+    // Whether it can be used now. What needs typing waits for the terminal to be here.
+    auto usable = [&](const QJsonObject &answer) {
+        if (!canType && needsTyping(answer, ask.kind, agent)) {
+            held = true;
+            return false;
+        }
+        return !busy;
+    };
+    auto button = [&](const QString &title, const QJsonObject &answer, bool primary = false) {
+        return Button{title, answer, primary, usable(answer)};
+    };
+    QString placeholder;
+    switch (ask.kind) {
+    case AgentAsk::Kind::Permission:
+        controls.buttons = {button("Yes", answer::yes(), true), button("No", answer::no())};
+        placeholder = QStringLiteral("No, do this instead\u2026");
+        break;
+    case AgentAsk::Kind::Plan:
+        controls.buttons = {button("Yes, auto mode", answer::yes(true), true), button("Yes, ask me about edits", answer::yes())};
+        placeholder = QStringLiteral("What should change?");
+        break;
+    case AgentAsk::Kind::Message:
+        if (ask.yesNo) controls.buttons = {button("Yes", answer::yes(), true), button("No", answer::no())};
+        placeholder = QStringLiteral("Your answer\u2026");
+        break;
+    case AgentAsk::Kind::Finished:
+        placeholder = QStringLiteral("Write the next message\u2026");
+        break;
+    case AgentAsk::Kind::Choice: {
+        controls.choicesEnabled = usable(answer::choices({}));
+        controls.sendsOnPick = ask.questions.size() == 1 && !ask.questions[0].multi;
+        const auto chosen = draft.choices(ask.questions);
+        controls.send = Button{"Send", answer::choices(chosen.value_or(QJsonObject())), true, controls.choicesEnabled && chosen.has_value()};
+        break;
+    }
+    case AgentAsk::Kind::Terminal:
+    case AgentAsk::Kind::Unknown:
+        break;
+    }
+    if (!placeholder.isEmpty()) {
+        const QString text = plainAnswer(draft.text);
+        const bool enabled = usable(answer::text(text));
+        controls.hasField = true;
+        controls.fieldEnabled = enabled;
+        controls.placeholder = placeholder;
+        controls.send = Button{"Send", answer::text(text), controls.buttons.isEmpty(), enabled && !text.isEmpty()};
+    }
+    if (held) controls.reason = QStringLiteral("This agent's terminal is not open here, so nothing can be typed into it.");
+    return controls;
+}
+
+std::optional<int> findRow(const QString &needle, const QStringList &rows)
+{
+    const QString wanted = lettersAndDigits(needle);
+    if (wanted.size() < 4) return std::nullopt;
+    QString all;
+    QList<qsizetype> ends; // where each row's letters end in `all`
+    ends.reserve(rows.size());
+    for (const QString &row : rows) {
+        all += lettersAndDigits(row);
+        ends << all.size();
+    }
+    // The end of a sentence may be printed another way (a link with its address), so its beginning will do.
+    for (const qsizetype length : {wanted.size(), wanted.size() * 3 / 5, qsizetype(24)}) {
+        if (length != wanted.size() && (length < 12 || length >= wanted.size())) continue;
+        const qsizetype at = all.lastIndexOf(wanted.left(length));
+        if (at >= 0) return int(std::upper_bound(ends.cbegin(), ends.cend(), at) - ends.cbegin());
+    }
+    return std::nullopt;
+}
+
+} // namespace sy

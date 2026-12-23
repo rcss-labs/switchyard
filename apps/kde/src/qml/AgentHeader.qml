@@ -47,7 +47,7 @@ RowLayout {
     }
     Chip { visible: !header.compact; text: header.agent.agent === "codex" ? "Codex" : "Claude Code"; iconName: "utilities-terminal" }
     Chip { visible: !header.compact; text: header.agent.host || "local"; iconName: "network-server" }
-    StateChip { state: header.agent.state || ""; label: header.agent.stateLabel || "" }
+    StateChip { objectName: "headerChip"; state: header.agent.state || ""; label: header.agent.waitingShortWords || header.agent.stateLabel || "" }
     Item { Layout.fillWidth: true; Layout.minimumWidth: 0 }
 
     QQC2.ToolButton {

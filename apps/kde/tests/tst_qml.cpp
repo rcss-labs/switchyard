@@ -1,5 +1,8 @@
 // Loads every QML file and drives the whole window against the fake Core. Any QML warning (missing property,
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
+#include <QJsonDocument>
+#include <cmath>
+#include <QScrollBar>
 #include <QQmlContext>
 #include <QQmlExpression>
 #include <QAccessible>
@@ -1848,8 +1851,7 @@ private slots:
         x.state = SessionState::WaitingOnMe;
         x.waitingReason = WaitingReason::Terminal;
         s.daemon.pushSession(x);
-        QVERIFY(QTest::qWaitFor([&] { return s.itemNamed("bannerMessage") && s.itemNamed("bannerMessage")->property("text").toString().endsWith("is asking something. Answer it in the terminal."); }, 3000));
-        QVERIFY(s.itemNamed("bannerMessage")->property("text").toString().startsWith("Claude Code") || s.itemNamed("bannerMessage")->property("text").toString().startsWith("Codex"));
+        QVERIFY(QTest::qWaitFor([&] { return shown(s, "askBar") && s.itemNamed("askTitle")->property("text").toString() == "Asks something in its terminal"; }, 3000));
         s.shot("75-banner-answer-in-terminal");
     }
 
@@ -2602,6 +2604,366 @@ private slots:
         QMetaObject::invokeMethod(save, "clicked");
         QVERIFY(QTest::qWaitFor([&] { return s.daemon.receivedTokens.value("jira") == "super-secret-token"; }, 3000));
         QVERIFY(field->property("text").toString().isEmpty());
+    }
+
+    // ---- the orange bar and its dropdown (docs/superpowers/specs/2026-12-23-answer-questions-design.md) ----
+
+    static Question commandQuestion(const QString &id = "p1", const QString &detail = "ls -la")
+    {
+        Question q;
+        q.id = id; q.kind = "permission"; q.title = "Wants to run a command"; q.text = "List the files"; q.detail = detail; q.yesNo = true;
+        return q;
+    }
+    static Question messageQuestion()
+    {
+        Question q;
+        q.id = "m1"; q.kind = "message"; q.title = q.text = "Should I apply it to the dev account now?"; q.yesNo = true;
+        return q;
+    }
+    static QString textOf(Harness &s, const char *name) { auto *item = s.itemNamed(name); return item ? item->property("text").toString() : QString(); }
+
+    void theOrangeBarSaysWhatIsAskedInTheSameWordsEverywhere()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        QCOMPARE(textOf(s, "askTitle"), QString("Wants to run a command"));
+        QCOMPARE(textOf(s, "askVerb"), QString("Answer"));
+        QVERIFY2(!shown(s, "bannerMessage"), "the old words are still there");
+        QCOMPARE(s.itemNamed("headerChip")->property("label").toString(), QString("Wants to run a command"));
+        QVERIFY2(visibleText(s).contains(" - Wants to run a command"), "the sidebar");
+        QVERIFY2(!shown(s, "questionDropdown"), "it is not opened by itself");
+
+        Question choice;
+        choice.id = "c"; choice.kind = "choice"; choice.title = choice.text = "Which database?";
+        choice.questions = {{"Which database?", "Database", false, {{"A", ""}, {"B", ""}}}};
+        s.daemon.ask("s3", choice);
+        QTRY_COMPARE(textOf(s, "askTitle"), QString("Which database?"));
+        QCOMPARE(s.itemNamed("headerChip")->property("label").toString(), QString("Asks you"));
+        s.daemon.finishTurn("s3", "All done.");
+        QTRY_COMPARE(textOf(s, "askTitle"), QString("Finished, your turn"));
+        QCOMPARE(textOf(s, "askVerb"), QString("Reply"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theDropdownLiesOverTheTerminalWhichKeepsItsSize()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString sizes = out.filePath("sizes");
+        openTerminalRunning(s, QString("trap 'stty size >>%1' WINCH; stty size >>%1; while :; do sleep 0.1; done").arg(sizes));
+        QTRY_VERIFY(!fileContent(sizes).isEmpty());
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        s.settle(600); // the bar has taken its row
+        const QByteArray before = fileContent(sizes);
+        TerminalHost *terminal = s.window->terminalHost();
+        const QRect host = terminal->geometry();
+        QWidget *view = terminal->display("s3");
+        QVERIFY(view);
+        const QSize viewSize = view->size();
+        for (const bool tall : {false, true}) {
+            if (tall) {
+                QStringList lines;
+                for (int i = 0; i < 40; ++i) lines << QString("aws s3 sync ./build/site-%1 s3://acme-static-%1.example.com --delete &&").arg(i);
+                s.daemon.ask("s3", commandQuestion("p2", lines.join('\n')));
+                s.settle(300);
+            }
+            click(s, "askBar");
+            QTRY_VERIFY(shown(s, "questionDropdown"));
+            s.settle(300);
+            const QRect d = sceneRect(s.itemNamed("questionDropdown"));
+            QVERIFY2(d.height() > 60, qPrintable(QString::number(d.height())));
+            QVERIFY2(d.height() <= host.height() * 6 / 10 + 1, qPrintable(QString("%1 of %2").arg(d.height()).arg(host.height())));
+            if (tall) QVERIFY2(d.height() >= host.height() * 6 / 10 - 2, "a long command takes all it may and scrolls");
+            QCOMPARE(textOf(s, "askVerb"), QString("Hide"));
+            QCOMPARE(terminal->geometry(), host);
+            QCOMPARE(view->size(), viewSize);
+            QVERIFY(!terminalAt(s, d.center()));
+            QVERIFY(!terminalAt(s, d.topLeft() + QPoint(5, 5)));
+            QVERIFY2(terminalAt(s, QPoint(d.center().x(), d.bottom() + 6)), "the terminal shows below it");
+            // The answers stay in view.
+            for (const char *name : {"answer_0", "answer_1", "answerField", "showInTerminal"}) {
+                QVERIFY2(shown(s, name), name);
+                QVERIFY2(d.contains(sceneRect(s.itemNamed(name)).center()), name);
+            }
+            QVERIFY2(s.itemNamed("answerField")->hasActiveFocus(), "the keyboard is in the dropdown");
+            QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+            QTRY_VERIFY(!shown(s, "questionDropdown"));
+            s.settle(100);
+            QVERIFY(terminalAt(s, d.center()));
+            QCOMPARE(terminal->geometry(), host);
+        }
+        s.settle(300);
+        QCOMPARE(fileContent(sizes), before);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theDropdownAndAPanelAreNeverOpenTogether()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "panelButton-brief");
+        click(s, "askBar");
+        QVERIFY(shown(s, "questionDropdown"));
+        QCOMPARE(s.controller.panel(), QString());
+        QVERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        click(s, "panelButton-brief");
+        QVERIFY(!shown(s, "questionDropdown"));
+        QCOMPARE(s.controller.panel(), QString("brief"));
+        click(s, "askBar");
+        QVERIFY(shown(s, "questionDropdown"));
+        s.controller.openAgent("s4", "terminal");
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// The next question takes the answered one's place; neither a press that began before nor one that comes at
+    /// once answers it, and nothing typed goes with it.
+    void theNextQuestionFollowsInTheDropdownAndIsNotAnsweredByAccident()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        Question first = commandQuestion(), second = commandQuestion("p2", "rm -r build"), third = commandQuestion("p3");
+        first.count = third.count = second.count = 3;
+        second.position = 2;
+        third.position = 3;
+        s.daemon.ask("s3", first, {second, third});
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        for (const char c : QByteArray("half")) QTest::keyClick(s.window->quickWidget(), c);
+        auto *button = s.itemNamed("answer_0");
+        const QPoint yes = sceneRect(button).center();
+        QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, yes);
+        QTRY_COMPARE(textOf(s, "askPlace"), QString("2 of 3"));
+        QVERIFY(shown(s, "questionDropdown"));
+        QCOMPARE(textOf(s, "answerField"), QString());
+        // The second of a double click, and a press that is held until the question takes answers.
+        QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(s.itemNamed("answer_0")).center());
+        QTest::mousePress(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(s.itemNamed("answer_0")).center());
+        s.settle(800);
+        QTest::mouseRelease(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(s.itemNamed("answer_0")).center());
+        s.settle(200);
+        QCOMPARE(s.daemon.answers.size(), 1);
+        QVERIFY2(s.itemNamed("answerField")->hasActiveFocus(), "the keyboard is back in the field");
+        click(s, "answer_0");
+        QTRY_COMPARE(textOf(s, "askPlace"), QString("3 of 3"));
+        s.settle(700);
+        click(s, "answer_0");
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        QCOMPARE(s.daemon.answers.size(), 3);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void whatIsTypedInTheDropdownReachesTheTerminalAsOnePaste()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(typed));
+        s.daemon.ask("s3", messageQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QWidget *scene = s.window->quickWidget();
+        for (const char c : QByteArray("use find")) QTest::keyClick(scene, c);
+        QTest::keyClick(scene, Qt::Key_Return); // a line break, not "send"
+        for (const char c : QByteArray("instead")) QTest::keyClick(scene, c);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QVERIFY(fileContent(typed).isEmpty());
+        QTest::keyClick(scene, Qt::Key_Return, Qt::ControlModifier);
+        QTRY_COMPARE(fileContent(typed), QByteArray("\x1b[200~use find\rinstead\x1b[201~\r"));
+        QCOMPARE(s.daemon.answers.size(), 1);
+        QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("m1"));
+        QVERIFY(!shown(s, "questionDropdown"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    /// Codex is answered by keys. What the app types for the owner is not "answered in the terminal".
+    void theKeysTheAppTypesAreNotTakenForTheOwners()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(typed));
+        auto session = s.daemon.sessions.value("s3");
+        session.agent = AgentKind::Codex;
+        s.daemon.pushSession(session);
+        s.daemon.ask("s3", commandQuestion(), {commandQuestion("p2")});
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        click(s, "answer_0");
+        QTRY_COMPARE(fileContent(typed), QByteArray("y"));
+        s.settle(300);
+        QCOMPARE(s.daemon.answers.size(), 1);
+    }
+
+    void onlyTheOwnersOwnKeysInTheTerminalEndADialog()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        QWidget *view = s.window->terminalHost()->display("s3");
+        QVERIFY(view);
+        QTest::keyClick(view, Qt::Key_A);
+        QTest::keyClick(view, Qt::Key_Return, Qt::ControlModifier);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QTest::keyClick(view, Qt::Key_Return);
+        QTest::keyClick(view, Qt::Key_1);
+        QTRY_COMPARE(s.daemon.answers.size(), 1);
+        s.settle(200);
+        QCOMPARE(s.daemon.answers.size(), 1);
+        QVERIFY(s.daemon.answers[0].value("answer").toObject().contains("in_terminal"));
+        QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("p1"));
+    }
+
+    void showInTerminalScrollsToWhereTheQuestionIs()
+    {
+        Harness s;
+        openTerminalRunning(s, "for i in $(seq 1 50); do echo \"before $i\"; done; printf 'Should I apply it to\\r\\n  the dev account now?\\r\\n'; "
+                               "for i in $(seq 1 300); do echo \"after $i\"; done; exec sleep 100000");
+        s.daemon.ask("s3", messageQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        TerminalHost *terminal = s.window->terminalHost();
+        QScrollBar *bar = terminal->scrollBar("s3");
+        QVERIFY(bar);
+        QTRY_VERIFY2(bar->maximum() > 200, qPrintable(QString::number(bar->maximum())));
+        QCOMPARE(bar->value(), bar->maximum());
+        click(s, "askBar");
+        click(s, "showInTerminal");
+        QVERIFY(!shown(s, "questionDropdown"));
+        const QStringList rows = terminal->rows("s3");
+        QVERIFY2(rows.value(bar->value() + 1).contains("Should I apply it to"),
+                 qPrintable(QString("shows row %1 of %2: '%3' '%4'").arg(bar->value()).arg(rows.size()).arg(rows.value(bar->value()), rows.value(bar->value() + 1))));
+        QCOMPARE(QApplication::focusWidget(), terminal->display("s3"));
+        // A dialog is open at the bottom.
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_COMPARE(textOf(s, "askTitle"), QString("Wants to run a command"));
+        click(s, "askBar");
+        click(s, "showInTerminal");
+        QCOMPARE(bar->value(), bar->maximum());
+    }
+
+    void anOlderCoreShowsTheBarWhichDoesNotOpen()
+    {
+        Harness s;
+        s.daemon.answersMethod = false;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.setState("s3", SessionState::WaitingOnMe, WaitingReason::Question);
+        QTRY_VERIFY(shown(s, "askBar"));
+        QCOMPARE(textOf(s, "askTitle"), QString("Finished, your turn"));
+        QVERIFY(!shown(s, "askVerb"));
+        click(s, "askBar");
+        QVERIFY(!shown(s, "questionDropdown"));
+    }
+
+    void anAnswerThatFailedSaysSoInTheDropdown()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        s.daemon.failingAnswers << "s3";
+        click(s, "askBar");
+        click(s, "answer_0");
+        QTRY_VERIFY(textOf(s, "questionNote").startsWith("The answer was not sent: "));
+        QVERIFY(shown(s, "questionDropdown"));
+        QVERIFY(s.itemNamed("answer_0")->isEnabled());
+    }
+
+    void whatAnAgentWroteIsShownAsPlainText()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        Question q = commandQuestion("p1", "<b>detail</b>");
+        q.title = "<b>title</b>"; q.text = "<b>text</b>"; q.from = "<b>from</b>";
+        s.daemon.ask("s3", q);
+        QTRY_VERIFY(shown(s, "askBar"));
+        s.settle(300);
+        click(s, "askBar");
+        QTRY_VERIFY(shown(s, "questionDropdown"));
+        int seen = 0;
+        auto check = [&] {
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem())) {
+                if (!item->isVisible() || !item->property("text").toString().contains("<b>") || !item->property("textFormat").isValid()) continue;
+                ++seen;
+                QVERIFY2(item->property("textFormat").toInt() == Qt::PlainText, qPrintable(item->property("text").toString()));
+            }
+        };
+        check();
+        QVERIFY2(seen >= 4, qPrintable(QString::number(seen)));
+        Question choice;
+        choice.id = "c"; choice.kind = "choice"; choice.title = choice.text = "<b>which</b>";
+        choice.questions = {{"<b>which</b>", "<b>header</b>", false, {{"<b>a</b>", "<b>described</b>"}}}};
+        s.daemon.ask("s3", choice);
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        s.settle(200);
+        click(s, "askBar");
+        seen = 0;
+        check();
+        QVERIFY2(seen >= 4, qPrintable(QString::number(seen)));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theWordsOnTheOrangeAreReadable()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s1", "terminal");
+        QTRY_VERIFY(shown(s, "askBar"));
+        auto luminance = [](const QColor &c) {
+            auto channel = [](double v) { return v <= 0.04045 ? v / 12.92 : std::pow((v + 0.055) / 1.055, 2.4); };
+            return 0.2126 * channel(c.redF()) + 0.7152 * channel(c.greenF()) + 0.0722 * channel(c.blueF());
+        };
+        auto contrast = [&](const QColor &a, const QColor &b) {
+            const double x = luminance(a), y = luminance(b);
+            return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
+        };
+        QQuickItem *item = s.itemNamed("askBar");
+        for (const bool dark : {false, true}) {
+            QQmlExpression read(qmlContext(item), item, QString("JSON.stringify(Brand.ask(%1))").arg(dark ? "true" : "false"));
+            const auto colors = QJsonDocument::fromJson(read.evaluate().toString().toUtf8()).object();
+            QCOMPARE(colors.size(), 6);
+            for (const char *text : {"text", "quiet", "accent"})
+                for (const char *ground : {"fill", "box"})
+                    QVERIFY2(contrast(QColor(colors.value(text).toString()), QColor(colors.value(ground).toString())) >= 4.5,
+                             qPrintable(QString("%1 on %2, dark %3").arg(text, ground).arg(dark)));
+        }
+    }
+
+    void picturesOfTheOrangeDropdown()
+    {
+        Harness s;
+        s.daemon.seedQuestions();
+        s.daemon.attachArgv = {"sh", "-c", "printf '\\033[1;38;5;208m* Claude Code\\033[0m\\n\\n> add the alarm\\n\\n  Should I apply it to the dev account now?\\n\\n> ' ; exec sleep 100000"};
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.agentCount() > 10);
+        const QList<std::pair<const char *, const char *>> cases{
+            {"q-command", "question-command"}, {"q-edit", "question-edit"}, {"q-choice", "question-choice"}, {"q-choices", "question-choices"},
+            {"q-plan", "question-plan"}, {"q-message", "question-message"}, {"q-finished", "question-finished"}, {"q-long", "question-long"},
+            {"q-many", "question-one-of-three"}, {"q-failed", "question-failed"}, {"q-elsewhere", "question-elsewhere"}};
+        for (const auto &[id, name] : cases) {
+            s.controller.openAgent(id, "terminal");
+            QTRY_VERIFY2(shown(s, "askBar"), id);
+            s.settle(900);
+            if (QByteArray(id) == "q-command" || QByteArray(id) == "q-finished") s.shot(QString(name) + "-closed");
+            click(s, "askBar");
+            QVERIFY2(shown(s, "questionDropdown"), id);
+            if (QByteArray(id) == "q-choices") {
+                click(s, "option_0_0");
+                click(s, "option_1_0");
+                click(s, "option_1_1");
+                QVERIFY(s.itemNamed("answerSend")->isEnabled());
+            }
+            if (QByteArray(id) == "q-failed") click(s, "answer_0");
+            s.shot(QString(name) + (QByteArray(id) == "q-finished" ? "-open" : ""));
+        }
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 };
 

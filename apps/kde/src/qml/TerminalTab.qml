@@ -10,6 +10,8 @@ Item {
     property var agent: ({})
     /// How much of this area, from the right, a panel covers.
     property real covered: 0
+    /// The same from the top: the dropdown of the orange bar.
+    property real coveredTop: 0
     /// A card moves aside for the panel, unless what would be left is too narrow to read. The terminal never moves.
     readonly property real inset: width - covered >= Kirigami.Units.gridUnit * 11 ? covered : 0
     /// Done, failed or in review: the agent has nothing left to run.
@@ -29,6 +31,7 @@ Item {
         anchors.topMargin: endedBar.visible ? endedBar.height : 0 // the last screen is shown below the note
         active: Brand.overlayCount === 0
         coveredWidth: tab.covered
+        coveredHeight: Math.max(0, tab.coveredTop - anchors.topMargin)
     }
 
     // A thin row, not an overlay on the terminal, when the program in the terminal has ended.

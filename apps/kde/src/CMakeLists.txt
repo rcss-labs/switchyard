@@ -9,6 +9,7 @@ add_library(switchyard_client STATIC
     models/insight.cpp models/insight.h models/rowsmodel.cpp models/rowsmodel.h
     models/insightcontrollers.cpp models/insightcontrollers.h
     models/suggest.cpp models/suggest.h
+    models/question.cpp models/question.h models/questionscontroller.cpp models/questionscontroller.h
     models/workerslayout.cpp models/workerslayout.h models/workerscontroller.cpp models/workerscontroller.h
 )
 target_include_directories(switchyard_client PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
@@ -53,7 +54,7 @@ qt_add_qml_module(switchyard_ui
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
     QML_FILES
-        qml/AgentBanner.qml
+        qml/AgentBanner.qml qml/QuestionDropdown.qml
         qml/Badge.qml
         qml/TextBlock.qml
         qml/MarkdownView.qml

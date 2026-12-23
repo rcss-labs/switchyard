@@ -1,0 +1,145 @@
+// The dropdown of the orange bar: opening it, the drafts, sending an answer to Core and typing what Core says to type,
+// into the terminal of the agent that was asked and no other.
+#pragma once
+
+#include <QHash>
+#include <QObject>
+#include <QSet>
+#include <QTimer>
+#include <QVariantMap>
+#include <functional>
+#include <optional>
+
+#include "models/insightcontrollers.h"
+#include "models/question.h"
+
+namespace sy {
+
+/// The terminals of the agents here, as far as answering needs them.
+class AnswerTerminals {
+public:
+    virtual ~AnswerTerminals() = default;
+    /// 0 when the agent has no terminal here that takes input; another number once it was replaced.
+    virtual quint64 typable(const QString &agent) const = 0;
+    virtual void type(const QString &agent, const QString &bytes) = 0;
+    /// Gives the terminal the keyboard and scrolls it to where `needle` begins; to the bottom when it is empty or not there.
+    virtual void showAsked(const QString &agent, const QString &needle) = 0;
+};
+
+class QuestionsController : public QObject {
+    Q_OBJECT
+    /// Core knows `sessions.answer`; false for an older one, whose bar is no button.
+    Q_PROPERTY(bool supported READ supported NOTIFY changed)
+    Q_PROPERTY(bool open READ open NOTIFY openChanged)
+    /// {visible, title, place, finished} for the agent on screen.
+    Q_PROPERTY(QVariantMap bar READ bar NOTIFY changed)
+    /// {key, kind, text, detail, asker, questions}: changes only when what is asked does, so that the fields stay.
+    Q_PROPERTY(QVariantMap card READ card NOTIFY cardChanged)
+    /// {buttons: [{title, primary, enabled}], field, placeholder, fieldEnabled, send, sendPrimary, sendEnabled,
+    /// choicesEnabled, sendsOnPick, note, noteKind}
+    Q_PROPERTY(QVariantMap controls READ controls NOTIFY changed)
+    /// What could not be delivered for an agent whose bar is gone.
+    Q_PROPERTY(QString notice READ notice NOTIFY changed)
+    /// Counts changes of the draft.
+    Q_PROPERTY(int revision READ revision NOTIFY changed)
+public:
+    using SessionLookup = std::function<std::optional<Session>(const QString &)>;
+    QuestionsController(RpcFunction rpc, SessionLookup session, QObject *parent = nullptr);
+
+    void setTerminals(AnswerTerminals *terminals) { m_terminals = terminals; }
+    void setPromptLimit(int ms) { m_promptLimit = ms; }
+    /// Enter follows pasted text after this: a CLI may take an Enter that comes at once for a part of the paste.
+    void setEnterDelay(int ms) { m_enterDelay = ms; }
+
+    /// How long the next question takes no answer after it took the answered one's place.
+    void setSettleDelay(int ms) { m_settle.setInterval(ms); }
+
+    void setAgent(const QString &id);
+    /// A session is new or changed: an answer from anywhere, or the next question, closes the dropdown.
+    void sessionChanged(const Session &session);
+    /// An older Core answers "method not found"; a current one refuses a call without parameters.
+    void probe();
+    /// The terminal of an agent came or went.
+    void terminalsChanged() { emit changed(); }
+
+    bool supported() const { return m_supported; }
+    bool open() const { return m_open; }
+    QVariantMap bar() const;
+    QVariantMap card() const { return m_card; }
+    QVariantMap controls() const;
+    QString notice() const;
+    int revision() const { return m_revision; }
+
+    std::optional<AgentAsk> ask(const QString &id) const;
+    bool busy(const QString &id) const { return m_busy.contains(id); }
+    /// "ready", "sending", "sent", "failed" or "terminalOnly", and the sentence of the last two.
+    QString phase(const QString &id, const QString &key) const;
+    QString phaseSentence(const QString &id, const QString &key) const;
+    AnswerDraft draft(const QString &id, const QString &key) const { return m_drafts.value({id, key}); }
+    void setDraft(const AnswerDraft &draft, const QString &id, const QString &key);
+
+    Q_INVOKABLE void toggle();
+    Q_INVOKABLE void close();
+    Q_INVOKABLE void dismissNotice();
+    // The draft of the question on screen.
+    Q_INVOKABLE QString draftText() const;
+    Q_INVOKABLE QString draftOwn(int question) const;
+    Q_INVOKABLE bool picked(int question, const QString &label) const;
+    Q_INVOKABLE void setText(const QString &text);
+    Q_INVOKABLE void setOwn(int question, const QString &text);
+    /// A click on an option: picks it, or answers at once when that is all there is to answer.
+    Q_INVOKABLE void pickOption(int question, int option);
+    Q_INVOKABLE void clickButton(int index);
+    Q_INVOKABLE void send();
+    Q_INVOKABLE void showInTerminal();
+    /// Sends an answer to Core, then types what Core says, into this agent's terminal only.
+    void answerAgent(const QJsonObject &answer, const QString &id);
+    /// Enter, `y` or a digit was pressed in this agent's terminal: Core cannot see that a permission or a plan was
+    /// answered there.
+    Q_INVOKABLE void ownerAnsweredInTerminal(const QString &id);
+
+signals:
+    void changed();
+    void cardChanged();
+    void openChanged();
+    /// Something was not delivered, or was too late. `onScreen` says whether its agent is the one looked at.
+    void failed(const QString &id, const QString &sentence, bool onScreen);
+
+private:
+    using Place = QPair<QString, QString>;
+    struct Phase { QString name, sentence; };
+    struct Typing {
+        QString id, key, questionId;
+        QList<TerminalStep> steps;
+        QJsonObject answer;
+        quint64 terminal = 0;
+        int next = 0;
+        bool pasted = false, waited = false;
+        qint64 deadline = 0;
+    };
+    void setOpen(bool open);
+    void refresh();
+    AnswerControls controlsFor(const AgentAsk &ask, const Session &session) const;
+    void began(const QString &id, const QString &key);
+    void ended(const QString &id, const QString &key, const Phase &phase);
+    void report(const QString &sentence, const QString &id, const QString &sentKey, const QString &questionId, const QJsonObject &unsent);
+    void typeNext(std::shared_ptr<Typing> typing);
+    void typed(std::shared_ptr<Typing> typing, const QString &problem);
+    bool atPrompt(const QString &id) const;
+    void editDraft(const std::function<void(AnswerDraft &, const AgentAsk &)> &edit);
+
+    RpcFunction m_rpc;
+    SessionLookup m_session;
+    AnswerTerminals *m_terminals = nullptr;
+    int m_promptLimit = 5000, m_enterDelay = 120, m_revision = 0;
+    bool m_supported = false, m_open = false;
+    QTimer m_settle; // runs while the next question takes no answer yet
+    QString m_agent;
+    QVariantMap m_card;
+    QHash<Place, AnswerDraft> m_drafts;
+    QHash<Place, Phase> m_phases;
+    QSet<QString> m_busy, m_reported;
+    QHash<QString, QString> m_failures, m_keys;
+};
+
+} // namespace sy

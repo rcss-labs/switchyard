@@ -33,12 +33,27 @@ AppController::AppController(QObject *parent)
       m_machine([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                 [this](const QString &id) { return m_agents.find(id); }),
       m_workers([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_questions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                  [this](const QString &id) { return m_agents.find(id); }),
       m_toolFiles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
 {
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
     connect(this, &AppController::windowShownChanged, this, [this] { m_workers.setPaused(!m_windowShown); });
+    // The dropdown of the orange bar follows the agents, and it and a side panel are never open together.
+    const auto sessionsChanged = [this] {
+        for (const Session &session : m_agents.all()) m_questions.sessionChanged(session);
+    };
+    connect(&m_agents, &QAbstractItemModel::dataChanged, this, sessionsChanged);
+    connect(&m_agents, &QAbstractItemModel::rowsInserted, this, sessionsChanged);
+    connect(&m_agents, &QAbstractItemModel::modelReset, this, sessionsChanged);
+    connect(this, &AppController::selectedAgentChanged, this, [this] { m_questions.setAgent(m_selected); });
+    connect(&m_questions, &QuestionsController::openChanged, this, [this] { if (m_questions.open()) closePanel(); });
+    connect(this, &AppController::panelChanged, this, [this] { if (!m_panel.isEmpty()) m_questions.close(); });
+    connect(&m_questions, &QuestionsController::failed, this, [this](const QString &id, const QString &sentence, bool onScreen) {
+        if (const auto s = m_agents.find(id); s && !onScreen) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
+    });
     m_agentsFiltered.setSourceModel(&m_agents);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
     m_inboxFiltered.setSourceModel(&m_inbox);
@@ -103,6 +118,7 @@ void AppController::load(const char *method, const QString &area, QJsonObject pa
 void AppController::onReady()
 {
     registerTerminalHost();
+    m_questions.probe();
     // A screen that is on show asks again after a reconnect; the others ask when they are opened.
     if (m_section == QLatin1String("usage")) m_usageHistory.refresh();
     if (m_machine.active()) m_machine.refresh();
@@ -500,6 +516,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["stateLabel"] = stateLabel(s.state);
     m["group"] = stateGroup(s.state);
     m["waitingReason"] = s.waitingReason ? toWire(*s.waitingReason) : QString();
+    m["waitingShortWords"] = s.state == SessionState::WaitingOnMe ? waitingShortWords(s) : QString();
     m["terminal"] = toWire(s.terminal);
     m["interruptedWhileWorking"] = s.interruption && s.interruption->wasWorking;
     m["lastMessage"] = s.lastMessage;

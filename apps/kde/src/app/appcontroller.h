@@ -14,6 +14,7 @@
 #include "themeapplier.h"
 #include "client/coreclient.h"
 #include "client/links.h"
+#include "models/questionscontroller.h"
 #include "models/workerscontroller.h"
 #include "models/insightcontrollers.h"
 #include "models/listmodels.h"
@@ -58,6 +59,7 @@ class AppController : public QObject {
     Q_PROPERTY(sy::UsageController *usageHistory READ usageHistory CONSTANT)
     Q_PROPERTY(sy::MachineController *machine READ machine CONSTANT)
     Q_PROPERTY(sy::WorkersController *workers READ workers CONSTANT)
+    Q_PROPERTY(sy::QuestionsController *question READ question CONSTANT)
     Q_PROPERTY(sy::ToolFilesController *toolFiles READ toolFiles CONSTANT)
     // The repository suggested for a new agent (workspace.suggest).
     Q_PROPERTY(sy::WorkspaceSuggestController *suggest READ suggest CONSTANT)
@@ -109,7 +111,9 @@ public:
     sy::UsageController *usageHistory() { return &m_usageHistory; }
     sy::MachineController *machine() { return &m_machine; }
     sy::WorkersController *workers() { return &m_workers; }
+    sy::QuestionsController *question() { return &m_questions; }
     sy::WorkersController m_workers;
+    sy::QuestionsController m_questions;
     sy::ToolFilesController *toolFiles() { return &m_toolFiles; }
     sy::WorkspaceSuggestController *suggest() { return &m_suggest; }
     QStringList extensionWarnings() const { return m_extensionWarnings; }

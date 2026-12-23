@@ -9,9 +9,12 @@
 #include <QStringList>
 #include <QTimer>
 
-namespace KParts { class ReadOnlyPart; }
+#include "models/questionscontroller.h"
 
-class TerminalHost : public QStackedWidget {
+namespace KParts { class ReadOnlyPart; }
+class QScrollBar;
+
+class TerminalHost : public QStackedWidget, public sy::AnswerTerminals {
     Q_OBJECT
 public:
     explicit TerminalHost(QWidget *parent = nullptr);
@@ -36,6 +39,15 @@ public:
     /// Types `text` into the agent's terminal as if the owner did (the end-to-end tests use it). False without a terminal.
     bool sendInput(const QString &agentId, const QString &text);
     QStringList agents() const { return m_terminals.keys(); }
+    // Answering from the orange bar (sy::AnswerTerminals).
+    quint64 typable(const QString &agentId) const override;
+    void type(const QString &agentId, const QString &bytes) override { sendInput(agentId, bytes); }
+    void showAsked(const QString &agentId, const QString &needle) override;
+    /// What the terminal holds, scrollback first, one entry a row; empty when it cannot be read.
+    QStringList rows(const QString &agentId) const;
+    /// The bar that scrolls the terminal (Konsole keeps one also when it is not shown), and the view it belongs to.
+    QScrollBar *scrollBar(const QString &agentId) const;
+    QWidget *display(const QString &agentId) const;
     /// Whether a picture of the screen the terminal had is kept (it is shown in place of a program that ended).
     bool hasLastScreen(const QString &agentId) const { return !m_terminals.value(agentId).lastScreen.isNull(); }
     bool hasEnded(const QString &agentId) const { return m_terminals.value(agentId).exited; }
@@ -43,16 +55,19 @@ public:
 Q_SIGNALS:
     /// The program in the terminal ended (the agent ended, or the owner closed it).
     void terminalExited(const QString &agentId);
+    /// The owner pressed Enter, `y` or a digit in the terminal on screen; never for what is typed for them.
+    void ownerAnswerKey(const QString &agentId);
 
 private:
     struct Terminal { QWidget *page = nullptr; QPointer<KParts::ReadOnlyPart> part; // Konsole deletes the part itself when its program exits
-                     int pid = 0; bool exited = false; QStringList argv; QPixmap lastScreen; };
+                     int pid = 0; bool exited = false; QStringList argv; QPixmap lastScreen; quint64 serial = 0; };
     void pollProcesses();
     void rememberScreen();
     void showLastScreen(const QString &agentId);
     bool eventFilter(QObject *watched, QEvent *event) override;
     QHash<QString, Terminal> m_terminals;
     QString m_current;
+    quint64 m_serial = 0;
     QTimer m_poll;
     QTimer m_snapshot; // keeps a picture of the screen shown, for when the program ends and Konsole closes its view
 };

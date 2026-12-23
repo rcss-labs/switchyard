@@ -28,6 +28,14 @@ void TerminalSlot::setCoveredWidth(qreal width)
     report();
 }
 
+void TerminalSlot::setCoveredHeight(qreal height)
+{
+    if (qFuzzyCompare(m_coveredTop, height)) return;
+    m_coveredTop = height;
+    Q_EMIT coveredHeightChanged();
+    report();
+}
+
 void TerminalSlot::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
 {
     QQuickItem::geometryChange(newGeometry, oldGeometry);
@@ -44,7 +52,7 @@ void TerminalSlot::report()
 {
     if (!s_bridge) return;
     const QRectF scene = mapRectToScene(QRectF(0, 0, width(), height()));
-    s_bridge->setSlot(scene.toAlignedRect(), m_active && isVisible() && window() && width() > 8 && height() > 8, qRound(m_covered));
+    s_bridge->setSlot(scene.toAlignedRect(), m_active && isVisible() && window() && width() > 8 && height() > 8, qRound(m_covered), qRound(m_coveredTop));
 }
 
 void registerSwitchyardQmlTypes()
