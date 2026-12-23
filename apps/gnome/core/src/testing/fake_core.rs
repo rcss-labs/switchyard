@@ -1123,6 +1123,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         SESSIONS_CREATE => {
             let request: CreateSession = serde_json::from_value(params.clone())
                 .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            let asked = request.source_item_id.clone().unwrap_or_default();
+            if let Some(message) = data.tickets.create_failures.remove(&asked) {
+                return Err((-32000, message));
+            }
             data.next_id += 1;
             let id = format!("new-{}", data.next_id);
             let (kind, path, repo_path, branch) = match &request.workspace {
@@ -1183,6 +1187,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 usage: TokenUsage::default(),
             };
             data.sessions.push(session.clone());
+            if let Some(message) = data.tickets.create_lost.remove(&asked) {
+                return Err((-32000, message));
+            }
             events.push(Event::SessionChanged(session.clone()));
             ok(json!(session))
         }

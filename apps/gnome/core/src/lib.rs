@@ -19,6 +19,7 @@ pub mod otherhosts;
 pub mod panel;
 pub mod questions;
 pub mod secret;
+pub mod startplan;
 pub mod state;
 pub mod suggest;
 pub mod templates;

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::itemactions::Outgoing;
+use crate::startplan::Work;
 
 /// Core said that the change was made and the item could not be read: it is read once more.
 const READ_AGAIN_AFTER: Duration = Duration::from_secs(3);
@@ -55,6 +56,35 @@ impl Controller {
                 this.update(|s| apply_remote(&mut s.templates, result));
             },
         );
+    }
+
+    /// Starts one agent of a start of several, and marks its ticket at once.
+    pub fn start_line(&self, work: &Work, done: impl FnOnce(RpcResult<Session>) + Send + 'static) {
+        let this = self.clone();
+        let item = work.item.clone();
+        let done = move |result: RpcResult<Session>| {
+            if let Ok(session) = &result {
+                this.update(|s| {
+                    if let Some(known) = s.inbox.iter_mut().find(|i| i.id == item) {
+                        known.session_id = Some(session.id.clone());
+                    }
+                });
+            }
+            done(result);
+        };
+        match &work.retry {
+            Some(id) => self.retry_agent(id, done),
+            None => self.request(
+                method::SESSIONS_CREATE,
+                serde_json::to_value(&work.request).unwrap_or_default(),
+                done,
+            ),
+        }
+    }
+
+    /// The agents as Core has them now, to see whether an unconfirmed start made one.
+    pub fn sessions_now(&self, done: impl FnOnce(RpcResult<Vec<Session>>) + Send + 'static) {
+        self.request(method::SESSIONS_LIST, json!({}), done);
     }
 
     pub fn people(

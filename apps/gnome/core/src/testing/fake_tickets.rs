@@ -18,6 +18,10 @@ pub struct FakeTickets {
     pub act_delay: Duration,
     pub draft_failure: Option<(i64, String)>,
     pub draft_delay: Duration,
+    /// Starting an agent for one of these items answers this error, once.
+    pub create_failures: HashMap<String, String>,
+    /// The same, but the agent is made all the same: the answer was lost.
+    pub create_lost: HashMap<String, String>,
     made: u32,
     /// How long `inbox.people` takes for a query.
     pub people_delays: HashMap<String, Duration>,

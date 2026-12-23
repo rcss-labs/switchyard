@@ -550,7 +550,8 @@ impl MainWindow {
         });
     }
 
-    /// `--screen` for documentation and screenshots: inbox[:ITEM[:PIXELS]], agent:ID[:PANEL], settings[:PAGE], new-agent[:TEMPLATE], send:ITEM.
+    /// `--screen` for documentation and screenshots: inbox[:ITEM[:PIXELS]], agent:ID[:PANEL], settings[:PAGE], new-agent[:TEMPLATE], send:ITEM,
+    /// change:ITEM:comment|status, pick:ITEMS, start:ITEMS[:go].
     fn apply_screen(self: &Rc<Self>, spec: &str) {
         let mut parts = spec.split(':');
         match parts.next() {
@@ -643,6 +644,15 @@ impl MainWindow {
                     .and_then(SettingsPage::from_name)
                     .unwrap_or(SettingsPage::General);
                 self.handle(UiCommand::OpenSettings(page));
+            }
+            // `change:ITEM:comment|status`, `pick:ITEM,…` and `start:ITEM,…[:go]`.
+            Some(what @ ("change" | "pick" | "start")) => {
+                self.select(Selection::Inbox, None);
+                let ids = parts.next().unwrap_or_default().to_string();
+                let then = parts.next().unwrap_or_default().to_string();
+                let (win, what) = (self.clone(), what.to_string());
+                // Once the list and the templates have arrived.
+                later(1500, move || win.tickets_screen(&what, &ids, &then));
             }
             // `new-agent[:TEMPLATE]`
             Some("new-agent") => {
@@ -742,6 +752,54 @@ impl MainWindow {
                 });
             }
             _ => {}
+        }
+    }
+
+    fn tickets_screen(self: &Rc<Self>, what: &str, ids: &str, then: &str) {
+        let ids: Vec<&str> = ids.split(',').collect();
+        match what {
+            "change" => {
+                self.inbox.show_for_screen(ids[0], 0.0);
+                let (win, then) = (self.clone(), then.to_string());
+                later(1500, move || {
+                    let root = win.inbox.root.clone().upcast::<gtk::Widget>();
+                    if then == "status" {
+                        if let Some(menu) = find(&root, "sy-act-status")
+                            .and_then(|w| w.downcast::<gtk::MenuButton>().ok())
+                        {
+                            menu.popup();
+                        }
+                    } else if let Some(field) =
+                        find(&root, "sy-act-text").and_then(|w| w.downcast::<gtk::TextView>().ok())
+                    {
+                        field
+                            .buffer()
+                            .set_text("The alarm is in place. I will watch it for a day.");
+                        field.grab_focus();
+                    }
+                });
+            }
+            "pick" => {
+                self.inbox.show_for_screen(ids[0], 0.0);
+                self.inbox.pick(&ids);
+            }
+            _ => {
+                let state = self.ctx.controller.snapshot();
+                let items = ids
+                    .iter()
+                    .filter_map(|id| crate::tickets::shown_item(&state, id))
+                    .collect();
+                let dialog = crate::start_sheet::open(&self.ctx, &self.window, items, |_| {});
+                if then == "go" {
+                    later(1000, move || {
+                        if let Some(button) = find(dialog.upcast_ref(), "sy-start-all")
+                            .and_then(|w| w.downcast::<gtk::Button>().ok())
+                        {
+                            button.emit_clicked();
+                        }
+                    });
+                }
+            }
         }
     }
 

@@ -23,6 +23,7 @@ mod item_view_tests;
 mod leaving;
 mod machine;
 mod markdown_view;
+mod multi_select;
 mod notify;
 #[cfg(test)]
 mod notify_tests;
@@ -43,6 +44,9 @@ mod settings;
 mod sidebar;
 #[cfg(test)]
 mod sidebar_tests;
+mod start_sheet;
+#[cfg(test)]
+mod start_tests;
 mod suggest_ui;
 mod template_editor;
 mod template_use;
