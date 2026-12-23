@@ -1,6 +1,8 @@
 //! Slack's `mrkdwn` to Markdown (for what is shown) and to plain text (for titles).
 //! <https://docs.slack.dev/messaging/formatting-message-text>
 
+use crate::markdown::link;
+
 /// The name of a user id, when it is known.
 pub type Names<'a> = dyn Fn(&str) -> Option<String> + 'a;
 
@@ -307,11 +309,7 @@ impl Render<'_> {
             return label.unwrap_or(url);
         }
         let shown = escape_inline(&label.unwrap_or_else(|| url.clone()));
-        let target = url
-            .replace(' ', "%20")
-            .replace('(', "%28")
-            .replace(')', "%29");
-        format!("[{shown}]({target})")
+        link(&shown, &url)
     }
 }
 
