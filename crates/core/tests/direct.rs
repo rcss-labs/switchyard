@@ -31,7 +31,7 @@ async fn claim_returns_what_launch_agent_built_and_only_once() {
     let ping = rig.ok("system.ping", Value::Null).await;
     assert_eq!(
         ping["capabilities"],
-        json!(["direct_terminal", "pulls", "search"])
+        json!(["direct_terminal", "pulls", "search", "progress"])
     );
     let s = rig.scratch(json!({"first_prompt": "do it"})).await;
     let id = id_of(&s);

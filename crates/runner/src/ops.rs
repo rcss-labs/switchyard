@@ -138,6 +138,12 @@ pub enum Op {
         session_id: String,
         id: String,
     },
+    /// Whether the owner's Codex configuration says something about the plan tool.
+    CodexNamesPlanTool {
+        cwd: String,
+        #[serde(default)]
+        codex_home: Option<String>,
+    },
     /// Writes the owner's AWS configuration and `profiles` after it to `path`. Answers the names
     /// that were left out because the owner has a profile of that name.
     WriteAwsConfig {
@@ -491,6 +497,12 @@ impl LocalBackend {
             Op::FindCodexConversation { session_id, id } => {
                 json!(self.find_codex_conversation(&session_id, &id))
             }
+            Op::CodexNamesPlanTool { cwd, codex_home } => {
+                let home = codex_home
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.programs.codex_home(&self.home));
+                json!(crate::codex_config::names_plan_tool(&home, Path::new(&cwd)))
+            }
             Op::Usage {
                 sessions,
                 zone,
@@ -731,6 +743,15 @@ impl Workspace {
             branch: branch.into(),
         });
         done.await.map(|_| ())
+    }
+    /// A Runner too old to say is taken as "yes": the owner's configuration is not overruled.
+    pub async fn codex_names_plan_tool(&self, cwd: &str, codex_home: Option<String>) -> bool {
+        self.typed(Op::CodexNamesPlanTool {
+            cwd: cwd.into(),
+            codex_home,
+        })
+        .await
+        .unwrap_or(true)
     }
     pub async fn find_codex_conversation(
         &self,

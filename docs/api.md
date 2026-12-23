@@ -318,7 +318,13 @@ ProgressList       {worker, role?, steps: {text, state}[], updated_at}
 - A list is what the agent wrote and may be stale. Background and cloud sessions of Claude Code are not followed. An older Runner on a host passes Claude Code's hooks on; a Codex list from such a host may be missing.
 - Lists survive a restart of Core (a file of the session, removed with it).
 
-**Setting `step_lists`** (on unless switched off): an agent that Switchyard starts or continues gets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (Claude Code) or `-c tools.update_plan.enabled=true` (Codex). Nothing is written into `~/.claude` or `~/.codex`. An owner's own setting in the tool's configuration or environment that says otherwise wins where the tool allows it. While no running agent has a list and the setting is off, the app says once, under the rows: "No agent keeps a step list. Turn it on in Settings."
+**Setting `step_lists`** (on unless switched off): an agent that Switchyard starts or continues gets `CLAUDE_CODE_ENABLE_TODO_TOOLS=1` (Claude Code) or `-c tools.update_plan.enabled=true` (Codex). Nothing is written into `~/.claude` or `~/.codex`. The owner's own word wins:
+
+- Claude Code: `env.CLAUDE_CODE_ENABLE_TODO_TOOLS` in a `settings.json` goes over the environment Switchyard gives, and so does a `permissions.deny` of a task tool (both are Claude Code's own order). The variable set in the owner's shell or in the terminal is kept as it is.
+- Codex: `-c` would go over `config.toml`, so Switchyard leaves the option out when a `config.toml` it reads (the owner's, `/etc/codex`, or a `.codex` folder of the repository; also the selected profile) names `tools.update_plan`, on or off. Also left out on a host whose Runner is too old to say.
+- An older Runner on a host does not keep a variable of the owner's environment there.
+
+While no running agent has a list and the setting is off, the app says once, under the rows: "No agent keeps a step list. Turn it on in Settings."
 
 ## Ticket check
 

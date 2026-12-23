@@ -4,6 +4,10 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+/// With this set to 1, Claude Code offers its task tools to every model. An owner who has it in
+/// the environment keeps what is there.
+pub const CLAUDE_STEP_LISTS_VARIABLE: &str = "CLAUDE_CODE_ENABLE_TODO_TOOLS";
+
 /// What the row of a running agent shows.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Progress {

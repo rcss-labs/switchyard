@@ -352,6 +352,7 @@ calls! {
         SessionsPin(PinParams) = "sessions.pin",
         ProjectsSetColor(ProjectColorParams) = "projects.set_color",
         SessionsBrief(IdParams) = "sessions.brief",
+        SessionsProgress(IdParams) = "sessions.progress",
         SessionsDiff(IdParams) = "sessions.diff",
         SessionsRules(IdParams) = "sessions.rules",
         SessionsWorkers(IdParams) = "sessions.workers",
@@ -481,6 +482,7 @@ impl Call {
             | Call::SessionsAttachCommand(p)
             | Call::SessionsDiscard(p)
             | Call::SessionsBrief(p)
+            | Call::SessionsProgress(p)
             | Call::SessionsDiff(p)
             | Call::SessionsRules(p)
             | Call::SessionsWorkers(p)
@@ -827,6 +829,7 @@ mod tests {
             SEARCH_CONTINUE,
             SEARCH_STATUS,
             SEARCH_REBUILD,
+            SESSIONS_PROGRESS,
             SYSTEM_PING,
             EVENTS_SUBSCRIBE,
             SESSIONS_LIST,

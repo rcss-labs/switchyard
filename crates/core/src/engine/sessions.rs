@@ -407,6 +407,11 @@ impl Engine {
         if let Some(why) = remote_control_gap {
             self.notice(NoticeKind::AgentFailed, session, "no Remote Control", why);
         }
+        spec.step_lists = self.settings().step_lists
+            && !(session.agent == AgentKind::Codex
+                && ws
+                    .codex_names_plan_tool(&session.path, options.codex_home.clone())
+                    .await);
         let private = self.private_dir(session, ws).await?;
         if session.agent == AgentKind::Claude {
             let path = format!("{private}/claude-settings.json");

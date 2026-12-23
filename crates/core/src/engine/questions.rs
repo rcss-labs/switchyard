@@ -419,6 +419,7 @@ impl Engine {
     /// The session as the apps see it, with what its agent asks.
     pub(crate) fn shown(&self, mut session: Session) -> Session {
         session.question = self.questions.oldest(&session.id);
+        session.progress = self.progress_shown(&session);
         session
     }
 

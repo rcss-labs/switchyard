@@ -14,6 +14,7 @@ mod monitor;
 mod oldtmux;
 mod procs;
 mod programs;
+mod progress;
 mod projects;
 mod pulls;
 mod questions;
@@ -121,6 +122,7 @@ pub struct Engine {
     pub(crate) resume_notes: Mutex<HashMap<String, String>>,
     /// What the agents ask and the owner has not answered.
     questions: questions::Questions,
+    progress: progress::Board,
     /// What each connector's service last said.
     connectors: connectors::Connectors,
     project_colors: projects::ProjectColors,
@@ -198,6 +200,7 @@ impl Engine {
             resume_log: Mutex::new(HashMap::new()),
             resume_notes: Mutex::new(HashMap::new()),
             questions: Default::default(),
+            progress: Default::default(),
             session_lock: Mutex::new(()),
             connectors,
             project_colors,
@@ -393,6 +396,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_DIRECT_TERMINAL,
             switchyard_proto::CAPABILITY_PULLS,
             switchyard_proto::CAPABILITY_SEARCH,
+            switchyard_proto::CAPABILITY_PROGRESS,
         ]
         .map(str::to_string)
         .to_vec()
@@ -415,6 +419,7 @@ impl Api for Engine {
             Call::SessionsList => self.sessions_list(),
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
+            Call::SessionsProgress(p) => self.sessions_progress(&p.id),
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),
             Call::ProjectsSetColor(p) => self.projects_set_color(&p.path, p.color),

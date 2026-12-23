@@ -152,6 +152,7 @@ impl Engine {
         // Ids Core made are plain; anything that could leave the folder is not touched.
         if id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             let _ = std::fs::remove_dir_all(self.cfg.data_dir.join("sessions").join(id));
+            self.progress.forget(id);
         }
     }
 }
