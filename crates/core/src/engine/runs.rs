@@ -1372,6 +1372,11 @@ impl Engine {
 
     // ---- what the rest of the engine asks for ----
 
+    /// The owner wants it to go on, so its terminal may be opened again.
+    pub(super) fn wanted_again(&self, id: &str) {
+        self.runs().slot(id).closed_by = None;
+    }
+
     /// Restarts the CLI with its conversation, in the same terminal when one is live, and `prompt`
     /// as its next message. The launch is built and stored before the running CLI is told to
     /// stop. False when it could not be built (the owner has then been told why); a running agent

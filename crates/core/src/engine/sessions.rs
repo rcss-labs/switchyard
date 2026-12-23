@@ -47,6 +47,15 @@ impl Engine {
     }
 
     pub(crate) async fn sessions_create(&self, req: CreateSession) -> ApiResult {
+        self.sessions_create_resuming(req, None).await
+    }
+
+    /// A new agent that goes on with `resume`, a conversation the tool has.
+    pub(super) async fn sessions_create_resuming(
+        &self,
+        req: CreateSession,
+        resume: Option<String>,
+    ) -> ApiResult {
         let settings = self.settings();
         let host = req.host.clone().unwrap_or_else(|| LOCAL_HOST.to_string());
         if host != LOCAL_HOST {
@@ -112,8 +121,8 @@ impl Engine {
             waiting_reason: None,
             pr_url: None,
             failure_reason: None,
-            conversation_id: (agent == AgentKind::Claude).then(|| id.clone()),
-            agent_started: false,
+            agent_started: resume.is_some(),
+            conversation_id: resume.or((agent == AgentKind::Claude).then(|| id.clone())),
             remote_control: agent == AgentKind::Claude
                 && req.remote_control.unwrap_or(settings.remote_control),
             terminal: Default::default(),
@@ -262,17 +271,32 @@ impl Engine {
                 .map_err(|e| e.0)?;
         }
 
+        // Only a conversation that is continued has an agent that started before it has a run.
+        let resume = session
+            .agent_started
+            .then(|| session.conversation_id.clone())
+            .flatten();
+        let idle = resume.is_some() && req.first_prompt.is_none();
         let options = LaunchOptions {
-            resume: None,
-            first_prompt: compose_prompt(source.as_ref(), req.first_prompt.as_deref()),
+            first_prompt: match resume {
+                Some(_) => req.first_prompt.clone(),
+                None => compose_prompt(source.as_ref(), req.first_prompt.as_deref()),
+            },
+            resume,
             codex_home: None,
         };
         created.launched = true;
         self.launch_agent(&session, &ws, &options).await?;
+        if idle {
+            self.last_events.lock().unwrap().remove(id);
+        }
 
         self.update_session(id, |s| {
-            s.state = SessionState::Running;
-            s.waiting_reason = None;
+            s.state = match idle {
+                true => SessionState::WaitingOnMe,
+                false => SessionState::Running,
+            };
+            s.waiting_reason = idle.then_some(WaitingReason::Question);
             true
         })
         .map_err(|e| e.message)?;
@@ -968,7 +992,7 @@ fn one_line(text: &str) -> String {
 }
 
 /// `owner/name` of a GitHub URL.
-fn github_repo(url: &str) -> Option<String> {
+pub(super) fn github_repo(url: &str) -> Option<String> {
     let rest = url
         .strip_prefix("https://github.com/")
         .or_else(|| url.strip_prefix("ssh://git@github.com/"))

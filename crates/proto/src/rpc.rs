@@ -123,6 +123,10 @@ pub enum Event {
     TemplatesChanged {},
     /// The updater moved on: found a release, made progress, or failed.
     UpdateChanged(UpdateStatus),
+    /// The pull request of an agent was found, changed or forgotten.
+    PullRequestChanged(Box<crate::pulls::PullView>),
+    /// The search index moved on.
+    SearchIndexChanged(crate::search::SearchStatus),
     /// Something to show as a native notification.
     Notice {
         kind: NoticeKind,
@@ -151,7 +155,18 @@ pub enum NoticeKind {
     UpdateAvailable,
     /// A source's login is no longer accepted.
     ConnectorRefused,
+    /// Checks of the pull request failed; once for each commit.
+    PullRequestChecks,
+    /// A review arrived.
+    PullRequestReview,
+    PullRequestReady,
+    PullRequestMerged,
 }
+
+/// In `capabilities` of `system.ping`: Core has `pulls.*`.
+pub const CAPABILITY_PULLS: &str = "pulls";
+/// Core has `search.*`.
+pub const CAPABILITY_SEARCH: &str = "search";
 
 pub mod method {
     pub const SYSTEM_PING: &str = "system.ping";
@@ -248,6 +263,17 @@ pub mod method {
     pub const SESSIONS_CONTINUE: &str = "sessions.continue";
     pub const HOSTS_CHECK: &str = "hosts.check";
     pub const WORKSPACE_SUGGEST: &str = "workspace.suggest";
+    pub const PULLS_GET: &str = "pulls.get";
+    pub const PULLS_SET_URL: &str = "pulls.set_url";
+    pub const PULLS_LOG: &str = "pulls.log";
+    pub const PULLS_SEND: &str = "pulls.send";
+    pub const PULLS_READY: &str = "pulls.ready";
+    pub const PULLS_MERGE: &str = "pulls.merge";
+    pub const SEARCH_QUERY: &str = "search.query";
+    pub const SEARCH_CONVERSATION: &str = "search.conversation";
+    pub const SEARCH_CONTINUE: &str = "search.continue";
+    pub const SEARCH_STATUS: &str = "search.status";
+    pub const SEARCH_REBUILD: &str = "search.rebuild";
     /// Notifications Core pushes on a run's own connection (no `id`, no answer).
     pub const RUN_RESTART: &str = "restart";
     pub const RUN_STOP: &str = "stop";

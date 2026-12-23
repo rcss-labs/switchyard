@@ -29,7 +29,10 @@ fn prompt_of(argv: &[String]) -> Option<&str> {
 async fn claim_returns_what_launch_agent_built_and_only_once() {
     let mut rig = rig().await;
     let ping = rig.ok("system.ping", Value::Null).await;
-    assert_eq!(ping["capabilities"], json!(["direct_terminal"]));
+    assert_eq!(
+        ping["capabilities"],
+        json!(["direct_terminal", "pulls", "search"])
+    );
     let s = rig.scratch(json!({"first_prompt": "do it"})).await;
     let id = id_of(&s);
     assert_eq!(s["state"], "running");

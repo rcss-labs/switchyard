@@ -14,6 +14,8 @@ use switchyard_proto::{
     StopAll,
 };
 use switchyard_proto::{InboxAct, InboxPeople, SaveTemplate};
+use switchyard_proto::{PullsGet, PullsLog, PullsMerge, PullsSend, PullsSetUrl};
+use switchyard_proto::{SearchContinue, SearchConversation, SearchQuery};
 use switchyard_secrets::Secret;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -330,6 +332,8 @@ calls! {
         MarketplacesList = "marketplaces.list",
         UpdatesStatus = "updates.status",
         UpdatesCheck = "updates.check",
+        SearchStatus = "search.status",
+        SearchRebuild = "search.rebuild",
         AgentsPrograms = "agents.programs",
         ExtensionsWarnings = "extensions.warnings",
         ProjectsList = "projects.list",
@@ -407,6 +411,15 @@ calls! {
         MarketplacesRemove(MarketplaceRemoveParams) = "marketplaces.remove",
         UpdatesInstall(InstallUpdate) = "updates.install",
         WorkspaceSuggest(WorkspaceSuggestParams) = "workspace.suggest",
+        PullsGet(PullsGet) = "pulls.get",
+        PullsSetUrl(PullsSetUrl) = "pulls.set_url",
+        PullsLog(PullsLog) = "pulls.log",
+        PullsSend(PullsSend) = "pulls.send",
+        PullsReady(IdParams) = "pulls.ready",
+        PullsMerge(PullsMerge) = "pulls.merge",
+        SearchQuery(SearchQuery) = "search.query",
+        SearchConversation(SearchConversation) = "search.conversation",
+        SearchContinue(SearchContinue) = "search.continue",
     }
 }
 
@@ -775,6 +788,20 @@ mod tests {
                 "connectors.set_token",
                 json!({"name": "github", "token": "t"}),
             ),
+            ("pulls.get", id.clone()),
+            ("pulls.set_url", id.clone()),
+            ("pulls.log", json!({"id": "s", "check_id": "job:1"})),
+            ("pulls.send", json!({"id": "s", "all": true})),
+            ("pulls.ready", id.clone()),
+            (
+                "pulls.merge",
+                json!({"id": "s", "method": "squash", "head_sha": "a"}),
+            ),
+            ("search.query", json!({"words": "w"})),
+            ("search.conversation", json!({"key": "claude:a"})),
+            ("search.continue", json!({"key": "claude:a"})),
+            ("search.status", Value::Null),
+            ("search.rebuild", Value::Null),
         ];
         for (method, params) in cases {
             let call = Call::parse(method, &params).unwrap_or_else(|e| panic!("{method}: {e:?}"));
@@ -789,6 +816,17 @@ mod tests {
         // Guards against a method added to proto::method without a typed Call.
         use switchyard_proto::method::*;
         for m in [
+            PULLS_GET,
+            PULLS_SET_URL,
+            PULLS_LOG,
+            PULLS_SEND,
+            PULLS_READY,
+            PULLS_MERGE,
+            SEARCH_QUERY,
+            SEARCH_CONVERSATION,
+            SEARCH_CONTINUE,
+            SEARCH_STATUS,
+            SEARCH_REBUILD,
             SYSTEM_PING,
             EVENTS_SUBSCRIBE,
             SESSIONS_LIST,

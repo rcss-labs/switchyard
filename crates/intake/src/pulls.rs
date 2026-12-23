@@ -1,0 +1,671 @@
+//! One pull request: found by its branch, read with ETags, its failed log, and the two writes.
+//!
+//! REST answers are asked for again with `If-None-Match`, which GitHub does not count. Only the
+//! resolved state of review conversations needs GraphQL, which has no ETags: it is asked for when
+//! the pull request or its review comments changed, or when the caller wants everything again.
+
+use crate::error::IntakeError;
+use crate::http::{send_checked, HttpClient, HttpRequest, HttpResponse, RetryPolicy};
+use crate::source::Token;
+use chrono::{DateTime, Utc};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::Arc;
+use switchyard_proto::{
+    CheckState, MergeMethod, MergeState, PullCheck, PullRequest, PullState, ReviewComment,
+    ReviewThread,
+};
+
+const SERVICE: &str = "github";
+const API: &str = "https://api.github.com";
+/// Of a job's log, what is kept: the error of a failed step is near its end.
+const LOG_BYTES: usize = 8 * 1024 * 1024;
+const LOG_LINES: usize = 200;
+const LINE_CHARS: usize = 400;
+const LOG_TEXT_BYTES: usize = 32 * 1024;
+const CHECK_TEXT_CHARS: usize = 4000;
+
+const READ: &str = "query($owner:String!,$name:String!,$number:Int!){viewer{login} \
+repository(owner:$owner,name:$name){mergeCommitAllowed squashMergeAllowed rebaseMergeAllowed \
+viewerDefaultMergeMethod pullRequest(number:$number){reviewDecision \
+reviews(last:30){nodes{id state author{login}}} \
+reviewThreads(first:100){nodes{id isResolved isOutdated path line originalLine \
+comments(first:30){nodes{author{login} body createdAt url}}}}}}}";
+const READY: &str = "mutation($id:ID!){markPullRequestReadyForReview(\
+input:{pullRequestId:$id}){clientMutationId}}";
+const MERGE: &str = "mutation($id:ID!,$sha:GitObjectID!,$method:PullRequestMergeMethod!){\
+mergePullRequest(input:{pullRequestId:$id,expectedHeadOid:$sha,mergeMethod:$method})\
+{clientMutationId}}";
+
+/// A pull request on github.com.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PullRef {
+    /// `owner/name`.
+    pub repo: String,
+    pub number: u64,
+}
+
+impl PullRef {
+    /// Of an address like `https://github.com/acme/tool/pull/7`, and no other.
+    pub fn from_url(url: &str) -> Option<PullRef> {
+        let rest = url.trim().strip_prefix("https://github.com/")?;
+        let rest = rest.split(['?', '#']).next()?;
+        let mut parts = rest.split('/');
+        let (owner, name, pull) = (parts.next()?, parts.next()?, parts.next()?);
+        let number = parts.next()?.parse().ok()?;
+        let repo = format!("{owner}/{name}");
+        (pull == "pull" && is_repo(&repo)).then_some(PullRef { repo, number })
+    }
+
+    pub fn url(&self) -> String {
+        format!("https://github.com/{}/pull/{}", self.repo, self.number)
+    }
+}
+
+/// `owner/name` with nothing that would change the address it is put into.
+fn is_repo(repo: &str) -> bool {
+    let part = |s: &str| {
+        !s.is_empty()
+            && !matches!(s, "." | "..")
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c))
+    };
+    repo.split_once('/')
+        .is_some_and(|(owner, name)| part(owner) && part(name))
+}
+
+/// What was answered before, by address, and the last answer of GraphQL.
+#[derive(Debug, Clone, Default)]
+pub struct Seen {
+    answers: HashMap<String, (String, Value)>,
+    graph: Option<Value>,
+}
+
+/// A pull request as read, with what the caller needs beside what is shown.
+#[derive(Debug, Clone)]
+pub struct PullRead {
+    pub pull: PullRequest,
+    /// Names it in the writes.
+    pub node_id: String,
+    /// One entry for every review of others and every open conversation: a new one is news.
+    pub review_marks: Vec<String>,
+}
+
+/// The part of a job's log around its error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JobLog {
+    pub step: Option<String>,
+    pub text: String,
+    pub truncated: bool,
+}
+
+pub struct GithubPulls {
+    client: Arc<dyn HttpClient>,
+    token: Token,
+    retry: RetryPolicy,
+}
+
+impl GithubPulls {
+    pub fn new(client: Arc<dyn HttpClient>, token: Token) -> Self {
+        Self {
+            client,
+            token,
+            retry: RetryPolicy::default(),
+        }
+    }
+
+    fn authed(&self, request: HttpRequest) -> HttpRequest {
+        request
+            .header("Authorization", format!("Bearer {}", self.token.expose()))
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", "2022-11-28")
+    }
+
+    /// `path` starts with `/`, so the token goes to the API and nowhere else.
+    async fn get(&self, path: &str) -> Result<Value, IntakeError> {
+        let request = self.authed(HttpRequest::get(format!("{API}{path}")));
+        send_checked(self.client.as_ref(), SERVICE, request, &self.retry)
+            .await?
+            .parse_json(SERVICE)
+    }
+
+    /// A read that costs nothing when nothing changed. Also says whether it did.
+    async fn get_seen(&self, path: &str, seen: &mut Seen) -> Result<(Value, bool), IntakeError> {
+        let mut request = self.authed(HttpRequest::get(format!("{API}{path}")));
+        if let Some((etag, _)) = seen.answers.get(path) {
+            request = request.header("If-None-Match", etag.clone());
+        }
+        let response = send_checked(self.client.as_ref(), SERVICE, request, &self.retry).await?;
+        if response.status == 304 {
+            if let Some((_, value)) = seen.answers.get(path) {
+                return Ok((value.clone(), false));
+            }
+        }
+        let value = response.parse_json(SERVICE)?;
+        if let Some(etag) = response.header("etag") {
+            seen.answers
+                .insert(path.to_string(), (etag.to_string(), value.clone()));
+        }
+        Ok((value, true))
+    }
+
+    /// Sent once: a write whose answer is lost may still have happened.
+    async fn graphql(&self, query: &str, variables: Value) -> Result<Value, IntakeError> {
+        let body = json!({"query": query, "variables": variables});
+        let request = self.authed(HttpRequest::post_json(format!("{API}/graphql"), &body));
+        let once = RetryPolicy {
+            max_retries: 0,
+            ..self.retry.clone()
+        };
+        let answer = send_checked(self.client.as_ref(), SERVICE, request, &once)
+            .await?
+            .parse_json(SERVICE)?;
+        if let Some(error) = answer["errors"].get(0) {
+            let reason = error["message"].as_str().unwrap_or("GitHub refused it");
+            return Err(IntakeError::Refused {
+                service: SERVICE,
+                status: 200,
+                reason: one_line(reason, 300),
+            });
+        }
+        Ok(answer["data"].clone())
+    }
+
+    pub async fn ready(&self, node_id: &str) -> Result<(), IntakeError> {
+        self.graphql(READY, json!({"id": node_id})).await.map(drop)
+    }
+
+    /// Merges only while the head is still `head_sha`.
+    pub async fn merge(
+        &self,
+        node_id: &str,
+        head_sha: &str,
+        method: MergeMethod,
+    ) -> Result<(), IntakeError> {
+        let method = match method {
+            MergeMethod::Merge => "MERGE",
+            MergeMethod::Squash => "SQUASH",
+            MergeMethod::Rebase => "REBASE",
+        };
+        let variables = json!({"id": node_id, "sha": head_sha, "method": method});
+        self.graphql(MERGE, variables).await.map(drop)
+    }
+
+    /// The pull request of `branch` of `repo`: there, or in the repository it is a fork of. An
+    /// open one, else one made after `since`. A default branch has none.
+    pub async fn find(
+        &self,
+        repo: &str,
+        branch: &str,
+        since: DateTime<Utc>,
+    ) -> Result<Option<PullRef>, IntakeError> {
+        if !is_repo(repo) || branch.is_empty() {
+            return Ok(None);
+        }
+        let about = self.get(&format!("/repos/{repo}")).await?;
+        if about["default_branch"].as_str() == Some(branch) {
+            return Ok(None);
+        }
+        let owner = repo.split('/').next().unwrap_or_default();
+        let mut targets = vec![repo.to_string()];
+        if let Some(parent) = about["parent"]["full_name"].as_str() {
+            if is_repo(parent) {
+                targets.push(parent.to_string());
+            }
+        }
+        let mut older = None;
+        for target in targets {
+            let path = format!(
+                "/repos/{target}/pulls?head={owner}:{}&state=all&sort=created&direction=desc&per_page=10",
+                encoded(branch)
+            );
+            let list = self.get(&path).await?;
+            for pull in list.as_array().into_iter().flatten() {
+                let Some(number) = pull["number"].as_u64() else {
+                    continue;
+                };
+                let found = PullRef {
+                    repo: target.clone(),
+                    number,
+                };
+                if pull["state"] == "open" {
+                    return Ok(Some(found));
+                }
+                if older.is_none() && time(&pull["created_at"]).is_some_and(|at| at >= since) {
+                    older = Some(found);
+                }
+            }
+        }
+        Ok(older)
+    }
+
+    /// Reads it. `full` asks for the review conversations even when nothing seems changed.
+    pub async fn read(
+        &self,
+        pr: &PullRef,
+        seen: &mut Seen,
+        full: bool,
+    ) -> Result<PullRead, IntakeError> {
+        let PullRef { repo, number } = pr;
+        let (pull, pull_changed) = self
+            .get_seen(&format!("/repos/{repo}/pulls/{number}"), seen)
+            .await?;
+        let sha = pull["head"]["sha"]
+            .as_str()
+            .filter(|sha| sha.chars().all(|c| c.is_ascii_alphanumeric()))
+            .unwrap_or_default()
+            .to_string();
+        let mut notes = Vec::new();
+        let runs = self
+            .get_seen(
+                &format!("/repos/{repo}/commits/{sha}/check-runs?per_page=100"),
+                seen,
+            )
+            .await;
+        let runs = part(runs, "the checks", &mut notes)?;
+        let statuses = self
+            .get_seen(
+                &format!("/repos/{repo}/commits/{sha}/status?per_page=100"),
+                seen,
+            )
+            .await;
+        let statuses = part(statuses, "the commit statuses", &mut notes)?;
+        // Only its ETag matters: it says that a review comment is new or changed.
+        let comments = self
+            .get_seen(
+                &format!(
+                    "/repos/{repo}/pulls/{number}/comments?sort=updated&direction=desc&per_page=1"
+                ),
+                seen,
+            )
+            .await;
+        let comments_changed = matches!(comments, Ok((_, true)));
+        if full || pull_changed || comments_changed || seen.graph.is_none() {
+            let (owner, name) = repo.split_once('/').unwrap_or_default();
+            let variables = json!({"owner": owner, "name": name, "number": number});
+            match self.graphql(READ, variables).await {
+                Ok(data) => seen.graph = Some(data),
+                Err(error) if is_refused_login(&error) => return Err(error),
+                Err(error) => notes.push(format!("Could not read the review comments: {error}")),
+            }
+        }
+        let graph = seen.graph.clone().unwrap_or_default();
+        let repository = &graph["repository"];
+        let reviewed = &repository["pullRequest"];
+
+        let mut checks = checks(&runs, &statuses);
+        checks.sort_by(|a, b| (a.state, &a.name).cmp(&(b.state, &b.name)));
+        let threads = threads(&reviewed["reviewThreads"]["nodes"]);
+        let viewer = graph["viewer"]["login"].as_str().unwrap_or_default();
+        let mut review_marks: Vec<String> = reviewed["reviews"]["nodes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|r| r["state"] != "PENDING" && r["author"]["login"] != viewer)
+            .filter_map(|r| r["id"].as_str().map(str::to_string))
+            .collect();
+        review_marks.extend(
+            threads
+                .iter()
+                .filter(|t| t.comments.first().is_some_and(|c| c.author != viewer))
+                .map(|t| t.id.clone()),
+        );
+
+        let state = if pull["merged"] == true {
+            PullState::Merged
+        } else if pull["state"] == "closed" {
+            PullState::Closed
+        } else if pull["draft"] == true {
+            PullState::Draft
+        } else {
+            PullState::Open
+        };
+        let merge_state = (state == PullState::Open).then(|| {
+            let decision = reviewed["reviewDecision"].as_str();
+            let unreviewed = matches!(decision, Some("REVIEW_REQUIRED" | "CHANGES_REQUESTED"));
+            let held = checks
+                .iter()
+                .any(|c| matches!(c.state, CheckState::Failed | CheckState::Running));
+            match pull["mergeable_state"].as_str() {
+                Some("dirty") => MergeState::Conflicts,
+                Some("behind") => MergeState::Behind,
+                Some("blocked") if unreviewed => MergeState::ReviewMissing,
+                Some("blocked") => MergeState::Blocked,
+                Some("unstable") if held => MergeState::Blocked,
+                Some("clean" | "has_hooks" | "unstable") => MergeState::Ready,
+                _ => MergeState::Checking,
+            }
+        });
+        let head_repo = pull["head"]["repo"]["full_name"].as_str();
+        let base_repo = pull["base"]["repo"]["full_name"].as_str();
+        Ok(PullRead {
+            node_id: text(&pull["node_id"]),
+            review_marks,
+            pull: PullRequest {
+                url: pr.url(),
+                repo: repo.clone(),
+                number: *number,
+                title: text(&pull["title"]),
+                state,
+                branch: text(&pull["head"]["ref"]),
+                base_branch: text(&pull["base"]["ref"]),
+                head_sha: sha,
+                from_fork: head_repo != base_repo,
+                merge_state,
+                checks,
+                threads,
+                merge_methods: merge_methods(repository),
+                fetched_at: Utc::now(),
+                notes,
+            },
+        })
+    }
+
+    /// The part of the log of an Actions job around the error of its failed step.
+    pub async fn log(&self, repo: &str, job: u64) -> Result<JobLog, IntakeError> {
+        if !is_repo(repo) {
+            return Err(IntakeError::Invalid("not a repository".into()));
+        }
+        let about = self
+            .get(&format!("/repos/{repo}/actions/jobs/{job}"))
+            .await?;
+        let failed = about["steps"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["conclusion"] == "failure");
+        let mut request = self.authed(HttpRequest::get(format!(
+            "{API}/repos/{repo}/actions/jobs/{job}/logs"
+        )));
+        request.keep_tail = Some(LOG_BYTES);
+        let mut response = self.client.send(request).await?;
+        if (300..400).contains(&response.status) {
+            // A signed address of another host, which must not see the token.
+            let to = response
+                .header("location")
+                .filter(|to| to.starts_with("https://"))
+                .ok_or(IntakeError::BadResponse {
+                    service: SERVICE,
+                    message: "the log has no address".into(),
+                })?;
+            let mut there = HttpRequest::get(to);
+            there.keep_tail = Some(LOG_BYTES);
+            response = self.client.send(there).await?;
+        }
+        ok(&response)?;
+        let log = String::from_utf8_lossy(&response.body);
+        let (started, completed) = match failed {
+            Some(step) => (time(&step["started_at"]), time(&step["completed_at"])),
+            None => (None, None),
+        };
+        let (cut, truncated) = cut_log(&log, started, completed);
+        Ok(JobLog {
+            step: failed.and_then(|s| s["name"].as_str()).map(str::to_string),
+            text: cut,
+            truncated: truncated || response.body.len() >= LOG_BYTES,
+        })
+    }
+}
+
+fn ok(response: &HttpResponse) -> Result<(), IntakeError> {
+    match response.status {
+        200..=299 => Ok(()),
+        status => Err(IntakeError::Status {
+            service: SERVICE,
+            status,
+        }),
+    }
+}
+
+fn is_refused_login(error: &IntakeError) -> bool {
+    matches!(
+        error,
+        IntakeError::Status { status: 401, .. } | IntakeError::Refused { status: 401, .. }
+    )
+}
+
+/// A part that the token may not read, or that fails, leaves a note; the rest stands.
+fn part(
+    answer: Result<(Value, bool), IntakeError>,
+    what: &str,
+    notes: &mut Vec<String>,
+) -> Result<Value, IntakeError> {
+    match answer {
+        Ok((value, _)) => Ok(value),
+        Err(error) if is_refused_login(&error) => Err(error),
+        Err(error @ IntakeError::RateLimited { .. }) => Err(error),
+        Err(IntakeError::Status { status: 403, .. }) => {
+            notes.push(format!("The GitHub token may not read {what}."));
+            Ok(Value::Null)
+        }
+        Err(error) => {
+            notes.push(format!("Could not read {what}: {error}"));
+            Ok(Value::Null)
+        }
+    }
+}
+
+fn text(value: &Value) -> String {
+    value.as_str().unwrap_or_default().to_string()
+}
+
+fn time(value: &Value) -> Option<DateTime<Utc>> {
+    value.as_str()?.parse().ok()
+}
+
+fn one_line(text: &str, longest: usize) -> String {
+    let line: String = text
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .take(longest)
+        .collect();
+    line.trim().to_string()
+}
+
+/// A branch name as a query value.
+fn encoded(value: &str) -> String {
+    value
+        .bytes()
+        .map(|b| match b {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            _ => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+fn checks(runs: &Value, statuses: &Value) -> Vec<PullCheck> {
+    let mut out = Vec::new();
+    for run in runs["check_runs"].as_array().into_iter().flatten() {
+        let state = match (run["status"].as_str(), run["conclusion"].as_str()) {
+            (Some("in_progress"), _) => CheckState::Running,
+            (Some("completed"), Some("success")) => CheckState::Passed,
+            (Some("completed"), Some("neutral" | "skipped" | "stale")) => CheckState::Skipped,
+            (Some("completed"), _) => CheckState::Failed,
+            _ => CheckState::Queued,
+        };
+        // The job of an Actions check is named in its address; its id is the same as a rule.
+        let job = (run["app"]["slug"] == "github-actions").then(|| {
+            let address = run["details_url"].as_str().unwrap_or_default();
+            address
+                .split_once("/job/")
+                .and_then(|(_, job)| job.split(['?', '#', '/']).next()?.parse::<u64>().ok())
+                .or_else(|| run["id"].as_u64())
+        });
+        let job = job.flatten();
+        let said: Vec<&str> = ["title", "summary", "text"]
+            .iter()
+            .filter_map(|key| run["output"][*key].as_str())
+            .filter(|part| !part.trim().is_empty())
+            .collect();
+        let took = time(&run["completed_at"])
+            .zip(time(&run["started_at"]))
+            .and_then(|(end, start)| u64::try_from((end - start).num_seconds()).ok());
+        out.push(PullCheck {
+            id: match job {
+                Some(job) => format!("job:{job}"),
+                None => format!("run:{}", run["id"]),
+            },
+            name: text(&run["name"]),
+            state,
+            duration_seconds: took,
+            url: run["html_url"].as_str().map(str::to_string),
+            text: said.join("\n\n").chars().take(CHECK_TEXT_CHARS).collect(),
+            has_log: job.is_some(),
+        });
+    }
+    for status in statuses["statuses"].as_array().into_iter().flatten() {
+        let name = text(&status["context"]);
+        out.push(PullCheck {
+            id: format!("status:{name}"),
+            state: match status["state"].as_str() {
+                Some("success") => CheckState::Passed,
+                Some("pending") => CheckState::Running,
+                _ => CheckState::Failed,
+            },
+            duration_seconds: None,
+            url: status["target_url"].as_str().map(str::to_string),
+            text: text(&status["description"]),
+            has_log: false,
+            name,
+        });
+    }
+    out
+}
+
+/// The conversations that are not resolved, by file and line.
+fn threads(nodes: &Value) -> Vec<ReviewThread> {
+    let mut out: Vec<ReviewThread> = nodes
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|t| t["isResolved"] == false)
+        .map(|thread| {
+            let comments = thread["comments"]["nodes"].as_array();
+            ReviewThread {
+                id: text(&thread["id"]),
+                path: text(&thread["path"]),
+                line: thread["line"]
+                    .as_u64()
+                    .or_else(|| thread["originalLine"].as_u64())
+                    .and_then(|line| u32::try_from(line).ok()),
+                outdated: thread["isOutdated"] == true,
+                url: comments
+                    .and_then(|c| c.first())
+                    .and_then(|c| c["url"].as_str())
+                    .map(str::to_string),
+                comments: comments
+                    .into_iter()
+                    .flatten()
+                    .map(|c| ReviewComment {
+                        author: text(&c["author"]["login"]),
+                        body: text(&c["body"]),
+                        at: time(&c["createdAt"]),
+                    })
+                    .collect(),
+            }
+        })
+        .collect();
+    out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
+    out
+}
+
+/// What the repository allows, the one that GitHub would offer the owner first.
+fn merge_methods(repository: &Value) -> Vec<MergeMethod> {
+    let mut methods: Vec<(MergeMethod, &str)> = [
+        (MergeMethod::Merge, "mergeCommitAllowed", "MERGE"),
+        (MergeMethod::Squash, "squashMergeAllowed", "SQUASH"),
+        (MergeMethod::Rebase, "rebaseMergeAllowed", "REBASE"),
+    ]
+    .into_iter()
+    .filter(|(_, allowed, _)| repository[*allowed] == true)
+    .map(|(method, _, name)| (method, name))
+    .collect();
+    methods.sort_by_key(|(_, name)| repository["viewerDefaultMergeMethod"] != *name);
+    methods.into_iter().map(|(method, _)| method).collect()
+}
+
+/// A line of an Actions log: its time, and the words without it and without colours.
+fn log_line(line: &str) -> (Option<DateTime<Utc>>, String) {
+    let line = line.trim_end_matches('\r').trim_start_matches('\u{feff}');
+    let stamped = line
+        .split_once(' ')
+        .and_then(|(first, rest)| Some((first.parse::<DateTime<Utc>>().ok()?, rest)));
+    let (at, rest) = match stamped {
+        Some((at, rest)) => (Some(at), rest),
+        None => (None, line),
+    };
+    let mut out = String::new();
+    let mut chars = rest.chars();
+    let mut length = 0;
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            // `ESC [ ... letter`.
+            for c in chars.by_ref() {
+                if c.is_ascii_alphabetic() {
+                    break;
+                }
+            }
+            continue;
+        }
+        if length == LINE_CHARS {
+            out.push('…');
+            break;
+        }
+        if !c.is_control() || c == '\t' {
+            out.push(c);
+            length += 1;
+        }
+    }
+    (at, out)
+}
+
+/// At most 200 lines of the step that ran between `started` and `completed`, around its last
+/// error. Says whether something was left out.
+pub fn cut_log(
+    log: &str,
+    started: Option<DateTime<Utc>>,
+    completed: Option<DateTime<Utc>>,
+) -> (String, bool) {
+    // GitHub gives the times of a step in whole seconds.
+    let end = completed.map(|at| at + chrono::Duration::seconds(1));
+    let inside = |at: DateTime<Utc>| {
+        started.is_none_or(|start| at >= start) && end.is_none_or(|end| at < end)
+    };
+    let all: Vec<&str> = log.lines().collect();
+    let mut within = false;
+    let mut chosen: Vec<&str> = all
+        .iter()
+        .copied()
+        .filter(|line| {
+            let stamp = line
+                .split(' ')
+                .next()
+                .and_then(|first| first.trim_start_matches('\u{feff}').parse().ok());
+            // A line without a time belongs to the one before it.
+            within = stamp.map_or(within, inside);
+            within || started.is_none()
+        })
+        .collect();
+    if chosen.is_empty() {
+        chosen = all.clone();
+    }
+    let error = chosen.iter().rposition(|l| l.contains("##[error]"));
+    let stop = error.map_or(chosen.len(), |at| (at + 10).min(chosen.len()));
+    let from = stop.saturating_sub(LOG_LINES);
+    let mut lines: Vec<String> = chosen[from..stop]
+        .iter()
+        .map(|line| log_line(line).1.replace("##[error]", ""))
+        .filter(|line| line != "##[endgroup]")
+        .collect();
+    let mut size: usize = lines.iter().map(|l| l.len() + 1).sum();
+    let mut first = 0;
+    while size > LOG_TEXT_BYTES && first + 1 < lines.len() {
+        size -= lines[first].len() + 1;
+        first += 1;
+    }
+    lines.drain(..first);
+    let truncated = lines.len() < all.len();
+    (lines.join("\n"), truncated)
+}

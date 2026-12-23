@@ -99,6 +99,17 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `updates.check` | none | `UpdateStatus`, after looking for a new release now |
 | `updates.install` | `{version, stop_agents?: bool}` (default false) | `UpdateStatus`, at once; the rest arrives as `update_changed` events (see "Updates") |
 | `workspace.suggest` | `{source_item_id?, text?, agent?}` (one of the first two) | `WorkspaceSuggestion` (see "Suggested repository"); -32001 for an unknown item |
+| `pulls.get` | `{id, refresh?}` (`id`: the session) | `PullView` (see "Pull requests") |
+| `pulls.set_url` | `{id, url?}` (null or empty: forget) | `PullView`; -32602 if not the address of a GitHub pull request |
+| `pulls.log` | `{id, check_id}` | `CheckLog`; -32001 for an unknown check, -32602 for one without a log, -32011 if the token may not read it |
+| `pulls.send` | `{id, checks?: string[], threads?: string[], all?: bool}` | `PullSend`; -32005 while the agent asks something |
+| `pulls.ready` | `{id}` | `PullView`; -32005 if it is not a draft or the request is already on its way |
+| `pulls.merge` | `{id, method, head_sha}` | `PullView`; -32005 if the commit is another now, it cannot be merged, or the request was already sent |
+| `search.query` | `{words, project?, agent?, host?, since?, until?, in_output?, offset?, limit?}` | `SearchResults` (see "Search old work") |
+| `search.conversation` | `{key, words?, in_output?, around?, from?, count?}` | `ConversationView`; -32001 for an unknown key |
+| `search.continue` | `{key, folder?}` | `Session`; -32005 if the original or the folder is gone (give `folder`) |
+| `search.status` | none | `SearchStatus`, with `projects` |
+| `search.rebuild` | none | `SearchStatus`: the index is deleted and built again |
 
 New in this revision, all additive: `Session.failure_reason` (string or null, set when `state` is `failed`); `TokenUsage.unpriced_models` (models seen in the transcripts with no price; their cost counts as 0, so the total is a lower bound); `connectors.*`. Clients must ignore unknown fields and default these when absent.
 
@@ -114,7 +125,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -124,6 +135,11 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `credential_unavailable` | A stored credential could not be read or used; the session goes on without it (see "Credentials") | The name of the credential, never its value; why |
 | `update_available` | A new version was found | |
 | `connector_refused` | Jira, GitHub or Slack no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem` |
+
+| `pull_request_checks` | Checks of a pull request failed; once for each commit | The session's name and "checks failed"; which failed |
+| `pull_request_review` | A review comment that is not resolved arrived; once for each commit | The session's name and "a review arrived"; the title of the pull request |
+| `pull_request_ready` | It is ready to merge; once for each commit | The session's name and "ready to merge"; the title of the pull request |
+| `pull_request_merged` | It was merged | The session's name and "merged"; the title of the pull request |
 
 Clients ignore a kind they do not know.
 
@@ -221,6 +237,56 @@ On your own pull request there is no `approve` and no `request_changes`. `inbox.
 ## Starting several agents
 
 `sessions.create` may be called any number of times at once. Core makes the worktrees of one repository on one computer one after the other; each session fails on its own, with its `failure_reason`, and the others go on.
+
+## Pull requests
+
+A Core with `pulls` in its `capabilities` follows the pull request of each agent. It learns it from `Session.pr_url`, which is set by "Finish" with a draft pull request, by `pulls.set_url`, or by Core itself, which looks for a pull request of the pushed branch of the agent's worktree. Core asks GitHub with the saved token, also for an agent on another computer. Nothing is followed without a GitHub connection.
+
+```
+PullView    {session_id, pull?: PullRequest, problem?}
+PullRequest {url, repo, number, title, state, branch, base_branch, head_sha, from_fork,
+             merge_state?, checks: PullCheck[], threads: ReviewThread[], merge_methods,
+             fetched_at, notes?}
+PullCheck   {id, name, state, duration_seconds?, url?, text?, has_log}
+ReviewThread {id, path, line?, outdated, url?, comments: {author, body, at?}[]}
+CheckLog    {check_id, step?, text, truncated}
+PullSend    {text, type: Step[], continued}
+```
+
+- `state`: `draft`, `open`, `merged`, `closed`. `merge_state` (open only): `ready`, `conflicts`, `behind`, `review_missing`, `blocked`, `checking`.
+- A check's `state`: `failed`, `running`, `queued`, `passed`, `skipped`. Checks come in that order. `text` is markdown.
+- `threads` holds only conversations that are not resolved, by file and line.
+- `merge_methods` (`merge`, `squash`, `rebase`) is what the repository allows; offer the first.
+- While a panel is open, call `pulls.get` every 30 s: that keeps Core asking GitHub every 30 s, as it also does while checks run. Otherwise it asks every 5 minutes, and stops when the pull request is merged or closed. `refresh: true` asks now. `pull_request_changed` follows every change.
+- `pulls.log` gives the lines around the error of the failed step, at most 200.
+- `pulls.send` writes the message for the agent: what failed, file, line, the part of the log. Type `type` into the agent's terminal as for `sessions.answer`. An agent that had ended is continued with the message instead: `type` is then empty and `continued` true.
+- `pulls.ready` and `pulls.merge` are sent to GitHub once. When no answer arrives, `problem` says so; look at the pull request before trying again. Confirm a merge with what is merged into what (`branch`, `base_branch`, `repo`), and send back the `head_sha` shown. After `merged`, offer "Finish agent".
+
+## Search old work
+
+A Core with `search` in its `capabilities` keeps an index of the Claude Code and Codex conversations on its computer, also of those started outside Switchyard. It only reads their files. The index is in the data folder, for the owner only, and is filled in the background.
+
+```
+SearchResults {hits: SearchHit[], more, not_searched?: string[], status: SearchStatus}
+SearchHit     {key, agent, host, title, project, folder, at, message, lines: TextSpan[][],
+               gone, folder_exists, session_id?}
+TextSpan      {text, mark?}
+SearchStatus  {indexing, files_done, files_total, bytes_done, bytes_total, conversations,
+               index_bytes, projects?}
+ConversationView {key, agent, title, project, folder, gone, folder_exists, session_id?,
+               matches: number[], messages: {n, kind, at?, text: TextSpan[], cut}[], earlier, later}
+```
+
+- All words must occur in the conversation. A word also matches as the start of a longer one; a Hebrew word also matches behind its prefixes (ו, ה, ב, ל, מ, ש, כ). Vowel points are ignored.
+- Searched is what the owner wrote and what the agent answered; with `in_output` also commands and their output.
+- The index keeps of a message at most 64 KB, of a command or an output 16 KB (`cut`). A line of a file over 8 MB is passed over, and so is what a subagent wrote in its own file.
+- The first look starts some seconds after Core, or at the first `search.query`; after that, one a minute and one after each search.
+- Conversations with all words in one message come first, then the newest.
+- `gone`: the tool has deleted the original; show "The original is gone", offer no "Continue".
+- Offer "Open agent" when `session_id` is set, else "Continue from here" (`search.continue`, which answers with the new session). When `folder_exists` is false, say so and ask for another folder.
+- `message` of a hit is `around` for `search.conversation`; `matches` are the messages to jump between; `kind` is `owner`, `agent`, `command` or `output`.
+- `search_index_changed` arrives while the index is filled. "Delete the index" in Settings is `search.rebuild`.
+- Only this computer is searched; `not_searched` names the others.
 
 ## Suggested repository
 

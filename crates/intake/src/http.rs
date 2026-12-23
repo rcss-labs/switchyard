@@ -21,6 +21,8 @@ pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
+    /// Keep only this many bytes from the end of the answer, for a log of any size.
+    pub keep_tail: Option<usize>,
 }
 
 impl HttpRequest {
@@ -30,6 +32,7 @@ impl HttpRequest {
             url: url.into(),
             headers: Vec::new(),
             body: None,
+            keep_tail: None,
         }
     }
 
@@ -43,6 +46,7 @@ impl HttpRequest {
             url: url.into(),
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: Some(body.to_string().into_bytes()),
+            keep_tail: None,
         }
     }
 
@@ -191,17 +195,32 @@ impl HttpClient for ReqwestClient {
             .iter()
             .filter_map(|(n, v)| Some((n.to_string(), v.to_str().ok()?.to_string())))
             .collect();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|e| IntakeError::Transport(e.without_url().to_string()))?
-            .to_vec();
+        let body = read_body(response, request.keep_tail).await?;
         Ok(HttpResponse {
             status,
             headers,
             body,
         })
     }
+}
+
+async fn read_body(
+    mut response: reqwest::Response,
+    keep_tail: Option<usize>,
+) -> Result<Vec<u8>, IntakeError> {
+    let failed = |e: reqwest::Error| IntakeError::Transport(e.without_url().to_string());
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        body.extend_from_slice(&chunk);
+        // Twice the size before it is cut, so that the bytes are not moved for every chunk.
+        if let Some(keep) = keep_tail.filter(|keep| body.len() > keep.saturating_mul(2)) {
+            body.drain(..body.len() - keep);
+        }
+    }
+    if let Some(keep) = keep_tail.filter(|keep| body.len() > *keep) {
+        body.drain(..body.len() - keep);
+    }
+    Ok(body)
 }
 
 #[derive(Debug, Clone)]
@@ -252,7 +271,8 @@ async fn send(
     let mut attempt = 0;
     loop {
         let response = client.send(request.clone()).await?;
-        if (200..300).contains(&response.status) {
+        // 304 answers only a request that says what it has already.
+        if (200..300).contains(&response.status) || response.status == 304 {
             return Ok(response);
         }
         let repeatable = match write {

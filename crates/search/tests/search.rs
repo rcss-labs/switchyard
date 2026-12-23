@@ -1,0 +1,329 @@
+//! The index over invented conversation files.
+
+use serde_json::{json, Value};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use switchyard_proto::{AgentKind, MessageKind, SearchConversation, SearchQuery};
+use switchyard_search::{Index, Roots};
+
+struct Home {
+    dir: tempfile::TempDir,
+    index: Index,
+}
+
+impl Home {
+    fn new() -> Home {
+        let dir = tempfile::tempdir().unwrap();
+        let index = Index::open(&dir.path().join("search.db")).unwrap();
+        Home { dir, index }
+    }
+
+    fn roots(&self) -> Roots {
+        Roots {
+            claude: vec![self.dir.path().join("claude/projects")],
+            codex: vec![self.dir.path().join("codex/sessions")],
+        }
+    }
+
+    fn claude(&self, id: &str) -> PathBuf {
+        let dir = self.dir.path().join("claude/projects/-work-shop");
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join(format!("{id}.jsonl"))
+    }
+
+    fn update(&self) {
+        self.index.update(&self.roots(), &mut |_| true).unwrap();
+    }
+
+    fn keys(&self, words: &str) -> Vec<String> {
+        self.ask(SearchQuery {
+            words: words.into(),
+            ..SearchQuery::default()
+        })
+    }
+
+    fn ask(&self, query: SearchQuery) -> Vec<String> {
+        let found = self.index.search(&query).unwrap();
+        found.hits.into_iter().map(|h| h.key).collect()
+    }
+}
+
+fn append(path: &Path, lines: &[Value]) {
+    let mut file = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .unwrap();
+    for line in lines {
+        writeln!(file, "{line}").unwrap();
+    }
+}
+
+fn owner(text: &str, at: &str) -> Value {
+    json!({"type": "user", "cwd": "/work/shop", "timestamp": at,
+           "message": {"role": "user", "content": text}})
+}
+
+fn agent(text: &str, at: &str) -> Value {
+    json!({"type": "assistant", "cwd": "/work/shop", "timestamp": at,
+           "message": {"role": "assistant", "content": [
+               {"type": "thinking", "thinking": "secretthought"},
+               {"type": "text", "text": text},
+               {"type": "tool_use", "name": "Bash", "input": {"command": "make invoices"}}]}})
+}
+
+fn result(text: &str) -> Value {
+    json!({"type": "user", "timestamp": "2026-12-01T10:00:02Z", "message": {"role": "user",
+           "content": [{"type": "tool_result", "content": text}]}})
+}
+
+const A: &str = "aaaaaaaa-0000-0000-0000-000000000001";
+const B: &str = "bbbbbbbb-0000-0000-0000-000000000002";
+
+fn two() -> Home {
+    let home = Home::new();
+    append(
+        &home.claude(A),
+        &[
+            owner(
+                "Please fix the invoice export\n<system-reminder>injectedword</system-reminder>",
+                "2026-12-01T10:00:00Z",
+            ),
+            agent(
+                "The export now handles empty rows.\nDone and tested.",
+                "2026-12-01T10:00:01Z",
+            ),
+            result("error: stacktraceword at line 3"),
+            json!({"type": "ai-title", "aiTitle": "Invoice export fix", "sessionId": A}),
+        ],
+    );
+    let codex = home.dir.path().join("codex/sessions/2026/12/02");
+    std::fs::create_dir_all(&codex).unwrap();
+    append(
+        &codex.join(format!("rollout-2026-12-02-{B}.jsonl")),
+        &[
+            json!({"type": "session_meta", "timestamp": "2026-12-02T09:00:00Z",
+                   "payload": {"id": B, "cwd": "/work/billing"}}),
+            json!({"type": "event_msg", "timestamp": "2026-12-02T09:00:01Z",
+                   "payload": {"type": "user_message", "message": "why is the export slow"}}),
+            json!({"type": "event_msg", "timestamp": "2026-12-02T09:00:02Z",
+                   "payload": {"type": "agent_message", "message": "Every invoice was read twice."}}),
+        ],
+    );
+    home.update();
+    home
+}
+
+#[test]
+fn all_words_must_occur_and_the_newest_of_equal_matches_is_first() {
+    let home = two();
+    let claude = format!("claude:{A}");
+    let codex = format!("codex:{B}");
+    assert_eq!(home.keys("export"), vec![codex.clone(), claude.clone()]);
+    assert_eq!(home.keys("export twice"), vec![codex.clone()]);
+    // Both words in one message come before words that are spread out.
+    assert_eq!(
+        home.keys("invoice export"),
+        vec![claude.clone(), codex.clone()]
+    );
+    assert_eq!(home.keys("export nowhere"), Vec::<String>::new());
+    assert_eq!(home.keys("INVOI"), vec![codex.clone(), claude.clone()]);
+    assert_eq!(home.keys("  \"'* "), Vec::<String>::new());
+
+    let only = |agent| SearchQuery {
+        words: "export".into(),
+        agent: Some(agent),
+        ..SearchQuery::default()
+    };
+    assert_eq!(home.ask(only(AgentKind::Codex)), vec![codex.clone()]);
+    let project = SearchQuery {
+        words: "export".into(),
+        project: Some("shop".into()),
+        ..SearchQuery::default()
+    };
+    assert_eq!(home.ask(project), vec![claude.clone()]);
+    let since = SearchQuery {
+        words: "export".into(),
+        since: Some("2026-12-02T00:00:00Z".parse().unwrap()),
+        ..SearchQuery::default()
+    };
+    assert_eq!(home.ask(since), vec![codex]);
+}
+
+#[test]
+fn a_hit_has_its_title_folder_and_two_marked_lines() {
+    let home = two();
+    let found = home
+        .index
+        .search(&SearchQuery {
+            words: "empty".into(),
+            ..SearchQuery::default()
+        })
+        .unwrap();
+    let hit = &found.hits[0];
+    assert_eq!(hit.title, "Invoice export fix");
+    assert_eq!(
+        (hit.project.as_str(), hit.folder.as_str()),
+        ("shop", "/work/shop")
+    );
+    assert_eq!(hit.lines.len(), 2);
+    let marked: Vec<&str> = hit.lines[0]
+        .iter()
+        .filter(|s| s.mark)
+        .map(|s| s.text.as_str())
+        .collect();
+    assert_eq!(marked, vec!["empty"]);
+}
+
+#[test]
+fn commands_output_thoughts_and_injected_text_are_not_searched_unless_asked() {
+    let home = two();
+    for word in ["stacktraceword", "make", "secretthought", "injectedword"] {
+        assert!(home.keys(word).is_empty(), "{word}");
+    }
+    let asked = |words: &str| SearchQuery {
+        words: words.into(),
+        in_output: true,
+        ..SearchQuery::default()
+    };
+    assert_eq!(home.ask(asked("stacktraceword")).len(), 1);
+    assert_eq!(home.ask(asked("make")).len(), 1);
+    assert!(home.ask(asked("secretthought")).is_empty());
+}
+
+#[test]
+fn hebrew_is_found_behind_prefixes_and_without_vowel_points() {
+    let home = Home::new();
+    append(
+        &home.claude(A),
+        &[owner(
+            "תקן את החשבונית שבמערכת, שָׁלוֹם",
+            "2026-12-01T10:00:00Z",
+        )],
+    );
+    home.update();
+    for word in ["חשבונית", "מערכת", "שלום", "את"] {
+        assert_eq!(home.keys(word).len(), 1, "{word}");
+    }
+    let found = home
+        .index
+        .search(&SearchQuery {
+            words: "שלום".into(),
+            ..SearchQuery::default()
+        })
+        .unwrap();
+    assert!(found.hits[0].lines[0].iter().any(|s| s.mark));
+}
+
+#[test]
+fn only_what_was_added_is_read_and_a_half_written_line_waits() {
+    let home = two();
+    let path = home.claude(A);
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&path)
+        .unwrap();
+    let line = owner("now the pagination", "2026-12-03T10:00:00Z").to_string();
+    let (head, tail) = line.split_at(line.len() / 2);
+    write!(file, "{head}").unwrap();
+    home.update();
+    assert!(home.keys("pagination").is_empty());
+    writeln!(file, "{tail}").unwrap();
+    home.update();
+    assert_eq!(home.keys("pagination"), vec![format!("claude:{A}")]);
+    // Read once: a second look does not add it again.
+    home.update();
+    let view = home
+        .index
+        .conversation(&SearchConversation {
+            key: format!("claude:{A}"),
+            words: "pagination".into(),
+            ..SearchConversation::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.matches.len(), 1);
+}
+
+#[test]
+fn a_line_of_20_mb_is_passed_over_and_what_follows_is_read() {
+    let home = Home::new();
+    let path = home.claude(A);
+    append(&path, &[owner("before", "2026-12-01T10:00:00Z")]);
+    append(&path, &[result(&"x ".repeat(10 * 1024 * 1024))]);
+    append(&path, &[owner("after", "2026-12-01T10:00:05Z")]);
+    home.update();
+    assert_eq!(home.keys("before after").len(), 1);
+}
+
+#[test]
+fn a_deleted_original_stays_findable_and_is_marked_gone() {
+    let home = two();
+    std::fs::remove_file(home.claude(A)).unwrap();
+    home.update();
+    let found = home
+        .index
+        .search(&SearchQuery {
+            words: "empty".into(),
+            ..SearchQuery::default()
+        })
+        .unwrap();
+    assert!(found.hits[0].gone);
+    home.index.clear().unwrap();
+    assert!(home.keys("empty").is_empty());
+    home.update();
+    assert_eq!(home.keys("slow").len(), 1);
+}
+
+#[test]
+fn a_file_that_was_written_anew_is_indexed_again() {
+    let home = two();
+    std::fs::write(
+        home.claude(A),
+        format!(
+            "{}\n",
+            owner("something else entirely", "2026-12-04T10:00:00Z")
+        ),
+    )
+    .unwrap();
+    home.update();
+    assert!(home.keys("empty").is_empty());
+    assert_eq!(home.keys("entirely").len(), 1);
+}
+
+#[test]
+fn a_conversation_is_read_in_pages_around_a_match() {
+    let home = Home::new();
+    let lines: Vec<Value> = (0..200)
+        .map(|n| owner(&format!("message number {n}"), "2026-12-01T10:00:00Z"))
+        .collect();
+    append(&home.claude(A), &lines);
+    append(&home.claude(A), &[result("hidden output")]);
+    home.update();
+    let view = home
+        .index
+        .conversation(&SearchConversation {
+            key: format!("claude:{A}"),
+            words: "150".into(),
+            around: Some(150),
+            count: Some(20),
+            ..SearchConversation::default()
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(view.matches, vec![150]);
+    assert_eq!(view.messages.len(), 20);
+    assert!(view.earlier && view.later);
+    assert!(view.messages.iter().any(|m| m.n == 150));
+    assert!(view.messages.iter().all(|m| m.kind == MessageKind::Owner));
+}
+
+#[test]
+fn the_index_is_for_the_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    let home = two();
+    for name in ["search.db", "search.db-wal"] {
+        let meta = std::fs::metadata(home.dir.path().join(name)).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600, "{name}");
+    }
+}

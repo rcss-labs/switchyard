@@ -15,9 +15,11 @@ mod oldtmux;
 mod procs;
 mod programs;
 mod projects;
+mod pulls;
 mod questions;
 mod remove;
 pub(crate) mod runs;
+mod search;
 mod sessions;
 mod suggest;
 mod templates;
@@ -142,6 +144,10 @@ pub struct Engine {
     suggest: suggest::Suggester,
     /// The summaries of marked Slack conversations.
     digests: digest::Digests,
+    /// What is known of the agents' pull requests.
+    pulls: pulls::Pulls,
+    /// The index of old conversations.
+    search: search::Searcher,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -162,6 +168,8 @@ impl Engine {
         let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
         let digests = digest::Digests::new(cfg.data_dir.join("digest"));
         let connectors = connectors::Connectors::load(&cfg.data_dir);
+        let pulls = pulls::Pulls::load(&cfg.data_dir);
+        let search = search::Searcher::new(&cfg.data_dir);
         let project_colors = projects::ProjectColors::load(&cfg.data_dir);
         let templates = templates::Templates::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
@@ -169,6 +177,8 @@ impl Engine {
             machine,
             suggest,
             digests,
+            pulls,
+            search,
             workers: Arc::default(),
             cfg,
             store,
@@ -260,6 +270,8 @@ impl Engine {
         tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
+        tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
+        tasks.push(tokio::spawn(search::index_loop(self.clone())));
         // A summary that the last stop cut off.
         self.summarize_waiting();
         Ok(())
@@ -377,7 +389,13 @@ impl Engine {
 #[async_trait]
 impl Api for Engine {
     fn capabilities(&self) -> Vec<String> {
-        vec![switchyard_proto::CAPABILITY_DIRECT_TERMINAL.to_string()]
+        [
+            switchyard_proto::CAPABILITY_DIRECT_TERMINAL,
+            switchyard_proto::CAPABILITY_PULLS,
+            switchyard_proto::CAPABILITY_SEARCH,
+        ]
+        .map(str::to_string)
+        .to_vec()
     }
 
     async fn connection_call(&self, conn: &crate::dispatch::Conn, call: Call) -> ApiResult {
@@ -512,6 +530,17 @@ impl Api for Engine {
                 to_value(&self.update_status())
             }
             Call::WorkspaceSuggest(p) => self.workspace_suggest(p).await,
+            Call::PullsGet(p) => self.pulls_get(p).await,
+            Call::PullsSetUrl(p) => self.pulls_set_url(p).await,
+            Call::PullsLog(p) => self.pulls_log(p).await,
+            Call::PullsSend(p) => self.pulls_send(p).await,
+            Call::PullsReady(p) => self.pulls_ready(&p.id).await,
+            Call::PullsMerge(p) => self.pulls_merge(p).await,
+            Call::SearchQuery(p) => self.search_query(p).await,
+            Call::SearchConversation(p) => self.search_conversation(p).await,
+            Call::SearchContinue(p) => self.search_continue(p).await,
+            Call::SearchStatus => self.search_status().await,
+            Call::SearchRebuild => self.search_rebuild().await,
             Call::UpdatesInstall(p) => self.arc().install_update(&p.version, p.stop_agents),
             Call::SystemPing | Call::EventsSubscribe => Err(internal("handled by the dispatcher")),
         }
@@ -528,6 +557,7 @@ impl Api for Engine {
     async fn shutdown(&self) {
         self.suggest.stop();
         self.digests.stop();
+        self.search.stop();
         self.stop_background();
     }
 }
