@@ -31,6 +31,7 @@ struct RootView: View {
         .overlay { JumpOverlay() }
         .background(WindowFrameAutosave())
         .sheet(isPresented: $store.showNewAgent) { NewAgentSheet() }
+        .sheet(item: Binding(get: { store.teach.shown.map(ShownProject.init) }, set: { store.teach.shown = $0?.id })) { TeachSheet(project: $0.id) }
         .sheet(item: Binding(get: { store.templates.proposal }, set: { store.templates.proposal = $0 })) { SaveTemplateSheet(template: $0) }
         .overlay(alignment: .bottomTrailing) { ToastView() }
         .confirmation(isPresented: Binding(get: { store.toolFiles.confirmingLeave }, set: { _ in }),
@@ -115,6 +116,8 @@ struct ToastView: View {
         }
     }
 }
+
+private struct ShownProject: Identifiable { let id: String }
 
 struct DetailView: View {
     @Environment(AppStore.self) private var store
@@ -358,6 +361,11 @@ private struct GroupHeader: View {
                 .foregroundStyle(waiting ? (onlyFinished ? Brand.tealText : Brand.orangeText) : .secondary)
                 .lineLimit(1).truncationMode(.middle)
             Spacer()
+            // What waits to be told to the agents of this project.
+            if case .project(let path) = section.kind, store.teach.count(path) > 0 {
+                Button { Task { await store.teach.open(path) } } label: { Label("\(store.teach.count(path))", systemImage: "lightbulb").font(.caption2) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("What agents should know")
+            }
             CountBadge(count: section.agents.count, highlighted: waiting, tint: onlyFinished ? Brand.teal : Brand.signalOrange)
         }
         .padding(.top, 6)
@@ -369,6 +377,7 @@ private struct GroupHeader: View {
                 Button("Remove all finished") { store.requestRemoval(of: store.finishedAgentIDs) }
             }
             if case .project(let path) = section.kind, store.projectsSupported == true { ProjectColorMenu(path: path) }
+            if case .project(let path) = section.kind, store.teachProjects.contains(path) { TeachMenuButton(project: path) }
         }
     }
 
@@ -405,6 +414,7 @@ private struct AgentRow: View {
                 Button(session.pinned ? "Unpin" : "Pin") { Task { await store.setPinned(session.id, !session.pinned) } }
                 Menu("Project Colour") { ProjectColorMenu(path: session.projectPath) }
             }
+            if let path = session.repoPath, store.teachProjects.contains(path) { TeachMenuButton(project: path) }
             if store.templates.supported == true {
                 Button("Save as template…") { Task { store.templates.proposal = await store.templates.fromSession(session.id) } }
             }

@@ -132,6 +132,11 @@ private struct GeneralPane: View {
                     Text("Sends the text of a ticket you open, with its comments, to Claude Code or Codex through your own login.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
+                if draft.teachSuggestions != nil {
+                    Toggle("Look each week for what agents should know", isOn: Binding(get: { draft.teachSuggestions ?? true }, set: { draft.teachSuggestions = $0 }))
+                    Text("For projects with an agent in the last 7 days. Off: only when you press Look again.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
         } right: {
             UpdateSettingsSection(draft: $draft)

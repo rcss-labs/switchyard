@@ -219,6 +219,7 @@ public final class AppStore {
     /// Core has `progress`.
     public internal(set) var progressSupported = false
     public let ticketChecks = TicketChecks()
+    public let teach = TeachModel()
     /// Read one by one, never observed as a whole: see `AgentProgress`.
     @ObservationIgnored private var progressByAgent: [String: AgentProgress] = [:]
     private(set) var agentsWithList: Set<String> = []
@@ -341,6 +342,7 @@ public final class AppStore {
         search.supported = caps.contains(Capabilities.search)
         progressSupported = caps.contains(Capabilities.progress)
         ticketChecks.supported = caps.contains(Capabilities.ticketCheck)
+        teach.supported = caps.contains(Capabilities.teach)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -473,6 +475,7 @@ public final class AppStore {
         itemActions.store = self
         templates.store = self
         ticketChecks.store = self
+        teach.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -596,6 +599,7 @@ public final class AppStore {
         }
         if itemActions.hasTypedText { out.append("A comment you typed is not sent.") }
         if !ticketChecks.typed.isEmpty { out.append("A question for a ticket is not sent.") }
+        if teach.hasTypedLines { out.append("A line for your agents is not added.") }
         return out
     }
 
@@ -673,6 +677,7 @@ public final class AppStore {
         await reloadProjects()
         await templates.reload()
         ticketChecks.reset()
+        teach.reload()
         await reloadConnectors()
         await reloadUpdates()
         await probeRemoveSupport()
@@ -962,6 +967,7 @@ public final class AppStore {
         case .searchIndexChanged(let status): searchIndexChanged(status)
         case .templatesChanged: Task { await templates.reload() }
         case .ticketCheckChanged(let check): ticketChecks.take(check)
+        case .teachChanged(let project, let open): teach.changed(project, open: open)
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }

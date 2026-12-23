@@ -65,6 +65,11 @@ public final class FakeCoreState: @unchecked Sendable {
     /// `inbox.ready`, offered when set; `checks` is what it answers.
     public var readyEnabled = false
     public var checks: [String: TicketCheck] = [:]
+    /// `teach.*`, offered when set.
+    public var teachEnabled = false
+    public var teach: [String: TeachList] = [:]
+    /// The line of every `teach.add`.
+    public private(set) var teachAdds: [String] = []
     /// `search.*`, offered when its `enabled` is set.
     public let search = FakeSearch()
     /// false: pins and project colours answer "method not found", as an older Core does.
@@ -333,6 +338,7 @@ public final class FakeCoreState: @unchecked Sendable {
             var capabilities: [JSONValue] = lock.withLock { directTerminalEnabled } ? [.string(Capabilities.directTerminal)] : []
             if pulls.enabled { capabilities.append(.string(Capabilities.pulls)) }
             if search.enabled { capabilities.append(.string(Capabilities.search)) }
+            if teachEnabled { capabilities.append(.string(Capabilities.teach)) }
             if readyEnabled { capabilities.append(.string(Capabilities.ticketCheck)) }
             if progressEnabled { capabilities.append(.string(Capabilities.progress)) }
             return capabilities.isEmpty ? ["version": "0.1.0-fake"] : ["version": "0.1.0-fake", "capabilities": .array(capabilities)]
@@ -369,6 +375,27 @@ public final class FakeCoreState: @unchecked Sendable {
                 emit?(.projectsChanged)
             }
             return try enc(lock.withLock { projectColors.map { Project(path: $0.key, color: $0.value) } })
+        case "teach.list", "teach.look", "teach.add", "teach.refuse":
+            guard teachEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
+            let project = try str("project")
+            var view = lock.withLock { teach[project] ?? TeachList(project: project) }
+            if method == "teach.look" { view.state = .looking; return try enc(view) }
+            if method != "teach.list" {
+                let id = try str("id")
+                guard let i = view.entries.firstIndex(where: { $0.id == id }) else { throw RPCFailure(CoreError.notFoundCode, "no such entry") }
+                if method == "teach.add" {
+                    view.entries[i].line = params["line"]?.stringValue ?? view.entries[i].line
+                    view.entries[i].state = .branch
+                    view.entries[i].branch = "switchyard/agents-know"
+                    let line = view.entries[i].line
+                    lock.withLock { teachAdds.append(line) }
+                } else {
+                    view.entries[i].state = params["undo"] == .bool(true) ? .open : .refused
+                }
+                lock.withLock { teach[project] = view }
+                emit?(.teachChanged(project: project, open: view.entries.filter { $0.state == .open }.count))
+            }
+            return try enc(view)
         case "inbox.ready":
             guard readyEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
             let id = try str("id")
