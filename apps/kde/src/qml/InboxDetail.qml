@@ -213,11 +213,12 @@ ColumnLayout {
                         }
                     }
                     QQC2.Button {
+                        objectName: "inboxDismiss"
                         visible: !detail.item.dismissed
                         height: send.implicitHeight
                         text: "Dismiss"
                         icon.name: "dialog-close"
-                        onClicked: app.call("inbox.dismiss", { id: detail.item.id }, function(ok, r, m) { if (!ok) detail.failed(m) })
+                        onClicked: { app.putAway([detail.item.id]); app.call("inbox.dismiss", { id: detail.item.id }, function(ok, r, m) { if (!ok) detail.failed(m) }) }
                     }
                     QQC2.Button {
                         visible: detail.has && !detail.item.seen

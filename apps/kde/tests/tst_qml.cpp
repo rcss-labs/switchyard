@@ -32,6 +32,7 @@
 #include "app/themeapplier.h"
 #include "client/links.h"
 #include "testing/fakedaemon.h"
+#include "models/itemactions.h"
 
 using namespace sy;
 
@@ -4072,6 +4073,38 @@ private slots:
         QVERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
     }
 
+    void theJumpFieldOpenedAgainAtOnceKeepsTheKeyboard()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        auto *jump = s.window->quickWidget()->rootObject()->findChild<QObject *>("jumpField");
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        terminal->setFocus();
+        QTest::keyClick(terminal, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(jump->property("opened").toBool());
+        // Opened again the moment it closed, before the keyboard is back at the terminal.
+        QObject once;
+        bool again = false, taken = false;
+        connect(&s.controller, &AppController::jumpFinished, &once, [&] { if (!again) { again = true; s.controller.requestJump(); } }, Qt::QueuedConnection);
+        // Not even for a moment while the field is coming back: what is typed then would reach the agent.
+        connect(qApp, &QApplication::focusChanged, &once, [&](QWidget *, QWidget *now) {
+            if (again && now && s.window->terminalHost()->isAncestorOf(now)) taken = true;
+        });
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(again);
+        QTRY_VERIFY(jump->property("opened").toBool());
+        s.settle(300);
+        QVERIFY(!taken);
+        QVERIFY(s.itemNamed("jumpText")->hasActiveFocus());
+        // No more reopening.
+        s.controller.disconnect(&once);
+        qApp->disconnect(&once);
+        // Closed for good, it still knows where the keyboard was.
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!jump->property("opened").toBool());
+        QTRY_VERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+    }
+
     // ---- answering from the notification (section 2) ----
 
     void aNotificationAnswersOnlyTheQuestionItShowedAndGoesWhenItEnds()
@@ -4170,6 +4203,239 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+
+    // ---- follow the pull request (0.1.11, section 17) ----
+
+    void thePullRequestPanelShowsAFailedCheckAndMergesOnlyAfterAsking()
+    {
+        Harness s;
+        s.daemon.seedPulls();
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "");
+        QTRY_VERIFY(shown(s, "panelButton-pull"));
+        QCOMPARE(s.daemon.pullGets, 0); // not asked while the panel is not shown
+        click(s, "panelButton-pull");
+        s.settle(400);
+        QTRY_VERIFY(shown(s, "pullCheck_c1"));
+        QCOMPARE(s.itemNamed("pullTitle")->property("text").toString(), QString("Send large files in parts"));
+        click(s, "pullCheck_c1");
+        QTRY_VERIFY(shown(s, "pullLog_c1"));
+        QVERIFY(s.itemNamed("pullLog_c1")->property("text").toString().contains("unused variable"));
+        QVERIFY(!s.itemNamed("pullMerge")->isEnabled()); // GitHub does not allow it yet
+        s.shot("pull-failed");
+        QJsonObject pull = s.daemon.pulls.value("s3");
+        pull.insert("merge_state", "ready");
+        pull.insert("fetched_at", "2026-12-23T10:30:00Z");
+        pull.insert("checks", QJsonArray{QJsonObject{{"id", "c1"}, {"name", "Lint"}, {"state", "passed"}, {"duration_seconds", 41}},
+                                         QJsonObject{{"id", "c2"}, {"name", "Unit tests"}, {"state", "passed"}, {"duration_seconds", 130}}});
+        pull.remove("threads");
+        s.daemon.pulls["s3"] = pull;
+        s.daemon.pushPull("s3");
+        QTRY_VERIFY(s.itemNamed("pullMerge")->isEnabled());
+        s.shot("pull-ready");
+        click(s, "pullMerge");
+        auto *dialog = s.window->quickWidget()->rootObject()->findChild<QObject *>("mergeDialog");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("opened").toBool());
+        QVERIFY(s.daemon.pullCalls.isEmpty()); // asked first
+        QVERIFY(s.itemNamed("mergeQuestion")->property("text").toString().contains("Merge fix/agent-image into main?"));
+        s.settle(600);
+        s.shot("pull-confirm");
+        click(s, "mergeButtonsAccept");
+        QTRY_COMPARE(s.daemon.pullCalls.size(), 1);
+        QCOMPARE(s.daemon.pullCalls.first().value("head_sha").toString(), QString("a1b2c3d4"));
+        QCOMPARE(s.daemon.pullCalls.first().value("method").toString(), QString("squash"));
+        QTRY_VERIFY(shown(s, "pullFinish"));
+        const int asked = s.daemon.pullGets;
+        click(s, "panelClose");
+        s.settle(600);
+        QCOMPARE(s.daemon.pullGets, asked);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // ---- search old work (0.1.11, section 18) ----
+
+    void oldWorkIsSearchedReadAtItsMatchesAndTheIndexCanBeDeleted()
+    {
+        Harness s;
+        s.daemon.seedSearch();
+        QVERIFY(s.waitConnected());
+        s.controller.search()->setPauseMs(20);
+        QTRY_VERIFY(shown(s, "searchRow"));
+        click(s, "searchRow");
+        QTRY_VERIFY(shown(s, "searchWords"));
+        s.itemNamed("searchWords")->setProperty("text", "multipart");
+        QTRY_VERIFY(shown(s, "read_k3"));
+        s.settle(400);
+        QVERIFY(shown(s, "continue_k3"));
+        QVERIFY(!shown(s, "continue_k1")); // the original is gone
+        s.shot("search-results");
+        click(s, "read_k3");
+        QTRY_VERIFY(shown(s, "message_1"));
+        QCOMPARE(s.itemNamed("matchLabel")->property("text").toString(), QString("Match 1 of 3"));
+        click(s, "matchNext");
+        QCOMPARE(s.itemNamed("matchLabel")->property("text").toString(), QString("Match 2 of 3"));
+        s.shot("search-conversation");
+        click(s, "searchBack");
+        click(s, "read_k2");
+        QTRY_VERIFY(shown(s, "messageText_0"));
+        s.settle(300);
+        s.shot("search-hebrew");
+        click(s, "searchBack");
+        click(s, "searchDeleteIndex");
+        s.settle(600);
+        QCOMPARE(s.daemon.rebuilds, 0); // asked first
+        click(s, "indexButtonsAccept");
+        QTRY_COMPARE(s.daemon.rebuilds, 1);
+        // Settings has the same button.
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QStringLiteral("general")));
+        QTRY_VERIFY(shown(s, "settingsDeleteIndex"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aConversationOfThousandsOfMessagesMakesOnlyTheRowsOnScreen()
+    {
+        Harness s;
+        s.daemon.seedSearch();
+        auto &long_ = s.daemon.conversations[2];
+        long_.messages.clear();
+        for (int n = 0; n < 5000; ++n)
+            long_.messages << QPair<QString, QString>{n % 2 ? "agent" : "owner", n == 2500 || n == 4200 ? "Here the multipart upload is named." : QString("Step %1 of the work.").arg(n)};
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.search()->supported());
+        QMetaObject::invokeMethod(s.mainView(), "openSearch");
+        s.controller.search()->setPauseMs(20);
+        s.controller.search()->setWords("multipart");
+        QTRY_VERIFY(shown(s, "read_k3"));
+        s.settle(400);
+        click(s, "read_k3");
+        QTRY_VERIFY(shown(s, "message_2500")); // opened at the match
+        QVERIFY(!s.itemNamed("message_2460")); // and the far ones are not made
+        s.shot("search-long");
+        click(s, "matchNext");
+        QTRY_VERIFY(shown(s, "message_4200"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void thePullRequestPanelFollowsAnotherOrNoneAndMarksWhatNeedsTheOwner()
+    {
+        Harness s;
+        s.daemon.seedPulls();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.pulls()->supported());
+        s.controller.openAgent("s3", "pull");
+        QTRY_VERIFY(shown(s, "panelMark-pull"));
+        s.settle(600);
+        click(s, "pullFollowOther");
+        s.settle(600);
+        s.itemNamed("pullUrlField")->setProperty("text", "https://github.com/example/shop-api/pull/77");
+        click(s, "followButtonsAccept");
+        QTRY_COMPARE(s.daemon.pullCalls.size(), 1);
+        QCOMPARE(s.daemon.pullCalls.last().value("url").toString(), QString("https://github.com/example/shop-api/pull/77"));
+        s.settle(600);
+        click(s, "pullStop");
+        QTRY_COMPARE(s.daemon.pullCalls.size(), 2);
+        QCOMPARE(s.daemon.pullCalls.last().value("url").toString(), QString());
+        QTRY_VERIFY(!s.controller.pulls()->has("s3"));
+        QTRY_VERIFY(!shown(s, "panelButton-pull"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aPullRequestNotificationStaysUntilOpenedOrOutOfDate()
+    {
+        QList<KNotification *> closed;
+        Harness s;
+        QList<KNotification *> sent;
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; }, [&](KNotification *n) { closed << n; });
+        s.daemon.seedPulls();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.pulls()->supported());
+        auto notice = [&](const char *kind) {
+            const int before = int(sent.size());
+            s.daemon.pushNotice(kind, "Jenkins agent image", "Lint", "s3", {});
+            QTRY_COMPARE(sent.size(), before + 1);
+        };
+        notice("pull_request_checks");
+        notice("pull_request_review");
+        QVERIFY(sent[0]->flags() & KNotification::Persistent);
+        // The checks pass now; the comment is still there.
+        QJsonObject pull = s.daemon.pulls.value("s3");
+        pull.insert("checks", QJsonArray());
+        pull.insert("fetched_at", "2026-12-23T12:00:00Z");
+        s.daemon.pulls["s3"] = pull;
+        s.daemon.pushPull("s3");
+        QTRY_COMPARE(closed.size(), 1);
+        QCOMPARE(closed.first(), sent[0]);
+        // Looking at the pull request takes the rest.
+        s.controller.openAgent("s3", "pull");
+        QTRY_COMPARE(closed.size(), 2);
+        QCOMPARE(closed.last(), sent[1]);
+    }
+
+    void aThousandChecksAndCommentsAreDrawnQuickly()
+    {
+        Harness s;
+        s.daemon.seedPulls();
+        QJsonObject pull = s.daemon.pulls.value("s3");
+        QJsonArray checks, threads;
+        for (int n = 0; n < 1000; ++n) {
+            checks << QJsonObject{{"id", QString("x%1").arg(n)}, {"name", QString("Check %1").arg(n)}, {"state", "failed"}};
+            threads << QJsonObject{{"id", QString("y%1").arg(n)}, {"path", "src/upload.rs"}, {"comments", QJsonArray{QJsonObject{{"author", "dana-levi"}, {"body", "Again."}}}}};
+        }
+        pull.insert("checks", checks);
+        pull.insert("threads", threads);
+        s.daemon.pulls["s3"] = pull;
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.pulls()->supported());
+        QElapsedTimer took;
+        took.start();
+        s.controller.openAgent("s3", "pull");
+        QTRY_VERIFY(s.itemNamed("pullMark_x0"));
+        QVERIFY2(took.elapsed() < 4000, qPrintable(QString::number(took.elapsed())));
+        QVERIFY(!s.itemNamed("pullMark_x999") && !s.itemNamed("pullMark_y999"));
+        s.settle(600);
+        click(s, "moreChecks");
+        QTRY_VERIFY(s.itemNamed("pullMark_x120"));
+    }
+
+    void backFromAConversationTheResultsAreWhereTheyWere()
+    {
+        Harness s;
+        s.daemon.seedSearch();
+        for (int n = 0; n < 40; ++n) {
+            auto c = s.daemon.conversations[2];
+            c.key = QString("m%1").arg(n);
+            s.daemon.conversations << c;
+        }
+        s.daemon.moreHits = true;
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.search()->supported());
+        QMetaObject::invokeMethod(s.mainView(), "openSearch");
+        s.controller.search()->setPauseMs(20);
+        s.controller.search()->setWords("multipart");
+        QTRY_VERIFY(shown(s, "read_k3"));
+        s.settle(400);
+        QQuickItem *results = s.itemNamed("searchResults");
+        results->setProperty("contentY", 1500.0);
+        s.settle(200);
+        const double at = results->property("contentY").toDouble();
+        s.controller.search()->read("m10", 1);
+        QTRY_VERIFY(shown(s, "searchBack"));
+        s.settle(300);
+        click(s, "searchBack");
+        s.settle(300);
+        QCOMPARE(results->property("contentY").toDouble(), at);
+        // More results are added below what is looked at.
+        const int queries = int(s.daemon.searches.size());
+        auto extra = s.daemon.conversations[2];
+        extra.key = "m99";
+        s.daemon.conversations << extra;
+        s.controller.search()->moreResults();
+        QTRY_COMPARE(s.daemon.searches.size(), queries + 1);
+        QTRY_COMPARE(results->property("count").toInt(), 44);
+        s.settle(400);
+        QCOMPARE(results->property("contentY").toDouble(), at);
+    }
 
     // ---- templates (0.1.10, section 12) ----
 
@@ -4308,6 +4574,9 @@ private slots:
         s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", "Wants to run a command", "s3", "p1");
         QTRY_COMPARE(s.window->shownNotifications(), 1);
         KNotification *stays = s.window->lastNotification();
+        s.daemon.pushNotice("pull_request_checks", "Jenkins agent image", "Lint", "s3", {});
+        QTRY_COMPARE(s.window->shownNotifications(), 2);
+        KNotification *pull = s.window->lastNotification();
         QVERIFY(closed.isEmpty());
         if (sessionEnds) {
             s.window->setSessionEnding([] { return true; });
@@ -4320,8 +4589,332 @@ private slots:
             QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
         }
         QVERIFY(closed.contains(stays));
+        QVERIFY(closed.contains(pull)); // at once, not only when the window is destroyed
     }
 
+
+    // ---- the chosen item (the 1.5 s reading together with the actions of 0.1.10) ----
+
+    static QQuickItem *inboxPageOf(Harness &s)
+    {
+        QQuickItem *item = s.itemNamed("inboxList");
+        while (item && item->metaObject()->indexOfProperty("unseenOnly") < 0) item = item->parentItem();
+        return item;
+    }
+    static QString chosenOf(Harness &s) { return s.itemNamed("inboxList")->property("chosenId").toString(); }
+    static QString listed(Harness &s, int row) { return s.controller.inbox()->get(row).value("itemId").toString(); }
+    static void chooseRow(Harness &s, const QString &id)
+    {
+        chooseItem(s, id);
+        QTRY_COMPARE(chosenOf(s), id);
+        QTRY_VERIFY(!s.controller.reader()->loading());
+    }
+    static void changedElsewhere(Harness &s) { s.server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}}); }
+
+    void withUnseenOnlyReadingTheChosenItemDoesNotMoveOnThroughTheList()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        inboxPageOf(s)->setProperty("unseenOnly", true);
+        s.settle(200);
+        const QString first = chosenOf(s);
+        QVERIFY(!first.isEmpty());
+        QTRY_VERIFY_WITH_TIMEOUT(s.controller.inboxItem(first).value("seen").toBool(), 4000);
+        s.settle(2500);
+        QCOMPARE(chosenOf(s), first);
+        QCOMPARE(s.server.countOf("inbox.open"), 1);
+        // Left by the owner, it goes from the list like any seen item.
+        const QString other = listed(s, 0) == first ? listed(s, 1) : listed(s, 0);
+        chooseRow(s, other);
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 1);
+        QCOMPARE(chosenOf(s), other);
+    }
+
+    void whenTheChosenItemGoesItsNeighbourIsChosen()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_COMPARE(s.controller.inbox()->rowCount(), 3);
+        const QString middle = listed(s, 1), last = listed(s, 2), first = listed(s, 0);
+        chooseRow(s, middle);
+        s.daemon.inbox[middle].dismissed = true;
+        changedElsewhere(s);
+        QTRY_COMPARE(chosenOf(s), last);
+        // The last one has its neighbour above.
+        s.daemon.inbox[last].dismissed = true;
+        changedElsewhere(s);
+        QTRY_COMPARE(chosenOf(s), first);
+    }
+
+    void anItemWithAHalfWrittenCommentStaysChosen()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseRow(s, "i1");
+        QTRY_VERIFY(shown(s, "itemText"));
+        s.itemNamed("itemText")->setProperty("text", "half a sen");
+        s.daemon.inbox["i1"].dismissed = true; // by another app
+        changedElsewhere(s);
+        s.settle(500);
+        QCOMPARE(chosenOf(s), QString("i1"));
+        QCOMPARE(s.itemNamed("itemText")->property("text").toString(), QString("half a sen"));
+    }
+
+    void dismissingItHereMovesOnAlsoWithACommentWritten()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseRow(s, "i1");
+        QTRY_VERIFY(shown(s, "itemText") && shown(s, "inboxDismiss"));
+        s.itemNamed("itemText")->setProperty("text", "not needed after all");
+        click(s, "inboxDismiss");
+        QTRY_VERIFY(chosenOf(s) != "i1" && !chosenOf(s).isEmpty());
+        QCOMPARE(s.controller.itemActions()->draft("i1"), QString("not needed after all")); // kept with its item
+    }
+
+    void anItemThatChangedWhileSeveralWerePickedComesBackWithItsActions()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseRow(s, "i1");
+        QTRY_VERIFY(shown(s, "itemText"));
+        inboxPageOf(s)->setProperty("picked", QStringList{"i1", "i2"});
+        QTRY_VERIFY(!shown(s, "itemText"));
+        s.daemon.inbox["i1"].title = "Move dev Mongo, now with a date";
+        changedElsewhere(s);
+        QTRY_COMPARE(s.controller.inboxItem("i1").value("title").toString(), QString("Move dev Mongo, now with a date"));
+        inboxPageOf(s)->setProperty("picked", QStringList{});
+        QTRY_VERIFY(shown(s, "itemText") && shown(s, "itemAction_status"));
+    }
+
+    void afterStartingSeveralThePicksAreCleared()
+    {
+        Harness s;
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(s.controller.repos().size(), 1);
+        QQuickItem *page = inboxPageOf(s);
+        page->setProperty("picked", QStringList{"i2", "i4"});
+        QTRY_VERIFY(shown(s, "startSeveral"));
+        click(s, "startSeveral");
+        QTRY_VERIFY(s.controller.startPlan()->canStart());
+        s.controller.startPlan()->start();
+        QTRY_VERIFY(s.controller.startPlan()->done());
+        QTRY_VERIFY(page->property("picked").toStringList().isEmpty());
+    }
+
+    void anEarlierPersonSearchIsGoneAsSoonAsTheQueryChanges()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseRow(s, "i1");
+        QTRY_VERIFY(shown(s, "itemAction_assign"));
+        click(s, "itemAction_assign");
+        QTRY_VERIFY(shown(s, "personSearch"));
+        s.itemNamed("personSearch")->setProperty("text", "dan");
+        QTRY_VERIFY(shown(s, "person_dana"));
+        s.itemNamed("personSearch")->setProperty("text", "noam");
+        QVERIFY(s.controller.itemActions()->people().isEmpty()); // at once, not after the pause
+        QTRY_VERIFY(shown(s, "person_noam"));
+        s.daemon.peopleFailure = "Jira cannot be reached.";
+        s.itemNamed("personSearch")->setProperty("text", "maya");
+        QTRY_VERIFY(shown(s, "personError"));
+    }
+
+    void leavingWithSomethingTypedAsksFirst()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.itemActions()->setDraft("i1", "half a sen");
+        bool left = false;
+        s.controller.requestLeave([&] { left = true; });
+        QTRY_VERIFY(shown(s, "unsavedWorkButtonsAccept"));
+        QVERIFY(!left);
+        click(s, "unsavedWorkButtonsAccept");
+        QTRY_VERIFY(left);
+    }
+
+    void aComputerThatIsGoneIsNamedAsNotFound()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        s.daemon.templates[1].insert("host", "gone-box");
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        s.newAgent();
+        QTRY_VERIFY(shown(s, "templateCard_t2"));
+        click(s, "templateCard_t2");
+        QTRY_COMPARE(s.itemNamed("hostBox")->property("displayText").toString(), QString("gone-box (not found)"));
+    }
+
+    void newAgentFromTheJumpFieldKeepsWhatWasTyped()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        QMetaObject::invokeMethod(s.mainView(), "jumpTo", Q_ARG(QVariant, QVariant(QVariantMap{{"kind", "new"}, {"id", "rotate the certificates"}})));
+        s.settle(600);
+        QCOMPARE(s.itemNamed("promptField")->property("text").toString(), QString("rotate the certificates"));
+        s.closeSheets();
+        // And what is typed while the sheet slides in.
+        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, QVariant()));
+        s.itemNamed("promptField")->setProperty("text", "typed early, while it was still sliding in");
+        s.settle(600);
+        QCOMPARE(s.itemNamed("promptField")->property("text").toString(), QString("typed early, while it was still sliding in"));
+        QTRY_VERIFY(s.server.countOf("workspace.suggest") > 0); // and it is asked about
+    }
+
+    // ---- the review of 0.1.10 ----
+
+    static QString editTextOf(Harness &s, const QString &name) { auto *item = s.itemNamed(name); return item ? item->property("editText").toString() : "?"; }
+    static void typeInto(Harness &s, const QString &box, const QString &text)
+    {
+        auto *field = s.itemNamed(box)->property("contentItem").value<QQuickItem *>();
+        field->setProperty("text", text);
+        QMetaObject::invokeMethod(field, "textEdited");
+    }
+    static void addRepository(Harness &s, const QString &path)
+    {
+        const int before = int(s.controller.repos().size());
+        s.controller.callRpc("repos.save", {{"repo", QJsonObject{{"path", path}, {"default_base_branch", "main"}, {"default_agent", "claude"}}}},
+                             [](const RpcResult &) {});
+        QTRY_COMPARE(int(s.controller.repos().size()), before + 1);
+    }
+
+    void repositoriesThatArriveLateAreNotWrittenIntoATemplate()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        s.daemon.templates[0].remove("repo_path");
+        s.daemon.templates[1].insert("repo_path", "/home/sam/own");
+        s.server.setHandler("repos.list", [](const QJsonObject &) { return FakeReply::defer(); });
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QVariant("templates")));
+        QTRY_VERIFY(shown(s, "templateRepo"));
+        QVERIFY(s.server.release("repos.list", FakeReply::ok(QJsonArray{QJsonObject{{"path", "/home/sam/IdeaProjects/infra"}, {"default_base_branch", "main"}, {"default_agent", "claude"}}})));
+        QTRY_COMPARE(s.controller.repos().size(), 1);
+        s.settle(300);
+        TemplatesController *t = s.controller.templates();
+        QVERIFY(!t->isUnsaved("t1"));
+        QCOMPARE(editTextOf(s, "templateRepo"), QString());
+        t->select("t2");
+        s.settle(200);
+        addRepository(s, "/a/first");
+        s.settle(300);
+        QCOMPARE(editTextOf(s, "templateRepo"), QString("/home/sam/own"));
+        QVERIFY(!t->isUnsaved("t2"));
+        // What the owner types is taken.
+        typeInto(s, "templateRepo", "/home/sam/typed");
+        QTRY_COMPARE(t->get("t2").value("repo_path").toString(), QString("/home/sam/typed"));
+    }
+
+    void aNewRepositoryDoesNotChangeWhatTheSheetsShow()
+    {
+        Harness s;
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        QTRY_COMPARE(s.controller.repos().size(), 1);
+        s.newAgent();
+        typeInto(s, "repoBox", "/home/sam/mine");
+        addRepository(s, "/a/first");
+        s.settle(300);
+        QCOMPARE(editTextOf(s, "repoBox"), QString("/home/sam/mine"));
+        s.closeSheets();
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
+        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(QStringList{"i2", "i4"})));
+        QTRY_VERIFY(shown(s, "startRepo_i2"));
+        s.controller.startPlan()->setRepo("i2", "/home/sam/elsewhere");
+        s.settle(200);
+        addRepository(s, "/b/second");
+        s.settle(300);
+        QCOMPARE(editTextOf(s, "startRepo_i2"), QString("/home/sam/elsewhere"));
+    }
+
+    void anotherTemplateForSeveralShowsTheBlankValuesItWillSend()
+    {
+        Harness s;
+        s.daemon.seedInboxSamples();
+        s.daemon.seedTemplates();
+        s.daemon.templates[1].insert("first_prompt", "Look at {area} and {depth}.");
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
+        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(QStringList{"i2", "i4"})));
+        s.controller.startPlan()->useTemplate("t1");
+        QTRY_VERIFY(shown(s, "startBlank_area"));
+        s.itemNamed("startBlank_area")->setProperty("text", "modules");
+        s.controller.startPlan()->useTemplate("t2");
+        QTRY_VERIFY(shown(s, "startBlank_depth"));
+        QCOMPARE(::textOf(s, "startBlank_area"), QString("modules"));
+    }
+
+    void anotherTemplateWithTheSameBlankKeepsItsValueForStart()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        s.daemon.templates[0].insert("first_prompt", "Start in {area}.");
+        s.daemon.templates[0].remove("branch_pattern");
+        s.daemon.templates[1].insert("first_prompt", "Look at {area}.");
+        s.daemon.templates[1].insert("repo_path", "/home/sam/IdeaProjects/infra");
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        QMetaObject::invokeMethod(s.mainView(), "jumpTo", Q_ARG(QVariant, QVariant(QVariantMap{{"kind", "template"}, {"id", "t1"}})));
+        s.settle(600);
+        QCOMPARE(s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet")->property("templateKey").toString(), QString("t1"));
+        QTRY_VERIFY(shown(s, "blank_area"));
+        s.itemNamed("blank_area")->setProperty("text", "modules");
+        QTRY_VERIFY(s.itemNamed("sheetButtonsAccept")->isEnabled());
+        QMetaObject::invokeMethod(s.itemNamed("templateCard_t2"), "clicked"); // the form may have scrolled it away
+        s.settle(300);
+        QCOMPARE(s.window->quickWidget()->rootObject()->findChild<QObject *>("agentSheet")->property("templateKey").toString(), QString("t2"));
+        QCOMPARE(::textOf(s, "blank_area"), QString("modules"));
+        QVERIFY(s.itemNamed("sheetButtonsAccept")->isEnabled());
+    }
+
+    void asSecondSaveAsTemplateLeavesNoDraftBehind()
+    {
+        Harness s;
+        s.daemon.seedTemplates();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.templates()->supported());
+        QObject *dialog = s.window->quickWidget()->rootObject()->findChild<QObject *>("templateDialog");
+        for (const char *name : {"one", "two"})
+            QMetaObject::invokeMethod(dialog, "propose", Q_ARG(QVariant, QVariant(QVariantMap{{"name", name}, {"workspace", "scratch"}, {"first_prompt", ""}})));
+        s.settle(400);
+        QCOMPARE(s.controller.templates()->rows().size(), 3);
+        QMetaObject::invokeMethod(dialog, "close");
+        QTRY_COMPARE(s.controller.templates()->rows().size(), 2);
+    }
+
+    void aChoiceGoesToTheItemItsMenuWasOpenedOn()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        chooseRow(s, "i1");
+        QTRY_VERIFY(shown(s, "itemAction_status"));
+        QQuickItem *button = s.itemNamed("itemAction_status");
+        click(s, "itemAction_status");
+        QTRY_VERIFY(shown(s, "itemOption_31"));
+        QVariantMap other = button->property("item").toMap();
+        other.insert("id", "i2");
+        button->setProperty("item", other); // the shown item changes under the open menu
+        click(s, "itemOption_31");
+        QTRY_COMPARE(s.daemon.acts.size(), 1);
+        QCOMPARE(s.daemon.acts[0].value("id").toString(), QString("i1"));
+    }
 };
 
 int main(int argc, char **argv)

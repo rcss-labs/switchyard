@@ -47,7 +47,8 @@ public:
     QVariantList rows() const;
     QString problem() const { return m_problem; }
     QString report() const { return m_report; }
-    QString deletedName() const { return m_deleted.value("name").toString(); }
+    QString deletedName() const { return m_gone.isEmpty() ? QString() : m_gone.last().first.value("name").toString(); }
+    bool hasUnsaved() const { return !m_drafts.isEmpty(); }
     QString selection() const { return m_selection; }
     Q_INVOKABLE void select(const QString &key);
     int revision() const { return m_revision; }
@@ -56,6 +57,8 @@ public:
 
     /// The draft of a row, else what is saved.
     Q_INVOKABLE QVariantMap get(const QString &key) const;
+    /// As it is saved: what a start uses, whatever is being written in Settings.
+    Q_INVOKABLE QVariantMap stored(const QString &key) const;
     Q_INVOKABLE bool isUnsaved(const QString &key) const { return m_drafts.contains(key); }
     /// One field of a row; an empty value of an optional one takes it away.
     Q_INVOKABLE void edit(const QString &key, const QString &field, const QVariant &value);
@@ -76,7 +79,7 @@ public:
 
     /// What one use of a template asks and says. `item` is empty for an agent with no ticket; `typed` what the owner
     /// wrote per blank. {blanks, message, branch, complete, html}
-    Q_INVOKABLE QVariantMap use(const QVariantMap &values, const QVariantMap &item, const QVariantMap &typed) const;
+    Q_INVOKABLE QVariantMap use(const QVariantMap &values, const QVariantMap &item, const QVariantMap &typed, bool html = true) const;
     /// The same with made-up ticket values, for the editor: {blanks, html}.
     Q_INVOKABLE QVariantMap preview(const QString &text) const;
 
@@ -92,16 +95,20 @@ private:
     void put(const QJsonObject &saved);
     void write(const QJsonObject &values, std::function<void(const QJsonObject &)> done);
     void sort(const QStringList &ids);
+    /// Core's list as it is now; what was edited here is moved onto it.
+    void take(const QList<QJsonObject> &list);
 
     RpcFunction m_rpc;
     QList<QJsonObject> m_list;
     QHash<QString, QJsonObject> m_drafts;
-    QStringList m_new, m_orderBeforeDelete;
+    QStringList m_new;
     QSet<QString> m_saving;
-    QJsonObject m_deleted;
+    /// The deletes of this visit, the last one at the end: the template and the order it was in.
+    QList<std::pair<QJsonObject, QStringList>> m_gone;
     QString m_problem, m_report, m_selection;
     bool m_supported = false;
-    int m_made = 0, m_asked = 0, m_revision = 0;
+    /// `m_changes` counts what was changed from here, so that a list asked before a change is asked again.
+    int m_made = 0, m_asked = 0, m_changes = 0, m_revision = 0;
 };
 
 } // namespace sy

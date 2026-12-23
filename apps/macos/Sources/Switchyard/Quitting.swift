@@ -44,19 +44,19 @@ enum AppQuit {
 }
 
 /// The one question asked before the app goes away (Cmd+Q, the menu bar's Quit, a restart for an update,
-/// logging out) while a global file has edits that are not saved. Closing the window does not quit the app
-/// and keeps the edits in memory, so it needs no question.
+/// logging out) while something is edited or typed and not saved or sent: a global file, a template, a comment.
+/// Closing the window does not quit the app and keeps it all in memory, so it needs no question.
 @MainActor
 enum UnsavedEdits {
-    /// The name of the file with unsaved edits, if any.
-    static var fileName: (() -> String?)?
+    /// What would be lost, one sentence each.
+    static var unsaved: (() -> [String])?
 
     /// True when the app may go away now: nothing is unsaved, or the owner chose to discard.
     static func mayQuit(verb: String, gerund: String) -> Bool {
-        guard let name = fileName?() else { return true }
+        guard let lost = unsaved?(), !lost.isEmpty else { return true }
         let alert = NSAlert()
         alert.messageText = "\(verb) with unsaved changes?"
-        alert.informativeText = "\(name) has edits that are not saved. \(gerund) now loses them."
+        alert.informativeText = "\(lost.joined(separator: " ")) \(gerund) now loses \(lost.count == 1 ? "it" : "them")."
         alert.addButton(withTitle: "Keep Editing")
         alert.addButton(withTitle: "\(verb) and Discard")
         return alert.runModal() == .alertSecondButtonReturn
@@ -142,7 +142,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let left = Duration.seconds(10) - (ContinuousClock.now - began)
             await model.terminals.endAll(limit: cause == .system ? max(.seconds(2), min(left, TerminalProcesses.stopLimit)) : TerminalProcesses.stopLimit)
         }
-        UnsavedEdits.fileName = { model.store.toolFiles.isDirty ? model.store.toolFiles.current?.file.title : nil }
+        UnsavedEdits.unsaved = { model.store.unsavedWork }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {

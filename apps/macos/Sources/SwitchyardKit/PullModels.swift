@@ -81,12 +81,13 @@ public struct PullRequest: Codable, Sendable, Equatable {
     public var mergeState: MergeState?
     public var checks: [PullCheck]?
     public var threads: [ReviewThread]?
+    public var changesRequested: Bool?
     public var mergeMethods: [MergeMethod]?
     public var fetchedAt: Date
     public var notes: [String]?
     enum CodingKeys: String, CodingKey {
         case url, repo, number, title, state, branch, baseBranch = "base_branch", headSha = "head_sha", fromFork = "from_fork"
-        case mergeState = "merge_state", checks, threads, mergeMethods = "merge_methods", fetchedAt = "fetched_at", notes
+        case mergeState = "merge_state", checks, threads, changesRequested = "changes_requested", mergeMethods = "merge_methods", fetchedAt = "fetched_at", notes
     }
     public init(url: String, repo: String, number: UInt64, title: String, state: PullState = .open, branch: String, baseBranch: String = "main", headSha: String,
                 fromFork: Bool? = nil, mergeState: MergeState? = nil, checks: [PullCheck]? = nil, threads: [ReviewThread]? = nil,

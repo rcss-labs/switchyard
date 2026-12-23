@@ -10,7 +10,7 @@ SyDialog {
     readonly property var plan: app.startPlan
     title: plan.done ? "Started" : plan.startCount === 1 ? "Start 1 agent" : "Start " + plan.startCount + " agents"
     preferredWidth: Kirigami.Units.gridUnit * 46
-    function start(items) { plan.begin(items); template.currentIndex = 0; open() }
+    function start(items) { plan.begin(items); template.currentIndex = 0; folder.text = ""; open() }
     onClosed: plan.end()
     // Kirigami.Dialog binds the scrolled height to itself, so content that is filled after start stays at no height.
     preferredHeight: body.implicitHeight + (header ? header.height : 0) + (footer ? footer.height : 0) + topPadding + bottomPadding
@@ -36,6 +36,19 @@ SyDialog {
                 onActivated: sheet.plan.useTemplate(currentValue)
             }
         }
+        RowLayout {
+            visible: sheet.plan.needsFolder
+            QQC2.Label { text: "Folder:" }
+            QQC2.TextField {
+                id: folder
+                objectName: "startFolder"
+                Layout.fillWidth: true
+                font.family: "monospace"
+                placeholderText: "/path/to/folder"
+                Accessible.name: "Folder"
+                onTextChanged: sheet.plan.setFolder(text)
+            }
+        }
         Repeater {
             // By name only, so that typing does not rebuild the fields.
             model: sheet.plan.blanks.join("\n").split("\n").filter(b => b !== "")
@@ -47,6 +60,8 @@ SyDialog {
                     objectName: "startBlank_" + blank.modelData
                     Layout.fillWidth: true
                     Accessible.name: blank.modelData
+                    // A field made again shows what will be sent.
+                    Component.onCompleted: text = sheet.plan.value(blank.modelData)
                     onTextChanged: sheet.plan.setValue(blank.modelData, text)
                 }
             }
@@ -71,7 +86,7 @@ SyDialog {
                     if (repo.editText !== line.repo) repo.editText = line.repo
                     if (!branch.activeFocus) { show(branch, line.branch); branch.cursorPosition = 0 } // the start of a long name, not its end
                     agent.currentIndex = line.agent === "codex" ? 1 : 0
-                    host.currentIndex = Math.max(0, host.model.indexOf(line.host))
+                    host.currentIndex = Math.max(0, host.names.indexOf(line.host))
                 }
                 onLineChanged: fill()
                 Component.onCompleted: fill()
@@ -124,6 +139,7 @@ SyDialog {
                             editable: true
                             model: app.repos.map(r => r.path)
                             Accessible.name: "Repository"
+                            onModelChanged: card.fill()
                             onActivated: sheet.plan.setRepo(card.line.id, currentText)
                             Connections { target: repo.contentItem; function onTextEdited() { sheet.plan.setRepo(card.line.id, repo.editText) } }
                         }
@@ -138,7 +154,15 @@ SyDialog {
                             onTextEdited: sheet.plan.setBranch(card.line.id, text)
                         }
                         QQC2.ComboBox { id: agent; model: ["Claude Code", "Codex"]; Accessible.name: "Agent"; onActivated: sheet.plan.setAgent(card.line.id, currentIndex === 1 ? "codex" : "claude") }
-                        QQC2.ComboBox { id: host; model: app.hostNames.concat(card.line.host && app.hostNames.indexOf(card.line.host) < 0 ? [card.line.host] : []); visible: count > 1; onModelChanged: card.fill(); Accessible.name: "Computer"; onActivated: sheet.plan.setHost(card.line.id, currentText) }
+                        QQC2.ComboBox {
+                            id: host
+                            readonly property var names: app.hostNames.concat(card.line.host && app.hostNames.indexOf(card.line.host) < 0 ? [card.line.host] : [])
+                            model: names.map(h => app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h)
+                            visible: count > 1
+                            onModelChanged: card.fill()
+                            Accessible.name: "Computer"
+                            onActivated: sheet.plan.setHost(card.line.id, names[currentIndex])
+                        }
                     }
                     RowLayout {
                         visible: card.line.status === "failed"

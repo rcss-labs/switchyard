@@ -1182,6 +1182,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 state: SessionState::Preparing,
                 waiting_reason: None,
                 pr_url: None,
+                pull_needs_you: false,
                 failure_reason: None,
                 conversation_id: None,
                 earlier_conversations: vec![],

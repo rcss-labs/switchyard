@@ -578,6 +578,17 @@ public final class AppStore {
     }
 
     public func session(_ id: String) -> Session? { sessions.first { $0.id == id } }
+    /// What quitting would lose, one sentence each.
+    public var unsavedWork: [String] {
+        var out: [String] = []
+        if toolFiles.isDirty, let title = toolFiles.current?.file.title { out.append("\(title) is not saved.") }
+        for row in templates.rows where row.unsaved && row.template != AgentTemplate(name: "", firstPrompt: "") {
+            out.append(row.template.name.isEmpty ? "A new template is not saved." : "The template “\(row.template.name)” is not saved.")
+        }
+        if itemActions.hasTypedText { out.append("A comment you typed is not sent.") }
+        return out
+    }
+
     public func sourceItem(_ id: String?) -> SourceItem? {
         id.flatMap { id in inbox.first { $0.id == id } ?? (heldItem?.id == id ? heldItem : nil) }
     }
@@ -928,12 +939,15 @@ public final class AppStore {
             starter.want(id)
             pumpTerminalStarts()
         case .sessionRemoved(let id):
+            if pulls.supported { withdrawPullNotices(id, all: true) }
             if directTerminal { terminalEnded(id) }
             dropFromList([id])
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
         case .projectsChanged: Task { await reloadProjects() }
-        case .pullRequestChanged(let view): pulls.take(view)
+        case .pullRequestChanged(let view):
+            pulls.take(view)
+            withdrawPullNotices(view.sessionId)
         case .searchIndexChanged(let status): searchIndexChanged(status)
         case .templatesChanged: Task { await templates.reload() }
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
@@ -953,6 +967,14 @@ public final class AppStore {
     /// A session asked for by its id.
     func take(_ s: Session) { upsert(s) }
 
+    /// The agent made for an item: the item has it at once, before the list says so.
+    func took(_ session: Session, for item: String) {
+        upsert(session)
+        if let i = inbox.firstIndex(where: { $0.id == item }) { inbox[i].sessionId = session.id }
+        listsStaleUpTo = listsAsked
+        inboxChecked.remove(item)
+    }
+
     private func upsert(_ s: Session) {
         if let i = sessions.firstIndex(where: { $0.id == s.id }) {
             // Every hook event of a working agent moves its last activity. Nothing shown depends on it, and a
@@ -960,6 +982,7 @@ public final class AppStore {
             activity[s.id] = (s.lastEventAt, s.lastMessage)
             if sessions[i].ignoringActivity == s.ignoringActivity { return }
             sessions[i] = s
+            questionEnded(s.id)
         } else { sessions.append(s); activity[s.id] = (s.lastEventAt, s.lastMessage) }
     }
 
@@ -1218,6 +1241,13 @@ public final class AppStore {
         listsStaleUpTo = listsAsked
         if watchedItem?.id == id { watchedItem = (id, ItemSignature(answer.item)) }
         if answer.item.dismissed, !includeDismissed { inbox.removeAll { $0.id == id } }
+        // The change was made but the item could not be read: read once more, so that chip and menu are right.
+        if answer.detailError != nil {
+            Task { [weak self] in
+                await self?.inboxPause(.seconds(3))
+                await self?.readAgain(id)
+            }
+        }
     }
 
     /// The detail of no item is on screen.

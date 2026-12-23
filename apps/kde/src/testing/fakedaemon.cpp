@@ -297,6 +297,7 @@ FakeReply FakeDaemon::withSession(const QJsonObject &params, const std::function
 void FakeDaemon::install()
 {
     auto &s = m_server;
+    installFollow();
     s.setHandler("system.ping", [this](const QJsonObject &) {
         QJsonObject out{{"version", "0.1.0-fake"}};
         if (!capabilities.isEmpty()) out.insert("capabilities", QJsonArray::fromStringList(capabilities));
@@ -374,6 +375,7 @@ void FakeDaemon::install()
         n.createdAt = QDateTime::currentDateTimeUtc();
         sessions.insert(n.id, n);
         if (inbox.contains(n.sourceItemId)) inbox[n.sourceItemId].sessionId = n.id;
+        if (createSilent) return FakeReply::defer();
         return sessionReply(n);
     });
     s.setHandler("sessions.answer", [this](const QJsonObject &p) {
@@ -635,17 +637,26 @@ void FakeDaemon::install()
             inbox[id].detail.insert("chips", chips);
         }
         m_server.pushEvent({{"type", "inbox_changed"}, {"data", QJsonObject{}}});
-        return FakeReply::ok(inbox[id].toJson());
+        QJsonObject answer = inbox[id].toJson();
+        if (!actDetailError.isEmpty()) {
+            answer.insert("detail_error", actDetailError);
+            answer.remove("detail");
+        }
+        return FakeReply::ok(answer);
     });
     s.setHandler("inbox.people", [this](const QJsonObject &p) {
         peopleQueries << p;
+        if (!peopleFailure.isEmpty()) return FakeReply::error(error_code::ConnectorUnreachable, peopleFailure);
         QJsonArray out;
         for (const char *name : {"Dana Levi", "Noam Bar", "Maya Cohen"})
             if (QString::fromLatin1(name).contains(p.value("query").toString(), Qt::CaseInsensitive))
                 out << QJsonObject{{"id", QString::fromLatin1(name).section(' ', 0, 0).toLower()}, {"name", name}};
         return FakeReply::ok(out);
     });
-    s.setHandler("inbox.draft_comment", [this](const QJsonObject &) { return FakeReply::ok(QJsonObject{{"text", draftedComment}}); });
+    s.setHandler("inbox.draft_comment", [this](const QJsonObject &) {
+        if (!draftFailure.isEmpty()) return FakeReply::error(-32012, draftFailure);
+        return FakeReply::ok(QJsonObject{{"text", draftedComment}});
+    });
     auto older = [] { return FakeReply::error(error_code::MethodNotFound, "method not found"); };
     auto allTemplates = [this] {
         QJsonArray out;

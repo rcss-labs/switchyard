@@ -218,6 +218,10 @@ button.sy-link {{ padding-left: 0; padding-right: 0; }}
 .sy-ask-content {{ padding: 8px 14px 10px 14px; }}
 .sy-ask.sy-q-card {{ border-radius: 9px; border-left-width: 3px; }}
 .sy-q-head {{ padding: 10px 14px 0 14px; }}
+.sy-jump-shade {{ background-color: rgba(0, 0, 0, 0.32); }}
+.sy-jump {{ background-color: @dialog_bg_color; color: @dialog_fg_color; border-radius: 12px; padding: 8px; box-shadow: 0 8px 32px rgba(0, 0, 0, 0.4); }}
+.sy-jump list {{ background: transparent; }}
+.sy-jump-group {{ padding: 8px 12px 2px 12px; }}
 .sy-q-line {{ padding: 7px 14px 7px 11px; border-radius: 9px; border-left: 3px solid transparent; font-weight: normal; }}
 .sy-key-hint {{ font-size: 0.8em; font-weight: 700; padding: 0 6px; border-radius: 4px; background: alpha(currentColor, 0.14); }}
 .sy-count.finished {{ background: {TEAL}; }}

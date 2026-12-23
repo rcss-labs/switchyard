@@ -311,7 +311,7 @@ impl Notifications {
         // Acted on: the question's end must not take away what is said about it.
         self.out.borrow_mut().remove(&id);
         self.remember();
-        self.answering.sync();
+        self.answering.sync(&self.answering.state());
         let (this, session_id, question) = (self.clone(), id.clone(), key.clone());
         self.answering
             .answer(&id, &key, answer, move |outcome| match outcome {

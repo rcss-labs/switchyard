@@ -20,7 +20,7 @@ use app_core::terminalhost::{
 };
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use switchyard_proto::{method, Session, TerminalStatus};
 use vte::prelude::*;
@@ -59,6 +59,9 @@ pub struct Terminals {
     /// typing right now: that is not the owner's.
     inputs: RefCell<HashMap<String, InputLine>>,
     app_types: Cell<bool>,
+    /// Told when an agent can be typed into, or no longer; and which can.
+    on_typable_changed: RefCell<Option<Rc<dyn Fn()>>>,
+    typable_now: RefCell<HashSet<String>>,
     pages: RefCell<HashMap<String, Rc<TermPage>>>,
     ctx: Rc<Ctx>,
     /// Which agents have a terminal here, and whether their `yard run` is going (direct terminal).
@@ -263,6 +266,8 @@ impl Terminals {
             on_owner_key: RefCell::new(None),
             inputs: RefCell::default(),
             app_types: Cell::new(false),
+            on_typable_changed: RefCell::new(None),
+            typable_now: RefCell::default(),
             pages: RefCell::new(HashMap::new()),
             ctx,
             host: RefCell::new(TerminalHost::default()),
@@ -419,6 +424,22 @@ impl Terminals {
 
     pub fn set_on_owner_key(&self, f: impl Fn(&str) + 'static) {
         *self.on_owner_key.borrow_mut() = Some(Rc::new(f));
+    }
+
+    pub fn set_on_typable_changed(&self, f: impl Fn() + 'static) {
+        *self.on_typable_changed.borrow_mut() = Some(Rc::new(f));
+    }
+
+    fn note_typable(&self, id: &str) {
+        let changed = if self.typable(id).is_some() {
+            self.typable_now.borrow_mut().insert(id.to_string())
+        } else {
+            self.typable_now.borrow_mut().remove(id)
+        };
+        let told = self.on_typable_changed.borrow().clone();
+        if let Some(told) = told.filter(|_| changed) {
+            told();
+        }
     }
 
     /// The terminal of `id`, while its program runs: only then can something be typed into it.
@@ -631,6 +652,8 @@ impl Terminals {
 
     /// Shows what the page should show now, from Core's record of the agent and what is held here.
     fn update_page(self: &Rc<Self>, id: &str) {
+        // A card waits for the program to run here, and Core says nothing when it starts.
+        self.note_typable(id);
         let Some(page) = self.pages.borrow().get(id).cloned() else {
             return;
         };

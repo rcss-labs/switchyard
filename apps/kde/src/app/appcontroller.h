@@ -25,6 +25,8 @@
 #include "models/itemactions.h"
 #include "models/templates.h"
 #include "models/startplan.h"
+#include "models/pulls.h"
+#include "models/search.h"
 
 class AppController : public QObject {
     Q_OBJECT
@@ -47,6 +49,8 @@ class AppController : public QObject {
     Q_PROPERTY(sy::ItemActions *itemActions READ itemActions CONSTANT)
     Q_PROPERTY(sy::TemplatesController *templates READ templates CONSTANT)
     Q_PROPERTY(sy::StartPlan *startPlan READ startPlan CONSTANT)
+    Q_PROPERTY(sy::PullsController *pulls READ pulls CONSTANT)
+    Q_PROPERTY(sy::SearchController *search READ search CONSTANT)
     Q_PROPERTY(int inboxUnseen READ inboxUnseen NOTIFY countsChanged)
     Q_PROPERTY(int agentCount READ agentCount NOTIFY countsChanged)
     Q_PROPERTY(QString selectedAgentId READ selectedAgentId NOTIFY selectedAgentChanged)
@@ -235,6 +239,8 @@ public:
     sy::ItemActions *itemActions() { return &m_itemActions; }
     sy::TemplatesController *templates() { return &m_templates; }
     sy::StartPlan *startPlan() { return &m_startPlan; }
+    sy::PullsController *pulls() { return &m_pulls; }
+    sy::SearchController *search() { return &m_search; }
     int inboxUnseen() const { return m_inbox.unseenCount(); }
     int agentCount() const { return m_agents.rowCount(); }
     QString selectedAgentId() const { return m_selected; }
@@ -315,6 +321,13 @@ public:
     Q_INVOKABLE QString safeMarkdown(const QString &markdown) const;
     Q_INVOKABLE QVariantMap inboxItem(const QString &id) const;
     Q_INVOKABLE void setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed);
+    /// The item the Inbox has chosen. The list does not lose it by itself: not when reading it makes it seen under
+    /// "Unseen only", and not when it is dismissed elsewhere while a comment on it is half written.
+    Q_INVOKABLE void holdInboxItem(const QString &id);
+    /// The owner puts these away: they may leave the list.
+    /// What leaving now would lose besides the global files, in words; empty when nothing.
+    Q_INVOKABLE QString unsavedWork() const;
+    Q_INVOKABLE void putAway(const QStringList &ids) { m_putAway.unite(QSet<QString>(ids.begin(), ids.end())); }
     Q_INVOKABLE void setAgentSearch(const QString &text);
     Q_INVOKABLE QString formatTime(const QVariant &time) const;
     Q_INVOKABLE QString formatTokens(double count) const;
@@ -386,7 +399,8 @@ private:
     sy::ListFilterModel m_inboxFiltered;
     bool m_projectsSupported = false;
     QStringList m_recent; // agents looked at, the latest last
-    QSet<QString> m_fromNotice;
+    QSet<QString> m_fromNotice, m_putAway;
+    QString m_heldItem;
     void loadProjects();
     void applyProjects(const QJsonValue &list);
     sy::UsageController m_usageHistory;
@@ -397,6 +411,8 @@ private:
     sy::ItemActions m_itemActions;
     sy::TemplatesController m_templates;
     sy::StartPlan m_startPlan;
+    sy::PullsController m_pulls;
+    sy::SearchController m_search;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
     QString m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     std::function<void()> m_quitProceed, m_quitCancelled;

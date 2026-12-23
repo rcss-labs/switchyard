@@ -52,8 +52,17 @@ AppController::AppController(QObject *parent)
                       });
                   },
                   {[this](const QString &id) { return m_inbox.find(id); }, [this](const QString &id) { return m_agents.find(id); },
+                   [this](const QString &item) {
+                       QStringList ids;
+                       for (const Session &s : m_agents.all())
+                           if (s.sourceItemId == item) ids << s.id;
+                       return ids;
+                   },
                    [this] { return m_repos.values(); }, [this] { return m_settings; }},
-                  &m_templates)
+                  &m_templates),
+      m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+              [this](const QString &id) { return m_agents.find(id); }, &m_questions),
+      m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
 {
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
@@ -95,10 +104,18 @@ AppController::AppController(QObject *parent)
         if (const auto s = m_agents.find(id); s && m_fromNotice.remove(id)) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
     });
     connect(this, &AppController::countsChanged, &m_startPlan, &StartPlan::refresh);
+    connect(this, &AppController::configChanged, &m_startPlan, &StartPlan::refresh);
+    connect(this, &AppController::settingsChanged, &m_startPlan, &StartPlan::refresh);
+    connect(&m_templates, &TemplatesController::changed, &m_startPlan, &StartPlan::refresh);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
     m_inboxFiltered.setSourceModel(&m_inbox);
     m_inboxFiltered.setSearchRoles({"title", "externalId", "status"});
     m_inboxFiltered.setFilters({{"dismissed", false}});
+    m_inboxFiltered.setExempt([this](const QString &id, const QString &role) {
+        if (id != m_heldItem) return false;
+        if (role == QLatin1String("seen")) return true;
+        return role == QLatin1String("dismissed") && !m_putAway.contains(id) && !m_itemActions.draft(id).trimmed().isEmpty();
+    });
 
     m_appVersion = QCoreApplication::applicationVersion();
     m_executablePath = installedExecutablePath(QCoreApplication::applicationFilePath());
@@ -115,7 +132,16 @@ AppController::AppController(QObject *parent)
         Q_EMIT connectionStateChanged();
         Q_EMIT updateChanged(); // the banner is only for a connected Core
     });
-    connect(&m_client, &CoreClient::ready, this, [this] { m_reader.reset(); m_templates.reload(); });
+    connect(&m_client, &CoreClient::ready, this, [this] {
+        m_reader.reset();
+        m_templates.reload();
+        m_pulls.setSupported(m_client.hasCapability(QStringLiteral("pulls")));
+        m_search.setSupported(m_client.hasCapability(QStringLiteral("search")));
+    });
+    // The pull request panel asks only while somebody can see it.
+    connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
+    connect(this, &AppController::countsChanged, &m_pulls, &PullsController::sessionsChanged);
+    connect(&m_pulls, &PullsController::urlSet, this, [this](const QString &id) { openAgent(id, QStringLiteral("pull")); });
     connect(&m_client, &CoreClient::ready, this, &AppController::onReady);
     connect(&m_client, &CoreClient::eventReceived, this, &AppController::onEvent);
 }
@@ -490,6 +516,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     create->shortcut = QStringLiteral("Ctrl+N");
     action("questions", "Questions");
     action("refresh", "Refresh Inbox");
+    if (m_search.supported()) action("search", "Search old work");
     if (m_updateSupported) action("update", "Check for updates");
     for (const QVariant &page : pages) {
         const QVariantMap p = page.toMap();
@@ -542,6 +569,12 @@ void AppController::onEvent(const Event &event)
     case Event::Type::InboxChanged:
         refreshInbox();
         break;
+    case Event::Type::PullRequestChanged:
+        m_pulls.take(event.data);
+        break;
+    case Event::Type::SearchIndexChanged:
+        m_search.indexChanged(event.data);
+        break;
     case Event::Type::TemplatesChanged:
         m_templates.reload();
         break;
@@ -592,11 +625,20 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         applyProjects(result);
     } else if (method == QLatin1String(method::SessionsPin)) {
         upsertSession(result.toObject());
+    } else if (method == QLatin1String("search.continue")) {
+        upsertSession(result.toObject());
+        selectAgent(result.toObject().value("id").toString());
     } else if (method == QLatin1String(method::SessionsCreate)) {
         upsertSession(result.toObject());
         if (select) selectAgent(result.toObject().value("id").toString());
-        // A sourced agent changes the inbox row ("agent already working on this").
-        if (!params.value("source_item_id").isNull() && params.contains("source_item_id")) refreshInbox();
+        // A sourced agent changes the inbox row ("agent already working on this"): at once, and then as Core lists it.
+        if (const QString source = params.value("source_item_id").toString(); !source.isEmpty()) {
+            if (auto item = m_inbox.find(source)) {
+                item->sessionId = result.toObject().value("id").toString();
+                m_inbox.upsert(*item);
+            }
+            refreshInbox();
+        }
     } else if (method == QLatin1String(method::SessionsRetry) || method == QLatin1String(method::SessionsGraduate)
                || method == QLatin1String(method::SessionsGet)) {
         upsertSession(result.toObject());
@@ -835,8 +877,19 @@ QVariantMap AppController::inboxItem(const QString &id) const
             {"changes", i->changes}, {"updatedAt", i->updatedAt}};
 }
 
+void AppController::holdInboxItem(const QString &id)
+{
+    if (id == m_heldItem) return;
+    const bool before = !m_heldItem.isEmpty();
+    m_heldItem = id;
+    m_putAway.remove(id);
+    // Later: this is called while the list tells of a change of its rows.
+    if (before) QMetaObject::invokeMethod(&m_inboxFiltered, &ListFilterModel::refilter, Qt::QueuedConnection);
+}
+
 void AppController::setInboxFilter(const QString &source, bool unseenOnly, bool showDismissed)
 {
+    m_heldItem.clear(); // what the owner filters out goes
     QVariantMap f;
     if (!showDismissed) f.insert("dismissed", false);
     if (!source.isEmpty()) f.insert("source", source);
@@ -1186,9 +1239,17 @@ void AppController::relaunchFailed()
     Q_EMIT updateChanged();
 }
 
+QString AppController::unsavedWork() const
+{
+    QStringList what;
+    if (m_templates.hasUnsaved()) what << QStringLiteral("A template is not saved.");
+    if (m_itemActions.hasDrafts()) what << QStringLiteral("A comment you typed was not sent.");
+    return what.join(' ');
+}
+
 void AppController::requestLeave(std::function<void()> proceed, std::function<void()> cancelled)
 {
-    if (!m_toolFiles.dirty()) { proceed(); return; }
+    if (!m_toolFiles.dirty() && unsavedWork().isEmpty()) { proceed(); return; }
     if (m_leaveProceed) { if (cancelled) cancelled(); return; } // already asking
     m_leaveProceed = std::move(proceed);
     m_leaveCancelled = std::move(cancelled);

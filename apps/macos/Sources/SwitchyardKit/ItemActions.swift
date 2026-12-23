@@ -17,7 +17,8 @@ extension CoreClient {
 
     public func draftComment(_ id: String) async throws -> String {
         struct Draft: Decodable, Sendable { var text: String }
-        let draft: Draft = try await call("inbox.draft_comment", params: .object(["id": .string(id)]))
+        // Core gives the agent 90 s to write it.
+        let draft: Draft = try await call("inbox.draft_comment", params: .object(["id": .string(id)]), timeout: \.draftTimeout)
         return draft.text
     }
 }
@@ -43,10 +44,11 @@ public final class ItemActions {
     public func text(_ item: String) -> String { texts[item] ?? "" }
     public func setText(_ text: String, for item: String) { texts[item] = text.isEmpty ? nil : text }
     public func dismissProblem(_ item: String) { problems[item] = nil }
+    var hasTypedText: Bool { texts.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
 
     /// A `text` action needs words.
     public func canSend(_ action: ItemAction, on item: String) -> Bool {
-        guard action.blocked == nil, sending[item] == nil else { return false }
+        guard action.blocked == nil, sending[item] == nil, !drafting.contains(item) else { return false }
         return action.input != .text || !text(item).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
@@ -73,9 +75,9 @@ public final class ItemActions {
         }
     }
 
-    private static func words(for error: Error) -> String {
+    private static func words(for error: Error, unanswered: String = "Not sure whether it was done. Look at the item before you try again.") -> String {
         switch error as? CoreError {
-        case .timeout, .notConnected: return "Not sure whether it was done. Look at the item before you try again."
+        case .timeout, .notConnected: return unanswered
         default: return error.localizedDescription
         }
     }
@@ -84,14 +86,14 @@ public final class ItemActions {
         guard let store else { return [] }
         do { return try await store.client.people(item, query: query) }
         catch {
-            problems[item] = Self.words(for: error)
+            problems[item] = Self.words(for: error, unanswered: "The search for people got no answer. Try again.")
             return []
         }
     }
 
     /// Writes a comment into the field, after what is there. It is never sent by itself.
     public func draft(_ item: String) async {
-        guard let store, !drafting.contains(item) else { return }
+        guard let store, !drafting.contains(item), sending[item] == nil else { return }
         drafting.insert(item)
         problems[item] = nil
         defer { drafting.remove(item) }
@@ -100,7 +102,29 @@ public final class ItemActions {
             let before = text(item)
             setText(before.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? draft : before + "\n\n" + draft, for: item)
         } catch {
-            problems[item] = Self.words(for: error)
+            problems[item] = Self.words(for: error, unanswered: "No draft came in time. Try again.")
         }
+    }
+}
+
+/// The search of a person picker. Only the people found for what is typed now are shown, or picked with Return.
+@MainActor @Observable
+public final class PeopleSearch {
+    public var query = ""
+    private var found: [Person] = []
+    private var foundFor = ""
+    public init() {}
+    private var typed: String { query.trimmingCharacters(in: .whitespaces) }
+    public var shown: [Person] { foundFor == typed ? found : [] }
+    public var first: Person? { shown.first }
+
+    /// An answer that comes after the query changed is left out.
+    public func search(_ ask: (String) async -> [Person]) async {
+        let asked = typed
+        guard !asked.isEmpty else { return }
+        let answer = await ask(asked)
+        guard asked == typed else { return }
+        found = answer
+        foundFor = asked
     }
 }

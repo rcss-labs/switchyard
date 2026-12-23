@@ -21,6 +21,10 @@ struct PullTab: View {
     /// Of the commit and method that were shown when Merge was clicked.
     @State private var merging: (method: MergeMethod, pull: PullRequest)?
 
+    /// The field for another address is open.
+    @State private var changing = false
+    @State private var address = ""
+
     private var pulls: PullsModel { store.pulls }
 
     var body: some View {
@@ -28,8 +32,10 @@ struct PullTab: View {
         VStack(spacing: 0) {
             if let pull = view?.pull {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 14) {
+                    // Lazy, and every check and comment a row of its own: there may be a thousand.
+                    LazyVStack(alignment: .leading, spacing: 8) {
                         header(pull)
+                        if changing { addressField }
                         if let problem = view?.problem { warning(problem) }
                         ForEach(pull.notes ?? [], id: \.self) { warning($0) }
                         checks(pull)
@@ -43,7 +49,11 @@ struct PullTab: View {
             } else if let problem = view?.problem ?? pulls.notes[session.id] {
                 VStack(alignment: .leading, spacing: 10) {
                     warning(problem)
-                    Button("Try again") { Task { await store.loadPull(session.id, refresh: true) } }
+                    HStack {
+                        Button("Try again") { Task { await store.loadPull(session.id, refresh: true) } }
+                        addressMenu
+                    }
+                    if changing { addressField }
                 }
                 .padding(16).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             } else if view != nil {
@@ -71,6 +81,33 @@ struct PullTab: View {
             .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
     }
 
+    // MARK: Another pull request
+
+    private var addressMenu: some View {
+        Menu {
+            Button("Follow another…") { changing = true }
+            Button("Stop following") { Task { await store.setPullURL(session.id, nil) } }
+        } label: {
+            Image(systemName: "ellipsis.circle")
+        }
+        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+        .help("Follow another pull request, or none")
+        .accessibilityLabel("Follow another pull request, or none")
+    }
+
+    private var addressField: some View {
+        HStack {
+            TextField("Paste the address of a pull request", text: $address).textFieldStyle(.roundedBorder).onSubmit(follow)
+            Button("Follow", action: follow).disabled(address.trimmingCharacters(in: .whitespaces).isEmpty || pulls.busy.contains(session.id))
+            Button("Cancel") { changing = false; pulls.notes[session.id] = nil }
+        }
+    }
+
+    private func follow() {
+        let id = session.id, typed = address
+        Task { if await store.setPullURL(id, typed) { address = ""; changing = false } }
+    }
+
     // MARK: What it is
 
     private func header(_ pull: PullRequest) -> some View {
@@ -79,6 +116,7 @@ struct PullTab: View {
                 Text(verbatim: "\(pull.repo) #\(pull.number) · \(pull.state.rawValue)").font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary)
                 Spacer(minLength: 8)
                 if let chip = chip(pull) { ToneChip(chip: chip) }
+                addressMenu
             }
             Text(verbatim: pull.title).font(.title3.weight(.semibold)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
                 .followingDirection(of: pull.title)
@@ -93,6 +131,8 @@ struct PullTab: View {
         case .closed: return ItemChip("Closed", .neutral)
         case .draft: return ItemChip("Draft", .neutral)
         case .open, .unknown:
+            // Said before what GitHub says of merging: it is what the owner has to do.
+            if pull.changesRequested == true { return ItemChip("Changes requested", .attention) }
             return pull.mergeState.map { state in
                 switch state {
                 case .ready: ItemChip("Ready to merge", .good)
@@ -110,11 +150,9 @@ struct PullTab: View {
 
     @ViewBuilder private func checks(_ pull: PullRequest) -> some View {
         let checks = pull.checks ?? []
-        VStack(alignment: .leading, spacing: 2) {
-            section("Checks", count: checks.count)
-            if checks.isEmpty { Text("This pull request has no checks.").font(.callout).foregroundStyle(.secondary) }
-            ForEach(checks) { check in checkRow(check) }
-        }
+        section("Checks", count: checks.count)
+        if checks.isEmpty { Text("This pull request has no checks.").font(.callout).foregroundStyle(.secondary) }
+        ForEach(checks) { check in checkRow(check) }
     }
 
     private func section(_ title: String, count: Int) -> some View {
@@ -122,7 +160,7 @@ struct PullTab: View {
             Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).accessibilityAddTraits(.isHeader)
             if count > 0 { CountBadge(count: count) }
         }
-        .padding(.bottom, 4)
+        .padding(.top, 6)
     }
 
     private func checkRow(_ check: PullCheck) -> some View {
@@ -154,7 +192,6 @@ struct PullTab: View {
                 Spacer(minLength: 8)
                 Text(verbatim: words(check)).font(.caption).foregroundStyle(.secondary).lineLimit(1).fixedSize()
             }
-            .padding(.vertical, 4)
             if check.state == .failed, let text = check.text, !text.isEmpty { MarkdownView(text: text, allowLinks: false).font(.callout) }
             if open && opens { log(check, key: key) }
         }
@@ -191,10 +228,12 @@ struct PullTab: View {
     @ViewBuilder private func comments(_ pull: PullRequest) -> some View {
         let threads = pull.threads ?? []
         if !threads.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                section("Comments not resolved", count: threads.count)
-                ForEach(Array(threads.enumerated()), id: \.element.id) { index, thread in
-                    if index == 0 || threads[index - 1].path != thread.path {
+            section("Comments not resolved", count: threads.count)
+            // Core lists them by file.
+            let first = Set(threads.indices.filter { $0 == 0 || threads[$0 - 1].path != threads[$0].path }.map { threads[$0].id })
+            ForEach(threads) { thread in
+                VStack(alignment: .leading, spacing: 8) {
+                    if first.contains(thread.id) {
                         Text(verbatim: thread.path).font(.system(.caption, design: .monospaced).weight(.semibold)).lineLimit(1).truncationMode(.middle)
                     }
                     threadCard(thread)

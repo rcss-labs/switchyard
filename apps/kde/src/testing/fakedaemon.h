@@ -16,6 +16,33 @@ public:
 
     /// Demo data for screenshots and the manual fake-core tool.
     void seedDemo();
+    /// A pull request for s3, with a failed check, its log and a comment.
+    void seedPulls();
+    /// Three invented conversations: an old one, one in Hebrew, one with a command.
+    void seedSearch();
+
+    // pulls.* (docs/api.md "Pull requests"), by session.
+    QMap<QString, QJsonObject> pulls;
+    QMap<QString, QString> pullProblems, checkLogs;
+    QList<QJsonObject> pullCalls, pullSends;
+    int pullGets = 0;
+    bool pullLosesAnswer = false;
+    QJsonObject pullView(const QString &id) const;
+    void pushPull(const QString &id);
+
+    // search.* (docs/api.md "Search old work").
+    struct Conversation {
+        QString key, agent, title, project, folder, at, sessionId;
+        bool gone = false, folderExists = true;
+        QList<QPair<QString, QString>> messages; // kind, text
+    };
+    QList<Conversation> conversations;
+    QList<QJsonObject> searches, conversationCalls, continues;
+    bool searchDeferred = false, continueRefused = false, indexing = false;
+    bool moreHits = false, conversationDeferred = false;
+    QString pullGetFails; // the reason `pulls.get` is refused with
+    int rebuilds = 0;
+    QJsonObject searchResults(const QJsonObject &params) const;
 
 
     QMap<QString, sy::Session> sessions;
@@ -102,12 +129,15 @@ public:
     QJsonObject lastCreate; // the params of the last sessions.create
     QList<QJsonObject> creates;
     QSet<QString> createFailures; // source item ids whose sessions.create is refused
+    bool createSilent = false;    // the agent is made and no answer comes
+    QString actDetailError;       // the change is made, and the item cannot be read after it
+    QString draftFailure, peopleFailure;
 
     // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core
     // (tests clear it for that),
     // which also answers -32601 to the methods below. `stopAllDefer` holds the answer of runs.stop_all until the test
     // releases it. The lists are what the app sent.
-    QStringList capabilities{"direct_terminal"};
+    QStringList capabilities{"direct_terminal", "pulls", "search"};
     bool stopAllDefer = false;
     QList<QJsonObject> registered, stopAllCalls, continueCalls;
     // Runs, as `yard run` talks to Core: runs.claim answers `launch` (a Launch, docs/api.md) and the claiming connection is
@@ -188,6 +218,7 @@ public:
 
     /// Change a session and push `session_changed`.
     void setState(const QString &id, sy::SessionState state, std::optional<sy::WaitingReason> reason = std::nullopt);
+    void installFollow();
     void pushSession(const sy::Session &session);
 
 private:

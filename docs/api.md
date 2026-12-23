@@ -246,8 +246,8 @@ A Core with `pulls` in its `capabilities` follows the pull request of each agent
 ```
 PullView    {session_id, pull?: PullRequest, problem?}
 PullRequest {url, repo, number, title, state, branch, base_branch, head_sha, from_fork,
-             merge_state?, checks: PullCheck[], threads: ReviewThread[], merge_methods,
-             fetched_at, notes?}
+             merge_state?, checks: PullCheck[], threads: ReviewThread[], changes_requested?,
+             merge_methods, fetched_at, notes?}
 PullCheck   {id, name, state, duration_seconds?, url?, text?, has_log}
 ReviewThread {id, path, line?, outdated, url?, comments: {author, body, at?}[]}
 CheckLog    {check_id, step?, text, truncated}
@@ -257,6 +257,8 @@ PullSend    {text, type: Step[], continued}
 - `state`: `draft`, `open`, `merged`, `closed`. `merge_state` (open only): `ready`, `conflicts`, `behind`, `review_missing`, `blocked`, `checking`.
 - A check's `state`: `failed`, `running`, `queued`, `passed`, `skipped`. Checks come in that order. `text` is markdown.
 - `threads` holds only conversations that are not resolved, by file and line.
+- `changes_requested` (left out when false): a reviewer asked for changes, with or without comments.
+- `Session.pull_needs_you` (left out when false): the pull request is open or a draft and has failed checks, unresolved comments or a request for changes, or is ready to merge. Core keeps it with the agent and sends `session_changed`, so an app marks the agent's pull request without calling `pulls.get` (which would count as an open panel), also after a restart.
 - `merge_methods` (`merge`, `squash`, `rebase`) is what the repository allows; offer the first.
 - While a panel is open, call `pulls.get` every 30 s: that keeps Core asking GitHub every 30 s, as it also does while checks run. Otherwise it asks every 5 minutes, and stops when the pull request is merged or closed. `refresh: true` asks now. `pull_request_changed` follows every change.
 - While GitHub limits requests nothing is asked of it; `problem` says for how long. Up to 1000 checks and 1000 review conversations are read; `notes` says what is left out.

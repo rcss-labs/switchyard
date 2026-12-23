@@ -17,6 +17,9 @@ mod inbox;
 mod item_view;
 #[cfg(test)]
 mod item_view_tests;
+mod jump;
+#[cfg(test)]
+mod jump_tests;
 mod machine;
 mod markdown_view;
 mod notify;
@@ -168,6 +171,18 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
             move || {
                 if let Some(win) = w.upgrade() {
                     win.command(UiCommand::FocusSearch);
+                }
+            }
+        }),
+    );
+    add(
+        "jump",
+        Some("<Control><Shift>k"),
+        Box::new({
+            let w = w.clone();
+            move || {
+                if let Some(win) = w.upgrade() {
+                    win.jump();
                 }
             }
         }),

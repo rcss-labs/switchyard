@@ -78,15 +78,27 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     connect(controller, &AppController::agentRemoved, this, &MainWindow::withdrawNotices);
     connect(controller, &AppController::updateChanged, this, &MainWindow::rebuildTrayMenu);
     connect(controller, &AppController::relaunchRequested, this, &MainWindow::relaunch);
+    m_restoreJump.setSingleShot(true);
+    m_restoreJump.setInterval(50); // after the terminal is on screen again: it hides while the field is open
+    connect(&m_restoreJump, &QTimer::timeout, this, [this] {
+        const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
+        if (before && before->isVisible()) before->setFocus();
+    });
     connect(controller, &AppController::jumpRequested, this, [this] {
+        m_restoreJump.stop(); // the keyboard stays with the field; where it was before is still to be given back
         QWidget *focus = QApplication::focusWidget();
         if (focus && focus != m_quick) m_beforeJump = focus;
         m_quick->setFocus();
     });
     connect(controller, &AppController::jumpFinished, this, [this](bool restore) {
-        const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
-        // After the terminal is on screen again: it hides while the field is open.
-        if (restore && before) QTimer::singleShot(50, this, [before] { if (before && before->isVisible()) before->setFocus(); });
+        if (restore && m_beforeJump) m_restoreJump.start();
+        else m_beforeJump = nullptr;
+    });
+    connect(controller->pulls(), &sy::PullsController::opened, this, [this](const QString &opened) {
+        withdrawPullNotices([&](const QString &id, const QString &) { return id == opened; });
+    });
+    connect(controller->pulls(), &sy::PullsController::viewChanged, this, [this](const QString &changed) {
+        withdrawPullNotices([&](const QString &id, const QString &kind) { return id == changed && !m_controller->pulls()->stillTrue(id, kind); });
     });
     // Every other way out, a window hidden in the tray when the desktop ends the session included.
     connect(qApp, &QCoreApplication::aboutToQuit, this, &MainWindow::closeNotices);
@@ -99,7 +111,7 @@ MainWindow::~MainWindow()
     saveGeometryNow();
 }
 
-/// A notification with a question is persistent: it would stay after the app, with buttons that do nothing.
+/// A notification with a question or of a pull request is persistent: it would stay after the app.
 void MainWindow::closeNotices()
 {
     bool any = false;
@@ -109,9 +121,21 @@ void MainWindow::closeNotices()
             any = true;
         }
     m_notices.clear();
+    for (const auto &notice : std::as_const(m_pullNotices)) any = any || notice;
+    withdrawPullNotices([](const QString &, const QString &) { return true; });
     // close() only queues its message: a round trip to the bus sees it off before the process goes.
     const auto bus = QDBusConnection::sessionBus();
     if (any && bus.isConnected() && bus.interface()) bus.interface()->isServiceRegistered(QStringLiteral("org.freedesktop.Notifications"));
+}
+
+void MainWindow::withdrawPullNotices(const std::function<bool(const QString &, const QString &)> &over)
+{
+    for (auto it = m_pullNotices.begin(); it != m_pullNotices.end();) {
+        const bool gone = !it.value() || over(it.key().first, it.key().second);
+        if (gone && it.value()) m_closer(it.value());
+        if (gone) it = m_pullNotices.erase(it);
+        else ++it;
+    }
 }
 
 void MainWindow::saveGeometryNow()
@@ -339,7 +363,8 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     sy::NoticePlan plan;
     plan.body = body;
     if (waiting) plan = sy::noticePlan(m_controller->session(sessionId), questionId, body, m_controller->question()->canType(sessionId));
-    auto *n = new KNotification(QStringLiteral("agent-event"), plan.stays ? KNotification::Persistent : KNotification::CloseOnTimeout);
+    const bool pull = kind.startsWith(QLatin1String("pull_request_")) && !sessionId.isEmpty();
+    auto *n = new KNotification(QStringLiteral("agent-event"), plan.stays || pull ? KNotification::Persistent : KNotification::CloseOnTimeout);
     m_lastNotification = n;
     n->setComponentName(QStringLiteral("switchyard"));
     // Plasma reads markup, and these are an agent's words.
@@ -349,8 +374,9 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     n->setUrgency(kind == QLatin1String("waiting_on_you") ? KNotification::HighUrgency : KNotification::DefaultUrgency);
     if (!sessionId.isEmpty()) {
         auto *open = n->addDefaultAction(QStringLiteral("Open"));
-        connect(open, &KNotificationAction::activated, this, [this, sessionId, waiting] {
+        connect(open, &KNotificationAction::activated, this, [this, sessionId, waiting, pull] {
             if (waiting) openAsked(sessionId);
+            else if (pull) showAgent(sessionId, QStringLiteral("pull"));
             else showAgent(sessionId, QStringLiteral("terminal"));
         });
     }
@@ -390,8 +416,13 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         m_notices.insert(sessionId, notice);
     }
     // Design 13: notifications never sit on top of the controls for long. One with a question stays until it ends.
-    // With the window as context: the notification can outlive it.
-    if (!plan.stays) QTimer::singleShot(5000, this, [this, n = QPointer<KNotification>(n)] { if (n) m_closer(n); });
+    if (pull) {
+        if (const auto old = m_pullNotices.value({sessionId, kind})) m_closer(old);
+        m_pullNotices.insert({sessionId, kind}, n);
+    } else if (!plan.stays) {
+        // With the window as context: the notification can outlive it.
+        QTimer::singleShot(5000, this, [this, n = QPointer<KNotification>(n)] { if (n) m_closer(n); });
+    }
     m_sender(n);
 }
 
@@ -427,4 +458,5 @@ void MainWindow::withdrawNotices()
         if (over || !it->notification) it = m_notices.erase(it);
         else ++it;
     }
+    withdrawPullNotices([this](const QString &id, const QString &) { return !m_controller->session(id); });
 }

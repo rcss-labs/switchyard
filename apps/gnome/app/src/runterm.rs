@@ -296,6 +296,7 @@ echo THE-LAST-LINE
         crate::notify_tests::the_notifications_of_questions();
         crate::pull_tests::the_pull_request_panel();
         crate::search_tests::search_old_work();
+        crate::jump_tests::the_jump_field();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

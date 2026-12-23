@@ -165,6 +165,7 @@ pub fn sample_pull(session_id: &str, failing: bool) -> PullView {
                 check("c4", "Browser tests", browser, (!failing).then_some(312)),
             ],
             threads,
+            changes_requested: false,
             merge_methods: vec![MergeMethod::Squash, MergeMethod::Merge],
             fetched_at: chrono::Utc::now(),
             notes: vec![],

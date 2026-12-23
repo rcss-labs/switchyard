@@ -241,7 +241,8 @@ struct SendToAgentSheet: View {
     @Environment(\.dismiss) private var dismiss
     let item: SourceItem
     @State private var repoPath = ""
-    @State private var branch = ""
+    @State private var branchField = BranchField()
+    @State private var folder = ""
     @State private var baseBranch = "main"
     @State private var agent = AgentKind.claude
     @State private var host = localHostName
@@ -254,7 +255,11 @@ struct SendToAgentSheet: View {
     @State private var fill: TemplateFill?
 
     private var needsRepo: Bool { (fill?.template.workspace ?? .worktree) == .worktree }
-    private var ready: Bool { (fill?.isComplete ?? true) && (!needsRepo || (!repoPath.isEmpty && !branch.isEmpty)) }
+    private var needsFolder: Bool { TemplateFill.needsFolder(fill?.template) }
+    /// What the template or the ticket makes, until it is edited.
+    private var autoBranch: String { fill?.branch ?? BranchNaming.suggest(for: item) }
+    private var branch: String { branchField.shown(autoBranch) }
+    private var ready: Bool { (fill?.isComplete ?? true) && (!needsRepo || (!repoPath.isEmpty && !branch.isEmpty)) && (!needsFolder || !folder.isEmpty) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -277,11 +282,17 @@ struct SendToAgentSheet: View {
                     Button("Add repository…") { addRepo() }.controlSize(.small)
                 }
                 if let suggester { SuggestionNotes(suggester: suggester) }
-                TextField("Branch", text: $branch).font(.system(.body, design: .monospaced))
+                TextField("Branch", text: Binding(get: { branch }, set: { branchField.set($0, auto: autoBranch) })).font(.system(.body, design: .monospaced))
                 TextField("Base branch", text: $baseBranch).font(.system(.body, design: .monospaced))
                 }
+                if needsFolder {
+                    HStack {
+                        TextField("Folder", text: $folder).font(.system(.body, design: .monospaced))
+                        Button("Choose…") { if let p = pickFolder(message: "Choose the folder the agent works in") { folder = p } }
+                    }
+                }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
@@ -325,7 +336,6 @@ struct SendToAgentSheet: View {
     }
 
     private func prefill() {
-        branch = BranchNaming.suggest(for: item)
         agent = store.settings.defaultAgent
         if let r = store.repos.first { repoPath = r.path }
     }
@@ -341,8 +351,8 @@ struct SendToAgentSheet: View {
 
     private func use(_ id: String) {
         let template = store.templates.list.first { $0.id == id }
-        fill = template.map { TemplateFill($0, item: store.shownItem(item.id) ?? item) }
-        branch = fill?.branch ?? BranchNaming.suggest(for: item)
+        fill = template.map { TemplateFill($0, item: store.shownItem(item.id) ?? item, keeping: fill) }
+        branchField = BranchField()
         guard let template else { return }
         if let path = template.repoPath, template.workspace == .worktree {
             if !store.repos.contains(where: { $0.path == path }) {
@@ -374,7 +384,7 @@ struct SendToAgentSheet: View {
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
         suggester?.close()
         let request = CreateSession(name: item.numberedTitle(separator: " "),
-                                    workspace: TemplateFill.workspace(fill?.template, repo: repoPath, branch: branch, baseBranch: baseBranch),
+                                    workspace: TemplateFill.workspace(fill?.template, repo: repoPath, branch: branch, baseBranch: baseBranch, folder: folder),
                                     sourceItemId: item.id, agent: agent, host: host, firstPrompt: fill.map(\.message),
                                     remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
         if await store.createAgent(request) != nil { dismiss() }
@@ -466,7 +476,7 @@ struct NewAgentSheet: View {
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
@@ -508,7 +518,7 @@ struct NewAgentSheet: View {
     /// A template fills the form; "Empty" leaves it as it is.
     private func use(_ template: AgentTemplate?) {
         guard template?.id != fill?.template.id else { return }
-        fill = template.map { TemplateFill($0, item: nil) }
+        fill = template.map { TemplateFill($0, item: nil, keeping: fill) }
         branch = ""
         baseBranch = template?.baseBranch
         guard let template else { return }

@@ -1,4 +1,6 @@
 import QtQuick
+import QtQuick.Controls as QQC2
+import org.kde.kirigami as Kirigami
 
 /// Runs a step that leaves the global files (another screen, another tab) only after the edits there are saved
 /// or given up on purpose. `run(step, stay)` runs it at once when nothing is unsaved, else asks first;
@@ -25,7 +27,27 @@ Item {
     // Quitting, or restarting after an update, asks the same question.
     Connections {
         target: app
-        function onLeaveAsked() { guard.run(function() { app.confirmLeave() }, function() { app.cancelLeave() }) }
+        function onLeaveAsked() {
+            guard.run(function() { if (app.unsavedWork() === "") app.confirmLeave(); else unsavedWork.ask() }, function() { app.cancelLeave() })
+        }
+    }
+    // Templates and comments are kept only while the app runs.
+    SyDialog {
+        id: unsavedWork
+        objectName: "unsavedWorkDialog"
+        property bool answered: false
+        property string what: ""
+        title: "Leave and lose what you typed?"
+        preferredWidth: Kirigami.Units.gridUnit * 28
+        function ask() { what = app.unsavedWork(); answered = false; open() }
+        onClosed: if (!answered) app.cancelLeave()
+        QQC2.Label { textFormat: Text.PlainText; wrapMode: Text.Wrap; text: unsavedWork.what }
+        footer: DialogButtons {
+            objectName: "unsavedWorkButtons"
+            acceptText: "Discard"
+            onRejected: unsavedWork.close()
+            onAccepted: { unsavedWork.answered = true; unsavedWork.close(); app.confirmLeave() }
+        }
     }
     Connections {
         target: app.toolFiles

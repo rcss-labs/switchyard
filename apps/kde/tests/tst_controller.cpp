@@ -1,10 +1,14 @@
 #include <QCoreApplication>
+#include <QElapsedTimer>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QTextDocument>
 #include <QtTest>
 
 #include "models/itemactions.h"
+#include "models/inboxreader.h"
+#include "models/templates.h"
+#include "models/startplan.h"
 #include "app/appcontroller.h"
 #include "app/viewstate.h"
 #include "client/links.h"
@@ -1697,6 +1701,309 @@ private slots:
         QVERIFY(!env.controller.templates()->supported());
     }
 
+    void aPullRequestIsAskedAboutOnlyWhileItsPanelIsShown()
+    {
+        Env env;
+        env.daemon.seedPulls();
+        QVERIFY(env.connected());
+        PullsController *pulls = env.controller.pulls();
+        QTRY_VERIFY(pulls->supported());
+        QVERIFY(pulls->has("s3"));
+        QVERIFY(!pulls->has("s1"));
+        QCOMPARE(env.daemon.pullGets, 0);
+        pulls->setPollInterval(40);
+        pulls->watch("s3");
+        QTRY_VERIFY(env.daemon.pullGets >= 3);
+        QCOMPARE(pulls->card().value("title").toString(), QString("Send large files in parts"));
+        QCOMPARE(pulls->card().value("chipText").toString(), QString("Blocked"));
+        pulls->setShown(false); // the window is away
+        QTest::qWait(100);
+        const int then = env.daemon.pullGets;
+        QTest::qWait(200);
+        QCOMPARE(env.daemon.pullGets, then);
+        pulls->setShown(true);
+        QTRY_VERIFY(env.daemon.pullGets > then);
+        pulls->unwatch("s3");
+        QTest::qWait(100);
+        const int closed = env.daemon.pullGets;
+        QTest::qWait(200);
+        QCOMPARE(env.daemon.pullGets, closed);
+        // What was read earlier does not replace what is shown.
+        pulls->watch("s3");
+        pulls->setPollInterval(30000);
+        QJsonObject old = env.daemon.pulls.value("s3");
+        old.insert("fetched_at", "2026-12-23T09:00:00Z");
+        old.insert("title", "Older");
+        pulls->take({{"session_id", "s3"}, {"pull", old}});
+        QCOMPARE(pulls->card().value("title").toString(), QString("Send large files in parts"));
+        // Its four notices are shown like any other.
+        QSignalSpy notices(&env.controller, &AppController::notify);
+        for (const char *kind : {"pull_request_checks", "pull_request_review", "pull_request_ready", "pull_request_merged"})
+            env.server.pushEvent({{"type", "notice"}, {"data", QJsonObject{{"kind", kind}, {"title", "Jenkins agent image: checks failed"}, {"body", "Lint"}, {"session_id", "s3"}}}});
+        QTRY_COMPARE(notices.count(), 4);
+    }
+
+    void sendingAPullRequestsFailureTypesItIntoTheAgentsTerminal()
+    {
+        struct Terminals : AnswerTerminals {
+            quint64 there = 1;
+            QString typed;
+            quint64 typable(const QString &) const override { return there; }
+            void type(const QString &, const QString &bytes) override { typed += bytes; }
+            QStringList screen(const QString &) const override { return {}; }
+            void showAsked(const QString &, const QString &) override {}
+        } terminals;
+        Env env;
+        env.daemon.seedPulls();
+        QVERIFY(env.connected());
+        env.controller.question()->setTerminals(&terminals);
+        env.controller.question()->setEnterDelay(1);
+        PullsController *pulls = env.controller.pulls();
+        QTRY_VERIFY(pulls->supported());
+        pulls->watch("s3");
+        QTRY_COMPARE(pulls->card().value("checks").toList().size(), 3);
+        pulls->toggleLog("c1");
+        QTRY_VERIFY(pulls->card().value("checks").toList().first().toMap().value("log").toString().contains("unused variable"));
+        pulls->sendMarked(); // nothing marked: all of it
+        pulls->sendMarked(); // a double click
+        QTRY_VERIFY(terminals.typed.endsWith('\r'));
+        QCOMPARE(env.daemon.pullSends.size(), 1);
+        QCOMPARE(env.daemon.pullSends.first().value("all").toBool(), true);
+        QCOMPARE(terminals.typed, pasteInput("Lint failed:\nunused variable") + "\r");
+        QTRY_VERIFY(!pulls->card().value("busy").toBool());
+        pulls->mark("t1", true);
+        QCOMPARE(pulls->card().value("sendLabel").toString(), QString("Send 1 to agent"));
+        pulls->sendMarked();
+        QTRY_COMPARE(env.daemon.pullSends.size(), 2);
+        QCOMPARE(env.daemon.pullSends.last().value("threads").toArray().at(0).toString(), QString("t1"));
+        QVERIFY(env.daemon.pullSends.last().value("checks").toArray().isEmpty());
+        // Without the terminal nothing is asked of Core: its message would have nowhere to go.
+        QTRY_VERIFY(!pulls->card().value("busy").toBool());
+        terminals.there = 0;
+        pulls->sendOne("c1");
+        QVERIFY(pulls->card().value("note").toString().contains("terminal"));
+        QCOMPARE(env.daemon.pullSends.size(), 2);
+        // A merge sends the commit shown; a lost answer says to look first.
+        env.daemon.pullLosesAnswer = true;
+        pulls->merge("squash", "a1b2c3d4");
+        QTRY_VERIFY(pulls->card().value("problem").toString().contains("Look at the pull request"));
+        QCOMPARE(env.daemon.pullCalls.last().value("head_sha").toString(), QString("a1b2c3d4"));
+        QCOMPARE(env.daemon.pullCalls.last().value("method").toString(), QString("squash"));
+        env.controller.question()->setTerminals(nullptr);
+    }
+
+    void aLateSearchAnswerNeverReplacesANewerOne()
+    {
+        Env env;
+        env.daemon.seedSearch();
+        env.daemon.searchDeferred = true;
+        QVERIFY(env.connected());
+        SearchController *search = env.controller.search();
+        QTRY_VERIFY(search->supported());
+        search->setPauseMs(20);
+        search->setWords("nging");
+        search->setWords("nginx");
+        QTRY_COMPARE(env.daemon.searches.size(), 1); // only after the pause
+        search->setWords("multipart");
+        QTRY_COMPARE(env.daemon.searches.size(), 2);
+        const QJsonObject newer = env.daemon.searchResults(env.daemon.searches.last());
+        QVERIFY(env.server.release("search.query", FakeReply::ok(env.daemon.searchResults(env.daemon.searches.first()))));
+        QTest::qWait(100);
+        QVERIFY(!search->answered());
+        QVERIFY(env.server.release("search.query", FakeReply::ok(newer)));
+        QTRY_COMPARE(search->hits().size(), 3);
+        QCOMPARE(search->notSearched(), QString("build-mini"));
+        env.daemon.searchDeferred = false;
+        search->setProject("shop-api");
+        search->setAgent("claude");
+        search->setDays(7);
+        search->setInOutput(true);
+        QTRY_COMPARE(search->hits().size(), 1);
+        const QJsonObject asked = env.daemon.searches.last();
+        QCOMPARE(asked.value("project").toString(), QString("shop-api"));
+        QCOMPARE(asked.value("in_output").toBool(), true);
+        QVERIFY(asked.contains("since"));
+        search->setWords("  ");
+        QTRY_VERIFY(!search->answered());
+        QCOMPARE(env.daemon.searches.last(), asked); // no words, no search
+    }
+
+    void aLongConversationIsReadInPagesAtItsMatches()
+    {
+        Env env;
+        env.daemon.seedSearch();
+        auto &long_ = env.daemon.conversations[2];
+        long_.messages.clear();
+        for (int n = 0; n < 5000; ++n) long_.messages << QPair<QString, QString>{n % 2 ? "agent" : "owner", n == 700 || n == 4200 ? "the multipart <b> part\nsecond line" : "line"};
+        QVERIFY(env.connected());
+        SearchController *search = env.controller.search();
+        QTRY_VERIFY(search->supported());
+        search->setPauseMs(1);
+        search->setWords("multipart");
+        QTRY_VERIFY(search->answered());
+        search->read("k3", 700);
+        QTRY_COMPARE(search->messages()->rowCount(), 100);
+        QCOMPARE(search->current(), 700);
+        QCOMPARE(search->match(), 1);
+        QCOMPARE(search->matchCount(), 2);
+        const int row = search->messages()->rowOf(700);
+        const QString html = search->messages()->index(row, 0).data(MessagesModel::HtmlRole).toString();
+        QVERIFY2(html.contains("&lt;b&gt;") && html.contains("<br>") && html.contains("<b>multipart</b></span>"), qPrintable(html));
+        const int first = search->messages()->firstNumber(), last = search->messages()->lastNumber();
+        search->earlier();
+        QTRY_VERIFY(search->messages()->firstNumber() < first);
+        search->later();
+        QTRY_VERIFY(search->messages()->lastNumber() > last);
+        search->step(1);
+        QTRY_VERIFY(search->messages()->rowOf(4200) >= 0);
+        QCOMPARE(search->current(), 4200);
+        QVERIFY(search->messages()->rowCount() <= 100); // the far page replaces what was there
+        // Core refuses to continue one that an agent has: the reason, and the agent to open.
+        env.daemon.continueRefused = true;
+        search->continueFrom("k3");
+        QTRY_COMPARE(search->conversation().value("sessionId").toString(), QString("s3"));
+        QCOMPARE(search->problem(), QString("An agent has this conversation."));
+        env.daemon.continueRefused = false;
+        search->continueFrom("k1", "/home/sam/IdeaProjects/infra");
+        QTRY_VERIFY(!env.controller.selectedAgentId().isEmpty());
+        QCOMPARE(env.daemon.continues.last().value("folder").toString(), QString("/home/sam/IdeaProjects/infra"));
+    }
+
+    void aNewIndexIsSearchedAgainOnceAndOnlyForAListThatIsShown()
+    {
+        Env env;
+        env.daemon.seedSearch();
+        env.daemon.indexing = true;
+        QVERIFY(env.connected());
+        SearchController *search = env.controller.search();
+        QTRY_VERIFY(search->supported());
+        search->setListShown(true);
+        search->setPauseMs(1);
+        search->setWords("multipart");
+        QTRY_VERIFY(search->answered());
+        auto index = [&](bool reading) {
+            env.server.pushEvent({{"type", "search_index_changed"}, {"data", QJsonObject{{"indexing", reading}, {"conversations", 3}}}});
+            QTest::qWait(60);
+        };
+        env.daemon.indexing = false;
+        index(false); // the first fill ended
+        QCOMPARE(env.daemon.searches.size(), 2);
+        index(true); // a conversation grew
+        index(false);
+        QCOMPARE(env.daemon.searches.size(), 2);
+        search->setListShown(false);
+        env.daemon.indexing = true;
+        search->rebuild();
+        QTRY_VERIFY(search->indexing());
+        env.daemon.indexing = false;
+        index(false);
+        QCOMPARE(env.daemon.searches.size(), 2); // nobody looks
+        search->setListShown(true);
+        QTRY_COMPARE(env.daemon.searches.size(), 3);
+    }
+
+    void theLastChosenMatchWinsAndMoreResultsAreNotMixedIntoNewWords()
+    {
+        Env env;
+        env.daemon.seedSearch();
+        env.daemon.moreHits = true;
+        auto &long_ = env.daemon.conversations[2];
+        long_.messages.clear();
+        for (int n = 0; n < 5000; ++n) long_.messages << QPair<QString, QString>{"agent", n == 700 || n == 4200 ? "multipart" : "line"};
+        QVERIFY(env.connected());
+        SearchController *search = env.controller.search();
+        QTRY_VERIFY(search->supported());
+        search->setPauseMs(1);
+        search->setWords("multipart");
+        QTRY_VERIFY(search->answered());
+        search->read("k3", 700);
+        QTRY_COMPARE(search->messages()->rowCount(), 100);
+        env.daemon.conversationDeferred = true;
+        const QJsonObject far{{"key", "k3"}, {"matches", QJsonArray{700, 4200}}, {"messages", QJsonArray{QJsonObject{{"n", 4200}, {"kind", "agent"}}}}};
+        // Next and at once Previous: what was asked for the next one does not take the owner there.
+        search->step(1);
+        search->step(-1);
+        QTRY_COMPARE(env.daemon.conversationCalls.size(), 2);
+        QVERIFY(env.server.release("search.conversation", FakeReply::ok(far)));
+        QTest::qWait(100);
+        QCOMPARE(search->current(), 700);
+        QVERIFY(search->messages()->rowOf(700) >= 0);
+        // A page that could not be read leaves the counter at what is on screen.
+        search->step(1);
+        QTRY_COMPARE(env.daemon.conversationCalls.size(), 3);
+        QVERIFY(env.server.release("search.conversation", FakeReply::error(error_code::Internal, "disk")));
+        QTRY_COMPARE(search->problem(), QString("disk"));
+        QCOMPARE(search->match(), 1);
+        // "Continue from here" made an agent: that one is offered from now on.
+        search->closeConversation();
+        search->continueFrom("k3");
+        QTRY_VERIFY(!env.controller.selectedAgentId().isEmpty());
+        QTRY_COMPARE(search->hits().last().toMap().value("sessionId").toString(), env.controller.selectedAgentId());
+        // "More results" while new words wait for the pause.
+        search->setPauseMs(300);
+        const int asked = int(env.daemon.searches.size());
+        search->setWords("nginx");
+        search->moreResults();
+        QTest::qWait(100);
+        QCOMPARE(env.daemon.searches.size(), asked);
+    }
+
+    void aPullRequestPanelsNotesGoWithTheirCauses()
+    {
+        Env env;
+        env.daemon.seedPulls();
+        env.daemon.pullGetFails = "GitHub is not connected.";
+        QVERIFY(env.connected());
+        PullsController *pulls = env.controller.pulls();
+        QTRY_VERIFY(pulls->supported());
+        pulls->setPollInterval(40);
+        pulls->watch("s3");
+        QTRY_COMPARE(pulls->card().value("note").toString(), QString("GitHub is not connected."));
+        env.daemon.pullGetFails.clear();
+        QTRY_COMPARE(pulls->card().value("note").toString(), QString());
+        QVERIFY(pulls->needsOwner("s3")); // a check failed
+        // "Answer that first" goes when the question is over.
+        Session asking = env.daemon.sessions.value("s3");
+        asking.state = SessionState::WaitingOnMe;
+        asking.waitingReason = WaitingReason::Terminal;
+        env.daemon.pushSession(asking);
+        QTRY_COMPARE(env.controller.session("s3")->state, SessionState::WaitingOnMe);
+        pulls->sendOne("c1");
+        QVERIFY(pulls->card().value("note").toString().contains("Answer that first"));
+        asking.state = SessionState::Running;
+        asking.waitingReason.reset();
+        env.daemon.pushSession(asking);
+        QTRY_COMPARE(pulls->card().value("note").toString(), QString());
+    }
+
+    void thePullRequestMarkComesWithTheAgentAfterARestart()
+    {
+        Env env;
+        env.daemon.seedPulls();
+        QVERIFY(env.connected());
+        PullsController *pulls = env.controller.pulls();
+        QTRY_VERIFY(pulls->supported());
+        QTRY_VERIFY(env.controller.session("s3"));
+        QVERIFY(pulls->needsOwner("s3")); // nothing was asked of Core about it
+        QCOMPARE(env.daemon.pullGets, 0);
+        QVERIFY(!pulls->needsOwner("s1"));
+        Session quiet = env.daemon.sessions.value("s3");
+        quiet.pullNeedsYou = false;
+        env.daemon.pushSession(quiet);
+        QTRY_VERIFY(!pulls->needsOwner("s3"));
+    }
+
+    void aCoreWithoutTheCapabilitiesOffersNeitherPullRequestsNorSearch()
+    {
+        Env env(true);
+        env.daemon.seedPulls();
+        QVERIFY(env.connected());
+        QTest::qWait(100);
+        QVERIFY(!env.controller.pulls()->supported());
+        QVERIFY(!env.controller.pulls()->has("s3"));
+        QVERIFY(!env.controller.search()->supported());
+    }
+
     void severalTicketsStartTogetherAndOneThatFailsStaysWithItsReason()
     {
         Env env;
@@ -1804,6 +2111,360 @@ private slots:
         QVERIFY(env.daemon.answers.isEmpty());
         env.controller.answerYes(yes().value("id").toString());
         QTRY_COMPARE(env.daemon.answers.size(), 1);
+    }
+
+    // ---- faults the review of the Mac's 0.1.10 found, looked for here ----
+
+    static QVariant lineField(StartPlan *plan, const QString &id, const char *name)
+    {
+        for (const auto &l : plan->lines())
+            if (l.toMap().value("id") == id) return l.toMap().value(name);
+        return {};
+    }
+
+    void aTypedBlankFillsOnlyTheTicketsWithNoValueOfTheirOwn()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        env.daemon.templates[0].insert("first_prompt", "Do {ticket}.");
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2", "i3"}); // a pull request with a number, a Slack message without one
+        plan->useTemplate("t1");
+        QCOMPARE(plan->blanks(), QStringList{"ticket"});
+        plan->setValue("ticket", "the typed one");
+        plan->setRepo("i2", "/home/sam/IdeaProjects/infra");
+        plan->setRepo("i3", "/home/sam/IdeaProjects/infra");
+        plan->start();
+        QTRY_COMPARE(env.daemon.creates.size(), 2);
+        const QString own = env.controller.inboxItem("i2").value("externalId").toString();
+        for (const QJsonObject &sent : std::as_const(env.daemon.creates))
+            QCOMPARE(sent.value("first_prompt").toString(),
+                     sent.value("source_item_id") == "i2" ? "Do " + own + "." : QString("Do the typed one."));
+    }
+
+    void aFolderTemplateWithoutAFolderAsksForOne()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        env.daemon.templates[0] = QJsonObject{{"id", "t1"}, {"name", "In a folder"}, {"color", "grey"}, {"workspace", "folder"}, {"first_prompt", "Look."}};
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2", "i4"});
+        plan->useTemplate("t1");
+        QVERIFY(plan->needsFolder());
+        QVERIFY(!plan->canStart()); // the one saved repository is not taken for it
+        plan->setFolder("/home/sam/notes");
+        QVERIFY(plan->canStart());
+        plan->start();
+        QTRY_COMPARE(env.daemon.creates.size(), 2);
+        QCOMPARE(env.daemon.creates[0].value("workspace").toObject().value("path").toString(), QString("/home/sam/notes"));
+    }
+
+    void tryingAgainAfterAnUnclearStartTakesTheAgentThatAppeared()
+    {
+        Env env;
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2", "i4"});
+        env.daemon.createSilent = true;
+        plan->start();
+        QTRY_COMPARE(env.daemon.creates.size(), 2);
+        env.server.dropClients();
+        QTRY_COMPARE(lineField(plan, "i2", "status").toString(), QString("failed"));
+        QVERIFY(lineField(plan, "i2", "error").toString().contains("Not sure"));
+        env.daemon.createSilent = false;
+        QVERIFY(env.connected());
+        QTRY_COMPARE(env.controller.agentCount(), env.daemon.sessions.size());
+        plan->retry("i2");
+        plan->start(); // and the rest
+        QTRY_VERIFY(plan->done());
+        QCOMPARE(env.daemon.creates.size(), 2);
+    }
+
+    void aStartedAgentShowsOnItsItemAtOnce()
+    {
+        Env env;
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        QTRY_COMPARE(env.controller.repos().size(), 1);
+        // The list comes later than the answer.
+        env.server.setHandler("inbox.list", [](const QJsonObject &) { return FakeReply::defer(); });
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2"});
+        QSignalSpy started(plan, &StartPlan::started);
+        plan->start();
+        QTRY_COMPARE(started.size(), 1);
+        QVERIFY(!env.controller.inboxItem("i2").value("sessionId").toString().isEmpty());
+    }
+
+    void savingTwiceMakesOneTemplateAndEveryDeleteCanBeUndone()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        const QString added = t->add({{"name", "Once"}});
+        t->save(added);
+        t->save(added);
+        QTRY_COMPARE(t->list().size(), 3);
+        QTest::qWait(100);
+        QCOMPARE(env.daemon.templates.size(), 3);
+        t->remove("t1");
+        QTRY_COMPARE(t->list().size(), 2);
+        t->remove("t2");
+        QTRY_COMPARE(t->list().size(), 1);
+        t->undoDelete();
+        QTRY_COMPARE(t->list().size(), 2);
+        QCOMPARE(t->deletedName(), QString("Fix a ticket"));
+        t->undoDelete();
+        QTRY_COMPARE(t->list().size(), 3);
+        QCOMPARE(t->deletedName(), QString());
+    }
+
+    void aTemplateChangedInAnotherAppKeepsOnlyWhatWasEditedHere()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        t->edit("t1", "name", "My name");
+        t->edit("t2", "name", "Mine too");
+        env.daemon.templates[0].insert("first_prompt", "Written elsewhere.");
+        const QJsonObject gone = env.daemon.templates.takeAt(1);
+        t->reload();
+        QTRY_COMPARE(t->get("t1").value("first_prompt").toString(), QString("Written elsewhere."));
+        QCOMPARE(t->get("t1").value("name").toString(), QString("My name"));
+        // Deleted elsewhere: said, and what was written is still there to be saved.
+        QVERIFY(t->report().contains("deleted elsewhere"));
+        QCOMPARE(t->rows().size(), 2);
+        QVERIFY(t->isUnsaved("t2"));
+        t->save("t1");
+        QTRY_COMPARE(env.daemon.templates[0].value("name").toString(), QString("My name"));
+        QCOMPARE(env.daemon.templates[0].value("first_prompt").toString(), QString("Written elsewhere."));
+        Q_UNUSED(gone)
+    }
+
+    void unsavedTemplatesAndTypedCommentsAreAskedAboutBeforeLeaving()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        int left = 0;
+        QSignalSpy asked(&env.controller, &AppController::leaveAsked);
+        env.controller.requestLeave([&] { ++left; });
+        QCOMPARE(left, 1);
+        t->edit("t1", "name", "Half");
+        env.controller.requestLeave([&] { ++left; });
+        QCOMPARE(left, 1);
+        QCOMPARE(asked.size(), 1);
+        QVERIFY(env.controller.unsavedWork().contains("template"));
+        env.controller.cancelLeave();
+        t->revert("t1");
+        env.controller.itemActions()->setDraft("i1", "half a sen");
+        env.controller.requestLeave([&] { ++left; });
+        QCOMPARE(left, 1);
+        QVERIFY(env.controller.unsavedWork().contains("comment"));
+    }
+
+    void aDraftAndASendDoNotRunTogetherAndEachFailureSaysWhatFailed()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 0);
+        InboxReader *reader = env.controller.reader();
+        reader->open("i1");
+        QTRY_VERIFY(!reader->loading());
+        ItemActions *actions = env.controller.itemActions();
+        actions->setDraft("i1", "Found it.");
+        env.server.setHandler("inbox.draft_comment", [](const QJsonObject &) { return FakeReply::defer(); });
+        actions->draftComment("i1");
+        actions->act("i1", "comment");
+        QTest::qWait(100);
+        QVERIFY(env.daemon.acts.isEmpty());
+        QVERIFY(env.server.release("inbox.draft_comment", FakeReply::error(-32012, "Claude did not answer.")));
+        QTRY_COMPARE(actions->error("i1"), QString("No draft was written. Claude did not answer."));
+        env.daemon.actDeferred = true;
+        actions->act("i1", "comment");
+        env.server.clearLog();
+        actions->draftComment("i1");
+        QTest::qWait(100);
+        QCOMPARE(env.server.countOf("inbox.draft_comment"), 0);
+        env.daemon.peopleFailure = "Jira cannot be reached.";
+        actions->searchPeople("i1", "da");
+        QTRY_COMPARE(actions->peopleError(), QString("Could not search. Jira cannot be reached."));
+        env.daemon.peopleFailure.clear();
+        actions->searchPeople("i1", "dan");
+        QCOMPARE(actions->peopleError(), QString());
+    }
+
+    void anItemThatCouldNotBeReadAfterAChangeIsReadAgain()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 0);
+        InboxReader *reader = env.controller.reader();
+        reader->open("i1");
+        QTRY_VERIFY(!reader->loading());
+        env.daemon.actDetailError = "Jira did not answer in time.";
+        env.controller.itemActions()->setDraft("i1", "Found it.");
+        env.server.clearLog();
+        env.controller.itemActions()->act("i1", "comment");
+        QTRY_COMPARE(env.daemon.acts.size(), 1);
+        QTRY_COMPARE_WITH_TIMEOUT(env.server.countOf("inbox.open"), 1, 8000);
+    }
+
+    void templateTextImportAndBranchNames()
+    {
+        // A brace that never closes before a long word must not be tried from every place in it.
+        QElapsedTimer clock;
+        clock.start();
+        QCOMPARE(blanksIn("{" + QString(200000, 'a') + " {b}"), QStringList{"b"});
+        QVERIFY2(clock.elapsed() < 1000, qPrintable(QString::number(clock.elapsed())));
+        QCOMPARE(blanksIn("{ } {  a  }"), QStringList{"  a  "});
+
+        QCOMPARE(branchFrom("fix/{title}", {{"title", "Wait... done.lock"}}), QString("fix/wait.-done"));
+        QCOMPARE(branchFrom("a..b/.x.lock/{title}", {{"title", "y"}}), QString("a.b/x/y"));
+
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        auto import = [&](const QByteArray &content) {
+            const QString path = env.dir.filePath("in.json");
+            QFile file(path);
+            if (!file.open(QIODevice::WriteOnly)) return QString();
+            file.write(content);
+            file.close();
+            t->dismissReport();
+            t->importFile(QUrl::fromLocalFile(path));
+            QTest::qWaitFor([&] { return !t->report().isEmpty(); }, 3000);
+            return t->report();
+        };
+        QCOMPARE(import("[]"), QString("This file has no templates."));
+        QVERIFY(import("{not json").startsWith("The file was not read"));
+        QVERIFY(import(R"([{"name":"Imported","color":"grey","workspace":"scratch","first_prompt":""},{"color":"red"}])")
+                    .contains("1 entry has no name"));
+        t->dismissReport();
+        t->importFile(QUrl::fromLocalFile(env.dir.filePath("nothing.json")));
+        QVERIFY(t->report().startsWith("The file was not read"));
+    }
+
+    void aStartUsesTheSavedTemplate()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        env.controller.templates()->edit("t1", "first_prompt", "Half written");
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2"});
+        plan->useTemplate("t1");
+        QCOMPARE(plan->blanks(), QStringList{"area"});
+    }
+
+    void severalLargeTicketsAreWorkedOutOncePerChangeAndNotAfterTheSheetCloses()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QStringList ids;
+        for (int i = 0; i < 30; ++i) {
+            SourceItem item;
+            item.id = QStringLiteral("big%1").arg(i);
+            item.source = SourceKind::Jira;
+            item.externalId = QStringLiteral("DO-%1").arg(i);
+            item.title = "Large";
+            item.body = QString("line <with> & marks\n").repeated(10000);
+            item.updatedAt = QDateTime::currentDateTimeUtc();
+            env.daemon.inbox.insert(item.id, item);
+            ids << item.id;
+        }
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() >= 30);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin(ids);
+        plan->useTemplate("t1");
+        QElapsedTimer clock;
+        clock.start();
+        plan->setValue("area", "modules");
+        for (int i = 0; i < 40; ++i) { plan->lines(); plan->canStart(); plan->blanks(); }
+        QVERIFY2(clock.elapsed() < 1500, qPrintable(QString::number(clock.elapsed())));
+        plan->end();
+        QVERIFY(plan->lines().isEmpty());
+        QSignalSpy changed(plan, &StartPlan::changed);
+        Q_EMIT env.controller.countsChanged();
+        QCOMPARE(changed.size(), 0);
+    }
+
+    // A list asked before a change made here and answered after it is the old one.
+    void aTemplateListAskedBeforeAChangeHereIsAskedAgain()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        // Core tells of a change only later than it answers it.
+        env.server.setHandler("templates.delete", [&](const QJsonObject &p) {
+            env.daemon.templates.removeIf([&](const QJsonObject &o) { return o.value("id") == p.value("id"); });
+            return FakeReply::ok();
+        });
+        env.server.setHandler("templates.save", [&](const QJsonObject &p) {
+            QJsonObject saved = p.value("template").toObject();
+            saved.insert("id", "t9");
+            env.daemon.templates << saved;
+            return FakeReply::ok(saved);
+        });
+        QJsonArray old;
+        bool hold = true;
+        env.server.setHandler("templates.list", [&](const QJsonObject &) {
+            QJsonArray now;
+            for (const auto &one : std::as_const(env.daemon.templates)) now << one;
+            if (!std::exchange(hold, false)) return FakeReply::ok(now);
+            old = now;
+            return FakeReply::defer();
+        });
+        auto answerTheOldOne = [&] {
+            QVERIFY(env.server.release("templates.list", FakeReply::ok(old)));
+            QTest::qWait(200);
+        };
+
+        t->reload();
+        t->remove("t1");
+        QTRY_COMPARE(t->list().size(), 1);
+        answerTheOldOne();
+        QCOMPARE(t->list().size(), 1); // the deleted one does not come back
+
+        hold = true;
+        t->reload();
+        const QString added = t->add({{"name", "New one"}});
+        t->save(added);
+        QTRY_COMPARE(t->list().size(), 2);
+        t->edit("t9", "name", "New one, renamed");
+        answerTheOldOne();
+        QCOMPARE(t->report(), QString()); // not taken for deleted elsewhere
+        QCOMPARE(t->rows().size(), 2);
+        QCOMPARE(t->get("t9").value("name").toString(), QString("New one, renamed"));
     }
 
 };
