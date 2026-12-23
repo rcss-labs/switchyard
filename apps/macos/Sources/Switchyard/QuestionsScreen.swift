@@ -141,7 +141,7 @@ private struct QuestionLine: View {
         let session = question.session
         Button { store.showQuestion(question.id) } label: {
             HStack(spacing: 12) {
-                Text(verbatim: question.ask.title).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail).layoutPriority(1)
+                Text(verbatim: question.ask.summary).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 0)
                 QuestionMeta(question: question).foregroundStyle(.secondary)
             }
@@ -153,7 +153,8 @@ private struct QuestionLine: View {
         .buttonStyle(.plain)
         .onHover { hovered = $0 }
         .projectBar(session)
-        .accessibilityLabel("\(question.ask.title), \(store.title(for: session))")
+        .accessibilityLabel("\(question.ask.summary), \(store.title(for: session))")
+        .help(question.ask.summary)
         .accessibilityHint("Opens this question")
     }
 }

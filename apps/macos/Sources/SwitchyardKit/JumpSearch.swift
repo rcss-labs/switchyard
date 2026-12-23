@@ -80,7 +80,7 @@ public enum JumpSearch {
 
 extension SourceItem {
     /// What names it for a person: a Slack item has only ids that nobody reads, so its channel.
-    var readableId: String {
+    public var readableId: String {
         guard source == .slack else { return externalId }
         return detail?.facts.first { $0.label == "Channel" }?.text ?? "Slack"
     }
@@ -145,9 +145,8 @@ extension AppStore {
     }
 
     private func agentEntry(_ session: Session, item: SourceItem?, asks: Bool) -> JumpEntry {
-        let key = item?.externalId ?? AgentKey.fallback(forId: session.id)
-        let name = AgentTitle.display(name: session.name, key: key)
-        let shown = item?.readableId ?? key
+        let name = title(for: session)
+        let shown = key(for: session)
         var entry = JumpEntry(id: "agent-\(session.id)", group: .agents, title: name, detail: session.folderName.map { "\(shown) · \($0)" } ?? shown,
                               action: .agent(session.id), session: session,
                               words: [session.name, shown, session.folderName, session.branch, item?.title].compactMap { $0 }.joined(separator: " ").lowercased())
