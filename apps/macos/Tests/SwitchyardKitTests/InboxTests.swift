@@ -87,6 +87,10 @@ import FakeCoreKit
         await store.reloadInbox()
         #expect(sectionTitles(store, "i6").first == "Description")
         #expect(store.openingItems.isEmpty)
+        // Looked at once more, after another item: there is nothing new any more.
+        await store.openItem("i7")
+        await store.openItem("i6")
+        #expect(store.openedChanges["i6"] == nil)
     }
 
     @Test func whatIsThereIsShownWhileTheSourceIsAskedAndALateAnswerStaysWithItsItem() async throws {

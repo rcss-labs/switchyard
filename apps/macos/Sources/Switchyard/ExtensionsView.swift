@@ -171,7 +171,7 @@ struct ExtensionDetailView: View {
                         }
                     }
                     Divider()
-                    MarkdownView(text: detail.markdown)
+                    MarkdownView(text: detail.markdown, keepsLineBreaks: false)
                 }
                 .padding(16)
             }

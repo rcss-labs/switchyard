@@ -3,12 +3,19 @@ import SwitchyardKit
 
 struct InboxView: View {
     @Environment(AppStore.self) private var store
-    @State private var selection: String?
     @State private var refreshing = false
+    @State private var pageWidth: CGFloat = 0
     @State private var refreshErrors: [String] = []
     @State private var dismissQuestion: ConfirmationQuestion?
 
     private var items: [SourceItem] { store.shownInbox }
+
+    /// The selected item. It stays when "Unseen only" takes it off the list because it is now seen.
+    private var selected: SourceItem? {
+        guard let item = store.shownItem(store.inboxSelection),
+              store.inboxSource == nil || item.source == store.inboxSource, store.matchesSearch(item) else { return nil }
+        return item
+    }
 
     var body: some View {
         @Bindable var store = store
@@ -51,35 +58,39 @@ struct InboxView: View {
                     Button("Open Settings") { store.route = .settings }.buttonStyle(SignalButtonStyle())
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if items.isEmpty {
+            } else if items.isEmpty && selected == nil {
                 EmptyState(title: store.inbox.isEmpty ? "Inbox is empty" : "Nothing matches", symbol: "tray",
                            message: store.inbox.isEmpty ? "New tickets, pull requests and marked Slack messages appear here after the next poll (every \(store.settings.pollIntervalSeconds) seconds)." : "Change the filters or the search to see more.")
             } else {
                 HStack(spacing: 0) {
-                    List(items, selection: $selection) { item in
+                    List(items, selection: $store.inboxSelection) { item in
                         InboxRow(item: item).tag(item.id as String?)
                     }
-                    .frame(minWidth: 340, idealWidth: 420, maxWidth: 480)
+                    // The list gives way first: the item is what is read.
+                    .frame(width: min(420, max(280, pageWidth * 0.36)))
                     Divider()
                     Group {
-                        if let item = items.first(where: { $0.id == selection }) {
-                            InboxDetail(item: item) { store.sendItemId = item.id }
+                        if let item = selected {
+                            // A new item starts at its top; news about the shown one leaves the place where it is.
+                            InboxDetail(item: item) { store.sendItemId = item.id }.id(item.id)
                         } else {
                             EmptyState(title: "Select an item", symbol: "text.page")
                         }
                     }
-                    .frame(minWidth: 300, maxWidth: .infinity)
+                    .frame(maxWidth: .infinity)
                 }
                 .frame(maxHeight: .infinity)
+                .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { pageWidth = $0 }
             }
         }
         .navigationTitle("Inbox")
         .confirmation(dismissQuestion, onEnded: { dismissQuestion = nil })
-        .task(id: items.count) { if selection == nil { selection = (items.first { !$0.seen } ?? items.first)?.id } }
-        .sheet(item: Binding(get: { store.sendItemId.flatMap { id in store.inbox.first { $0.id == id } } }, set: { store.sendItemId = $0?.id })) { SendToAgentSheet(item: $0) }
-        .onChange(of: selection) { _, id in
-            if let item = store.inbox.first(where: { $0.id == id }) { Task { await store.markSeen(item) } }
+        .task(id: items.count) { if store.sourceItem(store.inboxSelection) == nil { store.inboxSelection = (items.first { !$0.seen } ?? items.first)?.id } }
+        .sheet(item: Binding(get: { store.shownItem(store.sendItemId) }, set: { store.sendItemId = $0?.id })) { SendToAgentSheet(item: $0) }
+        .onChange(of: store.inboxSelection, initial: true) { _, id in
+            if let id { Task { await store.openItem(id) } }
         }
+        .onDisappear { store.closeItem() }
     }
 
     private func refresh() async {
@@ -92,81 +103,67 @@ struct InboxView: View {
 private struct InboxRow: View {
     @Environment(AppStore.self) private var store
     let item: SourceItem
+
     var body: some View {
         HStack(alignment: .top, spacing: 8) {
-            Circle().fill(item.seen ? Color.clear : Brand.signalOrange).frame(width: 7, height: 7).padding(.top, 6)
+            Circle().fill(item.seen ? Color.clear : Brand.signalOrange).frame(width: 7, height: 7).padding(.top, 5)
                 .accessibilityLabel(item.seen ? "Seen" : "Unseen")
-            Image(systemName: item.source.symbol).foregroundStyle(.secondary).frame(width: 16).padding(.top, 2)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.title).fontWeight(item.seen ? .regular : .semibold).lineLimit(2)
-                HStack(spacing: 6) {
-                    Text(item.externalId).font(.caption.monospaced())
-                    Badge(text: item.status)
-                    if !item.changes.isEmpty { Badge(text: "Updated", systemImage: "arrow.triangle.2.circlepath") }
-                    if item.dismissed { Badge(text: "Dismissed") }
-                    if let sid = item.sessionId, let s = store.session(sid) { Badge(text: "Agent: \(s.state.label)", systemImage: "sparkle") }
-                    Spacer()
-                    Text(item.updatedAt.relative).font(.caption).foregroundStyle(.secondary)
-                    if let link = ExternalLinks.link(for: item, jiraBaseUrl: store.settings.jiraBaseUrl) {
-                        Link(destination: link.url) { Image(systemName: "arrow.up.right.square") }.help(link.label).accessibilityLabel(link.label)
-                    }
+            VStack(alignment: .leading, spacing: 4) {
+                // A narrow list leaves out the type and the link rather than cutting the number and the status short.
+                ViewThatFits(in: .horizontal) {
+                    topLine(type: true, link: true)
+                    topLine(type: false, link: false)
+                    topLine(type: false, link: false, time: false)
                 }
                 .foregroundStyle(.secondary)
-                if let preview = item.body.split(whereSeparator: \.isNewline).first.map(String.init) {
-                    Text(preview).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                }
+                Text(item.title).fontWeight(item.seen ? .regular : .semibold).lineLimit(2)
+                    .followingDirection(of: item.title)
+                quietLine
+                badges
             }
         }
-        .padding(.vertical, 2)
+        .padding(.vertical, 5)
     }
-}
 
-/// Kind, number, status and the link of an item. Never taller than one line, even in the narrowest column.
-struct InboxDetailHeader: View {
-    let item: SourceItem
-    let jiraBaseUrl: String
-
-    var body: some View {
+    private func topLine(type: Bool, link: Bool, time: Bool = true) -> some View {
         HStack(spacing: 6) {
-            Image(systemName: item.source.symbol)
-            Text("\(item.source.label) \(item.externalId)").font(.callout.monospaced()).lineLimit(1).truncationMode(.middle).help(item.externalId)
-            Badge(text: item.status)
-            Spacer()
-            if let link = ExternalLinks.link(for: item, jiraBaseUrl: jiraBaseUrl) {
-                Link(destination: link.url) { Label(link.label, systemImage: "arrow.up.right.square") }.lineLimit(1).fixedSize()
+            Image(systemName: item.source.symbol).frame(width: 14)
+            if let number = item.shortNumber { Text(number).font(.caption.monospaced()).lineLimit(1).fixedSize() }
+            if type, let label = item.detail?.typeLabel, !label.isEmpty { Text(label).font(.caption).lineLimit(1).fixedSize() }
+            if let chip = item.chips.first { ToneChip(chip: chip) }
+            Spacer(minLength: 4)
+            if time { Text(item.updatedAt.relative).font(.caption).lineLimit(1).fixedSize() }
+            if link, let original = ExternalLinks.link(for: item, jiraBaseUrl: store.settings.jiraBaseUrl) {
+                Link(destination: original.url) { Image(systemName: "arrow.up.right.square") }.help(original.label).accessibilityLabel(original.label)
             }
         }
     }
-}
 
-private struct InboxDetail: View {
-    @Environment(AppStore.self) private var store
-    let item: SourceItem
-    let send: () -> Void
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                InboxDetailHeader(item: item, jiraBaseUrl: store.settings.jiraBaseUrl)
-                Text(item.title).font(.title2.weight(.semibold))
-                if !item.changes.isEmpty {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Changed since you last looked").font(.caption.weight(.semibold)).foregroundStyle(Brand.orangeText)
-                        ForEach(item.changes, id: \.self) { Text("• \($0)").font(.callout) }
-                    }
-                }
-                HStack {
-                    if let sid = item.sessionId, store.session(sid) != nil {
-                        Button("Open agent") { store.open(agent: sid) }.buttonStyle(SignalButtonStyle())
-                    } else {
-                        Button("Send to agent") { send() }.buttonStyle(SignalButtonStyle()).disabled(store.connection != .connected)
-                    }
-                    Button("Dismiss") { Task { await store.dismiss(item) } }.disabled(item.dismissed)
-                }
-                Divider()
-                if item.body.isEmpty { Text("No description.").foregroundStyle(.secondary) } else { MarkdownView(text: item.body) }
+    @ViewBuilder private var quietLine: some View {
+        switch item.detail?.digest?.state {
+        case .working:
+            HStack(spacing: 5) {
+                ProgressView().controlSize(.mini)
+                Text("Summarizing…")
             }
-            .padding(16)
+            .font(.caption).foregroundStyle(ItemTone.info.ink)
+        case .failed:
+            Label("No summary", systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(ItemTone.bad.ink)
+        default:
+            let line = MarkdownDocument.preview(item.body)
+            if !line.isEmpty { Text(line).font(.caption).foregroundStyle(.secondary).lineLimit(1).followingDirection(of: line) }
+        }
+    }
+
+    @ViewBuilder private var badges: some View {
+        let agent = item.sessionId.flatMap { store.session($0) }
+        if !item.changes.isEmpty || item.dismissed || agent != nil {
+            HStack(spacing: 6) {
+                if !item.changes.isEmpty { Badge(text: "Updated", systemImage: "arrow.triangle.2.circlepath") }
+                if item.dismissed { Badge(text: "Dismissed") }
+                if let agent { Badge(text: "Agent: \(agent.state.label)", systemImage: "sparkle") }
+            }
+            .foregroundStyle(.secondary)
         }
     }
 }
@@ -211,11 +208,11 @@ struct SendToAgentSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("\(item.externalId): \(item.title)").font(.headline)
-                        Text(item.body.isEmpty ? "No description." : item.body).font(.callout)
+                        if item.body.isEmpty { Text("No description.").font(.callout) } else { MarkdownView(text: item.body).font(.callout) }
                         Text(item.url).font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
                 }
-                .frame(height: 72)
+                .frame(height: 110)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
             }
             HStack {

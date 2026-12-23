@@ -952,9 +952,9 @@ public final class AppStore {
     /// The owner looks at this item: it is read whole. What is there already stays on screen meanwhile.
     public func openItem(_ id: String) async {
         guard let item = sourceItem(id) else { return }
+        // What had changed is shown for as long as the owner stays with the item.
+        if !item.changes.isEmpty || watchedItem?.id != id { openedChanges[id] = item.changes.isEmpty ? nil : item.changes }
         watchedItem = (id, ItemSignature(item))
-        if !item.changes.isEmpty { openedChanges[id] = item.changes }
-        else if !item.seen { openedChanges[id] = nil }
         setSeen(id)
         guard openSupported else { return await markSeenOnly(item) }
         let request = (openRequests[id] ?? 0) + 1

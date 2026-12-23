@@ -163,7 +163,7 @@ struct RulesTab: View {
             ForEach(files) { f in
                 VStack(alignment: .leading, spacing: 4) {
                     Text(f.path).font(.system(.caption, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
-                    MarkdownView(text: f.content)
+                    MarkdownView(text: f.content, keepsLineBreaks: false)
                 }
                 .padding(10).frame(maxWidth: .infinity, alignment: .leading)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary.opacity(0.6)))
