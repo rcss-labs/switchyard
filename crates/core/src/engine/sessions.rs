@@ -446,6 +446,7 @@ impl Engine {
                 title: format!("{} failed", s.name),
                 body: reason,
                 session_id: Some(s.id),
+                connector: None,
             });
         }
     }
@@ -456,6 +457,7 @@ impl Engine {
             title: format!("{}: {title}", session.name),
             body: body.to_string(),
             session_id: Some(session.id.clone()),
+            connector: None,
         });
     }
 

@@ -236,9 +236,10 @@ import FakeCoreKit
         defer { store.stop(); server.stop() }
         var shown = false
         store.onShowMainWindow = { shown = true }
-        store.openFromNotice(kind: .connectorRefused, sessionId: nil, title: "Slack is not connected any more")
-        #expect(store.route == .settings && store.focusedConnector == .slack && shown)
-        // A notice whose words do not name it still opens a card that needs the owner.
+        // The notice names the connector; its words are not read.
+        store.openFromNotice(kind: .connectorRefused, sessionId: nil, connector: "github")
+        #expect(store.route == .settings && store.focusedConnector == .github && shown)
+        // One that names none still opens a card that needs the owner.
         store.route = .inbox; store.focusedConnector = nil
         store.openFromNotice(kind: .connectorRefused, sessionId: nil)
         #expect(store.route == .settings && store.focusedConnector == .slack)

@@ -156,6 +156,64 @@ import FakeCoreKit
         }
     }
 
+    private func type(_ text: String, _ shown: Shown) async throws {
+        let editor = try #require(shown.window.firstResponder as? NSTextView, "no field has the keyboard")
+        editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        try await shown.settle()
+    }
+
+    @Test func returnSendsAndShiftReturnMakesANewLine() async throws {
+        try await withTerminal { shown in
+            try await shown.open(message)
+            try await type("only to dev", shown)
+            try await shown.key("\r", code: 36, .shift)
+            #expect(shown.server.state.answers.isEmpty)
+            try await type("and staging", shown)
+            #expect(shown.store.questions.draft("s1", "m1").text == "only to dev\nand staging")
+            try await shown.key("\r", code: 36)
+            #expect(await waitUntil { shown.server.state.answers.last?.answer == ["text": "only to dev\nand staging"] }, "\(shown.server.state.answers)")
+        }
+    }
+
+    @Test func returnSendsNothingFromAnEmptyFieldOrWhileAnInputMethodComposes() async throws {
+        try await withTerminal { shown in
+            try await shown.open(message)
+            try await shown.key("\r", code: 36)
+            #expect(shown.server.state.answers.isEmpty && shown.store.questionOpen)
+            #expect(shown.store.questions.draft("s1", "m1").text.isEmpty, "and adds no line")
+            try await type("ni", shown)
+            let editor = try #require(shown.window.firstResponder as? NSTextView)
+            editor.setMarkedText("hao", selectedRange: NSRange(location: 3, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
+            #expect(editor.hasMarkedText())
+            try await shown.key("\r", code: 36)
+            #expect(shown.server.state.answers.isEmpty, "the Return is the input method's")
+        }
+    }
+
+    @Test func returnInAnOwnAnswerSendsOnlyWhenEveryQuestionHasOne() async throws {
+        try await withTerminal { shown in
+            let region = ChoiceQuestion(question: "Which region?", header: "", options: [.init(label: "eu-west-1")])
+            let name = ChoiceQuestion(question: "Which name?", header: "", options: [.init(label: "dev")])
+            try await shown.open(Question(id: "c2", kind: .choice, title: region.question, text: region.question, questions: [region, name]))
+            var fields: [NSTextField] = []
+            func walk(_ view: NSView) { if let f = view as? NSTextField, f.isEditable { fields.append(f) }; view.subviews.forEach(walk) }
+            walk(shown.window.contentView!)
+            fields.sort { $0.convert($0.bounds, to: nil).maxY > $1.convert($1.bounds, to: nil).maxY }
+            try #require(fields.count == 2)
+            shown.window.makeFirstResponder(fields[0])
+            try await shown.settle()
+            try await type("us-east-1", shown)
+            try await shown.key("\r", code: 36)
+            #expect(shown.server.state.answers.isEmpty && shown.store.questionOpen)
+            shown.window.makeFirstResponder(fields[1])
+            try await shown.settle()
+            try await type("staging", shown)
+            try await shown.key("\r", code: 36)
+            #expect(await waitUntil { shown.server.state.answers.last?.answer == ["choices": ["Which region?": "us-east-1", "Which name?": "staging"]] },
+                    "\(shown.server.state.answers)")
+        }
+    }
+
     @Test func tabReachesTheButtonsAndSpacePressesThem() async throws {
         try await withTerminal { shown in
             try await shown.open(permission)
@@ -190,11 +248,17 @@ import FakeCoreKit
                 _ = shown.window.performKeyEquivalent(with: try event())
             }
             try commandReturn(repeated: false)
+            // Return alone is no earlier.
+            let editor = try #require(shown.window.firstResponder as? NSTextView)
+            editor.window?.sendEvent(try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                                  windowNumber: shown.window.windowNumber, context: nil, characters: "\r",
+                                                                  charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)))
             try await shown.settle()
             #expect(shown.server.state.answers.count == 1, "too soon")
             try commandReturn(repeated: true)
             try await shown.settle()
             #expect(shown.server.state.answers.count == 1, "a key that is held")
+            #expect(shown.store.questions.draft("s1", "p2").text == "for the second")
             try commandReturn(repeated: false)
             #expect(await waitUntil { shown.server.state.answers.count == 2 })
             #expect(shown.server.state.answers.last?.question == "p2")
@@ -227,7 +291,7 @@ import FakeCoreKit
     }
 }
 
-private struct NoQuestionNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {} }
+private struct NoQuestionNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {} }
 
 @MainActor
 private func waitUntil(_ condition: @MainActor () -> Bool) async -> Bool {

@@ -152,21 +152,27 @@ public struct ConnectorCard: Equatable, Sendable {
             // Signed in, and still nothing arrives.
             if service == .jira, let problem = status.problem.nonEmpty { (shape, note) = (.warning, "Jira does not accept the query: \(problem)") }
         case .refused:
-            (shape, words, actions) = (.warning, status.problem.nonEmpty ?? "\(service.title) no longer accepts this token.", [.replaceToken])
+            (shape, words, actions) = (.warning, status.problem.nonEmpty ?? "\(service.title) no longer accepts this token.", [.replaceToken, .disconnect])
         case .incomplete:
             let who = status.account.nonEmpty.map { "Connected as \($0)" } ?? "Connected"
             let text = status.missing.isEmpty ? status.problem.nonEmpty ?? "\(who), but it lacks a permission."
-                : "\(who), but it may not read \(status.missing.map(Self.permission).joined(separator: ", "))."
-            (shape, words, actions) = (.warning, text, [.replaceToken])
+                : "\(who), but it may not read \(Self.listed(status.missing.map(Self.permission)))."
+            (shape, words, actions) = (.warning, text, [.replaceToken, .disconnect])
         case .unreachable:
             var text = status.problem.nonEmpty ?? "\(service.title) cannot be reached."
             if !text.hasSuffix(".") { text += "." }
             if let worked = status.workedAt { text += " Last worked \(Self.time(worked, now: now, timeZone: timeZone))." }
-            (shape, words, actions) = (.warning, text, [.checkAgain, .edit])
+            (shape, words, actions) = (.warning, text, [.checkAgain, .edit, .disconnect])
         case .unchecked:
             // Without a state Core cannot check either.
-            (shape, words, actions) = status.state == nil ? (.empty, "Saved, not checked", [.edit]) : (.empty, "Saved, not checked yet", [.checkNow, .edit])
+            (shape, words, actions) = status.state == nil ? (.empty, "Saved, not checked", [.edit]) : (.empty, "Saved, not checked yet", [.checkNow, .edit, .disconnect])
         }
+    }
+
+    /// "a, b and c"
+    private static func listed(_ items: [String]) -> String {
+        guard let last = items.last, items.count > 1 else { return items.first ?? "" }
+        return "\(items.dropLast().joined(separator: ", ")) and \(last)"
     }
 
     /// A scope of `missing` in plain words, with its name.

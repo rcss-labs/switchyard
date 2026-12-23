@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 public protocol Notifying: Sendable {
-    func post(kind: NoticeKind, title: String, body: String, sessionId: String?)
+    func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?)
 }
 
 public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
@@ -805,8 +805,8 @@ public final class AppStore {
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
         case .updateChanged(let status):
             if updatesSupported != false { updatesSupported = true; updateStatus = status; updateEvents += 1 }
-        case .notice(let kind, let title, let body, let sessionId):
-            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId)
+        case .notice(let kind, let title, let body, let sessionId, let connector):
+            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId, connector: connector)
         }
     }
 
@@ -843,11 +843,9 @@ public final class AppStore {
     public func toggleFill() { if panel != nil { panelFilled.toggle() } }
 
     /// What a click on a notification shows.
-    public func openFromNotice(kind: NoticeKind, sessionId: String?, title: String = "") {
+    public func openFromNotice(kind: NoticeKind, sessionId: String?, connector: String? = nil) {
         if kind == .connectorRefused {
-            // The notice names its service in the first word of its title.
-            let named = ConnectorService.allCases.first { $0.source != nil && title.hasPrefix($0.title) }
-            focusedConnector = named ?? sourceProblems.first?.service
+            focusedConnector = connector.flatMap(ConnectorService.init(rawValue:)) ?? sourceProblems.first?.service
             route = .settings
         }
         else if let sessionId { open(agent: sessionId) }
