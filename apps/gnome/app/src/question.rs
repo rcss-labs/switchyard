@@ -392,6 +392,8 @@ impl QuestionView {
         let card = self.build(&session.id, ask.clone());
         *self.card.borrow_mut() = Some(card.clone());
         self.drop.set_visible(true);
+        // Filled while hidden, GTK still holds the height of what was there before.
+        self.drop.queue_resize();
         self.bar_sig.set(0);
         self.show_bar(Some(&ask), true);
         self.update_card();

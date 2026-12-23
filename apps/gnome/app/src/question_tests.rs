@@ -110,6 +110,7 @@ fn read(file: &std::path::Path) -> String {
 pub(crate) fn the_orange_bar_and_its_dropdown() {
     the_dropdown_lies_over_the_terminal();
     an_own_answer_has_a_field_to_type_in();
+    a_short_dropdown_shows_all_it_says();
     what_is_clicked_and_typed_reaches_core_and_the_terminal();
     nothing_is_typed_into_another_terminal();
     the_next_question_follows_an_answer();
@@ -586,5 +587,32 @@ fn an_own_answer_has_a_field_to_type_in() {
         let height = page.bounds(&named(&page.root(), name)).3;
         assert!(height >= 28, "{name} is {height} high");
     }
+    page.close();
+}
+
+/// One question: all of it is in view while the dropdown has room to grow.
+fn a_short_dropdown_shows_all_it_says() {
+    let page = page("q-command", 1200, |_| {});
+    running_terminal(&page);
+    // A shorter one first, closed by its answer: its height must not be kept for the next.
+    open(&page);
+    page.click("sy-ask-answer-0");
+    follow(&page, "the dropdown to close", || {
+        mapped(&page, "sy-ask-card").is_none()
+    });
+    ask_again(&page, enabled_question("q-choice"));
+    follow(&page, "the next question", || {
+        mapped(&page, "sy-ask-bar").is_some()
+    });
+    open(&page);
+    let area = page.bounds(&page.terminals.root);
+    let card = page.bounds(&mapped(&page, "sy-ask-card").unwrap());
+    assert!(card.3 < area.3 * 60 / 100, "there is room: {card:?} in {area:?}");
+    let view = page.bounds(&named(&page.root(), "sy-ask-scroll"));
+    let field = page.bounds(&named(&page.root(), "sy-ask-own-0"));
+    assert!(
+        field.1 + field.3 <= view.1 + view.3,
+        "the field {field:?} is below what shows {view:?}"
+    );
     page.close();
 }
