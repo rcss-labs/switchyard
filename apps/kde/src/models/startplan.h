@@ -50,6 +50,8 @@ public:
     /// A template for a folder that names none: the owner does, once for all lines.
     bool needsFolder() const;
     Q_INVOKABLE void setFolder(const QString &path);
+    /// Files that go to every agent started here.
+    Q_INVOKABLE void setAttachments(const QStringList &paths) { m_attachments = paths; }
     int startCount() const { return view().startCount; }
     bool canStart() const { return view().canStart; }
     bool done() const { return view().done; }
@@ -118,6 +120,7 @@ private:
     TemplatesController *m_templates;
     QList<Line> m_lines;
     QString m_template, m_folder;
+    QStringList m_attachments;
     QVariantMap m_values;
     QHash<QString, QString> m_repos, m_suggested, m_agents, m_hosts, m_branches;
     QStringList m_toAsk;

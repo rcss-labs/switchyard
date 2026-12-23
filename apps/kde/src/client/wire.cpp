@@ -526,6 +526,7 @@ QJsonObject CreateSessionRequest::toJson() const
     putIf(o, "agent", agent);
     putIf(o, "host", host);
     putIf(o, "first_prompt", firstPrompt);
+    if (!attachments.isEmpty()) o.insert("attachments", QJsonArray::fromStringList(attachments));
     if (remoteControl) o.insert("remote_control", *remoteControl);
     return o;
 }

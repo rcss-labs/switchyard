@@ -143,6 +143,10 @@ public:
     std::optional<QPair<int, QString>> teachFailure;
     bool teachDeferred = false;
     QList<QJsonObject> teachCalls;         // params of teach.add
+    QList<QJsonObject> attachCalls;        // params of sessions.attach
+    std::optional<QPair<int, QString>> attachFailure;
+    bool attachDeferred = false;
+    QJsonObject attached(const QStringList &paths) const; // the answer of sessions.attach
     /// Sets the session's progress and pushes session_changed.
     void report(const QString &session, const sy::RunProgress &progress);
 

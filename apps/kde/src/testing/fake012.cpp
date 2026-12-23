@@ -16,7 +16,7 @@ void FakeDaemon::report(const QString &session, const RunProgress &progress)
 
 void FakeDaemon::seedCare()
 {
-    capabilities << "progress" << "ticket_check" << "teach";
+    capabilities << "progress" << "ticket_check" << "teach" << "attachments";
     RunProgress run;
     run.workingSince = QDateTime::currentDateTimeUtc().addSecs(-18 * 60 - 5);
     run.done = 2;
@@ -29,8 +29,28 @@ void FakeDaemon::seedCare()
         QJsonObject{{"text", "Writing the tests for files over 2 GB"}, {"state", "in_progress"}}, QJsonObject{{"text", "Update the README"}, {"state", "pending"}}}}}}}};
 }
 
+QJsonObject FakeDaemon::attached(const QStringList &paths) const
+{
+    QJsonArray files;
+    QStringList quoted;
+    for (const QString &path : paths) {
+        const QString copy = "/work/.switchyard/attachments/" + path.section('/', -1);
+        files << QJsonObject{{"name", path.section('/', -1)}, {"path", copy}, {"bytes", 1}, {"kind", "other"}};
+        quoted << "'" + copy + "'";
+    }
+    return {{"files", files}, {"type", QJsonArray{QJsonObject{{"paste", quoted.join(' ')}}}}};
+}
+
 void FakeDaemon::installCare()
 {
+    m_server.setHandler("sessions.attach", [this](const QJsonObject &p) {
+        attachCalls << p;
+        if (attachFailure) return FakeReply::error(attachFailure->first, attachFailure->second);
+        if (attachDeferred) return FakeReply::defer();
+        QStringList paths;
+        for (const auto &path : p.value("paths").toArray()) paths << path.toString();
+        return FakeReply::ok(attached(paths));
+    });
     auto teach = [this](const QString &project) {
         return teachViews.value(project, QJsonObject{{"project", project}, {"state", "idle"}, {"days", 30}, {"entries", QJsonArray()}});
     };

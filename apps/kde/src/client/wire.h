@@ -518,6 +518,7 @@ struct CreateSessionRequest {
     QString repoPath, branch, baseBranch, folderPath; // worktree / folder fields
     QString sourceItemId, agent, host, firstPrompt;
     std::optional<bool> remoteControl; // Claude only; none: Core uses its setting
+    QStringList attachments;           // absolute paths on Core's computer (capability "attachments")
     QJsonObject toJson() const;
 };
 

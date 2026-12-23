@@ -74,6 +74,7 @@ AppController::AppController(QObject *parent)
                   },
                   [this] { return !m_settings.received.value("step_lists").toBool(true); }}),
       m_teach([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_attachments([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
               [this](const QString &id) { return m_agents.find(id); }, &m_questions),
       m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
@@ -157,6 +158,7 @@ AppController::AppController(QObject *parent)
         m_progress.setSupported(m_client.hasCapability(QStringLiteral("progress")));
         m_ticketCheck.setSupported(m_client.hasCapability(QStringLiteral("ticket_check")));
         m_teach.setSupported(m_client.hasCapability(QStringLiteral("teach")));
+        m_attachments.setSupported(m_client.hasCapability(QStringLiteral("attachments")));
     });
     // The pull request panel asks only while somebody can see it.
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
@@ -778,6 +780,7 @@ void AppController::createAgent(const QVariantMap &r, const QJSValue &callback)
     req.host = wireString(r, "host");
     req.firstPrompt = wireString(r, "firstPrompt");
     if (r.contains("remoteControl")) req.remoteControl = r.value("remoteControl").toBool();
+    req.attachments = r.value("attachments").toStringList();
     call(method::SessionsCreate, req.toJson().toVariantMap(), callback);
 }
 

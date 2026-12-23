@@ -24,6 +24,7 @@
 #include <QTextDocument>
 #include <QClipboard>
 #include <QtQuickTest/quicktest.h>
+#include <QMimeData>
 #include <QtTest>
 
 #include "app/appcontroller.h"
@@ -5071,6 +5072,103 @@ private slots:
         s.settle(300);
         s.shot("teach-added");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // ---- 0.1.12: pictures and files ----
+
+    void aNewAgentGetsTheFilesOfTheSheet()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        QVERIFY(s.waitConnected());
+        QTemporaryDir dir;
+        QImage picture(390, 844, QImage::Format_RGB32);
+        picture.fill(Qt::white);
+        QVERIFY(picture.save(dir.filePath("button.png")));
+        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, QVariant()));
+        QTRY_VERIFY(shown(s, "attachButton"));
+        s.itemNamed("promptField")->setProperty("text", "Make the button fit");
+        QGuiApplication::clipboard()->setImage(picture);
+        auto *area = qvariant_cast<QQuickItem *>(s.itemNamed("promptField")->property("area"));
+        QVERIFY(area);
+        area->forceActiveFocus();
+        QTest::keyClick(s.window->quickWidget()->quickWindow(), Qt::Key_V, Qt::ControlModifier);
+        QTRY_VERIFY(shown(s, "chip_0"));
+        QCOMPARE(::textOf(s, "chipInfo_0"), QString("390 \u00d7 844"));
+        QCOMPARE(s.itemNamed("promptField")->property("text").toString(), QString("Make the button fit"));
+        QGuiApplication::clipboard()->setText(" please");
+        area->setProperty("cursorPosition", 19);
+        QTest::keyClick(s.window->quickWidget()->quickWindow(), Qt::Key_V, Qt::ControlModifier);
+        QTRY_COMPARE(s.itemNamed("promptField")->property("text").toString(), QString("Make the button fit please"));
+        s.settle(500);
+        s.shot("files");
+        QCOMPARE(s.server.countOf("sessions.create"), 0);
+        click(s, "sheetButtonsAccept");
+        QTRY_COMPARE(s.server.countOf("sessions.create"), 1);
+        QJsonObject sent;
+        for (const auto &request : s.server.requests())
+            if (request.first == "sessions.create") sent = request.second;
+        QCOMPARE(sent.value("attachments").toArray().size(), 1);
+        QVERIFY(sent.value("attachments").toArray()[0].toString().endsWith(".png"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void filesOfStartSeveralGoToEveryAgent()
+    {
+        Harness s;
+        s.daemon.seedInboxSamples();
+        s.daemon.seedCare();
+        QVERIFY(s.waitConnected());
+        QTemporaryDir dir;
+        QFile log(dir.filePath("phone.log"));
+        QVERIFY(log.open(QIODevice::WriteOnly));
+        log.write("one\ntwo\n");
+        log.close();
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
+        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(QStringList{"i2", "i4"})));
+        QTRY_VERIFY(shown(s, "attachButton"));
+        QObject *files = qvariant_cast<QObject *>(s.itemNamed("attachmentChips")->property("files"));
+        QVERIFY(files);
+        QMetaObject::invokeMethod(files, "add", Q_ARG(QStringList, QStringList{log.fileName()}));
+        QTRY_VERIFY(shown(s, "chip_0"));
+        QCOMPARE(::textOf(s, "chipInfo_0"), QString("2 lines"));
+        QObject *plan = s.controller.startPlan();
+        QTRY_VERIFY(plan->property("canStart").toBool());
+        s.settle(300);
+        s.shot("files-several");
+        QMetaObject::invokeMethod(plan, "start");
+        QTRY_COMPARE(s.server.countOf("sessions.create"), 2);
+        for (const auto &request : s.server.requests())
+            if (request.first == "sessions.create") QCOMPARE(request.second.value("attachments").toArray()[0].toString(), log.fileName());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void whyNothingWasPastedIsSaidAboveTheTerminalAndGoes()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        QVERIFY(s.waitConnected());
+        struct Terminals : sy::AnswerTerminals {
+            quint64 typable(const QString &) const override { return 1; }
+            void type(const QString &, const QString &) override {}
+            QStringList screen(const QString &) const override { return {}; }
+            void showAsked(const QString &, const QString &) override {}
+        } terminals;
+        s.controller.attachments()->setTerminals(&terminals);
+        s.controller.openAgent("s3", "terminal");
+        s.daemon.attachFailure = {sy::error_code::Conflict, "Update Switchyard on <b>devbox</b>"};
+        QMimeData files;
+        files.setUrls({QUrl::fromLocalFile("/etc/hostname")});
+        s.controller.attachments()->give("s3", &files);
+        QTRY_VERIFY(shown(s, "filesDismiss"));
+        QCOMPARE(::textOf(s, "filesText"), QString("Update Switchyard on <b>devbox</b>"));
+        s.settle(400);
+        s.shot("files-problem");
+        click(s, "filesDismiss");
+        QTRY_VERIFY(!shown(s, "filesBar"));
+        s.controller.attachments()->setTerminals(nullptr);
     }
 };
 

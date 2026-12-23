@@ -159,6 +159,7 @@ bool StartPlan::ready(const Line &l, const QVariantMap *use) const
 
 void StartPlan::begin(const QStringList &items)
 {
+    m_attachments.clear();
     ++m_plan;
     m_lines.clear();
     m_template.clear();
@@ -323,6 +324,7 @@ void StartPlan::launch(const QStringList &ids)
             if (!m_template.isEmpty()) request.firstPrompt = useOf(*l).value("message").toString();
             const auto &remote = m_world.settings().remoteControl;
             if (request.agent == "claude" && remote) request.remoteControl = t.value("remote_control", *remote).toBool();
+            request.attachments = m_attachments;
             params = request.toJson();
         }
         l->error.clear();
