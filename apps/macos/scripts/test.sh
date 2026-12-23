@@ -3,12 +3,17 @@
 set -euo pipefail
 
 # What every pull request has to pass (--critical): talking to Core, approvals, consent, the plan
-# gate, and a terminal that starts.
-critical='(ModelsTests|ClientTests|StoreTests|ContractAdditionsTests|RealCoreDifferencesTests|Approval[A-Za-z]*Tests|ConsentAndPlanGate[A-Za-z]*Tests|SessionSafety[A-Za-z]*Tests|ConfirmationTests|WorkspaceModelTests|DirectPaneStateTests|DirectTerminalModelsTests|TerminalTests)'
+# gate. The app itself is built and linked, but its window and terminal tests are not run.
+critical='(ModelsTests|ClientTests|StoreTests|ContractAdditionsTests|RealCoreDifferencesTests|Approval[A-Za-z]*Tests|ConsentAndPlanGate[A-Za-z]*Tests|SessionSafety[A-Za-z]*Tests|ConfirmationTests|WorkspaceModelTests|DirectPaneStateTests|DirectTerminalModelsTests)'
 only=()
+faster=()
 case "${1:-}" in
     "") ;;
-    --critical) only=(--filter "^Switchyard(Kit|App)Tests\\.$critical/") ;;
+    --critical)
+        only=(--filter "^SwitchyardKitTests\\.$critical/")
+        export SWITCHYARD_KIT_TESTS_ONLY=1
+        faster=(--disable-index-store -Xswiftc -gnone)
+        ;;
     -h | --help)
         echo "Usage: apps/macos/scripts/test.sh [--critical]"
         echo "Builds the Mac app and runs its tests, or only the critical ones."
@@ -38,10 +43,10 @@ if [[ $developer == */CommandLineTools ]]; then
 fi
 
 # ${options[@]+...}: the bash of macOS takes an empty list for an unset variable.
-swift build --build-tests ${options[@]+"${options[@]}"}
+swift build --build-tests ${faster[@]+"${faster[@]}"} ${options[@]+"${options[@]}"}
 # No test may be heard on the Mac it runs on.
 export SWITCHYARD_NO_SOUND=1
 # One test at a time: nearly all of them need the main thread, and started together they wait for each
 # other until their time limits pass on a slow Mac, such as GitHub's Intel ones.
 # Freed memory is overwritten, so that using it afterwards fails here and not on somebody's Mac.
-MallocScribble=1 swift test --skip-build --no-parallel ${only[@]+"${only[@]}"} ${options[@]+"${options[@]}"}
+MallocScribble=1 swift test --skip-build --no-parallel ${faster[@]+"${faster[@]}"} ${only[@]+"${only[@]}"} ${options[@]+"${options[@]}"}

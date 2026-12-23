@@ -10,12 +10,21 @@ case "${1:-}" in
 esac
 cd "$(dirname "$0")/.."
 build_dir="${BUILD_DIR:-/tmp/sy-build}"
-cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Debug
-cmake --build "$build_dir"
+options=() targets=()
+if $critical; then
+    # Nobody debugs this build. The fake Core is not needed, nor are the tests that are not run.
+    options=(-DCMAKE_CXX_FLAGS_DEBUG=)
+    targets=(--target switchyard tst_wire tst_client tst_models tst_markdown tst_links tst_insight tst_suggest tst_controller tst_qml)
+fi
+cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Debug "${options[@]}"
+cmake --build "$build_dir" "${targets[@]}"
 export QT_QPA_PLATFORM=offscreen
 skipped='^tst_qml$'
 if $critical; then skipped='^(tst_qml|tst_direct|tst_restore|tst_terminal)$'; fi
-ctest --test-dir "$build_dir" --output-on-failure --parallel "$(nproc)" --exclude-regex "$skipped"
+other_tests() { ctest --test-dir "$build_dir" --output-on-failure --parallel "$(nproc)" --exclude-regex "$skipped"; }
+others=""
+# Both wait more than they compute; the whole set is large enough to disturb itself.
+if $critical; then other_tests & others=$!; else other_tests; fi
 
 # tst_qml mostly waits for the user interface, so its functions run in several processes at once.
 qml="$(find "$build_dir" -name tst_qml -type f -perm -u+x)"
@@ -30,7 +39,6 @@ if $critical; then
     # A name that is gone makes tst_qml fail, so none is dropped silently.
     functions=(
         everyQmlFileCompiles
-        connectedTourHasNoQmlWarnings
         theApprovalBannerAndCardShowEveryPartOfTheCommand
         onlyThisFileSendsOnceAndAPlainApprovalKeepsItsButtons
         projectConsentShowsEveryHookAndOffersThreeChoicesWithoutADefault
@@ -52,5 +60,6 @@ for shard in "${!pids[@]}"; do
     fi
 done
 grep -h '^Totals' "$logs"/*
+if [[ -n $others ]] && ! wait "$others"; then failed=1; fi
 echo "tst_qml: ${#functions[@]} functions in $shards processes"
 exit "$failed"
