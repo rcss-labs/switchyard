@@ -18,6 +18,10 @@ struct AgentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
                     .accessibilityLabel(line)
             }
+            if let stop = session.limitStop {
+                Label(stop.line(now: Date()), systemImage: "gauge.with.needle").font(.callout).foregroundStyle(ItemTone.attention.ink)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
+            }
             // Its text is read in full before the page below gets its share of a small window.
             BannerRow(session: session).layoutPriority(1)
             CirclesBar(session: session).id(session.id).layoutPriority(1)

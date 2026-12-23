@@ -224,6 +224,9 @@ public final class AppStore {
     public internal(set) var circlesSupported = false
     public let tells = TellModel()
     public let collisions = CollisionsModel()
+    public let limits = LimitsModel()
+    /// The agents into which the words after a reset are being typed now.
+    @ObservationIgnored var typingAfterLimit: Set<String> = []
     /// The agents to which files are being copied.
     public internal(set) var attaching: Set<String> = []
     @ObservationIgnored var attachingNow: Set<String> = []
@@ -354,6 +357,8 @@ public final class AppStore {
         circlesSupported = caps.contains(Capabilities.circles)
         collisions.supported = caps.contains(Capabilities.collisions)
         if collisions.supported { Task { await collisions.load() } }
+        limits.supported = caps.contains(Capabilities.limits)
+        if limits.supported { Task { await limits.load() } }
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -489,6 +494,7 @@ public final class AppStore {
         teach.store = self
         tells.store = self
         collisions.store = self
+        limits.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -981,6 +987,8 @@ public final class AppStore {
         case .searchIndexChanged(let status): searchIndexChanged(status)
         case .templatesChanged: Task { await templates.reload() }
         case .collisionsChanged: Task { await collisions.load() }
+        case .limitsChanged(let new): limits.take(new)
+        case .terminalType(let id, let client, let steps, let reason): typeAfterLimit(id, clientId: client, steps: steps, reason: reason)
         case .ticketCheckChanged(let check): ticketChecks.take(check)
         case .teachChanged(let project, let open): teach.changed(project, open: open)
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }

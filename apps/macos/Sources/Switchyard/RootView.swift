@@ -307,6 +307,8 @@ struct SidebarView: View {
     }
 
     private var footer: some View {
+        VStack(spacing: 4) {
+        LimitsFooter()
         HStack {
             Circle().fill(connectionColor).frame(width: 7, height: 7)
             Text(connectionText).font(.caption).foregroundStyle(.secondary)
@@ -316,6 +318,7 @@ struct SidebarView: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                     .help(costText(store.usageToday))
             }
+        }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
@@ -407,6 +410,9 @@ private struct AgentRow: View {
             }
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             RowProgress(session: session)
+            if let stop = session.limitStop {
+                Text(stop.line(now: Date())).font(.caption2.weight(.semibold)).foregroundStyle(ItemTone.attention.ink).lineLimit(2)
+            }
             if store.shownCircles(session) != nil {
                 Label("Seems to go in circles", systemImage: "arrow.triangle.2.circlepath")
                     .font(.caption2.weight(.semibold)).foregroundStyle(ItemTone.attention.ink)

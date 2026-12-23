@@ -5,6 +5,10 @@ import SwitchyardKit
 extension FakeCoreState {
     public func setCircles(_ circles: Circles?, on id: String) { _ = try? mutate(id) { $0.circles = circles } }
 
+    public func setLimitStop(_ stop: LimitStop?, on id: String) {
+        _ = try? mutate(id) { $0.limitStop = stop }
+    }
+
     func handleWatch(method: String, params: JSONValue) throws -> JSONValue {
         func str(_ key: String) throws -> String {
             guard let v = params[key]?.stringValue else { throw RPCFailure(-32602, "missing \(key)") }
@@ -37,6 +41,9 @@ extension FakeCoreState {
                 return collisionCards
             }
             return try JSONValue(encoding: cards)
+        case "limits.get":
+            guard limitsEnabled else { throw unknown }
+            return try JSONValue(encoding: lock.withLock { limits })
         default:
             throw unknown
         }

@@ -68,7 +68,7 @@ public enum Capabilities {
     public static let directTerminal = "direct_terminal"
     public static let pulls = "pulls", search = "search"
     public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
-    public static let circles = "circles", collisions = "collisions"
+    public static let circles = "circles", collisions = "collisions", limits = "limits"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
     case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet
@@ -128,6 +128,7 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case pullRequestChecks = "pull_request_checks", pullRequestReview = "pull_request_review"
     case pullRequestReady = "pull_request_ready", pullRequestMerged = "pull_request_merged"
     case agentInCircles = "agent_in_circles", agentsSameFile = "agents_same_file"
+    case limitNear = "limit_near", limitReached = "limit_reached", limitContinued = "limit_continued"
     /// A kind from a newer Core. Still shown as a plain notification.
     case unknown
 
@@ -255,6 +256,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     /// The agent seems to go in circles; "It is fine" sets `circlesQuiet`.
     public var circles: Circles?
     public var circlesQuiet = false
+    /// The agent stopped for a limit of its plan.
+    public var limitStop: LimitStop?
 
     /// The session without what changes with every event of the agent.
     var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; s.progress = nil; return s }
@@ -291,7 +294,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case failureReason = "failure_reason", usesLfs = "uses_lfs", remoteControl = "remote_control"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
         case otherAgents = "other_agents", question, pinned, progress
-        case circles, circlesQuiet = "circles_quiet"
+        case circles, circlesQuiet = "circles_quiet", limitStop = "limit_stop"
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -318,6 +321,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         try c.encodeIfPresent(progress, forKey: .progress)
         try c.encodeIfPresent(circles, forKey: .circles)
         if circlesQuiet { try c.encode(true, forKey: .circlesQuiet) }
+        try c.encodeIfPresent(limitStop, forKey: .limitStop)
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -351,6 +355,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         progress = (try? c.decodeIfPresent(RunProgress.self, forKey: .progress)) ?? nil
         circles = (try? c.decodeIfPresent(Circles.self, forKey: .circles)) ?? nil
         circlesQuiet = (try? c.decodeIfPresent(Bool.self, forKey: .circlesQuiet)) ?? false
+        limitStop = (try? c.decodeIfPresent(LimitStop.self, forKey: .limitStop)) ?? nil
     }
 }
 
@@ -570,6 +575,10 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var teachSuggestions: Bool?
     /// A notice when an agent seems to go in circles. nil from an older Core.
     public var noticeCircles: Bool?
+    /// Notices about limits, going on by itself after a reset, and suggesting the tool with more left. nil from an older Core.
+    public var limitNotices: Bool?
+    public var continueAfterLimit: Bool?
+    public var suggestAgentByLimits: Bool?
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -579,7 +588,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case obsidianExportDir = "obsidian_export_dir", checkForUpdates = "check_for_updates"
         case claudePath = "claude_path", codexPath = "codex_path", suggestWorkspace = "suggest_workspace"
         case remoteControl = "remote_control", stepLists = "step_lists", ticketCheck = "ticket_check"
-        case teachSuggestions = "teach_suggestions", noticeCircles = "notice_circles"
+        case teachSuggestions = "teach_suggestions", noticeCircles = "notice_circles", limitNotices = "limit_notices"
+        case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -604,6 +614,9 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         ticketCheck = (try? c.decodeIfPresent(Bool.self, forKey: .ticketCheck)) ?? nil
         teachSuggestions = (try? c.decodeIfPresent(Bool.self, forKey: .teachSuggestions)) ?? nil
         noticeCircles = (try? c.decodeIfPresent(Bool.self, forKey: .noticeCircles)) ?? nil
+        limitNotices = (try? c.decodeIfPresent(Bool.self, forKey: .limitNotices)) ?? nil
+        continueAfterLimit = (try? c.decodeIfPresent(Bool.self, forKey: .continueAfterLimit)) ?? nil
+        suggestAgentByLimits = (try? c.decodeIfPresent(Bool.self, forKey: .suggestAgentByLimits)) ?? nil
     }
 }
 
@@ -748,6 +761,8 @@ public enum Event: Codable, Sendable, Equatable {
     case connectorsChanged
     case templatesChanged
     case collisionsChanged
+    case limitsChanged(Limits)
+    case terminalType(sessionId: String, clientId: String, steps: [TerminalStep], reason: String)
     case ticketCheckChanged(TicketCheck)
     case teachChanged(project: String, open: Int)
     /// Core offers a launch: create a terminal for this agent, shown or not, and run `yard run`.
@@ -755,6 +770,10 @@ public enum Event: Codable, Sendable, Equatable {
 
     enum TypeKey: String, CodingKey { case type, data }
     struct RemovedData: Codable { var id: String }
+    struct TypeData: Codable {
+        var sessionId: String; var clientId: String; var steps: [TerminalStep]; var reason: String
+        enum CodingKeys: String, CodingKey { case sessionId = "session_id", clientId = "client_id", steps, reason }
+    }
     struct TeachData: Codable { var project: String; var open: Int }
     struct NoticeSession: Codable { var sessionId: String; enum CodingKeys: String, CodingKey { case sessionId = "session_id" } }
     struct InboxData: Codable { var unseen: UInt32 }
@@ -780,6 +799,11 @@ public enum Event: Codable, Sendable, Equatable {
             let data = try c.decode(TeachData.self, forKey: .data)
             self = .teachChanged(project: data.project, open: data.open)
         case "collisions_changed": self = .collisionsChanged
+        case "limits_changed": self = .limitsChanged(try c.decode(Limits.self, forKey: .data))
+        case "terminal_type":
+            // A step this app does not know fails the whole event: nothing of it is typed.
+            let t = try c.decode(TypeData.self, forKey: .data)
+            self = .terminalType(sessionId: t.sessionId, clientId: t.clientId, steps: t.steps, reason: t.reason)
         case "connectors_changed": self = .connectorsChanged
         case "templates_changed": self = .templatesChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
@@ -804,6 +828,10 @@ public enum Event: Codable, Sendable, Equatable {
         case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .limitsChanged(let limits): try c.encode("limits_changed", forKey: .type); try c.encode(limits, forKey: .data)
+        case .terminalType(let id, let client, let steps, let reason):
+            try c.encode("terminal_type", forKey: .type)
+            try c.encode(TypeData(sessionId: id, clientId: client, steps: steps, reason: reason), forKey: .data)
         case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .teachChanged(let project, let open): try c.encode("teach_changed", forKey: .type); try c.encode(TeachData(project: project, open: open), forKey: .data)
         case .ticketCheckChanged(let check): try c.encode("ticket_check_changed", forKey: .type); try c.encode(check, forKey: .data)

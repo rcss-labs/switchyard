@@ -425,6 +425,8 @@ struct NewAgentSheet: View {
     @State private var fill: TemplateFill?
     @State private var baseBranch: String?
     @State private var saving: AgentTemplate?
+    /// The tool the limits suggested when the form was opened.
+    @State private var suggestedByLimits: AgentKind?
     @State private var files = AttachedFiles()
 
     private var offersTemplates: Bool { store.templates.supported == true && !store.templates.list.isEmpty }
@@ -486,6 +488,7 @@ struct NewAgentSheet: View {
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                if agent == suggestedByLimits { Text("\(agent.label) has more left").font(.caption).foregroundStyle(.secondary) }
                 Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
@@ -511,7 +514,8 @@ struct NewAgentSheet: View {
         .onDisappear { files.discard() }
         .sheet(item: $saving) { SaveTemplateSheet(template: $0) }
         .onAppear {
-            agent = store.settings.defaultAgent
+            agent = store.suggestedAgentForNew ?? store.settings.defaultAgent
+            suggestedByLimits = store.suggestedAgentForNew
             if let r = store.repos.first { repoPath = r.path }
             suggester = store.makeSuggester { candidate in
                 // Not chosen by the owner, so it may set the workspace to a repository.
@@ -536,7 +540,7 @@ struct NewAgentSheet: View {
         baseBranch = template?.baseBranch
         guard let template else { return }
         name = template.name
-        agent = template.agent ?? store.settings.defaultAgent
+        agent = template.agent ?? suggestedByLimits ?? store.settings.defaultAgent
         host = template.host ?? localHostName
         remoteControl = template.remoteControl
         switch template.workspace {

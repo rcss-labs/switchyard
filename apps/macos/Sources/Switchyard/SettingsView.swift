@@ -213,6 +213,17 @@ private struct AgentsPane: View {
                         Text("Off: the bar is shown all the same. Nothing ever stops an agent.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
+                    if draft.wrappedValue.limitNotices != nil {
+                        Toggle("Notify about the limits of the plans", isOn: Binding(get: { draft.wrappedValue.limitNotices ?? true }, set: { draft.wrappedValue.limitNotices = $0 }))
+                    }
+                    if draft.wrappedValue.continueAfterLimit != nil {
+                        Toggle("Continue by itself when the limit resets", isOn: Binding(get: { draft.wrappedValue.continueAfterLimit ?? false }, set: { draft.wrappedValue.continueAfterLimit = $0 }))
+                        Text("Types \"Continue where you stopped.\" into the agents that a limit stopped. Claude Code is left to continue on its own first.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                    if draft.wrappedValue.suggestAgentByLimits != nil {
+                        Toggle("Suggest the tool with more left for new agents", isOn: Binding(get: { draft.wrappedValue.suggestAgentByLimits ?? false }, set: { draft.wrappedValue.suggestAgentByLimits = $0 }))
+                    }
                     // An older Core does not know the setting: the switch is not shown, and nothing is saved for it.
                     if draft.wrappedValue.remoteControl != nil {
                         Toggle("Remote control for new Claude Code agents", isOn: Binding(get: { draft.wrappedValue.remoteControl ?? true }, set: { draft.wrappedValue.remoteControl = $0 }))
