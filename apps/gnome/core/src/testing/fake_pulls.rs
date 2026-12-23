@@ -86,6 +86,9 @@ impl FakePulls {
                 }
             },
             method::PULLS_READY => match &mut view.pull {
+                Some(pull) if params["url"].as_str().is_some_and(|u| u != pull.url) => {
+                    return conflict("the pull request is another now")
+                }
                 Some(pull) if pull.state == PullState::Draft => pull.state = PullState::Open,
                 _ => return conflict("it is not a draft"),
             },

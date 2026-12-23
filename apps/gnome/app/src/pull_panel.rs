@@ -653,10 +653,10 @@ impl PullPane {
             PullState::Draft => {
                 let ready = button("sy-pull-ready", "Ready for review");
                 ready.set_sensitive(!busy);
-                let weak = Rc::downgrade(self);
+                let (weak, url) = (Rc::downgrade(self), pull.url.clone());
                 ready.connect_clicked(move |_| {
                     if let Some(this) = weak.upgrade() {
-                        this.write(method::PULLS_READY, |id| json!({ "id": id }));
+                        this.write(method::PULLS_READY, |id| json!({"id": id, "url": url}));
                     }
                 });
                 add(&ready);

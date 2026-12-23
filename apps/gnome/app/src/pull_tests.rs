@@ -279,6 +279,16 @@ fn merge_ready_follow_and_stop() {
         .set_write_timeout(Duration::from_millis(200));
     page.click("sy-pull-ready");
     until(&page, "the lost answer", || says(&page, LOST_ANSWER));
+    // Core marks ready only the pull request that was shown.
+    let sent = page._core.last_params(method::PULLS_READY).unwrap();
+    let shown = page
+        .controller
+        .pull_view(&page.id)
+        .unwrap()
+        .pull
+        .unwrap()
+        .url;
+    assert_eq!(sent["url"], shown.as_str());
 
     // Another address, and then none.
     page.click("sy-pull-follow");
