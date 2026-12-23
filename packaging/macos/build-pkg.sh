@@ -12,10 +12,11 @@ readonly IDENTIFIER=com.rcsslabs.switchyard.pkg
 
 usage() {
     cat <<'USAGE'
-Usage: build-pkg.sh [--version X.Y.Z] [--output DIR] [--help]
+Usage: build-pkg.sh [--version X.Y.Z] [--arch arm64|x86_64] [--output DIR] [--help]
 
 Builds the Rust binaries and the app, then DIR/Switchyard-<version>.pkg
 (default: <repo>/target/pkg). Installs nothing. The default version is the one in Cargo.toml.
+The package is for the processor of this Mac, or for the one of --arch.
 
 Environment:
   APP_SIGN_IDENTITY        "Developer ID Application: ..." (default: ad-hoc)
@@ -34,8 +35,10 @@ USAGE
 
 version="$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$repo_root/Cargo.toml")"
 output_dir="$repo_root/target/pkg"
+arch="$(uname -m)"
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --arch) arch="${2:?--arch needs a value}"; shift 2 ;;
         --version) version="${2:?--version needs a value}"; shift 2 ;;
         --output) output_dir="${2:?--output needs a value}"; shift 2 ;;
         --help | -h) usage; exit 0 ;;
@@ -46,6 +49,14 @@ if [[ ! $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     echo "build-pkg.sh: version must look like 1.2.3" >&2
     exit 2
 fi
+case "$arch" in
+    arm64) rust_target=aarch64-apple-darwin ;;
+    x86_64) rust_target=x86_64-apple-darwin ;;
+    *) echo "build-pkg.sh: --arch must be arm64 or x86_64" >&2; exit 2 ;;
+esac
+# Set only for another processor: this Mac's own build stays where other scripts expect it.
+other_arch=""
+if [[ $arch != "$(uname -m)" ]]; then other_arch="$arch"; fi
 
 app_identity="${APP_SIGN_IDENTITY:--}"
 installer_identity="${INSTALLER_SIGN_IDENTITY:-}"
@@ -61,12 +72,18 @@ trap 'rm -rf "$work_dir"' EXIT
 
 bin_source="${SWITCHYARD_BIN_SOURCE:-}"
 if [[ -z $bin_source ]]; then
-    cargo build --release --locked --manifest-path "$repo_root/Cargo.toml" -p switchyard-core -p yard -p switchyard-update
+    cargo_args=(--release --locked --manifest-path "$repo_root/Cargo.toml" -p switchyard-core -p yard -p switchyard-update)
     bin_source="$repo_root/target/release"
+    if [[ -n $other_arch ]]; then
+        rustup target add "$rust_target"
+        cargo_args+=(--target "$rust_target")
+        bin_source="$repo_root/target/$rust_target/release"
+    fi
+    cargo build "${cargo_args[@]}"
 fi
 app_source="${SWITCHYARD_APP:-}"
 if [[ -z $app_source ]]; then
-    VERSION="$version" make -C "$repo_root/apps/macos" app
+    VERSION="$version" ARCH="$other_arch" make -C "$repo_root/apps/macos" app
     app_source="$repo_root/apps/macos/build/Switchyard.app"
 fi
 for input in "$bin_source/yard" "$bin_source/switchyard-core" "$bin_source/switchyard-update-helper" \
@@ -84,6 +101,12 @@ ditto "$app_source" "$app"
 mkdir -p "$app/Contents/Helpers"
 install -m 0755 "$bin_source/yard" "$bin_source/switchyard-core" "$bin_source/switchyard-update-helper" \
     "$app/Contents/Helpers/"
+for program in "$app/Contents/MacOS/Switchyard" "$app/Contents/Helpers/"*; do
+    if ! lipo "$program" -verify_arch "$arch"; then
+        echo "build-pkg.sh: ${program##*/} is not for $arch" >&2
+        exit 1
+    fi
+done
 runner_dir="${SWITCHYARD_RUNNER_SOURCE:-}"
 if [[ -z $runner_dir ]]; then
     runner_dir="$repo_root/target/runner"
