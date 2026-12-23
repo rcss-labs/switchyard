@@ -445,7 +445,7 @@ struct NewAgentSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("New agent").font(.title3.weight(.semibold)).onAppear(perform: takeTask)
-            SheetBody(height: offersTemplates ? 480 : nil) {
+            SheetBody(height: offersTemplates ? (store.attachmentsSupported ? 524 : 480) : nil) {
             if offersTemplates {
                 TemplateCards(templates: store.templates.list, selected: fill?.template.id) { use($0) }
             }
