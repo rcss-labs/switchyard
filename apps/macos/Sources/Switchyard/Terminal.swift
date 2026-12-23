@@ -6,7 +6,7 @@ import SwitchyardKit
 /// One live terminal per agent. The view and its program are owned by the registry, not by SwiftUI,
 /// so switching agents or screens never restarts a terminal; a hidden one keeps running without drawing.
 @MainActor @Observable
-final class AgentTerminal {
+final class AgentTerminal: AnswerTerminal {
     let agentId: String
     let view: GhosttyTerminalView
     private(set) var exitCode: Int32?
@@ -41,6 +41,11 @@ final class AgentTerminal {
         }
         if !view.start(program) { failure = "The terminal could not be started." }
     }
+
+    /// An answer of the orange bar can be typed into it.
+    var canType: Bool { !exited && failure == nil && view.canType }
+    func press(_ key: TerminalKey) { view.press(key) }
+    func paste(_ text: String) { view.pasteAnswer(text) }
 
     /// Types text into the program.
     func send(_ text: String) { view.type(text) }
