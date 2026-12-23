@@ -252,7 +252,11 @@ pub struct Session {
     #[serde(default)]
     pub waiting_reason: Option<WaitingReason>,
     /// The oldest open question of the agent. Core keeps it in memory; it is not stored.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "known_question"
+    )]
     pub question: Option<Question>,
     #[serde(default)]
     pub pr_url: Option<String>,
@@ -296,6 +300,13 @@ pub struct Session {
     pub ended_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub usage: TokenUsage,
+}
+
+/// A question this build cannot read, such as one of a kind a newer Core has, is left out alone:
+/// the session, and the list it is in, are still read.
+fn known_question<'de, D: serde::Deserializer<'de>>(wire: D) -> Result<Option<Question>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(wire)?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

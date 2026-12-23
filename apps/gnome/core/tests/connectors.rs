@@ -331,3 +331,69 @@ fn an_older_core_is_sent_the_calls_there_were_before() {
     assert_eq!(now.enabled_sources, [SourceKind::Jira]);
     assert!(entry(&r.controller.snapshot(), "jira").is_set);
 }
+
+#[test]
+fn an_older_core_is_sent_all_of_its_settings() {
+    let mut data = not_connected();
+    data.connect_supported = false;
+    data.settings.jira_jql = "project = OURS".into();
+    data.settings.poll_interval_seconds = 600;
+    let r = ready(data);
+    connect(&r, jira("tok")).unwrap();
+    let now = r.core.data().settings.clone();
+    assert_eq!(now.jira_base_url, "https://acme.atlassian.net");
+    assert_eq!(now.jira_jql, "project = OURS");
+    assert_eq!(now.poll_interval_seconds, 600);
+
+    // And what the Settings page saves.
+    let base = settings(&r);
+    let mut draft = base.clone();
+    draft.slack_trigger_emoji = "eyes".into();
+    let (tx, rx) = mpsc::channel();
+    r.controller.save_settings(draft, base, move |result| {
+        let _ = tx.send(result);
+    });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    let now = r.core.data().settings.clone();
+    assert_eq!(now.slack_trigger_emoji, "eyes");
+    assert_eq!(now.jira_jql, "project = OURS");
+    assert_eq!(now.enabled_sources, [SourceKind::Jira]);
+}
+
+#[test]
+fn a_question_of_a_kind_a_newer_core_has_is_left_out_alone() {
+    let data = sample_data();
+    let mut session = serde_json::to_value(&data.sessions[0]).unwrap();
+    session["question"] = serde_json::json!({
+        "id": "q", "kind": "new", "title": "?", "text": "?", "yes_no": false,
+        "position": 1, "count": 1, "asked_at": "2026-12-23T10:00:00Z",
+    });
+    let list: Vec<Session> =
+        serde_json::from_value(serde_json::json!([session.clone()])).expect("the list");
+    assert_eq!(list[0].id, data.sessions[0].id);
+    assert!(list[0].question.is_none());
+    let event: Event = serde_json::from_value(serde_json::json!({
+        "method": "session.changed", "params": session
+    }))
+    .or_else(|_| {
+        let mut value =
+            serde_json::to_value(Event::SessionChanged(data.sessions[0].clone())).unwrap();
+        let params = value
+            .as_object_mut()
+            .and_then(|o| o.values_mut().find(|v| v.get("id").is_some()))
+            .expect("the session in the event");
+        *params = session.clone();
+        serde_json::from_value(value)
+    })
+    .expect("the event");
+    assert!(matches!(event, Event::SessionChanged(s) if s.question.is_none()));
+}
+
+#[test]
+fn only_the_fake_core_lets_a_screen_act() {
+    let r = ready(not_connected());
+    assert!(r.controller.snapshot().demo_core());
+    let mut real = r.controller.snapshot();
+    real.capabilities = vec![switchyard_proto::CAPABILITY_DIRECT_TERMINAL.into()];
+    assert!(!real.demo_core());
+}

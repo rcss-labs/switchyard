@@ -734,7 +734,7 @@ fn fits(screen: &str, command: Option<&str>) -> bool {
 }
 
 fn dialog_of(command: &str) -> String {
-    format!("  Would you like to run it?\n\n  $ {command}\n\n  y yes\n  Press enter to confirm or esc to cancel\n")
+    format!("  Would you like to run the following command?\n\n  $ {command}\n\n  y yes\n  Press enter to confirm or esc to cancel\n")
 }
 
 #[test]
@@ -756,9 +756,9 @@ fn the_dialog_is_the_one_of_the_questions_command() {
     // An edit has no command: an old `$ ` line on the screen is nothing to it.
     let edit = "  $ ls -la\n  Would you like to edit main.tf?\n  esc to cancel\n";
     assert!(fits(edit, None));
-    // A command's dialog without such a line.
-    assert!(fits(
-        "  Would you like to run it?\n  esc to cancel\n",
+    // A command's header without such a line: not the dialog of a command that can be told apart.
+    assert!(!fits(
+        "  Would you like to run the following command?\n  esc to cancel\n",
         asked
     ));
     // The first rule still counts.
@@ -893,4 +893,81 @@ fn a_message_across_two_pieces_of_the_scrollback_is_found() {
         |first, count| rows[first..(first + count).min(rows.len())].join("\n"),
     );
     assert_eq!(found, Some(1999));
+}
+
+fn edit_dialog() -> String {
+    "  Would you like to make the following edits?\n\n  main.tf (+1 -1)\n\n  esc to cancel\n".into()
+}
+
+#[test]
+fn a_commands_answer_never_goes_to_an_edits_dialog() {
+    assert!(!fits(&edit_dialog(), Some("ls -la")));
+    let below_an_old_command = format!("  $ ls -la\n  done\n{}", edit_dialog());
+    assert!(!fits(&below_an_old_command, Some("ls -la")));
+}
+
+#[test]
+fn an_edits_answer_never_goes_to_a_commands_dialog() {
+    assert!(!fits(&dialog_of("ls -la"), None));
+    assert!(fits(&edit_dialog(), None));
+}
+
+#[test]
+fn every_character_but_white_space_counts() {
+    assert!(!fits(&dialog_of("rm -rf ./tmp"), Some("rm -rf /tmp")));
+    assert!(!fits(&dialog_of("rm -rf /tmp"), Some("rm -rf ./tmp")));
+    assert!(!fits(&dialog_of("make A"), Some("make a")));
+    assert!(fits(&dialog_of("rm  -rf\n  ./tmp"), Some("rm -rf ./tmp")));
+}
+
+#[test]
+fn a_command_above_the_header_is_an_old_one() {
+    let screen =
+        "  $ make all\n  done\n  Would you like to run the following command?\n\n  esc to cancel\n";
+    assert!(!fits(screen, Some("make all")));
+}
+
+#[test]
+fn a_long_command_that_pushed_its_head_off_the_screen_fits() {
+    let screen = "  abcdefghij abcdefghij\n  abcdefghij\n  y yes\n  Press enter to confirm or esc to cancel\n";
+    assert!(fits(screen, Some("echo abcdefghij abcdefghij abcdefghij")));
+}
+
+#[test]
+fn a_wrapped_header_is_still_a_commands() {
+    let screen = "  Would you like to run the\n  following command?\n\n  $ ls\n  esc to cancel\n";
+    assert!(fits(screen, Some("ls")));
+    assert!(!fits(screen, None));
+}
+
+#[test]
+fn a_report_that_core_did_not_take_is_made_again_at_the_next_key() {
+    let mut q = Questions::default();
+    let s = waiting(permission());
+    assert_eq!(q.answered_in_terminal(&s, ""), Some("q1".into()));
+    q.not_told("q1");
+    assert_eq!(q.answered_in_terminal(&s, ""), Some("q1".into()));
+}
+
+#[test]
+fn what_is_remembered_of_an_ended_session_is_dropped() {
+    let mut q = Questions::default();
+    let open = waiting(permission());
+    q.note(&[&open]);
+    assert_eq!(q.answered_in_terminal(&open, ""), Some("q1".into()));
+    q.note(&[]);
+    // Neither what it asked nor that Core was told.
+    assert!(q.note(&[&waiting(plan())]).is_empty());
+    assert_eq!(q.answered_in_terminal(&open, ""), Some("q1".into()));
+}
+
+#[test]
+fn what_core_sends_and_the_app_cannot_follow_may_have_arrived() {
+    let lost = "It is not known whether the answer arrived: look in the terminal.";
+    for refused in [refusal(&RpcError::Decode("x".into())), unknown_step()] {
+        let Refusal::Failed(why) = &refused else {
+            panic!("{refused:?}");
+        };
+        assert!(why.ends_with(lost), "{why}");
+    }
 }

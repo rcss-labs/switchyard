@@ -283,9 +283,20 @@ impl FormView {
     }
 
     fn render(&self) {
-        let state = self.state.borrow();
+        // Copied out: a widget that changes can call back here (the field that loses the keyboard
+        // cuts its address), which must find the state free.
+        let (failure, checking, offers, can_submit, title) = {
+            let state = self.state.borrow();
+            (
+                state.failure.clone(),
+                state.checking,
+                state.offers_unchecked(),
+                state.form.can_submit(),
+                state.form.submit_title(),
+            )
+        };
         for view in &self.fields {
-            let message = match &state.failure {
+            let message = match &failure {
                 Some(Failure::Field(field, message)) if *field == view.field => Some(message),
                 _ => None,
             };
@@ -298,18 +309,16 @@ impl FormView {
                 view.entry.remove_css_class("sy-bad");
             }
         }
-        let general = match &state.failure {
+        let general = match &failure {
             Some(Failure::Unreachable(m) | Failure::Other(m)) => Some(m.as_str()),
             _ => None,
         };
         self.error.set_text(general.unwrap_or_default());
         self.error.set_visible(general.is_some());
-        self.content.set_sensitive(!state.checking);
-        self.unchecked.set_visible(state.offers_unchecked());
-        self.unchecked.set_sensitive(!state.checking);
-        self.submit
-            .set_sensitive(!state.checking && state.form.can_submit());
-        if state.checking {
+        self.unchecked.set_visible(offers);
+        self.unchecked.set_sensitive(!checking);
+        self.submit.set_sensitive(!checking && can_submit);
+        if checking {
             let busy = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             let spinner = gtk::Spinner::new();
             spinner.set_spinning(true);
@@ -317,8 +326,10 @@ impl FormView {
             busy.append(&gtk::Label::new(Some("Checking…")));
             self.submit.set_child(Some(&busy));
         } else {
-            self.submit.set_label(state.form.submit_title());
+            self.submit.set_label(title);
         }
+        // Last: it moves the keyboard, and what follows from that renders again.
+        self.content.set_sensitive(!checking);
     }
 
     fn changed(&self) {
@@ -328,6 +339,14 @@ impl FormView {
     }
 
     fn send(self: &Rc<Self>, unchecked: bool) {
+        // Cut before it is sent, also when the keyboard is still in the field: a change to it
+        // later would take away what the answer offers.
+        if let Some(site) = self.field(Field::Site) {
+            let host = clean_site(&site.entry.text());
+            if host != site.entry.text() {
+                site.entry.set_text(&host);
+            }
+        }
         self.read();
         let request = self.state.borrow_mut().begin(unchecked);
         let Some(request) = request else {

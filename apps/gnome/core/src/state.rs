@@ -82,6 +82,9 @@ pub enum Programs {
     Loaded(Vec<AgentProgram>),
 }
 
+/// What only the fake Core says it can do.
+pub const CAPABILITY_FAKE: &str = "fake";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub connection: Connection,
@@ -192,6 +195,11 @@ impl AppState {
         self.capabilities
             .iter()
             .any(|c| c == switchyard_proto::CAPABILITY_DIRECT_TERMINAL)
+    }
+
+    /// Core is the fake one of the tests and screenshots: only then may `--screen` act.
+    pub fn demo_core(&self) -> bool {
+        self.capabilities.iter().any(|c| c == CAPABILITY_FAKE)
     }
 
     pub fn is_connected(&self) -> bool {

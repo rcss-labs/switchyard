@@ -69,6 +69,12 @@ fn text_of(page: &Page, name: &str) -> gtk::TextBuffer {
         .buffer()
 }
 
+fn contents_of(page: &Page, name: &str) -> String {
+    let buffer = text_of(page, name);
+    let (start, end) = buffer.bounds();
+    buffer.text(&start, &end, false).to_string()
+}
+
 fn answers(page: &Page) -> Vec<(String, Option<String>, serde_json::Value)> {
     page._core.data().answers.clone()
 }
@@ -109,6 +115,9 @@ fn read(file: &std::path::Path) -> String {
 
 pub(crate) fn the_orange_bar_and_its_dropdown() {
     the_dropdown_lies_over_the_terminal();
+    a_field_of_the_dropdown_is_freed_with_it();
+    the_keyboard_goes_to_the_bar_when_the_question_ends_elsewhere();
+    a_failed_answer_does_not_open_a_closed_dropdown();
     an_answer_does_not_go_to_the_question_that_took_its_place();
     a_codex_key_is_not_sent_for_the_question_that_took_its_place();
     an_own_answer_has_a_field_to_type_in();
@@ -631,6 +640,128 @@ fn a_codex_key_is_not_sent_for_the_question_that_took_its_place() {
         .any(|(method, params)| method == "sessions.answer" && params.get("id").is_some());
     assert!(!sent, "Core was asked");
     assert_eq!(read(&dir.path().join("typed")), "");
+    page.close();
+}
+
+fn ended_elsewhere(page: &Page) {
+    let mut data = page._core.data();
+    let s = data.sessions.iter_mut().find(|s| s.id == page.id).unwrap();
+    s.state = switchyard_proto::SessionState::Running;
+    s.waiting_reason = None;
+    s.question = None;
+    let event = switchyard_proto::Event::SessionChanged(s.clone());
+    drop(data);
+    page._core.push_event(&event);
+}
+
+fn parked(page: &Page) -> bool {
+    all(&page.root(), &|w| w.widget_name() == "sy-ask-parked")
+        .first()
+        .is_some_and(|w| w.is_focus())
+}
+
+/// The rest of a sentence, with its Return, must not reach the terminal and the next dialog there.
+fn the_keyboard_goes_to_the_bar_when_the_question_ends_elsewhere() {
+    // Nothing follows.
+    let asked = page("q-command", 1200, |_| {});
+    let terminal = running_terminal(&asked);
+    open(&asked);
+    assert!(!asked.focus_is_in(&terminal));
+    ended_elsewhere(&asked);
+    follow(&asked, "the dropdown to close", || {
+        mapped(&asked, "sy-ask-card").is_none()
+    });
+    assert!(
+        !asked.focus_is_in(&terminal),
+        "typing lands in the terminal"
+    );
+    assert!(parked(&asked));
+    asked.close();
+
+    // Another question follows: its bar does not take what is still being typed.
+    let asked = page("q-command", 1200, |_| {});
+    let terminal = running_terminal(&asked);
+    open(&asked);
+    ask_again(&asked, enabled_question("q-choice"));
+    follow(&asked, "the dropdown to close", || {
+        mapped(&asked, "sy-ask-card").is_none()
+    });
+    assert!(
+        !asked.focus_is_in(&terminal),
+        "typing lands in the terminal"
+    );
+    assert!(parked(&asked), "not on a button, which Return would press");
+    pump_for(&asked, Duration::from_millis(300));
+    assert!(parked(&asked));
+    // The owner's own close gives the terminal the keyboard.
+    open(&asked);
+    asked.click("sy-ask-bar");
+    assert!(asked.focus_is_in(&terminal));
+    asked.close();
+
+    // The answer was given here: back to the terminal.
+    let asked = page("q-command", 1200, |_| {});
+    let terminal = running_terminal(&asked);
+    open(&asked);
+    asked.click("sy-ask-answer-0");
+    follow(&asked, "the dropdown to close", || {
+        mapped(&asked, "sy-ask-card").is_none()
+    });
+    assert!(asked.focus_is_in(&terminal));
+    asked.close();
+}
+
+/// A failure does not come back over what the owner does now.
+fn a_failed_answer_does_not_open_a_closed_dropdown() {
+    let asked = page("q-command", 1200, |data| {
+        data.answer_failure = Some((-32603, "Core is not connected".into()));
+    });
+    let terminal = running_terminal(&asked);
+    open(&asked);
+    text_of(&asked, "sy-ask-field").set_text("do it another way");
+    named(&asked.root(), "sy-ask-send")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    // Closed before Core's reply is taken in.
+    named(&asked.root(), "sy-ask-bar")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    follow(&asked, "the bar to say so", || {
+        says(&asked, "The answer was not sent")
+    });
+    assert!(mapped(&asked, "sy-ask-card").is_none(), "opened by itself");
+    assert!(asked.focus_is_in(&terminal), "the keyboard was taken");
+    open(&asked);
+    assert!(says(
+        &asked,
+        "The answer was not sent: Core is not connected"
+    ));
+    assert_eq!(contents_of(&asked, "sy-ask-field"), "do it another way");
+    asked.close();
+}
+
+/// A field that is gone is freed: nothing of its own holds it.
+fn a_field_of_the_dropdown_is_freed_with_it() {
+    let page = page("q-command", 1200, |_| {});
+    running_terminal(&page);
+    open(&page);
+    let field = named(&page.root(), "sy-ask-field")
+        .downcast::<gtk::TextView>()
+        .unwrap()
+        .downgrade();
+    page.click("sy-ask-answer-0");
+    follow(&page, "the dropdown to close", || {
+        mapped(&page, "sy-ask-card").is_none()
+    });
+    ask_again(&page, enabled_question("q-choice"));
+    follow(&page, "the next question", || {
+        mapped(&page, "sy-ask-bar").is_some()
+    });
+    open(&page);
+    pump_for(&page, Duration::from_millis(400));
+    assert!(field.upgrade().is_none(), "the old field is still held");
     page.close();
 }
 

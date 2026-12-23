@@ -956,8 +956,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             let mut ping = json!({
                 "version": format!("{}-fake", data.update.status.current_version)
             });
+            // An older Core, without the terminals, says nothing of what it can.
             if data.direct_terminal {
-                ping["capabilities"] = json!([CAPABILITY_DIRECT_TERMINAL]);
+                ping["capabilities"] =
+                    json!([CAPABILITY_DIRECT_TERMINAL, crate::state::CAPABILITY_FAKE]);
             }
             ok(ping)
         }
@@ -1362,7 +1364,12 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(answer)
         }
         SETTINGS_SAVE => {
-            let mut merged = json!(data.settings);
+            // A Core without `connectors.connect` may store what it is sent as all of the settings.
+            let mut merged = if data.connect_supported {
+                json!(data.settings)
+            } else {
+                json!({})
+            };
             if let (Some(all), Some(sent)) = (
                 merged.as_object_mut(),
                 params.get("settings").and_then(Value::as_object),

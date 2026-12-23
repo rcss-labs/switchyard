@@ -541,6 +541,8 @@ pub fn refusal(error: &RpcError) -> Refusal {
         }
         RpcError::TimedOut => unknown(&error.to_string()),
         RpcError::Disconnected => unknown("The connection to Switchyard Core was lost."),
+        // Core took it and said something this app cannot read.
+        RpcError::Decode(_) => unknown("Core's answer was not understood."),
         other => Refusal::Failed(format!("The answer was not sent: {other}")),
     }
 }
@@ -550,6 +552,11 @@ fn unknown(why: &str) -> Refusal {
     Refusal::Failed(format!(
         "{why} It is not known whether the answer arrived: look in the terminal."
     ))
+}
+
+/// Core took the answer and asks for something this app cannot type.
+pub fn unknown_step() -> Refusal {
+    unknown("This app does not know what Core asks it to type. Update Switchyard.")
 }
 
 type Place = (String, String);
@@ -564,7 +571,7 @@ pub struct Questions {
     /// answer.
     failures: HashMap<String, String>,
     /// Dialogs that Core was already told the owner answered.
-    reported: HashSet<String>,
+    reported: HashMap<String, String>,
     keys: HashMap<String, Option<String>>,
 }
 
@@ -639,6 +646,23 @@ impl Questions {
         )
     }
 
+    /// An answer from here is on its way for the question this agent had at the last `note`. Asked
+    /// before `note`, like `advances`.
+    pub fn answered_here(&self, session: &str) -> bool {
+        let Some(Some(before)) = self.keys.get(session) else {
+            return false;
+        };
+        matches!(
+            self.phases.get(&place(session, before)),
+            Some(Phase::Sending | Phase::Sent)
+        )
+    }
+
+    /// An answer of this agent failed and the owner has not seen why.
+    pub fn failed(&self, session: &str) -> bool {
+        self.failures.contains_key(session)
+    }
+
     /// The agents whose question is another one than before, or gone.
     /// `sessions` are all there are: what belongs to one that ended or is gone is dropped.
     pub fn note(&mut self, sessions: &[&Session]) -> Vec<String> {
@@ -648,6 +672,7 @@ impl Questions {
             .map(|s| s.id.as_str())
             .collect();
         self.drafts.retain(|(of, _), _| live.contains(of.as_str()));
+        self.reported.retain(|_, of| live.contains(of.as_str()));
         let mut changed = vec![];
         for session in sessions {
             let key = AgentAsk::of(session).map(|a| a.key);
@@ -659,6 +684,8 @@ impl Questions {
                 changed.push(session.id.clone());
             }
         }
+        // Only now, so that the end of an agent still counts as a change of its question.
+        self.keys.retain(|of, _| live.contains(of.as_str()));
         changed
     }
 
@@ -675,6 +702,11 @@ impl Questions {
         self.failures.insert(session.into(), sentence.into());
     }
 
+    /// Core did not take the report: the next key of the owner tries again.
+    pub fn not_told(&mut self, question: &str) {
+        self.reported.remove(question);
+    }
+
     /// Enter, `y` or a digit was pressed in this agent's terminal. The question to report to Core,
     /// once: it cannot see that a permission or a plan was answered there.
     pub fn answered_in_terminal(&mut self, session: &Session, screen: &str) -> Option<String> {
@@ -684,7 +716,12 @@ impl Questions {
             return None;
         }
         let unseen = matches!(question.kind, QuestionKind::Permission | QuestionKind::Plan);
-        (unseen && self.reported.insert(question.id.clone())).then(|| question.id.clone())
+        let first = unseen && !self.reported.contains_key(&question.id);
+        first.then(|| {
+            self.reported
+                .insert(question.id.clone(), session.id.clone());
+            question.id.clone()
+        })
     }
 }
 
@@ -796,35 +833,42 @@ pub fn dialog_is_up(screen: &str, question: &Question) -> bool {
     screen_shows(screen, dialog) && command_fits(screen, question.dialog_command.as_deref())
 }
 
-/// Whether the dialog on the screen can be the one of `command`, the question's. A command's dialog
-/// has it in a line that begins with `$ `, the last such line on the screen.
+/// Whether the dialog on the screen can be the one of `command`, the question's. Its header says
+/// whether it runs a command, and the command is in a line that begins with `$ `. A long command
+/// can push both off the screen, and then nothing here speaks against it.
 fn command_fits(screen: &str, command: Option<&str>) -> bool {
+    /// Without white space, and with every other character: `./tmp` is not `/tmp`.
+    fn bare(text: &str) -> String {
+        text.chars().filter(|c| !c.is_whitespace()).collect()
+    }
     let lines: Vec<&str> = screen.lines().collect();
-    let Some(command) = command.map(plain) else {
-        // An edit or another tool: not a dialog that runs a command.
-        let last: Vec<&str> = lines
-            .iter()
-            .rev()
-            .filter(|l| !l.trim().is_empty())
-            .take(12)
-            .copied()
-            .collect();
-        let last: String = last.into_iter().rev().collect();
-        return !plain(&last).contains(&plain("run the following command"));
+    let header = lines
+        .iter()
+        .rposition(|l| l.trim_start().starts_with("Would you like to"));
+    // It may be wrapped, so what follows it counts too.
+    if let Some(at) = header {
+        let runs = bare(&lines[at..].concat())
+            .starts_with(&bare("Would you like to run the following command"));
+        if runs != command.is_some() {
+            return false;
+        }
+    }
+    let Some(command) = command.map(bare) else {
+        return true;
     };
-    let shown = lines.iter().enumerate().rev().find_map(|(at, line)| {
-        line.trim_start()
-            .strip_prefix("$ ")
-            .map(|first| (at, first))
+    let below = header.map_or(0, |at| at + 1);
+    let shown = (below..lines.len()).rev().find_map(|at| {
+        let first = lines[at].trim_start().strip_prefix("$ ")?;
+        Some((at, first))
     });
     let Some((at, first)) = shown else {
-        return true;
+        return header.is_none();
     };
     // The CLI may wrap it: the line holds no more than the command, and with the lines below it
     // all of its beginning.
     let asked: String = command.chars().take(120).collect();
-    let joined = plain(&lines[at..].concat());
-    command.starts_with(&plain(first)) && joined.starts_with(&asked)
+    let joined = bare(first) + &bare(&lines[at + 1..].concat());
+    command.starts_with(&bare(first)) && joined.starts_with(&asked)
 }
 
 /// How long the key of an answer waits for the agent's dialog.
