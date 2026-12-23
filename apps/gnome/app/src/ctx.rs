@@ -13,40 +13,6 @@ use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Tab {
-    Terminal,
-    Brief,
-    Diff,
-    Rules,
-    Info,
-}
-
-impl Tab {
-    pub const ALL: [Tab; 5] = [Tab::Terminal, Tab::Brief, Tab::Diff, Tab::Rules, Tab::Info];
-    pub fn name(self) -> &'static str {
-        match self {
-            Tab::Terminal => "terminal",
-            Tab::Brief => "brief",
-            Tab::Diff => "diff",
-            Tab::Rules => "rules",
-            Tab::Info => "info",
-        }
-    }
-    pub fn label(self) -> &'static str {
-        match self {
-            Tab::Terminal => "Terminal",
-            Tab::Brief => "Brief",
-            Tab::Diff => "Diff",
-            Tab::Rules => "Rules",
-            Tab::Info => "Info",
-        }
-    }
-    pub fn from_name(name: &str) -> Option<Tab> {
-        Tab::ALL.into_iter().find(|t| t.name() == name)
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsPage {
     General,
     Sources,
@@ -98,7 +64,8 @@ impl SettingsPage {
 #[derive(Debug, Clone)]
 pub enum UiCommand {
     OpenInbox,
-    OpenAgent(String, Option<Tab>),
+    /// The agent at its terminal, with a panel over it when one is named.
+    OpenAgent(String, Option<app_core::panel::Panel>),
     OpenSettings(SettingsPage),
     OpenExtensions,
     /// Skills & Plugins on its "Global files" tab.
@@ -123,7 +90,7 @@ pub struct Ctx {
     pub controller: Controller,
     commands: async_channel::Sender<UiCommand>,
     pub toasts: adw::ToastOverlay,
-    /// What is remembered between runs (selection, tab per agent, filters, sizes).
+    /// What is remembered between runs (selection, filters, sizes).
     pub view: RefCell<ViewState>,
     view_path: PathBuf,
 }

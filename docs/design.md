@@ -310,7 +310,7 @@ Both apps have the same structure and differ only in platform conventions.
   - Hosts
   - Settings
 - **Toolbar**: search, **New agent**.
-- **Focus pane** for the selected agent: its terminal, and four views of it. In the Mac and KDE apps the terminal is always there at its full size, and a thin strip of icons on its right opens Brief, Diff, Rules or Info in a panel laid over it (`docs/superpowers/specs/2026-12-23-agent-side-panel-design.md`); GNOME still shows them as tabs, with the terminal as the first one.
+- **Focus pane** for the selected agent: its terminal, and four views of it. The terminal is always there at its full size, and a thin strip of icons on its right opens Brief, Diff, Rules or Info in a panel laid over it (`docs/superpowers/specs/2026-12-23-agent-side-panel-design.md`).
   - **Terminal** — the agent's own CLI (Claude Code or Codex), live and interactive
   - **Brief** — the task brief and source link
   - **Diff** — changes in the worktree vs base branch
@@ -318,7 +318,7 @@ Both apps have the same structure and differ only in platform conventions.
   - **Info** — agent, host, branch, tokens and cost
 - **Header** of the focus pane: task title, source link (or "Manual" + Link to ticket…), agent badge, host, state. Scratch agents also show **Graduate to repo…** and **Finish & discard**.
 
-**Terminal first.** The live terminal takes most of the window. Everything else is compressed above it: one header row (key, title, agent, host, state), a banner of one row only when needed, and in GNOME one row with the tabs plus branch and source. In the Mac and KDE apps the branch (or folder) and the source are at the top of Info. Notifications auto-dismiss after a few seconds so they never sit on top of the controls.
+**Terminal first.** The live terminal takes most of the window. Everything else is compressed above it: one header row (key, title, agent, host, state) and a banner of one row only when needed. The branch (or folder) and the source are at the top of Info. Notifications auto-dismiss after a few seconds so they never sit on top of the controls.
 
 ### 12.2 macOS specifics
 
@@ -336,6 +336,7 @@ Both apps have the same structure and differ only in platform conventions.
 ### 12.4 GNOME specifics (call)
 
 - libadwaita `AdwNavigationSplitView` with sidebar and header bar, following the GNOME HIG and the system light / dark setting.
+- The panel over the terminal is a `GtkOverlay` child, so it takes no space from the terminal. It slides with an `AdwTimedAnimation`, which libadwaita skips when the desktop turns animations off.
 - VTE terminal running `yard attach`.
 - `GNotification`.
 - Tray icon through StatusNotifierItem where the desktop shows one (Ubuntu does by default; Debian's GNOME needs an extension). Without a tray, the sidebar count and notifications carry the waiting count.
@@ -347,7 +348,7 @@ Both apps have the same structure and differ only in platform conventions.
 1. Inbox — sources, filters, items, "Send to agent".
 2. Send-to-agent sheet (from the inbox) — repo, branch, agent, host, brief preview.
 2a. New agent sheet (blank) — name, workspace (repo / folder / scratch), branch, agent, host, first prompt, remote control.
-3. Agent — header row, banner when needed; terminal fills the rest, with the views of 12.1 over it (Mac, KDE) or as tabs.
+3. Agent — header row, banner when needed; terminal fills the rest, with the views of 12.1 over it.
 4. Settings — General, Sources, Agents, Credentials, Hosts, Finish defaults, Obsidian export.
 
 ### 12.6 Skills & Plugins

@@ -71,13 +71,13 @@ pub fn spawn(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use std::cell::{Cell, RefCell};
     use std::rc::Rc;
     use std::time::{Duration, Instant};
 
-    fn pump_until(what: &str, mut done: impl FnMut() -> bool) {
+    pub(crate) fn pump_until(what: &str, mut done: impl FnMut() -> bool) {
         let context = glib::MainContext::default();
         let deadline = Instant::now() + Duration::from_secs(30);
         while !done() {
@@ -88,7 +88,7 @@ mod tests {
     }
 
     /// Lets everything that is queued on the main loop run.
-    fn pump_until_idle() {
+    pub(crate) fn pump_until_idle() {
         let context = glib::MainContext::default();
         for _ in 0..20 {
             while context.iteration(false) {}
@@ -281,6 +281,10 @@ echo THE-LAST-LINE
 
         // 9. On Machine, the chosen container survives a refresh, goes when it stops, and the filter works.
         a_chosen_container_survives_a_refresh_and_the_filter_works();
+
+        // 10. The panels of the agent page lie over the terminal, which never changes size.
+        crate::panel_tests::a_panel_lies_over_the_terminal_which_never_changes_size();
+        crate::panel_tests::the_agent_page_without_a_tab_row();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {
@@ -361,7 +365,7 @@ echo THE-LAST-LINE
         assert_eq!(popover.parent().as_ref(), Some(terminal.upcast_ref()));
     }
 
-    fn rig_with_agent(
+    pub(crate) fn rig_with_agent(
         dir: &std::path::Path,
         edit: impl FnOnce(&mut app_core::testing::FakeData),
     ) -> (
