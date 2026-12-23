@@ -76,3 +76,21 @@ Event `connectors_changed {}` when an entry changed. An app that does not know i
 - The token goes only to the service it belongs to; for Jira to the site the owner typed, over https, and never along a redirect to another host.
 - `settings.save` of an app that opened its settings before a connect must not put the old site or email back: the app takes them over
   after connecting, and no longer sends fields that the card owns when the owner did not change them.
+
+Settled while Core was built:
+- Cancel is closing the connection `connectors.connect` was called on, so an app makes that call on a connection of its own.
+  Core then saves nothing.
+- A token that is missing or empty in `connectors.connect` means the saved one; a missing `site` or `email` means the stored
+  setting. Core also reduces a pasted site to its host and adds `.atlassian.net` to a word without a dot.
+- A connected `jira` entry with a `problem` says that its JQL is wrong.
+- `missing` is `repo` for GitHub, and for Slack `search:read`, `todos:read`, `reactions:read` for the types that are on.
+  `chat:write` is not reported.
+- `account` and `place` of 1Password: `service account` and `N vaults`.
+- The notice has the kind `connector_refused`. `connectors_changed` follows a change of anything but the two times.
+- `connectors.check` and an entry that is not `connected` turn `unreachable` at the first failure.
+- `connectors.test_query` without a connected Jira: -32011 with `field` `token`, `site` or `email`.
+- A change of `jira_base_url` or `jira_email` by `settings.save` makes the `jira` entry `unchecked`.
+- `connectors.connect` with the saved token, when another call disconnected it during the check: -32011, `field: "token"`.
+- Limit: Core cannot tell an old value in `settings.save` from a changed one. An app released before this contract sends
+  every field, so one that opened its settings before a connect in another app puts the old site, email and
+  `enabled_sources` back.

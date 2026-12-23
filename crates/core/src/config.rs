@@ -43,6 +43,8 @@ pub struct CoreConfig {
     pub agent_socket_dir: PathBuf,
     /// How long a keychain, 1Password or credential-helper call may take.
     pub secret_timeout: std::time::Duration,
+    /// How long one check of a connector's login may take.
+    pub connector_check_timeout: Duration,
     pub monitor_interval: Duration,
     pub usage_interval: Duration,
     /// How often `machine.status` samples the computer; `None` turns sampling off (tests).
@@ -136,6 +138,7 @@ impl CoreConfig {
             user,
             agent_socket_dir: agent_socket_dir(),
             secret_timeout: std::time::Duration::from_secs(20),
+            connector_check_timeout: Duration::from_secs(20),
             monitor_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),
             machine_interval: Some(Duration::from_secs(10)),

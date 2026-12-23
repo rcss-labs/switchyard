@@ -106,6 +106,11 @@ impl KeychainBackend for MemoryKeychain {
         self.0.lock().unwrap().insert(key, value.clone());
         Ok(())
     }
+    fn delete(&self, service: &str, account: &str) -> Result<(), KeychainError> {
+        let key = (service.to_string(), account.to_string());
+        self.0.lock().unwrap().remove(&key);
+        Ok(())
+    }
 }
 
 async fn start_core(cfg: &CoreConfig, store: Arc<Store>, runner: Arc<FakeRunner>) -> CoreHandle {

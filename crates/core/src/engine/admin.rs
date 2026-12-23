@@ -1,16 +1,13 @@
-//! Configuration methods: settings, credentials, hosts, repos, notes, connectors.
+//! Configuration methods: settings, credentials, hosts, repos, notes.
 
 use super::creds::valid_env_name;
 use super::*;
-use crate::call::{HostsAddParams, SetTokenParams};
+use crate::call::HostsAddParams;
 use switchyard_intake::obsidian;
 use switchyard_proto::{
-    AgentKind, ConnectorStatus, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig,
-    SourceKind, LOCAL_HOST,
+    AgentKind, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig, LOCAL_HOST,
 };
 use switchyard_secrets::{Secret, SecretsError};
-
-const CONNECTORS: [&str; 4] = ["jira", "github", "slack", "onepassword"];
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
@@ -18,15 +15,6 @@ fn valid_name(name: &str) -> bool {
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
-}
-
-fn source_kind(name: &str) -> Option<SourceKind> {
-    match name {
-        "jira" => Some(SourceKind::Jira),
-        "github" => Some(SourceKind::Github),
-        "slack" => Some(SourceKind::Slack),
-        _ => None,
-    }
 }
 
 /// For each question to one agent CLI.
@@ -38,6 +26,7 @@ impl Engine {
         sent: switchyard_proto::Settings,
         keys: &[String],
     ) -> ApiResult {
+        let guard = self.settings_lock.lock().unwrap();
         // What the request did not send stays as it is stored.
         let mut merged = serde_json::to_value(self.settings()).map_err(internal)?;
         let sent_json = serde_json::to_value(&sent).map_err(internal)?;
@@ -71,8 +60,11 @@ impl Engine {
                 s.slack_reactions,
             )
         };
-        let before = inbox_filter(&self.settings());
+        let previous = self.settings();
+        let before = inbox_filter(&previous);
         self.store.put_settings(&settings).map_err(store_err)?;
+        drop(guard);
+        self.settings_changed(&previous, &settings);
         // The inbox shows other items now: clients are told to read it again.
         if inbox_filter(&settings) != before {
             self.publish_unseen();
@@ -340,44 +332,5 @@ impl Engine {
             let _ = self.store.upsert_note(&n);
         }
         Ok(json!({"path": path.to_string_lossy()}))
-    }
-
-    pub(crate) async fn connectors_list(&self) -> ApiResult {
-        let broker = self.broker.clone();
-        let list = super::blocking(self.cfg.secret_timeout, move || {
-            CONNECTORS
-                .iter()
-                .map(|name| {
-                    let is_set = match source_kind(name) {
-                        Some(kind) => broker.has_connector_token(kind),
-                        None => broker.has_op_service_account_token(),
-                    }
-                    .unwrap_or(false);
-                    ConnectorStatus {
-                        name: (*name).into(),
-                        is_set,
-                    }
-                })
-                .collect::<Vec<_>>()
-        })
-        .await
-        .map_err(internal)?;
-        to_value(&list)
-    }
-
-    pub(crate) async fn connectors_set_token(&self, p: SetTokenParams) -> ApiResult {
-        let broker = self.broker.clone();
-        let name = p.name.clone();
-        let pasted = Secret::new(p.token);
-        let secret = Secret::new(crate::call::bare_token(pasted.expose()));
-        let result = super::blocking(self.cfg.secret_timeout, move || match source_kind(&name) {
-            Some(kind) => broker.set_connector_token(kind, secret),
-            None => broker.set_op_service_account_token(secret),
-        })
-        .await
-        .map_err(internal)?;
-        // SecretsError text never contains the token.
-        result.map_err(|e| rpc(error_code::CREDENTIALS_UNAVAILABLE, e.to_string()))?;
-        empty()
     }
 }

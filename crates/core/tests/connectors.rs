@@ -1,0 +1,912 @@
+//! Connecting Jira, GitHub, Slack and 1Password: what is checked, what is saved and what is told.
+//! The services, the Keychain and `op` are stand-ins.
+
+mod common;
+use async_trait::async_trait;
+use common::direct::config;
+use common::{private_tempdir, Client};
+use serde_json::{json, Value};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use switchyard_core::app::{self, CoreHandle};
+use switchyard_core::config::CoreConfig;
+use switchyard_intake::{HttpClient, HttpRequest, HttpResponse, IntakeError};
+use switchyard_secrets::{
+    Broker, CommandOutput, CommandRunner, CommandSpec, KeychainBackend, KeychainError, Platform,
+    Secret,
+};
+use switchyard_store::Store;
+use tokio::sync::Semaphore;
+
+const GOOD: &str = "good-token-4c1d";
+const NEWER: &str = "good-token-9e2b";
+const BAD: &str = "bad-token-77aa";
+
+/// Jira, GitHub and Slack: they accept every token that starts with `good` and is not revoked.
+#[derive(Default)]
+struct World {
+    down: bool,
+    revoked: HashSet<String>,
+    github_scopes: Option<String>,
+    slack_scopes: Option<String>,
+    wrong_query: bool,
+    /// Requests that hold this text in their URL wait here for a permit.
+    hold: Option<(String, Arc<Semaphore>)>,
+}
+
+#[derive(Default)]
+struct Services {
+    world: Mutex<World>,
+    held: AtomicUsize,
+    requests: AtomicUsize,
+}
+
+fn token_of(request: &HttpRequest) -> String {
+    use base64::Engine;
+    let header = request.header_value("authorization").unwrap_or("");
+    if let Some(basic) = header.strip_prefix("Basic ") {
+        let raw = base64::engine::general_purpose::STANDARD
+            .decode(basic)
+            .unwrap();
+        let text = String::from_utf8(raw).unwrap();
+        return text.split_once(':').unwrap().1.to_string();
+    }
+    header.strip_prefix("Bearer ").unwrap_or("").to_string()
+}
+
+#[async_trait]
+impl HttpClient for Services {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
+        self.requests.fetch_add(1, Ordering::SeqCst);
+        let url = request.url.clone();
+        let token = token_of(&request);
+        // The answer is what the world said when the request was made.
+        let (answer, hold) = {
+            let world = self.world.lock().unwrap();
+            let hold = world.hold.clone().filter(|(part, _)| url.contains(part));
+            let good = token.starts_with("good") && !world.revoked.contains(&token);
+            (answer(&world, &url, good), hold)
+        };
+        if let Some((_, gate)) = hold {
+            self.held.fetch_add(1, Ordering::SeqCst);
+            let _permit = gate.acquire().await;
+        }
+        answer
+    }
+}
+
+fn answer(world: &World, url: &str, good: bool) -> Result<HttpResponse, IntakeError> {
+    if world.down {
+        return Err(IntakeError::Transport("connection refused".into()));
+    }
+    let ok = |body: Value| Ok(HttpResponse::json(200, &body));
+    let no = || {
+        Ok(HttpResponse::json(
+            401,
+            &json!({"message": "Bad credentials"}),
+        ))
+    };
+    let scoped = |body: Value, scopes: &Option<String>| {
+        let answer = HttpResponse::json(200, &body);
+        Ok(match scopes {
+            Some(s) => answer.with_header("x-oauth-scopes", s),
+            None => answer,
+        })
+    };
+    if url.contains("slack.com") {
+        return match good {
+            false => ok(json!({"ok": false, "error": "invalid_auth"})),
+            true if url.contains("auth.test") => scoped(
+                json!({"ok": true, "user": "ann", "team": "Acme", "user_id": "U1"}),
+                &world.slack_scopes,
+            ),
+            true => ok(json!({"ok": true, "messages": {"matches": []}, "todos": [], "items": []})),
+        };
+    }
+    if url.ends_with("/search/jql") {
+        // A wrong login finds nothing, and is told nothing.
+        return match world.wrong_query {
+            true => Ok(HttpResponse::json(
+                400,
+                &json!({"errorMessages": ["No field x."]}),
+            )),
+            false => ok(json!({"issues": [], "isLast": true})),
+        };
+    }
+    if !good {
+        return no();
+    }
+    if url.ends_with("/myself") {
+        ok(json!({"accountId": "1", "displayName": "Ann Example"}))
+    } else if url.ends_with("/approximate-count") {
+        match world.wrong_query {
+            true => Ok(HttpResponse::json(
+                400,
+                &json!({"errorMessages": ["No field x."]}),
+            )),
+            false => ok(json!({"count": 23})),
+        }
+    } else if url.ends_with("api.github.com/user") {
+        scoped(json!({"login": "ann"}), &world.github_scopes)
+    } else if url.contains("/search/issues") {
+        ok(json!({"items": []}))
+    } else {
+        ok(json!([]))
+    }
+}
+
+#[derive(Default)]
+struct Keychain {
+    items: Mutex<HashMap<String, Secret>>,
+    /// The next save fails after the old value is gone, as a replaced Keychain item can.
+    fail_next_set: AtomicBool,
+}
+
+impl KeychainBackend for Keychain {
+    fn get(&self, _: &str, account: &str) -> Result<Option<Secret>, KeychainError> {
+        Ok(self.items.lock().unwrap().get(account).cloned())
+    }
+    fn exists(&self, s: &str, account: &str) -> Result<bool, KeychainError> {
+        self.get(s, account).map(|v| v.is_some())
+    }
+    fn set(&self, _: &str, account: &str, value: &Secret) -> Result<(), KeychainError> {
+        let mut items = self.items.lock().unwrap();
+        if self.fail_next_set.swap(false, Ordering::SeqCst) {
+            items.remove(account);
+            return Err(KeychainError("the keychain is locked".into()));
+        }
+        items.insert(account.into(), value.clone());
+        Ok(())
+    }
+    fn delete(&self, _: &str, account: &str) -> Result<(), KeychainError> {
+        self.items.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+#[derive(Default)]
+struct Op {
+    missing: AtomicBool,
+}
+
+impl CommandRunner for Op {
+    fn run(&self, spec: &CommandSpec) -> std::io::Result<CommandOutput> {
+        assert_eq!(spec.program, "op", "no other command is expected");
+        if self.missing.load(Ordering::SeqCst) {
+            return Err(std::io::ErrorKind::NotFound.into());
+        }
+        let good = spec.env_set[0].1.expose().starts_with("good");
+        Ok(CommandOutput {
+            code: Some(if good { 0 } else { 1 }),
+            stdout: Secret::new(
+                if good {
+                    r#"[{"id":"a"},{"id":"b"}]"#
+                } else {
+                    ""
+                }
+                .into(),
+            ),
+            stderr: if good {
+                String::new()
+            } else {
+                "401: Unauthorized".into()
+            },
+        })
+    }
+}
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    cfg: CoreConfig,
+    core: Option<CoreHandle>,
+    client: Client,
+    watcher: Client,
+    services: Arc<Services>,
+    keychain: Arc<Keychain>,
+    op: Arc<Op>,
+    next: u64,
+    /// Every line Core sent, to look for tokens in.
+    heard: Vec<String>,
+}
+
+async fn start_core(
+    cfg: &CoreConfig,
+    services: Arc<Services>,
+    keychain: Arc<Keychain>,
+    op: Arc<Op>,
+) -> CoreHandle {
+    let store = Arc::new(Store::open(cfg.db_path()).unwrap());
+    let broker = Arc::new(
+        Broker::new(op)
+            .with_platform(Platform::MacOs)
+            .with_keychain(keychain),
+    );
+    app::start(cfg.clone(), store, broker, services)
+        .await
+        .unwrap_or_else(|e| panic!("{e}"))
+}
+
+async fn rig() -> Rig {
+    let dir = private_tempdir();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    let mut cfg = config(&root);
+    cfg.connector_check_timeout = Duration::from_secs(2);
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    let services = Arc::new(Services::default());
+    let keychain = Arc::new(Keychain::default());
+    let op = Arc::new(Op::default());
+    let core = start_core(&cfg, services.clone(), keychain.clone(), op.clone()).await;
+    let client = Client::connect(&cfg.socket_path).await;
+    let mut watcher = Client::connect(&cfg.socket_path).await;
+    watcher.call(1, "events.subscribe", Value::Null).await;
+    Rig {
+        _dir: dir,
+        cfg,
+        core: Some(core),
+        client,
+        watcher,
+        services,
+        keychain,
+        op,
+        next: 10,
+        heard: Vec::new(),
+    }
+}
+
+impl Rig {
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        let answer = self.client.call(self.next, method, params).await;
+        self.heard.push(answer.to_string());
+        answer
+    }
+
+    async fn ok(&mut self, method: &str, params: Value) -> Value {
+        let answer = self.call(method, params).await;
+        assert!(answer.get("error").is_none(), "{method} failed: {answer}");
+        answer["result"].clone()
+    }
+
+    async fn err(&mut self, method: &str, params: Value) -> Value {
+        let answer = self.call(method, params).await;
+        assert!(
+            answer.get("error").is_some(),
+            "{method} should fail: {answer}"
+        );
+        answer["error"].clone()
+    }
+
+    async fn entry(&mut self, name: &str) -> Value {
+        let list = self.ok("connectors.list", Value::Null).await;
+        let entries = list.as_array().unwrap();
+        entries.iter().find(|c| c["name"] == name).unwrap().clone()
+    }
+
+    async fn connect_jira(&mut self, token: &str) -> Value {
+        let params = json!({"name": "jira", "site": "team.atlassian.net",
+            "email": "ann@example.com", "token": token});
+        self.ok("connectors.connect", params).await
+    }
+
+    async fn connect(&mut self, name: &str, token: &str) -> Value {
+        self.ok("connectors.connect", json!({"name": name, "token": token}))
+            .await
+    }
+
+    async fn refresh(&mut self) -> Vec<String> {
+        let answer = self.ok("inbox.refresh", Value::Null).await;
+        serde_json::from_value(answer["errors"].clone()).unwrap()
+    }
+
+    async fn settings(&mut self) -> Value {
+        self.ok("settings.get", Value::Null).await
+    }
+
+    fn token(&self, account: &str) -> Option<String> {
+        let items = self.keychain.items.lock().unwrap();
+        items.get(account).map(|s| s.expose().to_string())
+    }
+
+    fn world(&self) -> std::sync::MutexGuard<'_, World> {
+        self.services.world.lock().unwrap()
+    }
+
+    fn hold(&self, part: &str) -> Arc<Semaphore> {
+        let gate = Arc::new(Semaphore::new(0));
+        self.world().hold = Some((part.into(), gate.clone()));
+        gate
+    }
+
+    async fn wait_held(&self) {
+        for _ in 0..400 {
+            if self.services.held.load(Ordering::SeqCst) > 0 {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("no request was made");
+    }
+
+    /// The events sent until nothing more comes for a moment.
+    async fn events(&mut self) -> Vec<Value> {
+        let mut events = Vec::new();
+        while let Ok(Some(line)) =
+            tokio::time::timeout(Duration::from_millis(300), self.watcher.recv_forever()).await
+        {
+            self.heard.push(line.to_string());
+            events.push(line["params"].clone());
+        }
+        events
+    }
+
+    async fn notices(&mut self) -> Vec<Value> {
+        let events = self.events().await;
+        let notices = events.into_iter().filter(|e| e["type"] == "notice");
+        notices.map(|e| e["data"].clone()).collect()
+    }
+
+    async fn restart(&mut self) {
+        self.core.take().unwrap().stop().await;
+        let core = start_core(
+            &self.cfg,
+            self.services.clone(),
+            self.keychain.clone(),
+            self.op.clone(),
+        )
+        .await;
+        self.core = Some(core);
+        self.client = Client::connect(&self.cfg.socket_path).await;
+        self.watcher = Client::connect(&self.cfg.socket_path).await;
+        self.watcher.call(1, "events.subscribe", Value::Null).await;
+    }
+
+    /// Statements of the test on Core's database, to make a write fail.
+    fn database(&self, sql: &str) {
+        let store = Store::open(self.cfg.db_path()).unwrap();
+        // A statement that answers no row is an error of this function, after it ran.
+        let _ = store.raw_text(sql);
+    }
+}
+
+#[tokio::test]
+async fn connect_checks_the_login_then_saves_token_site_and_email_together() {
+    let mut rig = rig().await;
+    assert_eq!(rig.entry("jira").await["state"], "not_set");
+    let pasted = format!("\u{feff} {GOOD}\r\n");
+    let params = json!({"name": "jira", "site": "https://Team.atlassian.net/jira/your-work",
+        "email": " ann@example.com ", "token": pasted});
+    let entry = rig.ok("connectors.connect", params).await;
+    assert_eq!(entry["state"], "connected", "{entry}");
+    assert_eq!(entry["is_set"], true);
+    assert_eq!(entry["account"], "Ann Example");
+    assert_eq!(entry["place"], "team.atlassian.net");
+    assert!(entry["checked_at"].is_string() && entry["worked_at"].is_string());
+    assert_eq!(rig.token("jira").as_deref(), Some(GOOD));
+    let settings = rig.settings().await;
+    assert_eq!(settings["jira_base_url"], "https://team.atlassian.net");
+    assert_eq!(settings["jira_email"], "ann@example.com");
+    assert_eq!(settings["enabled_sources"], json!(["jira"]));
+    assert_eq!(rig.entry("jira").await, entry);
+    let events = rig.events().await;
+    assert!(
+        events.iter().any(|e| e["type"] == "connectors_changed"),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_login_changes_nothing() {
+    let mut rig = rig().await;
+    let before = rig.connect_jira(GOOD).await;
+    let settings = rig.settings().await;
+    let params = json!({"name": "jira", "site": "other.atlassian.net", "email": "bo@x.io",
+        "token": BAD});
+    let error = rig.err("connectors.connect", params).await;
+    assert_eq!(error["code"], -32011, "{error}");
+    assert_eq!(error["data"]["field"], "token");
+    assert_eq!(error["data"]["reason"], error["message"]);
+    let said = error["message"].as_str().unwrap();
+    assert!(said.contains("email") && said.contains("token"), "{said}");
+    assert_eq!(rig.token("jira").as_deref(), Some(GOOD));
+    assert_eq!(rig.settings().await, settings);
+    assert_eq!(rig.entry("jira").await, before);
+}
+
+#[tokio::test]
+async fn what_is_not_entered_is_named_by_its_field() {
+    let mut rig = rig().await;
+    for (params, field) in [
+        (json!({"name": "github"}), "token"),
+        (
+            json!({"name": "jira", "token": GOOD, "email": "a@b.c"}),
+            "site",
+        ),
+        (
+            json!({"name": "jira", "token": GOOD, "email": "a@b.c", "site": "a b"}),
+            "site",
+        ),
+        (
+            json!({"name": "jira", "token": GOOD, "site": "team"}),
+            "email",
+        ),
+    ] {
+        let error = rig.err("connectors.connect", params.clone()).await;
+        assert_eq!(error["code"], -32011, "{params}: {error}");
+        assert_eq!(error["data"]["field"], field, "{params}");
+    }
+    assert_eq!(rig.services.requests.load(Ordering::SeqCst), 0);
+    let error = rig
+        .err("connectors.connect", json!({"name": "dropbox"}))
+        .await;
+    assert_eq!(error["code"], -32602);
+}
+
+#[tokio::test]
+async fn an_unreachable_service_saves_nothing_unless_told_not_to_check() {
+    let mut rig = rig().await;
+    rig.world().down = true;
+    let params = json!({"name": "github", "token": GOOD});
+    let error = rig.err("connectors.connect", params).await;
+    assert_eq!(error["code"], -32012, "{error}");
+    assert!(error["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("GitHub cannot be reached"));
+    assert_eq!(rig.token("github"), None);
+    assert_eq!(rig.settings().await["enabled_sources"], json!([]));
+
+    let asked = rig.services.requests.load(Ordering::SeqCst);
+    let params = json!({"name": "github", "token": GOOD, "unchecked": true});
+    let entry = rig.ok("connectors.connect", params).await;
+    assert_eq!(entry["state"], "unchecked", "{entry}");
+    assert_eq!(rig.services.requests.load(Ordering::SeqCst), asked);
+    assert_eq!(rig.token("github").as_deref(), Some(GOOD));
+    assert_eq!(rig.settings().await["enabled_sources"], json!(["github"]));
+}
+
+#[tokio::test]
+async fn a_check_that_hangs_ends_and_saves_nothing() {
+    let mut rig = rig().await;
+    let _gate = rig.hold("api.github.com");
+    let started = std::time::Instant::now();
+    let error = rig
+        .err(
+            "connectors.connect",
+            json!({"name": "github", "token": GOOD}),
+        )
+        .await;
+    assert_eq!(error["code"], -32012, "{error}");
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert_eq!(rig.token("github"), None);
+}
+
+/// The app's Cancel closes the connection it called on.
+#[tokio::test]
+async fn a_connection_that_closes_during_the_check_saves_nothing() {
+    let mut rig = rig().await;
+    let gate = rig.hold("api.github.com");
+    let mut form = Client::connect(&rig.cfg.socket_path).await;
+    form.send(
+        1,
+        "connectors.connect",
+        json!({"name": "github", "token": GOOD}),
+    )
+    .await;
+    rig.wait_held().await;
+    drop(form);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    gate.add_permits(10);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(rig.token("github"), None);
+    assert_eq!(rig.settings().await["enabled_sources"], json!([]));
+    assert_eq!(rig.entry("github").await["state"], "not_set");
+}
+
+#[tokio::test]
+async fn without_a_token_the_saved_one_is_used() {
+    let mut rig = rig().await;
+    rig.connect_jira(GOOD).await;
+    let params = json!({"name": "jira", "site": "other", "token": ""});
+    let entry = rig.ok("connectors.connect", params).await;
+    assert_eq!(entry["place"], "other.atlassian.net", "{entry}");
+    assert_eq!(rig.token("jira").as_deref(), Some(GOOD));
+    assert_eq!(rig.settings().await["jira_email"], "ann@example.com");
+}
+
+#[tokio::test]
+async fn a_token_that_cannot_be_stored_leaves_everything_as_it_was() {
+    let mut rig = rig().await;
+    rig.connect_jira(GOOD).await;
+    let settings = rig.settings().await;
+    rig.keychain.fail_next_set.store(true, Ordering::SeqCst);
+    let params = json!({"name": "jira", "site": "other", "email": "bo@x.io", "token": NEWER});
+    let error = rig.err("connectors.connect", params).await;
+    assert_eq!(error["code"], -32004, "{error}");
+    assert_eq!(rig.token("jira").as_deref(), Some(GOOD));
+    assert_eq!(rig.settings().await, settings);
+
+    rig.keychain.fail_next_set.store(true, Ordering::SeqCst);
+    let error = rig
+        .err(
+            "connectors.set_token",
+            json!({"name": "jira", "token": NEWER}),
+        )
+        .await;
+    assert_eq!(error["code"], -32004, "{error}");
+    assert_eq!(rig.token("jira").as_deref(), Some(GOOD));
+}
+
+#[tokio::test]
+async fn settings_that_cannot_be_stored_bring_the_previous_token_back() {
+    let mut rig = rig().await;
+    rig.connect_jira(GOOD).await;
+    let settings = rig.settings().await;
+    rig.database("CREATE TRIGGER t BEFORE UPDATE ON settings BEGIN SELECT RAISE(ABORT, 'no'); END");
+    let params = json!({"name": "jira", "site": "other", "email": "bo@x.io", "token": NEWER});
+    rig.err("connectors.connect", params).await;
+    assert_eq!(rig.token("jira").as_deref(), Some(GOOD));
+    assert_eq!(rig.settings().await, settings);
+    // With no token before, none is left behind.
+    rig.err(
+        "connectors.connect",
+        json!({"name": "github", "token": GOOD}),
+    )
+    .await;
+    assert_eq!(rig.token("github"), None);
+}
+
+#[tokio::test]
+async fn missing_permissions_are_no_refusal() {
+    let mut rig = rig().await;
+    rig.world().github_scopes = Some("gist".into());
+    let entry = rig.connect("github", GOOD).await;
+    assert_eq!(entry["state"], "incomplete", "{entry}");
+    assert_eq!(entry["missing"], json!(["repo"]));
+    assert_eq!(rig.token("github").as_deref(), Some(GOOD));
+    // A fine-grained token lists no scopes, which is not a missing one.
+    rig.world().github_scopes = None;
+    let entry = rig.connect("github", GOOD).await;
+    assert_eq!(entry["state"], "connected", "{entry}");
+    assert_eq!(entry.get("missing"), None);
+
+    rig.world().slack_scopes = Some("search:read,chat:write".into());
+    let entry = rig.connect("slack", GOOD).await;
+    assert_eq!(entry["state"], "incomplete", "{entry}");
+    assert_eq!(entry["missing"], json!(["todos:read", "reactions:read"]));
+    rig.events().await;
+    let change = json!({"settings": {"slack_saved": false, "slack_reactions": false}});
+    rig.ok("settings.save", change).await;
+    assert_eq!(rig.entry("slack").await["state"], "connected");
+    let events = rig.events().await;
+    assert!(
+        events.iter().any(|e| e["type"] == "connectors_changed"),
+        "{events:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_poll_finds_a_login_that_is_no_longer_accepted_and_says_so_once() {
+    let mut rig = rig().await;
+    rig.connect("github", GOOD).await;
+    rig.events().await;
+    rig.world().revoked.insert(GOOD.into());
+    let errors = rig.refresh().await;
+    assert_eq!(errors, ["GitHub no longer accepts this token."]);
+    let entry = rig.entry("github").await;
+    assert_eq!(entry["state"], "refused", "{entry}");
+    assert_eq!(entry["problem"], "GitHub no longer accepts this token.");
+    assert_eq!(entry["account"], "ann");
+    let notices = rig.notices().await;
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert_eq!(notices[0]["kind"], "connector_refused");
+    rig.refresh().await;
+    assert!(rig.notices().await.is_empty());
+    rig.restart().await;
+    assert_eq!(rig.entry("github").await["state"], "refused");
+    rig.refresh().await;
+    assert!(rig.notices().await.is_empty());
+}
+
+#[tokio::test]
+async fn jira_with_a_wrong_login_is_not_an_empty_inbox() {
+    let mut rig = rig().await;
+    rig.connect_jira(GOOD).await;
+    rig.world().revoked.insert(GOOD.into());
+    assert_eq!(
+        rig.refresh().await,
+        ["Jira no longer accepts this email and token."]
+    );
+    assert_eq!(rig.entry("jira").await["state"], "refused");
+}
+
+#[tokio::test]
+async fn only_the_third_failure_in_a_row_makes_a_connection_unreachable() {
+    let mut rig = rig().await;
+    rig.connect("github", GOOD).await;
+    for round in 1..=3 {
+        rig.world().down = true;
+        let errors = rig.refresh().await;
+        assert!(
+            errors[0].starts_with("GitHub cannot be reached"),
+            "{errors:?}"
+        );
+        let state = rig.entry("github").await["state"].clone();
+        assert_eq!(
+            state,
+            if round < 3 {
+                "connected"
+            } else {
+                "unreachable"
+            },
+            "{round}"
+        );
+    }
+    let entry = rig.entry("github").await;
+    assert!(entry["worked_at"].is_string(), "{entry}");
+    rig.world().down = false;
+    rig.refresh().await;
+    assert_eq!(rig.entry("github").await["state"], "connected");
+    // A success starts the count again.
+    rig.world().down = true;
+    rig.refresh().await;
+    rig.refresh().await;
+    assert_eq!(rig.entry("github").await["state"], "connected");
+}
+
+#[tokio::test]
+async fn a_poll_with_the_old_token_does_not_mark_the_new_one_as_refused() {
+    let mut rig = rig().await;
+    rig.connect("github", GOOD).await;
+    rig.events().await;
+    rig.world().revoked.insert(GOOD.into());
+    let gate = rig.hold("/search/issues");
+    let mut poller = Client::connect(&rig.cfg.socket_path).await;
+    poller.send(1, "inbox.refresh", Value::Null).await;
+    rig.wait_held().await;
+    rig.connect("github", NEWER).await;
+    gate.add_permits(100);
+    poller.recv().await.unwrap();
+    assert_eq!(rig.entry("github").await["state"], "connected");
+    assert!(rig.notices().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_query_jira_does_not_understand_is_told_apart_from_a_bad_login() {
+    let mut rig = rig().await;
+    let params = json!({"jql": "x = 1"});
+    let error = rig.err("connectors.test_query", params.clone()).await;
+    assert_eq!(error["data"]["field"], "token", "{error}");
+    rig.connect_jira(GOOD).await;
+    assert_eq!(
+        rig.ok("connectors.test_query", params.clone()).await,
+        json!({"count": 23})
+    );
+
+    rig.world().wrong_query = true;
+    let error = rig.err("connectors.test_query", params).await;
+    assert_eq!(error["code"], -32011, "{error}");
+    assert_eq!(
+        error["data"],
+        json!({"field": "jql", "reason": "No field x."})
+    );
+    let errors = rig.refresh().await;
+    assert!(errors[0].starts_with("Jira: No field x."), "{errors:?}");
+    let entry = rig.entry("jira").await;
+    assert_eq!(entry["state"], "connected", "{entry}");
+    assert!(entry["problem"].as_str().unwrap().contains("No field x."));
+    let change = json!({"settings": {"jira_jql": "project = DO"}});
+    rig.ok("settings.save", change).await;
+    assert_eq!(rig.entry("jira").await.get("problem"), None);
+}
+
+#[tokio::test]
+async fn a_token_saved_without_a_check_is_named_after_the_first_poll() {
+    let mut rig = rig().await;
+    rig.ok(
+        "connectors.set_token",
+        json!({"name": "github", "token": GOOD}),
+    )
+    .await;
+    let entry = rig.entry("github").await;
+    assert_eq!(entry["state"], "unchecked", "{entry}");
+    rig.ok(
+        "settings.save",
+        json!({"settings": {"enabled_sources": ["github"]}}),
+    )
+    .await;
+    assert_eq!(rig.refresh().await, Vec::<String>::new());
+    let entry = rig.entry("github").await;
+    assert_eq!(entry["state"], "connected", "{entry}");
+    assert_eq!(entry["account"], "ann");
+}
+
+#[tokio::test]
+async fn a_new_token_from_the_command_line_forgets_what_was_known() {
+    let mut rig = rig().await;
+    rig.connect("github", GOOD).await;
+    rig.ok(
+        "connectors.set_token",
+        json!({"name": "github", "token": NEWER}),
+    )
+    .await;
+    let entry = rig.entry("github").await;
+    assert_eq!(entry["state"], "unchecked", "{entry}");
+    assert_eq!(entry.get("account"), None);
+}
+
+#[tokio::test]
+async fn check_asks_the_service_with_the_saved_token() {
+    let mut rig = rig().await;
+    let none = rig.ok("connectors.check", json!({"name": "slack"})).await;
+    assert_eq!(none["state"], "not_set");
+    rig.connect("slack", GOOD).await;
+    rig.world().down = true;
+    let entry = rig.ok("connectors.check", json!({"name": "slack"})).await;
+    assert_eq!(entry["state"], "unreachable", "{entry}");
+    assert_eq!(entry["problem"], "Slack cannot be reached.");
+    rig.world().down = false;
+    rig.world().revoked.insert(GOOD.into());
+    let entry = rig.ok("connectors.check", json!({"name": "slack"})).await;
+    assert_eq!(entry["state"], "refused", "{entry}");
+    assert_eq!(entry["problem"], "Slack no longer accepts this token.");
+}
+
+#[tokio::test]
+async fn disconnect_deletes_the_token_and_keeps_what_was_typed() {
+    let mut rig = rig().await;
+    rig.connect_jira(GOOD).await;
+    let before = rig.settings().await;
+    let store = Store::open(rig.cfg.db_path()).unwrap();
+    let item = serde_json::from_value(json!({"id": "jira:DO-1", "source": "jira",
+        "external_id": "DO-1", "url": "u", "title": "t", "body": "", "status": "open",
+        "seen": false, "dismissed": false, "updated_at": "2026-01-01T00:00:00Z"}))
+    .unwrap();
+    store.upsert_source_item(&item).unwrap();
+    let entry = rig
+        .ok("connectors.disconnect", json!({"name": "jira"}))
+        .await;
+    assert_eq!(entry["state"], "not_set", "{entry}");
+    assert_eq!(entry["is_set"], false);
+    assert_eq!(entry.get("account"), None);
+    assert_eq!(rig.token("jira"), None);
+    let after = rig.settings().await;
+    assert_eq!(after["enabled_sources"], json!([]));
+    for key in ["jira_base_url", "jira_email", "jira_jql"] {
+        assert_eq!(after[key], before[key], "{key}");
+    }
+    let items = rig.ok("inbox.list", Value::Null).await;
+    assert_eq!(items.as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn what_is_known_is_there_right_after_a_restart() {
+    let mut rig = rig().await;
+    let before = rig.connect_jira(GOOD).await;
+    rig.world().down = true;
+    rig.restart().await;
+    assert_eq!(rig.entry("jira").await, before);
+}
+
+#[tokio::test]
+async fn one_password_is_asked_through_op() {
+    let mut rig = rig().await;
+    let error = rig
+        .err(
+            "connectors.connect",
+            json!({"name": "onepassword", "token": BAD}),
+        )
+        .await;
+    assert_eq!(error["data"]["field"], "token", "{error}");
+    let entry = rig.connect("onepassword", GOOD).await;
+    assert_eq!(entry["state"], "connected", "{entry}");
+    assert_eq!(entry["account"], "service account");
+    assert_eq!(entry["place"], "2 vaults");
+    assert_eq!(rig.token("op-service-account").as_deref(), Some(GOOD));
+    assert_eq!(rig.settings().await["enabled_sources"], json!([]));
+    rig.op.missing.store(true, Ordering::SeqCst);
+    let error = rig
+        .err(
+            "connectors.connect",
+            json!({"name": "onepassword", "token": NEWER}),
+        )
+        .await;
+    assert_eq!(error["code"], -32012, "{error}");
+    assert!(error["message"].as_str().unwrap().contains("not installed"));
+    assert_eq!(rig.token("op-service-account").as_deref(), Some(GOOD));
+}
+
+/// An app that opened its settings before the connect, and one that does not know these settings.
+#[tokio::test]
+async fn settings_save_keeps_what_it_is_not_sent_and_forgets_the_login_of_another_site() {
+    let mut rig = rig().await;
+    rig.connect_jira(GOOD).await;
+    let change = json!({"settings": {"poll_interval_seconds": 300}});
+    rig.ok("settings.save", change).await;
+    let settings = rig.settings().await;
+    assert_eq!(settings["jira_base_url"], "https://team.atlassian.net");
+    assert_eq!(settings["enabled_sources"], json!(["jira"]));
+    assert_eq!(rig.entry("jira").await["state"], "connected");
+    let change = json!({"settings": {"jira_base_url": "https://old.atlassian.net"}});
+    rig.ok("settings.save", change).await;
+    let entry = rig.entry("jira").await;
+    assert_eq!(entry["state"], "unchecked", "{entry}");
+    assert_eq!(entry.get("account"), None);
+}
+
+#[tokio::test]
+async fn no_token_is_in_an_answer_an_event_or_a_file_of_core() {
+    let mut rig = rig().await;
+    rig.connect_jira(GOOD).await;
+    rig.connect("github", NEWER).await;
+    rig.err("connectors.connect", json!({"name": "slack", "token": BAD}))
+        .await;
+    rig.err(
+        "connectors.connect",
+        json!({"name": "onepassword", "token": BAD}),
+    )
+    .await;
+    rig.world().revoked.extend([GOOD.into(), NEWER.into()]);
+    rig.refresh().await;
+    rig.ok("connectors.check", json!({"name": "github"})).await;
+    rig.ok("connectors.list", Value::Null).await;
+    rig.events().await;
+    let mut all = rig.heard.join("\n");
+    for file in std::fs::read_dir(&rig.cfg.data_dir).unwrap().flatten() {
+        if file.path().is_file() {
+            all.push_str(&String::from_utf8_lossy(
+                &std::fs::read(file.path()).unwrap(),
+            ));
+        }
+    }
+    assert!(all.contains("Ann Example"), "the entries were looked at");
+    for token in [GOOD, NEWER, BAD] {
+        assert!(!all.contains(token), "{token}");
+    }
+    let call = switchyard_core::call::Call::parse(
+        "connectors.connect",
+        &json!({"name": "github", "token": GOOD}),
+    )
+    .unwrap();
+    assert!(!format!("{call:?}").contains(GOOD));
+}
+
+/// Two apps: one edits the site with the saved token while the other changes the login.
+#[tokio::test]
+async fn a_check_of_the_saved_token_does_not_undo_what_another_app_did_meanwhile() {
+    let mut rig = rig().await;
+    rig.connect_jira(GOOD).await;
+    for disconnect in [false, true] {
+        let gate = rig.hold("other.atlassian.net");
+        let mut form = Client::connect(&rig.cfg.socket_path).await;
+        form.send(
+            1,
+            "connectors.connect",
+            json!({"name": "jira", "site": "other"}),
+        )
+        .await;
+        rig.wait_held().await;
+        rig.services.held.store(0, Ordering::SeqCst);
+        match disconnect {
+            false => rig.connect_jira(NEWER).await,
+            true => {
+                rig.ok("connectors.disconnect", json!({"name": "jira"}))
+                    .await
+            }
+        };
+        gate.add_permits(10);
+        let answer = form.recv().await.unwrap();
+        let entry = rig.entry("jira").await;
+        if disconnect {
+            assert_eq!(answer["error"]["data"]["field"], "token", "{answer}");
+            assert_eq!(entry["state"], "not_set", "{entry}");
+            assert_eq!(rig.settings().await["enabled_sources"], json!([]));
+        } else {
+            // It was the other token that was checked with this site.
+            assert_eq!(answer["result"]["state"], "unchecked", "{answer}");
+            assert_eq!(rig.token("jira").as_deref(), Some(NEWER));
+        }
+    }
+}

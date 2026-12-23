@@ -7,7 +7,6 @@ const KEYCHAIN_SERVICE: &str = "switchyard";
 const CONNECTOR_SERVICE: &str = "switchyard-connector";
 const KWALLET_FOLDER: &str = "switchyard";
 const KWALLET: &str = "kdewallet";
-/// `security` exit code for "item not found".
 /// Account under which the 1Password service account token is stored.
 const OP_TOKEN_ACCOUNT: &str = "op-service-account";
 
@@ -26,6 +25,15 @@ fn item_name(binding: &CredentialBinding) -> &str {
     } else {
         &binding.reference
     }
+}
+
+/// `op` with the service account token, and never the owner's own login.
+pub(crate) fn op_command(args: &[&str], token: Secret) -> CommandSpec {
+    CommandSpec::new("op", args.iter().map(|a| (*a).into()).collect())
+        .with_env("OP_SERVICE_ACCOUNT_TOKEN", token)
+        .without_env_prefix("OP_SESSION_")
+        .without_env_prefix("OP_CONNECT_")
+        .without_env_prefix("OP_ACCOUNT")
 }
 
 fn strip_newline(s: &str) -> Secret {
@@ -113,7 +121,11 @@ impl Broker {
         };
         let out = self.run(&spec)?;
         match (store, out.code) {
-            (Store::KWallet, Some(0)) => Ok(Some(strip_newline(out.stdout.expose()))),
+            (Store::KWallet, Some(0)) => {
+                let value = strip_newline(out.stdout.expose());
+                // A connector token is removed by erasing it (see `remove_from`).
+                Ok((service != CONNECTOR_SERVICE || !value.is_empty()).then_some(value))
+            }
             (Store::SecretService, Some(0)) => {
                 Ok(Some(Secret::new(out.stdout.expose().to_string())))
             }
@@ -209,14 +221,7 @@ impl Broker {
                 let token = self.op_service_account_token()?.ok_or_else(|| {
                     SecretsError::NotConfigured("1Password service account token".into())
                 })?;
-                let spec = CommandSpec::new(
-                    "op",
-                    vec!["read".into(), "--no-newline".into(), reference.into()],
-                )
-                .with_env("OP_SERVICE_ACCOUNT_TOKEN", token)
-                .without_env_prefix("OP_SESSION_")
-                .without_env_prefix("OP_CONNECT_")
-                .without_env_prefix("OP_ACCOUNT");
+                let spec = op_command(&["read", "--no-newline", reference], token);
                 let out = self.run(&spec)?;
                 if !out.success() {
                     // stderr is not echoed: it can quote vault or item names.
@@ -281,6 +286,65 @@ impl Broker {
 
     pub fn has_op_service_account_token(&self) -> Result<bool, SecretsError> {
         self.has(OP_TOKEN_ACCOUNT)
+    }
+
+    pub fn delete_connector_token(&self, source: SourceKind) -> Result<(), SecretsError> {
+        self.remove(source_name(source))
+    }
+
+    pub fn delete_op_service_account_token(&self) -> Result<(), SecretsError> {
+        self.remove(OP_TOKEN_ACCOUNT)
+    }
+
+    /// Removes a connector token from every store `lookup` reads, so none comes back.
+    fn remove(&self, account: &str) -> Result<(), SecretsError> {
+        self.remove_from(self.primary_store(), account)?;
+        if let Some(other) = self.fallback_store() {
+            // As on reads, a second store that is not there is not an error.
+            let _ = self.remove_from(other, account);
+        }
+        Ok(())
+    }
+
+    fn remove_from(&self, store: Store, account: &str) -> Result<(), SecretsError> {
+        check_plain_arg("item name", account)?;
+        match store {
+            Store::Keychain => self
+                .keychain
+                .delete(CONNECTOR_SERVICE, account)
+                .map_err(|e| keychain_unavailable(&e)),
+            // `kwallet-query` cannot remove an entry, so its value is erased. A wallet that is
+            // only the second store gets no entry it did not have.
+            Store::KWallet => {
+                if store != self.primary_store()
+                    && self.lookup_in(store, CONNECTOR_SERVICE, account)?.is_none()
+                {
+                    return Ok(());
+                }
+                let nothing = Secret::new(String::new());
+                self.store_in(store, CONNECTOR_SERVICE, account, nothing)
+            }
+            Store::SecretService => {
+                // `clear` fails silently when there is nothing, so it is looked up first.
+                if self.lookup_in(store, CONNECTOR_SERVICE, account)?.is_none() {
+                    return Ok(());
+                }
+                let spec = CommandSpec::new(
+                    "secret-tool",
+                    ["clear", "service", CONNECTOR_SERVICE, "account", account]
+                        .map(String::from)
+                        .to_vec(),
+                );
+                let out = self.run(&spec)?;
+                match out.success() {
+                    true => Ok(()),
+                    false => Err(SecretsError::StoreUnavailable {
+                        store: store.name(),
+                        detail: truncated(&out.stderr),
+                    }),
+                }
+            }
+        }
     }
 
     fn has(&self, account: &str) -> Result<bool, SecretsError> {
