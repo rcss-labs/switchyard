@@ -8,6 +8,13 @@ final class RecordingNotifier: Notifying, @unchecked Sendable {
     private var _posted: [(NoticeKind, String, String?)] = []
     var posted: [(NoticeKind, String, String?)] { lock.withLock { _posted } }
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) { lock.withLock { _posted.append((kind, title, sessionId)) } }
+    private var _asked: [AskNotice] = [], _withdrawn: [String] = [], _told: [String] = []
+    var asked: [AskNotice] { lock.withLock { _asked } }
+    var withdrawn: [String] { lock.withLock { _withdrawn } }
+    var told: [String] { lock.withLock { _told } }
+    func ask(_ notice: AskNotice) { lock.withLock { _asked.append(notice) } }
+    func withdraw(_ id: String) { lock.withLock { _withdrawn.append(id) } }
+    func tell(_ id: String, title: String, body: String, sessionId: String) { lock.withLock { _told.append(body) } }
 }
 
 @MainActor

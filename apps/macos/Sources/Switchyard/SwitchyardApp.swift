@@ -61,6 +61,8 @@ extension AppStore {
         case .open(let sessionId, let kind, let connector):
             NSApp.activate()
             openFromNotice(kind: kind, sessionId: sessionId, connector: connector)
+        case .answer(let notice, let reply):
+            Task { await answerFromNotice(notice, reply) }
         }
     }
 }

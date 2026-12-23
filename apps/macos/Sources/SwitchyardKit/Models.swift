@@ -679,7 +679,7 @@ public enum Event: Codable, Sendable, Equatable {
     case hostChanged(AgentHost)
     /// Skills, plugins or marketplaces changed; clients re-list.
     case extensionsChanged
-    case notice(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String? = nil)
+    case notice(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String? = nil, questionId: String? = nil)
     /// The updater found a release, made progress, or failed.
     case updateChanged(UpdateStatus)
     /// A connector's state, account or settings changed; clients re-list.
@@ -692,8 +692,8 @@ public enum Event: Codable, Sendable, Equatable {
     struct NoticeSession: Codable { var sessionId: String; enum CodingKeys: String, CodingKey { case sessionId = "session_id" } }
     struct InboxData: Codable { var unseen: UInt32 }
     struct NoticeData: Codable {
-        var kind: NoticeKind; var title: String; var body: String; var sessionId: String?; var connector: String?
-        enum CodingKeys: String, CodingKey { case kind, title, body, sessionId = "session_id", connector }
+        var kind: NoticeKind; var title: String; var body: String; var sessionId: String?; var connector: String?; var questionId: String?
+        enum CodingKeys: String, CodingKey { case kind, title, body, sessionId = "session_id", connector, questionId = "question_id" }
     }
 
     public init(from decoder: Decoder) throws {
@@ -710,7 +710,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "update_changed": self = .updateChanged(try c.decode(UpdateStatus.self, forKey: .data))
         case "notice":
             let n = try c.decode(NoticeData.self, forKey: .data)
-            self = .notice(kind: n.kind, title: n.title, body: n.body, sessionId: n.sessionId, connector: n.connector)
+            self = .notice(kind: n.kind, title: n.title, body: n.body, sessionId: n.sessionId, connector: n.connector, questionId: n.questionId)
         default:
             throw DecodingError.dataCorruptedError(forKey: .type, in: c, debugDescription: "Unknown event \(type)")
         }
@@ -727,9 +727,9 @@ public enum Event: Codable, Sendable, Equatable {
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .terminalWanted(let id): try c.encode("terminal_wanted", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .updateChanged(let u): try c.encode("update_changed", forKey: .type); try c.encode(u, forKey: .data)
-        case .notice(let kind, let title, let body, let sid, let connector):
+        case .notice(let kind, let title, let body, let sid, let connector, let questionId):
             try c.encode("notice", forKey: .type)
-            try c.encode(NoticeData(kind: kind, title: title, body: body, sessionId: sid, connector: connector), forKey: .data)
+            try c.encode(NoticeData(kind: kind, title: title, body: body, sessionId: sid, connector: connector, questionId: questionId), forKey: .data)
         }
     }
 }

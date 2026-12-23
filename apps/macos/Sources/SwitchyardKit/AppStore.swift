@@ -3,6 +3,12 @@ import Observation
 
 public protocol Notifying: Sendable {
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?)
+    /// A question, with its answers.
+    func ask(_ notice: AskNotice)
+    /// The notification of a question that ended.
+    func withdraw(_ id: String)
+    /// Takes a question's notification's place with what became of the answer; a click opens the agent.
+    func tell(_ id: String, title: String, body: String, sessionId: String)
 }
 
 public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
@@ -112,7 +118,7 @@ public final class AppStore {
     public private(set) var connection: ConnectionState = .connecting
     public private(set) var hasLoaded = false
     private var extensionsLoad: Task<Void, Never>?
-    public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue) } }
+    public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue); withdrawAnswered() } }
     public private(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
     public private(set) var hosts: [AgentHost] = []
     public private(set) var credentials: [CredentialBinding] = []
@@ -197,6 +203,8 @@ public final class AppStore {
     public private(set) var panelFilled = false
     public let workers: WorkersModel
     public let questions = QuestionsModel()
+    /// The question notifications that are out, by agent.
+    @ObservationIgnored var askNotices: [String: AskNotice] = [:]
     /// The dropdown of the orange bar is open, for the agent on screen.
     public internal(set) var questionOpen = false
     /// The "Finished, your turn" group of the Questions screen is open.
@@ -362,7 +370,7 @@ public final class AppStore {
     public func continueSession(_ id: String) async { apply(await run { try await client.continueSession(id) }) }
 
     public let client: CoreClient
-    private let notifier: any Notifying
+    let notifier: any Notifying
     private var tasks: [Task<Void, Never>] = []
     private var toastTask: Task<Void, Never>?
 
@@ -820,10 +828,17 @@ public final class AppStore {
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
         case .updateChanged(let status):
             if updatesSupported != false { updatesSupported = true; updateStatus = status; updateEvents += 1 }
-        case .notice(let kind, let title, let body, let sessionId, let connector):
-            notifier.post(kind: kind, title: title, body: body, sessionId: sessionId, connector: connector)
+        case .notice(let kind, let title, let body, let sessionId, let connector, let questionId):
+            if let sessionId, questions.supported, kind == .waitingOnYou || kind == .agentFinished {
+                Task { await postAsk(sessionId: sessionId, questionId: questionId, kind: kind, title: title, body: body) }
+            } else {
+                notifier.post(kind: kind, title: title, body: body, sessionId: sessionId, connector: connector)
+            }
         }
     }
+
+    /// A session asked for by its id.
+    func take(_ s: Session) { upsert(s) }
 
     private func upsert(_ s: Session) {
         if let i = sessions.firstIndex(where: { $0.id == s.id }) {
@@ -863,7 +878,10 @@ public final class AppStore {
             focusedConnector = connector.flatMap(ConnectorService.init(rawValue:)) ?? sourceProblems.first?.service
             route = .settings
         }
-        else if let sessionId { open(agent: sessionId) }
+        else if let sessionId {
+            open(agent: sessionId)
+            if kind == .waitingOnYou, !questionOpen { toggleQuestion() }
+        }
         else if kind != .updateAvailable { route = kind == .credentialUnavailable ? .settings : .inbox }
         onShowMainWindow?()
     }
