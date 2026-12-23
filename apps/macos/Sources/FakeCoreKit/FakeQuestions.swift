@@ -32,6 +32,7 @@ extension FakeCoreState {
     func answer(_ id: String, params: JSONValue) throws -> JSONValue {
         let session = try find(id)
         if let answerFailure { throw answerFailure }
+        if failingAnswers.contains(id) { throw RPCFailure(-32603, "the Runner of this agent did not answer") }
         let questionId = params["question_id"]?.stringValue
         guard questionId == session.question?.id, session.state == .waitingOnMe else { throw RPCFailure(CoreError.questionGoneCode, "that question is not open any more") }
         guard case .object(let answer)? = params["answer"], let what = answer.keys.first, questionId != nil || what == "text" else {

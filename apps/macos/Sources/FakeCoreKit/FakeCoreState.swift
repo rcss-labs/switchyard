@@ -30,6 +30,8 @@ public final class FakeCoreState: @unchecked Sendable {
     /// The agent does not come back to its prompt by itself after being told no.
     public var holdsPrompt = false
     var queuedQuestions: [String: [Question]] = [:]
+    /// Agents whose answers Core cannot deliver.
+    var failingAnswers: Set<String> = []
     /// false: `sessions.workers` answers "method not found", as an older Core does.
     public var workersEnabled = true
     /// The times of the made-up workers count from here, so that an answer asked again is the same.
