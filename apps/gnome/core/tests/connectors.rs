@@ -302,12 +302,13 @@ fn the_notice_of_a_refused_login_names_its_connector() {
     let notice = next();
     assert_eq!(notice.connector.as_deref(), Some("slack"));
     assert_eq!(notice_service(&notice, &[]), Some(Service::Slack));
-    // An older Core names it in the title only; the name of the notice before must not stick.
+    // An older Core names it in the title only.
     r.core.push_event(&Event::Notice {
         kind: NoticeKind::ConnectorRefused,
         title: "GitHub is not connected any more".into(),
         body: "x".into(),
         session_id: None,
+        connector: None,
     });
     let notice = next();
     assert_eq!(notice.connector, None);

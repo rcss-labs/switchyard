@@ -293,9 +293,6 @@ impl Controller {
                     s.connection = Connection::Disconnected { error };
                 });
             }
-            ClientEvent::NoticeConnector(name) => {
-                self.update(|s| s.notice_connector = Some(name));
-            }
             ClientEvent::Event(event) => {
                 if let Event::TerminalWanted { session_id } = &event {
                     self.emit(Change::TerminalWanted(session_id.clone()));

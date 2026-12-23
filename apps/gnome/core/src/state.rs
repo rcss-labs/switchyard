@@ -102,8 +102,6 @@ pub struct AppState {
     pub connect_supported: bool,
     /// The number of the question `connectors` answers.
     pub(crate) connectors_at: u64,
-    /// The connector the next notice is about.
-    pub(crate) notice_connector: Option<String>,
     pub programs: Programs,
     pub usage: Option<UsageSummary>,
     pub extensions: Vec<Extension>,
@@ -164,7 +162,6 @@ impl Default for AppState {
             connectors: Connectors::Unknown,
             connect_supported: true,
             connectors_at: 0,
-            notice_connector: None,
             programs: Programs::Unknown,
             usage: None,
             extensions: vec![],
@@ -350,13 +347,13 @@ impl AppState {
                 title,
                 body,
                 session_id,
-                ..
+                connector,
             } => Some(Notice {
                 kind,
                 title,
                 body,
                 session_id,
-                connector: self.notice_connector.take(),
+                connector,
             }),
         }
     }
@@ -394,6 +391,7 @@ mod tests {
                 title: "Done".into(),
                 body: "x".into(),
                 session_id: Some("s1".into()),
+                connector: None,
             })
             .unwrap();
         assert_eq!(notice.kind, NoticeKind::AgentFinished);
