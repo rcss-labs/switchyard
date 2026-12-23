@@ -11,6 +11,7 @@ pub mod error;
 pub mod extensions;
 pub mod forms;
 pub mod grouping;
+pub mod itemactions;
 pub mod jump;
 pub mod machine;
 pub mod markdown;
@@ -19,8 +20,10 @@ pub mod otherhosts;
 pub mod panel;
 pub mod questions;
 pub mod secret;
+pub mod startplan;
 pub mod state;
 pub mod suggest;
+pub mod templates;
 pub mod terminalhost;
 /// Fake Core and sample data. Only for tests and screenshots; the shipped binary builds without it.
 #[cfg(any(test, feature = "testing"))]
