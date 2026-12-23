@@ -122,7 +122,7 @@ async fn a_template_is_made_of_a_sessions_settings_and_first_message() {
         &mut client,
         "sessions.create",
         json!({"workspace": {"kind": "folder", "path": "/tmp/nowhere"}, "name": "nightly",
-               "first_prompt": "look around"}),
+               "first_prompt": "look around {here} and {\"a\": 1}"}),
     )
     .await;
     let made = ok(
@@ -136,8 +136,70 @@ async fn a_template_is_made_of_a_sessions_settings_and_first_message() {
         (&made["name"], &made["workspace"], &made["repo_path"]),
         (&json!("nightly"), &json!("folder"), &json!("/tmp/nowhere"))
     );
-    assert_eq!(made["first_prompt"], "look around");
+    // What stood in braces came from a ticket or was meant literally: it is no blank.
+    assert_eq!(
+        made["first_prompt"],
+        "look around {\u{200b}here} and {\"a\": 1}"
+    );
     assert_eq!(made["agent"], "claude");
     let list = ok(&mut client, "templates.list", Value::Null).await;
     assert_eq!(names(&list), FIRST);
+}
+
+fn file(cfg: &CoreConfig) -> std::path::PathBuf {
+    cfg.data_dir.join("templates.json")
+}
+
+#[tokio::test]
+async fn what_this_version_does_not_read_stays_in_the_file() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = private_tempdir();
+    std::fs::create_dir_all(dir.path().join("home")).unwrap();
+    let cfg = config(dir.path());
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    let foreign = json!({"id": "later", "name": "Later", "workspace": "cloud"});
+    let known = json!({"id": "a", "name": "A", "color": "blue", "workspace": "scratch",
+        "first_prompt": "", "repo_path": "/x", "effort": "max"});
+    std::fs::write(file(&cfg), json!([foreign, known]).to_string()).unwrap();
+    let _core = start(&cfg).await;
+    let mut client = Client::connect(&cfg.socket_path).await;
+    let list = ok(&mut client, "templates.list", Value::Null).await;
+    assert_eq!(names(&list), ["A"]);
+
+    let renamed = json!({"id": "a", "name": "B", "color": "blue", "workspace": "scratch"});
+    ok(&mut client, "templates.save", json!({"template": renamed})).await;
+    let kept: Value = serde_json::from_slice(&std::fs::read(file(&cfg)).unwrap()).unwrap();
+    assert_eq!(kept[0], foreign);
+    assert_eq!(
+        (&kept[1]["name"], &kept[1]["effort"]),
+        (&json!("B"), &json!("max"))
+    );
+    // Left out, a known field is gone.
+    assert!(kept[1].get("repo_path").is_none(), "{kept}");
+    let mode = std::fs::metadata(file(&cfg)).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+#[tokio::test]
+async fn a_file_that_cannot_be_read_is_kept_aside_and_the_first_ones_stay_gone() {
+    let dir = private_tempdir();
+    std::fs::create_dir_all(dir.path().join("home")).unwrap();
+    let cfg = config(dir.path());
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    let earlier = cfg.data_dir.join("templates.json.bad");
+    std::fs::write(&earlier, "the first").unwrap();
+    std::fs::write(file(&cfg), "the second").unwrap();
+    for _ in 0..2 {
+        let core = start(&cfg).await;
+        let mut client = Client::connect(&cfg.socket_path).await;
+        assert_eq!(
+            ok(&mut client, "templates.list", Value::Null).await,
+            json!([])
+        );
+        drop(client);
+        core.stop().await;
+    }
+    assert_eq!(std::fs::read_to_string(&earlier).unwrap(), "the first");
+    let second = cfg.data_dir.join("templates.json.bad.2");
+    assert_eq!(std::fs::read_to_string(second).unwrap(), "the second");
 }

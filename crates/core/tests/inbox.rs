@@ -73,6 +73,9 @@ impl HttpClient for Jira {
             return ok(json!([{"accountId": "a1", "displayName": "Dana"}]));
         }
         if request.url.ends_with("?fields=status") {
+            if self.down.load(Ordering::SeqCst) {
+                return Ok(HttpResponse::json(502, &json!({})));
+            }
             return ok(json!({"fields": {"status": {"name": "To Do"}}}));
         }
         assert!(request.url.contains("/issue/DO-7?"), "{}", request.url);
@@ -457,5 +460,32 @@ async fn a_draft_is_written_from_the_ticket_and_the_agents_last_message_and_sent
         assert!(prompt.contains(part), "{part} is not in {prompt}");
     }
     assert!(!prompt.contains(TOKEN));
+    assert!(rig.writes().is_empty());
+}
+
+#[tokio::test]
+async fn an_action_ends_within_25_seconds_also_when_jira_stays_silent() {
+    let mut rig = rig().await;
+    rig.put(&item("DO-7", SourceKind::Jira, "To Do"));
+    rig.jira.hold.store(true, Ordering::SeqCst);
+    rig.jira.silent.store(true, Ordering::SeqCst);
+    tokio::time::pause();
+    let asked = tokio::time::Instant::now();
+    let error = rig.error("inbox.act", act("comment", "ok")).await;
+    let waited = asked.elapsed().as_secs();
+    assert_eq!(error["code"], error_code::CONNECTOR_UNREACHABLE, "{error}");
+    assert!((10..25).contains(&waited), "{waited}");
+    assert_eq!(rig.writes().len(), 1);
+}
+
+#[tokio::test]
+async fn a_failed_read_before_a_write_says_that_nothing_was_sent() {
+    let mut rig = rig().await;
+    rig.put(&item("DO-7", SourceKind::Jira, "To Do"));
+    rig.jira.down.store(true, Ordering::SeqCst);
+    let error = rig.error("inbox.act", act("status", "31")).await;
+    assert_eq!(error["code"], error_code::CONNECTOR_UNREACHABLE, "{error}");
+    let words = error["message"].as_str().unwrap();
+    assert!(words.contains("Nothing was sent"), "{words}");
     assert!(rig.writes().is_empty());
 }

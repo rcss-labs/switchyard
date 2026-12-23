@@ -192,9 +192,16 @@ impl Engine {
                     .unwrap_or_else(|| "main".into());
                 // Git cannot add two worktrees of a repository at once, and two branches named
                 // after the same day must not get the same number.
+                // One repository can be written in several ways. Links on another computer
+                // cannot be followed from here.
+                let place = expand_tilde(repo_path, home_path);
+                let place = match session.host == LOCAL_HOST {
+                    true => std::fs::canonicalize(&place).unwrap_or(place),
+                    false => place.components().collect(),
+                };
                 let lock = {
                     let mut locks = self.worktree_locks.lock().unwrap();
-                    let key = (session.host.clone(), repo_path.clone());
+                    let key = (session.host.clone(), place.to_string_lossy().into_owned());
                     locks.entry(key).or_default().clone()
                 };
                 let _one_at_a_time = lock.lock().await;

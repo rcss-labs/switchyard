@@ -3,7 +3,7 @@
 //! with `nextPageToken` pagination.
 
 use crate::adf;
-use crate::error::IntakeError;
+use crate::error::{first_read, IntakeError};
 use crate::http::{
     percent_encode, send_checked, send_write, HttpClient, HttpRequest, Method, RetryPolicy,
 };
@@ -268,7 +268,7 @@ impl JiraSource {
     /// Fails when somebody moved the ticket since the owner saw it.
     async fn still_in(&self, key: &str, shown: &str) -> Result<(), IntakeError> {
         let url = format!("{}/rest/api/3/issue/{key}?fields=status", self.base_url);
-        let now = self.get(&url).await?;
+        let now = first_read(self.get(&url)).await?;
         match now["fields"]["status"]["name"].as_str() {
             Some(now) if !shown.is_empty() && now != shown => Err(IntakeError::Declined(format!(
                 "{key} was changed to {now} meanwhile. Look at it and choose again."
@@ -278,9 +278,8 @@ impl JiraSource {
     }
 
     async fn own_account(&self) -> Result<String, IntakeError> {
-        let me = self
-            .get(&format!("{}/rest/api/3/myself", self.base_url))
-            .await?;
+        let url = format!("{}/rest/api/3/myself", self.base_url);
+        let me = first_read(self.get(&url)).await?;
         me["accountId"]
             .as_str()
             .map(str::to_string)
@@ -1397,5 +1396,15 @@ mod tests {
             .map(|f| f.chip.as_ref().unwrap().text.as_str())
             .collect();
         assert_eq!(sizes, ["1.0 MB", "999 KB"]);
+    }
+
+    #[tokio::test]
+    async fn a_ticket_that_cannot_be_read_first_is_not_written_to() {
+        let fake = Arc::new(FakeHttp::new(|_| HttpResponse::json(502, &json!({}))));
+        let src = source(fake.clone());
+        let item = src.parse_issue(&issue("DO-7", "t")).unwrap();
+        let answer = src.act(&item, "status", "11").await;
+        assert!(matches!(answer, Err(IntakeError::NotSent(_))), "{answer:?}");
+        assert_eq!(fake.requests().len(), 1);
     }
 }

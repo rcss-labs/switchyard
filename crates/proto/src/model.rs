@@ -251,6 +251,10 @@ pub struct ItemDetail {
     pub chips: Vec<ItemChip>,
     pub facts: Vec<ItemFact>,
     pub sections: Vec<ItemSection>,
+    /// What of the item was read: the head commit of a pull request, which a review names.
+    /// Only Core reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
     /// What the owner can do to the item right here (`inbox.act`).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<ItemAction>,

@@ -8,49 +8,111 @@ const MOST: usize = 200;
 const NO_COLOR: &str = "grey";
 
 /// The templates in the owner's order, in a file of their own as the project colours are. Once
-/// the file is there, a template that was deleted or changed stays so.
+/// the file is there, a template that was deleted or changed stays so. They are held as they
+/// stand in the file, so that what only a later version reads is written back.
 pub(super) struct Templates {
     file: PathBuf,
-    list: Mutex<Vec<Template>>,
+    list: Mutex<Vec<Value>>,
+    /// The file is there and could not be read at all: nothing may be written over it.
+    unread: bool,
+}
+
+/// The fields this version writes.
+const FIELDS: [&str; 11] = [
+    "id",
+    "name",
+    "color",
+    "agent",
+    "host",
+    "workspace",
+    "repo_path",
+    "base_branch",
+    "branch_pattern",
+    "first_prompt",
+    "remote_control",
+];
+
+/// A name beside `file` that nothing has yet.
+fn aside(file: &Path) -> PathBuf {
+    let mut bad = file.with_extension("json.bad");
+    let mut n = 2;
+    while bad.exists() {
+        bad = file.with_extension(format!("json.bad.{n}"));
+        n += 1;
+    }
+    bad
+}
+
+/// Written whole or not at all, for the owner only: a first message may say anything.
+fn write(file: &Path, list: &[Value]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let new = file.with_extension("json.new");
+    let _ = std::fs::remove_file(&new);
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&new)?
+        .write_all(&serde_json::to_vec(list)?)?;
+    std::fs::rename(&new, file)
+}
+
+fn id_of(entry: &Value) -> &str {
+    entry["id"].as_str().unwrap_or("")
 }
 
 impl Templates {
     pub(super) fn load(data_dir: &Path) -> Self {
         let file = data_dir.join("templates.json");
+        let mut unread = false;
         let list = match std::fs::read(&file) {
             Ok(text) => serde_json::from_slice(&text).unwrap_or_else(|e| {
-                // Kept aside, so that the next save does not write over it.
+                // Kept aside, and an empty list in its place: without a file the first ones
+                // would come back.
                 tracing::warn!("templates.json cannot be read: {e}");
-                let _ = std::fs::rename(&file, file.with_extension("json.bad"));
+                let moved = std::fs::rename(&file, aside(&file));
+                unread = moved.and_then(|()| write(&file, &[])).is_err();
                 Vec::new()
             }),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => first_five(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => first_five()
+                .iter()
+                .filter_map(|t| serde_json::to_value(t).ok())
+                .collect(),
             Err(e) => {
                 tracing::warn!("templates.json cannot be read: {e}");
+                unread = true;
                 Vec::new()
             }
         };
         Self {
             file,
             list: Mutex::new(list),
+            unread,
         }
     }
 
+    /// Those that this version can read.
     fn list(&self) -> Vec<Template> {
-        self.list.lock().unwrap().clone()
+        let list = self.list.lock().unwrap();
+        let read = |entry: &Value| serde_json::from_value(entry.clone()).ok();
+        list.iter().filter_map(read).collect()
     }
 
     /// Changes the list and writes it; nothing is changed when it cannot be written.
     fn change<T>(
         &self,
-        change: impl FnOnce(&mut Vec<Template>) -> Result<T, RpcError>,
+        change: impl FnOnce(&mut Vec<Value>) -> Result<T, RpcError>,
     ) -> Result<T, RpcError> {
+        if self.unread {
+            return Err(internal(
+                "templates.json cannot be read, so it is not changed",
+            ));
+        }
         let mut list = self.list.lock().unwrap();
         let mut next = list.clone();
         let answer = change(&mut next)?;
-        let new = self.file.with_extension("json.new");
-        std::fs::write(&new, serde_json::to_vec(&next).map_err(internal)?).map_err(internal)?;
-        std::fs::rename(&new, &self.file).map_err(internal)?;
+        write(&self.file, &next).map_err(internal)?;
         *list = next;
         Ok(answer)
     }
@@ -111,6 +173,24 @@ fn first_five() -> Vec<Template> {
     ]
 }
 
+/// The first message of a session was filled already, so its braces, which may come from a
+/// ticket, are meant as they are. A space of no width after `{` keeps them from being blanks.
+fn without_blanks(text: &str) -> String {
+    let word = |c: char| c.is_alphanumeric() || matches!(c, ' ' | '-' | '_');
+    let mut out = String::new();
+    let mut parts = text.split('{');
+    out.push_str(parts.next().unwrap_or(""));
+    for part in parts {
+        out.push('{');
+        let rest = part.trim_start_matches(word);
+        if rest.len() < part.len() && rest.starts_with('}') {
+            out.push('\u{200B}');
+        }
+        out.push_str(part);
+    }
+    out
+}
+
 impl Engine {
     pub(super) fn templates_list(&self) -> ApiResult {
         to_value(&self.templates.list())
@@ -123,13 +203,21 @@ impl Engine {
         if template.id.is_empty() {
             template.id = uuid::Uuid::new_v4().to_string();
         }
+        let mut entry = serde_json::to_value(&template).map_err(internal)?;
         self.templates.change(|list| {
-            match list.iter().position(|t| t.id == template.id) {
-                Some(known) => list[known] = template.clone(),
+            match list.iter().position(|t| id_of(t) == template.id) {
+                Some(known) => {
+                    for (field, value) in list[known].as_object().into_iter().flatten() {
+                        if !FIELDS.contains(&field.as_str()) {
+                            entry[field] = value.clone();
+                        }
+                    }
+                    list[known] = entry;
+                }
                 None if list.len() >= MOST => {
                     return Err(invalid(format!("there are {MOST} templates already")))
                 }
-                None => list.push(template.clone()),
+                None => list.push(entry),
             }
             Ok(())
         })?;
@@ -139,7 +227,7 @@ impl Engine {
 
     pub(super) fn templates_delete(&self, id: &str) -> ApiResult {
         self.templates.change(|list| {
-            list.retain(|t| t.id != id);
+            list.retain(|t| id_of(t) != id);
             Ok(())
         })?;
         self.bus.publish(&Event::TemplatesChanged {});
@@ -149,7 +237,10 @@ impl Engine {
     /// The named templates come first, in that order; the others keep theirs after them.
     pub(super) fn templates_sort(&self, ids: &[String]) -> ApiResult {
         self.templates.change(|list| {
-            list.sort_by_key(|t| ids.iter().position(|id| *id == t.id).unwrap_or(ids.len()));
+            list.sort_by_key(|t| {
+                let place = ids.iter().position(|id| id == id_of(t));
+                place.unwrap_or(ids.len())
+            });
             Ok(())
         })?;
         self.bus.publish(&Event::TemplatesChanged {});
@@ -182,7 +273,8 @@ impl Engine {
             branch_pattern: None,
             first_prompt: request
                 .as_ref()
-                .and_then(|r| r.first_prompt.clone())
+                .and_then(|r| r.first_prompt.as_deref())
+                .map(without_blanks)
                 .unwrap_or_default(),
             remote_control: request.and_then(|r| r.remote_control),
         })

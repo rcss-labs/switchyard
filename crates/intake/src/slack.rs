@@ -7,7 +7,7 @@
 //!
 //! See docs/slack.md.
 
-use crate::error::IntakeError;
+use crate::error::{first_read, IntakeError};
 use crate::http::{percent_encode, send_checked, send_write, HttpClient, HttpRequest, RetryPolicy};
 use crate::mrkdwn;
 use crate::source::{ensure_kind, truncate_title, Source, Token};
@@ -433,14 +433,11 @@ impl Source for SlackSource {
         let (channel, ts) = reference(item)?;
         // A reply is addressed to the first message of a thread, which the marked one may not
         // be. When the conversation cannot be read, Slack places it by the marked one.
-        let marked = self
-            .thread(channel, ts, ts)
-            .await
-            .ok()
-            .and_then(|messages| {
-                let marked = messages.into_iter().find(|m| m["ts"] == ts)?;
-                marked["thread_ts"].as_str().map(str::to_string)
-            });
+        let read = first_read(self.thread(channel, ts, ts)).await;
+        let marked = read.ok().and_then(|messages| {
+            let marked = messages.into_iter().find(|m| m["ts"] == ts)?;
+            marked["thread_ts"].as_str().map(str::to_string)
+        });
         let root = marked.as_deref().unwrap_or(ts);
         // Slack reads these three as the start of a mention or a link.
         let text = body
