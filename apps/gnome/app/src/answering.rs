@@ -6,6 +6,7 @@ use crate::ctx::Ctx;
 use crate::terminal::Terminals;
 use adw::prelude::*;
 use app_core::questions::*;
+use app_core::state::AppState;
 use gtk::glib;
 use serde::Deserialize;
 use serde_json::json;
@@ -121,13 +122,17 @@ impl Answering {
         self.ctx.controller.snapshot().agents.get(id).cloned()
     }
 
+    pub fn state(&self) -> AppState {
+        self.ctx.controller.snapshot()
+    }
+
     pub fn answers_supported(&self) -> bool {
         self.ctx.controller.snapshot().answers_supported
     }
 
-    /// Follows what Core says now. Asked again without news, it does nothing.
-    pub fn sync(self: &Rc<Self>) {
-        let state = self.ctx.controller.snapshot();
+    /// Follows what Core says in `state`, which is also what the caller then draws: a question that
+    /// was drawn and never noted here would not be seen to end. Without news it does nothing.
+    pub fn sync(self: &Rc<Self>, state: &AppState) {
         let sessions: Vec<&Session> = state.agents.values().collect();
         let changed: Vec<Changed> = {
             let mut questions = self.questions.borrow_mut();
@@ -200,6 +205,8 @@ impl Answering {
         answer: Answer,
         done: impl FnOnce(Outcome) + 'static,
     ) {
+        // The question that is answered may have been drawn before anything noted it.
+        self.sync(&self.state());
         let session = self.session(id);
         let ask = session.as_ref().and_then(AgentAsk::of);
         let (Some(session), Some(ask)) = (session, ask.filter(|a| a.key == key)) else {
@@ -266,7 +273,7 @@ impl Answering {
             self.questions
                 .borrow_mut()
                 .ended(&sending.id, &sending.key, Phase::Ready);
-            self.sync();
+            self.sync(&self.ctx.controller.snapshot());
             self.tell(Told::Updated);
             return (sending.done)(Outcome::Over);
         }
@@ -311,7 +318,7 @@ impl Answering {
     /// Says so where the owner looks, and keeps what was typed.
     fn report(self: &Rc<Self>, sending: Sending, sentence: &str) {
         // Whatever changed meanwhile is taken in first, so that it does not take the sentence along.
-        self.sync();
+        self.sync(&self.state());
         let now = self.session(&sending.id).and_then(|s| AgentAsk::of(&s));
         // What was typed for one question is never put into the next one.
         let keeps = match &now {
@@ -384,7 +391,7 @@ impl Answering {
             id: sending.id.clone(),
             key: sending.key.clone(),
         });
-        self.sync();
+        self.sync(&self.state());
         self.tell(Told::Updated);
         (sending.done)(Outcome::Sent);
     }

@@ -717,7 +717,7 @@ impl MainWindow {
     pub fn refresh(self: &Rc<Self>) {
         let state = self.ctx.controller.snapshot();
         // Whatever page is on show: the answers and drafts follow the questions.
-        self.answering.sync();
+        self.answering.sync(&state);
         self.notifications.sync();
         self.disconnected.refresh(&state);
         self.sidebar.refresh(&state);

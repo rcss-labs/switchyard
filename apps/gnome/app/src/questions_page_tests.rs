@@ -222,6 +222,15 @@ fn words_typed_for_a_question_that_ended_answer_nothing_and_are_kept() {
             .is_some_and(|q| q.id == "another")
     });
     rig.settle();
+    eprintln!(
+        "DBG {:?}",
+        gtk::prelude::GtkWindowExt::focus(&rig.window).map(|f| (
+            f.type_(),
+            f.widget_name(),
+            f.is_mapped(),
+            f.parent().map(|p| p.widget_name())
+        ))
+    );
     assert!(!field().has_focus(), "it takes no text by itself");
     // The words go on: none of them does anything, the ones that lead into the field included.
     assert!(rig.key_down(gdk::Key::t, 28));

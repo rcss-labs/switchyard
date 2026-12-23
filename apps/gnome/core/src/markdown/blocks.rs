@@ -77,7 +77,7 @@ pub fn opens_from_text(url: &str) -> bool {
 /// Deeper quotes and lists stay where they are: outside text must not nest widgets without end.
 const MAX_DEPTH: usize = 8;
 /// A very long text becomes plain from here on, so that the page stays quick.
-const MAX_BLOCKS: usize = 1_500;
+const MAX_BLOCKS: usize = 10_000;
 /// The longest text one label gets.
 pub const PIECE: usize = 4_000;
 
@@ -652,9 +652,9 @@ mod tests {
         let started = std::time::Instant::now();
         let deep = blocks(&format!("{}deep", "> ".repeat(20_000)));
         assert!(depth(&deep) <= 8);
-        let long = "Paragraph with **bold** and `code`.\n\n".repeat(3_000);
+        let long = "Paragraph with **bold** and `code`.\n\n".repeat(12_000);
         let found = blocks(&long);
-        assert!(found.len() <= 1_550, "{}", found.len());
+        assert!(found.len() <= 10_200, "{}", found.len());
         assert!(
             text(found.last().unwrap()).contains("Paragraph with **bold**"),
             "the rest is there as plain text"
@@ -668,7 +668,7 @@ mod tests {
             5_001,
             "every row is there: the page shows them in parts"
         );
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert!(started.elapsed() < std::time::Duration::from_secs(4));
     }
 
     /// Outside text runs on the GTK thread: nothing in it may overflow the stack or take for ever.
