@@ -68,7 +68,7 @@ public enum Capabilities {
     public static let directTerminal = "direct_terminal"
     public static let pulls = "pulls", search = "search"
     public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
-    public static let circles = "circles"
+    public static let circles = "circles", collisions = "collisions"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
     case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet
@@ -127,7 +127,7 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case connectorRefused = "connector_refused"
     case pullRequestChecks = "pull_request_checks", pullRequestReview = "pull_request_review"
     case pullRequestReady = "pull_request_ready", pullRequestMerged = "pull_request_merged"
-    case agentInCircles = "agent_in_circles"
+    case agentInCircles = "agent_in_circles", agentsSameFile = "agents_same_file"
     /// A kind from a newer Core. Still shown as a plain notification.
     case unknown
 
@@ -747,6 +747,7 @@ public enum Event: Codable, Sendable, Equatable {
     /// A connector's state, account or settings changed; clients re-list.
     case connectorsChanged
     case templatesChanged
+    case collisionsChanged
     case ticketCheckChanged(TicketCheck)
     case teachChanged(project: String, open: Int)
     /// Core offers a launch: create a terminal for this agent, shown or not, and run `yard run`.
@@ -778,6 +779,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "teach_changed":
             let data = try c.decode(TeachData.self, forKey: .data)
             self = .teachChanged(project: data.project, open: data.open)
+        case "collisions_changed": self = .collisionsChanged
         case "connectors_changed": self = .connectorsChanged
         case "templates_changed": self = .templatesChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
@@ -802,6 +804,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .teachChanged(let project, let open): try c.encode("teach_changed", forKey: .type); try c.encode(TeachData(project: project, open: open), forKey: .data)
         case .ticketCheckChanged(let check): try c.encode("ticket_check_changed", forKey: .type); try c.encode(check, forKey: .data)
         case .templatesChanged: try c.encode("templates_changed", forKey: .type); try c.encode(Empty(), forKey: .data)

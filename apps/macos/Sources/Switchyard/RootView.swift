@@ -31,6 +31,7 @@ struct RootView: View {
         .overlay { JumpOverlay() }
         .background(WindowFrameAutosave())
         .sheet(isPresented: $store.showNewAgent) { NewAgentSheet() }
+        .sheet(isPresented: Binding(get: { store.collisions.isPanelOpen }, set: { store.collisions.isPanelOpen = $0 })) { CollisionPanel() }
         .sheet(item: Binding(get: { store.teach.shown.map(ShownProject.init) }, set: { store.teach.shown = $0?.id })) { TeachSheet(project: $0.id) }
         .sheet(item: Binding(get: { store.templates.proposal }, set: { store.templates.proposal = $0 })) { SaveTemplateSheet(template: $0) }
         .overlay(alignment: .bottomTrailing) { ToastView() }
@@ -258,6 +259,8 @@ struct SidebarView: View {
             if store.search.supported {
                 Label("Search old work", systemImage: "clock.arrow.circlepath").tag(Route.search)
             }
+
+            CollisionNotices()
 
             Section {
                 if store.sessions.isEmpty {

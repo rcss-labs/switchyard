@@ -77,6 +77,11 @@ public final class FakeCoreState: @unchecked Sendable {
     /// Circles and `sessions.tell`, offered when set.
     public var circlesEnabled = false
     public var circleTries: [String: [CircleTry]] = [:]
+    /// `collisions.*`, offered when set.
+    public var collisionsEnabled = false
+    public var collisionCards: [Collision] = []
+    public var collisionNotes: [String] = []
+    public var collisionDiffs: [String: CollisionDiff] = [:]
     /// `search.*`, offered when its `enabled` is set.
     public let search = FakeSearch()
     /// false: pins and project colours answer "method not found", as an older Core does.
@@ -345,6 +350,7 @@ public final class FakeCoreState: @unchecked Sendable {
             var capabilities: [JSONValue] = lock.withLock { directTerminalEnabled } ? [.string(Capabilities.directTerminal)] : []
             if pulls.enabled { capabilities.append(.string(Capabilities.pulls)) }
             if search.enabled { capabilities.append(.string(Capabilities.search)) }
+            if collisionsEnabled { capabilities.append(.string(Capabilities.collisions)) }
             if circlesEnabled { capabilities.append(.string(Capabilities.circles)) }
             if attachmentsEnabled { capabilities.append(.string(Capabilities.attachments)) }
             if teachEnabled { capabilities.append(.string(Capabilities.teach)) }
@@ -420,7 +426,7 @@ public final class FakeCoreState: @unchecked Sendable {
             if case .array(let list)? = params["attachments"] { files = list.compactMap(\.stringValue) }
             lock.withLock { createdAttachments.append(files) }
             return try create(try dec("workspace", WorkspaceRequest.self), params: params)
-        case "sessions.tell", "sessions.circles", "sessions.circles_quiet":
+        case "sessions.tell", "sessions.circles", "sessions.circles_quiet", "collisions.list", "collisions.notes", "collisions.diff", "collisions.quiet":
             return try handleWatch(method: method, params: params)
         case "sessions.attach":
             guard attachmentsEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }

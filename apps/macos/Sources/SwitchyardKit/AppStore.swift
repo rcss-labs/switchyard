@@ -223,6 +223,7 @@ public final class AppStore {
     public internal(set) var attachmentsSupported = false
     public internal(set) var circlesSupported = false
     public let tells = TellModel()
+    public let collisions = CollisionsModel()
     /// The agents to which files are being copied.
     public internal(set) var attaching: Set<String> = []
     @ObservationIgnored var attachingNow: Set<String> = []
@@ -351,6 +352,8 @@ public final class AppStore {
         teach.supported = caps.contains(Capabilities.teach)
         attachmentsSupported = caps.contains(Capabilities.attachments)
         circlesSupported = caps.contains(Capabilities.circles)
+        collisions.supported = caps.contains(Capabilities.collisions)
+        if collisions.supported { Task { await collisions.load() } }
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -485,6 +488,7 @@ public final class AppStore {
         ticketChecks.store = self
         teach.store = self
         tells.store = self
+        collisions.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -976,6 +980,7 @@ public final class AppStore {
             withdrawPullNotices(view.sessionId)
         case .searchIndexChanged(let status): searchIndexChanged(status)
         case .templatesChanged: Task { await templates.reload() }
+        case .collisionsChanged: Task { await collisions.load() }
         case .ticketCheckChanged(let check): ticketChecks.take(check)
         case .teachChanged(let project, let open): teach.changed(project, open: open)
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
