@@ -35,6 +35,7 @@ fn unclear(error: &IntakeError) -> bool {
     matches!(
         error,
         IntakeError::Transport(_)
+            | IntakeError::Unavailable { .. }
             | IntakeError::BadResponse { .. }
             | IntakeError::Status {
                 status: 500..=599,

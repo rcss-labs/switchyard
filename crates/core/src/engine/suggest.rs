@@ -807,19 +807,23 @@ pub(crate) fn resolve(raw: RawAnswer, candidates: &[Candidate]) -> WorkspaceSugg
     }
 }
 
-/// One plain line: control characters and runs of spaces become one space; cut to `limit`
-/// characters.
-pub(crate) fn one_line(text: &str, limit: usize) -> String {
+/// The text without characters that are not seen; control characters become spaces.
+pub(crate) fn visible(text: &str) -> String {
     // Text-direction and zero-width characters could make a line read differently from what it is.
     let hidden = |c: char| {
         matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}'
             | '\u{2066}'..='\u{2069}' | '\u{061C}' | '\u{FEFF}' | '\u{00AD}' | '\u{180E}')
     };
-    let joined = text
-        .chars()
+    text.chars()
         .filter(|c| !hidden(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
-        .collect::<String>()
+        .collect()
+}
+
+/// One plain line: control characters and runs of spaces become one space; cut to `limit`
+/// characters.
+pub(crate) fn one_line(text: &str, limit: usize) -> String {
+    let joined = visible(text)
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");

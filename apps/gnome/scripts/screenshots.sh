@@ -106,6 +106,18 @@ for scheme in ${SCHEMES:-light dark}; do
     shot direct-elsewhere "$scheme" "agent:ag-docdb" --direct
     shot direct-interrupted "$scheme" "agent:ag-flaky" --direct
     shot direct-quit "$scheme" quit --direct
+    # An item of each source, at its top and further down.
+    shot inbox-jira "$scheme" "inbox:item-do-4710"
+    shot inbox-jira-table "$scheme" "inbox:item-do-4710:760"
+    shot inbox-jira-comments "$scheme" "inbox:item-do-4710:9000"
+    shot inbox-pull-request "$scheme" "inbox:item-gh-240"
+    shot inbox-issue "$scheme" "inbox:item-gh-231"
+    shot inbox-slack "$scheme" "inbox:item-sl-1"
+    shot inbox-slack-working "$scheme" "inbox:item-sl-2"
+    shot inbox-slack-failed "$scheme" "inbox:item-sl-3"
+    shot inbox-source-down "$scheme" "inbox:item-do-4710" --source-down
+    WINDOW=560x900 shot inbox-narrow "$scheme" "inbox:item-do-4710"
+    WINDOW=560x900 shot inbox-narrow-table "$scheme" "inbox:item-do-4710:900"
     shot extensions "$scheme" "extensions:plugin:github-tools"
     shot extensions-skill "$scheme" "extensions:skill:code-review:review"
     shot extensions-install "$scheme" install

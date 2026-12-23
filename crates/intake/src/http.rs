@@ -271,9 +271,15 @@ async fn send(
                 tokio::time::sleep(retry_after).await;
                 continue;
             }
-            return Err(IntakeError::RateLimited {
-                service,
-                retry_after,
+            return Err(match response.status {
+                503 => IntakeError::Unavailable {
+                    service,
+                    reason: reason(&response),
+                },
+                _ => IntakeError::RateLimited {
+                    service,
+                    retry_after,
+                },
             });
         }
         if response.status == 403 && is_rate_limit(&response) {
@@ -324,7 +330,11 @@ fn reason(response: &HttpResponse) -> Option<String> {
         .chain(body["message"].as_str())
         .chain(listed.filter_map(|e| e["message"].as_str().or(e.as_str())))
         .collect();
-    let line = text.join(" ").replace(char::is_control, " ");
+    short_line(&text.join(" "))
+}
+
+fn short_line(text: &str) -> Option<String> {
+    let line = text.replace(char::is_control, " ");
     let short: String = line.trim().chars().take(LONGEST_REASON).collect();
     (!short.is_empty()).then_some(short)
 }
@@ -513,5 +523,54 @@ mod tests {
         let printed = format!("{request:?}");
         assert!(!printed.contains("s3cret"));
         assert!(printed.contains("Authorization"));
+    }
+
+    async fn failure(
+        status: u16,
+        retry_after: &'static str,
+        body: serde_json::Value,
+    ) -> IntakeError {
+        let fake = FakeHttp::new(move |_| {
+            HttpResponse::json(status, &body).with_header("Retry-After", retry_after)
+        });
+        let request = HttpRequest::get("https://x.test/");
+        send_checked(&fake, "jira", request, &RetryPolicy::default())
+            .await
+            .unwrap_err()
+    }
+
+    #[tokio::test]
+    async fn a_service_that_is_down_is_not_said_to_limit_requests() {
+        let nothing = serde_json::json!({});
+        assert_eq!(
+            failure(503, "0", nothing.clone()).await.to_string(),
+            "Jira does not answer right now"
+        );
+        for said in [
+            serde_json::json!({"errorMessages": ["Down for maintenance."]}),
+            serde_json::json!({"message": "Down for maintenance."}),
+        ] {
+            assert_eq!(
+                failure(503, "0", said).await.to_string(),
+                "Jira: Down for maintenance."
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn how_long_to_wait_is_said_in_words() {
+        for (seconds, words) in [
+            ("0", "a moment"),
+            ("45", "45 seconds"),
+            ("61", "2 minutes"),
+            ("3600", "1 hour"),
+            ("7201", "3 hours"),
+        ] {
+            let body = serde_json::json!({});
+            assert_eq!(
+                failure(429, seconds, body).await.to_string(),
+                format!("Jira is limiting requests; try again in {words}")
+            );
+        }
     }
 }

@@ -61,6 +61,8 @@ extension AppStore {
         case .open(let sessionId, let kind, let connector):
             NSApp.activate()
             openFromNotice(kind: kind, sessionId: sessionId, connector: connector)
+        case .answer(let notice, let reply):
+            Task { await answerFromNotice(notice, reply) }
         }
     }
 }
@@ -138,6 +140,21 @@ struct SwitchyardApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("New Agent") { model.store.showNewAgent = true }
                     .keyboardShortcut("n")
+            }
+            CommandGroup(after: .sidebar) {
+                GroupingPicker(store: model.store)
+                Button("Jump to…") {
+                    NSApp.activate()
+                    openWindow(id: "main")
+                    model.store.jumpShown.toggle()
+                }
+                .keyboardShortcut("k")
+                .disabled(!model.store.hasLoaded)
+                Button("Questions") {
+                    NSApp.activate()
+                    openWindow(id: "main")
+                    model.store.route = .questions
+                }
             }
         }
 

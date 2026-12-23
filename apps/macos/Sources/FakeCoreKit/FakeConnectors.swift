@@ -24,7 +24,7 @@ extension FakeCoreState {
         case .refused: e.problem = service == .jira ? "Jira no longer accepts this email and token." : "\(service.title) no longer accepts this token."
         case .incomplete:
             e.account = who.account; e.place = who.place; e.workedAt = worked
-            e.missing = service == .slack ? ["search:read", "todos:read"] : service == .github ? ["repo"] : ["read:jira-work"]
+            e.missing = service == .slack ? ["channels:history", "users:read"] : service == .github ? ["repo"] : ["read:jira-work"]
         case .unreachable: e.problem = "\(service.title) cannot be reached."; e.workedAt = worked
         }
         return e

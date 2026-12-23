@@ -613,21 +613,6 @@ pub fn item_link(item: &SourceItem, settings: Option<&Settings>) -> Option<OpenL
     })
 }
 
-const EXCERPT_CHARS: usize = 300;
-
-/// What the item says, as one short plain-text excerpt; None when Core sent no text.
-pub fn item_text(item: &SourceItem) -> Option<String> {
-    let text = item.body.split_whitespace().collect::<Vec<_>>().join(" ");
-    if text.is_empty() {
-        return None;
-    }
-    if text.chars().count() <= EXCERPT_CHARS {
-        return Some(text);
-    }
-    let cut: String = text.chars().take(EXCERPT_CHARS).collect();
-    Some(format!("{}\u{2026}", cut.trim_end()))
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct AgentLinks {
     pub source: Option<OpenLink>,
@@ -1143,28 +1128,6 @@ mod tests {
             ),
             None
         );
-    }
-
-    #[test]
-    fn the_text_of_an_item_is_a_short_plain_excerpt() {
-        assert_eq!(item_text(&item(SourceKind::Jira, "", "  \n ")), None);
-        assert_eq!(
-            item_text(&item(
-                SourceKind::Jira,
-                "",
-                "Line one\n\n  line   two <b>x</b> &amp;\n"
-            ))
-            .as_deref(),
-            Some("Line one line two <b>x</b> &amp;")
-        );
-        let long = "word ".repeat(200);
-        let excerpt = item_text(&item(SourceKind::Slack, "", &long)).unwrap();
-        assert!(
-            excerpt.chars().count() <= 301,
-            "{}",
-            excerpt.chars().count()
-        );
-        assert!(excerpt.ends_with('\u{2026}'));
     }
 
     #[test]

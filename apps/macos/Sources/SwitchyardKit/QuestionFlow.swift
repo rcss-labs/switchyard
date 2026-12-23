@@ -1,6 +1,14 @@
 import Foundation
 
 /// The dropdown of the orange bar: opening it, sending an answer and typing what Core says to type.
+/// What became of an answer.
+public enum AnswerOutcome: Equatable, Sendable {
+    case sent
+    /// Its question had ended: nothing was sent.
+    case over
+    case failed(String)
+}
+
 extension AppStore {
     /// What the bar of this agent says; nil when it waits for nothing that the dropdown is about.
     public func ask(for id: String) -> AgentAsk? {
@@ -62,21 +70,24 @@ extension AppStore {
 
     /// Sends a click of the dropdown to Core, then types what Core says, into this agent's terminal only.
     /// `key` is that of the question that was clicked: nothing is sent once another has taken its place.
-    public func answer(_ answer: QuestionAnswer, session id: String, question key: String) async {
-        guard let ask = ask(for: id), ask.key == key, !questions.isBusy(id) else { return }
+    @discardableResult
+    public func answer(_ answer: QuestionAnswer, session id: String, question key: String) async -> AnswerOutcome {
+        guard let ask = ask(for: id), ask.key == key, !questions.isBusy(id) else { return .over }
         // Before the call: the steps go to the terminal that was there at the click, or nowhere.
         let terminal = questions.terminal?(id)
         questions.began(id, ask.key)
+        // Only an agent the owner was looking at can be left before the key is typed.
+        let watched = onScreenAgent == id
         if let question = session(id)?.question, question.id == ask.questionId, let dialog = question.dialog {
-            switch await waitForDialog(dialog, of: question.dialogCommand, question: question.id, terminal: terminal, session: id) {
+            switch await waitForDialog(dialog, of: question.dialogCommand, question: question.id, terminal: terminal, session: id, watched: watched) {
             case .shown: break
             case .over:
                 questions.ended(id, ask.key, .ready)
-                return
+                return .over
             case .failed(let sentence):
                 questions.ended(id, ask.key, .ready)
                 report(sentence, session: id, asked: ask.key, unsent: answer)
-                return
+                return .failed(sentence)
             }
         }
         questions.answering[id] = ask.questionId
@@ -91,11 +102,12 @@ extension AppStore {
                 questions.closedByItself = id
             }
             showToast("That question was already answered. Nothing was sent.", isError: true)
-            return
+            return .over
         } catch CoreError.rpc(CoreError.noHookCode, _) {
             questions.answering[id] = nil
-            questions.ended(id, ask.key, .terminalOnly("Switchyard can no longer answer this one. Answer it in the terminal."))
-            return
+            let sentence = "Switchyard can no longer answer this one. Answer it in the terminal."
+            questions.ended(id, ask.key, .terminalOnly(sentence))
+            return .failed(sentence)
         } catch {
             let sentence = switch error {
             case CoreError.timeout: Self.unknownOutcome
@@ -105,29 +117,31 @@ extension AppStore {
             questions.answering[id] = nil
             questions.ended(id, ask.key, .ready)
             report(sentence, session: id, asked: ask.key, unsent: answer)
-            return
+            return .failed(sentence)
         }
         let problem = await type(steps, into: terminal, session: id)
         if let problem {
             questions.ended(id, ask.key, .ready)
             report(problem, session: id, asked: ask.key, unsent: answer)
+            return .failed(problem)
         } else {
             // Gone and back under the same id: Core could not hand the answer out, and it can be given again.
             let changed = questions.hasChanged(id), there = self.ask(for: id)?.key == ask.key
             if !(changed && there) { questions.setDraft(AnswerDraft(), id, ask.key) }
             // A finished turn has no question that would go away.
             questions.ended(id, ask.key, ask.questionId == nil || changed || !there ? .ready : .sent)
+            return .sent
         }
     }
 
     private enum DialogWait { case shown, over, failed(String) }
 
     /// Waits until the CLI has its dialog on the screen: a key typed before that is lost. Over when the question
-    /// ends or the owner leaves this agent meanwhile.
-    private func waitForDialog(_ text: String, of command: String?, question: String, terminal: (any AnswerTerminal)?, session id: String) async -> DialogWait {
+    /// ends or the owner leaves this agent meanwhile. An agent that was not on screen is not left.
+    private func waitForDialog(_ text: String, of command: String?, question: String, terminal: (any AnswerTerminal)?, session id: String, watched: Bool) async -> DialogWait {
         let deadline = questions.now() + questions.dialogLimit
         while true {
-            guard session(id)?.question?.id == question, onScreenAgent == id else { return .over }
+            guard session(id)?.question?.id == question, !watched || onScreenAgent == id else { return .over }
             guard let terminal, terminal.canType, questions.terminal?(id) === terminal else {
                 return .failed("The answer was not sent. This agent's terminal is not the one it was.")
             }

@@ -96,6 +96,11 @@ private struct HeaderRow: View {
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
         .sheet(isPresented: $showGraduate) { GraduateSheet(session: session) }
         .sheet(isPresented: $showFinish) { FinishSheet(session: session) }
+        .onChange(of: store.finishRequested, initial: true) { _, id in
+            guard id == session.id else { return }
+            store.finishRequested = nil
+            showFinish = true
+        }
         .confirmation(isPresented: $confirmDiscard, title: "Discard \"\(session.name)\"?", message: "The agent ends and its scratch folder is deleted. This cannot be undone.") {
             let id = session.id
             return [ConfirmationButton(title: "Finish & discard", role: .destructive) { Task { _ = await store.discard(id) } },

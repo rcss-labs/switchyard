@@ -539,26 +539,17 @@ impl SettingsView {
 
         let emoji = entry_row("Trigger emoji", &s.slack_trigger_emoji);
         slack.add(&emoji);
-        let mentions = switch_row("Mentions", "", s.slack_mentions);
-        let mention_days = spin_row(
-            "Mentions from the last",
-            "0 means no limit.",
-            0.0,
-            365.0,
-            1.0,
-            f64::from(s.slack_mention_days),
-        );
-        mention_days.add_suffix(&dim_label("days"));
-        mentions
-            .bind_property("active", &mention_days, "sensitive")
-            .sync_create()
-            .build();
-        let saved = switch_row("Saved items", "", s.slack_saved);
-        let reactions = switch_row("Reactions", "", s.slack_reactions);
-        slack.add(&mentions);
-        slack.add(&mention_days);
-        slack.add(&saved);
-        slack.add(&reactions);
+        let writer = match s.default_agent {
+            AgentKind::Claude => "Claude Code",
+            AgentKind::Codex => "Codex",
+        };
+        let marking = dim_label(&format!(
+            "React to a Slack message with this emoji and it appears in the Inbox, with a summary of the conversation that {writer} writes."
+        ));
+        marking.set_wrap(true);
+        marking.set_margin_top(6);
+        marking.add_css_class("caption");
+        slack.add(&marking);
 
         let base = Rc::new(RefCell::new(s));
         *self.sources_live.borrow_mut() = Some(SourcesLive {
@@ -578,10 +569,6 @@ impl SettingsView {
             jql.set_text(&query);
             s.jira_jql = query;
             s.slack_trigger_emoji = emoji.text().trim().trim_matches(':').to_string();
-            s.slack_mentions = mentions.is_active();
-            s.slack_mention_days = mention_days.value() as u32;
-            s.slack_saved = saved.is_active();
-            s.slack_reactions = reactions.is_active();
         });
         column
     }

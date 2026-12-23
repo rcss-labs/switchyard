@@ -402,7 +402,8 @@ impl Store {
         self.update_source_item(id, |item| item.session_id = session_id.map(str::to_owned))
     }
 
-    fn update_source_item(
+    /// Changes a stored item in one transaction without comparing it: nothing becomes unseen.
+    pub fn update_source_item(
         &self,
         id: &str,
         change: impl FnOnce(&mut SourceItem),

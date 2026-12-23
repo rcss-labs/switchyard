@@ -1,11 +1,14 @@
 //! Inbox (design 12.5 screen 1): items from Jira, GitHub and Slack with filters and "Send to agent".
+//! The list is here; the open item is `item_view`.
 
 use crate::connectors::plain;
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
+use crate::item_view::{item_number, tone_chip, ItemView};
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::RefreshResult;
 use app_core::connectors::{source_problems, SourceProblem};
+use app_core::markdown::preview;
 use app_core::state::{AppState, Area, Connectors};
 use app_core::viewmodel::*;
 use serde_json::{json, Value};
@@ -24,7 +27,7 @@ pub struct InboxView {
     problems_scroll: gtk::ScrolledWindow,
     stack: gtk::Stack,
     list: gtk::ListBox,
-    detail: gtk::Box,
+    detail: ItemView,
     back: gtk::Button,
     selected: RefCell<Option<String>>,
     /// The rows are being rebuilt: a selection now is not the owner's choice.
@@ -36,7 +39,11 @@ pub struct InboxView {
     dismissable: RefCell<Vec<String>>,
     filter: RefCell<InboxFilter>,
     refresh_errors: RefCell<Vec<String>>,
+    /// What the list shows, and what the page shows: each is rebuilt only when it changes.
     last_signature: Cell<u64>,
+    detail_signature: Cell<u64>,
+    /// The item that was last asked to be read.
+    opened: RefCell<Option<String>>,
 }
 
 impl InboxView {
@@ -119,23 +126,16 @@ impl InboxView {
         let list = gtk::ListBox::new();
         list.add_css_class("navigation-sidebar");
         list.set_selection_mode(gtk::SelectionMode::Single);
-        let detail = gtk::Box::new(gtk::Orientation::Vertical, 12);
-        detail.set_margin_top(12);
-        detail.set_margin_bottom(16);
-        detail.set_margin_start(16);
-        detail.set_margin_end(16);
+        let detail = ItemView::new(ctx.clone());
         let back = icon_button("go-previous-symbolic", "Back to the list");
         back.add_css_class("flat");
         back.set_halign(gtk::Align::Start);
         let detail_column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         detail_column.append(&back);
-        detail_column.append(&detail);
+        detail_column.append(&detail.root);
         let split = adw::NavigationSplitView::new();
         split.set_sidebar(Some(&adw::NavigationPage::new(&scrolled(&list), "Inbox")));
-        split.set_content(Some(&adw::NavigationPage::new(
-            &scrolled(&detail_column),
-            "Item",
-        )));
+        split.set_content(Some(&adw::NavigationPage::new(&detail_column, "Item")));
         split.set_min_sidebar_width(280.0);
         split.set_max_sidebar_width(560.0);
         split.set_sidebar_width_fraction(0.42);
@@ -171,6 +171,8 @@ impl InboxView {
             filter: RefCell::new(saved_filter),
             refresh_errors: RefCell::new(vec![]),
             last_signature: Cell::new(0),
+            detail_signature: Cell::new(0),
+            opened: RefCell::new(None),
         });
 
         for (kind, button) in buttons {
@@ -225,12 +227,41 @@ impl InboxView {
                 return;
             }
             let id = row.widget_name().to_string();
+            v.split.set_show_content(true);
             if v.selected.borrow().as_deref() != Some(id.as_str()) {
                 *v.selected.borrow_mut() = Some(id);
-                v.last_signature.set(0);
                 v.refresh(&v.ctx.controller.snapshot());
             }
-            v.split.set_show_content(true);
+        });
+        // In a narrow window the row that is selected already leads to its item too.
+        let weak = Rc::downgrade(&view);
+        view.list.connect_row_activated(move |_, _| {
+            if let Some(v) = weak.upgrade() {
+                v.split.set_show_content(true);
+            }
+        });
+        // An item is read, and marked seen, only when it is on screen.
+        let weak = Rc::downgrade(&view);
+        view.split.connect_show_content_notify(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.open_shown();
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.root.connect_map(move |_| {
+            let weak = weak.clone();
+            gtk::glib::idle_add_local_once(move || {
+                if let Some(v) = weak.upgrade() {
+                    v.open_shown();
+                }
+            });
+        });
+        // Coming back to the inbox is looking at the item again.
+        let weak = Rc::downgrade(&view);
+        view.root.connect_unmap(move |_| {
+            if let Some(v) = weak.upgrade() {
+                *v.opened.borrow_mut() = None;
+            }
         });
         let weak = Rc::downgrade(&view);
         view.banner.connect_button_clicked(move |b| {
@@ -240,6 +271,23 @@ impl InboxView {
             }
         });
         view
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_adjustment(&self) -> gtk::Adjustment {
+        self.detail.root.vadjustment()
+    }
+
+    /// For screenshots: one item, its page scrolled down.
+    pub fn show_for_screen(self: &Rc<Self>, id: &str, scroll: f64) {
+        *self.selected.borrow_mut() = Some(id.to_string());
+        self.last_signature.set(0);
+        self.split.set_show_content(true);
+        self.refresh(&self.ctx.controller.snapshot());
+        let view = self.clone();
+        gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+            view.detail.root.vadjustment().set_value(scroll);
+        });
     }
 
     fn redraw(self: &Rc<Self>) {
@@ -308,69 +356,138 @@ impl InboxView {
             }
             _ => vec![],
         };
+        let jira_base = state.settings.as_ref().map(|s| &s.jira_base_url);
+        let items = self.listed(state, &filter);
+        // The first unseen item is open as soon as the inbox is, and again when the open one leaves the list.
+        let open = {
+            let current = self.selected.borrow().clone();
+            current
+                .filter(|id| items.iter().any(|i| i.id == *id))
+                .or_else(|| {
+                    items
+                        .iter()
+                        .find(|i| !i.seen)
+                        .or(items.first())
+                        .map(|i| i.id.clone())
+                })
+        };
         let sig = signature(&(
             &problems,
-            &state.inbox,
+            &items,
             &filter,
             &errors,
             &load_error,
             sources_enabled,
             state.loaded_once,
-            state.settings.as_ref().map(|s| &s.jira_base_url),
-            &*self.selected.borrow(),
+            jira_base,
         ));
-        if sig == self.last_signature.get() {
-            return;
-        }
-        self.last_signature.set(sig);
-        self.show_problems(&problems);
+        if sig != self.last_signature.get() {
+            self.last_signature.set(sig);
+            self.show_problems(&problems);
+            let message = load_error
+                .map(|e| format!("The inbox could not be loaded: {e}"))
+                .or_else(|| {
+                    (!errors.is_empty())
+                        .then(|| format!("Some sources failed: {}", errors.join("; ")))
+                });
+            self.banner.set_title(message.as_deref().unwrap_or(""));
+            self.banner.set_revealed(message.is_some());
 
-        let message = load_error
-            .map(|e| format!("The inbox could not be loaded: {e}"))
-            .or_else(|| {
-                (!errors.is_empty()).then(|| format!("Some sources failed: {}", errors.join("; ")))
-            });
-        self.banner.set_title(message.as_deref().unwrap_or(""));
-        self.banner.set_revealed(message.is_some());
-
-        let items = filter_inbox(&state.inbox, &filter, "");
-        let ids = dismissable_ids(&items);
-        self.dismiss_all.set_sensitive(!ids.is_empty());
-        *self.dismissable.borrow_mut() = ids;
-        if items.is_empty() {
-            self.show_empty(state, &filter, sources_enabled);
-            return;
-        }
-        self.stack.set_visible_child_name("list");
-        // The first item is open as soon as the inbox is, and again when the open one leaves the list.
-        let open = {
-            let current = self.selected.borrow().clone();
-            match current.filter(|id| items.iter().any(|i| i.id == *id)) {
-                Some(id) => id,
-                None => items[0].id.clone(),
+            let ids = dismissable_ids(&items.iter().collect::<Vec<_>>());
+            self.dismiss_all.set_sensitive(!ids.is_empty());
+            *self.dismissable.borrow_mut() = ids;
+            if items.is_empty() {
+                self.show_empty(state, &filter, sources_enabled);
+            } else {
+                self.stack.set_visible_child_name("list");
+                self.fill_list(&items, open.as_deref(), state);
             }
+        }
+        let Some(open) = open else {
+            return;
         };
         *self.selected.borrow_mut() = Some(open.clone());
+        self.show_open(state, &open);
+        self.open_shown();
+    }
+
+    /// What the filters let through. The open item stays although opening it made it seen.
+    fn listed(&self, state: &AppState, filter: &InboxFilter) -> Vec<SourceItem> {
+        let selected = self.selected.borrow().clone();
+        let any_seen = InboxFilter {
+            unseen_only: false,
+            ..filter.clone()
+        };
+        filter_inbox(&state.inbox, &any_seen, "")
+            .into_iter()
+            .filter(|i| {
+                !filter.unseen_only || !i.seen || selected.as_deref() == Some(i.id.as_str())
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn fill_list(self: &Rc<Self>, items: &[SourceItem], open: Option<&str>, state: &AppState) {
         let now = chrono::Utc::now();
+        let had_focus = self.list.focus_child().is_some();
         // Rebuilding the rows must not count as the owner picking one.
         self.rebuilding.set(true);
         self.list.unselect_all();
         clear_list(&self.list);
         let mut chosen: Option<gtk::ListBoxRow> = None;
-        for item in &items {
-            let row = self.item_row(item, now);
+        for item in items {
+            let row = self.item_row(item, state, now);
             row.set_widget_name(&item.id);
             self.list.append(&row);
-            if item.id == open {
-                chosen = Some(row.upcast());
+            if Some(item.id.as_str()) == open {
+                chosen = Some(row);
             }
         }
         if let Some(row) = chosen {
             self.list.select_row(Some(&row));
+            // The arrow keys go on from where they were.
+            if had_focus {
+                row.grab_focus();
+            }
         }
         self.rebuilding.set(false);
-        if let Some(item) = items.iter().find(|i| i.id == open) {
-            self.show_item(item, now);
+    }
+
+    /// The page of the selected item, rebuilt only when something on it changed.
+    fn show_open(self: &Rc<Self>, state: &AppState, id: &str) {
+        let Some(item) = state.shown_item(id) else {
+            return;
+        };
+        let reading = state.readings.get(id);
+        self.detail.set_reading(reading.is_some_and(|r| r.opening));
+        let jira_base = state.settings.as_ref().map(|s| &s.jira_base_url);
+        // Being seen and being read change nothing on the page.
+        let mut drawn = item.clone();
+        drawn.seen = true;
+        drawn.changes.clear();
+        let sig = signature(&(&drawn, reading.map(|r| (&r.error, &r.changes)), jira_base));
+        if sig == self.detail_signature.get() {
+            return;
+        }
+        self.detail_signature.set(sig);
+        self.detail.show(&item, reading, state.settings.as_ref());
+    }
+
+    /// Reads the item on screen: when it came on screen, and when the list says that it changed.
+    fn open_shown(self: &Rc<Self>) {
+        let hidden = self.split.is_collapsed() && !self.split.shows_content();
+        if hidden || !self.root.is_mapped() {
+            *self.opened.borrow_mut() = None;
+            return;
+        }
+        let Some(id) = self.selected.borrow().clone() else {
+            return;
+        };
+        let state = self.ctx.controller.snapshot();
+        let new = self.opened.borrow().as_deref() != Some(id.as_str());
+        if (new || state.is_stale(&id)) && state.is_connected() {
+            *self.opened.borrow_mut() = Some(id.clone());
+            self.ctx.controller.open_item(&id);
         }
     }
 
@@ -417,7 +534,7 @@ impl InboxView {
         self.empty.set_icon_name(Some("mail-unread-symbolic"));
         if sources_enabled == 0 {
             self.empty.set_title("No sources are enabled");
-            self.empty.set_description(Some("Turn on Jira, GitHub or Slack to get tickets, pull requests and saved messages here."));
+            self.empty.set_description(Some("Turn on Jira, GitHub or Slack to get tickets, pull requests and marked Slack messages here."));
             let button = pill_button("Open source settings", true);
             button.set_halign(gtk::Align::Center);
             let ctx = self.ctx.clone();
@@ -427,145 +544,137 @@ impl InboxView {
             self.empty.set_child(Some(&button));
         } else {
             self.empty.set_title("The inbox is empty");
-            self.empty.set_description(Some("New tickets, review requests and saved messages appear here as the sources are polled."));
+            self.empty.set_description(Some("New tickets, review requests and marked Slack messages appear here as the sources are polled."));
         }
     }
 
-    /// One row of the list: what it is, where it stands, and the link to its original.
+    /// One row of the list: what it is, where it stands, its title and one quiet line.
     fn item_row(
-        self: &Rc<Self>,
+        &self,
         item: &SourceItem,
+        state: &AppState,
         now: chrono::DateTime<chrono::Utc>,
-    ) -> adw::ActionRow {
-        let row = adw::ActionRow::new();
+    ) -> gtk::ListBoxRow {
         // Everything here comes from outside: shown as plain text, never as markup.
-        row.set_use_markup(false);
-        row.set_title(&item.title);
-        row.set_title_lines(2);
-        row.set_subtitle(&format!(
-            "{} {} - {} - {}",
-            source_kind_label(item.source),
-            item.external_id,
-            item.status,
-            relative_time(item.updated_at, now)
-        ));
-        row.set_subtitle_lines(1);
+        let one_line = |text: &str| {
+            let l = label(text);
+            l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            l
+        };
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        column.add_css_class("sy-inbox-row");
+
+        let top = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         if !item.seen {
-            row.add_css_class("heading");
             let dot = gtk::Box::new(gtk::Orientation::Vertical, 0);
             dot.add_css_class("sy-dot");
             dot.add_css_class("state-waiting");
             dot.set_valign(gtk::Align::Center);
             dot.set_tooltip_text(Some("Not seen yet"));
-            row.add_prefix(&dot);
+            top.append(&dot);
         }
-        if item.dismissed {
-            row.add_suffix(&dim_label("dismissed"));
+        let detail = item.detail.as_ref();
+        let what = match item_number(item) {
+            Some(number) => number.to_string(),
+            None => source_kind_label(item.source).to_string(),
+        };
+        let kind = detail.map(|d| d.type_label.as_str()).unwrap_or("");
+        let what = if kind.is_empty() {
+            what
+        } else {
+            format!("{what} \u{b7} {kind}")
+        };
+        let what = one_line(&what);
+        what.add_css_class("caption");
+        what.add_css_class("dim-label");
+        top.append(&what);
+        match detail.and_then(|d| d.chips.first()) {
+            Some(chip_of) => top.append(&tone_chip(chip_of)),
+            None if item.source != SourceKind::Slack => {
+                top.append(&chip(&item.status, "sy-tone-neutral"))
+            }
+            None => {}
         }
-        let settings = self.ctx.controller.snapshot().settings;
-        if let Some(link) = item_link(item, settings.as_ref()) {
+        let time = dim_label(&relative_time(item.updated_at, now));
+        time.add_css_class("caption");
+        time.set_hexpand(true);
+        time.set_xalign(1.0);
+        top.append(&time);
+        if let Some(link) = item_link(item, state.settings.as_ref()) {
             let open = icon_button("adw-external-link-symbolic", &link.label);
             open.add_css_class("flat");
+            open.add_css_class("sy-row-link");
             open.update_property(&[gtk::accessible::Property::Label(&link.label)]);
             open.connect_clicked(move |_| open_uri(&link.url));
-            row.add_suffix(&open);
+            top.append(&open);
         }
-        row
-    }
-
-    /// The open item: its text and what can be done with it.
-    fn show_item(self: &Rc<Self>, item: &SourceItem, now: chrono::DateTime<chrono::Utc>) {
-        clear_box(&self.detail);
-        let heading = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let kind = chip(source_kind_label(item.source), "");
-        heading.append(&kind);
-        let id = label(&item.external_id);
-        id.add_css_class("sy-key");
-        heading.append(&id);
-        heading.append(&chip(&item.status, ""));
-        let spacer = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        spacer.set_hexpand(true);
-        heading.append(&spacer);
-        heading.append(&dim_label(&relative_time(item.updated_at, now)));
-        self.detail.append(&heading);
+        column.append(&top);
 
         let title = label(&item.title);
-        title.add_css_class("title-2");
+        title.set_widget_name("sy-row-title");
         title.set_wrap(true);
-        title.set_selectable(true);
-        self.detail.append(&title);
-
-        let actions = gtk::FlowBox::new();
-        actions.set_selection_mode(gtk::SelectionMode::None);
-        actions.set_homogeneous(false);
-        actions.set_column_spacing(8);
-        actions.set_row_spacing(8);
-        actions.set_max_children_per_line(6);
-        match &item.session_id {
-            Some(session) => {
-                let open_agent = gtk::Button::with_label("Open agent");
-                let (ctx, session) = (self.ctx.clone(), session.clone());
-                open_agent.connect_clicked(move |_| {
-                    ctx.command(UiCommand::OpenAgent(session.clone(), None))
-                });
-                actions.append(&open_agent);
-            }
-            None => {
-                let send = gtk::Button::with_label("Send to agent");
-                send.add_css_class("suggested-action");
-                let (ctx, id) = (self.ctx.clone(), item.id.clone());
-                send.connect_clicked(move |_| ctx.command(UiCommand::SendToAgent(id.clone())));
-                actions.append(&send);
-            }
-        }
+        title.set_wrap_mode(gtk::pango::WrapMode::WordChar);
+        title.set_lines(2);
+        title.set_ellipsize(gtk::pango::EllipsizeMode::End);
         if !item.seen {
-            let seen = gtk::Button::with_label("Mark as seen");
-            let (ctx, id) = (self.ctx.clone(), item.id.clone());
-            seen.connect_clicked(move |_| {
-                let ctx2 = ctx.clone();
-                ctx.call::<SourceItem>(method::INBOX_MARK_SEEN, json!({"id": id}), move |r| {
-                    ctx2.handle(r, |_| {})
-                });
-            });
-            actions.append(&seen);
+            title.add_css_class("heading");
         }
-        if !item.dismissed {
-            let dismiss = gtk::Button::with_label("Dismiss");
-            let (ctx, id) = (self.ctx.clone(), item.id.clone());
-            dismiss.connect_clicked(move |_| {
-                let ctx2 = ctx.clone();
-                ctx.call::<SourceItem>(method::INBOX_DISMISS, json!({"id": id}), move |r| {
-                    ctx2.handle(r, |_| {})
-                });
-            });
-            actions.append(&dismiss);
-        }
-        let settings = self.ctx.controller.snapshot().settings;
-        if let Some(link) = item_link(item, settings.as_ref()) {
-            let open = gtk::Button::with_label(&link.label);
-            open.set_tooltip_text(Some(&link.url));
-            open.connect_clicked(move |_| open_uri(&link.url));
-            actions.append(&open);
-        }
-        self.detail.append(&actions);
-        self.detail
-            .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        column.append(&title);
 
-        if let Some(text) = item_text(item) {
-            let body = label(&text);
-            body.set_wrap(true);
-            body.set_selectable(true);
-            self.detail.append(&body);
-        }
-        if !item.changes.is_empty() {
-            let changes = group("Changed", "");
-            for change in &item.changes {
-                let row = adw::ActionRow::new();
-                row.set_use_markup(false);
-                row.set_title(change);
-                changes.add(&row);
+        match detail.and_then(|d| d.digest.as_ref()).map(|d| d.state) {
+            Some(DigestState::Working) => {
+                let line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let spinner = gtk::Spinner::new();
+                spinner.set_spinning(true);
+                line.append(&spinner);
+                let words = one_line("Summarizing\u{2026}");
+                words.add_css_class("caption");
+                words.add_css_class("sy-info-text");
+                line.append(&words);
+                column.append(&line);
             }
-            self.detail.append(&changes);
+            Some(DigestState::Failed) => {
+                let words = one_line("No summary");
+                words.add_css_class("caption");
+                words.add_css_class("sy-bad-text");
+                column.append(&words);
+            }
+            _ => {
+                let text = preview(&item.body);
+                if !text.is_empty() {
+                    let words = one_line(&text);
+                    words.add_css_class("caption");
+                    words.add_css_class("dim-label");
+                    words.set_xalign(if app_core::markdown::is_rtl(&text) {
+                        1.0
+                    } else {
+                        0.0
+                    });
+                    column.append(&words);
+                }
+            }
         }
+
+        let badges = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+        if !item.changes.is_empty() {
+            badges.append(&chip("Updated", "sy-tone-attention"));
+        }
+        if let Some(agent) = item.session_id.as_ref().and_then(|id| state.agents.get(id)) {
+            let name = one_line(&format!("Agent: {}", agent.name));
+            name.add_css_class("caption");
+            name.add_css_class("dim-label");
+            badges.append(&name);
+        }
+        if item.dismissed {
+            badges.append(&chip("Dismissed", "sy-tone-neutral"));
+        }
+        if badges.first_child().is_some() {
+            column.append(&badges);
+        }
+
+        let row = gtk::ListBoxRow::new();
+        row.set_child(Some(&column));
+        row.update_property(&[gtk::accessible::Property::Label(&item.title)]);
+        row
     }
 }

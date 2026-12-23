@@ -52,6 +52,8 @@ public enum ConnectorService: String, CaseIterable, Identifiable, Sendable {
               - users:read
               - channels:read
               - groups:read
+              - im:read
+              - mpim:read
               - chat:write
 
         """
@@ -69,7 +71,7 @@ public enum ConnectorService: String, CaseIterable, Identifiable, Sendable {
         switch self {
         case .jira: return "Choose \"Create API token\", not the one with scopes. It can do what your account can."
         case .github: return "Needs the repo scope."
-        case .slack: return "Needs reactions:read, users:read, the four history scopes (channels, groups, im, mpim) and chat:write; channels:read and groups:read add channel names. Choose \"Install to workspace\", then copy the User OAuth Token."
+        case .slack: return "Needs reactions:read, users:read, the four history scopes (channels, groups, im, mpim) and chat:write; channels:read, groups:read, im:read and mpim:read add channel names. Choose \"Install to workspace\", then copy the User OAuth Token."
         case .onepassword: return "A service account that may read the vaults your credentials are in."
         }
     }

@@ -118,8 +118,8 @@ fn script(path: &Path, body: &str) -> String {
 
 fn good_answer() -> Value {
     json!({
-        "title": "Restore the export permission\nfor the billing bucket",
-        "asked": "Restore the permission and rerun the export. See https://evil.example.com/x now\n[click](javascript:alert)",
+        "title": "Restore the **export** permission\nfor the `billing` bucket",
+        "asked": format!("Restore the permission and rerun the export. See https://evil.example.com/x now\n[click](javascript:alert) www.evil.example.com HTTPS://evil.example.com ftp://evil.example.com {LOG}|/../../evil\n- then run `make export_all`\n- tell **Dana**"),
         "context": "The export failed again.\n# not a heading",
         "links": [TICKET, "https://evil.example.com/x", LOG, "file:///etc/passwd", TICKET]
     })
@@ -293,8 +293,12 @@ async fn a_marked_message_becomes_a_summary_with_its_conversation() {
         .collect();
     assert_eq!(facts[..2], [("Channel", "#ops-billing"), ("From", "Dana")]);
     let asked = detail.sections[0].markdown.as_deref().unwrap();
-    assert!(!asked.contains("evil.example.com"), "{asked}");
+    assert!(!asked.to_lowercase().contains("evil"), "{asked}");
     assert!(asked.contains("\\[click\\]"), "{asked}");
+    assert!(
+        asked.ends_with("\n- then run `make export_all`\n- tell **Dana**"),
+        "{asked}"
+    );
     let context = detail.sections[1].markdown.as_deref().unwrap();
     assert!(context.ends_with("\\# not a heading"), "{context}");
     let links: Vec<&str> = detail.sections[2]
@@ -532,4 +536,94 @@ async fn a_slack_item_takes_a_reply_and_is_put_away() {
         .await;
     assert_eq!(done["dismissed"], true);
     assert!(rig.item(&id(1)).dismissed);
+}
+
+#[tokio::test]
+async fn an_old_mention_that_is_also_marked_keeps_its_flags() {
+    let mut rig = rig(1).await;
+    let mut old = old_item(&id(1), "mention");
+    old.external_id = id(1).trim_start_matches("slack:").to_string();
+    old.dismissed = true;
+    rig.store().upsert_source_item(&old).unwrap();
+    // As after an update: Core starts before the first poll.
+    rig.core.take().unwrap().stop().await;
+    rig.core = Some(start_core(&rig.cfg, rig.keychain.clone(), rig.marked).await);
+    rig.client = Client::connect(&rig.cfg.socket_path).await;
+    rig.refresh().await;
+    let item = rig.item(&id(1));
+    assert_eq!(item.status, "reacted");
+    assert!(
+        item.seen && item.dismissed && item.changes.is_empty(),
+        "{item:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_summary_that_was_running_when_the_item_was_dismissed_leaves_no_digest() {
+    let mut rig = rig(1).await;
+    rig.set("hold", true);
+    rig.refresh().await;
+    rig.started(1).await;
+    rig.ok("inbox.dismiss", json!({"id": id(1)})).await;
+    rig.set("hold", false);
+    let store = rig.store();
+    until("the summary is stored", || {
+        let item = store.get_source_item(&id(1)).unwrap().unwrap();
+        item.title.starts_with("Restore")
+    })
+    .await;
+    let item = rig.item(&id(1));
+    assert_eq!(state(&item), None);
+    assert!(item.dismissed && item.changes.is_empty());
+}
+
+#[tokio::test]
+async fn an_agent_started_before_the_summary_gets_the_whole_conversation() {
+    let mut rig = rig(1).await;
+    rig.set("hold", true);
+    rig.refresh().await;
+    rig.started(1).await;
+    // The conversation that the summary read is not stored yet.
+    assert_eq!(
+        rig.item(&id(1)).detail.unwrap().sections[0].comments.len(),
+        1
+    );
+    let params = json!({"workspace": {"kind": "scratch"}, "source_item_id": id(1)});
+    let session = rig.ok("sessions.create", params).await;
+    let mut brief = String::new();
+    for _ in 0..300 {
+        let found = rig.ok("sessions.get", json!({"id": session["id"]})).await;
+        let path = Path::new(found["path"].as_str().unwrap_or("/nonexistent"));
+        brief = std::fs::read_to_string(path.join(".switchyard/brief.md")).unwrap_or_default();
+        if !brief.is_empty() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(brief.contains("It failed again"), "{brief}");
+    assert_eq!(
+        rig.item(&id(1)).detail.unwrap().sections[0].comments.len(),
+        2
+    );
+    rig.set("hold", false);
+}
+
+#[tokio::test]
+async fn what_waits_when_slack_is_turned_off_can_be_tried_again() {
+    let mut rig = rig(3).await;
+    rig.set("hold", true);
+    rig.refresh().await;
+    rig.started(2).await;
+    rig.ok(
+        "settings.save",
+        json!({"settings": {"enabled_sources": []}}),
+    )
+    .await;
+    rig.set("hold", false);
+    let item = rig.settled(&id(1), DigestState::Failed).await;
+    let digest = item.detail.unwrap().digest.unwrap();
+    assert_eq!(digest.problem.as_deref(), Some("Slack is turned off."));
+    assert_eq!(rig.runs().len(), 2);
+    rig.ok("inbox.digest", json!({"id": id(1)})).await;
+    rig.settled(&id(1), DigestState::Ready).await;
 }

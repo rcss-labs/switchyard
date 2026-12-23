@@ -199,7 +199,7 @@ struct SendToAgentSheet: View {
                 TextField("Branch", text: $branch).font(.system(.body, design: .monospaced))
                 TextField("Base branch", text: $baseBranch).font(.system(.body, design: .monospaced))
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
@@ -207,7 +207,7 @@ struct SendToAgentSheet: View {
                 Text("Brief preview").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("\(item.externalId): \(item.title)").font(.headline)
+                        Text(verbatim: item.numberedTitle(separator: ": ")).font(.headline)
                         if item.body.isEmpty { Text("No description.").font(.callout) } else { MarkdownView(text: item.body).font(.callout) }
                         Text(item.url).font(.caption).foregroundStyle(.secondary)
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(8)
@@ -233,7 +233,7 @@ struct SendToAgentSheet: View {
     }
 
     private func prefill() {
-        branch = BranchNaming.suggest(externalId: item.externalId, title: item.title)
+        branch = BranchNaming.suggest(for: item)
         agent = store.settings.defaultAgent
         if let r = store.repos.first { repoPath = r.path }
     }
@@ -263,7 +263,7 @@ struct SendToAgentSheet: View {
         working = true
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
         suggester?.close()
-        let request = CreateSession(name: "\(item.externalId) \(item.title)",
+        let request = CreateSession(name: item.numberedTitle(separator: " "),
                                     workspace: .worktree(repoPath: repoPath, branch: branch, baseBranch: baseBranch.isEmpty ? nil : baseBranch),
                                     sourceItemId: item.id, agent: agent, host: host,
                                     remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
@@ -287,6 +287,8 @@ struct NewAgentSheet: View {
     @State private var agent = AgentKind.claude
     @State private var host = localHostName
     @State private var prompt = ""
+    /// A task typed into the Cmd-K field.
+    private func takeTask() { if !store.newAgentTask.isEmpty { prompt = store.newAgentTask; store.newAgentTask = "" } }
     @State private var remoteControl: Bool?
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
@@ -302,7 +304,7 @@ struct NewAgentSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("New agent").font(.title3.weight(.semibold))
+            Text("New agent").font(.title3.weight(.semibold)).onAppear(perform: takeTask)
             VStack(alignment: .leading, spacing: 4) {
                 Text("What should it do?").font(.headline)
                 TextEditor(text: $prompt).font(.body).scrollContentBackground(.hidden).padding(6).frame(height: 66)
@@ -335,7 +337,7 @@ struct NewAgentSheet: View {
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)

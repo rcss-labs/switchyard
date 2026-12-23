@@ -2,6 +2,7 @@
 //! <https://docs.slack.dev/messaging/formatting-message-text>
 
 use crate::markdown::link;
+use std::collections::HashSet;
 
 /// The name of a user id, when it is known.
 pub type Names<'a> = dyn Fn(&str) -> Option<String> + 'a;
@@ -44,24 +45,274 @@ pub fn escape(text: &str) -> String {
         .join("\n")
 }
 
-/// The `http` and `https` addresses in a Slack or Markdown text, in order, each once.
-pub fn urls(text: &str) -> Vec<String> {
-    let mut found: Vec<String> = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("http") {
-        rest = &rest[at..];
-        if !(rest.starts_with("http://") || rest.starts_with("https://")) {
-            rest = &rest[4..];
+/// What a model wrote, as Markdown: bold, code, lists and links to `known` addresses stay, and
+/// everything else is text. Other addresses are replaced with `instead`.
+pub fn from_model(text: &str, known: &HashSet<String>, instead: &str) -> String {
+    let lines: Vec<String> = text
+        .lines()
+        .map(|line| known_links_only(line.trim_end(), known, instead))
+        .collect();
+    let mut out: Vec<String> = Vec::new();
+    let mut in_list = false;
+    let mut at = 0;
+    while at < lines.len() {
+        let line = lines[at].trim_start();
+        if let Some(end) = fence_end(&lines, at) {
+            let language: String = line[3..]
+                .chars()
+                .filter(char::is_ascii_alphanumeric)
+                .collect();
+            out.push(format!("```{language}"));
+            out.extend_from_slice(&lines[at + 1..end]);
+            out.push("```".into());
+            at = end + 1;
+            in_list = false;
             continue;
         }
-        let end = rest
-            .find(|c: char| c.is_whitespace() || "<>|\"'`[]{}".contains(c))
-            .unwrap_or(rest.len());
-        let url = trim_url(&rest[..end]);
+        match list_item(line) {
+            Some((marker, rest)) => {
+                // Further in only below another item: on its own it would be a block of code.
+                let indent = lines[at].len() - line.len();
+                let indent = if in_list { indent.min(8) } else { 0 };
+                let text = guard_start(&inline_from_model(rest, false));
+                out.push(format!("{}{marker} {text}", " ".repeat(indent)));
+                in_list = true;
+            }
+            None => {
+                out.push(guard_start(&inline_from_model(line, false)));
+                in_list = false;
+            }
+        }
+        at += 1;
+    }
+    out.join("\n")
+}
+
+/// One line a model wrote, for a title or a list row: no Markdown signs at all.
+pub fn plain_from_model(text: &str, known: &HashSet<String>, instead: &str) -> String {
+    let mut line = text.trim_start_matches(['#', '>', ' ']);
+    if let Some((_, rest)) = list_item(line) {
+        line = rest;
+    }
+    // Links go first: the address of one is not shown, known or not.
+    let plain = inline_from_model(line, true);
+    known_links_only(&plain, known, instead)
+}
+
+/// The line that closes the fence opening at `at`.
+fn fence_end(lines: &[String], at: usize) -> Option<usize> {
+    lines[at]
+        .trim_start()
+        .strip_prefix("```")
+        .filter(|rest| !rest.contains('`'))?;
+    let closes = |line: &String| {
+        let line = line.trim();
+        line.starts_with("```") && line.chars().all(|c| c == '`')
+    };
+    (at + 1..lines.len()).find(|i| closes(&lines[*i]))
+}
+
+/// The marker and the text of a list item.
+fn list_item(line: &str) -> Option<(&str, &str)> {
+    for bullet in ["- ", "* ", "+ ", "• "] {
+        if let Some(rest) = line.strip_prefix(bullet) {
+            return Some(("-", rest.trim_start()));
+        }
+    }
+    let digits = line.bytes().take_while(u8::is_ascii_digit).count();
+    let rest = line[digits..].strip_prefix(". ")?;
+    (1..=3)
+        .contains(&digits)
+        .then(|| (&line[..digits + 1], rest.trim_start()))
+}
+
+fn inline_from_model(text: &str, plain: bool) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut buffer = String::new();
+    let flush = |buffer: &mut String, out: &mut String| {
+        match plain {
+            true => out.push_str(buffer),
+            false => out.push_str(&escape_inline(buffer)),
+        }
+        buffer.clear();
+    };
+    let text_of = |from: usize, to: usize| chars[from..to].iter().collect::<String>();
+    let mut i = 0;
+    while i < chars.len() {
+        let run = chars[i..].iter().take_while(|c| **c == chars[i]).count();
+        if chars[i] == '`' {
+            if let Some(end) = code_end(&chars, i + run, run) {
+                flush(&mut buffer, &mut out);
+                match plain {
+                    true => out.push_str(&text_of(i + run, end)),
+                    false => out.push_str(&text_of(i, end + run)),
+                }
+                i = end + run;
+            } else {
+                buffer.push_str(&text_of(i, i + run));
+                i += run;
+            }
+            continue;
+        }
+        if chars[i] == '*' && run == 2 {
+            if let Some(end) = bold_end(&chars, i + 2) {
+                flush(&mut buffer, &mut out);
+                let inner = inline_from_model(&text_of(i + 2, end), plain);
+                let sign = if plain { "" } else { "**" };
+                out.push_str(&format!("{sign}{inner}{sign}"));
+                i = end + 2;
+                continue;
+            }
+        }
+        // A picture is not a link with a mark before it: it stays text.
+        if chars[i] == '[' && (i == 0 || chars[i - 1] != '!') {
+            if let Some((label, url, end)) = link_at(&chars, i) {
+                flush(&mut buffer, &mut out);
+                match plain {
+                    true => out.push_str(&inline_from_model(&label, true)),
+                    false => out.push_str(&link(&escape_inline(&label), &url)),
+                }
+                i = end;
+                continue;
+            }
+        }
+        // Single signs style a word; a title loses them, a text shows them.
+        if plain && run == 1 && matches!(chars[i], '*' | '_' | '~') {
+            if let Some(end) = closing(&chars, i) {
+                flush(&mut buffer, &mut out);
+                out.push_str(&inline_from_model(&text_of(i + 1, end), true));
+                i = end + 1;
+                continue;
+            }
+        }
+        buffer.push_str(&text_of(i, i + run));
+        i += run;
+    }
+    flush(&mut buffer, &mut out);
+    out
+}
+
+/// Where a run of exactly `length` backticks starts again, from `from` on.
+fn code_end(chars: &[char], from: usize, length: usize) -> Option<usize> {
+    let mut i = from;
+    while i < chars.len() {
+        let run = chars[i..].iter().take_while(|c| **c == '`').count();
+        if run == length {
+            return Some(i);
+        }
+        i += run.max(1);
+    }
+    None
+}
+
+/// Where the `**` that closes bold text starting at `from` stands. Code is passed over.
+fn bold_end(chars: &[char], from: usize) -> Option<usize> {
+    let word = |i: usize| {
+        chars
+            .get(i)
+            .is_some_and(|c| !c.is_whitespace() && *c != '*')
+    };
+    if !word(from) {
+        return None;
+    }
+    let mut i = from;
+    while i < chars.len() {
+        let run = chars[i..].iter().take_while(|c| **c == chars[i]).count();
+        if chars[i] == '`' {
+            i = code_end(chars, i + run, run).map_or(i + run, |end| end + run);
+            continue;
+        }
+        if chars[i] == '*' && run == 2 && i > from && word(i - 1) {
+            return Some(i);
+        }
+        i += run;
+    }
+    None
+}
+
+/// `[label](address)` at `at`: the label, the address and where it ends.
+fn link_at(chars: &[char], at: usize) -> Option<(String, String, usize)> {
+    let close = at + chars[at..].iter().position(|c| *c == ']')?;
+    let label: String = chars[at + 1..close].iter().collect();
+    if label.contains('[') || chars.get(close + 1) != Some(&'(') {
+        return None;
+    }
+    let rest: String = chars[close + 2..].iter().collect();
+    let mut depth = 0;
+    let (length, _) = rest.chars().enumerate().find(|(_, c)| {
+        depth += i32::from(*c == '(') - i32::from(*c == ')');
+        depth < 0
+    })?;
+    let url: String = rest.chars().take(length).collect();
+    let web = url.starts_with("http://") || url.starts_with("https://");
+    (web && !url.contains(char::is_whitespace)).then(|| (label, url, close + 2 + length + 1))
+}
+
+/// Puts `instead` where a text holds an address that is not one of `known`. An address goes on
+/// until a space, however far a renderer might take it.
+pub fn known_links_only(text: &str, known: &HashSet<String>, instead: &str) -> String {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (start, url) in addresses(text, "<>\"`") {
+        if !known.contains(url) {
+            out.push_str(&text[copied..start]);
+            out.push_str(instead);
+            copied = start + url.len();
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// The addresses in a Slack or Markdown text, in order, each once: everything an app could make
+/// a link of.
+pub fn urls(text: &str) -> Vec<String> {
+    let mut found: Vec<String> = Vec::new();
+    for (_, url) in addresses(text, "<>|\"'`[]{}") {
         if !found.iter().any(|known| known == url) {
             found.push(url.to_string());
         }
-        rest = &rest[end..];
+    }
+    found
+}
+
+/// `scheme://`, `www.` and `mailto:` in any spelling, each up to a space or one of `ends`.
+fn addresses<'a>(text: &'a str, ends: &str) -> Vec<(usize, &'a str)> {
+    let lower = text.to_ascii_lowercase();
+    let mut starts: Vec<usize> = lower
+        .match_indices("://")
+        .filter_map(|(at, _)| {
+            let scheme = lower[..at]
+                .bytes()
+                .rev()
+                .take_while(|b| b.is_ascii_alphanumeric() || b"+.-".contains(b))
+                .count();
+            (scheme > 0).then(|| at - scheme)
+        })
+        .collect();
+    for sign in ["www.", "mailto:"] {
+        starts.extend(lower.match_indices(sign).filter_map(|(at, _)| {
+            let inside = text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+            (!inside).then_some(at)
+        }));
+    }
+    starts.sort_unstable();
+    let mut found = Vec::new();
+    let mut taken = 0;
+    for start in starts {
+        if start < taken {
+            continue;
+        }
+        let rest = &text[start..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || ends.contains(c))
+            .unwrap_or(rest.len());
+        found.push((start, trim_url(&rest[..end])));
+        taken = start + end;
     }
     found
 }
@@ -69,8 +320,12 @@ pub fn urls(text: &str) -> Vec<String> {
 /// Punctuation that ends a sentence, not the address.
 pub fn trim_url(mut url: &str) -> &str {
     loop {
-        let unbalanced = url.ends_with(')') && url.matches(')').count() > url.matches('(').count();
-        if unbalanced || url.ends_with(['.', ',', ';', ':', '!', '?', '\\', '*', '~']) {
+        let unbalanced = [('(', ')'), ('[', ']'), ('{', '}')]
+            .iter()
+            .any(|(open, close)| {
+                url.ends_with(*close) && url.matches(*close).count() > url.matches(*open).count()
+            });
+        if unbalanced || url.ends_with(['.', ',', ';', ':', '!', '?', '\\', '*', '~', '\'']) {
             url = &url[..url.len() - 1];
         } else {
             return url;
@@ -417,10 +672,91 @@ mod tests {
     }
 
     #[test]
+    fn whatever_would_be_a_link_is_taken_out_unless_it_is_known() {
+        let known = HashSet::from(["https://a.example/1".to_string()]);
+        for text in [
+            "www.evil.example",
+            "HTTPS://a.example/1",
+            "ftp://evil.example/x",
+            "mailto:x@evil.example",
+            "https://a.example/1|/../../evil",
+            "https://a.example/1[evil]",
+        ] {
+            assert_eq!(known_links_only(text, &known, "-"), "-", "{text}");
+        }
+        assert_eq!(
+            known_links_only("(https://a.example/1), see www.evil.example.", &known, "-"),
+            "(https://a.example/1), see -."
+        );
+    }
+
+    #[test]
     fn addresses_are_found_in_slack_and_markdown_text() {
         assert_eq!(
             urls("<https://a.example/1|x> [y](https://b.example/2) see http://c.example, https://a.example/1."),
             ["https://a.example/1", "https://b.example/2", "http://c.example"]
         );
+    }
+
+    fn model(text: &str) -> String {
+        let known = HashSet::from(["https://a.example/1".to_string()]);
+        from_model(text, &known, "(gone)")
+    }
+
+    #[test]
+    fn bold_code_and_lists_of_a_model_are_kept() {
+        let kept = "Raise the **upload limit** in `a_*b*` today:\n- one **two**\n  - `x < y`\n2. three\n```yaml\nsize: **50**\n  <b>\n```";
+        assert_eq!(model(kept), kept);
+        assert_eq!(model("* one\n• two"), "- one\n- two");
+    }
+
+    #[test]
+    fn everything_else_a_model_writes_stays_text() {
+        for (written, shown) in [
+            ("# Heading", "\\# Heading"),
+            ("- # Heading", "- \\# Heading"),
+            ("> quote", "\\> quote"),
+            ("title\n===", "title\n\\==="),
+            ("<img src=x>", "\\<img src=x>"),
+            ("![p](https://a.example/1)", "!\\[p\\](https://a.example/1)"),
+            ("[x](https://evil.example)", "\\[x\\]((gone))"),
+            ("www.evil.example", "(gone)"),
+            ("`https://evil.example/x`", "`(gone)`"),
+            ("2 ** 3 and a ` alone", "2 \\*\\* 3 and a \\` alone"),
+            ("```\nnever closed", "\\`\\`\\`\nnever closed"),
+            ("    indented", "indented"),
+        ] {
+            assert_eq!(model(written), shown, "{written}");
+        }
+    }
+
+    #[test]
+    fn a_link_to_an_address_of_the_conversation_is_a_link() {
+        assert_eq!(
+            model("see [the **log**](https://a.example/1)"),
+            "see [the \\*\\*log\\*\\*](https://a.example/1)"
+        );
+    }
+
+    #[test]
+    fn a_title_of_a_model_has_no_signs() {
+        let known = HashSet::new();
+        for (written, shown) in [
+            (
+                "## **Raise** the `upload_limit` *now*",
+                "Raise the upload_limit now",
+            ),
+            (
+                "- [the log](https://evil.example) of 2 * 3",
+                "the log of 2 * 3",
+            ),
+            ("see https://evil.example/a_b", "see (gone)"),
+        ] {
+            assert_eq!(
+                plain_from_model(written, &known, "(gone)"),
+                shown,
+                "{written}"
+            );
+        }
     }
 }
