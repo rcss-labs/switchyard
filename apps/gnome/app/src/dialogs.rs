@@ -108,6 +108,8 @@ fn repo_picker(state: &AppState, entry: &adw::EntryRow) -> Option<adw::ComboRow>
     Some(combo)
 }
 
+const BLANK_AGENT: &str = "A blank agent starts at a terminal with no ticket behind it.";
+
 /// The words of a `combo_row` with these names, when the list has to change.
 fn set_hosts(row: &adw::ComboRow, hosts: &RefCell<Vec<String>>, state: &AppState, host: &str) {
     let mut names = host_names(state);
@@ -163,10 +165,7 @@ pub fn new_agent(
     let (prompt, prompt_frame) = text_view(80);
     prompt_group.add(&prompt_frame);
     content.append(&prompt_group);
-    let basics = group(
-        "",
-        "A blank agent starts at a terminal with no ticket behind it.",
-    );
+    let basics = group("", BLANK_AGENT);
     let name = entry_row("Name (default: Untitled agent)", "");
     name.set_widget_name("sy-new-name");
     basics.add(&name);
@@ -307,7 +306,10 @@ pub fn new_agent(
                 state.clone(),
                 settings.clone(),
             );
+            let basics = basics.clone();
             move |template| {
+                // It is about an agent with nothing behind it.
+                basics.set_description(template.map_or(Some(BLANK_AGENT), |_| Some("")));
                 prompt_group.set_visible(template.is_none());
                 base_branch.borrow_mut().clear();
                 let Some(t) = template else {

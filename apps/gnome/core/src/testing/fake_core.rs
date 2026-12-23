@@ -573,6 +573,27 @@ fn serve_connection(
                 continue;
             }
         }
+        let late = {
+            let mut guard = data.lock().unwrap();
+            (request.method == method::TEMPLATES_LIST)
+                .then(|| guard.tickets.late_list.take())
+                .flatten()
+        };
+        if let (Some(delay), Ok(mut late)) = (late, writer.try_clone()) {
+            let outcome = {
+                let mut guard = data.lock().unwrap();
+                guard
+                    .requests
+                    .push((request.method.clone(), request.params.clone()));
+                handle(&mut guard, &request.method, &request.params).0
+            };
+            let reply = response(request.id, outcome);
+            std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                let _ = writeln!(late, "{}", serde_json::to_string(&reply).unwrap());
+            });
+            continue;
+        }
         let delay = {
             let guard = data.lock().unwrap();
             match request.method.as_str() {

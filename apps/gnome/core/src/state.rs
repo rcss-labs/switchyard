@@ -167,6 +167,10 @@ pub struct AppState {
     pub history_with_before: Remote<UsageHistory>,
     /// `templates.list`.
     pub templates: Remote<Vec<Template>>,
+    /// The last list asked for, and the changes made from here: a list asked before a change
+    /// may be the one from before it.
+    pub(crate) templates_asked: u64,
+    pub(crate) templates_changes: u64,
     /// `machine.status` for the Machine screen, asked every ten seconds while it is shown.
     pub machine: Remote<MachineStatus>,
     pub machine_period: MachinePeriod,
@@ -235,6 +239,8 @@ impl Default for AppState {
             machine_period: MachinePeriod::Hour,
             tool_files: Remote::NotAsked,
             templates: Remote::NotAsked,
+            templates_asked: 0,
+            templates_changes: 0,
             extensions_unsupported: false,
             answers_supported: false,
             load_errors: BTreeMap::new(),
@@ -350,6 +356,7 @@ impl AppState {
 
     /// Keeps the list in step with what Core just confirmed, without waiting for its event.
     pub(crate) fn change_templates(&mut self, change: impl FnOnce(&mut Vec<Template>)) {
+        self.templates_changes += 1;
         if let Some(mut list) = self.templates.loaded().cloned() {
             change(&mut list);
             self.templates = Remote::Loaded(Arc::new(list));

@@ -24,7 +24,7 @@ pub struct TemplatesPage {
     editing: gtk::Box,
     none: adw::StatusPage,
     older: adw::StatusPage,
-    split: gtk::Box,
+    split: adw::BreakpointBin,
     undo_bar: gtk::Box,
     undo_text: gtk::Label,
     report: gtk::Label,
@@ -59,6 +59,8 @@ impl TemplatesPage {
 
         let side = gtk::Box::new(gtk::Orientation::Vertical, 0);
         side.set_size_request(270, -1);
+        // The list keeps its width; the editor takes the rest.
+        side.set_hexpand(false);
         let list = gtk::ListBox::new();
         list.set_widget_name("sy-template-list");
         list.add_css_class("navigation-sidebar");
@@ -110,7 +112,8 @@ impl TemplatesPage {
         }
         side.append(&bar);
         split.append(&side);
-        split.append(&gtk::Separator::new(gtk::Orientation::Vertical));
+        let between = gtk::Separator::new(gtk::Orientation::Vertical);
+        split.append(&between);
 
         let editor = Editor::new(&ctx);
         let editing = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -135,6 +138,26 @@ impl TemplatesPage {
         let none = status("No template chosen", "Choose one, or add one with +.");
         split.append(&none);
         let older = status("No templates", "This needs a newer Switchyard Core.");
+        // In a narrow window the list goes above the editor.
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            760.0,
+            adw::LengthUnit::Px,
+        ));
+        let (across, down) = (
+            gtk::Orientation::Horizontal.to_value(),
+            gtk::Orientation::Vertical.to_value(),
+        );
+        narrow.add_setter(&split, "orientation", Some(&down));
+        narrow.add_setter(&between, "orientation", Some(&across));
+        narrow.add_setter(&side, "width-request", Some(&(-1).to_value()));
+        narrow.add_setter(&side, "height-request", Some(&200.to_value()));
+        let bin = adw::BreakpointBin::new();
+        bin.set_size_request(320, 200);
+        bin.set_vexpand(true);
+        bin.set_child(Some(&split));
+        bin.add_breakpoint(narrow);
+        let split = bin;
         root.append(&split);
         root.append(&older);
 

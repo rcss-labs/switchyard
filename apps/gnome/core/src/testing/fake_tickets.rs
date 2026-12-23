@@ -11,6 +11,8 @@ use switchyard_proto::*;
 pub struct FakeTickets {
     /// None answers method-not-found, like a Core that predates templates.
     pub templates: Option<Vec<Template>>,
+    /// The next list is read now and sent this much later.
+    pub late_list: Option<Duration>,
     /// What `inbox.act` fails with; nothing changes then.
     pub act_failure: Option<(i64, String)>,
     /// The change is made and answered with this `detail_error`.

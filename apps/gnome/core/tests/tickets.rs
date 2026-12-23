@@ -124,3 +124,26 @@ fn an_older_core_has_no_templates() {
         rig.controller.snapshot().templates == app_core::state::Remote::Unsupported
     });
 }
+
+#[test]
+fn a_list_asked_before_a_change_does_not_bring_the_old_one_back() {
+    let rig = opened();
+    let count = || {
+        let state = rig.controller.snapshot();
+        state.templates.loaded().map(|list| list.len())
+    };
+    wait_until("the templates", || count() == Some(5));
+    rig.core.data().tickets.late_list = Some(std::time::Duration::from_millis(500));
+    rig.controller.load_templates();
+    wait_until("the list to be read", || {
+        rig.core.data().tickets.late_list.is_none()
+    });
+    rig.controller.request::<serde_json::Value>(
+        method::TEMPLATES_DELETE,
+        serde_json::json!({"id": "find-bug"}),
+        |_| {},
+    );
+    wait_until("the delete", || count() == Some(4));
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    assert_eq!(count(), Some(4));
+}

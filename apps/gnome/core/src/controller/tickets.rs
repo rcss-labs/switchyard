@@ -47,13 +47,32 @@ impl Controller {
             });
     }
 
+    /// Only the answer to the last question counts, and it is asked again when a template was
+    /// saved, deleted or sorted from here while it was on its way.
     pub fn load_templates(&self) {
+        let (mut asked, mut changes) = (0, 0);
+        self.update(|s| {
+            s.templates_asked += 1;
+            (asked, changes) = (s.templates_asked, s.templates_changes);
+        });
         let this = self.clone();
         self.inner.client.call_typed(
             method::TEMPLATES_LIST,
             json!({}),
             move |result: RpcResult<Vec<Template>>| {
-                this.update(|s| apply_remote(&mut s.templates, result));
+                let mut again = false;
+                this.update(|s| {
+                    if s.templates_asked != asked {
+                        return;
+                    }
+                    again = s.templates_changes != changes;
+                    if !again {
+                        apply_remote(&mut s.templates, result);
+                    }
+                });
+                if again {
+                    this.load_templates();
+                }
             },
         );
     }
