@@ -142,6 +142,8 @@ pub enum Op {
     CodexNamesPlanTool {
         cwd: String,
         #[serde(default)]
+        executable: Option<String>,
+        #[serde(default)]
         codex_home: Option<String>,
     },
     /// Writes the owner's AWS configuration and `profiles` after it to `path`. Answers the names
@@ -514,7 +516,23 @@ impl LocalBackend {
             Op::FindCodexConversation { session_id, id } => {
                 json!(self.find_codex_conversation(&session_id, &id))
             }
-            Op::CodexNamesPlanTool { cwd, codex_home } => {
+            Op::CodexNamesPlanTool {
+                cwd,
+                codex_home,
+                executable,
+            } => {
+                // An older Codex refuses to start with a setting it does not know: then it is
+                // left alone, as when the configuration names the tool.
+                let chosen = executable.map(PathBuf::from).filter(|p| p.is_file());
+                let knows = crate::check::codex_knows_plan_tool(
+                    chosen.as_deref(),
+                    &self.programs,
+                    &self.home,
+                    std::time::Duration::from_secs(3),
+                );
+                if !knows {
+                    return Ok(json!(true));
+                }
                 let home = codex_home
                     .map(PathBuf::from)
                     .unwrap_or_else(|| self.programs.codex_home(&self.home));
@@ -777,8 +795,14 @@ impl Workspace {
         done.await.map(|_| ())
     }
     /// A Runner too old to say is taken as "yes": the owner's configuration is not overruled.
-    pub async fn codex_names_plan_tool(&self, cwd: &str, codex_home: Option<String>) -> bool {
+    pub async fn codex_names_plan_tool(
+        &self,
+        cwd: &str,
+        codex_home: Option<String>,
+        executable: Option<String>,
+    ) -> bool {
         self.typed(Op::CodexNamesPlanTool {
+            executable,
             cwd: cwd.into(),
             codex_home,
         })

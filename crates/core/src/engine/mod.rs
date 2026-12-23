@@ -269,6 +269,7 @@ impl Engine {
         self.digests.clear_leftovers();
         self.checks.headless.clear_leftovers();
         self.teach.headless.clear_leftovers();
+        self.teach_leftovers();
         if let Some(links) = self.links.get() {
             for host in self.store.list_hosts().map_err(store_err)? {
                 links.set_programs(&host);
@@ -591,6 +592,7 @@ impl Api for Engine {
         self.teach.headless.stop();
         self.search.stop();
         self.stop_background();
+        self.progress_flush();
     }
 }
 

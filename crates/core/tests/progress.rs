@@ -226,7 +226,7 @@ async fn a_list_survives_a_restart_of_core() {
     create_step(&mut rig, &id, "1", "read").await;
     update_step(&mut rig, &id, "1", "completed").await;
     let file = rig.cfg.data_dir.join("sessions").join(&id);
-    assert!(file.join("progress.json").is_file());
+    until("the list is kept", || file.join("progress.json").is_file()).await;
 
     rig.stop_core().await;
     rig.start_core().await;
@@ -447,4 +447,111 @@ async fn fifty_agents_send_one_change_in_two_seconds_each() {
     assert!(changes.values().all(|n| *n == 1), "{changes:?}");
     // The newest is what a list shows.
     assert_eq!(progress(&mut rig, "s7").await["activity"], "Runs: step 3");
+}
+
+/// Version 0.152 brought the setting; an older Codex would refuse to start with it.
+#[tokio::test]
+async fn an_older_codex_does_not_get_the_plan_option() {
+    let mut rig = rig().await;
+    for (version, added) in [("0.151.9", false), ("0.152.0", true), ("unknown", false)] {
+        std::fs::write(rig.cfg.home.join(".fake-codex-version"), version).unwrap();
+        let codex = launched(&mut rig, json!({"agent": "codex"})).await;
+        assert_eq!(codex.argv.iter().any(|a| a == PLAN), added, "{version}");
+    }
+}
+
+#[tokio::test]
+async fn a_tool_call_does_not_rewrite_the_lists_and_finished_subagents_go() {
+    let mut rig = rig_with(|c| c.progress_interval = Duration::from_millis(50)).await;
+    let id = agent(&mut rig, json!({})).await;
+    create_step(&mut rig, &id, "1", "read").await;
+    let file = rig
+        .cfg
+        .data_dir
+        .join("sessions")
+        .join(&id)
+        .join("progress.json");
+    until("the list is kept", || file.is_file()).await;
+    let lists = std::fs::read(&file).unwrap();
+    for n in 0..5 {
+        let command = json!({"command": format!("run {n}")});
+        tool(&mut rig, &id, "Bash", command, json!({})).await;
+    }
+    let activity = file.with_file_name("activity.json");
+    until("the last action is kept", || {
+        std::fs::read_to_string(&activity).is_ok_and(|t| t.contains("run 4"))
+    })
+    .await;
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        lists,
+        "the lists did not change"
+    );
+
+    // Sixty subagents that finish their step, and one that does not.
+    for n in 0..61 {
+        let agent_id = format!("sub-{n:02}");
+        for (tool_name, input, response) in [
+            (
+                "TaskCreate",
+                json!({"subject": "s"}),
+                json!({"task": {"id": format!("t{n}")}}),
+            ),
+            (
+                "TaskUpdate",
+                json!({"taskId": format!("t{n}"), "status": if n == 0 { "in_progress" } else { "completed" }}),
+                json!({}),
+            ),
+        ] {
+            let payload = json!({"tool_name": tool_name, "tool_input": input,
+                "tool_response": response, "agent_id": agent_id, "agent_type": "explore"});
+            rig.event(&id, "PostToolUse", payload).await;
+        }
+    }
+    let all = rig.ok("sessions.progress", json!({"id": id})).await;
+    let workers: Vec<&str> = all["lists"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["worker"].as_str().unwrap())
+        .collect();
+    assert_eq!(workers.len(), 21, "main and twenty: {workers:?}");
+    for kept in ["main", "sub-00", "sub-60"] {
+        assert!(workers.contains(&kept), "{kept}: {workers:?}");
+    }
+    assert!(!workers.contains(&"sub-01"), "{workers:?}");
+}
+
+/// A disk that does not answer for one agent holds up no hook of another.
+#[tokio::test]
+async fn a_slow_disk_of_one_agent_stops_no_other() {
+    let mut rig = rig().await;
+    let slow = agent(&mut rig, json!({})).await;
+    let other = agent(&mut rig, json!({})).await;
+    let dir = rig.cfg.data_dir.join("sessions").join(&slow);
+    std::fs::create_dir_all(&dir).unwrap();
+    // Opening a pipe for writing waits for a reader.
+    let pipe = dir.join("progress.new");
+    let made = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(made.unwrap().success());
+    let (done, told) = std::sync::mpsc::channel::<()>();
+    let release = {
+        let pipe = pipe.clone();
+        // Also when the test fails: a writer that waits would hang it.
+        std::thread::spawn(move || {
+            let _ = told.recv_timeout(Duration::from_secs(3));
+            let _ = std::fs::read(pipe);
+        })
+    };
+    let started = std::time::Instant::now();
+    create_step(&mut rig, &slow, "1", "read").await;
+    create_step(&mut rig, &other, "1", "read").await;
+    assert_eq!(progress(&mut rig, &other).await["total"], 1);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    done.send(()).unwrap();
+    release.join().unwrap();
 }

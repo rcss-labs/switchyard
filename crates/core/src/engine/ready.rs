@@ -44,6 +44,8 @@ struct Made {
     checked_at: Option<DateTime<Utc>>,
     asked_at: Option<DateTime<Utc>>,
     problem: Option<String>,
+    /// The item could not be read after asking: its next version is the one asked about.
+    comment_not_seen: bool,
 }
 
 impl Checks {
@@ -63,6 +65,18 @@ impl Checks {
 
     fn of(&self, item: &str) -> Option<Made> {
         self.made.lock().unwrap().get(item).cloned()
+    }
+
+    /// The first later version of an item whose comment was not seen is that comment.
+    fn adopt(&self, item: &SourceItem) {
+        let Some(mut made) = self.of(&item.id) else {
+            return;
+        };
+        if made.comment_not_seen && item.updated_at > made.updated_at {
+            made.comment_not_seen = false;
+            made.updated_at = item.updated_at;
+            self.keep(&item.id, made);
+        }
     }
 
     fn keep(&self, item: &str, made: Made) {
@@ -292,6 +306,7 @@ impl Engine {
         if !self.settings().ticket_check {
             return to_value(&view(&item, None, ReadyState::Off));
         }
+        self.checks.adopt(&item);
         let made = self.checks.of(&item.id);
         let fresh = made.as_ref().filter(|m| {
             m.updated_at == item.updated_at && !p.refresh
@@ -344,10 +359,11 @@ impl Engine {
 
     /// The change of the item that was judged, and the judgment.
     async fn judge(&self, id: &str) -> Option<(DateTime<Utc>, Made)> {
-        let permit = self.digests.permits.clone().acquire_owned().await.ok()?;
         let item = self.store.get_source_item(id).ok().flatten()?;
         let item = self.item_for_brief(item).await;
+        // It has places of its own: none of the shared ones is held while it runs.
         let repository = self.repository_of(id).await;
+        let permit = self.digests.permits.clone().acquire_owned().await.ok()?;
         let code = uuid::Uuid::new_v4().simple().to_string();
         let prompt = prompt(&code, &item);
         let engine = self.arc();
@@ -412,6 +428,7 @@ impl Engine {
         if !matches!(action, "comment" | "reply") {
             return Err(invalid("only a comment or a reply asks a question"));
         }
+        self.checks.adopt(item);
         match self.checks.of(&item.id) {
             Some(made) if made.asked_at.is_some() && made.updated_at == item.updated_at => {
                 Err(conflict("The question was asked already."))
@@ -422,8 +439,9 @@ impl Engine {
 
     /// The question was sent. `updated_at` is the item's after that: the comment is not a change
     /// that makes it be checked, or asked, again.
-    pub(super) fn note_asked(&self, id: &str, updated_at: DateTime<Utc>) {
+    pub(super) fn note_asked(&self, id: &str, updated_at: DateTime<Utc>, seen: bool) {
         let mut made = self.checks.of(id).unwrap_or_default();
+        made.comment_not_seen = !seen;
         made.updated_at = updated_at;
         made.asked_at = Some(self.now());
         self.checks.keep(id, made);

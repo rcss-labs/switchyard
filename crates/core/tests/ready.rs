@@ -27,6 +27,8 @@ const ID: &str = "item:DO-7";
 struct Jira {
     writes: AtomicUsize,
     hold: AtomicBool,
+    /// Nothing can be read.
+    blind: AtomicBool,
 }
 
 #[async_trait]
@@ -57,6 +59,9 @@ impl HttpClient for Jira {
         }
         if request.url.contains("/mypermissions?") {
             return ok(json!({"permissions": {}}));
+        }
+        if self.blind.load(Ordering::SeqCst) {
+            return Ok(HttpResponse::json(500, &json!({})));
         }
         // The item as it is after the comment: the comment changed it.
         ok(json!({"key": "DO-7", "fields": {
@@ -495,6 +500,23 @@ async fn asked_is_remembered() {
         json!({"id": ID, "action": "comment", "value": "And thanks"}),
     )
     .await;
+}
+
+#[tokio::test]
+async fn asked_is_remembered_when_the_item_cannot_be_read_afterwards() {
+    let mut rig = rig().await;
+    rig.ready(json!({})).await;
+    rig.jira.blind.store(true, Ordering::SeqCst);
+    let act = json!({"id": ID, "action": "comment", "value": "Which uploads?", "asks": true});
+    rig.ok("inbox.act", act.clone()).await;
+    // The next poll brings the item as the comment left it.
+    let mut changed = item("Uploads fail.");
+    changed.updated_at = "2026-05-03T10:00:00Z".parse().unwrap();
+    rig.put(&changed);
+    let again = rig.call("inbox.act", act).await;
+    assert_eq!(again["error"]["code"], -32005, "{again}");
+    assert_eq!(rig.jira.writes.load(Ordering::SeqCst), 1);
+    assert!(rig.ready(json!({})).await["asked_at"].is_string());
 }
 
 #[tokio::test]

@@ -420,7 +420,11 @@ impl Engine {
         spec.step_lists = self.settings().step_lists
             && !(session.agent == AgentKind::Codex
                 && ws
-                    .codex_names_plan_tool(&session.path, options.codex_home.clone())
+                    .codex_names_plan_tool(
+                        &session.path,
+                        options.codex_home.clone(),
+                        spec.executable.clone(),
+                    )
                     .await);
         let private = self.private_dir(session, ws).await?;
         if session.agent == AgentKind::Claude {
@@ -1161,9 +1165,13 @@ impl Engine {
             let files = self.first_attachments(&session, &ws).await.map_err(Keep)?;
             files.add_to(&mut options);
         }
+        let fresh = options.resume.is_none();
         self.launch_agent(&session, &ws, &options)
             .await
             .map_err(Keep)?;
+        if fresh {
+            self.drop_staged(id);
+        }
         // A resumed conversation with no new prompt is waiting for the owner, not working.
         let idle_after_resume = options.resume.is_some() && options.first_prompt.is_none();
         if idle_after_resume {

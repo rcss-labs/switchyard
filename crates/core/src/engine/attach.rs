@@ -13,6 +13,8 @@ use switchyard_proto::{
     LOCAL_HOST,
 };
 use switchyard_runner::ops::NEEDS_UPDATE;
+use switchyard_runner::ATTACHMENT_PART;
+use unicode_normalization::UnicodeNormalization;
 
 const FILES: usize = 20;
 const FILE_BYTES: u64 = 25 * 1024 * 1024;
@@ -22,10 +24,11 @@ const PART: usize = 512 * 1024;
 /// The longest name that is kept, in bytes.
 const NAME: usize = 200;
 
-/// One of the owner's files, read.
+/// One of the owner's files, checked. It is read in parts while it is copied.
 pub(super) struct Picked {
     name: String,
-    data: Vec<u8>,
+    source: PathBuf,
+    kind: AttachmentKind,
 }
 
 /// A copy in the agent's folder.
@@ -110,30 +113,50 @@ fn read(paths: &[String], used: u64) -> Result<Vec<Picked>, RpcError> {
     paths
         .iter()
         .map(|path| {
-            let mut data = Vec::new();
-            std::fs::File::open(path)
-                .and_then(|f| f.take(FILE_BYTES + 1).read_to_end(&mut data))
-                .map_err(|_| refused(path, "it cannot be read"))?;
-            if data.len() as u64 > FILE_BYTES {
-                return Err(refused(path, "larger than 25 MB"));
-            }
             let name = Path::new(path).file_name().unwrap_or_default();
+            let name = name.to_string_lossy().into_owned();
+            let kind =
+                kind_of(&name, Path::new(path)).map_err(|_| refused(path, "it cannot be read"))?;
             Ok(Picked {
-                name: name.to_string_lossy().into_owned(),
-                data,
+                name,
+                source: path.into(),
+                kind,
             })
         })
         .collect()
 }
 
-fn kind_of(name: &str, data: &[u8]) -> AttachmentKind {
+/// A picture by its name; text when all of it is UTF-8 without a NUL.
+fn kind_of(name: &str, file: &Path) -> std::io::Result<AttachmentKind> {
     let extension = Path::new(name)
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase());
-    match extension.as_deref() {
-        Some("png" | "jpg" | "jpeg" | "gif" | "webp") => AttachmentKind::Image,
-        _ if !data.contains(&0) && std::str::from_utf8(data).is_ok() => AttachmentKind::Text,
-        _ => AttachmentKind::Other,
+    let mut file = std::fs::File::open(file)?.take(FILE_BYTES);
+    if matches!(
+        extension.as_deref(),
+        Some("png" | "jpg" | "jpeg" | "gif" | "webp")
+    ) {
+        return Ok(AttachmentKind::Image);
+    }
+    // What is left of a character that a part cut in two goes before the next one.
+    let mut held = Vec::new();
+    loop {
+        let start = held.len();
+        held.resize(start + 64 * 1024, 0);
+        let n = file.read(&mut held[start..])?;
+        held.truncate(start + n);
+        if held.contains(&0) {
+            return Ok(AttachmentKind::Other);
+        }
+        let done = match std::str::from_utf8(&held) {
+            Ok(_) => held.len(),
+            Err(e) if e.error_len().is_none() && n > 0 => e.valid_up_to(),
+            Err(_) => return Ok(AttachmentKind::Other),
+        };
+        held.drain(..done);
+        if n == 0 {
+            return Ok(AttachmentKind::Text);
+        }
     }
 }
 
@@ -145,12 +168,21 @@ fn parts(name: &str) -> (&str, &str) {
     }
 }
 
-/// A name that is not taken: without control characters, and with "-2" and so on when needed.
+/// A name as a disk may compare it: without case, and in one Unicode form.
+fn folded(name: &str) -> String {
+    name.nfc().flat_map(char::to_lowercase).nfc().collect()
+}
+
+/// A name that no disk takes for one of `taken` (folded): without control characters, not one
+/// that is Switchyard's own, and with "-2" and so on when needed.
 fn free_name(name: &str, taken: &HashSet<String>) -> String {
-    let clean: String = name
+    let mut clean: String = name
         .chars()
         .map(|c| if c.is_control() { '_' } else { c })
         .collect();
+    if folded(&clean).starts_with(ATTACHMENT_PART) {
+        clean.insert(0, '_');
+    }
     let (stem, extension) = parts(&clean);
     let mut end = stem.len().min(NAME - extension.len());
     while !stem.is_char_boundary(end) {
@@ -159,7 +191,7 @@ fn free_name(name: &str, taken: &HashSet<String>) -> String {
     let stem = &stem[..end];
     let mut name = format!("{stem}{extension}");
     let mut number = 1;
-    while taken.contains(&name) || name == ".gitignore" {
+    while taken.contains(&folded(&name)) || folded(&name) == ".gitignore" {
         number += 1;
         name = format!("{stem}-{number}{extension}");
     }
@@ -169,6 +201,34 @@ fn free_name(name: &str, taken: &HashSet<String>) -> String {
 /// For a shell, and for the tools that read a dropped path as one does.
 fn quoted(path: &str) -> String {
     format!("'{}'", path.replace('\'', "'\\''"))
+}
+
+/// Writes one file there, part by part, and says how long it was.
+async fn put_file(ws: &Workspace, folder: &str, name: &str, source: &Path) -> Result<u64, String> {
+    let mut file = std::fs::File::open(source).map_err(|e| e.to_string())?;
+    let mut part = vec![0; PART];
+    let mut offset = 0u64;
+    loop {
+        let mut filled = 0;
+        while filled < PART {
+            match file.read(&mut part[filled..]).map_err(|e| e.to_string())? {
+                0 => break,
+                n => filled += n,
+            }
+        }
+        let last = filled < PART;
+        if offset + filled as u64 > FILE_BYTES {
+            return Err("it grew larger than 25 MB".into());
+        }
+        let data = base64::engine::general_purpose::STANDARD.encode(&part[..filled]);
+        ws.put_attachment(folder, name, offset, data, last)
+            .await
+            .map_err(|e| e.0)?;
+        offset += filled as u64;
+        if last {
+            return Ok(offset);
+        }
+    }
 }
 
 impl Engine {
@@ -259,7 +319,8 @@ impl Engine {
             .map_err(internal)?
     }
 
-    /// Keeps them until the agent has its folder; the app may remove its own at once.
+    /// Keeps them until the agent has its folder; the app may remove its own at once. A disk
+    /// that can clone a file does not copy it, so agents started together share one.
     pub(super) fn stage_attachments(&self, id: &str, files: Vec<Picked>) -> Result<(), RpcError> {
         if files.is_empty() {
             return Ok(());
@@ -268,8 +329,8 @@ impl Engine {
         std::fs::create_dir_all(&dir).map_err(internal)?;
         let mut names = Vec::new();
         for (number, file) in files.iter().enumerate() {
-            std::fs::write(dir.join(number.to_string()), &file.data).map_err(internal)?;
-            names.push(&file.name);
+            std::fs::copy(&file.source, dir.join(number.to_string())).map_err(internal)?;
+            names.push((&file.name, file.kind));
         }
         let list = serde_json::to_vec(&names).map_err(internal)?;
         std::fs::write(dir.join("names.json"), list).map_err(internal)
@@ -277,16 +338,17 @@ impl Engine {
 
     fn staged(&self, id: &str) -> Option<Vec<Picked>> {
         let dir = self.staged_dir(id);
-        let names: Vec<String> =
+        let names: Vec<(String, AttachmentKind)> =
             serde_json::from_slice(&std::fs::read(dir.join("names.json")).ok()?).ok()?;
-        names
+        let files = names
             .into_iter()
             .enumerate()
-            .map(|(number, name)| {
-                let data = std::fs::read(dir.join(number.to_string())).ok()?;
-                Some(Picked { name, data })
-            })
-            .collect()
+            .map(|(number, (name, kind))| Picked {
+                name,
+                source: dir.join(number.to_string()),
+                kind,
+            });
+        Some(files.collect())
     }
 
     pub(super) fn drop_staged(&self, id: &str) {
@@ -305,42 +367,37 @@ impl Engine {
             .attachments(&session.path)
             .await
             .map_err(|e| format!("the files could not be copied: {}", e.0))?
-            .into_iter()
+            .iter()
+            .map(|name| folded(name))
             .collect();
         let mut done: Vec<Copied> = Vec::new();
         for file in files {
-            let kind = kind_of(&file.name, &file.data);
+            let kind = file.kind;
             // Codex takes a comma for the end of one path.
             let name = match (session.agent, kind) {
                 (AgentKind::Codex, AttachmentKind::Image) => file.name.replace(',', "_"),
                 _ => file.name,
             };
             let name = free_name(&name, &taken);
-            taken.insert(name.clone());
-            let folder = session.path.trim_end_matches('/');
-            done.push(Copied {
-                path: format!("{folder}/.switchyard/attachments/{name}"),
-                bytes: file.data.len() as u64,
-                name: name.clone(),
-                kind,
-                first,
-            });
-            let mut offset = 0;
-            loop {
-                let end = file.data.len().min(offset + PART);
-                let data =
-                    base64::engine::general_purpose::STANDARD.encode(&file.data[offset..end]);
-                let last = end == file.data.len();
-                let put = ws.put_attachment(&session.path, &name, offset as u64, data, last);
-                if let Err(e) = put.await {
-                    let names = done.iter().map(|c| c.name.clone()).collect();
-                    let _ = ws.remove_attachments(&session.path, names).await;
-                    return Err(format!("{name} could not be copied: {}", e.0));
+            taken.insert(folded(&name));
+            match put_file(ws, &session.path, &name, &file.source).await {
+                Ok(bytes) => {
+                    let folder = session.path.trim_end_matches('/');
+                    done.push(Copied {
+                        path: format!("{folder}/.switchyard/attachments/{name}"),
+                        bytes,
+                        name,
+                        kind,
+                        first,
+                    });
                 }
-                if last {
-                    break;
+                Err(e) => {
+                    // What this call made, and nothing else.
+                    let mut made: Vec<String> = done.iter().map(|c| c.name.clone()).collect();
+                    made.push(format!("{ATTACHMENT_PART}{name}"));
+                    let _ = ws.remove_attachments(&session.path, made).await;
+                    return Err(format!("{name} could not be copied: {e}"));
                 }
-                offset = end;
             }
         }
         let mut all = self.copies(&session.id);
@@ -356,7 +413,11 @@ impl Engine {
         ws: &Workspace,
     ) -> Result<FirstFiles, String> {
         let first: Vec<Copied> = match self.staged(&session.id) {
-            Some(files) => self.copy_in(session, ws, files, true).await?,
+            Some(files) => {
+                // What a failed start could not take back would be copied a second time.
+                self.take_back_attachments(session, ws).await;
+                self.copy_in(session, ws, files, true).await?
+            }
             None => {
                 let mut copies = self.copies(&session.id);
                 copies.retain(|c| c.first);
@@ -365,7 +426,9 @@ impl Engine {
         };
         let mut files = FirstFiles::default();
         for copy in first {
-            if session.agent == AgentKind::Codex && copy.kind == AttachmentKind::Image {
+            // Codex takes a comma anywhere for the end of one path.
+            let image = session.agent == AgentKind::Codex && !copy.path.contains(',');
+            if image && copy.kind == AttachmentKind::Image {
                 files.images.push(copy.path.clone());
             }
             files.paths.push(copy.path);
