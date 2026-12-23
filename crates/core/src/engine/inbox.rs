@@ -179,8 +179,11 @@ impl Engine {
 
     /// The item for an agent's brief: read first when it was not read since its last change.
     pub(crate) async fn item_for_brief(&self, item: SourceItem) -> SourceItem {
+        if item.source == SourceKind::Slack {
+            return self.conversation_for_brief(item, BRIEF_LIMIT).await;
+        }
         let read_at = item.detail.as_ref().and_then(|d| d.fetched_at);
-        if item.source == SourceKind::Slack || read_at.is_some_and(|at| at >= item.updated_at) {
+        if read_at.is_some_and(|at| at >= item.updated_at) {
             return item;
         }
         // Without an answer the agent starts with what is there.
@@ -222,7 +225,6 @@ impl Engine {
     /// Each poll also says whether its connection works.
     pub(crate) async fn inbox_refresh(&self) -> ApiResult {
         let mut errors = Vec::new();
-        self.forget_old_slack();
         for kind in self.settings().enabled_sources {
             let name = kind_name(kind);
             let generation = self.connector_generation(name);
@@ -242,10 +244,16 @@ impl Engine {
             };
             let failure = match source.poll().await {
                 Ok(items) => {
+                    let mut kept_all = true;
                     for item in items {
                         if let Err(e) = self.store_polled(&item) {
                             errors.push(format!("{}: {e}", service_name(name)));
+                            kept_all = false;
                         }
+                    }
+                    // Only now: the marked ones among them are `reacted`, with their flags.
+                    if kind == SourceKind::Slack && kept_all {
+                        self.forget_old_slack();
                     }
                     None
                 }

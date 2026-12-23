@@ -160,9 +160,9 @@ Core stores both, so every app of the owner shows the same. A Core without them 
 - **`inbox.open`** marks the item seen (`inbox_changed` only if it was not), reads it from Jira or GitHub (limit 15 s), stores and answers it. When the source does not answer, the answer is the stored item with `detail_error`, a sentence, next to its fields. A Slack item is answered as stored; nothing is fetched. A part the token may not read is a `note` in its section.
 - **`inbox.digest`** reads a Slack conversation again and has it summarized again: `digest.state` becomes `working` and the answer comes at once. `inbox_changed` follows when the summary is ready or failed.
 - **Polls** keep what was read whole and update `type_label` and `chips` when the item changed. The first poll after an update that words texts differently marks nothing as unseen unless the item changed at its source.
-- **The brief** of a session holds the facts and all sections. An item not read since its last change is read first, for at most 10 s.
+- **The brief** of a session holds the facts and all sections. A Jira or GitHub item not read since its last change is read first, for at most 10 s.
 
-Of Slack, only messages the owner marked with the trigger emoji are listed (`status` `reacted`), and whatever a session works on. Stored mentions and saved items of an earlier version are deleted unless a session works on them. The settings `slack_mentions`, `slack_saved`, `slack_reactions` and `slack_mention_days` are gone; stored or sent, they are ignored.
+Of Slack, only messages the owner marked with the trigger emoji are listed (`status` `reacted`), and whatever a session works on. Stored mentions and saved items of an earlier version are deleted after the first successful Slack poll, unless a session works on them; one the owner also marked stays, with its flags. The settings `slack_mentions`, `slack_saved`, `slack_reactions` and `slack_mention_days` are gone; stored or sent, they are ignored.
 
 ### Slack summaries
 
@@ -170,7 +170,9 @@ A marked message is listed at once, with `digest.state` `working`, its text as t
 
 - **`ready`**: `title` and `body` are the summary (`body`: "What is asked", "Context", "Links"), the sections are those three (empty ones omitted) and "Original conversation" (`collapsed`, the marked message `marked`). The facts are `Channel` (omitted when the token may not ask), `From`, `Sent`.
 - **`failed`**: `digest.problem` says why; the conversation is shown open. Only `inbox.digest` tries again.
-- A dismissed item, or one a session works on, is not summarized by itself: it has no `digest`.
+- A dismissed item, or one a session works on, is not summarized by itself: it has no `digest`. When that happens while the summary is being made, its text is stored all the same, without a `digest` and without marking anything unseen.
+- While Slack is turned off, what waits is `failed` ("Slack is turned off.").
+- The brief of a session on a Slack item that is not `ready` reads the conversation first (at most 10 s) and stores it.
 - Work that a stop of Core cut off starts again after the next start. Another poll changes neither the summary nor `seen`.
 
 **The call.** One headless `claude` (model `sonnet`) or `codex` of the default agent, or the other when that is not installed, run as for `workspace.suggest` below: no tools, an empty private folder under `<data>/digest`, a small environment, limited to 90 seconds. What is sent to the AI provider: the channel name and the conversation (names, times, texts, names of files), cut at 32 KB keeping the marked message and the newest text, and marked with a code that is new for each request. No token. Of the links it answers only those that stand in the conversation are kept, and of its text only lines and lists stay Markdown.

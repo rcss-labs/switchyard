@@ -2,6 +2,7 @@
 //! <https://docs.slack.dev/messaging/formatting-message-text>
 
 use crate::markdown::link;
+use std::collections::HashSet;
 
 /// The name of a user id, when it is known.
 pub type Names<'a> = dyn Fn(&str) -> Option<String> + 'a;
@@ -44,24 +45,70 @@ pub fn escape(text: &str) -> String {
         .join("\n")
 }
 
-/// The `http` and `https` addresses in a Slack or Markdown text, in order, each once.
+/// Puts `instead` where a text holds an address that is not one of `known`. An address goes on
+/// until a space, however far a renderer might take it.
+pub fn known_links_only(text: &str, known: &HashSet<String>, instead: &str) -> String {
+    let mut out = String::new();
+    let mut copied = 0;
+    for (start, url) in addresses(text, "<>\"`") {
+        if !known.contains(url) {
+            out.push_str(&text[copied..start]);
+            out.push_str(instead);
+            copied = start + url.len();
+        }
+    }
+    out.push_str(&text[copied..]);
+    out
+}
+
+/// The addresses in a Slack or Markdown text, in order, each once: everything an app could make
+/// a link of.
 pub fn urls(text: &str) -> Vec<String> {
     let mut found: Vec<String> = Vec::new();
-    let mut rest = text;
-    while let Some(at) = rest.find("http") {
-        rest = &rest[at..];
-        if !(rest.starts_with("http://") || rest.starts_with("https://")) {
-            rest = &rest[4..];
-            continue;
-        }
-        let end = rest
-            .find(|c: char| c.is_whitespace() || "<>|\"'`[]{}".contains(c))
-            .unwrap_or(rest.len());
-        let url = trim_url(&rest[..end]);
+    for (_, url) in addresses(text, "<>|\"'`[]{}") {
         if !found.iter().any(|known| known == url) {
             found.push(url.to_string());
         }
-        rest = &rest[end..];
+    }
+    found
+}
+
+/// `scheme://`, `www.` and `mailto:` in any spelling, each up to a space or one of `ends`.
+fn addresses<'a>(text: &'a str, ends: &str) -> Vec<(usize, &'a str)> {
+    let lower = text.to_ascii_lowercase();
+    let mut starts: Vec<usize> = lower
+        .match_indices("://")
+        .filter_map(|(at, _)| {
+            let scheme = lower[..at]
+                .bytes()
+                .rev()
+                .take_while(|b| b.is_ascii_alphanumeric() || b"+.-".contains(b))
+                .count();
+            (scheme > 0).then(|| at - scheme)
+        })
+        .collect();
+    for sign in ["www.", "mailto:"] {
+        starts.extend(lower.match_indices(sign).filter_map(|(at, _)| {
+            let inside = text[..at]
+                .chars()
+                .next_back()
+                .is_some_and(char::is_alphanumeric);
+            (!inside).then_some(at)
+        }));
+    }
+    starts.sort_unstable();
+    let mut found = Vec::new();
+    let mut taken = 0;
+    for start in starts {
+        if start < taken {
+            continue;
+        }
+        let rest = &text[start..];
+        let end = rest
+            .find(|c: char| c.is_whitespace() || ends.contains(c))
+            .unwrap_or(rest.len());
+        found.push((start, trim_url(&rest[..end])));
+        taken = start + end;
     }
     found
 }
@@ -69,8 +116,12 @@ pub fn urls(text: &str) -> Vec<String> {
 /// Punctuation that ends a sentence, not the address.
 pub fn trim_url(mut url: &str) -> &str {
     loop {
-        let unbalanced = url.ends_with(')') && url.matches(')').count() > url.matches('(').count();
-        if unbalanced || url.ends_with(['.', ',', ';', ':', '!', '?', '\\', '*', '~']) {
+        let unbalanced = [('(', ')'), ('[', ']'), ('{', '}')]
+            .iter()
+            .any(|(open, close)| {
+                url.ends_with(*close) && url.matches(*close).count() > url.matches(*open).count()
+            });
+        if unbalanced || url.ends_with(['.', ',', ';', ':', '!', '?', '\\', '*', '~', '\'']) {
             url = &url[..url.len() - 1];
         } else {
             return url;
@@ -413,6 +464,25 @@ mod tests {
                 &names
             ),
             "Deploy log & @Dana Levi x_y"
+        );
+    }
+
+    #[test]
+    fn whatever_would_be_a_link_is_taken_out_unless_it_is_known() {
+        let known = HashSet::from(["https://a.example/1".to_string()]);
+        for text in [
+            "www.evil.example",
+            "HTTPS://a.example/1",
+            "ftp://evil.example/x",
+            "mailto:x@evil.example",
+            "https://a.example/1|/../../evil",
+            "https://a.example/1[evil]",
+        ] {
+            assert_eq!(known_links_only(text, &known, "-"), "-", "{text}");
+        }
+        assert_eq!(
+            known_links_only("(https://a.example/1), see www.evil.example.", &known, "-"),
+            "(https://a.example/1), see -."
         );
     }
 
