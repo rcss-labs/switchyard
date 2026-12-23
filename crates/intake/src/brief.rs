@@ -86,12 +86,9 @@ fn section_text(section: &ItemSection) -> String {
 
 fn row(link: &ItemLink) -> String {
     let chip = link.chip.as_ref().map(|c| format!("[{}]", c.text));
-    let words = [
-        link.key.clone(),
-        Some(link.title.clone()),
-        chip,
-        link.url.clone(),
-    ];
+    // A link that is named by its address is written once.
+    let url = link.url.clone().filter(|url| *url != link.title);
+    let words = [link.key.clone(), Some(link.title.clone()), chip, url];
     let words: Vec<String> = words.into_iter().flatten().collect();
     format!("- {}", single_line(&words.join(" ")))
 }
@@ -269,5 +266,15 @@ mod tests {
     fn newline_in_title_cannot_escape_header_context() {
         let brief = render(&item("a\n# Heading", "b"), &[]);
         assert!(!brief.lines().any(|l| l.starts_with("# Heading")));
+    }
+
+    #[test]
+    fn a_link_named_by_its_address_stands_once() {
+        let link = ItemLink {
+            title: "https://ci.example.test/job/41".into(),
+            url: Some("https://ci.example.test/job/41".into()),
+            ..Default::default()
+        };
+        assert_eq!(row(&link), "- https://ci.example.test/job/41");
     }
 }
