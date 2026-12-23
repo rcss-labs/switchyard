@@ -363,6 +363,7 @@ calls! {
         CredsAws(CredsAwsParams) = "creds.aws",
         CredsGit(CredsGitParams) = "creds.git",
         InboxList(InboxListParams) = "inbox.list",
+        InboxOpen(IdParams) = "inbox.open",
         InboxMarkSeen(IdParams) = "inbox.mark_seen",
         InboxDismiss(IdParams) = "inbox.dismiss",
         InboxDismissMany(IdsParams) = "inbox.dismiss_many",
@@ -460,6 +461,7 @@ impl Call {
             | Call::SessionsDiff(p)
             | Call::SessionsRules(p)
             | Call::SessionsWorkers(p)
+            | Call::InboxOpen(p)
             | Call::InboxMarkSeen(p)
             | Call::InboxDismiss(p)
             | Call::ExtensionsGet(p)
@@ -753,6 +755,7 @@ mod tests {
             CREDS_AWS,
             CREDS_GIT,
             INBOX_LIST,
+            INBOX_OPEN,
             INBOX_REFRESH,
             INBOX_MARK_SEEN,
             INBOX_DISMISS,

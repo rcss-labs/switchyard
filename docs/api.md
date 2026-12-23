@@ -45,6 +45,8 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `creds.aws` | `{session_id, binding}` | AWS `credential_process` JSON |
 | `creds.git` | `{session_id, operation, input}` | `{output}` |
 | `inbox.list` | `{include_dismissed?}` | `SourceItem[]` |
+| `inbox.open` | `{id}` | `SourceItem` read whole, with `detail_error` when its source did not answer (see "Inbox items") |
+| `inbox.digest` | `{id}` | `SourceItem`, Slack only; another source is -32602 (see "Inbox items") |
 | `inbox.refresh` | none | `{errors: string[]}` |
 | `inbox.mark_seen`, `inbox.dismiss` | `{id}` | `SourceItem` |
 | `inbox.dismiss_many` | `{ids: string[]}` | `{dismissed}`: how many were not dismissed before and are now; unknown ids are skipped; one `inbox_changed` event |
@@ -150,16 +152,17 @@ Core stores both, so every app of the owner shows the same. A Core without them 
 - **`connectors_changed`** follows a change of anything but the two times.
 - **`inbox.refresh`** `errors` are sentences that name the service and the reason.
 
-## Slack items in the inbox
+## Inbox items
 
-A Slack item's `status` is the type it was fetched as: `mention`, `saved` or `reacted`. A message of several types is one item, listed as the first of these that is on and, for a mention, recent enough; a change of type alone does not make it unseen again.
+`SourceItem.body` is Markdown. `SourceItem.detail` (omitted when none) lays the item out as at its source: `type_label`, `subtitle?`, `chips[]` (`{text, tone}`; tone `info`, `good`, `bad`, `attention` or `neutral`), `facts[]` (`{label, text}`), `sections[]`, `digest?` (Slack), `fetched_at?` (set once it was read whole). A section is `{title, count?, collapsed, note?}` with one of `markdown`, `links[]` (`{key?, title, chip?, url?}`) or `comments[]` (`{author, at?, place?, chip?, markdown, marked}`). Empty sections are not sent. Every text comes from outside: `markdown` fields are Markdown without HTML, all others plain.
 
-| Setting | Default | |
-|---|---|---|
-| `slack_mentions`, `slack_saved`, `slack_reactions` | true | A type that is off is not asked for at Slack. |
-| `slack_mention_days` | 7 | Mentions from the last this many days, 0 to 365 (else -32602); 0 is no limit. |
+- **`inbox.list`** leaves `detail` out except `type_label`, `chips` and `digest`.
+- **`inbox.open`** marks the item seen (`inbox_changed` only if it was not), reads it from Jira or GitHub (limit 15 s), stores and answers it. When the source does not answer, the answer is the stored item with `detail_error`, a sentence, next to its fields. A Slack item is answered as stored; nothing is fetched. A part the token may not read is a `note` in its section.
+- **`inbox.digest`** reads a Slack conversation again and has it summarized again: `digest.state` becomes `working` and the answer comes at once. `inbox_changed` follows when the summary is ready or failed.
+- **Polls** keep what was read whole and update `type_label` and `chips` when the item changed. The first poll after an update that words texts differently marks nothing as unseen unless the item changed at its source.
+- **The brief** of a session holds the facts and all sections. An item not read since its last change is read first, for at most 10 s.
 
-`inbox.list` and the `unseen` count of `inbox_changed` apply these to items fetched earlier too, so they follow a changed setting at once and come back when it is changed back; clients do not filter by them. An item linked to a session is always listed. `settings.save` sends `inbox_changed` when one of the four changed. Settings stored or sent without these keys keep the defaults or the stored values.
+Of Slack, only messages the owner marked with the trigger emoji are listed (`status` `reacted`), and whatever a session works on.
 
 ## Suggested repository
 

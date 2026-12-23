@@ -289,6 +289,8 @@ impl AgentView {
         self.refresh_folder_note(&session);
         self.refresh_banner(&session);
         self.question.refresh();
+        self.workers
+            .set_finished(app_core::questions::finished_turn(&session));
 
         // Reload the open panel when the agent moved to another state: the diff grows.
         let data_sig = signature(&(session.state, session.waiting_reason, &session.pr_url));
@@ -393,7 +395,7 @@ impl AgentView {
             SessionState::WaitingOnMe => app_core::questions::short_words(session),
             s => state_label(s).to_string(),
         };
-        let state_chip = chip(&state_text, state_css(session.state));
+        let state_chip = chip(&state_text, state_css(session));
         state_chip.set_ellipsize(gtk::pango::EllipsizeMode::End);
         state_chip.set_tooltip_text(Some(&state_text));
         self.header.append(&state_chip);

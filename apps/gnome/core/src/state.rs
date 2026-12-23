@@ -2,6 +2,7 @@
 //! No GTK and no I/O: the controller feeds it, the views read snapshots of it.
 
 use crate::api_types::{Credential, ToolFile, UsageHistory};
+use crate::questions::finished_turn;
 use crate::updates::{self, Banner, UpdateMenuEntry, UpdateUi};
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -210,11 +211,12 @@ impl AppState {
         self.agents = sessions.into_iter().map(|s| (s.id.clone(), s)).collect();
     }
 
-    /// Agents waiting on me, which is what the tray and the sidebar count.
+    /// Agents that need an answer from me: the number on the app's icon and on the tray. A finished
+    /// turn is listed with them but not counted.
     pub fn waiting_count(&self) -> usize {
         self.agents
             .values()
-            .filter(|s| s.state == SessionState::WaitingOnMe)
+            .filter(|s| s.state == SessionState::WaitingOnMe && !finished_turn(s))
             .count()
     }
 
@@ -375,6 +377,7 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::testing::sample_data;
+    use switchyard_proto::WaitingReason;
 
     fn first_session(state: SessionState) -> Session {
         let mut s = sample_data().sessions.remove(0);
@@ -392,6 +395,37 @@ mod tests {
         assert_eq!(state.agents.len(), 1);
         assert_eq!(state.agents[&s.id].state, SessionState::WaitingOnMe);
         assert_eq!(state.waiting_count(), 1);
+    }
+
+    #[test]
+    fn a_finished_turn_is_not_counted_until_it_becomes_a_question() {
+        let mut state = AppState::default();
+        let mut s = first_session(SessionState::WaitingOnMe);
+        s.waiting_reason = Some(WaitingReason::Question);
+        s.question = None;
+        state.apply_event(Event::SessionChanged(s.clone()));
+        assert_eq!(state.waiting_count(), 0);
+
+        // Everything else that waits is counted: each of these needs the owner.
+        let mut data = sample_data();
+        crate::testing::enable_questions(&mut data);
+        let asked = data.sessions.into_iter().find_map(|s| s.question);
+        for (reason, question) in [
+            (Some(WaitingReason::Question), asked),
+            (Some(WaitingReason::Terminal), None),
+            (Some(WaitingReason::Interrupted), None),
+            (None, None),
+        ] {
+            s.waiting_reason = reason;
+            s.question = question;
+            state.apply_event(Event::SessionChanged(s.clone()));
+            assert_eq!(state.waiting_count(), 1, "{reason:?}");
+        }
+
+        s.waiting_reason = Some(WaitingReason::Question);
+        s.question = None;
+        state.apply_event(Event::SessionChanged(s));
+        assert_eq!(state.waiting_count(), 0);
     }
 
     #[test]

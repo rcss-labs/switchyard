@@ -3,16 +3,21 @@
 
 use crate::error::IntakeError;
 use crate::http::{send_checked, HttpClient, HttpRequest, HttpResponse, RetryPolicy};
-use crate::source::{ensure_kind, Source, Token};
+use crate::markdown;
+use crate::source::{day, ensure_kind, Source, Token};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use switchyard_proto::model::{SourceItem, SourceKind};
+use switchyard_proto::model::{
+    ItemChip, ItemComment, ItemDetail, ItemFact, ItemLink, ItemSection, SourceItem, SourceKind,
+    Tone,
+};
 
 const SERVICE: &str = "github";
 const MAX_PAGES: usize = 10;
+const COMMENTS: usize = 30;
 pub const DEFAULT_API_BASE: &str = "https://api.github.com";
 
 pub struct GithubSource {
@@ -92,39 +97,50 @@ impl GithubSource {
         Ok(out)
     }
 
+    /// One part of an own pull request. A part that is refused or fails is `None`, so that the
+    /// rest of the poll stands; a refused login fails the whole.
+    async fn part(&self, path: &str) -> Result<Option<Value>, IntakeError> {
+        let answer = self.get(&format!("{}/{path}", self.api_base)).await;
+        match answer.and_then(|response| response.parse_json(SERVICE)) {
+            Ok(value) => Ok(Some(value)),
+            Err(
+                error @ (IntakeError::Status { status: 401, .. }
+                | IntakeError::Refused { status: 401, .. }),
+            ) => Err(error),
+            Err(error) => {
+                tracing::debug!("{path} was not read: {error}");
+                Ok(None)
+            }
+        }
+    }
+
     async fn own_pr_item(&self, issue: &Value) -> Result<Option<SourceItem>, IntakeError> {
         let Some((repo, number)) = repo_and_number(issue, &self.api_base) else {
             return Ok(None);
         };
-        let pull = self
-            .get(&format!("{}/repos/{repo}/pulls/{number}", self.api_base))
-            .await?
-            .parse_json(SERVICE)?;
+        let Some(pull) = self.part(&format!("repos/{repo}/pulls/{number}")).await? else {
+            return Ok(None);
+        };
         let review_comments = pull["review_comments"].as_u64().unwrap_or(0);
         let mut failing = false;
         if let Some(sha) = pull["head"]["sha"].as_str().filter(|s| is_hex(s)) {
             let runs = self
-                .get(&format!(
-                    "{}/repos/{repo}/commits/{sha}/check-runs?per_page=100",
-                    self.api_base
+                .part(&format!(
+                    "repos/{repo}/commits/{sha}/check-runs?per_page=100"
                 ))
-                .await?
-                .parse_json(SERVICE)?;
-            failing = runs["check_runs"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .any(|run| matches!(run["conclusion"].as_str(), Some("failure" | "timed_out")));
+                .await?;
+            failing = runs.iter().any(|runs| {
+                let mut runs = runs["check_runs"].as_array().into_iter().flatten();
+                runs.any(|run| matches!(run["conclusion"].as_str(), Some("failure" | "timed_out")))
+            });
             if !failing {
                 // Legacy commit statuses (external CI) are not check runs.
                 let combined = self
-                    .get(&format!(
-                        "{}/repos/{repo}/commits/{sha}/status",
-                        self.api_base
-                    ))
-                    .await?
-                    .parse_json(SERVICE)?;
-                failing = matches!(combined["state"].as_str(), Some("failure" | "error"));
+                    .part(&format!("repos/{repo}/commits/{sha}/status"))
+                    .await?;
+                failing = combined.is_some_and(|combined| {
+                    matches!(combined["state"].as_str(), Some("failure" | "error"))
+                });
             }
         }
         if !failing && review_comments == 0 {
@@ -209,16 +225,425 @@ impl Source for GithubSource {
         Ok(items)
     }
 
+    async fn detail(&self, item: &SourceItem) -> Result<SourceItem, IntakeError> {
+        let (repo, number) = reference(item)?;
+        let of_pull = is_pull_url(&item.url);
+        let kind = if of_pull { "pulls" } else { "issues" };
+        let found = self
+            .get(&format!("{}/repos/{repo}/{kind}/{number}", self.api_base))
+            .await?
+            .parse_json(SERVICE)?;
+        let detail = if of_pull {
+            self.pull_layout(&repo, number, &item.status, &found)
+                .await?
+        } else {
+            self.issue_layout(&repo, number, &found).await?
+        };
+        let text = |field: &str| found[field].as_str().unwrap_or("");
+        let mut read = item.clone();
+        if !text("title").is_empty() {
+            read.title = text("title").to_string();
+        }
+        read.body = markdown::from_html(text("body"));
+        read.updated_at = time(&found["updated_at"]).unwrap_or(item.updated_at);
+        read.detail = Some(detail);
+        Ok(read)
+    }
+
     async fn comment(&self, item: &SourceItem, body: &str) -> Result<(), IntakeError> {
         ensure_kind(item, SourceKind::Github)?;
-        let (repo, number) = parse_external_id(&item.external_id).ok_or_else(|| {
-            IntakeError::Invalid(format!("not a GitHub reference: {}", item.external_id))
-        })?;
+        let (repo, number) = reference(item)?;
         let url = format!("{}/repos/{repo}/issues/{number}/comments", self.api_base);
         let request = self.request(HttpRequest::post_json(url, &json!({ "body": body })));
         send_checked(self.client.as_ref(), SERVICE, request, &self.retry).await?;
         Ok(())
     }
+}
+
+/// A part of an item that the token may not read is left out; any other failure fails the whole.
+fn allowed(
+    part: Result<Vec<Value>, IntakeError>,
+    denied: &mut bool,
+) -> Result<Vec<Value>, IntakeError> {
+    match part {
+        Err(IntakeError::Status { status, .. } | IntakeError::Refused { status, .. })
+            if status == 403 || status == 404 =>
+        {
+            *denied = true;
+            Ok(Vec::new())
+        }
+        other => other,
+    }
+}
+
+fn unreadable(what: &str) -> String {
+    format!("{what} could not be read: this token has no permission for them")
+}
+
+impl GithubSource {
+    async fn pull_layout(
+        &self,
+        repo: &str,
+        number: u64,
+        why: &str,
+        pull: &Value,
+    ) -> Result<ItemDetail, IntakeError> {
+        let api = &self.api_base;
+        let sha = pull["head"]["sha"].as_str().filter(|s| is_hex(s));
+        let commit = |what: &str, key: &'static str| {
+            let url =
+                sha.map(|sha| format!("{api}/repos/{repo}/commits/{sha}/{what}?per_page=100"));
+            async move {
+                match url {
+                    Some(url) => self.get_all(url, Some(key)).await,
+                    None => Ok(Vec::new()),
+                }
+            }
+        };
+        let list =
+            |path: String| self.get_all(format!("{api}/repos/{repo}/{path}?per_page=100"), None);
+        let (runs, statuses, reviews, on_lines, comments) = tokio::join!(
+            commit("check-runs", "check_runs"),
+            commit("status", "statuses"),
+            list(format!("pulls/{number}/reviews")),
+            list(format!("pulls/{number}/comments")),
+            list(format!("issues/{number}/comments")),
+        );
+
+        let mut checks_denied = false;
+        let runs = allowed(runs, &mut checks_denied)?;
+        let statuses = allowed(statuses, &mut checks_denied)?;
+        let (checks, failing) = checks_section(&runs, &statuses, checks_denied);
+
+        let mut talk_denied = false;
+        let reviews = allowed(reviews, &mut talk_denied)?;
+        let on_lines = allowed(on_lines, &mut talk_denied)?;
+        let comments = allowed(comments, &mut talk_denied)?;
+
+        let mut talk: Vec<ItemComment> = Vec::new();
+        for review in &reviews {
+            let state = review["state"].as_str().unwrap_or("");
+            let markdown = markdown::from_html(review["body"].as_str().unwrap_or(""));
+            // A review that only holds comments on lines says nothing of its own.
+            if state == "PENDING" || (state == "COMMENTED" && markdown.is_empty()) {
+                continue;
+            }
+            talk.push(ItemComment {
+                chip: Some(match state {
+                    "APPROVED" => chip("Approved", Tone::Good),
+                    "CHANGES_REQUESTED" => chip("Changes requested", Tone::Bad),
+                    "DISMISSED" => chip("Dismissed", Tone::Neutral),
+                    _ => chip("Commented", Tone::Neutral),
+                }),
+                markdown,
+                at: time(&review["submitted_at"]),
+                ..comment_of(review)
+            });
+        }
+        for comment in &on_lines {
+            let line = comment["line"]
+                .as_u64()
+                .or_else(|| comment["original_line"].as_u64());
+            let place = comment["path"].as_str().map(|path| match line {
+                Some(line) => format!("{path}, line {line}"),
+                None => path.to_string(),
+            });
+            talk.push(ItemComment {
+                place,
+                ..comment_of(comment)
+            });
+        }
+        talk.extend(comments.iter().map(comment_of));
+        let note = talk_denied.then(|| unreadable("Some reviews and comments"));
+        let talk = talk_section("Reviews and comments", talk, note);
+
+        let mut chips: Vec<ItemChip> = why_chips(why)
+            .into_iter()
+            .filter(|c| checks_denied || c.tone != Tone::Bad)
+            .collect();
+        if failing {
+            chips.push(chip("Checks failing", Tone::Bad));
+        }
+        if pull["merged"] == true {
+            chips.push(chip("Merged", Tone::Good));
+        } else if pull["state"] == "closed" {
+            chips.push(chip("Closed", Tone::Neutral));
+        } else if pull["draft"] == true {
+            chips.push(chip("Draft", Tone::Neutral));
+        }
+        chips.extend(decision(&reviews));
+        chips.extend(label_chips(pull));
+
+        let user = pull["user"]["login"].as_str();
+        let head = pull["head"]["ref"].as_str();
+        let base = pull["base"]["ref"].as_str();
+        let subtitle = match (user, head, base) {
+            (Some(user), Some(head), Some(base)) => {
+                Some(format!("{user} wants to merge {head} into {base}"))
+            }
+            _ => None,
+        };
+        let changes = pull["changed_files"].as_u64().map(|files| {
+            let plural = if files == 1 { "file" } else { "files" };
+            let count = |field: &str| pull[field].as_u64().unwrap_or(0);
+            format!(
+                "{files} {plural}, +{} -{}",
+                count("additions"),
+                count("deletions")
+            )
+        });
+
+        Ok(ItemDetail {
+            type_label: "Pull request".into(),
+            subtitle,
+            chips,
+            facts: facts([
+                ("Changes", changes.unwrap_or_default()),
+                ("Milestone", text_of(&pull["milestone"]["title"])),
+                ("Updated", day(&pull["updated_at"])),
+            ]),
+            sections: checks
+                .into_iter()
+                .chain(description(pull))
+                .chain(talk)
+                .collect(),
+            fetched_at: Some(Utc::now()),
+            ..Default::default()
+        })
+    }
+
+    async fn issue_layout(
+        &self,
+        repo: &str,
+        number: u64,
+        issue: &Value,
+    ) -> Result<ItemDetail, IntakeError> {
+        let url = format!(
+            "{}/repos/{repo}/issues/{number}/comments?per_page=100",
+            self.api_base
+        );
+        let mut denied = false;
+        let comments = allowed(self.get_all(url, None).await, &mut denied)?;
+        let note = denied.then(|| unreadable("Comments"));
+        let talk = talk_section("Comments", comments.iter().map(comment_of).collect(), note);
+        let assignees: Vec<&str> = issue["assignees"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|a| a["login"].as_str())
+            .collect();
+        Ok(ItemDetail {
+            type_label: "Issue".into(),
+            chips: issue_chips(issue),
+            facts: facts([
+                ("Assignees", assignees.join(", ")),
+                ("Milestone", text_of(&issue["milestone"]["title"])),
+                ("Opened by", text_of(&issue["user"]["login"])),
+            ]),
+            sections: description(issue).into_iter().chain(talk).collect(),
+            fetched_at: Some(Utc::now()),
+            ..Default::default()
+        })
+    }
+}
+
+fn time(value: &Value) -> Option<DateTime<Utc>> {
+    let time = DateTime::parse_from_rfc3339(value.as_str()?).ok()?;
+    Some(time.with_timezone(&Utc))
+}
+
+fn text_of(value: &Value) -> String {
+    value.as_str().unwrap_or("").to_string()
+}
+
+fn chip(text: &str, tone: Tone) -> ItemChip {
+    ItemChip {
+        text: text.to_string(),
+        tone,
+    }
+}
+
+fn facts<const N: usize>(all: [(&str, String); N]) -> Vec<ItemFact> {
+    all.into_iter()
+        .filter(|(_, text)| !text.is_empty())
+        .map(|(label, text)| ItemFact {
+            label: label.into(),
+            text,
+        })
+        .collect()
+}
+
+/// Why a pull request is in the Inbox, from the status its poll gave it.
+fn why_chips(why: &str) -> Vec<ItemChip> {
+    why.split(", ")
+        .filter_map(|part| match part {
+            "review requested" => Some(chip("Review requested", Tone::Attention)),
+            "checks failing" => Some(chip("Checks failing", Tone::Bad)),
+            "1 review comments" => Some(chip("1 review comment", Tone::Neutral)),
+            part if part.ends_with("review comments") => Some(chip(part, Tone::Neutral)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn label_chips(item: &Value) -> impl Iterator<Item = ItemChip> + '_ {
+    let labels = item["labels"].as_array().into_iter().flatten();
+    labels
+        .filter_map(|l| l["name"].as_str())
+        .map(|name| chip(name, Tone::Neutral))
+}
+
+fn issue_chips(issue: &Value) -> Vec<ItemChip> {
+    let state = match issue["state"].as_str() {
+        Some("open") => Some(chip("Open", Tone::Info)),
+        Some("closed") => Some(chip("Closed", Tone::Good)),
+        _ => None,
+    };
+    state.into_iter().chain(label_chips(issue)).collect()
+}
+
+/// Where the reviews stand: the last word of each reviewer.
+fn decision(reviews: &[Value]) -> Option<ItemChip> {
+    let mut last: HashMap<&str, &str> = HashMap::new();
+    for review in reviews {
+        let (Some(user), Some(state)) =
+            (review["user"]["login"].as_str(), review["state"].as_str())
+        else {
+            continue;
+        };
+        if matches!(state, "APPROVED" | "CHANGES_REQUESTED" | "DISMISSED") {
+            last.insert(user, state);
+        }
+    }
+    if last.values().any(|s| *s == "CHANGES_REQUESTED") {
+        Some(chip("Changes requested", Tone::Bad))
+    } else {
+        last.values()
+            .any(|s| *s == "APPROVED")
+            .then(|| chip("Approved", Tone::Good))
+    }
+}
+
+/// The failed checks, then the running ones; those that passed are only counted. Also says
+/// whether one failed.
+fn checks_section(runs: &[Value], statuses: &[Value], denied: bool) -> (Option<ItemSection>, bool) {
+    enum State {
+        Failed,
+        Running,
+        Passed,
+    }
+    let runs = runs.iter().map(|run| {
+        let state = match run["conclusion"].as_str() {
+            _ if run["status"] != "completed" => State::Running,
+            Some("success" | "neutral" | "skipped") => State::Passed,
+            _ => State::Failed,
+        };
+        let url = run["details_url"].as_str().or(run["html_url"].as_str());
+        (state, text_of(&run["name"]), url)
+    });
+    let statuses = statuses.iter().map(|status| {
+        let state = match status["state"].as_str() {
+            Some("success") => State::Passed,
+            Some("pending") => State::Running,
+            _ => State::Failed,
+        };
+        (
+            state,
+            text_of(&status["context"]),
+            status["target_url"].as_str(),
+        )
+    });
+    let (mut failed, mut running, mut passed) = (Vec::new(), Vec::new(), 0);
+    for (state, name, url) in runs.chain(statuses) {
+        let row = |text: &str, tone| ItemLink {
+            key: None,
+            title: name.clone(),
+            chip: Some(chip(text, tone)),
+            url: url
+                .filter(|u| u.starts_with("https://"))
+                .map(str::to_string),
+        };
+        match state {
+            State::Failed => failed.push(row("Failed", Tone::Bad)),
+            State::Running => running.push(row("Running", Tone::Info)),
+            State::Passed => passed += 1,
+        }
+    }
+    let failing = !failed.is_empty();
+    let total = failed.len() + running.len() + passed;
+    let links: Vec<ItemLink> = failed.into_iter().chain(running).collect();
+    let note = if denied {
+        Some(unreadable("Checks"))
+    } else {
+        (links.is_empty()).then(|| "All checks passed".to_string())
+    };
+    let section = (total > 0 || denied).then(|| ItemSection {
+        title: "Checks".into(),
+        count: (total > 0).then(|| format!("{passed}/{total} passed")),
+        links,
+        note,
+        ..Default::default()
+    });
+    (section, failing)
+}
+
+fn description(item: &Value) -> Option<ItemSection> {
+    let markdown = markdown::from_html(item["body"].as_str().unwrap_or(""));
+    (!markdown.is_empty()).then(|| ItemSection {
+        title: "Description".into(),
+        markdown: Some(markdown),
+        ..Default::default()
+    })
+}
+
+fn comment_of(comment: &Value) -> ItemComment {
+    ItemComment {
+        author: comment["user"]["login"]
+            .as_str()
+            .unwrap_or("Unknown")
+            .to_string(),
+        at: time(&comment["created_at"]),
+        markdown: markdown::from_html(comment["body"].as_str().unwrap_or("")),
+        ..Default::default()
+    }
+}
+
+/// The newest comments by time, oldest first.
+fn talk_section(
+    title: &str,
+    mut comments: Vec<ItemComment>,
+    mut note: Option<String>,
+) -> Option<ItemSection> {
+    comments.sort_by_key(|c| c.at);
+    let total = comments.len();
+    let older = total.saturating_sub(COMMENTS);
+    comments.drain(..older);
+    if older > 0 {
+        let plural = if older == 1 {
+            "comment is"
+        } else {
+            "comments are"
+        };
+        note.get_or_insert(format!("{older} older {plural} on GitHub"));
+    }
+    (total > 0 || note.is_some()).then(|| ItemSection {
+        title: title.into(),
+        count: (total > 0).then(|| total.to_string()),
+        comments,
+        note,
+        ..Default::default()
+    })
+}
+
+fn is_pull_url(url: &str) -> bool {
+    url.contains("/pull/")
+}
+
+fn reference(item: &SourceItem) -> Result<(String, u64), IntakeError> {
+    ensure_kind(item, SourceKind::Github)?;
+    parse_external_id(&item.external_id).ok_or_else(|| {
+        IntakeError::Invalid(format!("not a GitHub reference: {}", item.external_id))
+    })
 }
 
 fn is_hex(text: &str) -> bool {
@@ -258,24 +683,36 @@ fn repo_and_number(issue: &Value, api_base: &str) -> Option<(String, u64)> {
 
 fn item_from_issue(issue: &Value, repo: &str, number: u64, status: &str) -> SourceItem {
     let external_id = format!("{repo}#{number}");
+    let of_pull =
+        issue.get("pull_request").is_some() || issue["html_url"].as_str().is_some_and(is_pull_url);
+    let detail = ItemDetail {
+        type_label: if of_pull { "Pull request" } else { "Issue" }.into(),
+        chips: if of_pull {
+            let draft = (issue["draft"] == true).then(|| chip("Draft", Tone::Neutral));
+            why_chips(status)
+                .into_iter()
+                .chain(draft)
+                .chain(label_chips(issue))
+                .collect()
+        } else {
+            issue_chips(issue)
+        },
+        ..Default::default()
+    };
     SourceItem {
         id: format!("github:{external_id}"),
         source: SourceKind::Github,
         url: issue["html_url"].as_str().unwrap_or("").to_string(),
         title: issue["title"].as_str().unwrap_or("").to_string(),
-        body: issue["body"].as_str().unwrap_or("").to_string(),
+        body: markdown::from_html(issue["body"].as_str().unwrap_or("")),
         status: status.to_string(),
         external_id,
         seen: false,
         dismissed: false,
         changes: Vec::new(),
         session_id: None,
-        detail: None,
-        updated_at: issue["updated_at"]
-            .as_str()
-            .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-            .map(|t| t.with_timezone(&Utc))
-            .unwrap_or_else(Utc::now),
+        detail: Some(detail),
+        updated_at: time(&issue["updated_at"]).unwrap_or_else(Utc::now),
     }
 }
 
@@ -394,6 +831,344 @@ mod tests {
         assert_eq!(items[3].status, "checks failing");
         assert_eq!(items[4].status, "assigned");
         assert_eq!(items[4].id, "github:o/r#20");
+    }
+
+    fn pull(body: &str) -> Value {
+        json!({"number": 10, "title": "Retry uploads", "body": body, "state": "open",
+            "html_url": "https://github.com/o/r/pull/10", "updated_at": "2024-05-03T10:00:00Z",
+            "user": {"login": "dana"}, "head": {"ref": "fix/retry", "sha": "abc123"},
+            "base": {"ref": "main"}, "changed_files": 6, "additions": 120, "deletions": 34,
+            "draft": true, "milestone": {"title": "1.4"}, "labels": [{"name": "upload"}]})
+    }
+
+    fn run(name: &str, status: &str, conclusion: Option<&str>) -> Value {
+        json!({"name": name, "status": status, "conclusion": conclusion,
+            "details_url": format!("https://ci.example.test/{name}")})
+    }
+
+    fn user(login: &str) -> Value {
+        json!({"login": login})
+    }
+
+    fn full_pull(req: &HttpRequest) -> HttpResponse {
+        let url = req.url.as_str();
+        let ok = |body: Value| HttpResponse::json(200, &body);
+        if url.ends_with("/pulls/10") {
+            ok(pull("Fixes <b>it</b>"))
+        } else if url.contains("/check-runs") {
+            ok(json!({"check_runs": [
+                run("lint", "completed", Some("success")),
+                run("e2e", "in_progress", None),
+                run("unit", "completed", Some("failure")),
+                run("docs", "completed", Some("skipped")),
+            ]}))
+        } else if url.contains("/commits/abc123/status") {
+            ok(json!({"statuses": [{"context": "deploy", "state": "success"}]}))
+        } else if url.contains("/pulls/10/reviews") {
+            ok(json!([
+                {"user": user("noam"), "state": "CHANGES_REQUESTED", "body": "See below",
+                 "submitted_at": "2024-05-01T10:00:00Z"},
+                {"user": user("noam"), "state": "COMMENTED", "body": "",
+                 "submitted_at": "2024-05-01T10:00:00Z"},
+                {"user": user("me"), "state": "PENDING", "body": "draft of mine"},
+            ]))
+        } else if url.contains("/pulls/10/comments") {
+            ok(
+                json!([{"user": user("noam"), "body": "Why three?", "path": "src/upload.rs",
+                "line": null, "original_line": 40, "created_at": "2024-05-01T11:00:00Z"}]),
+            )
+        } else if url.contains("/issues/10/comments") {
+            ok(
+                json!([{"user": user("dana"), "body": "Ready", "created_at": "2024-05-01T09:00:00Z"}]),
+            )
+        } else {
+            HttpResponse::json(404, &json!({}))
+        }
+    }
+
+    async fn read(
+        status: &str,
+        handler: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static,
+    ) -> Result<SourceItem, IntakeError> {
+        let src = source(Arc::new(FakeHttp::new(handler)));
+        let item = item_from_issue(&issue("o/r", 10, "old", json!({})), "o/r", 10, status);
+        src.detail(&item).await
+    }
+
+    fn chips(detail: &ItemDetail) -> Vec<(&str, Tone)> {
+        detail
+            .chips
+            .iter()
+            .map(|c| (c.text.as_str(), c.tone))
+            .collect()
+    }
+
+    fn facts(detail: &ItemDetail) -> Vec<(&str, &str)> {
+        detail
+            .facts
+            .iter()
+            .map(|f| (f.label.as_str(), f.text.as_str()))
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_is_laid_out_with_checks_reviews_and_comments() {
+        let item = read("review requested, 1 review comments", full_pull)
+            .await
+            .unwrap();
+        assert_eq!(item.title, "Retry uploads");
+        assert_eq!(item.body, "Fixes **it**");
+        assert_eq!(item.status, "review requested, 1 review comments");
+        let detail = item.detail.unwrap();
+        assert_eq!(detail.type_label, "Pull request");
+        assert_eq!(
+            detail.subtitle.as_deref(),
+            Some("dana wants to merge fix/retry into main")
+        );
+        assert_eq!(
+            chips(&detail),
+            [
+                ("Review requested", Tone::Attention),
+                ("1 review comment", Tone::Neutral),
+                ("Checks failing", Tone::Bad),
+                ("Draft", Tone::Neutral),
+                ("Changes requested", Tone::Bad),
+                ("upload", Tone::Neutral),
+            ]
+        );
+        assert_eq!(
+            facts(&detail),
+            [
+                ("Changes", "6 files, +120 -34"),
+                ("Milestone", "1.4"),
+                ("Updated", "3 May 2024")
+            ]
+        );
+        let titles: Vec<_> = detail
+            .sections
+            .iter()
+            .map(|s| (s.title.as_str(), s.count.as_deref()))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("Checks", Some("3/5 passed")),
+                ("Description", None),
+                ("Reviews and comments", Some("3"))
+            ]
+        );
+        let checks: Vec<_> = detail.sections[0]
+            .links
+            .iter()
+            .map(|l| (l.title.as_str(), l.chip.as_ref().unwrap().text.as_str()))
+            .collect();
+        assert_eq!(checks, [("unit", "Failed"), ("e2e", "Running")]);
+        let talk: Vec<_> = detail.sections[2]
+            .comments
+            .iter()
+            .map(|c| {
+                (
+                    c.author.as_str(),
+                    c.markdown.as_str(),
+                    c.place.as_deref(),
+                    c.chip.as_ref().map(|c| c.text.as_str()),
+                )
+            })
+            .collect();
+        assert_eq!(
+            talk,
+            [
+                ("dana", "Ready", None, None),
+                ("noam", "See below", None, Some("Changes requested")),
+                ("noam", "Why three?", Some("src/upload.rs, line 40"), None),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_part_the_token_may_not_read_is_a_note_and_the_rest_is_shown() {
+        let item = read("assigned", |req| {
+            if req.url.contains("/check-runs") || req.url.contains("/status") {
+                HttpResponse::json(403, &json!({"message": "Resource not accessible"}))
+            } else if req.url.ends_with("/pulls/10") {
+                HttpResponse::json(200, &pull("text"))
+            } else {
+                HttpResponse::json(200, &json!([]))
+            }
+        })
+        .await
+        .unwrap();
+        let sections = item.detail.unwrap().sections;
+        assert_eq!(sections.len(), 2, "{sections:?}");
+        assert_eq!(sections[0].title, "Checks");
+        assert_eq!(sections[0].count, None);
+        assert_eq!(
+            sections[0].note.as_deref(),
+            Some("Checks could not be read: this token has no permission for them")
+        );
+        assert_eq!(sections[1].title, "Description");
+    }
+
+    #[tokio::test]
+    async fn an_almost_empty_pull_request_has_no_empty_parts() {
+        let item = read("review requested", |req| {
+            let url = req.url.as_str();
+            if url.ends_with("/pulls/10") {
+                HttpResponse::json(
+                    200,
+                    &json!({"title": "t", "body": null, "state": "open",
+                    "head": {"sha": "abc123"}}),
+                )
+            } else if url.contains("/check-runs") {
+                HttpResponse::json(200, &json!({"check_runs": []}))
+            } else if url.contains("/status") {
+                HttpResponse::json(200, &json!({"statuses": []}))
+            } else {
+                HttpResponse::json(200, &json!([]))
+            }
+        })
+        .await
+        .unwrap();
+        let detail = item.detail.unwrap();
+        assert!(detail.sections.is_empty(), "{:?}", detail.sections);
+        assert_eq!(detail.subtitle, None);
+        assert_eq!(chips(&detail), [("Review requested", Tone::Attention)]);
+    }
+
+    #[tokio::test]
+    async fn a_pull_request_that_cannot_be_read_at_all_is_an_error() {
+        let answer = read("assigned", |_| HttpResponse::json(502, &json!({}))).await;
+        assert!(answer.is_err());
+    }
+
+    #[tokio::test]
+    async fn an_issue_is_laid_out_with_its_comments() {
+        let fake = Arc::new(FakeHttp::new(|req| {
+            if req.url.contains("/issues/20/comments") {
+                let comments: Vec<Value> = (1..=32)
+                    .map(|n| {
+                        json!({"user": user("ann"), "body": format!("c{n}"),
+                        "created_at": format!("2024-05-01T10:{n:02}:00Z")})
+                    })
+                    .collect();
+                HttpResponse::json(200, &json!(comments))
+            } else {
+                HttpResponse::json(
+                    200,
+                    &json!({"title": "Crash", "body": "Steps", "state": "open",
+                    "user": user("ann"), "assignees": [user("me"), user("bo")],
+                    "milestone": {"title": "2.0"}, "labels": [{"name": "bug"}],
+                    "updated_at": "2024-05-03T10:00:00Z"}),
+                )
+            }
+        }));
+        let src = source(fake);
+        let mut listed = issue("o/r", 20, "Crash", json!({}));
+        listed["html_url"] = json!("https://github.com/o/r/issues/20");
+        let item = item_from_issue(&listed, "o/r", 20, "assigned");
+        let detail = src.detail(&item).await.unwrap().detail.unwrap();
+        assert_eq!(detail.type_label, "Issue");
+        assert_eq!(
+            chips(&detail),
+            [("Open", Tone::Info), ("bug", Tone::Neutral)]
+        );
+        assert_eq!(
+            facts(&detail),
+            [
+                ("Assignees", "me, bo"),
+                ("Milestone", "2.0"),
+                ("Opened by", "ann")
+            ]
+        );
+        assert_eq!(detail.sections[0].title, "Description");
+        let comments = &detail.sections[1];
+        assert_eq!(comments.title, "Comments");
+        assert_eq!(comments.count.as_deref(), Some("32"));
+        assert_eq!(comments.comments.len(), 30);
+        assert_eq!(comments.comments[0].markdown, "c3");
+        assert_eq!(
+            comments.note.as_deref(),
+            Some("2 older comments are on GitHub")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_poll_already_says_type_and_why_and_converts_the_text() {
+        let fake = Arc::new(FakeHttp::new(|req| {
+            if req.url.contains("review-requested") {
+                HttpResponse::json(
+                    200,
+                    &json!({"items": [issue("o/r", 1, "t",
+                    json!({"body": "<i>x</i>", "draft": true}))]}),
+                )
+            } else if req.url.contains("/search/") {
+                HttpResponse::json(200, &json!({"items": []}))
+            } else {
+                HttpResponse::json(200, &json!([]))
+            }
+        }));
+        let item = source(fake).poll().await.unwrap().remove(0);
+        assert_eq!(item.body, "_x_");
+        let detail = item.detail.unwrap();
+        assert_eq!(detail.type_label, "Pull request");
+        assert_eq!(
+            chips(&detail),
+            [
+                ("Review requested", Tone::Attention),
+                ("Draft", Tone::Neutral)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_part_of_an_own_pull_request_that_fails_does_not_fail_the_poll() {
+        for status in [403, 404, 500] {
+            let fake = Arc::new(FakeHttp::new(move |req| {
+                let url = req.url.as_str();
+                // #10: check runs and commit status refused; #11: the pull request itself;
+                // #12: check runs only, so the commit status still says it fails.
+                if url.contains("/abc123/")
+                    || url.ends_with("/pulls/11")
+                    || url.contains("/feed01/check-runs")
+                {
+                    HttpResponse::json(status, &json!({}))
+                } else {
+                    router(req)
+                }
+            }));
+            let items = source(fake).poll().await.unwrap();
+            let found: Vec<_> = items
+                .iter()
+                .map(|i| (i.external_id.as_str(), i.status.as_str()))
+                .collect();
+            assert_eq!(
+                found,
+                [
+                    ("o/r#1", "review requested"),
+                    ("o/r#2", "review requested"),
+                    ("o/r#10", "2 review comments"),
+                    ("o/r#12", "checks failing"),
+                    ("o/r#20", "assigned"),
+                ],
+                "HTTP {status}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_login_on_a_part_still_fails_the_poll() {
+        let fake = Arc::new(FakeHttp::new(|req| {
+            if req.url.contains("/check-runs") {
+                HttpResponse::json(401, &json!({}))
+            } else {
+                router(req)
+            }
+        }));
+        let error = source(fake).poll().await.unwrap_err();
+        assert!(
+            matches!(error, IntakeError::Status { status: 401, .. }),
+            "{error}"
+        );
     }
 
     #[tokio::test]

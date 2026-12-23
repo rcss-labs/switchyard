@@ -60,12 +60,47 @@ func makeStore(server: FakeCoreServer, notifier: RecordingNotifier = RecordingNo
         store.start(); defer { store.stop() }
         #expect(await waitUntil { store.hasLoaded })
 
-        #expect(store.agents(in: .waitingOnMe).map(\.id) == ["s1", "s2"])
+        // s1 only finished its turn, so it comes after s2 and is not counted.
+        #expect(store.agents(in: .waitingOnMe).map(\.id) == ["s2", "s1"])
         #expect(store.agents(in: .running).map(\.id) == ["s3", "s4"])
         #expect(store.agents(in: .review).map(\.id) == ["s5"])
         #expect(store.agents(in: .done).map(\.id) == ["s6"])
         #expect(store.agents(in: .failed).map(\.id).sorted() == ["s7", "s8"])
-        #expect(store.waitingCount == 2)
+        #expect(store.waitingCount == 1)
+    }
+
+    @Test func aFinishedTurnIsListedBelowTheQuestionsAndNotCounted() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
+
+        // s1 finished its turn, s2 asks in its terminal.
+        #expect(store.waitingCount == 1)
+        #expect(store.agents(in: .waitingOnMe).map(\.id) == ["s2", "s1"])
+        #expect(store.waitingSessions.map(\.id) == ["s2", "s1"])
+
+        var s1 = try #require(store.session("s1"))
+        s1.question = Question(id: "m1", kind: .message, title: "Should I apply it?", text: "Should I apply it?")
+        server.broadcast(.sessionChanged(s1))
+        #expect(await waitUntil { store.waitingCount == 2 })
+        #expect(store.agents(in: .waitingOnMe).map(\.id) == ["s1", "s2"])
+
+        s1.question = nil
+        server.broadcast(.sessionChanged(s1))
+        #expect(await waitUntil { store.waitingCount == 1 })
+        #expect(store.waitingSessions.map(\.id) == ["s2", "s1"])
+    }
+
+    @Test(arguments: [(SessionState.waitingOnMe, WaitingReason?.some(.question), false, true),
+                      (.waitingOnMe, .question, true, false), (.waitingOnMe, .terminal, false, false),
+                      (.waitingOnMe, .interrupted, false, false), (.waitingOnMe, .unknown, false, false),
+                      (.waitingOnMe, nil, false, false), (.running, .question, false, false)])
+    func onlyAQuietlyFinishedTurnIsFinished(state: SessionState, reason: WaitingReason?, asks: Bool, finished: Bool) {
+        var session = Session(id: "s", name: "n", agent: .claude, state: state, waitingReason: reason)
+        if asks { session.question = Question(id: "q", kind: .message, title: "Sure?", text: "Sure?") }
+        #expect(session.isFinishedTurn == finished)
     }
 
     @Test func sessionEventsUpdateTheListLive() async throws {
@@ -76,9 +111,9 @@ func makeStore(server: FakeCoreServer, notifier: RecordingNotifier = RecordingNo
         #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
 
         var s3 = try #require(store.sessions.first { $0.id == "s3" })
-        s3.state = .waitingOnMe; s3.waitingReason = .question
+        s3.state = .waitingOnMe; s3.waitingReason = .terminal
         server.broadcast(.sessionChanged(s3))
-        #expect(await waitUntil { store.waitingCount == 3 })
+        #expect(await waitUntil { store.waitingCount == 2 })
 
         server.broadcast(.sessionRemoved(id: "s4"))
         #expect(await waitUntil { store.sessions.count == 7 })
