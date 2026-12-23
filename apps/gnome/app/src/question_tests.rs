@@ -116,6 +116,7 @@ pub(crate) fn the_orange_bar_and_its_dropdown() {
     nothing_is_typed_into_another_terminal();
     the_next_question_follows_an_answer();
     a_codex_key_waits_for_its_dialog();
+    return_sends_and_shift_return_does_not();
     show_in_terminal_finds_the_question();
     an_older_core_has_the_words_only();
 }
@@ -650,5 +651,54 @@ fn the_field_below_the_question_grows_with_its_lines() {
             scroll.page_size()
         );
     }
+    page.close();
+}
+
+/// True when the field's own rule kept the key from doing what it does in a text. Only that rule is
+/// asked: the text view's own controllers take every Return.
+fn key_in_field(view: &gtk::TextView, key: gdk::Key, modifiers: gdk::ModifierType) -> bool {
+    let controllers = view.observe_controllers();
+    (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+        .find(|c| c.name().as_deref() == Some("sy-ask-send-keys"))
+        .expect("the field's keys")
+        .emit_by_name::<bool>(
+            "key-pressed",
+            &[
+                &glib::translate::IntoGlib::into_glib(key),
+                &0u32,
+                &modifiers,
+            ],
+        )
+}
+
+fn return_sends_and_shift_return_does_not() {
+    let page = page("q-message", 1200, |_| {});
+    running_terminal(&page);
+    open(&page);
+    let view = named(&page.root(), "sy-ask-field")
+        .downcast::<gtk::TextView>()
+        .unwrap();
+    let none = gdk::ModifierType::empty();
+    let enter = gdk::Key::Return;
+    assert!(
+        key_in_field(&view, enter, none),
+        "no new line in an empty field"
+    );
+    view.buffer().set_text("go on");
+    assert!(
+        !key_in_field(&view, enter, gdk::ModifierType::SHIFT_MASK),
+        "Shift+Return is a new line"
+    );
+    // While an input method composes, Return belongs to it.
+    view.emit_by_name::<()>("preedit-changed", &[&"ni"]);
+    assert!(!key_in_field(&view, enter, none));
+    view.emit_by_name::<()>("preedit-changed", &[&""]);
+    pump_until_idle();
+    assert!(answers(&page).is_empty(), "{:?}", answers(&page));
+    assert!(key_in_field(&view, enter, none));
+    follow(&page, "the answer", || !answers(&page).is_empty());
+    assert_eq!(answers(&page)[0].2, serde_json::json!({"text": "go on"}));
     page.close();
 }

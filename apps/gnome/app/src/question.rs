@@ -648,7 +648,7 @@ impl QuestionView {
                 "sy-ask-button"
             });
             button.set_valign(gtk::Align::End);
-            button.set_tooltip_text(Some("Ctrl+Return"));
+            button.set_tooltip_text(Some("Return"));
             let weak = Rc::downgrade(self);
             button.connect_clicked(move |_| {
                 if let Some(this) = weak.upgrade() {
@@ -694,7 +694,7 @@ impl QuestionView {
         })
     }
 
-    /// A field of a few lines: Return is a new line, Ctrl+Return sends.
+    /// A field of a few lines: Return sends, as in the terminal; Shift+Return is a new line.
     fn field(self: &Rc<Self>, placeholder: &str, text: &str) -> (gtk::Overlay, gtk::TextView) {
         let view = gtk::TextView::new();
         view.set_wrap_mode(gtk::WrapMode::WordChar);
@@ -737,12 +737,19 @@ impl QuestionView {
             glib::timeout_add_local_once(Duration::from_millis(100), move || view.queue_allocate());
         });
         let keys = gtk::EventControllerKey::new();
+        keys.set_name(Some("sy-ask-send-keys"));
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
         let weak = Rc::downgrade(self);
+        // While an input method composes, Return belongs to it.
+        let composing = Rc::new(Cell::new(false));
+        let told = composing.clone();
+        view.connect_preedit_changed(move |_, preedit| told.set(!preedit.is_empty()));
         keys.connect_key_pressed(move |_, key, _, modifiers| {
             let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
+            let new_line = modifiers.contains(gdk::ModifierType::SHIFT_MASK)
+                && !modifiers.contains(gdk::ModifierType::CONTROL_MASK);
             match weak.upgrade() {
-                Some(this) if enter && modifiers.contains(gdk::ModifierType::CONTROL_MASK) => {
+                Some(this) if enter && !new_line && !composing.get() => {
                     this.send_typed();
                     glib::Propagation::Stop
                 }

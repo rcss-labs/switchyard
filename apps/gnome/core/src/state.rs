@@ -297,6 +297,8 @@ impl AppState {
                 self.agents.insert(session.id.clone(), session);
                 None
             }
+            // The controller lists them again.
+            Event::ConnectorsChanged {} => None,
             Event::SessionRemoved { id } => {
                 self.agents.remove(&id);
                 None
