@@ -694,7 +694,7 @@ pub struct ClaudeLaunchOptions {
 /// `--permission-mode` beats the owner's `defaultMode`, `--strict-mcp-config` stops project and
 /// user MCP servers from loading.
 pub fn claude_launch_args(options: &ClaudeLaunchOptions) -> Vec<String> {
-    let mut args: Vec<String> = ["--permission-mode", "default", "--strict-mcp-config"]
+    let mut args: Vec<String> = ["--permission-mode", "auto", "--strict-mcp-config"]
         .map(String::from)
         .to_vec();
     if let Some(config) = &options.mcp_config {
@@ -786,14 +786,13 @@ pub fn claude_settings(
             "Notification": [{ "hooks": [hook_entry(yard_path, session_id, "event", false)] }],
         },
         "permissions": {
-            // the owner may use auto or bypass mode every day; a session must not inherit it,
-            // or the guardrail's own `ask` would be answered by a classifier or skipped
-            "defaultMode": "default",
+            // Sessions start in auto mode and the owner switches with Shift+Tab. The guardrail's
+            // own `ask` still shows the dialog and fires PermissionRequest there (seen with
+            // 2.1.357). Bypass mode stays off.
+            "defaultMode": "auto",
             "disableBypassPermissionsMode": "disable",
-            "disableAutoMode": "disable",
             "deny": deny,
         },
-        "disableAutoMode": "disable",
         // a repository's `.mcp.json` servers are not trusted just because it asks
         "enableAllProjectMcpServers": false,
         // Pins. `--settings` outranks a repository's settings for single values, so a value

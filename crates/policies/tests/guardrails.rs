@@ -2824,16 +2824,14 @@ fn claude_launch_closes_owner_defaults_and_project_mcp() {
         &sandbox_paths(SandboxPlatform::MacOs),
         true,
     );
-    assert_eq!(s["permissions"]["defaultMode"], "default");
+    assert_eq!(s["permissions"]["defaultMode"], "auto");
     assert_eq!(s["permissions"]["disableBypassPermissionsMode"], "disable");
-    assert_eq!(s["permissions"]["disableAutoMode"], "disable");
-    assert_eq!(s["disableAutoMode"], "disable");
+    // the owner switches modes with Shift+Tab, so auto mode must not be locked out
+    assert!(s["permissions"].get("disableAutoMode").is_none(), "{s}");
+    assert!(s.get("disableAutoMode").is_none(), "{s}");
     assert_eq!(s["enableAllProjectMcpServers"], false);
     let args = claude_launch_args(&ClaudeLaunchOptions::default());
-    assert_eq!(
-        args,
-        ["--permission-mode", "default", "--strict-mcp-config"]
-    );
+    assert_eq!(args, ["--permission-mode", "auto", "--strict-mcp-config"]);
     let with_mcp = claude_launch_args(&ClaudeLaunchOptions {
         mcp_config: Some(PathBuf::from("/data/s1/mcp.json")),
         ..ClaudeLaunchOptions::default()
@@ -2842,7 +2840,7 @@ fn claude_launch_closes_owner_defaults_and_project_mcp() {
         with_mcp,
         [
             "--permission-mode",
-            "default",
+            "auto",
             "--strict-mcp-config",
             "--mcp-config",
             "/data/s1/mcp.json"
@@ -3346,7 +3344,7 @@ fn claude_settings_pin_every_scalar_a_repository_could_flip() {
     // live: a repository's disableAllHooks:true switched our hook off until this was pinned
     assert_eq!(s["disableAllHooks"], false);
     assert_eq!(s["enableAllProjectMcpServers"], false);
-    assert_eq!(s["permissions"]["defaultMode"], "default");
+    assert_eq!(s["permissions"]["defaultMode"], "auto");
     assert_eq!(s["permissions"]["disableBypassPermissionsMode"], "disable");
     assert_eq!(s["sandbox"]["enabled"], true);
     assert_eq!(s["sandbox"]["failIfUnavailable"], true);

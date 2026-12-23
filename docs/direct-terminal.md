@@ -31,7 +31,7 @@ Interactive mode, in a real pty, hook events logged by a script (the test script
 | 10 | `Stop` carries `last_assistant_message` for both CLIs. | [V] |
 | 11 | Codex `PreToolUse` can only deny or allow, never ask. Codex has `SessionStart`, `SessionEnd`, `Interrupt`, `PermissionRequest`, `Stop`, `UserPromptSubmit`, `Pre/PostToolUse`; no `Notification`, no idle event. | [D] |
 | 12 | Claude has `Interrupt` (2.1.335+), `StopFailure`, `Notification` types `permission_prompt`, `idle_prompt`, `elicitation_dialog`. `PermissionRequest` is **not** fired for the sandbox's own network prompt. Hook timeout default 600 s, settable per hook. | [D] |
-| 13 | Without `--permission-mode`, the installed Claude ran in auto mode even with `--setting-sources ''`. Core already pins the mode at launch; this must stay. | [V] |
+| 13 | Without `--permission-mode`, the installed Claude ran in auto mode even with `--setting-sources ''`. Core pins the mode at launch, to auto (or plan for plan-first), so it does not depend on the owner's settings. In auto mode a `PreToolUse` `ask` still shows the dialog and fires `PermissionRequest` (2.1.357). | [V] |
 
 Not verified, and named where it matters: a held `PreToolUse` hook in Codex (the same mechanism as fact 9, but another event); what Claude does to a running `PermissionRequest` hook when the owner answers on screen first; whether a resume with no prompt makes any model request; hidden terminal widgets in libghostty.
 

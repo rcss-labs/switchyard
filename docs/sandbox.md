@@ -297,11 +297,16 @@ git would run anywhere but the workspace root. A script can still do any of this
 `--settings` outranks a repository's `.claude/settings*.json` for single values and ranks below
 managed settings; lists and objects merge across files (official docs). The generated file pins:
 `disableAllHooks: false` (live: a repository's `true` switched our hook off until pinned),
-`defaultMode`, `disableBypassPermissionsMode`, `disableAutoMode`, `enableAllProjectMcpServers`,
+`defaultMode: auto`, `disableBypassPermissionsMode`, `enableAllProjectMcpServers`,
 `sandbox.enabled/failIfUnavailable/allowUnsandboxedCommands/autoAllowBashIfSandboxed/
 enableWeakerNestedSandbox`, and `statusLine`, `fileSuggestion`, `otelHeadersHelper` set to a no-op
 command (they run a command from any file). When the owner's own user settings have a `statusLine`,
 that value is pinned instead, read at every launch.
+
+Claude sessions start in auto mode, and the owner can switch with Shift+Tab. Live (Claude 2.1.357,
+macOS): in auto mode a PreToolUse `ask` still shows the dialog and fires `PermissionRequest`, so
+Switchyard's approvals keep working. Claude's own questions may be answered by its classifier instead
+of the owner. Plan-first sessions still start in plan mode.
 
 The owner's own status line runs outside the sandbox, as in their terminal, and in the agent's current
 folder. When agents work on untrusted code, it should not run git or programs from the current folder.

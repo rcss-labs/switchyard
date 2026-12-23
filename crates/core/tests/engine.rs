@@ -2119,7 +2119,7 @@ async fn claude_is_launched_with_the_policy_arguments_and_repository_hooks_need_
     assert_eq!(s["uses_lfs"], true);
     rig.agent_ready(&s).await;
     let argv = Rig::file(&s, "argv.log");
-    for arg in ["--permission-mode", "default", "--strict-mcp-config"] {
+    for arg in ["--permission-mode", "auto", "--strict-mcp-config"] {
         assert!(argv.lines().any(|l| l == arg), "{arg} missing: {argv}");
     }
     assert!(!argv.contains("--setting-sources"), "{argv}");
