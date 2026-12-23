@@ -354,6 +354,7 @@ TeachEntry {id, said, conversations, line, state, files?: string[], branch?, pul
 - `project` is the path, as in `projects.list`. `state` of the view: `idle`, `looking`, `failed`. Of an entry: `open`, `adding`, `branch` ("On branch …: merge it"), `pull_request`, `merged`, `already_there`, `refused` (show only under "Show refused"; `undo: true` is "Propose again").
 - `teach.list` looks by itself when the last look is more than a day old; `teach.look` is "Look again". `teach_changed {project, open}` follows every change.
 - `teach.add` makes one commit on the branch `switchyard/agents-know` from the base branch, in a worktree of Core's own; the owner's checkout, index and branch are not touched. With GitHub and an `origin` the branch is pushed and a pull request opened. In a folder that is not a git repository the files are written directly.
+- After -32012 the entry is `branch`: `teach.add` for it again pushes and opens the pull request. A line that is already in the files of the base branch is not proposed.
 - Messages of Claude Code conversations are judged by `claude`, those of Codex by `codex`. Only conversations and repositories on Core's computer; `notes` names what was not looked at.
 - Errors: -32005 the base branch moved, the commit was refused (with the words of the repository's hook) or an add for this project is running; -32012 GitHub not reachable (the commit stays on the local branch); -32602 a line that is empty, longer than 200 characters or more than one line.
 

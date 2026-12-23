@@ -4,6 +4,7 @@
 //! Everything here is synchronous and runs subprocesses with argv only (never a
 //! shell string). Async callers should wrap calls in `spawn_blocking`.
 
+pub mod branch;
 pub mod git;
 pub mod launch;
 pub mod reporting;
