@@ -99,7 +99,10 @@ public:
     Q_INVOKABLE void sendFor(const QString &id, const QString &clicked = {});
 
     std::optional<AgentAsk> ask(const QString &id) const;
-    bool busy(const QString &id) const { return m_busy.contains(id); }
+    Q_INVOKABLE bool busy(const QString &id) const { return m_busy.contains(id); }
+    /// A reply for a question that ended is kept as a draft for the agent's next message, never under another
+    /// question. False when the agent is gone or has ended.
+    bool keepReply(const QString &id, const QString &text);
     /// "ready", "sending", "sent", "failed" or "terminalOnly", and the sentence of the last two.
     QString phase(const QString &id, const QString &key) const;
     QString phaseSentence(const QString &id, const QString &key) const;
@@ -137,6 +140,8 @@ signals:
     void failed(const QString &id, const QString &sentence, bool onScreen);
     /// Core has no hook to hand the answer to: only the terminal can answer this one now.
     void terminalOnly(const QString &id, const QString &sentence);
+    /// An answer ended with nothing to say about it: delivered, or given up without sending.
+    void endedQuietly(const QString &id);
 
 private:
     using Place = QPair<QString, QString>;

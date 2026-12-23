@@ -73,6 +73,7 @@ AppController::AppController(QObject *parent)
         else if (s && m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("questions")) m_questionsPage.report(s->name + ": " + sentence);
         else if (s && !onScreen) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
     });
+    connect(&m_questions, &QuestionsController::endedQuietly, this, [this](const QString &id) { m_fromNotice.remove(id); });
     // The Questions page follows the agents, what is sent for them, and their terminals.
     connect(this, &AppController::countsChanged, &m_questionsPage, &QuestionsPage::refresh);
     connect(&m_questions, &QuestionsController::changed, &m_questionsPage, &QuestionsPage::refresh);
@@ -492,7 +493,8 @@ void AppController::answerYes(const QString &entry)
 
 void AppController::answerFromNotice(const QString &id, const QJsonObject &answer)
 {
-    m_fromNotice.insert(id);
+    // While one is on the way nothing else is sent, and that one's outcome stays its own.
+    if (!m_questions.busy(id)) m_fromNotice.insert(id);
     m_questions.answerAgent(answer, id);
 }
 

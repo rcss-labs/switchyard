@@ -108,7 +108,10 @@ private:
     };
     QHash<QString, AgentNotice> m_notices;
     void openAsked(const QString &sessionId);
-    void answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer);
+    /// `typed` is what a reply field held: kept when its question has ended.
+    void answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer,
+                      const QString &typed = {});
+    void closeNotices();
     void withdrawNotices();
     QPointer<KNotification> m_lastNotification;
     bool m_quitting = false;

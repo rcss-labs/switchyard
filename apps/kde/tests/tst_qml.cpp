@@ -4009,7 +4009,53 @@ private slots:
         emit s.window->noticeReply("s3")->replied("not today");
         QTRY_COMPARE(s.daemon.answers.size(), 2);
         QCOMPARE(s.daemon.answers[1].value("answer").toObject().value("text").toString(), QString("not today"));
+
+        // A reply for a question that ended meanwhile is kept as a draft of the agent, and said.
+        ask(messageQuestion());
+        QPointer<KNotificationReplyAction> late = s.window->noticeReply("s3");
+        s.daemon.ask("s3", commandQuestion("p4", "make test"));
+        QTRY_COMPARE(s.controller.question()->cardOf("s3").value("detail").toString(), QString("make test"));
+        QVERIFY(late);
+        emit late->replied("use the other account");
+        QCOMPARE(s.daemon.answers.size(), 2);
+        QCOMPARE(s.controller.question()->draft("s3", "finished").text, QString("use the other account"));
+        QCOMPARE(s.controller.question()->draft("s3", "p4").text, QString()); // never under another question
+        const QString said = s.window->lastNotification()->text();
+        QVERIFY2(said.contains("That question is already answered.") && said.contains("use the other account"), qPrintable(said));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void quittingTakesTheQuestionNotificationsAway_data()
+    {
+        QTest::addColumn<bool>("sessionEnds");
+        QTest::newRow("Quit") << false;
+        QTest::newRow("the desktop ends the session") << true;
+    }
+    void quittingTakesTheQuestionNotificationsAway()
+    {
+        QFETCH(bool, sessionEnds);
+        QList<KNotification *> closed;
+        Harness s;
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setNotificationSender([](KNotification *) {}, [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        s.daemon.ask("s3", commandQuestion());
+        s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", "Wants to run a command", "s3", "p1");
+        QTRY_COMPARE(s.window->shownNotifications(), 1);
+        KNotification *stays = s.window->lastNotification();
+        QVERIFY(closed.isEmpty());
+        if (sessionEnds) {
+            s.window->setSessionEnding([] { return true; });
+            s.window->close();
+        } else {
+            s.window->requestQuit();
+            QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+            QVERIFY(closed.isEmpty()); // not before it is decided
+            QMetaObject::invokeMethod(s.itemNamed("quitConfirm"), "clicked");
+            QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
+        }
+        QVERIFY(closed.contains(stays));
     }
 
 };
