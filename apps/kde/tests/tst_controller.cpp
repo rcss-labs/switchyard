@@ -69,7 +69,7 @@ private slots:
         Env env;
         QVERIFY(env.connected());
         QCOMPARE(env.controller.agentCount(), 7);
-        QCOMPARE(env.controller.waitingCount(), 2);
+        QCOMPARE(env.controller.waitingCount(), 1); // s1 has only finished its turn
         QCOMPARE(env.controller.inboxUnseen(), 2);
         QCOMPARE(env.controller.hosts()->rowCount(), 2);
         QCOMPARE(env.controller.repos().size(), 1);
@@ -81,8 +81,8 @@ private slots:
         Env env;
         QVERIFY(env.connected());
         QSignalSpy counts(&env.controller, &AppController::countsChanged);
-        env.daemon.setState("s3", SessionState::WaitingOnMe, WaitingReason::Question);
-        QVERIFY(QTest::qWaitFor([&] { return env.controller.waitingCount() == 3; }));
+        env.daemon.setState("s3", SessionState::WaitingOnMe, WaitingReason::Terminal);
+        QVERIFY(QTest::qWaitFor([&] { return env.controller.waitingCount() == 2; }));
         QVERIFY(counts.count() >= 1);
     }
 

@@ -92,7 +92,7 @@ impl Engine {
         {
             return self.store.upsert_source_item(incoming).map(|_| ());
         }
-        self.store.update_source_item(&incoming.id, |item| {
+        self.rewrite(&incoming.id, |item| {
             item.status = incoming.status.clone();
             if !incoming.url.is_empty() {
                 item.url = incoming.url.clone();
@@ -105,6 +105,20 @@ impl Engine {
             }
         })?;
         Ok(())
+    }
+
+    /// Changes a stored item without telling of it: its flags and changes stay as they are.
+    fn rewrite(
+        &self,
+        id: &str,
+        change: impl FnOnce(&mut SourceItem),
+    ) -> Result<SourceItem, StoreError> {
+        let mut item = self
+            .store
+            .get_source_item(id)?
+            .ok_or_else(|| StoreError::NotFound(format!("source_items {id}")))?;
+        change(&mut item);
+        self.store.set_source_item_read(&item)
     }
 
     /// Mentions and saved items of an earlier version, which are no longer in the inbox.
@@ -135,8 +149,7 @@ impl Engine {
             .asked
             .insert(item.id.clone());
         let item = self
-            .store
-            .update_source_item(id, |item| {
+            .rewrite(id, |item| {
                 let mut conversation = held(item);
                 // An item from an earlier version holds its message as text only.
                 if conversation.messages.is_empty() {
@@ -189,7 +202,7 @@ impl Engine {
             let asked = queue.asked.remove(&item.id);
             if !asked && (item.dismissed || item.session_id.is_some()) {
                 // Not by itself; "Summarizing" would stand there for good.
-                let _ = self.store.update_source_item(&item.id, |item| {
+                let _ = self.rewrite(&item.id, |item| {
                     if let Some(detail) = &mut item.detail {
                         detail.digest = None;
                     }
@@ -224,12 +237,10 @@ impl Engine {
         if self.digests.headless.stopping() {
             return true;
         }
-        let stored = self
-            .store
-            .update_source_item(&item.id, |item| match answer {
-                Ok(summary) => ready(item, &conversation, summary),
-                Err(problem) => failed(item, &conversation, problem),
-            });
+        let stored = self.rewrite(&item.id, |item| match answer {
+            Ok(summary) => ready(item, &conversation, summary),
+            Err(problem) => failed(item, &conversation, problem),
+        });
         match stored {
             Ok(_) => self.publish_unseen(),
             Err(e) => {

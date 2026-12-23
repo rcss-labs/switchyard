@@ -37,7 +37,8 @@ ColumnLayout {
             implicitHeight: 12
             workerState: details.worker.state || ""
             kind: details.worker.kind || ""
-            color: workerState === "failed" ? Kirigami.Theme.negativeTextColor : workerState === "waiting" ? Kirigami.Theme.neutralTextColor
+            color: workerState === "failed" ? Kirigami.Theme.negativeTextColor
+                : workerState === "waiting" ? (details.worker.id === "main" && app.selectedAgent.finishedTurn === true ? Brand.teal : Kirigami.Theme.neutralTextColor)
                 : workerState === "running" ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
         }
         ColumnLayout {

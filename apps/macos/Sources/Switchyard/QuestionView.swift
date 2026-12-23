@@ -1,11 +1,12 @@
 import SwiftUI
 import SwitchyardKit
 
-/// The orange bar of a waiting agent: all of it is the button that opens the dropdown under it.
+/// The bar of a waiting agent, orange or, for a finished turn, teal: all of it is the button that opens the dropdown under it.
 struct QuestionBar: View {
     @Environment(AppStore.self) private var store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let ask: AgentAsk
+    let palette: AskPalette
     @State private var hovered = false
 
     var body: some View {
@@ -13,24 +14,24 @@ struct QuestionBar: View {
         let title = store.onScreenAgent.map { store.barTitle(ask, session: $0) } ?? ask.title
         Button { store.toggleQuestion() } label: {
             HStack(spacing: 8) {
-                Image(systemName: "questionmark.bubble.fill").foregroundStyle(Brand.signalOrange)
+                Image(systemName: ask.kind == .finished ? "checkmark.bubble.fill" : "questionmark.bubble.fill").foregroundStyle(palette.accent)
                 Text(verbatim: title).fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
                 Spacer(minLength: 8)
-                if let place = ask.place { Text(verbatim: place).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(Brand.askAccentText).fixedSize() }
+                if let place = ask.place { Text(verbatim: place).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(palette.accentText).fixedSize() }
                 HStack(spacing: 4) {
                     Text(open ? "Hide" : ask.kind == .finished ? "Reply" : "Answer")
                     Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).rotationEffect(.degrees(open ? 180 : 0))
                 }
-                .font(.caption.weight(.semibold)).foregroundStyle(Brand.askAccentText).fixedSize()
+                .font(.caption.weight(.semibold)).foregroundStyle(palette.accentText).fixedSize()
             }
             .font(.callout)
-            .foregroundStyle(Brand.askText)
+            .foregroundStyle(palette.text)
             .padding(.horizontal, 12)
             .frame(height: 30)
             .frame(maxWidth: .infinity)
-            .background(Brand.askFill)
-            .overlay { if hovered, !open { Brand.signalOrange.opacity(0.08) } }
-            .overlay(alignment: .leading) { Rectangle().fill(Brand.signalOrange).frame(width: 3) }
+            .background(palette.fill)
+            .overlay { if hovered, !open { palette.accent.opacity(0.08) } }
+            .overlay(alignment: .leading) { Rectangle().fill(palette.accent).frame(width: 3) }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -75,6 +76,7 @@ private struct QuestionCard: View {
     let session: Session
     let ask: AgentAsk
     let maxHeight: CGFloat
+    private var palette: AskPalette { .of(session) }
     @FocusState private var focus: Spot?
     @State private var contentHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
@@ -119,19 +121,19 @@ private struct QuestionCard: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: max(0, min(contentHeight, maxHeight - footerHeight)))
                 // More below: the answers stay under this line.
-                if contentHeight > maxHeight - footerHeight { Rectangle().fill(Brand.askEdge).frame(height: 1) }
+                if contentHeight > maxHeight - footerHeight { Rectangle().fill(palette.edge).frame(height: 1) }
             }
             footer(controls)
                 .padding(.horizontal, 14).padding(.top, hasContent ? 4 : 10).padding(.bottom, 12)
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
         }
-        .foregroundStyle(Brand.askText)
+        .foregroundStyle(palette.text)
         .background {
-            Rectangle().fill(Brand.askFill)
+            Rectangle().fill(palette.fill)
                 .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
         }
-        .overlay(alignment: .leading) { Rectangle().fill(Brand.signalOrange).frame(width: 3) }
-        .overlay(alignment: .bottom) { Rectangle().fill(Brand.signalOrange).frame(height: 2) }
+        .overlay(alignment: .leading) { Rectangle().fill(palette.accent).frame(width: 3) }
+        .overlay(alignment: .bottom) { Rectangle().fill(palette.accent).frame(height: 2) }
         .background { KeyboardHolder(questions: store.questions, windowBox: windowBox) }
         .contentShape(Rectangle())
         // Not the terminal's text cursor, which its view below would ask for.
@@ -154,15 +156,15 @@ private struct QuestionCard: View {
     @ViewBuilder private func content(_ controls: AnswerControls) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             if let asker = ask.asker {
-                Label("Asked by the \(asker) subagent", systemImage: "person.2").font(.caption.weight(.semibold)).foregroundStyle(Brand.askQuietText)
+                Label("Asked by the \(asker) subagent", systemImage: "person.2").font(.caption.weight(.semibold)).foregroundStyle(palette.quietText)
             }
             if let text = ask.text { plain(text).font(.callout) }
             if let detail = ask.detail {
                 plain(detail).font(.system(.callout, design: .monospaced))
                     .padding(.horizontal, 10).padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Brand.askBox))
-                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Brand.askEdge))
+                    .background(RoundedRectangle(cornerRadius: 6).fill(palette.box))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(palette.edge))
             }
             ForEach(Array(ask.questions.enumerated()), id: \.offset) { index, question in
                 choice(question, at: index, controls: controls).padding(.top, index == 0 ? 0 : 8)
@@ -179,8 +181,8 @@ private struct QuestionCard: View {
         VStack(alignment: .leading, spacing: 6) {
             if !question.header.isEmpty || question.multi {
                 HStack(spacing: 6) {
-                    if !question.header.isEmpty { Text(verbatim: question.header).font(.caption.weight(.bold)).foregroundStyle(Brand.askAccentText) }
-                    if question.multi { Text("Pick any number").font(.caption).foregroundStyle(Brand.askQuietText) }
+                    if !question.header.isEmpty { Text(verbatim: question.header).font(.caption.weight(.bold)).foregroundStyle(palette.accentText) }
+                    if question.multi { Text("Pick any number").font(.caption).foregroundStyle(palette.quietText) }
                 }
             }
             plain(question.question).font(.callout.weight(.semibold))
@@ -194,19 +196,19 @@ private struct QuestionCard: View {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         if !controls.sendsOnPick {
                             Image(systemName: question.multi ? (picked ? "checkmark.square.fill" : "square") : (picked ? "largecircle.fill.circle" : "circle"))
-                                .foregroundStyle(picked ? Brand.askAccentText : Brand.askQuietText)
+                                .foregroundStyle(picked ? palette.accentText : palette.quietText)
                         }
                         VStack(alignment: .leading, spacing: 1) {
                             Text(verbatim: option.label).fontWeight(.semibold)
-                            if !option.description.isEmpty { Text(verbatim: option.description).font(.caption).foregroundStyle(Brand.askQuietText) }
+                            if !option.description.isEmpty { Text(verbatim: option.description).font(.caption).foregroundStyle(palette.quietText) }
                         }
                         Spacer(minLength: 0)
-                        if controls.sendsOnPick { Image(systemName: "arrow.right").font(.caption.weight(.bold)).foregroundStyle(Brand.askAccentText) }
+                        if controls.sendsOnPick { Image(systemName: "arrow.right").font(.caption.weight(.bold)).foregroundStyle(palette.accentText) }
                     }
                     .font(.callout)
                     .multilineTextAlignment(.leading)
                 }
-                .buttonStyle(OptionButtonStyle(picked: picked))
+                .buttonStyle(OptionButtonStyle(picked: picked, palette: palette))
                 .keyboardReachable(.option(index, position), focus: $focus, action: click)
                 .disabled(!controls.choicesEnabled)
                 .accessibilityLabel(option.description.isEmpty ? option.label : "\(option.label), \(option.description)")
@@ -223,10 +225,10 @@ private struct QuestionCard: View {
     @ViewBuilder private func footer(_ controls: AnswerControls) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             switch phase {
-            case .failed(let sentence), .terminalOnly(let sentence): note("exclamationmark.triangle.fill", sentence).foregroundStyle(Brand.askAccentText)
-            case .sending: note("paperplane", "Sending…").foregroundStyle(Brand.askQuietText)
-            case .sent: note("checkmark", "Sent. Waiting for the agent…").foregroundStyle(Brand.askQuietText)
-            case .ready: if let reason = controls.reason { note("macwindow.on.rectangle", reason).foregroundStyle(Brand.askQuietText) }
+            case .failed(let sentence), .terminalOnly(let sentence): note("exclamationmark.triangle.fill", sentence).foregroundStyle(palette.accentText)
+            case .sending: note("paperplane", "Sending…").foregroundStyle(palette.quietText)
+            case .sent: note("checkmark", "Sent. Waiting for the agent…").foregroundStyle(palette.quietText)
+            case .ready: if let reason = controls.reason { note("macwindow.on.rectangle", reason).foregroundStyle(palette.quietText) }
             }
             if let field = controls.field {
                 if !controls.buttons.isEmpty { HStack(spacing: 8) { answers(controls) } }
@@ -268,14 +270,14 @@ private struct QuestionCard: View {
     private var showButton: some View {
         let show = { QuestionActions.showInTerminal(session.id, model: model) }
         return Button(action: show) { Label("Show in terminal", systemImage: "terminal") }
-            .buttonStyle(OutlineButtonStyle())
+            .buttonStyle(OutlineButtonStyle(palette: palette))
             .keyboardReachable(.button("show"), focus: $focus, action: show)
     }
 
     @ViewBuilder private func answerButton(_ title: String, primary: Bool, spot: Spot, action: @escaping () -> Void) -> some View {
         let button = Button(title, action: action)
-        if primary { button.buttonStyle(SignalButtonStyle(compact: true)).keyboardReachable(spot, focus: $focus, action: action) }
-        else { button.buttonStyle(OutlineButtonStyle()).keyboardReachable(spot, focus: $focus, action: action) }
+        if primary { button.buttonStyle(SignalButtonStyle(compact: true, tint: palette.accent)).keyboardReachable(spot, focus: $focus, action: action) }
+        else { button.buttonStyle(OutlineButtonStyle(palette: palette)).keyboardReachable(spot, focus: $focus, action: action) }
     }
 
     /// Return sends, as in the terminal, and Shift-Return makes a new line. Command-Return sends by the Send button.
@@ -296,15 +298,15 @@ private struct QuestionCard: View {
     }
 
     private func field(_ placeholder: String, spot: Spot, enabled: Bool, text: Binding<String>) -> some View {
-        TextField("", text: text, prompt: Text(placeholder).foregroundStyle(Brand.askQuietText), axis: .vertical)
+        TextField("", text: text, prompt: Text(placeholder).foregroundStyle(palette.quietText), axis: .vertical)
             .textFieldStyle(.plain)
             .lineLimit(1...4)
             .font(.callout)
             .focused($focus, equals: spot)
             .onKeyPress(keys: [.return, KeyEquivalent("\u{3}")], phases: [.down, .repeat]) { returned($0, in: text.wrappedValue) }
             .padding(.horizontal, 8).padding(.vertical, 5)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Brand.askBox))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(focus == spot ? Brand.signalOrange : Brand.askEdge, lineWidth: focus == spot ? 2 : 1))
+            .background(RoundedRectangle(cornerRadius: 6).fill(palette.box))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(focus == spot ? palette.accent : palette.edge, lineWidth: focus == spot ? 2 : 1))
             .opacity(enabled ? 1 : 0.5)
             .disabled(!enabled)
     }
@@ -324,27 +326,29 @@ private extension View {
 
 /// Every answer but the main one: a button by its edge, never one that warns.
 struct OutlineButtonStyle: ButtonStyle {
+    let palette: AskPalette
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.callout.weight(.semibold))
-            .foregroundStyle(Brand.askText)
+            .foregroundStyle(palette.text)
             .padding(.horizontal, 9).padding(.vertical, 3)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Brand.askBox.opacity(configuration.isPressed ? 0.6 : 1)))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Brand.askAccentText.opacity(0.55)))
+            .background(RoundedRectangle(cornerRadius: 6).fill(palette.box.opacity(configuration.isPressed ? 0.6 : 1)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(palette.accentText.opacity(0.55)))
             .opacity(isEnabled ? 1 : 0.4)
     }
 }
 
 private struct OptionButtonStyle: ButtonStyle {
     let picked: Bool
+    let palette: AskPalette
     @Environment(\.isEnabled) private var isEnabled
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .padding(.horizontal, 10).padding(.vertical, 6)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Brand.askBox.opacity(configuration.isPressed ? 0.6 : 1)))
-            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(picked ? Brand.signalOrange : Brand.askEdge, lineWidth: picked ? 2 : 1))
+            .background(RoundedRectangle(cornerRadius: 6).fill(palette.box.opacity(configuration.isPressed ? 0.6 : 1)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(picked ? palette.accent : palette.edge, lineWidth: picked ? 2 : 1))
             .contentShape(Rectangle())
             .opacity(isEnabled ? 1 : 0.5)
     }

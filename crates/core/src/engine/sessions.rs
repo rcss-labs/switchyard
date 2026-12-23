@@ -245,8 +245,9 @@ impl Engine {
             })
             .map_err(|e| e.message)?;
 
-        if let Some(item) = &source {
-            let text = brief::render(item, &[]);
+        if let Some(item) = source.clone() {
+            let item = self.item_for_brief(item).await;
+            let text = brief::render(&item, &[]);
             ws.write_file(&state_path(&session, "brief.md"), &text, 0o600)
                 .await
                 .map_err(|e| e.0)?;

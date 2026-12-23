@@ -246,7 +246,7 @@ void MainWindow::stopAgentsForSessionEnd()
 
 void MainWindow::updateTray()
 {
-    const int waiting = m_controller->waitingCount();
+    const int waiting = m_controller->waitingCount(), finished = m_controller->finishedTurnCount();
     const bool connected = m_controller->connectionState() == QLatin1String("connected");
     // The number on the icon in the task manager or dock; 0 takes it away.
     qGuiApp->setBadgeNumber(waiting);
@@ -254,17 +254,19 @@ void MainWindow::updateTray()
     m_tray->setAttentionIconByName(QStringLiteral("com.rcsslabs.switchyard"));
     m_tray->setToolTip(QStringLiteral("com.rcsslabs.switchyard"), QStringLiteral("Switchyard"),
                        !connected ? QStringLiteral("Core not connected")
-                                  : waiting == 0 ? QStringLiteral("No agents waiting on me")
-                                                 : QStringLiteral("%1 agent(s) waiting on me").arg(waiting));
+                                  : waiting > 0 ? QStringLiteral("%1 agent(s) waiting on me").arg(waiting)
+                                  : finished > 0 ? QStringLiteral("%1 agent(s) finished, your turn").arg(finished)
+                                                 : QStringLiteral("No agents waiting on me"));
     rebuildTrayMenu();
 }
 
 void MainWindow::rebuildTrayMenu()
 {
     m_trayMenu->clear();
-    const int waiting = m_controller->waitingCount();
+    const int waiting = m_controller->waitingCount(), finished = m_controller->finishedTurnCount();
     auto *title = m_trayMenu->addAction(QStringLiteral("Waiting on me: %1").arg(waiting));
     title->setEnabled(false);
+    if (finished > 0) m_trayMenu->addAction(QStringLiteral("Finished, your turn: %1").arg(finished))->setEnabled(false);
     const auto update = m_controller->updateInfo();
     if (m_controller->updateBannerVisible() && update.value("canInstall").toBool()) {
         m_trayMenu->addSeparator();

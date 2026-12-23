@@ -206,6 +206,7 @@ public:
     QString thisComputerNote() const;
     QString notMeasuredNote() const;
     int waitingCount() const { return m_agents.waitingCount(); }
+    int finishedTurnCount() const { return m_agents.finishedTurnCount(); }
     int inboxUnseen() const { return m_inbox.unseenCount(); }
     int agentCount() const { return m_agents.rowCount(); }
     QString selectedAgentId() const { return m_selected; }

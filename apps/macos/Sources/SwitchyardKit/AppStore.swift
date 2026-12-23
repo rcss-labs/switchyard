@@ -483,13 +483,21 @@ public final class AppStore {
     // MARK: Derived
 
     public var unseenCount: Int { inbox.filter { !$0.seen && !$0.dismissed }.count }
-    public var waitingCount: Int { sessions.filter { $0.state == .waitingOnMe }.count }
+    /// Agents that really ask something.
+    public var waitingCount: Int { sessions.filter { $0.state == .waitingOnMe && !$0.isFinishedTurn }.count }
+
+    /// Every agent waiting for the owner, the finished ones below those that ask.
+    public var waitingSessions: [Session] { askingFirst(sessions.filter { $0.state == .waitingOnMe }) }
+    private func askingFirst(_ list: [Session]) -> [Session] {
+        list.filter { !$0.isFinishedTurn } + list.filter(\.isFinishedTurn)
+    }
 
     public func session(_ id: String) -> Session? { sessions.first { $0.id == id } }
     public func sourceItem(_ id: String?) -> SourceItem? { id.flatMap { id in inbox.first { $0.id == id } } }
 
     public func agents(in group: AgentGroup) -> [Session] {
-        sessions.filter { AgentGroup($0.state) == group && matchesSearch($0) }
+        let found = sessions.filter { AgentGroup($0.state) == group && matchesSearch($0) }
+        return group == .waitingOnMe ? askingFirst(found) : found
     }
 
     public func matchesSearch(_ s: Session) -> Bool {

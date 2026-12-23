@@ -7,8 +7,8 @@ use switchyard_intake::check::{poll_failure, PollFailure};
 use switchyard_intake::github::GithubSource;
 use switchyard_intake::jira::JiraSource;
 use switchyard_intake::slack::SlackSource;
-use switchyard_intake::{Source, Token};
-use switchyard_proto::{SourceItem, SourceKind};
+use switchyard_intake::{IntakeError, Source, Token};
+use switchyard_proto::{ItemDetail, SourceItem, SourceKind};
 use switchyard_secrets::Secret;
 
 pub(super) async fn poll_loop(engine: Arc<Engine>) {
@@ -28,6 +28,44 @@ pub(super) fn kind_name(kind: SourceKind) -> &'static str {
         SourceKind::Github => "github",
         SourceKind::Slack => "slack",
     }
+}
+
+/// Of Slack, only what the owner marked is listed, and whatever a session works on.
+fn listed(item: &SourceItem) -> bool {
+    item.source != SourceKind::Slack || item.session_id.is_some() || item.status == "reacted"
+}
+
+/// How long `inbox.open` waits for the source.
+const OPEN_LIMIT: Duration = Duration::from_secs(15);
+/// How long an agent's start waits for an item that was not read yet.
+const BRIEF_LIMIT: Duration = Duration::from_secs(10);
+
+/// What the list shows of an item: its type, chips and summary state.
+fn slim(detail: ItemDetail) -> ItemDetail {
+    ItemDetail {
+        type_label: detail.type_label,
+        chips: detail.chips,
+        digest: detail.digest,
+        ..Default::default()
+    }
+}
+
+/// Why a source could not be asked, in words that do not hold the token.
+fn failure_words(name: &str, error: &IntakeError, token: &Secret) -> (PollFailure, String) {
+    let service = service_name(name);
+    // A service's own words could repeat what it was sent.
+    let safe = |words: &str| words.replace(token.expose(), "[token]");
+    let failure = match poll_failure(service, error) {
+        PollFailure::Query(reason) => PollFailure::Query(safe(&reason)),
+        other => other,
+    };
+    let words = match &failure {
+        PollFailure::Refused => no_longer_accepted(name),
+        PollFailure::Unreachable(words) => words.clone(),
+        PollFailure::Query(reason) => format!("{service}: {reason}"),
+        PollFailure::Other => format!("{service}: {error}"),
+    };
+    (failure, safe(&words))
 }
 
 impl Engine {
@@ -83,9 +121,70 @@ impl Engine {
 
     pub(crate) fn inbox_list(&self, include_dismissed: bool) -> ApiResult {
         let mut items = self.store.list_source_items().map_err(store_err)?;
-        items.retain(|i| include_dismissed || !i.dismissed);
+        items.retain(|i| (include_dismissed || !i.dismissed) && listed(i));
         items.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        for item in &mut items {
+            item.detail = item.detail.take().map(slim);
+        }
         to_value(&items)
+    }
+
+    /// Marks the item seen and reads it whole. When its source does not answer, the answer is
+    /// the stored item with `detail_error` next to it.
+    pub(crate) async fn inbox_open(&self, id: &str) -> ApiResult {
+        let mut item = self
+            .store
+            .get_source_item(id)
+            .map_err(store_err)?
+            .ok_or_else(|| not_found("inbox item"))?;
+        // Only a change is told: an app may open an item again on every event.
+        if !item.seen || !item.changes.is_empty() {
+            item = self
+                .store
+                .set_source_item_flags(id, Some(true), None)
+                .map_err(store_err)?;
+            self.publish_unseen();
+        }
+        // A Slack item is made by its summary, not on opening.
+        if item.source == SourceKind::Slack {
+            return to_value(&item);
+        }
+        match self.read_whole(&item, OPEN_LIMIT).await {
+            Ok(read) => to_value(&read),
+            Err(words) => {
+                let mut answer = to_value(&item)?;
+                answer["detail_error"] = words.into();
+                Ok(answer)
+            }
+        }
+    }
+
+    /// Reads an item at its source and stores what was read.
+    async fn read_whole(&self, item: &SourceItem, limit: Duration) -> Result<SourceItem, String> {
+        let name = kind_name(item.source);
+        let read = async {
+            let (source, token) = self.source_for(item.source).await?;
+            source
+                .detail(item)
+                .await
+                .map_err(|e| failure_words(name, &e, &token).1)
+        };
+        let read = tokio::time::timeout(limit, read)
+            .await
+            .map_err(|_| format!("{} did not answer in time", service_name(name)))??;
+        self.store
+            .set_source_item_read(&read)
+            .map_err(|e| e.to_string())
+    }
+
+    /// The item for an agent's brief: read first when it was not read since its last change.
+    pub(crate) async fn item_for_brief(&self, item: SourceItem) -> SourceItem {
+        let read_at = item.detail.as_ref().and_then(|d| d.fetched_at);
+        if item.source == SourceKind::Slack || read_at.is_some_and(|at| at >= item.updated_at) {
+            return item;
+        }
+        // Without an answer the agent starts with what is there.
+        self.read_whole(&item, BRIEF_LIMIT).await.unwrap_or(item)
     }
 
     pub(crate) fn inbox_flags(
@@ -113,7 +212,7 @@ impl Engine {
             .store
             .list_source_items()
             .map(|items| {
-                let unseen = |i: &&SourceItem| !i.seen && !i.dismissed;
+                let unseen = |i: &&SourceItem| !i.seen && !i.dismissed && listed(i);
                 items.iter().filter(unseen).count() as u32
             })
             .unwrap_or(0);
@@ -151,25 +250,11 @@ impl Engine {
                     None
                 }
                 Err(e) => {
-                    let service = service_name(name);
-                    let failure = poll_failure(service, &e);
-                    let words = match &failure {
-                        PollFailure::Refused => no_longer_accepted(name),
-                        PollFailure::Unreachable(words) => words.clone(),
-                        PollFailure::Query(reason) => format!("{service}: {reason}"),
-                        PollFailure::Other => format!("{service}: {e}"),
-                    };
-                    // A service's own words could repeat what it was sent.
-                    errors.push(words.replace(token.expose(), "[token]"));
+                    let (failure, words) = failure_words(name, &e, &token);
+                    errors.push(words);
                     Some(failure)
                 }
             };
-            let failure = failure.map(|failure| match failure {
-                PollFailure::Query(reason) => {
-                    PollFailure::Query(reason.replace(token.expose(), "[token]"))
-                }
-                other => other,
-            });
             self.source_polled(kind, generation, &token, failure.as_ref())
                 .await;
         }

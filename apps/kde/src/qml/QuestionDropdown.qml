@@ -12,7 +12,9 @@ FocusScope {
     readonly property bool shown: app.question.open
     readonly property var card: app.question.card
     readonly property var controls: app.question.controls
-    readonly property var colors: Brand.ask(Kirigami.Theme.backgroundColor.hslLightness < 0.5)
+    readonly property bool finished: card.kind === "finished"
+    readonly property color mark: Brand.askMark(finished)
+    readonly property var colors: Brand.ask(Kirigami.Theme.backgroundColor.hslLightness < 0.5, finished)
     readonly property real gap: Kirigami.Units.largeSpacing
     readonly property real covered: shown ? Math.ceil(height) : 0
 
@@ -67,8 +69,8 @@ FocusScope {
     Connections { target: app.question; function onChanged() { drop.syncDraft() } }
 
     Rectangle { anchors.fill: parent; color: drop.colors.fill }
-    Rectangle { anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Kirigami.Units.smallSpacing; color: Brand.signalOrange }
-    Rectangle { id: bottomLine; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 2; color: Brand.signalOrange }
+    Rectangle { objectName: "dropEdge"; anchors { left: parent.left; top: parent.top; bottom: parent.bottom } width: Kirigami.Units.smallSpacing; color: drop.mark }
+    Rectangle { id: bottomLine; objectName: "dropBottom"; anchors { left: parent.left; right: parent.right; bottom: parent.bottom } height: 2; color: drop.mark }
     // Clicks and the wheel stop here and never reach the terminal area underneath.
     MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons; onPressed: drop.forceActiveFocus(); onWheel: (wheel) => wheel.accepted = true }
 
@@ -368,6 +370,7 @@ FocusScope {
         id: primarySend
         PrimaryButton {
             objectName: "answerSend"
+            fill: drop.mark
             text: "Send"
             enabled: !!drop.controls.sendEnabled
             property string clicked

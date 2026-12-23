@@ -24,7 +24,15 @@ pub enum AskKind {
     Terminal,
 }
 
-/// What the orange bar says about a waiting agent, and what its dropdown shows.
+/// The turn ended and nothing was asked ("Finished, your turn"). Such an agent is listed with those
+/// that wait, but is not counted and is shown in teal, not orange.
+pub fn finished_turn(session: &Session) -> bool {
+    session.state == SessionState::WaitingOnMe
+        && session.waiting_reason == Some(WaitingReason::Question)
+        && session.question.is_none()
+}
+
+/// What the bar says about a waiting agent, and what its dropdown shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AgentAsk {
     /// New for every question; "finished" and "terminal" when Core has no question.
@@ -64,19 +72,19 @@ impl AgentAsk {
             asker: None,
             place: None,
         };
+        if finished_turn(session) {
+            return Some(AgentAsk {
+                text: session.last_message.as_deref().and_then(non_empty),
+                ..ask("finished", AskKind::Finished)
+            });
+        }
         let Some(q) = &session.question else {
-            return Some(match session.waiting_reason {
-                Some(WaitingReason::Question) => AgentAsk {
-                    text: session.last_message.as_deref().and_then(non_empty),
-                    ..ask("finished", AskKind::Finished)
-                },
-                _ => AgentAsk {
-                    text: Some(format!(
-                        "{} is asking something that Switchyard has no text for. Answer it in the terminal.",
-                        agent_kind_label(session.agent)
-                    )),
-                    ..ask("terminal", AskKind::Terminal)
-                },
+            return Some(AgentAsk {
+                text: Some(format!(
+                    "{} is asking something that Switchyard has no text for. Answer it in the terminal.",
+                    agent_kind_label(session.agent)
+                )),
+                ..ask("terminal", AskKind::Terminal)
             });
         };
         let kind = match q.kind {

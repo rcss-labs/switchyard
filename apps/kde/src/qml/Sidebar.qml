@@ -85,11 +85,13 @@ Rectangle {
                     onTapped: groupMenu.popup()
                 }
                 QQC2.Label {
+                    objectName: "group_" + section
                     textFormat: Text.PlainText
                     Layout.leftMargin: Kirigami.Units.smallSpacing
                     text: section + " (" + (app.groupCounts[section] || 0) + ")"
                     font: { const f = Kirigami.Theme.smallFont; f.bold = true; return f }
-                    color: section === "Waiting on me" ? (Kirigami.Theme.backgroundColor.hslLightness < 0.5 ? Brand.signalOrange : Brand.orangeText)
+                    readonly property bool dark: Kirigami.Theme.backgroundColor.hslLightness < 0.5
+                    color: section === "Waiting on me" ? (app.waitingCount === 0 ? Brand.tealInk(dark) : dark ? Brand.signalOrange : Brand.orangeText)
                          : section === "Failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                 }
             }
@@ -114,6 +116,7 @@ Rectangle {
                 required property string state
                 required property string stateLabel
                 required property string waitingWords
+                required property bool finishedTurn
                 width: ListView.view.width
                 highlighted: app.selectedAgentId === agentId
                 onClicked: { forceActiveFocus(); sidebar.agentRequested(agentId) }
@@ -136,10 +139,11 @@ Rectangle {
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.smallSpacing
                     Rectangle {
+                        objectName: "dot_" + row.agentId
                         implicitWidth: Kirigami.Units.gridUnit * 0.6
                         implicitHeight: implicitWidth
                         radius: width / 2
-                        color: row.state === "waiting_on_me" ? Brand.signalOrange
+                        color: row.state === "waiting_on_me" ? Brand.askMark(row.finishedTurn)
                              : row.state === "failed" ? Kirigami.Theme.negativeTextColor
                              : row.state === "running" || row.state === "preparing" ? Kirigami.Theme.positiveTextColor
                              : row.state === "review" ? Brand.infoBlue : Kirigami.Theme.disabledTextColor

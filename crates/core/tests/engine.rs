@@ -2012,7 +2012,7 @@ async fn a_setting_the_client_does_not_send_keeps_its_stored_value() {
     assert_ne!(s["remote_control"], true, "{s}");
 }
 
-// ---------- the inbox and the Slack settings ----------
+// ---------- the inbox ----------
 
 fn inbox_item(
     id: &str,
@@ -2062,12 +2062,6 @@ impl Rig {
         ids
     }
 
-    async fn save_settings(&mut self, change: Value) -> Value {
-        self.client
-            .call(801, "settings.save", json!({"settings": change}))
-            .await
-    }
-
     async fn watcher(&self) -> Client {
         let mut watcher = Client::connect(&self.cfg.socket_path).await;
         watcher.call(1, "events.subscribe", Value::Null).await;
@@ -2079,12 +2073,11 @@ impl Rig {
 #[tokio::test]
 async fn settings_that_are_gone_are_accepted_and_ignored() {
     let mut rig = rig().await;
-    let saved = rig
-        .save_settings(json!({"slack_mentions": false, "slack_mention_days": 900,
-                              "poll_interval_seconds": 60}))
-        .await;
-    assert_eq!(saved["result"]["poll_interval_seconds"], 60, "{saved}");
-    assert!(saved["result"].get("slack_mentions").is_none(), "{saved}");
+    let change = json!({"settings": {"slack_mentions": false, "slack_mention_days": 900,
+                                     "poll_interval_seconds": 60}});
+    let saved = rig.ok(1, "settings.save", change).await;
+    assert_eq!(saved["poll_interval_seconds"], 60, "{saved}");
+    assert!(saved.get("slack_mentions").is_none(), "{saved}");
 }
 
 #[tokio::test]

@@ -40,6 +40,8 @@ status) and a focus pane. The agent page is: one header row, at most one banner 
 credentials, question, waiting, failed, preparing, review), then the terminal with a thin strip of icons on its right.
 Brief, Diff, Rules and Info open in a panel over the terminal (`AgentPanel.qml`, listed in `AgentPage.qml`); the branch
 or folder and the source are at the top of Info.
+A turn that ended with nothing asked ("Finished, your turn") is listed below the agents that ask, is teal where
+they are orange, and is not counted on the task bar or tray icon.
 Failed agents are grouped under Running so they stay visible. Primary buttons are Signal Orange with Carbon
 Black text (`PrimaryButton.qml`); orange is never used with white text.
 

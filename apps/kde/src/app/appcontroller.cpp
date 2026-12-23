@@ -562,6 +562,7 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["group"] = stateGroup(s.state);
     m["waitingReason"] = s.waitingReason ? toWire(*s.waitingReason) : QString();
     m["waitingShortWords"] = s.state == SessionState::WaitingOnMe ? waitingShortWords(s) : QString();
+    m["finishedTurn"] = isFinishedTurn(s);
     m["terminal"] = toWire(s.terminal);
     m["interruptedWhileWorking"] = s.interruption && s.interruption->wasWorking;
     m["lastMessage"] = s.lastMessage;

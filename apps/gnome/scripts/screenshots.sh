@@ -91,6 +91,10 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=7 shot question-undelivered "$scheme" "agent:q-failed::answer" --questions
     shot question-bar "$scheme" "agent:q-command" --questions
     shot question-old-core "$scheme" "agent:q-command" --questions --no-answers
+    # A finished turn: teal, not orange. In the sample one agent is finished and one asks.
+    shot finished-bar "$scheme" "agent:q-finished" --questions
+    shot finished-sidebar "$scheme" "agent:ag-flaky"
+    shot finished-diagram "$scheme" "agent:q-finished:workers" --questions
     shot agent-failed "$scheme" "agent:ag-failed"
     shot agent-failed-program "$scheme" "agent:ag-failed" --no-claude --program-failure
     shot agent-scratch "$scheme" "agent:ag-scratch"

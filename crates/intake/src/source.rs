@@ -10,6 +10,11 @@ pub trait Source: Send + Sync {
     fn kind(&self) -> SourceKind;
     /// Fetches the current items, following pagination.
     async fn poll(&self) -> Result<Vec<SourceItem>, IntakeError>;
+    /// Reads the item whole: the same item, up to date, with its `detail`. A source that has
+    /// nothing more than what its poll fetched answers the item as it is.
+    async fn detail(&self, item: &SourceItem) -> Result<SourceItem, IntakeError> {
+        Ok(item.clone())
+    }
     /// Posts a comment on the item as the token's owner.
     async fn comment(&self, item: &SourceItem, body: &str) -> Result<(), IntakeError>;
 }
@@ -43,6 +48,14 @@ pub(crate) fn ensure_kind(item: &SourceItem, expected: SourceKind) -> Result<(),
             item.id, expected
         )))
     }
+}
+
+/// "9 May 2024" of a date or a timestamp; empty when there is none.
+pub(crate) fn day(value: &serde_json::Value) -> String {
+    let date = value.as_str().and_then(|text| text.get(..10));
+    date.and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        .map(|d| d.format("%-d %b %Y").to_string())
+        .unwrap_or_default()
 }
 
 pub(crate) fn truncate_title(text: &str, max_chars: usize) -> String {

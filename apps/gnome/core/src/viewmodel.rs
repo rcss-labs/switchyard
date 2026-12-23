@@ -2,6 +2,7 @@
 //! The UI says "agent", never "session" (design 0); every user-facing string lives here or in the views.
 
 use crate::api_types::Credential;
+use crate::questions::finished_turn;
 use crate::state::{AppState, Programs};
 use chrono::{DateTime, Utc};
 use switchyard_proto::*;
@@ -217,7 +218,8 @@ pub fn sidebar_groups<'a>(state: &'a AppState, search: &str) -> Vec<(Group, Vec<
                 .values()
                 .filter(|s| group_of(s.state) == group && matches_search(s, search))
                 .collect();
-            agents.sort_by(|a, b| b.created_at.cmp(&a.created_at));
+            // Newest first; finished turns below those that ask.
+            agents.sort_by_key(|s| (finished_turn(s), std::cmp::Reverse(s.created_at)));
             (!agents.is_empty()).then_some((group, agents))
         })
         .collect()
@@ -736,6 +738,34 @@ mod tests {
         assert_eq!(order, sorted);
         assert!(groups.iter().all(|(_, agents)| !agents.is_empty()));
         assert_eq!(groups[0].0, Group::WaitingOnMe);
+    }
+
+    #[test]
+    fn finished_turns_stay_listed_below_those_that_ask() {
+        let template = sample_data().sessions.remove(0);
+        let session = |id: &str, reason, age| Session {
+            id: id.into(),
+            state: SessionState::WaitingOnMe,
+            waiting_reason: Some(reason),
+            question: None,
+            created_at: Utc::now() - Duration::minutes(age),
+            ..template.clone()
+        };
+        let mut state = AppState::default();
+        // The finished ones are the newest.
+        state.set_agents(vec![
+            session("done-new", WaitingReason::Question, 1),
+            session("asks-old", WaitingReason::Terminal, 30),
+            session("done-old", WaitingReason::Question, 20),
+            session("asks-new", WaitingReason::Interrupted, 10),
+        ]);
+        let ids: Vec<&str> = sidebar_groups(&state, "")[0]
+            .1
+            .iter()
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(ids, ["asks-new", "asks-old", "done-new", "done-old"]);
+        assert_eq!(group_count(&state, Group::WaitingOnMe), 4);
     }
 
     #[test]

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import SwitchyardKit
 import Testing
 @testable import Switchyard
 
@@ -21,12 +22,31 @@ import Testing
 
     @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
     func textOnTheDropdownHasEnoughContrast(appearance: NSAppearance.Name) {
-        for text in [Brand.askText, Brand.askQuietText, Brand.askAccentText] {
-            for fill in [Brand.askFill, Brand.askBox] {
-                #expect(contrast(text, fill, appearance) >= 4.5, "\(appearance.rawValue)")
+        for palette in [AskPalette.asking, .finished] {
+            for text in [palette.text, palette.quietText, palette.accentText] {
+                for fill in [palette.fill, palette.box] {
+                    #expect(contrast(text, fill, appearance) >= 4.5, "\(appearance.rawValue)")
+                }
             }
+            #expect(contrast(Brand.carbonBlack, palette.accent, appearance) >= 4.5, "the main answer")
+            #expect(contrast(palette.fill, palette.box, appearance) > 1.04, "a box stands out")
         }
-        #expect(contrast(Brand.carbonBlack, Brand.signalOrange, appearance) >= 4.5, "the main answer")
-        #expect(contrast(Brand.askFill, Brand.askBox, appearance) > 1.04, "a box stands out")
+    }
+
+    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
+    func aFinishedTurnIsTealAndAQuestionOrange(appearance: NSAppearance.Name) {
+        func isTeal(_ color: Color) -> Bool {
+            var teal = false
+            NSAppearance(named: appearance)!.performAsCurrentDrawingAppearance {
+                let rgb = NSColor(color).usingColorSpace(.sRGB)!
+                teal = rgb.greenComponent > rgb.redComponent && rgb.blueComponent > rgb.redComponent
+            }
+            return teal
+        }
+        var session = Session(id: "s", name: "n", agent: .claude, state: .waitingOnMe, waitingReason: .question)
+        let finished = AskPalette.of(session)
+        for color in [finished.accent, finished.fill, finished.accentText, finished.edge] { #expect(isTeal(color)) }
+        session.question = Question(id: "q", kind: .message, title: "Sure?", text: "Sure?")
+        #expect(!isTeal(AskPalette.of(session).accent))
     }
 }
