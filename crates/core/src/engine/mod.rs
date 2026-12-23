@@ -534,7 +534,7 @@ impl Api for Engine {
             Call::PullsSetUrl(p) => self.pulls_set_url(p).await,
             Call::PullsLog(p) => self.pulls_log(p).await,
             Call::PullsSend(p) => self.pulls_send(p).await,
-            Call::PullsReady(p) => self.pulls_ready(&p.id).await,
+            Call::PullsReady(p) => self.pulls_ready(p).await,
             Call::PullsMerge(p) => self.pulls_merge(p).await,
             Call::SearchQuery(p) => self.search_query(p).await,
             Call::SearchConversation(p) => self.search_conversation(p).await,

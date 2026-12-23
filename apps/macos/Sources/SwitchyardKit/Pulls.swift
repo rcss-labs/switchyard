@@ -123,7 +123,8 @@ extension AppStore {
     /// While its panel is shown: at once, then every `interval`, until the task is cancelled.
     public func watchPull(_ id: String, visible: @MainActor () -> Bool = { true }) async {
         while !Task.isCancelled {
-            if visible() {
+            // A panel that is closing may already be given the next agent: that one is not looked at.
+            if panel == .pull, onScreenAgent == id, visible() {
                 await loadPull(id)
                 // Looked at.
                 withdrawPullNotices(id, all: true)
@@ -157,6 +158,14 @@ extension AppStore {
         }
         if done, url == nil, panel == .pull, onScreenAgent == id { closePanel() }
         return done
+    }
+
+    /// Follows the address and shows it, unless the owner has gone elsewhere while Core answered.
+    public func followPull(_ id: String, _ url: String) async -> Bool {
+        guard await setPullURL(id, url) else { return false }
+        if onScreenAgent == id { open(agent: id, panel: .pull) }
+        else if let session = session(id) { showToast("\(title(for: session)) now follows the pull request.", isError: false) }
+        return true
     }
 
     public func toggleLog(_ id: String, check: String) async {
@@ -194,9 +203,9 @@ extension AppStore {
         }
     }
 
-    public func readyPull(_ id: String) async {
+    public func readyPull(_ id: String, url: String? = nil) async {
         await request(id) {
-            pulls.take(try await client.readyPull(id))
+            pulls.take(try await client.readyPull(id, url: url))
             withdrawPullNotices(id)
         }
     }

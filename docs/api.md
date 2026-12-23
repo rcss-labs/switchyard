@@ -103,7 +103,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `pulls.set_url` | `{id, url?}` (null or empty: forget) | `PullView`; -32602 if not the address of a GitHub pull request |
 | `pulls.log` | `{id, check_id}` | `CheckLog`; -32001 for an unknown check, -32602 for one without a log, -32011 if the token may not read it |
 | `pulls.send` | `{id, checks?: string[], threads?: string[], all?: bool}` | `PullSend`; -32005 while the agent asks something |
-| `pulls.ready` | `{id}` | `PullView`; -32005 if it is not a draft or the request is already on its way |
+| `pulls.ready` | `{id, url?}` (`url`: of the pull request that was shown) | `PullView`; -32005 if the pull request is another now than `url`, it is not a draft, or the request is already on its way |
 | `pulls.merge` | `{id, method, head_sha}` | `PullView`; -32005 if the commit is another now, it cannot be merged, or the request was already sent |
 | `search.query` | `{words, project?, agent?, host?, since?, until?, in_output?, offset?, limit?}` | `SearchResults` (see "Search old work") |
 | `search.conversation` | `{key, words?, in_output?, around?, from?, count?}` | `ConversationView`; -32001 for an unknown key |
@@ -266,7 +266,7 @@ PullSend    {text, type: Step[], continued}
 - There is no `pull_request_merged` notice for a merge made with `pulls.merge`.
 - `pulls.log` gives the lines around the error of the failed step, at most 200.
 - `pulls.send` writes the message for the agent: what failed, file, line, the part of the log. Type `type` into the agent's terminal as for `sessions.answer`. An agent that had ended is continued with the message instead: `type` is then empty and `continued` true.
-- `pulls.ready` and `pulls.merge` are sent to GitHub once. When no answer arrives, `problem` says so; look at the pull request before trying again. Confirm a merge with what is merged into what (`branch`, `base_branch`, `repo`), and send back the `head_sha` shown. After `merged`, offer "Finish agent".
+- `pulls.ready` and `pulls.merge` are sent to GitHub once. When no answer arrives, `problem` says so; look at the pull request before trying again. Confirm a merge with what is merged into what (`branch`, `base_branch`, `repo`), and send back the `head_sha` shown; send the `url` shown with `pulls.ready`. After `merged`, offer "Finish agent".
 
 ## Search old work
 

@@ -14,7 +14,7 @@ use switchyard_proto::{
     StopAll,
 };
 use switchyard_proto::{InboxAct, InboxPeople, SaveTemplate};
-use switchyard_proto::{PullsGet, PullsLog, PullsMerge, PullsSend, PullsSetUrl};
+use switchyard_proto::{PullsGet, PullsLog, PullsMerge, PullsReady, PullsSend, PullsSetUrl};
 use switchyard_proto::{SearchContinue, SearchConversation, SearchQuery};
 use switchyard_secrets::Secret;
 
@@ -415,7 +415,7 @@ calls! {
         PullsSetUrl(PullsSetUrl) = "pulls.set_url",
         PullsLog(PullsLog) = "pulls.log",
         PullsSend(PullsSend) = "pulls.send",
-        PullsReady(IdParams) = "pulls.ready",
+        PullsReady(PullsReady) = "pulls.ready",
         PullsMerge(PullsMerge) = "pulls.merge",
         SearchQuery(SearchQuery) = "search.query",
         SearchConversation(SearchConversation) = "search.conversation",
