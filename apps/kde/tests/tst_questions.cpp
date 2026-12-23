@@ -1236,6 +1236,10 @@ private slots:
         for (const auto &l : page.lines()) about << l.toMap().value("title").toString();
         QVERIFY2(about.contains("Which database?"), qPrintable(about.join(" | ")));
 
+        // The open card shows the command itself, so its heading does not repeat it.
+        page.openLine("s1");
+        QCOMPARE(page.current().value("title").toString(), QString("Wants to run a command"));
+
         // Claude's hook takes a yes without the terminal here; a typed text does not go.
         t.terminals.here.remove("s1");
         page.openLine("s1");

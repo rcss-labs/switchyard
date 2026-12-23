@@ -86,6 +86,7 @@ void QuestionsPage::refresh()
     if (current) {
         card = m_answers.cardOf(current->id);
         header = lineOf(*current);
+        header.insert("title", waitingWords(*current)); // the card shows the command itself
         header.insert("key", card.value("key"));
     }
     const bool moved = header != m_current || card != m_card;
