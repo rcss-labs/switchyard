@@ -138,6 +138,7 @@ struct Session {
     QDateTime lastEventAt;
     std::optional<Question> question;  // what the agent asks; none from a Core that does not say
     QStringList otherAgents;          // other running agents that already had this agent's folder; information only
+    bool pinned = false;              // pinned by the owner (sessions.pin)
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -382,6 +383,9 @@ struct UpdateStatus {
 // ---- rpc.rs ----------------------------------------------------------------------------------------
 
 namespace method {
+inline constexpr auto SessionsPin = "sessions.pin";
+inline constexpr auto ProjectsList = "projects.list";
+inline constexpr auto ProjectsSetColor = "projects.set_color";
 inline constexpr auto ExtensionsList = "extensions.list";
 inline constexpr auto ExtensionsSetEnabled = "extensions.set_enabled";
 inline constexpr auto ExtensionsInstall = "extensions.install";
@@ -460,7 +464,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged
@@ -469,6 +473,7 @@ struct Event {
     NoticeKind noticeKind = NoticeKind::AgentFinished;
     QString title, body, sessionId; // Notice
     QString connector;              // a connector_refused notice; an older Core sends none
+    QString questionId;             // a waiting_on_you notice while a question is open
     UpdateStatus update; // UpdateChanged
     static std::optional<Event> fromJson(const QJsonObject &o);
 };

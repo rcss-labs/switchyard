@@ -21,6 +21,12 @@ Item {
     onUnseenOnlyChanged: applyFilters()
     onShowDismissedChanged: applyFilters()
 
+    /// Chooses an item from elsewhere; a filter that hides it goes.
+    function reveal(id) {
+        if (!listHas(id)) { sourceFilter = ""; unseenOnly = false; applyFilters() }
+        list.choose(id)
+        app.reader.open(id)
+    }
     function refreshChosen() { app.reader.show(list.chosenId); dismissible = shownUndismissed() }
     onVisibleChanged: app.reader.setOnScreen(visible)
     /// The items on screen that "Dismiss all" would dismiss.

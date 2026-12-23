@@ -11,6 +11,9 @@ add_library(switchyard_client STATIC
     models/insightcontrollers.cpp models/insightcontrollers.h
     models/suggest.cpp models/suggest.h
     models/question.cpp models/question.h models/questionscontroller.cpp models/questionscontroller.h
+    models/questionspage.cpp models/questionspage.h
+    models/jump.cpp models/jump.h
+    models/noticeplan.cpp models/noticeplan.h
     models/markdownblocks.cpp models/markdownblocks.h models/inboxreader.cpp models/inboxreader.h
     models/connectors.cpp models/connectors.h models/connectorscontroller.cpp models/connectorscontroller.h
     models/workerslayout.cpp models/workerslayout.h models/workerscontroller.cpp models/workerscontroller.h
@@ -72,9 +75,13 @@ qt_add_qml_module(switchyard_ui
         qml/AgentPanelStrip.qml
         qml/AgentSheet.qml
         qml/AgentsPane.qml
+        qml/AskBody.qml
+        qml/QuestionsPage.qml
+        qml/FinishedTurn.qml
         qml/Brand.qml
         qml/BriefTab.qml
         qml/Chip.qml
+        qml/ColourMenu.qml
         qml/ConnectorCard.qml
         qml/ConnectorForm.qml
         qml/FormField.qml
@@ -91,6 +98,7 @@ qt_add_qml_module(switchyard_ui
         qml/GraduateDialog.qml
         qml/HostsPane.qml
         qml/InboxRow.qml
+        qml/JumpField.qml
         qml/InboxBlock.qml
         qml/ToneChip.qml
         qml/InboxDetail.qml

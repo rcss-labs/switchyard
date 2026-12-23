@@ -1,7 +1,9 @@
 #include "mainwindow.h"
 
 #include <KNotification>
-#include <KNotification>
+#include <KNotificationReplyAction>
+#include "models/noticeplan.h"
+#include "models/question.h"
 #include "terminalslot.h"
 #include <QAction>
 #include <QCloseEvent>
@@ -9,6 +11,8 @@
 #include <QMouseEvent>
 #include <QEventLoop>
 #include <QGuiApplication>
+#include <QKeyEvent>
+#include <utility>
 #include <QMenu>
 #include <QQmlContext>
 #include <QQuickItem>
@@ -70,8 +74,20 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     connect(controller, &AppController::countsChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::connectionStateChanged, this, &MainWindow::updateTray);
     connect(controller, &AppController::notify, this, &MainWindow::showNotification);
+    connect(controller, &AppController::countsChanged, this, &MainWindow::withdrawNotices);
+    connect(controller, &AppController::agentRemoved, this, &MainWindow::withdrawNotices);
     connect(controller, &AppController::updateChanged, this, &MainWindow::rebuildTrayMenu);
     connect(controller, &AppController::relaunchRequested, this, &MainWindow::relaunch);
+    connect(controller, &AppController::jumpRequested, this, [this] {
+        QWidget *focus = QApplication::focusWidget();
+        if (focus && focus != m_quick) m_beforeJump = focus;
+        m_quick->setFocus();
+    });
+    connect(controller, &AppController::jumpFinished, this, [this](bool restore) {
+        const QPointer<QWidget> before = std::exchange(m_beforeJump, nullptr);
+        // After the terminal is on screen again: it hides while the field is open.
+        if (restore && before) QTimer::singleShot(50, this, [before] { if (before && before->isVisible()) before->setFocus(); });
+    });
     updateTray();
 }
 
@@ -118,6 +134,16 @@ void MainWindow::resizeEvent(QResizeEvent *event)
 bool MainWindow::eventFilter(QObject *watched, QEvent *event)
 {
     const auto type = event->type();
+    // Ctrl+Shift+K opens the jump field wherever the keyboard is, the terminal included (which would clear itself).
+    if (type == QEvent::ShortcutOverride || type == QEvent::KeyPress) {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const auto *widget = qobject_cast<QWidget *>(watched);
+        if (key->key() == Qt::Key_K && key->modifiers() == (Qt::ControlModifier | Qt::ShiftModifier) && widget && widget->window() == this) {
+            event->accept();
+            if (type == QEvent::KeyPress && !key->isAutoRepeat()) m_controller->requestJump();
+            return true;
+        }
+    }
     if (type == QEvent::MouseButtonPress || type == QEvent::MouseButtonRelease) {
         const auto *widget = qobject_cast<QWidget *>(watched);
         if (widget && widget->window() == this) {
@@ -277,23 +303,33 @@ void MainWindow::rebuildTrayMenu()
     }
     m_trayMenu->addSeparator();
     m_trayMenu->addAction(QStringLiteral("Show Switchyard"), this, [this] { showMainWindow(); });
+    m_trayMenu->addAction(QStringLiteral("Jump to\u2026"), this, [this] { showMainWindow(); m_controller->requestJump(); })
+        ->setShortcut(QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_K));
     m_trayMenu->addAction(QStringLiteral("Quit"), this, [this] { requestQuit(); });
 }
 
-void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector)
+void MainWindow::showNotification(const QString &kind, const QString &title, const QString &body, const QString &sessionId, const QString &connector,
+                                  const QString &questionId)
 {
     ++m_shownNotifications;
-    auto *n = new KNotification(QStringLiteral("agent-event"), KNotification::CloseOnTimeout);
+    const bool waiting = kind == QLatin1String("waiting_on_you") && !sessionId.isEmpty();
+    sy::NoticePlan plan;
+    plan.body = body;
+    if (waiting) plan = sy::noticePlan(m_controller->session(sessionId), questionId, body, m_controller->question()->canType(sessionId));
+    auto *n = new KNotification(QStringLiteral("agent-event"), plan.stays ? KNotification::Persistent : KNotification::CloseOnTimeout);
     m_lastNotification = n;
     n->setComponentName(QStringLiteral("switchyard"));
     // Plasma reads markup, and these are an agent's words.
     n->setTitle(title.toHtmlEscaped());
-    n->setText(body.toHtmlEscaped());
+    n->setText(plan.body.toHtmlEscaped());
     n->setIconName(QStringLiteral("com.rcsslabs.switchyard"));
     n->setUrgency(kind == QLatin1String("waiting_on_you") ? KNotification::HighUrgency : KNotification::DefaultUrgency);
     if (!sessionId.isEmpty()) {
         auto *open = n->addDefaultAction(QStringLiteral("Open"));
-        connect(open, &KNotificationAction::activated, this, [this, sessionId] { showAgent(sessionId, QStringLiteral("terminal")); });
+        connect(open, &KNotificationAction::activated, this, [this, sessionId, waiting] {
+            if (waiting) openAsked(sessionId);
+            else showAgent(sessionId, QStringLiteral("terminal"));
+        });
     }
     if (!connector.isEmpty()) {
         auto *open = n->addDefaultAction(QStringLiteral("Open settings"));
@@ -303,7 +339,61 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         auto *open = n->addDefaultAction(QStringLiteral("Open Switchyard"));
         connect(open, &KNotificationAction::activated, this, [this] { showMainWindow(); });
     }
-    // Design 13: notifications never sit on top of the controls for long.
-    QTimer::singleShot(5000, n, &KNotification::close);
-    n->sendEvent();
+    AgentNotice notice{n, plan.questionId, plan.stays, {}, {}};
+    for (const sy::NoticeButton &button : std::as_const(plan.buttons)) {
+        KNotificationAction *action = n->addAction(button.label);
+        notice.buttons << action;
+        connect(action, &KNotificationAction::activated, this, [this, sessionId, shown = plan.questionId, title, answer = button.answer] {
+            if (answer.isEmpty()) openAsked(sessionId);
+            else answerNotice(sessionId, shown, title, answer);
+        });
+    }
+    if (plan.reply) {
+        // Shown only where the notification server has a field for it (Plasma does).
+        auto reply = std::make_unique<KNotificationReplyAction>(QStringLiteral("Reply"));
+        reply->setPlaceholderText(QStringLiteral("Reply\u2026"));
+        reply->setFallbackBehavior(KNotificationReplyAction::FallbackBehavior::HideAction);
+        notice.reply = reply.get();
+        connect(reply.get(), &KNotificationReplyAction::replied, this, [this, sessionId, shown = plan.questionId, title](const QString &text) {
+            const auto session = m_controller->session(sessionId);
+            if (text.trimmed().isEmpty()) return;
+            answerNotice(sessionId, shown, title, session ? sy::replyAnswer(*session, text) : sy::answer::text(text));
+        });
+        n->setReplyAction(std::move(reply));
+    }
+    if (waiting) {
+        // One notification an agent: the earlier one is about an earlier question.
+        if (const auto old = m_notices.value(sessionId).notification) m_closer(old);
+        m_notices.insert(sessionId, notice);
+    }
+    // Design 13: notifications never sit on top of the controls for long. One with a question stays until it ends.
+    if (!plan.stays) QTimer::singleShot(5000, n, [this, n] { m_closer(n); });
+    m_sender(n);
+}
+
+void MainWindow::openAsked(const QString &sessionId)
+{
+    showAgent(sessionId, QStringLiteral("terminal"));
+    if (!m_controller->question()->open()) m_controller->question()->toggle();
+}
+
+/// Sends only to the question the notification showed.
+void MainWindow::answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer)
+{
+    if (!sy::stillAsked(m_controller->session(sessionId), questionId)) {
+        showNotification(QStringLiteral("answered"), title, QStringLiteral("That question is already answered."), {});
+        return;
+    }
+    m_controller->answerFromNotice(sessionId, answer);
+}
+
+/// A question that ended takes its notification with it.
+void MainWindow::withdrawNotices()
+{
+    for (auto it = m_notices.begin(); it != m_notices.end();) {
+        const bool over = it->stays && !sy::stillAsked(m_controller->session(it.key()), it->questionId);
+        if (over && it->notification) m_closer(it->notification);
+        if (over || !it->notification) it = m_notices.erase(it);
+        else ++it;
+    }
 }

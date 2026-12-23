@@ -7,6 +7,7 @@ Rectangle {
     id: sidebar
     property string section: "inbox"
     signal inboxRequested()
+    signal questionsRequested()
     signal skillsRequested()
     signal usageRequested()
     signal machineRequested()
@@ -46,6 +47,19 @@ Rectangle {
         }
 
         QQC2.ItemDelegate {
+            objectName: "questionsRow"
+            visible: app.questions.count > 0 || highlighted
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "questions" && app.selectedAgentId === ""
+            onClicked: sidebar.questionsRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "help-contextual"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Questions"; Layout.fillWidth: true; font.bold: app.questions.count > 0 }
+                Badge { objectName: "questionsCount"; visible: app.questions.count > 0; text: app.questions.count }
+            }
+        }
+        QQC2.ItemDelegate {
             id: inboxRow
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
@@ -58,12 +72,39 @@ Rectangle {
             }
         }
 
-        Kirigami.Heading {
-            level: 5
-            text: "AI agents"
-            opacity: 0.7
-            Layout.leftMargin: Kirigami.Units.smallSpacing
+        RowLayout {
+            Layout.fillWidth: true
             Layout.topMargin: Kirigami.Units.smallSpacing
+            Kirigami.Heading {
+                level: 5
+                text: "AI agents"
+                opacity: 0.7
+                Layout.fillWidth: true
+                Layout.leftMargin: Kirigami.Units.smallSpacing
+            }
+            QQC2.ToolButton {
+                id: groupButton
+                objectName: "groupByButton"
+                icon.name: "view-group"
+                text: ({ state: "State", project: "Project", computer: "Computer" })[app.groupBy]
+                Accessible.name: "Group agents by: " + text
+                onClicked: groupByMenu.popup(groupButton, 0, height)
+                QQC2.Menu {
+                    id: groupByMenu
+                    QQC2.MenuItem { enabled: false; text: "Group agents by" }
+                    Repeater {
+                        model: [["state", "State"], ["project", "Project"], ["computer", "Computer"]]
+                        delegate: QQC2.MenuItem {
+                            required property var modelData
+                            objectName: "groupBy_" + modelData[0]
+                            text: modelData[1]
+                            checkable: true
+                            checked: app.groupBy === modelData[0]
+                            onTriggered: app.groupBy = modelData[0]
+                        }
+                    }
+                }
+            }
         }
 
         ListView {
@@ -76,25 +117,43 @@ Rectangle {
             reuseItems: false
             section.property: "group"
             section.delegate: RowLayout {
+                id: header
+                // Not a required property: a reused header would keep the section it was made for.
+                readonly property var info: app.agents.revision >= 0 ? app.agents.group(section) : ({})
                 width: ListView.view ? ListView.view.width : 0
                 height: Kirigami.Units.gridUnit * 1.6
-                // The Done group: right click offers to remove every finished agent shown.
+                spacing: Kirigami.Units.smallSpacing
+                // The Done group: right click offers to remove every finished agent shown. A project: its colour.
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    enabled: section === "Done" && app.removeSupported
-                    onTapped: groupMenu.popup()
+                    enabled: (section === "Done" && app.removeSupported) || (header.info.kind === "project" && app.projectsSupported)
+                    onTapped: {
+                        if (header.info.kind !== "project") groupMenu.popup()
+                        else { colourMenu.path = header.info.path; colourMenu.popup() }
+                    }
+                }
+                Rectangle {
+                    visible: header.info.color !== ""
+                    Layout.leftMargin: Kirigami.Units.smallSpacing
+                    implicitWidth: Kirigami.Units.gridUnit * 0.6
+                    implicitHeight: implicitWidth
+                    radius: 2
+                    color: Brand.projectColor(header.info.color)
                 }
                 QQC2.Label {
-                    objectName: "group_" + section
+                    objectName: "group_" + header.info.title
                     textFormat: Text.PlainText
-                    Layout.leftMargin: Kirigami.Units.smallSpacing
-                    text: section + " (" + (app.groupCounts[section] || 0) + ")"
+                    Layout.fillWidth: true
+                    Layout.leftMargin: header.info.color !== "" ? 0 : Kirigami.Units.smallSpacing
+                    elide: Text.ElideMiddle
+                    text: header.info.title + " (" + header.info.count + ")"
                     font: { const f = Kirigami.Theme.smallFont; f.bold = true; return f }
                     readonly property bool dark: Kirigami.Theme.backgroundColor.hslLightness < 0.5
                     color: section === "Waiting on me" ? (app.waitingCount === 0 ? Brand.tealInk(dark) : dark ? Brand.signalOrange : Brand.orangeText)
                          : section === "Failed" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.disabledTextColor
                 }
             }
+            ColourMenu { id: colourMenu; title: "Colour" }
             QQC2.Menu {
                 id: groupMenu
                 QQC2.MenuItem {
@@ -117,6 +176,10 @@ Rectangle {
                 required property string stateLabel
                 required property string waitingWords
                 required property bool finishedTurn
+                required property bool pinned
+                required property string repoPath
+                required property string projectColor
+                objectName: "row_" + agentId
                 width: ListView.view.width
                 highlighted: app.selectedAgentId === agentId
                 onClicked: { forceActiveFocus(); sidebar.agentRequested(agentId) }
@@ -124,17 +187,36 @@ Rectangle {
                 Keys.onDeletePressed: if (app.canRemove(agentId)) sidebar.askRemove([agentId])
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    enabled: app.canRemove(row.agentId)
+                    enabled: app.projectsSupported || app.canRemove(row.agentId)
                     onTapped: rowMenu.popup()
                 }
                 QQC2.Menu {
                     id: rowMenu
                     QQC2.MenuItem {
+                        objectName: "pinAgent"
+                        visible: app.projectsSupported
+                        height: visible ? implicitHeight : 0
+                        text: row.pinned ? "Unpin" : "Pin"
+                        icon.name: row.pinned ? "window-unpin" : "window-pin"
+                        onTriggered: app.setPinned(row.agentId, !row.pinned)
+                    }
+                    ColourMenu { title: "Project colour"; path: row.repoPath; enabled: app.projectsSupported }
+                    QQC2.MenuItem {
                         objectName: "removeFromList"
+                        visible: app.canRemove(row.agentId)
+                        height: visible ? implicitHeight : 0
                         text: "Remove from list"
                         icon.name: "list-remove"
                         onTriggered: sidebar.askRemove([row.agentId])
                     }
+                }
+                Rectangle {
+                    objectName: "projectBar_" + row.agentId
+                    visible: row.projectColor !== ""
+                    anchors { left: parent.left; top: parent.top; bottom: parent.bottom; topMargin: 2; bottomMargin: 2 }
+                    width: 3
+                    radius: 1.5
+                    color: Brand.projectColor(row.projectColor)
                 }
                 contentItem: RowLayout {
                     spacing: Kirigami.Units.smallSpacing

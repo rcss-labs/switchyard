@@ -18,6 +18,7 @@ Item {
         if (view.section === "skills" && !view.agentSelected && skills.tab === "files") unsaved.run(step); else step()
     }
     function openSettings(name) { leave(function() { if (name) app.settingsSection = name; app.selectAgent(""); app.section = "settings" }) }
+    function openQuestions() { leave(function() { app.selectAgent(""); app.section = "questions" }) }
     function openInbox() { leave(function() { app.selectAgent(""); app.section = "inbox" }) }
     function openSkills() { leave(function() { app.selectAgent(""); app.section = "skills" }) }
     function openUsage() { leave(function() { app.selectAgent(""); app.section = "usage" }) }
@@ -46,6 +47,7 @@ Item {
             Layout.fillHeight: true
             section: view.section
             onInboxRequested: view.openInbox()
+            onQuestionsRequested: view.openQuestions()
             onSkillsRequested: view.openSkills()
             onUsageRequested: view.openUsage()
             onMachineRequested: view.openMachine()
@@ -80,7 +82,13 @@ Item {
             // Core is not reachable: nothing else can work, so say so and offer to start it.
             DisconnectedPane { anchors.fill: parent; visible: !view.connected; z: 2 }
 
+            QuestionsPage {
+                anchors.fill: parent
+                visible: view.connected && !view.agentSelected && view.section === "questions"
+                onOpenAgent: (id) => view.openAgentPage(id)
+            }
             InboxPage {
+                id: inboxPage
                 anchors.fill: parent
                 visible: view.connected && !view.agentSelected && view.section === "inbox"
                 onSendToAgent: (item) => view.newAgent(item)
@@ -107,6 +115,7 @@ Item {
                 onSectionChanged: app.settingsSection = section
             }
             AgentPage {
+                id: agentPage
                 anchors.fill: parent
                 visible: view.connected && view.agentSelected
                 agent: app.selectedAgent
@@ -114,6 +123,24 @@ Item {
                 onOpenSettings: (name) => view.openSettings(name)
             }
         }
+    }
+
+    JumpField {
+        id: jumpField
+        objectName: "jumpField"
+        onChosen: (entry) => view.jumpTo(entry)
+    }
+    Connections { target: app; function onJumpRequested() { jumpField.open() } }
+    function jumpTo(entry) {
+        if (entry.kind === "agent") openAgentPage(entry.id)
+        else if (entry.kind === "item") { openInbox(); inboxPage.reveal(entry.id) }
+        else if (entry.kind === "new") { newAgent(null); if (entry.id) agentSheet.task = entry.id }
+        else if (entry.kind === "yes") app.answerYes(entry.id)
+        else if (entry.kind === "questions") openQuestions()
+        else if (entry.kind === "refresh") app.refreshInbox()
+        else if (entry.kind === "update") app.checkForUpdates()
+        else if (entry.kind === "settings") openSettings(entry.id)
+        else if (entry.kind === "finish") { openAgentPage(entry.id); Qt.callLater(() => agentPage.finish()) }
     }
 
     AgentSheet {
