@@ -57,6 +57,7 @@ fn session(id: &str, state: SessionState) -> Session {
         created_at: ts(),
         ended_at: None,
         progress: None,
+        copy_removed_at: None,
         usage: TokenUsage::default(),
     }
 }

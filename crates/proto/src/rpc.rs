@@ -129,6 +129,8 @@ pub enum Event {
     SearchIndexChanged(crate::search::SearchStatus),
     /// The check of an inbox item moved on.
     TicketCheckChanged(Box<crate::ready::TicketCheck>),
+    /// The old copies changed; without `copies` only the job moved.
+    CopiesChanged(Box<crate::copies::Copies>),
     /// The list of a project changed; clients that show it re-list with `teach.list`.
     TeachChanged {
         project: String,
@@ -184,6 +186,8 @@ pub const CAPABILITY_TICKET_CHECK: &str = "ticket_check";
 pub const CAPABILITY_TEACH: &str = "teach";
 /// Core takes files: `CreateSession.attachments` and `sessions.attach`.
 pub const CAPABILITY_ATTACHMENTS: &str = "attachments";
+/// `copies.*`, the event `copies_changed` and `Session.copy_removed_at`.
+pub const CAPABILITY_COPIES: &str = "copies";
 
 pub mod method {
     pub const SYSTEM_PING: &str = "system.ping";
@@ -298,6 +302,11 @@ pub mod method {
     pub const TEACH_ADD: &str = "teach.add";
     pub const TEACH_REFUSE: &str = "teach.refuse";
     pub const SESSIONS_ATTACH: &str = "sessions.attach";
+    pub const COPIES_LIST: &str = "copies.list";
+    pub const COPIES_FREE: &str = "copies.free";
+    pub const COPIES_STOP: &str = "copies.stop";
+    pub const COPIES_RESTORE: &str = "copies.restore";
+    pub const COPIES_BUILD_NAMES: &str = "copies.build_names";
 
     /// Notifications Core pushes on a run's own connection (no `id`, no answer).
     pub const RUN_RESTART: &str = "restart";

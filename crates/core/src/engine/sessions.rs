@@ -140,6 +140,7 @@ impl Engine {
             created_at: self.now(),
             ended_at: None,
             progress: None,
+            copy_removed_at: None,
             usage: Default::default(),
         };
         self.stage_attachments(&id, picked)?;

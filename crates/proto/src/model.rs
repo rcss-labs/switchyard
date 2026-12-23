@@ -549,6 +549,9 @@ pub struct Session {
     /// How far the agent is. Core keeps it apart from the stored session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<crate::progress::Progress>,
+    /// When its copy of the code was freed, while it is not brought back. Core keeps it apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_removed_at: Option<DateTime<Utc>>,
 }
 
 /// A question this build cannot read, such as one of a kind a newer Core has, is left out alone:
