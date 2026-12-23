@@ -2,6 +2,7 @@ import SwiftUI
 import SwitchyardKit
 
 struct SettingsView: View {
+    @Environment(AppStore.self) private var store
     private enum Pane: String, CaseIterable, Identifiable {
         case general = "General", sources = "Sources", agents = "Agents"
         case credentials = "Credentials", hosts = "Hosts", finish = "Finish defaults", obsidian = "Obsidian export"
@@ -28,6 +29,7 @@ struct SettingsView: View {
             }
         }
         .navigationTitle("Settings")
+        .sheet(item: Binding(get: { store.connectorForm }, set: { if $0 == nil { store.closeConnectorForm() } })) { ConnectorFormView(model: $0) }
     }
 }
 
@@ -41,7 +43,16 @@ private struct SettingsDraft<Content: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollView { content($draft).padding(16).frame(maxWidth: 1240, alignment: .leading).frame(maxWidth: .infinity) }
+            ScrollViewReader { scroller in
+                ScrollView { content($draft).padding(16).frame(maxWidth: 1240, alignment: .leading).frame(maxWidth: .infinity) }
+                    // Sent here from the Inbox: that card is shown.
+                    .task(id: store.focusedConnector) {
+                        guard let card = store.focusedConnector else { return }
+                        try? await Task.sleep(for: .milliseconds(100))
+                        scroller.scrollTo(card, anchor: .top)
+                        store.focusedConnector = nil
+                    }
+            }
             Divider()
             if let error = store.settingsError {
                 Label(error, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)
@@ -59,7 +70,8 @@ private struct SettingsDraft<Content: View>: View {
             .padding(10)
         }
         .onAppear { store.settingsError = nil; if !loaded { draft = store.settings; loaded = true } }
-        .onChange(of: store.settings) { old, new in if draft == old { draft = new } }
+        // Settings changed elsewhere (a connect, a disconnect, another app) reach the draft; what was edited here stays.
+        .onChange(of: store.settings) { old, new in draft = draft.rebased(from: old, onto: new) }
     }
 }
 
@@ -128,26 +140,19 @@ private struct SourcesPane: View {
 
     var body: some View {
         FormColumns {
-            Section("Enabled sources") {
-                ForEach(SourceKind.allCases, id: \.self) { kind in
-                    Toggle(kind.label, isOn: Binding(
-                        get: { draft.enabledSources.contains(kind) },
-                        set: { on in
-                            draft.enabledSources.removeAll { $0 == kind }
-                            if on { draft.enabledSources.append(kind) }
-                        }))
-                }
+            Section {
                 Stepper(value: $draft.pollIntervalSeconds, in: 30...3600, step: 30) {
                     LabeledContent("Poll every") { Text("\(draft.pollIntervalSeconds) seconds").monospacedDigit() }
                 }
+            } header: {
+                Text("Inbox")
+            } footer: {
+                Text("Tokens are never shown again. Core keeps them in your secret store.").font(.caption).foregroundStyle(Brand.quietInk)
             }
-            Section("Jira") {
-                TextField("Base URL", text: $draft.jiraBaseUrl, prompt: Text("https://your-team.atlassian.net"))
-                TextField("Email", text: $draft.jiraEmail)
-                TextField("JQL", text: $draft.jiraJql, axis: .vertical).font(.system(.body, design: .monospaced)).lineLimit(2...4)
-            }
+            ConnectorCardSection(service: .jira, draft: $draft) { JqlField(jql: $draft.jiraJql) }
         } right: {
-            Section("Slack") {
+            ConnectorCardSection(service: .github, draft: $draft) {}
+            ConnectorCardSection(service: .slack, draft: $draft) {
                 TextField("Trigger emoji", text: $draft.slackTriggerEmoji, prompt: Text("robot_face"))
                 Toggle("Mentions", isOn: $draft.slackMentions)
                 Toggle("Saved items", isOn: $draft.slackSaved)
@@ -160,54 +165,8 @@ private struct SourcesPane: View {
                     }
                 }
                 .disabled(!draft.slackMentions)
-                Text("0 means no limit.").font(.caption).foregroundStyle(.secondary)
+                Text("0 means no limit.").font(.caption).foregroundStyle(Brand.quietInk)
             }
-            ConnectorTokens(names: [("jira", "Jira API token"), ("github", "GitHub token"), ("slack", "Slack token")])
-        }
-    }
-}
-
-/// Write-only token fields. The value goes to Core and is cleared at once; it is never shown or logged.
-struct ConnectorTokens: View {
-    @Environment(AppStore.self) private var store
-    let names: [(name: String, label: String)]
-
-    var body: some View {
-        Section("Connector tokens") {
-            if store.connectorsSupported == false {
-                Label("This version of Core cannot store tokens from the app yet. Set them with the yard command.", systemImage: "info.circle")
-                    .font(.callout).foregroundStyle(.secondary)
-            } else {
-                ForEach(names, id: \.name) { ConnectorTokenRow(name: $0.name, label: $0.label) }
-                Text("Tokens are write-only. They are never shown, and Core keeps them in your secret store.").font(.caption).foregroundStyle(.secondary)
-            }
-        }
-    }
-}
-
-private struct ConnectorTokenRow: View {
-    @Environment(AppStore.self) private var store
-    let name: String
-    let label: String
-    @State private var token = ""
-    @State private var saving = false
-
-    var body: some View {
-        let configured = store.connector(name)?.configured
-        HStack {
-            VStack(alignment: .leading, spacing: 1) {
-                Text(label)
-                Text(configured == true ? "Configured" : configured == false ? "Not set" : "Unknown")
-                    .font(.caption).foregroundStyle(configured == true ? .green : .secondary)
-            }
-            Spacer(minLength: 12)
-            SecureField("Paste token", text: $token).textFieldStyle(.roundedBorder).frame(width: 220)
-                .textContentType(.password).disableAutocorrection(true)
-            Button {
-                let value = token
-                Task { saving = true; if await store.setConnectorToken(name, token: value) { token = "" }; saving = false }
-            } label: { HStack { if saving { ProgressView().controlSize(.small) }; Text("Save token") } }
-            .disabled(token.isEmpty || saving || store.connection != .connected)
         }
     }
 }
@@ -376,8 +335,8 @@ private struct CredentialsPane: View {
                 Button("Add credential…") { editing = CredentialEdit(form: CredentialForm(), isNew: true) }.disabled(store.connection != .connected)
             }.padding(12)
             Divider()
-            Form { ConnectorTokens(names: [("onepassword", "1Password service account token")]) }
-                .formStyle(.grouped).frame(maxHeight: 130)
+            Form { ConnectorCardSection(service: .onepassword) {} }
+                .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
             Divider()
             if store.credentials.isEmpty {
                 EmptyState(title: "No credentials", symbol: "key", message: "Add one to give it to every agent.")

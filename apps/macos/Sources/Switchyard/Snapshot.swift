@@ -380,7 +380,7 @@ enum Snapshotter {
     }
 
     /// This app's own window as the window server draws it, so it shows the current system look.
-    private static func shoot(_ window: NSWindow, to path: String) {
+    static func shoot(_ window: NSWindow, to path: String) {
         typealias F = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
         guard let sym = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage") else { print("no symbol"); return }
         guard let image = unsafeBitCast(sym, to: F.self)(.null, 8, UInt32(window.windowNumber), 1)?.takeRetainedValue() else { print("no image"); return }
