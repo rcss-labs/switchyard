@@ -250,6 +250,117 @@ fn upsert_source_item_fills_changes_and_clears_seen() {
     assert!(seen.seen && seen.changes.is_empty());
 }
 
+fn polled(status: &str) -> ItemDetail {
+    ItemDetail {
+        type_label: "Task".into(),
+        chips: vec![ItemChip {
+            text: status.into(),
+            tone: Tone::Info,
+        }],
+        ..Default::default()
+    }
+}
+
+fn read_whole(status: &str) -> ItemDetail {
+    ItemDetail {
+        facts: vec![ItemFact {
+            label: "Assignee".into(),
+            text: "Dana".into(),
+        }],
+        fetched_at: Some(ts()),
+        ..polled(status)
+    }
+}
+
+#[test]
+fn a_poll_keeps_what_was_read_whole() {
+    let store = Store::open_in_memory().unwrap();
+    let mut first = item("A-1");
+    first.detail = Some(read_whole("Open"));
+    store.upsert_source_item(&first).unwrap();
+
+    let mut poll = item("A-1");
+    poll.detail = Some(polled("Open, as the poll says it"));
+    let stored = store.upsert_source_item(&poll).unwrap();
+    assert_eq!(stored.detail, Some(read_whole("Open")));
+    poll.detail = None;
+    let stored = store.upsert_source_item(&poll).unwrap();
+    assert_eq!(stored.detail, Some(read_whole("Open")));
+
+    // A change brings its own type and chips; the rest stays until the item is read again.
+    poll.status = "Done".into();
+    poll.detail = Some(polled("Done"));
+    let stored = store.upsert_source_item(&poll).unwrap();
+    let detail = stored.detail.unwrap();
+    assert_eq!(detail.chips, polled("Done").chips);
+    assert_eq!(detail.facts, read_whole("Open").facts);
+    assert_eq!(detail.fetched_at, Some(ts()));
+}
+
+#[test]
+fn rewording_by_the_upgrade_is_no_change_but_a_real_edit_is() {
+    let store = Store::open_in_memory().unwrap();
+    for (id, body) in [("A-1", "Why\n- one"), ("A-2", "Why\n- one"), ("A-3", "Why")] {
+        let mut old = item(id);
+        old.body = body.into();
+        store.upsert_source_item(&old).unwrap();
+        store
+            .set_source_item_flags(&old.id, Some(true), None)
+            .unwrap();
+    }
+    let later = ts() + chrono::Duration::hours(1);
+    let upgraded = |id: &str, body: &str, updated_at| {
+        let mut new = item(id);
+        new.body = body.into();
+        new.detail = Some(polled("Open"));
+        new.updated_at = updated_at;
+        new
+    };
+    // Untouched at the source: even a new wording of the title is not a change.
+    let mut same = upgraded("A-1", "## Why\n\n- **one**", ts());
+    same.title = "Reworded".into();
+    let stored = store.upsert_source_item(&same).unwrap();
+    assert!(stored.seen && stored.changes.is_empty(), "{stored:?}");
+    // Touched at the source, but the words are the same: a comment, say.
+    let stored = store
+        .upsert_source_item(&upgraded("A-2", "## Why\n\n- **one**", later))
+        .unwrap();
+    assert!(stored.seen && stored.changes.is_empty(), "{stored:?}");
+    let stored = store
+        .upsert_source_item(&upgraded("A-3", "Why not", later))
+        .unwrap();
+    assert!(!stored.seen);
+    assert_eq!(stored.changes, ["body changed"]);
+    // After the upgrade, a change of the text counts as before.
+    let stored = store
+        .upsert_source_item(&upgraded("A-1", "## Why\n\n- one", ts()))
+        .unwrap();
+    assert!(!stored.seen);
+}
+
+#[test]
+fn reading_an_item_whole_is_no_change_and_keeps_the_owners_flags() {
+    let store = Store::open_in_memory().unwrap();
+    store.upsert_source_item(&item("A-1")).unwrap();
+    store
+        .set_source_item_flags("item-A-1", Some(true), Some(true))
+        .unwrap();
+    store
+        .set_source_item_session("item-A-1", Some("s1"))
+        .unwrap();
+    let mut read = item("A-1");
+    read.title = "Newer title".into();
+    read.body = "Newer body".into();
+    read.detail = Some(read_whole("Open"));
+    let stored = store.set_source_item_read(&read).unwrap();
+    assert_eq!(stored.title, "Newer title");
+    assert_eq!(stored.body, "Newer body");
+    assert_eq!(stored.detail, Some(read_whole("Open")));
+    assert!(stored.seen && stored.dismissed && stored.changes.is_empty());
+    assert_eq!(stored.session_id.as_deref(), Some("s1"));
+    assert_eq!(store.get_source_item("item-A-1").unwrap(), Some(stored));
+}
+
 #[test]
 fn source_item_session_link_survives_upsert() {
     let store = Store::open_in_memory().unwrap();
