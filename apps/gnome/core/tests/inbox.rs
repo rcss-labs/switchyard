@@ -92,7 +92,9 @@ fn a_source_that_does_not_answer_says_so_until_it_does() {
     r.controller.open_item("item-do-4710");
     settled(&r, "item-do-4710");
     assert_eq!(
-        r.controller.snapshot().readings["item-do-4710"].error.as_deref(),
+        r.controller.snapshot().readings["item-do-4710"]
+            .error
+            .as_deref(),
         Some("Jira did not answer.")
     );
     assert_eq!(sections(&r, "item-do-4710"), 6, "the stored item is shown");

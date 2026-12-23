@@ -15,11 +15,17 @@ pub struct Block {
 pub enum Kind {
     Text(String),
     Heading(u8, String),
-    Code { language: String, text: String },
+    Code {
+        language: String,
+        text: String,
+    },
     Quote(Option<Callout>, Vec<Block>),
     List(Vec<Item>),
     /// The first row is the header.
-    Table { aligns: Vec<Align>, rows: Vec<Vec<String>> },
+    Table {
+        aligns: Vec<Align>,
+        rows: Vec<Vec<String>>,
+    },
     Rule,
 }
 
@@ -56,7 +62,10 @@ pub enum Callout {
 
 /// What a link in outside text may open, after a click.
 pub fn opens_from_text(url: &str) -> bool {
-    if url.chars().any(|c| c.is_whitespace() || c.is_control() || "\"'<>".contains(c)) {
+    if url
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || "\"'<>".contains(c))
+    {
         return false;
     }
     let start = url.get(..8).unwrap_or(url).to_ascii_lowercase();
@@ -80,7 +89,7 @@ fn clean(text: &str) -> String {
 }
 
 /// The first letter with a direction decides, as `dir="auto"` does.
-fn is_rtl(text: &str) -> bool {
+pub fn is_rtl(text: &str) -> bool {
     text.chars()
         .find(|c| c.is_alphabetic())
         .is_some_and(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFF))
@@ -347,7 +356,7 @@ impl Builder {
             Event::Code(text) => {
                 // Grey behind it reads in light and in dark.
                 self.inline.push_str(&format!(
-                    "<span background=\"#808080\" background_alpha=\"18%\"><tt>{}</tt></span>",
+                    "<span background=\"#808080\" background_alpha=\"11%\" size=\"92%\"><tt>{}</tt></span>",
                     clean(&text)
                 ));
             }
@@ -553,7 +562,10 @@ mod tests {
         assert!(all.contains("&lt;img src=x&gt;"), "{all}");
         assert!(all.contains("<b>&lt;i&gt;</b>"), "{all}");
         assert!(!all.contains("href=\"javascript"), "{all}");
-        assert!(all.contains("<a href=\"mailto:dev@example.com\">m</a>"), "{all}");
+        assert!(
+            all.contains("<a href=\"mailto:dev@example.com\">m</a>"),
+            "{all}"
+        );
         assert!(
             all.contains("<a href=\"https://x.test/p.png?a=1&amp;b=2\">chart</a>"),
             "a picture is a link with its name, never loaded: {all}"
@@ -588,7 +600,9 @@ mod tests {
                 .iter()
                 .map(|b| match &b.kind {
                     Kind::Quote(_, inner) => 1 + depth(inner),
-                    Kind::List(items) => 1 + items.iter().map(|i| depth(&i.blocks)).max().unwrap_or(0),
+                    Kind::List(items) => {
+                        1 + items.iter().map(|i| depth(&i.blocks)).max().unwrap_or(0)
+                    }
                     _ => 0,
                 })
                 .max()

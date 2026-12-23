@@ -120,7 +120,9 @@ pub fn to_pango(markdown: &str) -> String {
 }
 
 mod blocks;
-pub use blocks::{blocks, opens_from_text, preview, Align, Block, Callout, Item, Kind, Marker};
+pub use blocks::{
+    blocks, is_rtl, opens_from_text, preview, Align, Block, Callout, Item, Kind, Marker,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DiffLine {

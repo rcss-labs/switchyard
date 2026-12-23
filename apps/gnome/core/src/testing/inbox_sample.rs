@@ -74,9 +74,8 @@ const JIRA_ACCEPTANCE: &str = r##"- [x] The alarms are in the network module, no
 
 fn jira() -> (String, ItemDetail) {
     let issue = |n: u32| format!("https://acme.atlassian.net/browse/DO-{n}");
-    let file = |id: u32, name: &str| {
-        format!("https://acme.atlassian.net/secure/attachment/{id}/{name}")
-    };
+    let file =
+        |id: u32, name: &str| format!("https://acme.atlassian.net/secure/attachment/{id}/{name}");
     let detail = detail(json!({
         "type_label": "Task",
         "chips": [chip("To Do", "neutral"), chip("High", "attention"), chip("Sprint 48", "info"),
@@ -151,9 +150,9 @@ fn pull_request() -> (String, ItemDetail) {
         "facts": [fact("Changes", "6 files, +120 -34"), fact("Milestone", "Q1 upgrades"),
                   fact("Updated", "23 Dec 2026")],
         "sections": [
-            {"title": "Checks", "count": "7/9 passed", "links": [
-                link(None, "Terraform / plan / prod", Some(("Failed", "bad")), &run(9001)),
-                link(None, "Terraform / plan / staging", Some(("Running", "info")), &run(9002)),
+            {"title": "Checks", "count": "7/8 passed", "links": [
+                link(Some("Terraform"), "plan / prod", Some(("Failed", "bad")), &run(9001)),
+                link(Some("Terraform"), "plan / staging", Some(("Running", "info")), &run(9002)),
             ]},
             {"title": "Description", "markdown": PR_DESCRIPTION},
             {"title": "Reviews and comments", "count": "12", "comments": [
@@ -221,7 +220,7 @@ pub fn slack_detail(state: &str) -> ItemDetail {
             {"title": "What is asked", "markdown": ASKED},
             {"title": "Context", "markdown": CONTEXT},
             {"title": "Links", "links": [
-                link(None, "https://acme.atlassian.net/browse/DO-4790", None, "https://acme.atlassian.net/browse/DO-4790"),
+                link(Some("DO-4790"), "Staging certificate expires Monday", None, "https://acme.atlassian.net/browse/DO-4790"),
             ]},
             original,
         ])

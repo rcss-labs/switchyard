@@ -731,7 +731,7 @@ impl Controller {
             method::INBOX_LIST,
             json!({"include_dismissed": true}),
             Area::Inbox,
-|s, v: Vec<SourceItem>| s.set_inbox(v),
+            |s, v: Vec<SourceItem>| s.set_inbox(v),
         );
     }
 

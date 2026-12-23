@@ -668,7 +668,10 @@ fn dismiss_all_sends_exactly_the_shown_ids() {
 
     assert_eq!(answer, json!({"dismissed": 3}));
     let sent = r.core.last_params("inbox.dismiss_many").unwrap();
-    assert_eq!(sent, json!({"ids": ["item-gh-218", "item-gh-240", "item-gh-231"]}));
+    assert_eq!(
+        sent,
+        json!({"ids": ["item-gh-218", "item-gh-240", "item-gh-231"]})
+    );
     wait_for_state(&r.controller, "dismissed, the late one not", |s| {
         let dismissed = |id: &str| s.inbox.iter().find(|i| i.id == id).map(|i| i.dismissed);
         dismissed("item-gh-240") == Some(true) && dismissed("item-gh-late") == Some(false)
