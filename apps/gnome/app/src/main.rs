@@ -7,6 +7,7 @@ mod disconnected;
 mod extensions;
 mod files;
 mod graph;
+mod icon_count;
 mod inbox;
 mod machine;
 mod notify;

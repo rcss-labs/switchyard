@@ -49,6 +49,8 @@ pub struct MainWindow {
     selection: RefCell<Selection>,
     tray: RefCell<Option<TrayHandle>>,
     notice_counter: Cell<u64>,
+    /// The number that the icon in the dock shows.
+    icon_count: Cell<usize>,
     update_banner: Rc<UpdateBanner>,
     /// The app is already starting itself again: do not do it twice.
     relaunching: Cell<bool>,
@@ -250,6 +252,7 @@ impl MainWindow {
             selection: RefCell::new(Selection::Inbox),
             tray: RefCell::new(None),
             notice_counter: Cell::new(0),
+            icon_count: Cell::new(0),
             update_banner,
             relaunching: Cell::new(false),
             restart_fallback_armed: Cell::new(false),
@@ -690,8 +693,12 @@ impl MainWindow {
     }
 
     fn update_tray(&self, state: &AppState) {
+        let waiting = state.waiting_count();
+        if self.icon_count.replace(waiting) != waiting {
+            crate::icon_count::show(&self.app, waiting);
+        }
         if let Some(tray) = self.tray.borrow().as_ref() {
-            tray.update(state.waiting_count(), state.update_menu_entry());
+            tray.update(waiting, state.update_menu_entry());
         }
     }
 
