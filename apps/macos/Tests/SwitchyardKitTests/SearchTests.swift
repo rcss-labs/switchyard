@@ -203,4 +203,21 @@ import FakeCoreKit
             #expect(store.search.conversation?.sessionId == "found-claude:cc3")
         }
     }
+
+    @Test func openedHalfwayThroughTheFirstFillItSearchesOnceMoreWhenThatFillEnds() async throws {
+        try await setup { server, store in
+            server.state.search.status = SearchStatus(indexing: true, filesDone: 2, filesTotal: 9, conversations: 40)
+            store.route = .search
+            type(store, "multipart")
+            #expect(await waitUntil { store.search.results != nil })
+            let before = server.state.search.count("search.query")
+            server.state.search.status = status(false, 90)
+            store.searchIndexChanged(status(false, 90))
+            #expect(await waitUntil { server.state.search.count("search.query") == before + 1 })
+            // A later look over the files is not the first filling.
+            store.searchIndexChanged(status(true, 90)); store.searchIndexChanged(status(false, 90))
+            try await settle()
+            #expect(server.state.search.count("search.query") == before + 1)
+        }
+    }
 }

@@ -246,7 +246,8 @@ extension SearchModel {
         if conversation?.key == key { conversation?.sessionId = session }
     }
     func take(_ new: SearchStatus) {
-        if new.conversations == 0 { awaitingFill = true }
+        // Empty, or being filled when it was first heard of: the list that is shown then lacks some.
+        if new.conversations == 0 || (status == nil && new.indexing) { awaitingFill = true }
         status = new
         if let projects = new.projects { self.projects = projects }
     }

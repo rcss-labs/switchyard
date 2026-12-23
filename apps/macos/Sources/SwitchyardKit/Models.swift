@@ -256,6 +256,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var question: Question?
     /// The owner keeps it on top of the list. False from an older Core.
     public var pinned = false
+    /// Its pull request wants the owner: Core keeps this, so that no app has to ask about every agent.
+    public var pullNeedsYou = false
 
     public init(id: String, name: String, sourceItemId: String? = nil, agent: AgentKind = .claude,
                 host: String = localHostName, workspaceKind: WorkspaceKind = .worktree, path: String = "",
@@ -282,7 +284,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case prUrl = "pr_url", createdAt = "created_at", endedAt = "ended_at", usage
         case failureReason = "failure_reason", usesLfs = "uses_lfs", remoteControl = "remote_control"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
-        case otherAgents = "other_agents", question, pinned
+        case otherAgents = "other_agents", question, pinned, pullNeedsYou = "pull_needs_you"
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -306,6 +308,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         if !otherAgents.isEmpty { try c.encode(otherAgents, forKey: .otherAgents) }
         try c.encodeIfPresent(question, forKey: .question)
         if pinned { try c.encode(pinned, forKey: .pinned) }
+        if pullNeedsYou { try c.encode(pullNeedsYou, forKey: .pullNeedsYou) }
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -336,6 +339,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         otherAgents = (try? c.decodeIfPresent([String].self, forKey: .otherAgents)) ?? []
         question = (try? c.decodeIfPresent(Question.self, forKey: .question)) ?? nil
         pinned = (try? c.decodeIfPresent(Bool.self, forKey: .pinned)) ?? false
+        pullNeedsYou = (try? c.decodeIfPresent(Bool.self, forKey: .pullNeedsYou)) ?? false
     }
 }
 

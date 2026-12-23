@@ -69,10 +69,13 @@ extension AppStore {
         pulls.supported && (session.prUrl != nil || pulls.views[session.id]?.pull != nil)
     }
 
-    /// Failed checks, a comment to answer, or ready to merge: the strip marks it.
+    /// Failed checks, a comment or changes asked for, or ready to merge: the strip marks it.
+    /// Before the pull request was read here, the agent says what Core last saw.
     public func pullNeedsOwner(_ id: String) -> Bool {
-        guard let pull = pulls.views[id]?.pull, pull.state == .open || pull.state == .draft else { return false }
-        return pull.checks?.contains { $0.state == .failed } == true || pull.threads?.isEmpty == false || pull.mergeState == .ready
+        guard let pull = pulls.views[id]?.pull else { return session(id)?.pullNeedsYou == true }
+        guard pull.state == .open || pull.state == .draft else { return false }
+        return pull.changesRequested == true || pull.checks?.contains { $0.state == .failed } == true
+            || pull.threads?.isEmpty == false || pull.mergeState == .ready
     }
 
     /// Takes the notifications of what is no longer so; `all` of them when the pull request was looked at or is gone.
@@ -82,7 +85,7 @@ extension AppStore {
             if let pull = view.pull {
                 let over = pull.state == .merged || pull.state == .closed
                 if over || pull.checks?.contains(where: { $0.state == .failed }) != true { old.append(.pullRequestChecks) }
-                if over || pull.threads?.isEmpty != false { old.append(.pullRequestReview) }
+                if over || (pull.threads?.isEmpty != false && pull.changesRequested != true) { old.append(.pullRequestReview) }
                 if over || pull.mergeState != .ready { old.append(.pullRequestReady) }
             } else if view.problem == nil {
                 old = PullNotice.kinds

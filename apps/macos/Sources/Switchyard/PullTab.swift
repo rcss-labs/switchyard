@@ -131,6 +131,8 @@ struct PullTab: View {
         case .closed: return ItemChip("Closed", .neutral)
         case .draft: return ItemChip("Draft", .neutral)
         case .open, .unknown:
+            // Said before what GitHub says of merging: it is what the owner has to do.
+            if pull.changesRequested == true { return ItemChip("Changes requested", .attention) }
             return pull.mergeState.map { state in
                 switch state {
                 case .ready: ItemChip("Ready to merge", .good)
