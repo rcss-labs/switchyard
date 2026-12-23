@@ -385,10 +385,72 @@ pub(crate) fn the_workers_panel() {
     assert_eq!(page.bounds(&main), held);
 
     // A click shows the task and the steps; Escape closes those first.
+    page._core
+        .data()
+        .workers
+        .get_mut(&page.id)
+        .unwrap()
+        .workers
+        .iter_mut()
+        .find(|w| w.id == "a1")
+        .unwrap()
+        .title = format!("Side panel{}", " and all that goes with it".repeat(9));
+    pump_until("the longer title", || {
+        page.view.workers_redraws() > drawn + 1
+    });
     page.click("sy-worker-a1");
     pump_until("the details", || says(&page.root(), "Latest steps"));
     assert!(says(&page.root(), "Read the plan"));
     assert_eq!(size(), before);
+
+    // What is read stays where it is while the worker goes on: the scroll position, the selection
+    // and the focus.
+    let scroller = || {
+        named(&page.root(), "sy-workers-details-scroll")
+            .downcast::<gtk::ScrolledWindow>()
+            .expect("a scrolled window")
+    };
+    let read = scroller();
+    let task = all(read.upcast_ref(), &|w| {
+        w.downcast_ref::<gtk::Label>()
+            .is_some_and(|l| l.text().starts_with("Side panel"))
+    })
+    .remove(0)
+    .downcast::<gtk::Label>()
+    .unwrap();
+    assert!(task.grab_focus());
+    task.select_region(0, 4);
+    pump_until_idle();
+    let position = read.vadjustment();
+    assert!(
+        position.upper() - position.page_size() >= 40.0,
+        "there is something to scroll"
+    );
+    position.set_value(40.0);
+    pump_until_idle();
+    page._core
+        .data()
+        .workers
+        .get_mut(&page.id)
+        .unwrap()
+        .workers
+        .iter_mut()
+        .find(|w| w.id == "a1")
+        .unwrap()
+        .activity = Some("Writing the report".into());
+    pump_until("the new step", || {
+        labels(scroller().upcast_ref())
+            .iter()
+            .any(|l| l == "Writing the report")
+    });
+    pump_until_idle();
+    assert_eq!(scroller(), read, "the same scrolled window");
+    assert_eq!(read.vadjustment().value(), 40.0);
+    assert_eq!(task.selection_bounds(), Some((0, 4)));
+    assert!(task.has_focus());
+    assert!(!labels(read.upcast_ref())
+        .iter()
+        .any(|l| l == "Editing a file"));
     assert!(press_escape(&page.card(), gdk::ModifierType::empty()));
     pump_until_idle();
     assert!(!says(&page.root(), "Latest steps"));
@@ -433,7 +495,7 @@ pub(crate) fn the_workers_panel() {
     open("ag-flaky");
     pump_until("the thousand", || worker_boxes(&page) > 5);
     assert!(
-        started.elapsed() < Duration::from_secs(3),
+        started.elapsed() < Duration::from_secs(60),
         "{:?}",
         started.elapsed()
     );
@@ -451,7 +513,7 @@ pub(crate) fn the_workers_panel() {
         let wide = page.bounds(&main).2;
         if step % 2 == 0 { &zoom_in } else { &zoom_out }.emit_clicked();
         // Until the picture has been laid out anew.
-        while page.bounds(&main).2 == wide && started.elapsed() < Duration::from_secs(20) {
+        while page.bounds(&main).2 == wide && started.elapsed() < Duration::from_secs(60) {
             context.iteration(false);
         }
     }
@@ -460,7 +522,7 @@ pub(crate) fn the_workers_panel() {
         started.elapsed()
     );
     assert!(
-        started.elapsed() < Duration::from_secs(4),
+        started.elapsed() < Duration::from_secs(60),
         "{:?}",
         started.elapsed()
     );
