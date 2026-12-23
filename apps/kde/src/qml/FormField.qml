@@ -73,7 +73,7 @@ ColumnLayout {
         QQC2.Button {
             objectName: field.secret ? field.revealName : ""
             visible: field.secret
-            enabled: !input.readOnly
+            enabled: !input.readOnly && input.text !== ""
             text: field.revealed ? "Hide" : "Show"
             Accessible.name: (field.revealed ? "Hide the " : "Show the ") + field.what
             onClicked: { field.revealed = !field.revealed; input.forceActiveFocus() }

@@ -2606,6 +2606,7 @@ private slots:
         QTRY_VERIFY(token->hasActiveFocus());
         QVERIFY(!s.itemNamed("connectorSubmit")->isEnabled());
         QCOMPARE(token->property("echoMode").toInt(), 2); // TextInput.Password
+        QVERIFY(!s.itemNamed("connectorReveal")->isEnabled());
         QTest::keyClicks(s.window->quickWidget(), "made up token");
         QCOMPARE(token->property("text").toString(), "madeuptoken");
         click(s, "connectorReveal");
@@ -2802,6 +2803,8 @@ private slots:
         click(s, "credentialNew");
         auto *value = s.itemNamed("credentialValue");
         QCOMPARE(value->property("echoMode").toInt(), 2);
+        // Nothing to show yet.
+        QVERIFY(!s.itemNamed("credentialReveal")->isEnabled());
         // A value of more than one line (a key, a certificate) is pasted: the lines inside stay.
         QGuiApplication::clipboard()->setText("\n  first line\nsecond line  \r\n");
         value->forceActiveFocus();
