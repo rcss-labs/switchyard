@@ -83,6 +83,13 @@ start run named yard run \
     orphan_left_by_child_is_killed
 
 failed=0
+# The packages build the remote helper for Linux on a Mac too, without a C compiler for it.
+if ! crates="$(cargo tree --locked -p switchyard-runner -e normal,build --target x86_64-unknown-linux-musl --prefix none)"; then
+    failed=1
+elif grep '^cc v' <<<"$crates"; then
+    echo "== runner: FAILED: a dependency of switchyard-runner needs a C compiler (cargo tree -i cc)"
+    failed=1
+fi
 for i in "${!pids[@]}"; do
     if wait "${pids[i]}"; then result=passed; else result=FAILED failed=1; fi
     echo "== ${names[i]}: $result"
