@@ -1,4 +1,4 @@
-//! Brand colors on top of libadwaita (design 21). Text on Signal Orange is always Carbon Black.
+//! Brand colors on top of libadwaita (design 21). Text on Signal Orange and on teal is Carbon Black.
 
 use app_core::connectors;
 use std::cell::RefCell;
@@ -10,25 +10,51 @@ pub const OFF_WHITE: &str = "#FAF9F6";
 pub const CARBON_BLACK: &str = "#111111";
 /// Orange text on a light background needs the darker shade for 4.5:1 contrast.
 pub const ORANGE_TEXT_ON_LIGHT: &str = "#A84F00";
+/// A finished turn waits too, but asks nothing: teal where a question is orange.
+pub const TEAL: &str = "#14B8A6";
+pub const TEAL_TEXT_ON_LIGHT: &str = "#0F766E";
+pub const TEAL_TEXT_ON_DARK: &str = "#2DD4BF";
 const INFO_BLUE: &str = "#3584e4";
 
-/// The colours of the orange bar and its dropdown: one surface, what is read on it, and the boxes on it.
+/// The colours of a waiting agent's bar and its dropdown: one surface, what is read on it, and the boxes on it.
 pub struct Ask {
     pub fill: &'static str,
     pub text: &'static str,
     pub quiet: &'static str,
     pub accent: &'static str,
     pub boxed: &'static str,
+    /// The edge, the chosen answer, the main button and the focus ring.
+    pub edge: &'static str,
 }
 
-pub fn ask_colours(dark: bool) -> Ask {
-    if dark {
+/// Orange for a question, teal for a finished turn.
+pub fn ask_colours(dark: bool, finished: bool) -> Ask {
+    if finished && dark {
+        Ask {
+            fill: "#15302C",
+            text: OFF_WHITE,
+            quiet: "#B4D3CD",
+            accent: TEAL_TEXT_ON_DARK,
+            boxed: "#0E221F",
+            edge: TEAL,
+        }
+    } else if finished {
+        Ask {
+            fill: "#E3F6F3",
+            text: CARBON_BLACK,
+            quiet: "#37544F",
+            accent: TEAL_TEXT_ON_LIGHT,
+            boxed: "#F6FCFB",
+            edge: TEAL,
+        }
+    } else if dark {
         Ask {
             fill: "#3B2A17",
             text: OFF_WHITE,
             quiet: "#D6C6B4",
             accent: SIGNAL_ORANGE,
             boxed: "#2A1D0F",
+            edge: SIGNAL_ORANGE,
         }
     } else {
         Ask {
@@ -37,8 +63,51 @@ pub fn ask_colours(dark: bool) -> Ask {
             quiet: "#5E4A37",
             accent: "#9A4800",
             boxed: "#FFF8F0",
+            edge: SIGNAL_ORANGE,
         }
     }
+}
+
+/// The colours of the bar and its dropdown, for a question or, under `.finished`, a finished turn.
+fn ask_css(dark: bool, finished: bool) -> String {
+    let Ask {
+        fill,
+        text,
+        quiet,
+        accent,
+        boxed,
+        edge,
+    } = ask_colours(dark, finished);
+    // On the bar or the dropdown itself, and on what is in them.
+    let (own, under) = if finished {
+        (".finished", ".sy-ask.finished ")
+    } else {
+        ("", "")
+    };
+    let mut css = format!(
+        r#"
+.sy-ask{own} {{ background-color: {fill}; color: {text}; border-left: 3px solid {edge}; }}
+button.sy-ask-bar{own}:hover {{ background-image: image(alpha({edge}, 0.10)); }}
+.sy-ask-drop{own} {{ border-bottom: 2px solid {edge}; }}
+{under}.sy-ask-accent {{ color: {accent}; font-weight: 600; }}
+{under}.sy-ask-quiet {{ color: {quiet}; font-size: 0.9em; font-weight: normal; }}
+{under}label.sy-ask-box {{ background-color: {boxed}; border: 1px solid alpha({text}, 0.15); border-radius: 6px; padding: 8px 10px; }}
+{under}button.sy-ask-button {{ background-color: {boxed}; color: {text}; border: 1px solid alpha({accent}, 0.55); border-radius: 6px; }}
+{under}button.sy-ask-button.picked {{ border: 2px solid {edge}; }}
+{under}button.sy-ask-button:hover {{ background-image: image(alpha({edge}, 0.08)); }}
+{under}button.sy-ask-primary {{ background-color: {edge}; color: {CARBON_BLACK}; border-radius: 6px; font-weight: 700; }}
+{under}.sy-ask-field {{ background-color: {boxed}; border: 1px solid alpha({text}, 0.25); border-radius: 6px; }}
+{under}.sy-ask-field:focus-within {{ border: 2px solid {edge}; }}
+{under}.sy-ask-field textview, {under}.sy-ask-field textview > text {{ background-color: transparent; color: {text}; }}
+"#
+    );
+    // The theme's focus ring has the accent colour, which is orange.
+    if finished {
+        css.push_str(&format!(
+            "button.sy-ask-bar.finished:focus-visible, {under}button:focus-visible {{ outline-color: {accent}; }}\n"
+        ));
+    }
+    css
 }
 
 fn stylesheet(dark: bool) -> String {
@@ -60,14 +129,12 @@ fn stylesheet(dark: bool) -> String {
         ink(connectors::PROBLEM),
         ink(connectors::QUIET),
     );
-    let ask = ask_colours(dark);
-    let Ask {
-        fill,
-        text,
-        quiet,
-        accent,
-        boxed,
-    } = ask;
+    let (orange_ask, teal_ask) = (ask_css(dark, false), ask_css(dark, true));
+    let teal_text = if dark {
+        TEAL_TEXT_ON_DARK
+    } else {
+        TEAL_TEXT_ON_LIGHT
+    };
     format!(
         r#"
 @define-color accent_bg_color {SIGNAL_ORANGE};
@@ -82,6 +149,7 @@ fn stylesheet(dark: bool) -> String {
   background: alpha(currentColor, 0.10);
 }}
 .sy-chip.state-waiting {{ background: {SIGNAL_ORANGE}; color: {CARBON_BLACK}; }}
+.sy-chip.state-finished {{ background: {TEAL}; color: {CARBON_BLACK}; }}
 .sy-chip.state-running, .sy-chip.state-preparing {{ background: alpha({INFO_BLUE}, 0.25); }}
 .sy-chip.state-review {{ background: alpha(@success_bg_color, 0.30); }}
 .sy-chip.state-done {{ opacity: 0.7; }}
@@ -98,12 +166,14 @@ fn stylesheet(dark: bool) -> String {
 }}
 .sy-dot {{ min-width: 9px; min-height: 9px; border-radius: 999px; background: alpha(currentColor, 0.35); }}
 .sy-dot.state-waiting {{ background: {SIGNAL_ORANGE}; }}
+.sy-dot.state-finished {{ background: {TEAL}; }}
 .sy-dot.state-running, .sy-dot.state-preparing {{ background: {INFO_BLUE}; }}
 .sy-dot.state-review {{ background: @success_color; }}
 .sy-dot.state-failed {{ background: @error_color; }}
 
 .sy-group-header {{ font-weight: 700; font-size: 0.85em; opacity: 0.8; padding: 10px 12px 2px 12px; }}
 .sy-group-header.waiting {{ color: {accent_text}; opacity: 1; }}
+.sy-group-header.finished {{ color: {teal_text}; opacity: 1; }}
 
 .sy-banner {{ padding: 4px 12px; min-height: 40px; }}
 .sy-banner.warning {{ background: alpha({SIGNAL_ORANGE}, 0.20); border-bottom: 2px solid {SIGNAL_ORANGE}; }}
@@ -124,23 +194,11 @@ entry.sy-field.sy-bad {{ border-color: {problem}; }}
 .sy-field-box textview {{ padding: 6px 8px; }}
 button.sy-link {{ padding-left: 0; padding-right: 0; }}
 .sy-problem {{ padding: 6px 12px; border-bottom: 1px solid alpha(currentColor, 0.12); }}
-.sy-ask {{ background-color: {fill}; color: {text}; border-left: 3px solid {SIGNAL_ORANGE}; }}
 .sy-ask-bar {{ padding: 6px 12px; min-height: 24px; border-radius: 0; font-weight: normal; }}
-button.sy-ask-bar:hover {{ background-image: image(alpha({SIGNAL_ORANGE}, 0.10)); }}
-.sy-ask-drop {{ border-bottom: 2px solid {SIGNAL_ORANGE}; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); outline: none; }}
+.sy-ask-drop {{ box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); outline: none; }}
 .sy-ask-content {{ padding: 8px 14px 10px 14px; }}
 .sy-ask-footer {{ padding: 8px 14px 12px 14px; }}
-.sy-ask-accent {{ color: {accent}; font-weight: 600; }}
-.sy-ask-quiet {{ color: {quiet}; font-size: 0.9em; font-weight: normal; }}
-label.sy-ask-box {{ background-color: {boxed}; border: 1px solid alpha({text}, 0.15); border-radius: 6px; padding: 8px 10px; }}
-button.sy-ask-button {{ background-color: {boxed}; color: {text}; border: 1px solid alpha({accent}, 0.55); border-radius: 6px; }}
-button.sy-ask-button.picked {{ border: 2px solid {SIGNAL_ORANGE}; }}
-button.sy-ask-button:hover {{ background-image: image(alpha({SIGNAL_ORANGE}, 0.08)); }}
-button.sy-ask-primary {{ background-color: {SIGNAL_ORANGE}; color: {CARBON_BLACK}; border-radius: 6px; font-weight: 700; }}
-.sy-ask-field {{ background-color: {boxed}; border: 1px solid alpha({text}, 0.25); border-radius: 6px; }}
-.sy-ask-field:focus-within {{ border: 2px solid {SIGNAL_ORANGE}; }}
-.sy-ask-field textview, .sy-ask-field textview > text {{ background-color: transparent; color: {text}; }}
-.sy-side-strip {{ padding: 8px 4px; border-left: 1px solid alpha(currentColor, 0.15); }}
+{orange_ask}{teal_ask}.sy-side-strip {{ padding: 8px 4px; border-left: 1px solid alpha(currentColor, 0.15); }}
 .sy-side-strip button {{ min-width: 30px; min-height: 30px; padding: 2px; }}
 .sy-side-strip button:checked {{ background: alpha({SIGNAL_ORANGE}, 0.16); color: {accent_text}; }}
 .sy-side-panel {{
@@ -241,9 +299,12 @@ pub fn apply_choice(theme: app_core::viewstate::Theme) {
     });
 }
 
-pub fn state_css(state: switchyard_proto::SessionState) -> &'static str {
+pub fn state_css(session: &switchyard_proto::Session) -> &'static str {
     use switchyard_proto::SessionState::*;
-    match state {
+    if app_core::questions::finished_turn(session) {
+        return "state-finished";
+    }
+    match session.state {
         Preparing => "state-preparing",
         WaitingOnMe => "state-waiting",
         Review => "state-review",
@@ -276,16 +337,41 @@ mod tests {
     }
 
     #[test]
-    fn what_the_orange_dropdown_says_can_be_read() {
+    fn what_the_orange_and_the_teal_dropdown_say_can_be_read() {
         for dark in [false, true] {
-            let c = ask_colours(dark);
-            for surface in [c.fill, c.boxed] {
-                for text in [c.text, c.quiet, c.accent] {
-                    let ratio = contrast(text, surface);
-                    assert!(ratio >= 4.5, "{text} on {surface}: {ratio:.2}");
+            for finished in [false, true] {
+                let c = ask_colours(dark, finished);
+                for surface in [c.fill, c.boxed] {
+                    for text in [c.text, c.quiet, c.accent] {
+                        let ratio = contrast(text, surface);
+                        assert!(ratio >= 4.5, "{text} on {surface}: {ratio:.2}");
+                    }
                 }
+                assert!(contrast(CARBON_BLACK, c.edge) >= 4.5);
             }
         }
-        assert!(contrast(CARBON_BLACK, SIGNAL_ORANGE) >= 4.5);
+        // A finished turn is teal, on the bar and where it is only text: the sidebar's and the
+        // window's surfaces.
+        assert_eq!(ask_colours(false, true).fill, "#E3F6F3");
+        assert_eq!(ask_colours(true, true).fill, "#15302C");
+        assert_eq!(ask_colours(false, true).edge, "#14B8A6");
+        for surface in ["#FFFFFF", OFF_WHITE, "#EBEBED"] {
+            assert!(contrast(TEAL_TEXT_ON_LIGHT, surface) >= 4.5, "{surface}");
+        }
+        for surface in [GRAPHITE, "#2E2E32"] {
+            assert!(contrast(TEAL_TEXT_ON_DARK, surface) >= 4.5, "{surface}");
+        }
+    }
+
+    #[test]
+    fn chip_and_dot_of_a_finished_turn_are_not_those_of_a_question() {
+        use switchyard_proto::WaitingReason;
+        let mut s = app_core::testing::sample_data().sessions.remove(0);
+        s.state = switchyard_proto::SessionState::WaitingOnMe;
+        s.question = None;
+        s.waiting_reason = Some(WaitingReason::Question);
+        assert_eq!(state_css(&s), "state-finished");
+        s.waiting_reason = Some(WaitingReason::Terminal);
+        assert_eq!(state_css(&s), "state-waiting");
     }
 }

@@ -4,6 +4,7 @@ use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::theme::state_css;
 use crate::util::*;
 use adw::prelude::*;
+use app_core::questions::finished_turn;
 use app_core::state::AppState;
 use app_core::viewmodel::*;
 use gtk::glib;
@@ -273,11 +274,8 @@ impl Sidebar {
                 group_count(state, *group)
             ));
             text.add_css_class("sy-group-header");
-            if *group == Group::WaitingOnMe {
-                text.add_css_class("waiting");
-            }
-            if *group == Group::Failed {
-                text.add_css_class("failed");
+            if let Some(class) = header_class(*group, agents) {
+                text.add_css_class(class);
             }
             header.append(&text);
             let header_row = gtk::ListBoxRow::new();
@@ -302,6 +300,16 @@ impl Sidebar {
             }
         }
         self.apply_selection();
+    }
+}
+
+/// The colour of a group's header: not orange when nobody under it asks anything.
+fn header_class(group: Group, agents: &[&switchyard_proto::Session]) -> Option<&'static str> {
+    match group {
+        Group::WaitingOnMe if agents.iter().all(|s| finished_turn(s)) => Some("finished"),
+        Group::WaitingOnMe => Some("waiting"),
+        Group::Failed => Some("failed"),
+        _ => None,
     }
 }
 
@@ -338,7 +346,7 @@ fn agent_row(agent: &switchyard_proto::Session) -> gtk::ListBoxRow {
     line.set_margin_end(6);
     let dot = gtk::Box::new(gtk::Orientation::Vertical, 0);
     dot.add_css_class("sy-dot");
-    dot.add_css_class(state_css(agent.state));
+    dot.add_css_class(state_css(agent));
     dot.set_valign(gtk::Align::Center);
     line.append(&dot);
 
@@ -380,4 +388,26 @@ fn agent_row(agent: &switchyard_proto::Session) -> gtk::ListBoxRow {
     ))]);
     let _ = glib::Priority::DEFAULT;
     row
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use switchyard_proto::{Session, SessionState, WaitingReason};
+
+    #[test]
+    fn a_header_over_finished_turns_only_is_not_orange() {
+        let session = |reason| {
+            let mut s = app_core::testing::sample_data().sessions.remove(0);
+            s.state = SessionState::WaitingOnMe;
+            s.waiting_reason = Some(reason);
+            s.question = None;
+            s
+        };
+        let done: Session = session(WaitingReason::Question);
+        let asks = session(WaitingReason::Terminal);
+        let class = |agents: &[&Session]| header_class(Group::WaitingOnMe, agents);
+        assert_eq!(class(&[&done, &done]), Some("finished"));
+        assert_eq!(class(&[&asks, &done]), Some("waiting"));
+    }
 }
