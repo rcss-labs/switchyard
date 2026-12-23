@@ -11,6 +11,7 @@
 #include <QDirIterator>
 #include <QRegularExpression>
 #include <QFile>
+#include <KStatusNotifierItem>
 #include <QIcon>
 #include <QLayout>
 #include <QQmlComponent>
@@ -3532,6 +3533,63 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void aFinishedTurnIsTealAndNotCountedUntilItAsks()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        s.daemon.setState("s2", SessionState::Running); // only finished turns are left: s1 and then s3
+        QJsonObject agentWorker = s.daemon.workers["s3"].at(0).toObject();
+        agentWorker["state"] = "waiting";
+        s.daemon.workers["s3"].replace(0, agentWorker);
+        s.daemon.finishTurn("s3", "All done.");
+        const QColor teal("#14B8A6"), orange("#F57400");
+        auto color = [&](const char *name, const char *property = "color") {
+            auto *item = s.itemNamed(name);
+            return item ? item->property(property).value<QColor>() : QColor();
+        };
+        auto entries = [&] { QStringList out; for (auto *a : s.window->tray()->contextMenu()->actions()) out << a->text(); return out; };
+        QTRY_VERIFY(shown(s, "askBar"));
+        QTRY_COMPARE(s.controller.waitingCount(), 0);
+        QCOMPARE(s.window->tray()->status(), KStatusNotifierItem::Active);
+        QCOMPARE(s.window->tray()->toolTipSubTitle(), QString("2 agent(s) finished, your turn"));
+        QVERIFY2(entries().contains("Finished, your turn: 2"), qPrintable(entries().join("|")));
+        QCOMPARE(::textOf(s, "askTitle"), QString("Finished, your turn"));
+        QCOMPARE(color("askEdge"), teal);
+        QCOMPARE(color("askMark"), teal);
+        QVERIFY(shown(s, "askCheck") && !shown(s, "askQuestionMark"));
+        QCOMPARE(color("headerChip"), teal);
+        QTRY_COMPARE(color("dot_s3"), teal);
+        QVERIFY(color("group_Waiting on me") == QColor("#0F766E") || color("group_Waiting on me") == QColor("#2DD4BF"));
+        s.shot("finished-bar");
+        click(s, "askBar");
+        QVERIFY(shown(s, "questionDropdown"));
+        QCOMPARE(color("dropEdge"), teal);
+        QCOMPARE(color("dropBottom"), teal);
+        QCOMPARE(color("answerSend", "fill"), teal);
+        s.shot("finished-dropdown");
+        click(s, "askBar");
+        s.controller.openAgent("s3", "workers");
+        QTRY_COMPARE(color("workerMark-main"), teal);
+
+        // It asks: counted and orange at once.
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_COMPARE(s.controller.waitingCount(), 1);
+        QCOMPARE(s.window->tray()->status(), KStatusNotifierItem::NeedsAttention);
+        QVERIFY2(entries().contains("Waiting on me: 1"), qPrintable(entries().join("|")));
+        QTRY_COMPARE(color("askEdge"), orange);
+        QCOMPARE(color("askMark"), orange);
+        QVERIFY(shown(s, "askQuestionMark") && !shown(s, "askCheck"));
+        QCOMPARE(color("headerChip"), orange);
+        QTRY_COMPARE(color("dot_s3"), orange);
+        QVERIFY(color("workerMark-main") != teal);
+        QVERIFY(color("group_Waiting on me") != QColor("#0F766E") && color("group_Waiting on me") != QColor("#2DD4BF"));
+        // And back.
+        s.daemon.finishTurn("s3", "Done again.");
+        QTRY_COMPARE(s.controller.waitingCount(), 0);
+        QTRY_COMPARE(color("askEdge"), teal);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void theWordsOnTheOrangeAreReadable()
     {
         Harness s;
@@ -3547,15 +3605,25 @@ private slots:
             return (std::max(x, y) + 0.05) / (std::min(x, y) + 0.05);
         };
         QQuickItem *item = s.itemNamed("askBar");
+        auto evaluate = [&](const QString &expression) {
+            QQmlExpression read(qmlContext(item), item, expression);
+            return read.evaluate().toString();
+        };
         for (const bool dark : {false, true}) {
-            QQmlExpression read(qmlContext(item), item, QString("JSON.stringify(Brand.ask(%1))").arg(dark ? "true" : "false"));
-            const auto colors = QJsonDocument::fromJson(read.evaluate().toString().toUtf8()).object();
-            QCOMPARE(colors.size(), 6);
-            for (const char *text : {"text", "quiet", "accent"})
-                for (const char *ground : {"fill", "box"})
-                    QVERIFY2(contrast(QColor(colors.value(text).toString()), QColor(colors.value(ground).toString())) >= 4.5,
-                             qPrintable(QString("%1 on %2, dark %3").arg(text, ground).arg(dark)));
+            for (const bool finished : {false, true}) {
+                const auto colors = QJsonDocument::fromJson(evaluate(QString("JSON.stringify(Brand.ask(%1, %2))")
+                                        .arg(dark ? "true" : "false", finished ? "true" : "false")).toUtf8()).object();
+                QCOMPARE(colors.size(), 6);
+                for (const char *text : {"text", "quiet", "accent"})
+                    for (const char *ground : {"fill", "box"})
+                        QVERIFY2(contrast(QColor(colors.value(text).toString()), QColor(colors.value(ground).toString())) >= 4.5,
+                                 qPrintable(QString("%1 on %2, dark %3, finished %4").arg(text, ground).arg(dark).arg(finished)));
+            }
+            // The group header's teal, on the sidebar's ground of either scheme.
+            const QColor ink(evaluate(QString("Brand.tealInk(%1)").arg(dark ? "true" : "false")));
+            QVERIFY2(contrast(ink, QColor(dark ? "#232629" : "#EFF0F1")) >= 4.5, qPrintable(ink.name()));
         }
+        QVERIFY(contrast(QColor(evaluate("Brand.carbon")), QColor(evaluate("Brand.teal"))) >= 4.5);
     }
 
     void picturesOfTheOrangeDropdown()

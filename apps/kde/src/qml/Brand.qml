@@ -9,10 +9,19 @@ QtObject {
     readonly property color carbon: "#111111"
     /// Orange text on a light background.
     readonly property color orangeText: "#A84F00"
+    /// A finished turn is teal wherever a question would be orange; as a fill it takes Carbon Black text.
+    readonly property color teal: "#14B8A6"
+    /// Teal text on the scheme's background.
+    function tealInk(dark) { return dark ? "#2DD4BF" : "#0F766E" }
     /// Informational banners stay blue so they do not compete with the primary button.
     readonly property color infoBlue: "#2B6CB0"
-    /// The orange bar of a waiting agent and its dropdown, as in the Mac app; `dark` is the colour scheme's.
-    function ask(dark) {
+    /// The bar of a waiting agent and its dropdown, as in the Mac app: orange, teal for a finished turn. `dark` is
+    /// the colour scheme's.
+    function askMark(finished) { return finished ? teal : signalOrange }
+    function ask(dark, finished) {
+        if (finished)
+            return dark ? { fill: "#15302C", box: "#0F211E", text: "#FAF9F6", quiet: "#AFD3CC", accent: "#2DD4BF", edge: "#2F5A52" }
+                        : { fill: "#E3F6F3", box: "#FFFFFF", text: "#111111", quiet: "#33544F", accent: "#0F766E", edge: "#B4DED7" }
         return dark ? { fill: "#34261A", box: "#1F1812", text: "#FAF9F6", quiet: "#D3C2AF", accent: "#FFA14D", edge: "#5A4531" }
                     : { fill: "#FDEEDF", box: "#FFFFFF", text: "#111111", quiet: "#5A4636", accent: "#8F4300", edge: "#E8CDB0" }
     }

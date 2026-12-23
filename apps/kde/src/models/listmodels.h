@@ -105,7 +105,10 @@ struct AgentTraits {
 class AgentModel : public RecordModel<Session, AgentTraits> {
 public:
     using RecordModel::RecordModel;
+    /// The agents that ask something: the number on the icons.
     int waitingCount() const;
+    /// The agents that have only finished their turn: listed as waiting, never counted.
+    int finishedTurnCount() const;
 };
 
 struct InboxTraits {

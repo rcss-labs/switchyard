@@ -227,7 +227,7 @@ void WorkersController::updateSelected()
 {
     QVariantMap next;
     if (const Worker *w = worker(m_selected))
-        next = {{"title", w->title}, {"subtitle", workerSubtitle(*w, m_clock())}, {"role", w->role}, {"stateWord", workerStateWord(w->state)},
+        next = {{"id", w->id}, {"title", w->title}, {"subtitle", workerSubtitle(*w, m_clock())}, {"role", w->role}, {"stateWord", workerStateWord(w->state)},
                 {"state", stateNames.at(int(w->state))}, {"kind", kindNames.at(int(w->kind))}};
     if (next == m_selectedWorker) return;
     m_selectedWorker = next;

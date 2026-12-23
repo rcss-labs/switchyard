@@ -7,11 +7,13 @@ Rectangle {
     id: chip
     property string state
     property string label
+    /// The turn ended and nothing is asked: teal.
+    property bool finishedTurn: false
     readonly property bool waiting: state === "waiting_on_me"
     implicitHeight: text.implicitHeight + Kirigami.Units.smallSpacing
     implicitWidth: text.implicitWidth + Kirigami.Units.largeSpacing * 1.6
     radius: height / 2
-    color: waiting ? Brand.signalOrange
+    color: waiting ? Brand.askMark(finishedTurn)
          : state === "failed" ? Kirigami.Theme.negativeBackgroundColor
          : state === "review" ? Qt.rgba(Brand.infoBlue.r, Brand.infoBlue.g, Brand.infoBlue.b, 0.22)
          : state === "done" ? Kirigami.Theme.alternateBackgroundColor

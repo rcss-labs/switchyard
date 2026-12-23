@@ -66,6 +66,31 @@ private slots:
         QCOMPARE(model.find("b")->name, QString("renamed"));
     }
 
+    void aFinishedTurnIsListedBelowTheOnesThatAskAndIsNotCounted()
+    {
+        AgentModel model;
+        QAbstractItemModelTester tester(&model);
+        auto waiting = [](const QString &id, int minute, std::optional<WaitingReason> reason, bool asks = false) {
+            Session s = agent(id, SessionState::WaitingOnMe, minute);
+            s.waitingReason = reason;
+            if (asks) s.question = Question{};
+            return s;
+        };
+        // Only a turn that ended with nothing attached is finished; newest first otherwise, as before.
+        model.setAll({waiting("finished", 9, WaitingReason::Question), waiting("asks", 1, WaitingReason::Question, true),
+                      waiting("terminal", 2, WaitingReason::Terminal), waiting("stopped", 3, WaitingReason::Interrupted),
+                      waiting("old", 4, std::nullopt), agent("r", SessionState::Running, 5)});
+        QCOMPARE(ids(&model), QStringList({"old", "stopped", "terminal", "asks", "finished", "r"}));
+        QCOMPARE(model.waitingCount(), 4);
+        QCOMPARE(model.finishedTurnCount(), 1);
+        model.upsert(waiting("finished", 9, WaitingReason::Question, true));
+        QCOMPARE(model.waitingCount(), 5);
+        QCOMPARE(ids(&model).first(), QString("finished"));
+        model.upsert(waiting("finished", 9, WaitingReason::Question));
+        QCOMPARE(model.waitingCount(), 4);
+        QCOMPARE(ids(&model), QStringList({"old", "stopped", "terminal", "asks", "finished", "r"}));
+    }
+
     void upsertReportsDataChangedWhenTheRowStaysPut()
     {
         AgentModel model;

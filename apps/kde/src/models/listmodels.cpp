@@ -37,13 +37,15 @@ int groupOrder(const QString &group)
 
 namespace AgentRole {
 enum { Id = Qt::UserRole + 1, Name, Agent, Host, WorkspaceKind, Branch, State, StateLabel, Group, WaitingReason,
-       SourceItemId, PrUrl, IsScratch, Path, WaitingWords };
+       SourceItemId, PrUrl, IsScratch, Path, WaitingWords, FinishedTurn };
 }
 
 bool AgentTraits::before(const Session &a, const Session &b)
 {
     const int ga = groupOrder(stateGroup(a.state)), gb = groupOrder(stateGroup(b.state));
     if (ga != gb) return ga < gb;
+    // Those that really ask come first.
+    if (isFinishedTurn(a) != isFinishedTurn(b)) return isFinishedTurn(b);
     return a.createdAt > b.createdAt;
 }
 QHash<int, QByteArray> AgentTraits::roles()
@@ -51,6 +53,7 @@ QHash<int, QByteArray> AgentTraits::roles()
     return {{AgentRole::Id, "agentId"}, {AgentRole::Name, "name"}, {AgentRole::Agent, "agent"}, {AgentRole::Host, "host"},
             {AgentRole::WorkspaceKind, "workspaceKind"}, {AgentRole::Branch, "branch"}, {AgentRole::State, "state"},
             {AgentRole::StateLabel, "stateLabel"}, {AgentRole::Group, "group"}, {AgentRole::WaitingReason, "waitingReason"}, {AgentRole::WaitingWords, "waitingWords"},
+            {AgentRole::FinishedTurn, "finishedTurn"},
             {AgentRole::SourceItemId, "sourceItemId"}, {AgentRole::PrUrl, "prUrl"},
             {AgentRole::IsScratch, "isScratch"}, {AgentRole::Path, "path"}};
 }
@@ -68,6 +71,7 @@ QVariant AgentTraits::data(const Session &s, int role)
     case AgentRole::Group: return stateGroup(s.state);
     case AgentRole::WaitingReason: return s.waitingReason ? toWire(*s.waitingReason) : QString();
     case AgentRole::WaitingWords: return s.state == SessionState::WaitingOnMe ? waitingWords(s) : QString();
+    case AgentRole::FinishedTurn: return isFinishedTurn(s);
     case AgentRole::SourceItemId: return s.sourceItemId;
     case AgentRole::PrUrl: return s.prUrl;
     case AgentRole::IsScratch: return s.workspaceKind == WorkspaceKind::Scratch;
@@ -78,7 +82,11 @@ QVariant AgentTraits::data(const Session &s, int role)
 }
 int AgentModel::waitingCount() const
 {
-    return int(std::count_if(m_rows.begin(), m_rows.end(), [](const Session &s) { return s.state == SessionState::WaitingOnMe; }));
+    return int(std::count_if(m_rows.begin(), m_rows.end(), [](const Session &s) { return s.state == SessionState::WaitingOnMe && !isFinishedTurn(s); }));
+}
+int AgentModel::finishedTurnCount() const
+{
+    return int(std::count_if(m_rows.begin(), m_rows.end(), isFinishedTurn));
 }
 
 // ---- inbox -------------------------------------------------------------------------------------------
