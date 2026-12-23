@@ -1090,3 +1090,21 @@ async fn a_late_token_over_a_newer_one_is_not_shown_as_the_newer_account() {
     assert_eq!(entry["state"], "unchecked", "{entry}");
     assert_eq!(entry.get("account"), None);
 }
+
+#[tokio::test]
+async fn a_disconnect_before_a_late_token_leaves_none() {
+    let mut rig = rig().await;
+    rig.connect("github", GOOD).await;
+    let late = Duration::from_millis(2000);
+    *rig.keychain.slow_next_set.lock().unwrap() = Some(late);
+    rig.err(
+        "connectors.connect",
+        json!({"name": "github", "token": NEWER}),
+    )
+    .await;
+    rig.ok("connectors.disconnect", json!({"name": "github"}))
+        .await;
+    tokio::time::sleep(late).await;
+    assert_eq!(rig.token("github"), None);
+    assert_eq!(rig.entry("github").await["state"], "not_set");
+}
