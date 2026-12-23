@@ -35,7 +35,8 @@ class AppController : public QObject {
     Q_PROPERTY(int agentCount READ agentCount NOTIFY countsChanged)
     Q_PROPERTY(QString selectedAgentId READ selectedAgentId NOTIFY selectedAgentChanged)
     Q_PROPERTY(QVariantMap selectedAgent READ selectedAgent NOTIFY selectedAgentChanged)
-    Q_PROPERTY(QString requestedTab READ requestedTab NOTIFY tabRequested)
+    /// The panel open over the terminal of the agent on screen, or "". Not saved: every agent starts at its terminal.
+    Q_PROPERTY(QString panel READ panel NOTIFY panelChanged)
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
     Q_PROPERTY(QVariantList repos READ repos NOTIFY configChanged)
     Q_PROPERTY(QVariantList credentials READ credentials NOTIFY configChanged)
@@ -199,7 +200,10 @@ public:
     int agentCount() const { return m_agents.rowCount(); }
     QString selectedAgentId() const { return m_selected; }
     QVariantMap selectedAgent() const;
-    QString requestedTab() const { return m_requestedTab; }
+    QString panel() const { return m_panel; }
+    /// The icon of a panel: opens it, switches to it, or closes the one it opened.
+    Q_INVOKABLE void togglePanel(const QString &name);
+    Q_INVOKABLE void closePanel() { setPanel({}); }
     QVariantMap settings() const { return m_settings.toJson().toVariantMap(); }
     QVariantList repos() const;
     QVariantList credentials() const;
@@ -229,7 +233,7 @@ public:
     /// Takes finished agents off the list (sessions.remove). Their files are never deleted. The callback gets
     /// `function(ok, removedIds, message)`; `message` also lists what Core kept and why. The next agent is selected.
     Q_INVOKABLE void removeAgents(const QStringList &ids, const QJSValue &callback = {});
-    Q_INVOKABLE void openAgent(const QString &id, const QString &tab);
+    Q_INVOKABLE void openAgent(const QString &id, const QString &panel);
     Q_INVOKABLE void showInbox();
     Q_INVOKABLE void createAgent(const QVariantMap &request, const QJSValue &callback = {});
     Q_INVOKABLE void refreshAll();
@@ -250,8 +254,6 @@ public:
     Q_INVOKABLE bool openWebLink(const QString &url);
     /// Opens the agent's folder in VS Code, else the file manager, if the button is enabled for it.
     Q_INVOKABLE bool openFolder(const QString &agentId);
-    Q_INVOKABLE QString tabFor(const QString &agentId) const;
-    Q_INVOKABLE void setTab(const QString &agentId, const QString &tab);
     /// Opens http, https and mailto links only. Anything else from third-party text is refused.
     Q_INVOKABLE bool openLink(const QString &url) const;
     /// Third-party Markdown with remote images and HTML removed, safe for a Text item.
@@ -266,7 +268,7 @@ Q_SIGNALS:
     void connectionStateChanged();
     void countsChanged();
     void selectedAgentChanged();
-    void tabRequested();
+    void panelChanged();
     void settingsChanged();
     void configChanged();
     void loadErrorsChanged();
@@ -293,6 +295,7 @@ Q_SIGNALS:
     void errorMessage(const QString &text);
 
 private:
+    void setPanel(const QString &name);
     void onReady();
     void restoreView();
     void refreshUpdate();
@@ -345,7 +348,7 @@ private:
     bool m_connectorsSupported = true;
     bool m_removeSupported = true;
     QSet<QString> m_removing; // being removed: never picked as the next agent to show
-    QString m_selected, m_requestedTab;
+    QString m_selected, m_panel;
     ViewState *m_view = nullptr;
     bool m_restored = false;
     QString m_section = QStringLiteral("inbox"), m_settingsSection = QStringLiteral("general"), m_agentSearch;
@@ -356,7 +359,6 @@ private:
     bool m_extensionsLoaded = false;
     QVariantList m_programs;
     QString m_programsState = QStringLiteral("idle");
-    QMap<QString, QString> m_tabs; // used when no ViewState is set
     QStringList m_coreStartCommand{QStringLiteral("systemctl"), QStringLiteral("--user"), QStringLiteral("start"), QStringLiteral("switchyard-core.service")};
     sy::UpdateStatus m_update;
     bool m_updateSupported = false, m_installRequested = false, m_sawInstalling = false, m_installingWhileConnected = false;

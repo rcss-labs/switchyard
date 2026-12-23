@@ -28,6 +28,8 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.brief` | `{id}` | `{markdown: string or null}` |
 | `sessions.diff` | `{id}` | `{base, patch}` |
 | `sessions.rules` | `{id}` | `RuleFile[]`, global to folder |
+| `sessions.workers` | `{id}` | `{supported, workers: Worker[]}` (see "Workers") |
+| `sessions.worker` | `{id, worker}` | `{task: string or null, steps: [{at, text}]}`: the newest 30 steps, oldest first (see "Workers") |
 | `hook.event` | `{session_id, event, payload?}` | `{}` (see "What an agent reports") |
 | `runs.claim` | `{session_id, take_over?, client_id?}` | `Launch` (see "Direct terminal") |
 | `runs.started` | `{run_id, pid, pgid, process_start_time}` | `{}` |
@@ -320,7 +322,7 @@ Resume never silently starts over. The conversation is the CLI's own (`Session.c
 
 Codex keeps its conversations in the owner's `CODEX_HOME` (`~/.codex`). A conversation from version 0.1.4 or older, which gave each session a Codex home of its own, is resumed from there. `Session.earlier_conversations` (omitted when empty) lists the Codex conversations a session had before the present one, whose usage counts too. `Session.agent_started` (omitted when false) says that the agent has produced a hook event.
 
-Clients save their own view state: selected agent, tab per agent (GNOME and KDE), filters, sidebar and window size.
+Clients save their own view state: selected agent, filters, sidebar and window size.
 
 ## Folder trust
 
@@ -388,6 +390,21 @@ Core sends two notifications (no `id`, no answer) on a run's own connection: `re
 ### Compatibility
 
 `sessions.attach_command` returns `[<yard>, "run", <id>]` (the argv of a terminal that hosts the agent). `Session.tmux_target` stays, empty and ignored, for one release. A client must ignore the new fields when it does not know them.
+
+## Workers
+
+Who works inside an agent: the agent itself, its subagents, theirs, and background commands. It is read from the logs that the CLI keeps, on the computer the agent runs on; nothing is added to the agent and no worker can be changed.
+
+`Worker`: `{id, parent, kind, title, role, model, state, started_at, ended_at, activity}`. The agent is `id: "main"`, `parent: null`, and comes first; the others follow by start. A parent that is unknown is `main`. `kind` is `main`, `subagent` or `command`. `state` is `running`, `waiting` (only `main`: the agent waits for the owner), `done`, `failed` or `stopped`. `role`, `model`, `started_at`, `ended_at` and `activity` may be null. `title` is at most 120 characters; `activity` (what a running worker does now) and a step's `text` at most 200; `task` at most 20 000. A step's `at` may be null.
+
+A worker that is not marked finished is `stopped` when the agent does not run, and, on Core's computer, when nothing was written for it since the current run started. A finished subagent that is told to continue is `running` again. `sessions.worker` for a worker that is not there answers `{task: null, steps: []}`. The task of a command is the command; it has no steps.
+
+`supported: false` (with no workers) means the logs were not understood, or the Runner of the agent's host is too old to read them; neither is an error. An agent that has no log yet has `main` alone.
+
+Core reads only what was added since the last call, so asking every 2 seconds is cheap. The first call for a large session takes about a second.
+
+- **Claude Code**: `<claude home>/projects/*/<session id>.jsonl` and `<session id>/subagents/`. A conversation that Claude Code starts under another id (`/clear`) is not followed. The log format is not a promise of Claude Code.
+- **Codex** (the format of 0.163.0): the rollouts of the conversations and of the threads they spawned. Subagents are shown; background commands are not, and have no box.
 
 ## Removing sessions
 

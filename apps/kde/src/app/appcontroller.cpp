@@ -281,7 +281,6 @@ void AppController::dropAgent(const QString &id)
         selectAgent(next);
     }
     m_agents.remove(id);
-    if (m_view) m_view->forgetAgent(id);
     emitCounts();
     Q_EMIT agentRemoved(id);
 }
@@ -451,15 +450,26 @@ void AppController::selectAgent(const QString &id)
     m_selected = id;
     if (m_client.state() == CoreClient::State::Connected) registerTerminalHost();
     if (m_view) m_view->setSelectedAgent(id);
+    closePanel(); // before the new agent is told, so it is never drawn with the last one's panel
     Q_EMIT selectedAgentChanged();
 }
 
-void AppController::openAgent(const QString &id, const QString &tab)
+void AppController::openAgent(const QString &id, const QString &panel)
 {
-    setTab(id, tab);
     selectAgent(id);
-    m_requestedTab = tab;
-    Q_EMIT tabRequested();
+    setPanel(panel == QLatin1String("terminal") ? QString() : panel);
+}
+
+void AppController::togglePanel(const QString &name)
+{
+    if (!m_selected.isEmpty()) setPanel(m_panel == name ? QString() : name);
+}
+
+void AppController::setPanel(const QString &name)
+{
+    if (m_panel == name) return;
+    m_panel = name;
+    Q_EMIT panelChanged();
 }
 
 void AppController::showInbox() { selectAgent(QString()); }
@@ -660,14 +670,6 @@ void AppController::setSkillFilters(const QVariantMap &filters)
     if (m_view) m_view->setSkillFilters(filters);
     Q_EMIT viewChanged();
 }
-QString AppController::tabFor(const QString &agentId) const { return m_view ? m_view->tabFor(agentId) : m_tabs.value(agentId, QStringLiteral("terminal")); }
-void AppController::setTab(const QString &agentId, const QString &tab)
-{
-    if (agentId.isEmpty()) return;
-    m_tabs.insert(agentId, tab);
-    if (m_view) m_view->setTab(agentId, tab);
-}
-
 QString AppController::linkLabel(const QString &sourceKind, const QString &url) const
 {
     const auto kind = fromWire<SourceKind>(sourceKind);

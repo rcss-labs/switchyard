@@ -1,7 +1,7 @@
 //! Sheets and confirmations: new agent, send to agent, finish, graduate, discard and link to ticket.
 
 use crate::ctx::on_main;
-use crate::ctx::{Ctx, Tab, UiCommand};
+use crate::ctx::{Ctx, UiCommand};
 use crate::suggest_ui::SuggestUi;
 use crate::util::*;
 use adw::prelude::*;
@@ -275,7 +275,7 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>) {
                     match result {
                         Ok(session) => {
                             dlg.close();
-                            ctx2.command(UiCommand::OpenAgent(session.id, Some(Tab::Terminal)));
+                            ctx2.command(UiCommand::OpenAgent(session.id, None));
                         }
                         Err(e) => {
                             error.set_text(&e.user_message());
@@ -415,7 +415,7 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
                 match result {
                     Ok(session) => {
                         dlg.close();
-                        ctx2.command(UiCommand::OpenAgent(session.id, Some(Tab::Terminal)));
+                        ctx2.command(UiCommand::OpenAgent(session.id, None));
                     }
                     Err(e) => {
                         error.set_text(&e.user_message());

@@ -8,6 +8,12 @@ enum NotificationAction: Sendable {
     case open(sessionId: String?, kind: NoticeKind)
 }
 
+/// The red number on the app's icon in the Dock: how many agents wait for the owner.
+@MainActor
+enum IconBadge {
+    static func show(waiting: Int) { NSApp.dockTile.badgeLabel = waiting > 0 ? "\(waiting)" : nil }
+}
+
 /// Native notifications. They remove themselves after five seconds; the menu bar item keeps the count.
 final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegate, @unchecked Sendable {
     private let enabled: Bool
@@ -24,7 +30,7 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         guard enabled else { return }
         let center = UNUserNotificationCenter.current()
         center.delegate = self
-        center.requestAuthorization(options: [.alert, .sound]) { _, _ in }
+        center.requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
     }
 
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {

@@ -2,8 +2,10 @@
 
 use serde_json::{json, Value};
 use std::sync::Arc;
-use switchyard_runner::ops::{LocalBackend, Op, OpExecutor, Workspace};
+use switchyard_proto::{AgentKind, WorkerState};
+use switchyard_runner::ops::{LocalBackend, Op, OpExecutor, RemoteBackend, Workspace};
 use switchyard_runner::server::Executor;
+use switchyard_runner::workers::WorkersAsk;
 
 struct Fixture {
     ws: Workspace,
@@ -195,4 +197,23 @@ async fn a_runner_that_does_not_know_an_operation_needs_an_update() {
     ))));
     let e = ws.origin_url("/x").await.unwrap_err();
     assert!(e.0.contains("needs an update"), "{e}");
+}
+
+#[tokio::test]
+async fn an_older_runner_knows_no_workers_and_that_is_no_error() {
+    let ws = Workspace(Arc::new(RemoteBackend(Arc::new(OlderRunner))));
+    let ask = WorkersAsk {
+        id: "s".into(),
+        agent: AgentKind::Claude,
+        conversations: Vec::new(),
+        alive: true,
+        since: None,
+        name: "n".into(),
+        state: WorkerState::Running,
+        started_at: chrono::Utc::now(),
+        ended_at: None,
+    };
+    let found = ws.workers(ask.clone()).await.unwrap();
+    assert!(!found.supported && found.workers.is_empty());
+    assert_eq!(ws.worker(ask, "main").await.unwrap(), Default::default());
 }

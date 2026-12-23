@@ -135,6 +135,8 @@ pub mod method {
     pub const SESSIONS_BRIEF: &str = "sessions.brief";
     pub const SESSIONS_DIFF: &str = "sessions.diff";
     pub const SESSIONS_RULES: &str = "sessions.rules";
+    pub const SESSIONS_WORKERS: &str = "sessions.workers";
+    pub const SESSIONS_WORKER: &str = "sessions.worker";
     pub const HOOK_EVENT: &str = "hook.event";
     pub const CREDS_AWS: &str = "creds.aws";
     pub const CREDS_GIT: &str = "creds.git";

@@ -16,6 +16,7 @@ use crate::usage::UsageView;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::controller::{Change, Controller};
+use app_core::panel::Panel;
 use app_core::state::{AppState, Connection};
 use app_core::terminalhost::{
     close_action, quit_dialog, CloseAction, QuitAnswer, QuitReason, STOP_ALL_LIMIT,
@@ -49,6 +50,8 @@ pub struct MainWindow {
     selection: RefCell<Selection>,
     tray: RefCell<Option<TrayHandle>>,
     notice_counter: Cell<u64>,
+    /// The number that the icon in the dock shows.
+    icon_count: Cell<usize>,
     update_banner: Rc<UpdateBanner>,
     /// The app is already starting itself again: do not do it twice.
     relaunching: Cell<bool>,
@@ -206,7 +209,7 @@ impl MainWindow {
                 max_width,
                 adw::LengthUnit::Sp,
             ));
-            // The agent header keeps the state and drops agent and host, which are still on the Info tab.
+            // The agent header keeps the state and drops agent and host, which are still in the Info panel.
             rule.add_setter(&agent.detail_chips, "visible", Some(&false.to_value()));
             if max_width <= 1000.0 {
                 // A slim side menu leaves the room to the terminal.
@@ -250,6 +253,7 @@ impl MainWindow {
             selection: RefCell::new(Selection::Inbox),
             tray: RefCell::new(None),
             notice_counter: Cell::new(0),
+            icon_count: Cell::new(0),
             update_banner,
             relaunching: Cell::new(false),
             restart_fallback_armed: Cell::new(false),
@@ -342,9 +346,9 @@ impl MainWindow {
     fn handle(self: &Rc<Self>, command: UiCommand) {
         match command {
             UiCommand::OpenInbox => self.select(Selection::Inbox, None),
-            UiCommand::OpenAgent(id, tab) => {
+            UiCommand::OpenAgent(id, panel) => {
                 self.window.present();
-                self.select(Selection::Agent(id), tab)
+                self.select(Selection::Agent(id), panel)
             }
             UiCommand::OpenSettings(page) => {
                 self.select(Selection::Settings(page), None);
@@ -409,7 +413,7 @@ impl MainWindow {
         self.ctx.save_view();
     }
 
-    pub fn select(self: &Rc<Self>, selection: Selection, tab: Option<Tab>) {
+    pub fn select(self: &Rc<Self>, selection: Selection, panel: Option<Panel>) {
         // Leaving Skills & Plugins with unsaved edits in a global file asks first.
         if self.selected() == Selection::Extensions
             && selection != Selection::Extensions
@@ -418,20 +422,20 @@ impl MainWindow {
             self.sidebar.set_selection(&Selection::Extensions);
             let win = self.clone();
             self.extensions.files.confirm_leave(move || {
-                win.go(selection, tab);
+                win.go(selection, panel);
             });
             return;
         }
-        self.go(selection, tab);
+        self.go(selection, panel);
     }
 
-    fn go(self: &Rc<Self>, selection: Selection, tab: Option<Tab>) {
+    fn go(self: &Rc<Self>, selection: Selection, panel: Option<Panel>) {
         *self.selection.borrow_mut() = selection.clone();
         self.remember_selection(&selection);
         self.sidebar.set_selection(&selection);
         if let Selection::Agent(id) = &selection {
             let state = self.ctx.controller.snapshot();
-            self.agent.select(id, tab, &state);
+            self.agent.select(id, panel, &state);
         }
         self.split.set_show_content(true);
         self.refresh();
@@ -468,7 +472,6 @@ impl MainWindow {
                 Some(spec) => win.apply_screen(spec),
                 None if state.is_connected() => {
                     let selection = win.initial_selection(&state);
-                    win.ctx.view.borrow_mut().prune_tabs(&state);
                     if let Selection::Settings(page) = &selection {
                         win.settings.show_page(*page);
                     }
@@ -480,15 +483,15 @@ impl MainWindow {
         });
     }
 
-    /// `--screen` for documentation and screenshots: inbox, agent:ID[:TAB], settings[:PAGE], new-agent, send:ITEM.
+    /// `--screen` for documentation and screenshots: inbox, agent:ID[:PANEL], settings[:PAGE], new-agent, send:ITEM.
     fn apply_screen(self: &Rc<Self>, spec: &str) {
         let mut parts = spec.split(':');
         match parts.next() {
             Some("inbox") => self.select(Selection::Inbox, None),
             Some("agent") => {
                 let id = parts.next().unwrap_or_default().to_string();
-                let tab = parts.next().and_then(Tab::from_name);
-                self.select(Selection::Agent(id), tab);
+                let panel = parts.next().and_then(Panel::from_name);
+                self.select(Selection::Agent(id), panel);
                 if parts.next() == Some("bottom") {
                     let agent = self.agent.clone();
                     gtk::glib::timeout_add_local_once(
@@ -690,8 +693,12 @@ impl MainWindow {
     }
 
     fn update_tray(&self, state: &AppState) {
+        let waiting = state.waiting_count();
+        if self.icon_count.replace(waiting) != waiting {
+            crate::icon_count::show(&self.app, waiting);
+        }
         if let Some(tray) = self.tray.borrow().as_ref() {
-            tray.update(state.waiting_count(), state.update_menu_entry());
+            tray.update(waiting, state.update_menu_entry());
         }
     }
 
@@ -830,7 +837,7 @@ impl MainWindow {
             return;
         }
         let on_its_own = version.is_some();
-        // Tabs and view state are written to disk before the new process reads them.
+        // The view state is written to disk before the new process reads them.
         self.remember_window(&self.window);
         if let Some(version) = version {
             self.ctx.view.borrow_mut().relaunched_for = Some(version);
