@@ -746,7 +746,10 @@ async fn check_asks_the_service_with_the_saved_token() {
     rig.world().down = true;
     let entry = rig.ok("connectors.check", json!({"name": "slack"})).await;
     assert_eq!(entry["state"], "unreachable", "{entry}");
-    assert_eq!(entry["problem"], "Slack cannot be reached.");
+    assert_eq!(
+        entry["problem"],
+        "Slack cannot be reached: no answer. Check your network."
+    );
     rig.world().down = false;
     rig.world().revoked.insert(GOOD.into());
     let entry = rig.ok("connectors.check", json!({"name": "slack"})).await;

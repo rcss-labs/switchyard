@@ -94,6 +94,22 @@ async fn a_service_in_trouble_is_unreachable_not_refusing() {
     }
 }
 
+#[test]
+fn a_service_that_gives_no_answer_says_what_to_check() {
+    let words = |service| match check::poll_failure(service, &IntakeError::Transport("x".into())) {
+        PollFailure::Unreachable(words) => words,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        words("Jira"),
+        "Jira cannot be reached: no answer from the site. Check its address and your network."
+    );
+    assert_eq!(
+        words("Slack"),
+        "Slack cannot be reached: no answer. Check your network."
+    );
+}
+
 #[tokio::test]
 async fn github_lists_scopes_only_for_a_classic_token() {
     let fake = FakeHttp::new(|_| {
