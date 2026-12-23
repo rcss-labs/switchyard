@@ -114,7 +114,7 @@ button.sy-ask-bar:hover {{ background-image: image(alpha({SIGNAL_ORANGE}, 0.10))
 .sy-ask-content {{ padding: 8px 14px 10px 14px; }}
 .sy-ask-footer {{ padding: 8px 14px 12px 14px; }}
 .sy-ask-accent {{ color: {accent}; font-weight: 600; }}
-.sy-ask-quiet {{ color: {quiet}; font-size: 0.9em; }}
+.sy-ask-quiet {{ color: {quiet}; font-size: 0.9em; font-weight: normal; }}
 label.sy-ask-box {{ background-color: {boxed}; border: 1px solid alpha({text}, 0.15); border-radius: 6px; padding: 8px 10px; }}
 button.sy-ask-button {{ background-color: {boxed}; color: {text}; border: 1px solid alpha({accent}, 0.55); border-radius: 6px; }}
 button.sy-ask-button.picked {{ border: 2px solid {SIGNAL_ORANGE}; }}

@@ -358,6 +358,13 @@ impl QuestionView {
         self.bar.append(&button);
     }
 
+    /// For screenshots: the first answer, clicked.
+    pub fn answer_first(&self) {
+        if let Some(button) = self.card().and_then(|c| c.buttons.first().cloned()) {
+            button.emit_clicked();
+        }
+    }
+
     pub fn toggle(self: &Rc<Self>) {
         if self.open.get() {
             self.close(true);
@@ -693,6 +700,8 @@ impl QuestionView {
         view.buffer().set_text(text);
         let scroller = gtk::ScrolledWindow::new();
         scroller.set_hscrollbar_policy(gtk::PolicyType::Never);
+        // A field as high as its lines: a scrollbar of its own would ask for more.
+        scroller.set_vscrollbar_policy(gtk::PolicyType::External);
         scroller.set_propagate_natural_height(true);
         scroller.set_max_content_height(90);
         scroller.set_child(Some(&view));
@@ -704,8 +713,10 @@ impl QuestionView {
         hint.set_wrap(false);
         hint.set_ellipsize(pango::EllipsizeMode::End);
         hint.set_can_target(false);
+        // Where the first line is typed.
         hint.set_margin_start(9);
-        hint.set_valign(gtk::Align::Center);
+        hint.set_margin_top(6);
+        hint.set_valign(gtk::Align::Start);
         hint.set_visible(text.is_empty());
         holder.add_overlay(&hint);
         let shown = hint.clone();

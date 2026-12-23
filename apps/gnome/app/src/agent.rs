@@ -342,6 +342,11 @@ impl AgentView {
         self.question.open();
     }
 
+    /// For screenshots: the first answer of the open dropdown.
+    pub fn answer_question(&self) {
+        self.question.answer_first();
+    }
+
     /// For screenshots: `filled`, `fit` or the id of a box of the Workers panel.
     pub fn workers_screen(&self, what: &str) {
         match what {

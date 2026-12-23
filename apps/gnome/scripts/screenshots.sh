@@ -80,6 +80,15 @@ for scheme in ${SCHEMES:-light dark}; do
     shot agent-workers-thousand "$scheme" "agent:ag-flaky:workers"
     shot agent-workers-unsupported "$scheme" "agent:ag-done:workers"
     shot agent-workers-old-core "$scheme" "agent:ag-docdb:workers" --no-workers
+    # One agent for each thing the orange dropdown can show.
+    for case in command edit choice choices plan message finished long many failed elsewhere; do
+        screen="agent:q-$case::ask"
+        WAIT=7 shot "question-$case" "$scheme" "$screen" --questions
+    done
+    # What could not be delivered says so where the click was.
+    WAIT=7 shot question-undelivered "$scheme" "agent:q-failed::answer" --questions
+    shot question-bar "$scheme" "agent:q-command" --questions
+    shot question-old-core "$scheme" "agent:q-command" --questions --no-answers
     shot agent-failed "$scheme" "agent:ag-failed"
     shot agent-failed-program "$scheme" "agent:ag-failed" --no-claude --program-failure
     shot agent-scratch "$scheme" "agent:ag-scratch"
