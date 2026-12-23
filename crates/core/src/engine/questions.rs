@@ -24,7 +24,7 @@ const ANSWERABLE_WITH_YES: &[&str] = &[
 ];
 
 /// A tool call of an agent, or of one of its subagents.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 struct ToolCall {
     agent_id: Option<String>,
     tool: String,
@@ -46,6 +46,20 @@ impl ToolCall {
             tool,
             input,
         })
+    }
+
+    /// Codex says why it asks only when it asks, not when the call has ended.
+    fn is_same(&self, other: &ToolCall) -> bool {
+        let without_reason = |call: &ToolCall| {
+            let mut input = call.input.clone();
+            if let Some(input) = input.as_object_mut() {
+                input.remove("description");
+            }
+            input
+        };
+        self.agent_id == other.agent_id
+            && self.tool == other.tool
+            && without_reason(self) == without_reason(other)
     }
 }
 
@@ -392,11 +406,14 @@ impl Engine {
             return false;
         };
         self.questions.with(id, |a| {
-            if let Some(at) = a.allowed.iter().position(|c| *c == ended) {
+            if let Some(at) = a.allowed.iter().position(|c| c.is_same(&ended)) {
                 a.allowed.remove(at);
                 return false;
             }
-            let found = a.open.iter().find(|q| q.call.as_ref() == Some(&ended));
+            let found = a
+                .open
+                .iter()
+                .find(|q| q.call.as_ref().is_some_and(|c| c.is_same(&ended)));
             let Some(question) = found.map(|q| q.shown.id.clone()) else {
                 return false;
             };

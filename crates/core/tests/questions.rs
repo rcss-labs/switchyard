@@ -364,6 +364,21 @@ async fn a_finished_tool_call_ends_one_question_about_the_same_call() {
     assert!(runs_again(&s), "{s}");
 }
 
+/// Codex says why it asks only when it asks (seen with 0.163.0).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_yes_in_the_terminal_of_codex_ends_its_question() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "codex").await;
+    let mut asks = bash("make");
+    asks["tool_input"]["description"] = json!("Do you approve make?");
+    rig.event(&id, "PermissionRequest", asks).await;
+    let s = rig.session(&id).await;
+    assert_eq!(s["question"]["text"], "Do you approve make?");
+    rig.event(&id, "PostToolUse", bash("make")).await;
+    let s = rig.session(&id).await;
+    assert!(runs_again(&s), "{s}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_end_of_a_turn_ends_the_questions_of_the_agent_that_ended_it() {
     let mut rig = rig().await;
