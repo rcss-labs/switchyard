@@ -2064,6 +2064,55 @@ private slots:
         QVERIFY(t->report().startsWith("The file was not read"));
     }
 
+    void aStartUsesTheSavedTemplate()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        env.controller.templates()->edit("t1", "first_prompt", "Half written");
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2"});
+        plan->useTemplate("t1");
+        QCOMPARE(plan->blanks(), QStringList{"area"});
+    }
+
+    void severalLargeTicketsAreWorkedOutOncePerChangeAndNotAfterTheSheetCloses()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QStringList ids;
+        for (int i = 0; i < 30; ++i) {
+            SourceItem item;
+            item.id = QStringLiteral("big%1").arg(i);
+            item.source = SourceKind::Jira;
+            item.externalId = QStringLiteral("DO-%1").arg(i);
+            item.title = "Large";
+            item.body = QString("line <with> & marks\n").repeated(10000);
+            item.updatedAt = QDateTime::currentDateTimeUtc();
+            env.daemon.inbox.insert(item.id, item);
+            ids << item.id;
+        }
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() >= 30);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin(ids);
+        plan->useTemplate("t1");
+        QElapsedTimer clock;
+        clock.start();
+        plan->setValue("area", "modules");
+        for (int i = 0; i < 40; ++i) { plan->lines(); plan->canStart(); plan->blanks(); }
+        QVERIFY2(clock.elapsed() < 1500, qPrintable(QString::number(clock.elapsed())));
+        plan->end();
+        QVERIFY(plan->lines().isEmpty());
+        QSignalSpy changed(plan, &StartPlan::changed);
+        Q_EMIT env.controller.countsChanged();
+        QCOMPARE(changed.size(), 0);
+    }
+
 };
 
 QTEST_MAIN(TstController)
