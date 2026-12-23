@@ -459,7 +459,7 @@ sessions.circles {id} -> {tries: [{at, command, error, changed_before?}]}   (new
 sessions.circles_quiet {id, quiet} -> Session
 ```
 
-- `kind`: `same_error` (the same command failed with the same error 4 times, the first and the last at least 10 minutes apart; `tries` says how often) or `no_change` (30 minutes and 30 tool calls of one turn, no file changed, no commit; `calls` says how many, `tries` is 0). `since` is the first of those tries, or for `no_change` the start of the turn or the last change. The app makes the sentence from the numbers.
+- `kind`: `same_error` (the same call, by its whole input, failed with the same error 4 times since the folder last changed, the first and the last at least 10 minutes apart; `tries` says how often) or `no_change` (30 minutes and 30 tool calls of one turn, no file changed, no commit; `calls` says how many, `tries` is 0). `since` is the first of those tries, or for `no_change` the start of the turn or the last change. The app makes the sentence from the numbers.
 - `changed_after_try`: nothing in the folder changed since the try with this number (1 is the first); left out: not known. Texts are at most 300 characters.
 - It ends by itself when a file changes, a commit is made, the owner sends a message or the turn ends. "It is fine" is `quiet: true`, kept for this agent until `quiet: false`.
 - Codex tells no exit code to its hooks: Codex agents get only `no_change`.
@@ -502,6 +502,8 @@ terminals.typed {type_id, typed, reason?} -> {}
   - `no_mark`: the session shows no `limit_stop` any more.
   - `no_terminal`: the app has no terminal of this agent. `failed`: it could not type.
   Core counts the agent as continued, and says `limit_continued`, only after `typed: true`. With `owner_input`, `no_terminal`, `failed`, or no answer within 30 seconds, nothing is tried again and the notice `limit_waits` says "The limit is over. NAME waits for you." (`session_id` set). An answer that comes too late or names no question is -32001. An app that does not know the event types nothing.
+- The mark of a stop ends with the next message, tool call or end of a turn of the agent. The line is due 1 minute (Claude Code: 3, unless it said it will not go on) after Core first saw the reset as past. After a restart of Core, or when the agent's computer was away, Core first looks whether the agent's log was written since the stop; if it was, the mark ends.
+- A percentage outside 0 to 100, or a reset further away than the window is long, is not taken. `as_of` moves only with a new figure; `full_at` is never in the past.
 - `continued`: how often in a row Switchyard continued the agent without a message of the owner; after 3 it types no more.
 - Notices `limit_near`, `limit_reached`, once for a window and its reset (setting `limit_notices`), `limit_continued` and `limit_waits`.
 - Settings `continue_after_limit` and `suggest_agent_by_limits`, both off at first.

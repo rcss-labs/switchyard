@@ -5,6 +5,7 @@
 use super::questions::agent_of;
 use super::*;
 use chrono::TimeDelta;
+use ring::digest::{digest, SHA256};
 use std::collections::{HashMap, VecDeque};
 use switchyard_proto::{
     CircleKind, CircleTries, CircleTry, Circles, HookEvent, NoticeKind, TerminalStatus,
@@ -76,8 +77,6 @@ struct Watch {
     failed_looks: u8,
     /// A change was seen since the last failed call.
     changed: bool,
-    /// The number of the last try before which the folder changed.
-    changed_at: u32,
     sign: Option<(String, Circles)>,
     noticed: bool,
 }
@@ -96,9 +95,8 @@ impl Watch {
         self.since = Some(now);
         self.calls = 0;
         self.changed = true;
-        if self.sign.take().is_some() {
-            self.errors.clear();
-        }
+        self.sign = None;
+        self.errors.clear();
     }
 
     fn failed(&mut self, mark: String, command: String, error: String, now: DateTime<Utc>) {
@@ -112,14 +110,8 @@ impl Watch {
             },
         };
         entry.count += 1;
-        if entry.count == 1 {
-            self.changed_at = 1;
-            self.changed = false;
-        }
-        let changed_before = self.folder.is_some().then_some(self.changed);
-        if std::mem::take(&mut self.changed) {
-            self.changed_at = entry.count;
-        }
+        let changed = std::mem::take(&mut self.changed);
+        let changed_before = self.folder.is_some().then_some(changed);
         self.tries.push_back((
             mark.clone(),
             CircleTry {
@@ -156,7 +148,7 @@ impl Watch {
                     calls: None,
                     sample: Some(last.error.clone()),
                     command: Some(last.command.clone()),
-                    changed_after_try: known_folder.then_some(self.changed_at),
+                    changed_after_try: known_folder.then_some(1),
                 };
                 (e.mark.clone(), circles)
             })
@@ -243,6 +235,24 @@ fn normalized(line: &str) -> String {
     cut(&words.join(" "), MARKED)
 }
 
+fn one_spaced(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The whole of what a tool was asked to do, so that different calls are told apart. What the
+/// agent says about a command is not a part of it.
+fn asked(input: &Value) -> String {
+    let mut input = input.clone();
+    if let Some(command) = input["command"].as_str().map(one_spaced) {
+        input["command"] = Value::String(command);
+        if let Some(fields) = input.as_object_mut() {
+            fields.remove("description");
+        }
+    }
+    let whole = digest(&SHA256, input.to_string().as_bytes());
+    whole.as_ref().iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The command and the error line of a failed call, as shown, and the mark of the two.
 fn failure(payload: &Value) -> Option<(String, String, String)> {
     let tool = payload.get("tool_name")?.as_str()?;
@@ -255,7 +265,7 @@ fn failure(payload: &Value) -> Option<(String, String, String)> {
         .find_map(|key| input[*key].as_str())
         .unwrap_or_default();
     let command = command.lines().next().unwrap_or_default();
-    let command = command.split_whitespace().collect::<Vec<_>>().join(" ");
+    let command = one_spaced(command);
     let output = payload["error"].as_str()?;
     let mut from = output.len().saturating_sub(OUTPUT_TAIL);
     while !output.is_char_boundary(from) {
@@ -266,7 +276,7 @@ fn failure(payload: &Value) -> Option<(String, String, String)> {
         .rev()
         .find(|l| !l.trim().is_empty())?;
     let agent = agent_of(payload).unwrap_or_default();
-    let mark = [&agent, tool, &command, &normalized(line)].join("\0");
+    let mark = [&agent, tool, &asked(input), &normalized(line)].join("\0");
     let shown = match command.is_empty() {
         true => tool.to_string(),
         false => cut(&command, SHOWN),

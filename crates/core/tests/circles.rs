@@ -236,3 +236,60 @@ async fn the_calls_that_keep_the_step_list_do_not_count() {
         (&json!("no_change"), &json!(30))
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn four_different_addresses_are_not_the_same_call() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    for page in ["a", "b", "c", "d"] {
+        later(&rig, 4);
+        let payload = json!({"tool_name": "WebFetch",
+            "tool_input": {"url": format!("https://example.com/{page}")},
+            "error": "Request failed with status code 404"});
+        rig.event(&id, "PostToolUseFailure", payload).await;
+    }
+    // Judged beside the hook: there is only time to wait for.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert!(rig.session(&id).await.get("circles").is_none());
+    // The words that an agent says about a command are not a part of it.
+    for said in ["Run it", "Try again", "Once more", "Last try"] {
+        later(&rig, 4);
+        let payload = json!({"tool_name": "Bash",
+            "tool_input": {"command": "make", "description": said}, "error": "Exit code 2\nboom"});
+        rig.event(&id, "PostToolUseFailure", payload).await;
+    }
+    let circles = goes_in_circles(&mut rig, &id).await;
+    assert_eq!(
+        (&circles["command"], &circles["tries"]),
+        (&json!("make"), &json!(4))
+    );
+}
+
+/// Tries before the folder last changed were at another state of the work.
+#[tokio::test(flavor = "multi_thread")]
+async fn tries_are_counted_since_the_folder_last_changed() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"agent": "claude"})).await;
+    let (id, folder) = (id_of(&s), s["path"].as_str().unwrap().to_string());
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    for _ in 0..3 {
+        later(&rig, 4);
+        fails(&mut rig, &id, "boom").await;
+    }
+    // The looks at the folder run beside the hooks: they are taken before the file is there.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    std::fs::write(std::path::Path::new(&folder).join("new.rs"), "x").unwrap();
+    later(&rig, 2);
+    let edit = json!({"tool_name": "Edit", "tool_input": {}});
+    rig.event(&id, "PostToolUse", edit).await;
+    // The look runs beside the hook.
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    later(&rig, 4);
+    fails(&mut rig, &id, "boom").await;
+    assert!(rig.session(&id).await.get("circles").is_none());
+    for _ in 0..3 {
+        later(&rig, 4);
+        fails(&mut rig, &id, "boom").await;
+    }
+    assert_eq!(goes_in_circles(&mut rig, &id).await["tries"], 4);
+}
