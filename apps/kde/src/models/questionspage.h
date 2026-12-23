@@ -17,7 +17,8 @@ namespace sy {
 class QuestionsPage : public QObject {
     Q_OBJECT
     Q_PROPERTY(int count READ count NOTIFY changed)
-    /// The lines below the open question: {agentId, title, name, meta, color}.
+    /// The lines below the open question: {agentId, title, name, meta, color, openOnly}; `openOnly` for an agent
+    /// with no question to show, which is never the open one.
     Q_PROPERTY(QVariantList lines READ lines NOTIFY changed)
     /// {agentId, key, title, name, meta, color}; empty when nothing is open. Changes only with the question.
     Q_PROPERTY(QVariantMap current READ current NOTIFY currentChanged)

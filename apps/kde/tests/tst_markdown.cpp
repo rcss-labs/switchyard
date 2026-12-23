@@ -100,6 +100,23 @@ private slots:
         QVERIFY2(all.contains("&lt;img") && all.contains("href=\"https://example.com/?a=1&amp;b="), qPrintable(all));
     }
 
+    void aVeryLongCodeBlockIsReadQuickly()
+    {
+        QString source = "```\n";
+        for (int i = 0; i < 20000; ++i) source += QString("line %1 of a log that somebody pasted\n").arg(i);
+        source += "```\n\nAfter it.";
+        QElapsedTimer timer;
+        timer.start();
+        const auto blocks = markdownBlocks(source);
+        const qint64 took = timer.elapsed();
+        qInfo() << "20000 lines of code:" << took << "ms";
+        QCOMPARE(blocks.size(), 2);
+        const QStringList lines = blocks.first().toMap().value("text").toString().split('\n');
+        QCOMPARE(lines.size(), 20000);
+        QCOMPARE(lines.last(), QString("line 19999 of a log that somebody pasted"));
+        QVERIFY2(took < 2000, qPrintable(QString::number(took)));
+    }
+
     void theQuietLineOfAListRowHasNoMarkdownSigns()
     {
         QCOMPARE(markdownPreview("## What is asked\n\nRestore `s3:PutObject` for **the** [role](https://x.y).\n\n- [ ] then tell them"),

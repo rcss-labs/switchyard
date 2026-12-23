@@ -39,6 +39,16 @@ FocusScope {
         settle()
     }
     property bool answered: false
+    /// Runs a key or a button. Answered only when an answer is now on its way: what sends nothing must not let the
+    /// rest of the owner's sentence through to the next question. Forgotten when it fails, or after a moment.
+    function answering(step) {
+        const id = current.agentId || ""
+        step()
+        if (id === "" || !app.question.busy(id)) return
+        answered = true
+        forget.restart()
+    }
+    Timer { id: forget; interval: 5000; onTriggered: page.answered = false }
     // Each time it is opened, the oldest question is on top.
     onVisibleChanged: if (visible) { app.questions.restart(); keysHeld = false; rest(); settle() }
     /// The keyboard on the page itself: forceActiveFocus() on a scope would give it back to the last field.
@@ -48,8 +58,8 @@ FocusScope {
     // The ages of the lines.
     Timer { interval: 30000; repeat: true; running: page.visible; onTriggered: app.questions.refresh() }
 
-    function click(button, clicked) { if (armed) { answered = true; app.questions.click(button, clicked) } }
-    function send() { if (armed) { answered = true; app.question.sendFor(current.agentId, key) } }
+    function click(button, clicked) { if (armed) answering(() => app.questions.click(button, clicked)) }
+    function send() { if (armed) answering(() => app.question.sendFor(current.agentId, key)) }
     function focusField() {
         const target = field.visible ? field : body.firstField()
         if (target && target.enabled) target.forceActiveFocus()
@@ -69,11 +79,11 @@ FocusScope {
         if (!(yes || no || skip || type || isReturn || (digit >= 1 && digit <= 9))) return
         event.accepted = true
         if (event.isAutoRepeat || !armed || keysHeld) return
-        if (yes || no) { answered = true; app.questions.press(yes, key) }
+        if (yes || no) answering(() => app.questions.press(yes, key))
         else if (skip) own(app.questions.skip)
         else if (type) focusField()
-        else if (isReturn) { if (app.questions.lines.length > 0) own(() => app.questions.openLine(app.questions.lines[0].agentId)) }
-        else { answered = true; app.questions.pick(digit - 1, key) }
+        else if (isReturn) { const next = app.questions.lines.find(line => !line.openOnly); if (next) own(() => app.questions.openLine(next.agentId)) }
+        else answering(() => app.questions.pick(digit - 1, key))
     }
 
     TapHandler { onTapped: { page.keysHeld = false; page.rest() } }
@@ -255,7 +265,7 @@ FocusScope {
                         QQC2.Button {
                             objectName: "page_skip"
                             height: Math.max(implicitHeight, Kirigami.Units.gridUnit * 1.9)
-                            visible: app.questions.count > 1
+                            visible: app.questions.lines.some(line => !line.openOnly)
                             text: "Skip   \u2193"
                             onClicked: page.own(app.questions.skip)
                         }
@@ -305,7 +315,8 @@ FocusScope {
                     activeFocusOnTab: true
                     padding: page.gap
                     Accessible.name: modelData.title + ", " + modelData.name
-                    onClicked: page.own(() => app.questions.openLine(modelData.agentId))
+                    // Without a question that Switchyard can show, there is only the agent to open.
+                    onClicked: modelData.openOnly ? page.openAgent(modelData.agentId) : page.own(() => app.questions.openLine(modelData.agentId))
                     Keys.onReturnPressed: clicked()
                     background: Rectangle {
                         radius: Kirigami.Units.cornerRadius
@@ -324,6 +335,13 @@ FocusScope {
                             Layout.maximumWidth: line.width * 0.6
                             opacity: 0.7
                             font: Kirigami.Theme.smallFont
+                        }
+                        QQC2.Label {
+                            objectName: "lineOpenAgent"
+                            visible: line.modelData.openOnly
+                            text: "Open agent"
+                            color: page.colors.accent
+                            font.bold: true
                         }
                     }
                 }
@@ -387,5 +405,10 @@ FocusScope {
         if (field.text !== draft) field.text = draft
     }
     onCardChanged: syncDraft()
-    Connections { target: app.question; function onChanged() { page.syncDraft() } }
+    Connections {
+        target: app.question
+        function onChanged() { page.syncDraft() }
+        function onFailed() { page.answered = false }
+        function onTerminalOnly() { page.answered = false }
+    }
 }

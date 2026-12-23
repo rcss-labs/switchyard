@@ -8,7 +8,8 @@ namespace sy {
 namespace {
 bool isOpen(const Session &s)
 {
-    return s.state == SessionState::WaitingOnMe && (s.question || s.waitingReason == WaitingReason::Terminal);
+    // The same agents as the number on the icons, also one with no question to show (interrupted, an older Core).
+    return s.state == SessionState::WaitingOnMe && !isFinishedTurn(s);
 }
 QDateTime askedAt(const Session &s)
 {
@@ -80,8 +81,10 @@ void QuestionsPage::refresh()
     QString now = m_current.value("key").toString();
     const Session *current = nullptr;
     for (const Session &s : std::as_const(m_order))
-        if (m_answers.cardOf(s.id).value("key").toString() == now) current = &s;
-    if (!current && !m_order.isEmpty()) current = &m_order.first();
+        if (m_answers.ask(s.id) && m_answers.cardOf(s.id).value("key").toString() == now) current = &s;
+    if (!current)
+        for (const Session &s : std::as_const(m_order))
+            if (!current && m_answers.ask(s.id)) current = &s;
     QVariantMap header, card;
     if (current) {
         card = m_answers.cardOf(current->id);
@@ -115,7 +118,11 @@ QVariantList QuestionsPage::lines() const
 {
     QVariantList out;
     for (const Session &s : m_order)
-        if (s.id != m_current.value("agentId").toString()) out << lineOf(s);
+        if (s.id != m_current.value("agentId").toString()) {
+            QVariantMap line = lineOf(s);
+            line.insert("openOnly", !m_answers.ask(s.id));
+            out << line;
+        }
     return out;
 }
 
@@ -193,7 +200,7 @@ void QuestionsPage::pick(int option, const QString &clicked)
 
 void QuestionsPage::openLine(const QString &id)
 {
-    if (!session(id)) return;
+    if (!session(id) || !m_answers.ask(id)) return;
     m_current = {{"key", m_answers.cardOf(id).value("key")}};
     refresh();
 }

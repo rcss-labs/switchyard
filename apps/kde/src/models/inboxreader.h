@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QJsonObject>
 #include <QSet>
+#include <QTimer>
 #include <QVariantMap>
 
 #include "insightcontrollers.h"
@@ -17,7 +18,10 @@ namespace sy {
 /// The rows of the detail. `row.kind`: "section", "comment", "link", "note", or a block of markdownblocks.h.
 class InboxBlocks : public QAbstractListModel {
     Q_OBJECT
+    /// Rows not shown until the reader asks for them: drawing and clearing thousands takes minutes.
+    Q_PROPERTY(int hidden READ hidden NOTIFY hiddenChanged)
 public:
+    static constexpr int kPart = 400;
     using QAbstractListModel::QAbstractListModel;
     int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_rows.size()); }
     QVariant data(const QModelIndex &index, int role) const override;
@@ -27,12 +31,20 @@ public:
     void setRows(const QVariantList &rows);
     /// All rows, also those still on their way.
     const QVariantList &rows() const { return m_target; }
+    int hidden() const { return qMax(0, int(m_target.size()) - m_limit); }
+    Q_INVOKABLE void showMore();
+    /// Another item: its first part.
+    void startOver() { m_limit = kPart; }
+
+signals:
+    void hiddenChanged();
 
 private:
     void apply(const QVariantList &rows);
     void more();
     QVariantList m_rows, m_target;
     bool m_waiting = false;
+    int m_limit = kPart;
 };
 
 class InboxReader : public QObject {
@@ -56,7 +68,8 @@ public:
     bool loading() const { return m_loading.contains(m_id); }
     bool unopened() const;
 
-    /// The item the app shows by itself: it is read whole only when that does not mark it seen.
+    /// The item the app shows by itself: read whole at once when that does not mark it seen, else once it has
+    /// stayed on screen for a moment.
     Q_INVOKABLE void show(const QString &id);
     /// The owner chose this item.
     Q_INVOKABLE void open(const QString &id);
@@ -66,6 +79,8 @@ public:
     Q_INVOKABLE void toggle(const QString &section);
     /// Whether the detail is on screen; an item off screen is not read again behind the owner's back.
     Q_INVOKABLE void setOnScreen(bool onScreen);
+    /// Whether the window is there to be looked at: not in the tray, not minimised.
+    void setWindowShown(bool shown);
     /// A new connection: Core may have been updated.
     void reset() { m_supported = true; }
 
@@ -78,13 +93,14 @@ private:
     void read(const QString &id);
     void keep(const SourceItem &answer);
     void readAgainIfChanged();
+    void startDwell();
     QVariantList rows(const QJsonObject &detail, const QString &body);
     QVariantList markdown(const QString &text);
 
     RpcFunction m_rpc;
     InboxModel *m_inbox;
     InboxBlocks m_blocks;
-    QString m_id;
+    QString m_id, m_drawn; // m_drawn: the item whose parts are shown
     QVariantMap m_item;
     QHash<QString, QJsonObject> m_read;               // what inbox.open answered, by item: the list has less
     QHash<QString, QString> m_errors, m_listStamps, m_answerStamps;
@@ -92,7 +108,8 @@ private:
     QHash<QString, int> m_requests;
     QHash<QString, QVariantList> m_parsed;            // the blocks of the shown item's texts
     QSet<QString> m_loading, m_toggled;
-    bool m_supported = true, m_onScreen = true, m_chosen = false;
+    bool m_supported = true, m_onScreen = true, m_windowShown = true, m_chosen = false;
+    QTimer m_dwell; // runs while an unseen item that the app selected is on screen
 };
 
 } // namespace sy

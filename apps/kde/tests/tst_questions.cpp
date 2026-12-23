@@ -1257,6 +1257,33 @@ private slots:
         QCOMPARE(t.core.answers.size(), 2);
     }
 
+    void everyAgentThatWaitsIsOnThePageAndOneWithoutAQuestionOnlyOpens()
+    {
+        Setup t;
+        QuestionsPage page(t.c, [&] { return t.core.sessions.values(); }, [](const Session &s) { return QVariantMap{{"name", s.name}}; });
+        QObject::connect(&t.c, &QuestionsController::changed, &page, &QuestionsPage::refresh);
+        Session stopped = t.core.sessions.value("s1");
+        stopped.state = SessionState::WaitingOnMe;
+        stopped.waitingReason = WaitingReason::Interrupted;
+        t.core.set(stopped);
+        t.core.finishTurn("s3", "Done.");
+        page.refresh();
+        QCOMPARE(page.count(), 1);
+        QVERIFY(page.current().isEmpty()); // no card: there is nothing to answer
+        QCOMPARE(page.lines().size(), 1);
+        QCOMPARE(page.lines().first().toMap().value("agentId").toString(), QString("s1"));
+        QVERIFY(page.lines().first().toMap().value("openOnly").toBool());
+
+        // A question asked later is the open one; the other stays a line.
+        t.core.ask("s2", permission());
+        page.refresh();
+        QCOMPARE(page.count(), 2);
+        QCOMPARE(page.current().value("agentId").toString(), QString("s2"));
+        QCOMPARE(page.lines().size(), 1);
+        page.openLine("s1");
+        QCOMPARE(page.current().value("agentId").toString(), QString("s2"));
+    }
+
     void digitsPickOptionsOfAChoice()
     {
         Setup t;

@@ -24,7 +24,8 @@ QQC2.Popup {
     function run(index) {
         if (index < 0 || index >= results.length) return
         const entry = results[index]
-        took = true
+        // What leaves the screen as it is gives the keyboard back to where it was.
+        took = !(["yes", "refresh", "update"].includes(entry.kind) || (entry.kind === "agent" && entry.id === app.selectedAgentId))
         close()
         // After the field is gone, so that what opens can have the keyboard.
         Qt.callLater(() => jump.chosen(entry))
