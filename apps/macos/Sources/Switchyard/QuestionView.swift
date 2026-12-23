@@ -274,7 +274,8 @@ struct QuestionCard: View {
             case .failed(let sentence), .terminalOnly(let sentence): note("exclamationmark.triangle.fill", sentence).foregroundStyle(palette.accentText)
             case .sending: note("paperplane", "Sending…").foregroundStyle(palette.quietText)
             case .sent: note("checkmark", "Sent. Waiting for the agent…").foregroundStyle(palette.quietText)
-            case .ready: if let reason = controls.reason { note("macwindow.on.rectangle", reason).foregroundStyle(palette.quietText) }
+            // A card of the screen leaves out what needs typing, and says nothing about it.
+            case .ready: if inline == nil, let reason = controls.reason { note("macwindow.on.rectangle", reason).foregroundStyle(palette.quietText) }
             }
             if let inline {
                 inlineAnswers(controls, inline)
@@ -310,7 +311,7 @@ struct QuestionCard: View {
                 HStack(alignment: .bottom, spacing: 8) { inlineButtons(controls, inline); inlineField(controls).frame(minWidth: 220) }
                 VStack(alignment: .leading, spacing: 8) {
                     HStack(spacing: 8) { inlineButtons(controls, inline) }
-                    if controls.field != nil { HStack(alignment: .bottom, spacing: 8) { inlineField(controls) } }
+                    if controls.field != nil, controls.reason == nil { HStack(alignment: .bottom, spacing: 8) { inlineField(controls) } }
                 }
             }
         }
@@ -337,7 +338,8 @@ struct QuestionCard: View {
     }
 
     @ViewBuilder private func inlineField(_ controls: AnswerControls) -> some View {
-        if let field = controls.field {
+        // Not where the terminal is elsewhere: what is typed there could not be sent.
+        if let field = controls.field, controls.reason == nil {
             self.field(field.placeholder, spot: .field, enabled: field.enabled,
                        text: Binding(get: { draft.text }, set: { text in change { $0.text = text } }))
                 .accessibilityLabel(field.placeholder)
