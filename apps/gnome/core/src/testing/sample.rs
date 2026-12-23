@@ -88,6 +88,7 @@ fn item(
         changes: changes.iter().map(|c| c.to_string()).collect(),
         session_id: session.map(str::to_string),
         updated_at: Utc::now() - Duration::minutes(age_minutes),
+        detail: None,
     }
 }
 
@@ -247,7 +248,7 @@ pub fn sample_data() -> FakeData {
             "item-gh-240",
             SourceKind::Github,
             "#240",
-            "Review request: terraform module for ECR",
+            "Move the clusters to terraform-aws-eks 20",
             "review requested",
             false,
             &[],
@@ -258,12 +259,45 @@ pub fn sample_data() -> FakeData {
             "item-sl-1",
             SourceKind::Slack,
             "C01/p1700",
-            "Can someone look at the staging deploy failing on step 4?",
-            "saved",
+            "Renew the staging certificate before Monday",
+            "reacted",
             false,
             &[],
             None,
             200,
+        ),
+        item(
+            "item-sl-2",
+            SourceKind::Slack,
+            "C01/p1701",
+            "@Sam can you look? The job is cert-renew in Jenkins, the fix is probably\u{2026}",
+            "reacted",
+            true,
+            &[],
+            None,
+            260,
+        ),
+        item(
+            "item-sl-3",
+            SourceKind::Slack,
+            "C01/p1702",
+            "@Sam can you look at the certificate job before the weekend?",
+            "reacted",
+            true,
+            &[],
+            None,
+            320,
+        ),
+        item(
+            "item-gh-231",
+            SourceKind::Github,
+            "#231",
+            "The poller stops retrying after the first 429",
+            "open",
+            true,
+            &[],
+            None,
+            410,
         ),
     ];
     let mut dismissed = item(
@@ -279,6 +313,7 @@ pub fn sample_data() -> FakeData {
     );
     dismissed.dismissed = true;
     data.inbox.push(dismissed);
+    super::inbox_sample::lay_out(&mut data.inbox);
 
     data.hosts.push(Host {
         name: "build-box".into(),

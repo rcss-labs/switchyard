@@ -77,12 +77,12 @@ fn missing_permissions_are_named_in_plain_words() {
     status.account = Some("sam".into());
     let cases: &[(&[&str], &str)] = &[
         (
-            &["search:read"],
-            "Connected as sam, but it may not read your mentions (search:read).",
+            &["channels:history"],
+            "Connected as sam, but it may not read messages in public channels (channels:history).",
         ),
         (
-            &["search:read", "todos:read"],
-            "Connected as sam, but it may not read your mentions (search:read) and your saved items (todos:read).",
+            &["reactions:read", "users:read"],
+            "Connected as sam, but it may not read your reactions (reactions:read) and people's names (users:read).",
         ),
         (
             &["repo", "reactions:read", "other"],
@@ -386,7 +386,7 @@ fn the_links_to_make_a_token() {
     );
     assert_eq!(
         Service::Slack.token_page(),
-        "https://api.slack.com/apps?new_app=1&manifest_yaml=display_information%3A%0A%20%20name%3A%20Switchyard%0Aoauth_config%3A%0A%20%20scopes%3A%0A%20%20%20%20user%3A%0A%20%20%20%20%20%20-%20search%3Aread%0A%20%20%20%20%20%20-%20todos%3Aread%0A%20%20%20%20%20%20-%20reactions%3Aread%0A%20%20%20%20%20%20-%20chat%3Awrite%0A"
+        "https://api.slack.com/apps?new_app=1&manifest_yaml=display_information%3A%0A%20%20name%3A%20Switchyard%0Aoauth_config%3A%0A%20%20scopes%3A%0A%20%20%20%20user%3A%0A%20%20%20%20%20%20-%20reactions%3Aread%0A%20%20%20%20%20%20-%20channels%3Ahistory%0A%20%20%20%20%20%20-%20groups%3Ahistory%0A%20%20%20%20%20%20-%20im%3Ahistory%0A%20%20%20%20%20%20-%20mpim%3Ahistory%0A%20%20%20%20%20%20-%20users%3Aread%0A%20%20%20%20%20%20-%20channels%3Aread%0A%20%20%20%20%20%20-%20groups%3Aread%0A%20%20%20%20%20%20-%20chat%3Awrite%0A"
     );
 }
 

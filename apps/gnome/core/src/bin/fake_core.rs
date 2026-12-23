@@ -58,7 +58,7 @@ fn connectors(data: &mut FakeData, set: &str) {
             jira.problem = Some("Jira no longer accepts this email and token.".into());
             github = entry("github", Unchecked);
             slack = entry("slack", Incomplete);
-            slack.missing = vec!["search:read".into(), "todos:read".into()];
+            slack.missing = vec!["channels:history".into(), "users:read".into()];
         }
         "no-onepassword" => one = entry("onepassword", NotSet),
         "form" => {
@@ -76,7 +76,7 @@ fn connectors(data: &mut FakeData, set: &str) {
             github = entry("github", Refused);
             github.problem = Some("GitHub no longer accepts this token.".into());
             slack = entry("slack", Incomplete);
-            slack.missing = vec!["todos:read".into()];
+            slack.missing = vec!["users:read".into()];
         }
         _ => {}
     }

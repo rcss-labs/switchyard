@@ -86,6 +86,48 @@ pub enum Programs {
 /// What only the fake Core says it can do.
 pub const CAPABILITY_FAKE: &str = "fake";
 
+/// What was read about one item of the inbox. The list has only the short form of an item.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Reading {
+    /// `inbox.open` was asked and has not answered.
+    pub opening: bool,
+    /// Why the source, or Core, did not answer.
+    pub error: Option<String>,
+    /// What had changed when the owner opened the item: opening marks it seen, and Core forgets it.
+    pub changes: Vec<String>,
+    pub detail: Option<ItemDetail>,
+    /// The number of the latest question: an earlier answer is dropped.
+    pub(crate) asked: u64,
+    pub(crate) listed: Option<Listed>,
+    /// The list says that the item changed since it was read.
+    pub(crate) stale: bool,
+}
+
+/// What of an item in the list says that its details are out of date. Seeing it is no such change.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Listed {
+    updated_at: chrono::DateTime<chrono::Utc>,
+    title: String,
+    body: String,
+    status: String,
+    chips: Vec<ItemChip>,
+    digest: Option<Digest>,
+}
+
+impl From<&SourceItem> for Listed {
+    fn from(item: &SourceItem) -> Self {
+        let detail = item.detail.as_ref();
+        Listed {
+            updated_at: item.updated_at,
+            title: item.title.clone(),
+            body: item.body.clone(),
+            status: item.status.clone(),
+            chips: detail.map(|d| d.chips.clone()).unwrap_or_default(),
+            digest: detail.and_then(|d| d.digest.clone()),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub connection: Connection,
@@ -93,6 +135,10 @@ pub struct AppState {
     pub capabilities: Vec<String>,
     pub agents: BTreeMap<String, Session>,
     pub inbox: Vec<SourceItem>,
+    /// What `inbox.open` answered about the items the owner looked at.
+    pub readings: BTreeMap<String, Reading>,
+    /// False once this Core said that it cannot open items; asked again after a new connection.
+    pub open_supported: bool,
     pub hosts: Vec<Host>,
     pub settings: Option<Settings>,
     /// Core's answer to `settings.get` had the field `remote_control`. An older Core has no such setting,
@@ -159,6 +205,8 @@ impl Default for AppState {
             capabilities: vec![],
             agents: BTreeMap::new(),
             inbox: vec![],
+            readings: BTreeMap::new(),
+            open_supported: true,
             hosts: vec![],
             settings: None,
             repos: vec![],
@@ -225,6 +273,53 @@ impl AppState {
             .iter()
             .filter(|i| !i.seen && !i.dismissed)
             .count()
+    }
+
+    /// The item as its page shows it: what the list says now, with everything that was read of it.
+    pub fn shown_item(&self, id: &str) -> Option<SourceItem> {
+        let mut item = self.inbox.iter().find(|i| i.id == id)?.clone();
+        if let Some(detail) = self.readings.get(id).and_then(|r| r.detail.clone()) {
+            item.detail = Some(detail);
+        }
+        Some(item)
+    }
+
+    /// An item that was read, and that the list since says is different, such as a summary that is ready.
+    pub fn is_stale(&self, id: &str) -> bool {
+        self.readings.get(id).is_some_and(|r| r.stale)
+    }
+
+    /// Takes a new list of the inbox.
+    pub(crate) fn set_inbox(&mut self, items: Vec<SourceItem>) {
+        self.inbox = items;
+        for item in &self.inbox {
+            if let Some(reading) = self.readings.get_mut(&item.id) {
+                let listed = Some(Listed::from(item));
+                if reading.listed != listed {
+                    reading.listed = listed;
+                    reading.stale = true;
+                }
+            }
+        }
+    }
+
+    /// Puts an answer about one item in its place. It never brings back an item that left the list.
+    pub(crate) fn keep_opened(&mut self, mut item: SourceItem) {
+        let Some(slot) = self.inbox.iter_mut().find(|i| i.id == item.id) else {
+            return;
+        };
+        item.dismissed |= slot.dismissed;
+        if let Some(reading) = self.readings.get_mut(&item.id) {
+            // An answer without sections does not throw away what was read before.
+            if let Some(detail) = item.detail.clone() {
+                if !detail.sections.is_empty() || reading.detail.is_none() {
+                    reading.detail = Some(detail);
+                } else if let Some(kept) = reading.detail.as_mut() {
+                    kept.digest = detail.digest;
+                }
+            }
+        }
+        *slot = item;
     }
 
     pub fn upsert_host(&mut self, host: Host) {

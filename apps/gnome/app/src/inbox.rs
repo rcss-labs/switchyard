@@ -417,7 +417,7 @@ impl InboxView {
         self.empty.set_icon_name(Some("mail-unread-symbolic"));
         if sources_enabled == 0 {
             self.empty.set_title("No sources are enabled");
-            self.empty.set_description(Some("Turn on Jira, GitHub or Slack to get tickets, pull requests and saved messages here."));
+            self.empty.set_description(Some("Turn on Jira, GitHub or Slack to get tickets, pull requests and marked Slack messages here."));
             let button = pill_button("Open source settings", true);
             button.set_halign(gtk::Align::Center);
             let ctx = self.ctx.clone();
@@ -427,7 +427,7 @@ impl InboxView {
             self.empty.set_child(Some(&button));
         } else {
             self.empty.set_title("The inbox is empty");
-            self.empty.set_description(Some("New tickets, review requests and saved messages appear here as the sources are polled."));
+            self.empty.set_description(Some("New tickets, review requests and marked Slack messages appear here as the sources are polled."));
         }
     }
 

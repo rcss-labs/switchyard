@@ -186,6 +186,12 @@ pub struct FakeData {
     /// Agents whose process is still alive: `sessions.remove` keeps them.
     pub live_agents: Vec<String>,
     pub inbox_refresh_errors: Vec<String>,
+    /// False makes `inbox.open` and `inbox.digest` answer method-not-found, like an older Core.
+    pub open_supported: bool,
+    /// Items whose source does not answer: `inbox.open` adds `detail_error`.
+    pub open_errors: HashMap<String, String>,
+    /// How long `inbox.open` takes for an item; other calls are not held up.
+    pub open_delays: HashMap<String, Duration>,
     /// False makes `sessions.workers` and `sessions.worker` answer method-not-found, like an older Core.
     pub workers_supported: bool,
     /// What `sessions.workers` answers for an agent. Made on the first question, so that asked again
@@ -274,6 +280,9 @@ impl Default for FakeData {
             remove_supported: true,
             live_agents: vec![],
             inbox_refresh_errors: vec![],
+            open_supported: true,
+            open_errors: HashMap::new(),
+            open_delays: HashMap::new(),
             requests: vec![],
             failing_methods: vec![],
             failing_after_first: vec![],
@@ -558,20 +567,25 @@ fn serve_connection(
         }
         let delay = {
             let guard = data.lock().unwrap();
-            (request.method == method::WORKSPACE_SUGGEST).then_some(guard.suggest_delay)
+            match request.method.as_str() {
+                method::WORKSPACE_SUGGEST => Some(guard.suggest_delay),
+                method::INBOX_OPEN => request.params["id"]
+                    .as_str()
+                    .and_then(|id| guard.open_delays.get(id).copied()),
+                _ => None,
+            }
         };
         if let Some(delay) = delay.filter(|d| !d.is_zero()) {
             // Answered later from its own thread, so the other calls of this connection go on.
             let (data, id, params) = (data.clone(), request.id, request.params.clone());
             if let Ok(mut late) = writer.try_clone() {
+                let name = request.method.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(delay);
                     let (outcome, _) = {
                         let mut guard = data.lock().unwrap();
-                        guard
-                            .requests
-                            .push((method::WORKSPACE_SUGGEST.into(), params.clone()));
-                        handle(&mut guard, method::WORKSPACE_SUGGEST, &params)
+                        guard.requests.push((name.clone(), params.clone()));
+                        handle(&mut guard, &name, &params)
                     };
                     let reply = match outcome {
                         Ok(value) => Response::ok(id, value),
@@ -759,24 +773,23 @@ fn machine_status(data: &FakeData, params: &Value) -> Outcome {
     Ok(json!(status))
 }
 
-/// The Slack switches of the settings, as Core applies them to the inbox.
-fn listed(settings: &Settings, item: &SourceItem) -> bool {
-    if item.source != SourceKind::Slack || item.session_id.is_some() {
-        return true;
-    }
-    match item.status.as_str() {
-        "mention" => settings.slack_mentions,
-        "saved" => settings.slack_saved,
-        "reacted" => settings.slack_reactions,
-        _ => true,
-    }
+/// An item as `inbox.list` sends it: of the layout only what a row shows.
+fn slim(item: &SourceItem) -> SourceItem {
+    let mut item = item.clone();
+    item.detail = item.detail.map(|d| ItemDetail {
+        type_label: d.type_label,
+        chips: d.chips,
+        digest: d.digest,
+        ..ItemDetail::default()
+    });
+    item
 }
 
 fn inbox_changed(data: &FakeData) -> Event {
     let unseen = data
         .inbox
         .iter()
-        .filter(|i| !i.seen && !i.dismissed && listed(&data.settings, i))
+        .filter(|i| !i.seen && !i.dismissed)
         .count() as u32;
     Event::InboxChanged { unseen }
 }
@@ -886,7 +899,7 @@ fn connect(data: &mut FakeData, params: &Value, events: &mut Vec<Event>) -> Outc
         entry.state = ConnectorState::Incomplete;
         entry.missing = match service {
             Service::Github => vec!["repo".into()],
-            _ => vec!["search:read".into()],
+            _ => vec!["channels:history".into()],
         };
     } else if !unchecked {
         entry.state = ConnectorState::Connected;
@@ -1312,11 +1325,11 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 .get("include_dismissed")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let list: Vec<&SourceItem> = data
+            let list: Vec<SourceItem> = data
                 .inbox
                 .iter()
                 .filter(|i| include || !i.dismissed)
-                .filter(|i| listed(&data.settings, i))
+                .map(slim)
                 .collect();
             ok(json!(list))
         }
@@ -1334,9 +1347,38 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             } else {
                 item.dismissed = true;
             }
-            let item = item.clone();
+            let item = slim(item);
             events.push(inbox_changed(data));
             ok(json!(item))
+        }
+        INBOX_OPEN | INBOX_DIGEST if !data.open_supported => {
+            Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
+        }
+        INBOX_OPEN | INBOX_DIGEST => {
+            let id = str_param(params, "id")?;
+            let item = data
+                .inbox
+                .iter_mut()
+                .find(|i| i.id == id)
+                .ok_or_else(|| not_found("item"))?;
+            let answer = if name == INBOX_DIGEST {
+                if item.source != SourceKind::Slack {
+                    return Err((error_code::INVALID_PARAMS, "not a Slack item".into()));
+                }
+                let detail = item.detail.get_or_insert_with(Default::default);
+                detail.digest = Some(Digest::default());
+                json!(item)
+            } else {
+                item.seen = true;
+                item.changes.clear();
+                let mut answer = json!(item);
+                if let Some(why) = data.open_errors.get(id) {
+                    answer["detail_error"] = json!(why);
+                }
+                answer
+            };
+            events.push(inbox_changed(data));
+            ok(answer)
         }
         INBOX_DISMISS_MANY => {
             let ids: Vec<String> =

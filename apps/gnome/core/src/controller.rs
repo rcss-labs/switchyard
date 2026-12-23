@@ -283,6 +283,11 @@ impl Controller {
                     s.connection = Connection::Connected { version };
                     s.capabilities = capabilities;
                     s.update_ui.restarting_since = None;
+                    // Another Core may be there now, and what was read may be out of date.
+                    s.open_supported = true;
+                    for reading in s.readings.values_mut() {
+                        reading.stale = true;
+                    }
                 });
                 self.register_terminals();
                 self.load_all();
@@ -617,12 +622,116 @@ impl Controller {
         );
     }
 
+    /// The owner looks at this item: it is marked seen and read whole. What is there already stays
+    /// on screen meanwhile.
+    pub fn open_item(&self, id: &str) {
+        let mut asked = None;
+        let mut unseen = false;
+        self.update(|s| {
+            let supported = s.open_supported;
+            let Some(item) = s.inbox.iter_mut().find(|i| i.id == id) else {
+                return;
+            };
+            unseen = !item.seen;
+            let reading = s.readings.entry(id.to_string()).or_default();
+            reading.listed.get_or_insert_with(|| (&*item).into());
+            reading.stale = false;
+            if !item.changes.is_empty() {
+                reading.changes = item.changes.clone();
+            } else if !item.seen {
+                reading.changes.clear();
+            }
+            item.seen = true;
+            reading.asked += 1;
+            reading.opening = supported;
+            asked = supported.then_some(reading.asked);
+        });
+        let Some(number) = asked else {
+            if unseen {
+                self.mark_seen(id);
+            }
+            return;
+        };
+        let (this, key) = (self.clone(), id.to_string());
+        self.inner
+            .client
+            .call(method::INBOX_OPEN, json!({"id": id}), move |result| {
+                this.opened(&key, number, unseen, result)
+            });
+    }
+
+    fn opened(&self, id: &str, number: u64, unseen: bool, result: RpcResult<Value>) {
+        let older_core = matches!(&result, Err(e) if e.is_method_not_found());
+        self.update(|s| {
+            if older_core {
+                s.open_supported = false;
+            }
+            let Some(reading) = s.readings.get_mut(id).filter(|r| r.asked == number) else {
+                return;
+            };
+            reading.opening = false;
+            reading.error = None;
+            match result {
+                Ok(value) => {
+                    reading.error = value
+                        .get("detail_error")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    match serde_json::from_value::<SourceItem>(value) {
+                        Ok(item) => s.keep_opened(item),
+                        Err(e) => reading.error = Some(RpcError::Decode(e.to_string()).to_string()),
+                    }
+                }
+                Err(e) if older_core => drop(e),
+                Err(e) => reading.error = Some(e.user_message()),
+            }
+        });
+        if older_core && unseen {
+            self.mark_seen(id);
+        }
+    }
+
+    /// For a Core that cannot open an item.
+    fn mark_seen(&self, id: &str) {
+        self.request::<Value>(method::INBOX_MARK_SEEN, json!({"id": id}), |_| {});
+    }
+
+    /// Has a Slack conversation read and summarized again.
+    pub fn retry_digest(&self, id: &str) {
+        self.update(|s| {
+            let reading = s.readings.entry(id.to_string()).or_default();
+            reading.error = None;
+            if let Some(detail) = reading.detail.as_mut() {
+                detail.digest = Some(Digest::default());
+            }
+        });
+        let (this, key) = (self.clone(), id.to_string());
+        self.inner
+            .client
+            .call(method::INBOX_DIGEST, json!({"id": id}), move |result| {
+                this.update(|s| {
+                    let answer = result.and_then(|v| {
+                        serde_json::from_value::<SourceItem>(v)
+                            .map_err(|e| RpcError::Decode(e.to_string()))
+                    });
+                    match answer {
+                        Ok(item) => s.keep_opened(item),
+                        Err(e) => {
+                            if let Some(reading) = s.readings.get_mut(&key) {
+                                reading.error = Some(e.user_message());
+                            }
+                        }
+                    }
+                });
+            });
+    }
+
     pub fn load_inbox(&self) {
         self.load(
             method::INBOX_LIST,
             json!({"include_dismissed": true}),
             Area::Inbox,
-            |s, v: Vec<SourceItem>| s.inbox = v,
+|s, v: Vec<SourceItem>| s.set_inbox(v),
         );
     }
 
@@ -1065,7 +1174,7 @@ impl Controller {
         let done = move |result: RpcResult<Value>| {
             if let Ok(value) = &result {
                 this.apply_result(&method_name, key.as_deref(), value);
-                // The Slack settings decide what Core lists.
+                // The sources in the settings decide what Core lists.
                 if method_name == method::SETTINGS_SAVE {
                     this.load_inbox();
                 }
