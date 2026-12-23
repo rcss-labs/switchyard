@@ -11,6 +11,7 @@ Rectangle {
     signal skillsRequested()
     signal usageRequested()
     signal machineRequested()
+    signal searchRequested()
     signal agentRequested(string id)
     signal settingsRequested(string name)
     signal newAgentRequested()
@@ -69,6 +70,19 @@ Rectangle {
                 Kirigami.Icon { source: "mail-folder-inbox"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Inbox"; Layout.fillWidth: true; font.bold: app.inboxUnseen > 0 }
                 Badge { visible: app.inboxUnseen > 0; text: app.inboxUnseen }
+            }
+        }
+
+        QQC2.ItemDelegate {
+            objectName: "searchRow"
+            visible: app.search.supported
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "search" && app.selectedAgentId === ""
+            onClicked: sidebar.searchRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "search"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Search old work"; Layout.fillWidth: true; elide: Text.ElideRight }
             }
         }
 
