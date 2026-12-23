@@ -137,6 +137,8 @@ public:
     void seedCare();
     QMap<QString, QJsonObject> progressLists; // session id -> SessionProgress
     bool progressDeferred = false;
+    QMap<QString, QJsonObject> checks; // item id -> TicketCheck
+    bool readyDeferred = false;
     /// Sets the session's progress and pushes session_changed.
     void report(const QString &session, const sy::RunProgress &progress);
 

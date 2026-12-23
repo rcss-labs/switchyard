@@ -480,7 +480,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged
@@ -491,7 +491,7 @@ struct Event {
     QString connector;              // a connector_refused notice; an older Core sends none
     QString questionId;             // a waiting_on_you notice while a question is open
     UpdateStatus update; // UpdateChanged
-    QJsonObject data;    // PullRequestChanged (`PullView`), SearchIndexChanged (`SearchStatus`)
+    QJsonObject data;    // PullRequestChanged (`PullView`), SearchIndexChanged, TicketCheckChanged, TeachChanged
     static std::optional<Event> fromJson(const QJsonObject &o);
 };
 

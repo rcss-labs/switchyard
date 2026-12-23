@@ -4998,6 +4998,48 @@ private slots:
         s.settle(400);
         QVERIFY(!shown(s, "settingStepLists"));
     }
+
+    // ---- 0.1.12: is this ticket ready for an agent ----
+
+    static void openItem(Harness &s, const QString &id)
+    {
+        s.openInbox();
+        s.controller.reader()->open(id);
+        s.settle(300);
+    }
+
+    static QJsonObject readyCheck(const QString &item, const QJsonArray &missing)
+    {
+        return {{"item_id", item}, {"state", "ready"}, {"found", QJsonArray{"The repository is clear: shop-api", "Steps to repeat: **yes**"}},
+                {"missing", missing}, {"question", "Which files fail, and how large are they?"},
+                {"ask", QJsonObject{{"whom", "<b>Dana</b> Levi"}, {"action", "comment"}}}};
+    }
+
+    void anOpenedTicketShowsWhetherItIsReadyAndAsksOnTheClick()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.checks["i1"] = readyCheck("i1", QJsonArray{"Which region", "What should happen for a file over 2 GB"});
+        QVERIFY(s.waitConnected());
+        openItem(s, "i1");
+        QTRY_VERIFY(shown(s, "readyCard") && shown(s, "readyAsk"));
+        QCOMPARE(::textOf(s, "readyHeadline"), QString("2 things missing"));
+        QCOMPARE(::textOf(s, "readyWhom"), QString("Question for <b>Dana</b> Levi"));
+        QCOMPARE(::textOf(s, "readyText"), QString("Which files fail, and how large are they?"));
+        QVERIFY(s.itemNamed("inboxSend")->isEnabled());
+        s.settle(500);
+        s.shot("ready");
+        QCOMPARE(s.server.countOf("inbox.act"), 0);
+        s.itemNamed("readyText")->setProperty("text", "Which files fail?");
+        click(s, "readyAsk");
+        QTRY_VERIFY(shown(s, "readyAsked"));
+        QVERIFY(!shown(s, "readyAsk"));
+        QCOMPARE(s.daemon.acts.size(), 1);
+        QCOMPARE(s.daemon.acts[0].value("value").toString(), QString("Which files fail?"));
+        s.settle(300);
+        s.shot("ready-asked");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
 };
 
 int main(int argc, char **argv)

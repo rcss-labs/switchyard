@@ -16,7 +16,7 @@ void FakeDaemon::report(const QString &session, const RunProgress &progress)
 
 void FakeDaemon::seedCare()
 {
-    capabilities << "progress";
+    capabilities << "progress" << "ticket_check";
     RunProgress run;
     run.workingSince = QDateTime::currentDateTimeUtc().addSecs(-18 * 60 - 5);
     run.done = 2;
@@ -31,6 +31,11 @@ void FakeDaemon::seedCare()
 
 void FakeDaemon::installCare()
 {
+    m_server.setHandler("inbox.ready", [this](const QJsonObject &p) {
+        const QString id = p.value("id").toString();
+        if (readyDeferred) return FakeReply::defer();
+        return FakeReply::ok(checks.value(id, QJsonObject{{"item_id", id}, {"state", "working"}, {"found", QJsonArray()}, {"missing", QJsonArray()}}));
+    });
     m_server.setHandler("sessions.progress", [this](const QJsonObject &p) {
         if (progressDeferred) return FakeReply::defer();
         return FakeReply::ok(progressLists.value(p.value("id").toString(), QJsonObject{{"lists", QJsonArray()}}));

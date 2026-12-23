@@ -478,6 +478,12 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
     } else if (type == QLatin1String("search_index_changed")) {
         e.type = Type::SearchIndexChanged;
         e.data = data;
+    } else if (type == QLatin1String("ticket_check_changed")) {
+        e.type = Type::TicketCheckChanged;
+        e.data = data;
+    } else if (type == QLatin1String("teach_changed")) {
+        e.type = Type::TeachChanged;
+        e.data = data;
     } else if (type == QLatin1String("templates_changed")) {
         e.type = Type::TemplatesChanged;
     } else if (type == QLatin1String("projects_changed")) {

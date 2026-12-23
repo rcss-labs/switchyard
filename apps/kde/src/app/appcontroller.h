@@ -15,6 +15,7 @@
 #include "client/coreclient.h"
 #include "client/links.h"
 #include "models/progress.h"
+#include "models/ticketcheck.h"
 #include "models/inboxreader.h"
 #include "models/connectorscontroller.h"
 #include "models/questionscontroller.h"
@@ -330,6 +331,8 @@ public:
     Q_INVOKABLE QString unsavedWork() const;
     Q_PROPERTY(sy::ProgressController *progress READ progress CONSTANT)
     sy::ProgressController *progress() { return &m_progress; }
+    Q_PROPERTY(sy::TicketCheckController *ticketCheck READ ticketCheck CONSTANT)
+    sy::TicketCheckController *ticketCheck() { return &m_ticketCheck; }
     Q_INVOKABLE void putAway(const QStringList &ids) { m_putAway.unite(QSet<QString>(ids.begin(), ids.end())); }
     Q_INVOKABLE void setAgentSearch(const QString &text);
     Q_INVOKABLE QString formatTime(const QVariant &time) const;
@@ -412,6 +415,7 @@ private:
     sy::WorkspaceSuggestController m_suggest;
     sy::InboxReader m_reader;
     sy::ItemActions m_itemActions;
+    sy::TicketCheckController m_ticketCheck; // after the reader it follows
     sy::TemplatesController m_templates;
     sy::StartPlan m_startPlan;
     sy::ProgressController m_progress;

@@ -628,6 +628,11 @@ void FakeDaemon::install()
         if (!inbox.contains(id)) return notFound("inbox item");
         if (actDeferred) return FakeReply::defer();
         if (actFailure) return FakeReply::error(actFailure->first, actFailure->second);
+        if (p.value("asks").toBool()) {
+            if (checks.value(id).contains("asked_at")) return FakeReply::error(error_code::Conflict, "Already asked.");
+            checks[id].insert("asked_at", "2026-12-23T09:00:00Z");
+            m_server.pushEvent({{"type", "ticket_check_changed"}, {"data", checks.value(id)}});
+        }
         if (p.value("action") == "status") {
             for (const auto &a : inbox[id].detail.value("actions").toArray())
                 for (const auto &o : a.toObject().value("options").toArray())

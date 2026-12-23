@@ -43,6 +43,7 @@ AppController::AppController(QObject *parent)
       m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_reader([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_inbox),
       m_itemActions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_reader),
+      m_ticketCheck([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_reader),
       m_templates([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       // Several agents started together open none of them: the sheet shows each result.
       m_startPlan([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) {
@@ -78,6 +79,7 @@ AppController::AppController(QObject *parent)
 {
     connect(this, &AppController::countsChanged, &m_progress, &ProgressController::refresh);
     connect(this, &AppController::settingsChanged, &m_progress, &ProgressController::refresh);
+    connect(this, &AppController::settingsChanged, this, [this] { m_ticketCheck.settingChanged(m_settings.received.value("ticket_check").toBool(true)); });
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
     connect(this, &AppController::windowShownChanged, this, [this] { m_workers.setPaused(!m_windowShown); });
@@ -152,6 +154,7 @@ AppController::AppController(QObject *parent)
         m_pulls.setSupported(m_client.hasCapability(QStringLiteral("pulls")));
         m_search.setSupported(m_client.hasCapability(QStringLiteral("search")));
         m_progress.setSupported(m_client.hasCapability(QStringLiteral("progress")));
+        m_ticketCheck.setSupported(m_client.hasCapability(QStringLiteral("ticket_check")));
     });
     // The pull request panel asks only while somebody can see it.
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
@@ -596,6 +599,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::InboxChanged:
         refreshInbox();
+        break;
+    case Event::Type::TicketCheckChanged:
+        m_ticketCheck.take(event.data);
         break;
     case Event::Type::PullRequestChanged:
         m_pulls.take(event.data);

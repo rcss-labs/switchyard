@@ -14,13 +14,15 @@ SettingsPane {
         graduate.text = settings.graduate_root || ""
         checkUpdates.checked = settings.check_for_updates !== false
         suggestWorkspace.checked = settings.suggest_workspace !== false
+        ticketCheck.checked = settings.ticket_check !== false
     }
     // A Core without remote_control is not given one: saving keeps every field Core sent.
     function collect() {
         return Object.assign({
             poll_interval_seconds: poll.value, default_agent: agent.currentIndex === 1 ? "codex" : "claude",
             scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked, suggest_workspace: suggestWorkspace.checked },
-            app.settings.remote_control !== undefined ? { remote_control: remoteControl.checked } : {})
+            app.settings.remote_control !== undefined ? { remote_control: remoteControl.checked } : {},
+            app.ticketCheck.supported ? { ticket_check: ticketCheck.checked } : {})
     }
     function load() { keepingEdits(fill, collect) }
     // Kept apart from load(): configChanged fires for unrelated loads and must not wipe a path being typed.
@@ -112,6 +114,21 @@ SettingsPane {
             wrapMode: Text.Wrap
             opacity: 0.8
             text: "Sends the ticket's text and the names, origins and short descriptions of your repositories to Claude Code or Codex"
+        }
+        QQC2.CheckBox {
+            id: ticketCheck
+            objectName: "ticketCheckBox"
+            visible: app.ticketCheck.supported
+            Kirigami.FormData.label: "Inbox:"
+            text: "Check whether a ticket is ready for an agent"
+        }
+        QQC2.Label {
+            visible: ticketCheck.visible
+            textFormat: Text.PlainText
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 30
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: "Sends the text of a ticket you open, with its comments, to Claude Code or Codex through your own login."
         }
         QQC2.TextField { id: scratch; objectName: "scratchFolders"; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }
