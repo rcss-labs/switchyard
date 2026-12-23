@@ -134,6 +134,9 @@ import FakeCoreKit
             t.store.questions.enterDelay = .milliseconds(500)
             await t.store.answer(.text("go on"), session: "s1")
             #expect(terminal.typed == [.paste("go on")])
+            // The unsent text is not put under the other question.
+            #expect(t.store.questions.draft("s1", "p2").text.isEmpty)
+            #expect(t.store.questions.draft("s1", "finished").text == "go on")
         }
     }
 
@@ -232,19 +235,86 @@ import FakeCoreKit
         }
     }
 
-    @Test func theNextQuestionFollowsAndTheDropdownCloses() async throws {
+    /// Two questions of one agent's subagents, the second waiting behind the first.
+    private func two(_ t: Setup) async -> (Question, Question) {
+        var first = permission, second = permission
+        first.count = 2; second.id = "p2"; second.count = 2; second.position = 2
+        t.core.ask("s1", first, then: [second])
+        #expect(await t.shows("s1", "p1"))
+        return (first, second)
+    }
+
+    @Test func anAnswerFromTheDropdownLeavesItOpenForTheNextQuestion() async throws {
         try await setup { t in
-            var first = permission, second = permission
-            first.count = 3; second.id = "p2"; second.count = 2; second.position = 2
-            t.core.ask("s1", first, then: [second])
-            #expect(await t.shows("s1", "p1"))
-            #expect(t.store.ask(for: "s1")?.place == "1 of 3")
+            _ = await two(t)
             open(t, "s1")
+            var draft = AnswerDraft(); draft.text = "for the first only"
+            t.store.questions.setDraft(draft, "s1", "p1")
             await t.store.answer(.no, session: "s1")
             #expect(await t.shows("s1", "p2"))
-            #expect(!t.store.questionOpen)
+            #expect(t.store.questionOpen)
             #expect(t.store.ask(for: "s1")?.place == "2 of 2")
-            #expect(t.store.questions.phase("s1", "p2") == .ready)
+            #expect(t.store.questions.phase("s1", "p2") == .ready && t.store.questions.draft("s1", "p2") == AnswerDraft())
+            await t.store.answer(.no, session: "s1")
+            #expect(await waitUntil { !t.store.questionOpen }, "after the last one it closes")
+        }
+    }
+
+    @Test func aQuestionThatEndsElsewhereStillClosesIt() async throws {
+        try await setup { t in
+            let (_, second) = await two(t)
+            open(t, "s1")
+            t.core.ask("s1", second)
+            #expect(await t.shows("s1", "p2"))
+            #expect(!t.store.questionOpen)
+        }
+    }
+
+    @Test func aNextQuestionThatComesLaterDoesNotOpenIt() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            await t.store.answer(.no, session: "s1")
+            #expect(await waitUntil { !t.store.questionOpen })
+            t.core.ask("s1", message)
+            #expect(await t.shows("s1", "m1"))
+            #expect(!t.store.questionOpen)
+        }
+    }
+
+    /// A refusal leaves the question; its end later is not this dropdown's answer.
+    @Test func aRefusedAnswerDoesNotKeepItOpenLater() async throws {
+        try await setup { t in
+            let (_, second) = await two(t)
+            open(t, "s1")
+            t.core.answerFailure = RPCFailure(-32602, "the answer does not fit")
+            await t.store.answer(.no, session: "s1")
+            t.core.ask("s1", second)
+            #expect(await t.shows("s1", "p2"))
+            #expect(!t.store.questionOpen)
+        }
+    }
+
+    /// The half second after the dropdown moved on: a double click or a held Return is still the old one's.
+    @Test func theNextQuestionTakesOnlyALaterPress() async throws {
+        try await setup { t in
+            _ = await two(t)
+            open(t, "s1")
+            let questions = t.store.questions
+            #expect(questions.accepts("s1", "p1"), "a dropdown the owner just opened")
+            let before = ProcessInfo.processInfo.systemUptime
+            await t.store.answer(.no, session: "s1")
+            #expect(await t.shows("s1", "p2"))
+            let after = ProcessInfo.processInfo.systemUptime
+            #expect(!questions.accepts("s1", "p2", now: before + 0.4))
+            #expect(questions.accepts("s1", "p2", now: after + 0.6))
+            questions.held = .init(began: before, isRepeat: false)
+            #expect(!questions.accepts("s1", "p2", now: after + 0.6), "a button held since the question before")
+            questions.held = .init(began: after + 0.55, isRepeat: true)
+            #expect(!questions.accepts("s1", "p2", now: after + 0.6), "a held key")
+            questions.held = .init(began: after + 0.55, isRepeat: false)
+            #expect(questions.accepts("s1", "p2", now: after + 0.6))
         }
     }
 

@@ -87,6 +87,9 @@ private struct QuestionCard: View {
                                  terminalOnly: terminalOnly, busy: store.questions.isBusy(session.id) || phase == .sent, draft: draft)
     }
 
+    /// False for a click or key that was meant for the question before this one.
+    private var takesPress: Bool { store.questions.accepts(session.id, ask.key) }
+
     private func change(_ edit: (inout AnswerDraft) -> Void) {
         var new = draft
         edit(&new)
@@ -94,6 +97,7 @@ private struct QuestionCard: View {
     }
 
     private func send(_ answer: QuestionAnswer) {
+        guard takesPress else { return }
         let id = session.id
         Task { await store.answer(answer, session: id) }
     }
@@ -182,7 +186,7 @@ private struct QuestionCard: View {
                 let picked = draft.picked[index]?.contains(option.label) == true
                 let click = {
                     if controls.sendsOnPick { send(.choices([question.question: option.label])) }
-                    else { change { $0.pick(option.label, question: index, multi: question.multi) } }
+                    else if takesPress { change { $0.pick(option.label, question: index, multi: question.multi) } }
                 }
                 Button(action: click) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {

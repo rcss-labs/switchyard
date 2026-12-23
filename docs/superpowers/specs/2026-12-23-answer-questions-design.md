@@ -30,9 +30,12 @@ answered, refused or held back by Switchyard itself, and the terminal can always
 - **message**: the end of the message with the question; `Yes`, `No` only when it can be answered with them (a rule on the
   first word of the question: do, does, did, is, are, was, should, shall, can, could, would, will, want, may); text field.
 - **Finished, your turn**: the last message and the text field. Sidebar and notifications use the same words as the bar.
-- Escape closes the dropdown while the keyboard is in it. Another agent, or an answer from anywhere, closes it.
+- Escape closes the dropdown while the keyboard is in it. Another agent, or the end of its question, closes it.
   Text that was typed and not sent stays for that question while the app runs.
-- When more than one question is open (subagents), the oldest is shown, with "1 of 3"; the next follows after the answer.
+- When more than one question is open (subagents), the oldest is shown, with "1 of 3". After an answer from the dropdown
+  it stays open and shows the next one ("2 of 3"), and closes after the last. The next one's buttons and Return take effect
+  only after half a second, and only for a press that began after it appeared; no text or selection is carried over. A
+  question that arrives after the dropdown closed, or follows one answered in the terminal, does not open it.
 - After a click the buttons are disabled until the question is gone. If it could not be delivered, the dropdown says so in a
   sentence and offers "Show in terminal".
 - **Show in terminal** closes the dropdown, gives the terminal the keyboard, and scrolls: to the bottom for a dialog that is
