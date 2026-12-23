@@ -499,6 +499,13 @@ pub fn at_prompt(session: &Session) -> bool {
         && !dialog_open(session)
 }
 
+/// The question that was answered is still the one the agent has.
+pub fn still_asks(session: Option<&Session>, key: &str) -> bool {
+    session
+        .and_then(AgentAsk::of)
+        .is_some_and(|ask| ask.key == key)
+}
+
 /// How the answer to one question is doing.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub enum Phase {
@@ -532,8 +539,17 @@ pub fn refusal(error: &RpcError) -> Refusal {
                 "Switchyard can no longer answer this one. Answer it in the terminal.",
             )
         }
+        RpcError::TimedOut => unknown(&error.to_string()),
+        RpcError::Disconnected => unknown("The connection to Switchyard Core was lost."),
         other => Refusal::Failed(format!("The answer was not sent: {other}")),
     }
+}
+
+/// No reply came: Core may have taken the answer before that.
+fn unknown(why: &str) -> Refusal {
+    Refusal::Failed(format!(
+        "{why} It is not known whether the answer arrived: look in the terminal."
+    ))
 }
 
 type Place = (String, String);
@@ -624,7 +640,14 @@ impl Questions {
     }
 
     /// The agents whose question is another one than before, or gone.
+    /// `sessions` are all there are: what belongs to one that ended or is gone is dropped.
     pub fn note(&mut self, sessions: &[&Session]) -> Vec<String> {
+        let live: HashSet<&str> = sessions
+            .iter()
+            .filter(|s| !matches!(s.state, SessionState::Done | SessionState::Failed))
+            .map(|s| s.id.as_str())
+            .collect();
+        self.drafts.retain(|(of, _), _| live.contains(of.as_str()));
         let mut changed = vec![];
         for session in sessions {
             let key = AgentAsk::of(session).map(|a| a.key);
@@ -671,7 +694,8 @@ fn place(session: &str, key: &str) -> Place {
 
 /// The row where `needle` begins, the last time it shows in the `rows` rows that `read(first, count)`
 /// gives, as the top of a screen `height` rows high. A CLI wraps and indents what it prints and draws
-/// Markdown its own way, so only letters and digits are compared.
+/// Markdown its own way, so only letters and digits are compared. It reads from the end, and no
+/// further than it has to: a scrollback can be long.
 pub fn find_row(
     needle: &str,
     rows: usize,
@@ -683,24 +707,43 @@ pub fn find_row(
     if wanted.len() < 4 {
         return None;
     }
-    let mut all = String::new();
-    // Where each piece begins in `all`.
-    let mut starts = vec![];
-    for first in (0..rows).step_by(CHUNK) {
-        starts.push((all.len(), first));
-        all.push_str(&plain(&read(first, CHUNK.min(rows - first))));
-    }
     // The end of a sentence may be printed another way (a link with its address), so its beginning
     // will do.
-    let found = [wanted.len(), wanted.len() * 3 / 5, 24]
+    let beginnings: Vec<String> = [wanted.len(), wanted.len() * 3 / 5, 24]
         .into_iter()
         .enumerate()
         .filter(|&(i, length)| i == 0 || (length >= 12 && length < wanted.len()))
-        .find_map(|(_, length)| all.rfind(&wanted[..length].iter().collect::<String>()))?;
-    let &(mut passed, first) = starts.iter().rev().find(|(at, _)| *at <= found)?;
+        .map(|(_, length)| wanted[..length].iter().collect())
+        .collect();
+    // For each of them, the piece it begins in and where in that piece and what follows it.
+    let mut found: Vec<Option<(usize, usize)>> = vec![None; beginnings.len()];
+    // The beginning of what was read before, for what goes on over the end of a piece.
+    let mut after = String::new();
+    let mut end = rows;
+    while end > 0 && found[0].is_none() {
+        let first = end.saturating_sub(CHUNK);
+        let piece = plain(&read(first, end - first));
+        let window = format!("{piece}{after}");
+        for (beginning, found) in beginnings.iter().zip(&mut found) {
+            if found.is_none() {
+                *found = window
+                    .rfind(beginning.as_str())
+                    .filter(|&at| at < piece.len())
+                    .map(|at| (first, at));
+            }
+        }
+        let mut keep = window.len().min(wanted.len() * 4);
+        while !window.is_char_boundary(keep) {
+            keep -= 1;
+        }
+        after = window[..keep].to_string();
+        end = first;
+    }
+    let (first, at) = found.into_iter().flatten().next()?;
+    let mut passed = 0;
     let row = (first..rows.min(first + CHUNK)).find(|&row| {
         passed += plain(&read(row, 1)).len();
-        passed > found
+        passed > at
     })?;
     Some(row.min(rows.saturating_sub(height)))
 }
@@ -753,21 +796,35 @@ pub fn dialog_is_up(screen: &str, question: &Question) -> bool {
     screen_shows(screen, dialog) && command_fits(screen, question.dialog_command.as_deref())
 }
 
-/// A `$ ` line holds the command, cut or wrapped as the CLI likes; an edit has none.
+/// Whether the dialog on the screen can be the one of `command`, the question's. A command's dialog
+/// has it in a line that begins with `$ `, the last such line on the screen.
 fn command_fits(screen: &str, command: Option<&str>) -> bool {
-    let Some(asked) = command.map(plain) else {
+    let lines: Vec<&str> = screen.lines().collect();
+    let Some(command) = command.map(plain) else {
+        // An edit or another tool: not a dialog that runs a command.
+        let last: Vec<&str> = lines
+            .iter()
+            .rev()
+            .filter(|l| !l.trim().is_empty())
+            .take(12)
+            .copied()
+            .collect();
+        let last: String = last.into_iter().rev().collect();
+        return !plain(&last).contains(&plain("run the following command"));
+    };
+    let shown = lines.iter().enumerate().rev().find_map(|(at, line)| {
+        line.trim_start()
+            .strip_prefix("$ ")
+            .map(|first| (at, first))
+    });
+    let Some((at, first)) = shown else {
         return true;
     };
-    let mut shown = screen
-        .lines()
-        .filter_map(|l| l.trim_start().strip_prefix("$ "))
-        .map(plain)
-        .peekable();
-    shown.peek().is_none()
-        || asked.is_empty()
-        || shown.any(|shown| {
-            !shown.is_empty() && (shown.starts_with(&asked) || asked.starts_with(&shown))
-        })
+    // The CLI may wrap it: the line holds no more than the command, and with the lines below it
+    // all of its beginning.
+    let asked: String = command.chars().take(120).collect();
+    let joined = plain(&lines[at..].concat());
+    command.starts_with(&plain(first)) && joined.starts_with(&asked)
 }
 
 /// How long the key of an answer waits for the agent's dialog.

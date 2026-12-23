@@ -17,6 +17,9 @@ pub enum RpcError {
     /// Core answered, but not with the shape the contract promises.
     #[error("unexpected answer from Core: {0}")]
     Decode(String),
+    /// Core did not answer within the time the call allows.
+    #[error("Switchyard Core did not answer in time.")]
+    TimedOut,
     /// A local step before the call failed, for example a form that is not filled in.
     #[error("{0}")]
     Local(String),

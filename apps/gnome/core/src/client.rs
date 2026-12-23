@@ -164,10 +164,42 @@ impl Client {
         params: Value,
         callback: impl FnOnce(RpcResult<Value>) + Send + 'static,
     ) {
+        self.send(method, params, callback);
+    }
+
+    /// The same, but it ends with `TimedOut` when no answer came within `limit`.
+    pub fn call_within(
+        &self,
+        method: &str,
+        params: Value,
+        limit: Duration,
+        callback: impl FnOnce(RpcResult<Value>) + Send + 'static,
+    ) {
+        let id = self.send(method, params, callback);
+        let shared = self.shared.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(limit);
+            // Gone from the list when the answer came: whoever takes it out calls it.
+            let waiting = shared.pending.lock().unwrap().remove(&id);
+            if let Some(callback) = waiting {
+                callback(Err(RpcError::TimedOut));
+            }
+        });
+    }
+
+    fn send(
+        &self,
+        method: &str,
+        params: Value,
+        callback: impl FnOnce(RpcResult<Value>) + Send + 'static,
+    ) -> u64 {
         let id = self.shared.next_id.fetch_add(1, Ordering::SeqCst);
         let line = match serde_json::to_string(&Request::new(id, method, params)) {
             Ok(line) => line,
-            Err(e) => return callback(Err(RpcError::Decode(e.to_string()))),
+            Err(e) => {
+                callback(Err(RpcError::Decode(e.to_string())));
+                return id;
+            }
         };
         // Register before writing so a fast answer cannot arrive unmatched.
         self.shared
@@ -191,6 +223,7 @@ impl Client {
                 callback(Err(RpcError::Disconnected));
             }
         }
+        id
     }
 
     /// Typed variant: decodes the result into `T`.

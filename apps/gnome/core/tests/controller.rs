@@ -745,3 +745,25 @@ fn a_core_that_takes_answers_is_told_from_one_that_does_not() {
     // Asked with the lists, so it has had its answer by now.
     assert!(!r.controller.snapshot().answers_supported);
 }
+
+#[test]
+fn an_answer_without_a_reply_ends_in_time() {
+    let mut data = sample_data();
+    data.silent = vec!["sessions.answer".into()];
+    let r = rig(data);
+    start_and_load(&r);
+    r.controller
+        .set_answer_timeout(std::time::Duration::from_millis(200));
+    let (tx, rx) = std::sync::mpsc::channel();
+    r.controller.request::<Value>(
+        "sessions.answer",
+        json!({"id": "s", "answer": {"yes": {}}}),
+        move |result| {
+            let _ = tx.send(result);
+        },
+    );
+    let result = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("an end");
+    assert!(matches!(result, Err(RpcError::TimedOut)), "{result:?}");
+}

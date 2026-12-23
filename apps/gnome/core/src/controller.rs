@@ -94,6 +94,7 @@ struct Inner {
     on_screen: Mutex<Option<String>>,
     /// How long `connectors.connect` may take before this app gives up.
     connect_timeout: Mutex<Duration>,
+    answer_timeout: Mutex<Duration>,
     /// Numbers the questions about connectors: an older answer does not win over a newer one.
     connectors_asked: AtomicU64,
 }
@@ -145,6 +146,7 @@ impl Controller {
                 client_id: new_client_id(),
                 on_screen: Mutex::new(None),
                 connect_timeout: Mutex::new(Duration::from_secs(90)),
+                answer_timeout: Mutex::new(Duration::from_secs(30)),
                 connectors_asked: AtomicU64::new(0),
             }
         });
@@ -451,6 +453,11 @@ impl Controller {
 
     pub fn set_connect_timeout(&self, limit: Duration) {
         *self.inner.connect_timeout.lock().unwrap() = limit;
+    }
+
+    /// How long `sessions.answer` may take.
+    pub fn set_answer_timeout(&self, limit: Duration) {
+        *self.inner.answer_timeout.lock().unwrap() = limit;
     }
 
     pub fn check_connector(
@@ -1041,7 +1048,9 @@ impl Controller {
             .or_else(|| params.get("id"))
             .and_then(Value::as_str)
             .map(str::to_string);
-        self.inner.client.call(method, params, move |result| {
+        let limit =
+            (method == method::SESSIONS_ANSWER).then(|| *self.inner.answer_timeout.lock().unwrap());
+        let done = move |result: RpcResult<Value>| {
             if let Ok(value) = &result {
                 this.apply_result(&method_name, key.as_deref(), value);
                 // The Slack settings decide what Core lists.
@@ -1052,7 +1061,11 @@ impl Controller {
             done(result.and_then(|v| {
                 serde_json::from_value(v).map_err(|e| RpcError::Decode(e.to_string()))
             }));
-        });
+        };
+        match limit {
+            Some(limit) => self.inner.client.call_within(method, params, limit, done),
+            None => self.inner.client.call(method, params, done),
+        }
     }
 
     /// Keeps the local lists in step with what Core just confirmed, without waiting for an event.

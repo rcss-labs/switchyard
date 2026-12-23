@@ -923,6 +923,15 @@ impl QuestionView {
     }
 
     fn send(self: &Rc<Self>, sending: Sending) {
+        // Another question has taken the place of the one that was answered: nothing is sent.
+        if !still_asks(self.session(&sending.id).as_ref(), &sending.key) {
+            self.questions
+                .borrow_mut()
+                .ended(&sending.id, &sending.key, Phase::Ready);
+            self.refresh();
+            self.update_card();
+            return;
+        }
         self.questions.borrow_mut().began(&sending.id, &sending.key);
         self.update_card();
         let answer = sending.answer.clone();

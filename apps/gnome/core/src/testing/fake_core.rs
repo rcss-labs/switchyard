@@ -144,6 +144,8 @@ pub struct FakeData {
     /// How long the check of `connectors.connect` takes. A connection that closes meanwhile saves
     /// nothing.
     pub connect_delay: Duration,
+    /// Methods that are taken and never answered.
+    pub silent: Vec<String>,
     pub extensions: Vec<Extension>,
     /// What `agents.programs` finds when no path is set. `None` answers method-not-found.
     pub programs: Option<Vec<AgentProgram>>,
@@ -237,6 +239,7 @@ impl Default for FakeData {
             connectors: None,
             connect_supported: true,
             connect_delay: Duration::ZERO,
+            silent: vec![],
             extensions: vec![],
             programs: Some(found_programs()),
             available: vec![],
@@ -542,6 +545,15 @@ fn serve_connection(
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 stopped_runs = Some(live.len());
+            }
+        }
+        {
+            let mut guard = data.lock().unwrap();
+            if guard.silent.contains(&request.method) {
+                guard
+                    .requests
+                    .push((request.method.clone(), request.params.clone()));
+                continue;
             }
         }
         let delay = {
