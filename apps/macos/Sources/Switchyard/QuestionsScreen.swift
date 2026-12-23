@@ -198,6 +198,9 @@ private struct QuestionKeys: NSViewRepresentable {
                 store.questionTextTyped(at: event.timestamp)
                 return false
             }
+            // Command-Return is a card's Send; other shortcuts are the menu's.
+            let sends = event.modifierFlags.contains(.command) && (event.keyCode == 36 || event.keyCode == 76)
+            if sends || event.modifierFlags.isDisjoint(with: [.command, .control, .option]), store.holdsKeyAfterTyping(at: event.timestamp) { return true }
             guard event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]) else { return false }
             let key: QuestionKeyPress
             switch event.keyCode {

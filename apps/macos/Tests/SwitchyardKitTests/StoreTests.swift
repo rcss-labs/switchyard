@@ -100,6 +100,28 @@ func makeStore(server: FakeCoreServer, notifier: RecordingNotifier = RecordingNo
         #expect(store.waitingSessions.map(\.id) == ["s2", "s1"])
     }
 
+    /// The Dock and the menu bar count what Questions lists, also an agent that waits with nothing to show but
+    /// its terminal. Finished turns are in neither.
+    @Test(arguments: [WaitingReason?.some(.interrupted), .some(.unknown), nil])
+    func anAgentWaitingWithoutAQuestionIsListedAndCounted(reason: WaitingReason?) async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server)
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
+
+        var s3 = try #require(store.session("s3"))
+        s3.state = .waitingOnMe; s3.waitingReason = reason
+        server.broadcast(.sessionChanged(s3))
+        #expect(await waitUntil { store.session("s3")?.state == .waitingOnMe })
+        // s1 finished its turn, s2 asks in its terminal.
+        #expect(Set(store.openQuestions.map(\.session.id)) == ["s2", "s3"])
+        #expect(store.waitingCount == store.openQuestions.count)
+        let listed = try #require(store.openQuestions.first { $0.session.id == "s3" })
+        #expect(listed.ask.title == AgentAsk.words(for: s3) && !store.canAnswerHere(listed))
+        #expect(store.ask(for: "s3") == nil, "its terminal still has no bar")
+    }
+
     @Test(arguments: [(SessionState.waitingOnMe, WaitingReason?.some(.question), false, true),
                       (.waitingOnMe, .question, true, false), (.waitingOnMe, .terminal, false, false),
                       (.waitingOnMe, .interrupted, false, false), (.waitingOnMe, .unknown, false, false),
