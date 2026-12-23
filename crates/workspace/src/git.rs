@@ -9,9 +9,11 @@ use chrono::NaiveDate;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -508,42 +510,63 @@ impl Out {
     }
 }
 
-fn read_capped(mut reader: impl Read, max: usize, over: Arc<AtomicBool>) -> Vec<u8> {
-    let mut buf = Vec::new();
+/// Reads beside the command, so that the reader never has to be waited for.
+fn read_capped(mut reader: impl Read, max: usize, over: Arc<AtomicBool>, to: Sender<Vec<u8>>) {
+    let mut length = 0;
     let mut chunk = [0u8; 16 * 1024];
     loop {
         match reader.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                if buf.len() + n > max {
-                    buf.extend_from_slice(&chunk[..max - buf.len()]);
+                let full = length + n > max;
+                let n = n.min(max - length);
+                length += n;
+                if full {
                     over.store(true, Ordering::Relaxed);
+                }
+                if to.send(chunk[..n].to_vec()).is_err() || full {
                     break;
                 }
-                buf.extend_from_slice(&chunk[..n]);
             }
         }
     }
-    buf
 }
 
-/// Runs a command with capped output and a time limit; kills it past either.
+/// What arrived until the pipe ended, fell quiet or `until` was reached.
+fn collect(output: &Receiver<Vec<u8>>, until: Instant) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match output.recv_timeout(left.min(QUIET)) {
+            Ok(more) => bytes.extend(more),
+            Err(_) => return bytes,
+        }
+    }
+}
+
+/// After the command ended: this long without a byte is the end of its output, though something
+/// it started still holds the pipe.
+const QUIET: Duration = Duration::from_millis(200);
+
+/// Runs a command with capped output and a time limit; past either it is killed, with whatever
+/// it started.
 fn run_bounded(mut cmd: Command, max_output: usize, timeout: Duration) -> Result<Out> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
     let mut child = cmd.spawn()?;
     let over = Arc::new(AtomicBool::new(false));
     let stdout = child.stdout.take().expect("piped");
     let stderr = child.stderr.take().expect("piped");
-    let out_thread = {
+    let (to_out, out) = std::sync::mpsc::channel();
+    let (to_err, err) = std::sync::mpsc::channel();
+    {
         let over = over.clone();
-        std::thread::spawn(move || read_capped(stdout, max_output, over))
-    };
-    let err_thread = {
+        std::thread::spawn(move || read_capped(stdout, max_output, over, to_out));
         let over = Arc::new(AtomicBool::new(false));
-        std::thread::spawn(move || read_capped(stderr, 64 * 1024, over))
-    };
+        std::thread::spawn(move || read_capped(stderr, 64 * 1024, over, to_err));
+    }
     let start = Instant::now();
     let mut killed = false;
     let status = loop {
@@ -552,13 +575,16 @@ fn run_bounded(mut cmd: Command, max_output: usize, timeout: Duration) -> Result
         }
         if over.load(Ordering::Relaxed) || start.elapsed() > timeout {
             killed = true;
-            let _ = child.kill();
+            // SAFETY: the process group made above for the child this function still holds.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
             break child.wait()?;
         }
         std::thread::sleep(Duration::from_millis(2));
     };
-    let stdout = out_thread.join().unwrap_or_default();
-    let stderr = err_thread.join().unwrap_or_default();
+    let until = start + timeout;
+    let until = until.max(Instant::now() + QUIET);
+    let stdout = collect(&out, until);
+    let stderr = collect(&err, until);
     let over_cap = over.load(Ordering::Relaxed);
     Ok(Out {
         code: status.code().unwrap_or(-1),
@@ -574,6 +600,23 @@ mod tests {
     use super::*;
     use std::process::Command;
     use tempfile::TempDir;
+
+    /// A hook or a helper that git started holds the pipes: neither the limit nor the end of git
+    /// waits for it.
+    #[test]
+    fn a_child_of_the_command_does_not_outlast_the_limit() {
+        let sh = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            cmd
+        };
+        let started = Instant::now();
+        let out = run_bounded(sh("sleep 20 & wait"), 1024, Duration::from_millis(300)).unwrap();
+        assert!(out.timed_out);
+        let out = run_bounded(sh("echo done; sleep 20 &"), 1024, Duration::from_secs(10)).unwrap();
+        assert_eq!((out.code, out.stdout.as_slice()), (0, &b"done\n"[..]));
+        assert!(started.elapsed() < Duration::from_secs(8));
+    }
 
     fn run(cwd: &Path, args: &[&str]) -> String {
         let out = Command::new("git")

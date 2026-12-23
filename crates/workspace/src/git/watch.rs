@@ -171,7 +171,7 @@ impl Git {
         cmd.args(["--no-optional-locks", "diff"])
             .args(PLAIN)
             .args(["-U0", "-M", "--raw", "-z", "-p", &start, "--"]);
-        let out = run_bounded(cmd, MAX_CHANGES, QUICK)?;
+        let out = run_bounded(cmd, MAX_CHANGES, LOOK)?;
         if out.over_cap {
             return Ok(None);
         }
@@ -211,7 +211,7 @@ impl Git {
             let mut all = vec!["--no-optional-locks", "--literal-pathspecs", "diff"];
             all.extend(PLAIN);
             all.extend(args);
-            self.output(&top, &all, ok, QUICK)
+            self.output(&top, &all, ok, LOOK)
         };
         let mut out = patch(&[start, "--", file], &[])?;
         let is_file = || fs::symlink_metadata(top.join(file)).is_ok_and(|m| m.is_file());
