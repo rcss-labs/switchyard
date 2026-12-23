@@ -7,6 +7,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QRegularExpression>
+#include <QScrollBar>
 #include <QSignalSpy>
 #include <QTemporaryDir>
 #include <QtTest>
@@ -191,6 +192,28 @@ private slots:
         qInfo() << "rows" << host.rows("a").size() << "recent" << recent << "ms, far up" << farUp << "ms";
         QVERIFY2(recent < 2000, qPrintable(QString::number(recent)));
         QVERIFY2(farUp < 2000, qPrintable(QString::number(farUp)));
+    }
+
+    /// Read every 50 ms while an answer waits for its dialog, on the user interface's thread.
+    void theScreenOfAHiddenTerminalIsReadWithoutItsScrollback()
+    {
+        TerminalHost host;
+        host.resize(800, 500);
+        host.show();
+        QCOMPARE(host.ensureTerminal("a", {"sh", "-c", "seq -f 'line %g of the output of a long build' 100000; echo done-printing; "
+                                                      "printf '\\n\\n\\n'; exec sleep 60"}), QString());
+        QTRY_VERIFY_WITH_TIMEOUT(host.screen("a").join('\n').contains("done-printing"), 60000);
+        const int page = host.scrollBar("a")->pageStep();
+        host.hide();
+        QElapsedTimer timer;
+        timer.start();
+        QStringList screen;
+        for (int i = 0; i < 20; ++i) screen = host.screen("a");
+        const qint64 took = timer.elapsed();
+        qInfo() << "rows held" << host.rows("a").size() << "; 20 reads of a hidden screen" << took << "ms";
+        QCOMPARE(screen.size(), page);
+        QCOMPARE(screen.last().trimmed(), QString("done-printing"));
+        QVERIFY2(took < 500, qPrintable(QString::number(took)));
     }
 
     void showsTheOwnersDefaultKonsoleProfileWithNothingOfOursAroundIt()
