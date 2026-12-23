@@ -51,7 +51,8 @@ pub fn show_message(label: &gtk::Label, message: &[Part]) {
             Part::Filled(t) => (t.clone(), Some(12000)),
             Part::Blank(name) => (format!("{{{name}}}"), Some(24000)),
         };
-        text.push_str(&piece);
+        // A description can be one line of any length: the preview shows its start.
+        text.push_str(&cut(&piece, 4_000));
         if let Some(alpha) = alpha {
             let mut shade = gtk::pango::AttrColor::new_background(0xffff, 0x6b00, 0x1a00);
             shade.set_start_index(start);

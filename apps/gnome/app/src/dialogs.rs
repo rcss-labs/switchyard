@@ -145,6 +145,7 @@ fn follow_branch(entry: &adw::EntryRow, auto: &RefCell<String>, next: Option<Str
 pub fn new_agent(
     ctx: &Rc<Ctx>,
     parent: &impl IsA<gtk::Widget>,
+    task: &str,
     template: Option<&str>,
 ) -> adw::Dialog {
     let state = ctx.controller.snapshot();
@@ -163,6 +164,7 @@ pub fn new_agent(
         "Optional. Empty means the agent starts at a blank terminal.",
     );
     let (prompt, prompt_frame) = text_view(80);
+    prompt.buffer().set_text(task);
     prompt_group.add(&prompt_frame);
     content.append(&prompt_group);
     let basics = group("", BLANK_AGENT);

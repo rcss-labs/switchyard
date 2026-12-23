@@ -155,10 +155,10 @@ pub fn open(
         let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
         words.set_hexpand(true);
         let number = crate::item_view::item_number(&line.item).unwrap_or("");
-        let what = label(format!("{number} {}", line.item.title).trim());
+        let what = label(format!("{number} {}", cut(&line.item.title, 300)).trim());
         what.set_ellipsize(gtk::pango::EllipsizeMode::End);
         what.set_max_width_chars(24);
-        what.set_tooltip_text(Some(&line.item.title));
+        what.set_tooltip_text(Some(&cut(&line.item.title, 300)));
         let note_line = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         let note = dim_label("");
         note.set_widget_name("sy-line-note");

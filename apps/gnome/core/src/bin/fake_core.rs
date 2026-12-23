@@ -206,6 +206,14 @@ fn main() {
     if flags.iter().any(|f| f == "--questions") {
         enable_questions(&mut data);
     }
+    // `--asking id,id`: of the sample's questions only these agents wait, asked in this order.
+    if let Some(ids) = flags
+        .iter()
+        .position(|f| f == "--asking")
+        .and_then(|at| flags.get(at + 1))
+    {
+        keep_asking(&mut data, ids);
+    }
     // Several projects, with pins and colours.
     if flags.iter().any(|f| f == "--projects") {
         enable_projects(&mut data);
@@ -275,5 +283,26 @@ fn main() {
     eprintln!("fake core listening on {}", core.path().display());
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}
+
+fn keep_asking(data: &mut FakeData, ids: &str) {
+    let ids: Vec<&str> = ids.split(',').collect();
+    for session in &mut data.sessions {
+        let at = ids.iter().position(|id| *id == session.id);
+        match (at, &mut session.question) {
+            (Some(at), Some(question)) => {
+                let before = 40 - at as i64 * 8;
+                question.asked_at = chrono::Utc::now() - chrono::Duration::minutes(before);
+            }
+            (Some(_), None) => {}
+            (None, _) => {
+                if session.state == switchyard_proto::SessionState::WaitingOnMe {
+                    session.state = switchyard_proto::SessionState::Running;
+                    session.waiting_reason = None;
+                    session.question = None;
+                }
+            }
+        }
     }
 }

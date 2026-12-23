@@ -184,7 +184,64 @@ fn what_the_app_picks_is_read_only_after_a_moment() {
     screen.close();
 }
 
+fn long_content_comes_in_parts() {
+    let text = format!(
+        "{}\n|a|\n|-|\n{}\n```\n{}```\n\n{}",
+        "- item\n".repeat(3_000),
+        "|b|\n".repeat(3_000),
+        "one line of code\n".repeat(20_000),
+        "dense words ".repeat(90_000),
+    );
+    let started = Instant::now();
+    let view = crate::markdown_view::view(&text);
+    let window = gtk::Window::new();
+    window.set_default_size(500, 600);
+    let page = crate::util::scrolled(&view);
+    window.set_child(Some(&page));
+    window.present();
+    pump_until("the first part", || page.vadjustment().upper() > 1000.0);
+    assert!(started.elapsed().as_secs() < 8, "{:?}", started.elapsed());
+    let root: gtk::Widget = view.clone().upcast();
+    let count = |name: &str| all(&root, &|w| w.widget_name() == name).len();
+    let more = || -> Vec<gtk::Button> {
+        all(&root, &|w| w.widget_name() == "sy-md-more")
+            .into_iter()
+            .map(|w| w.downcast().unwrap())
+            .collect()
+    };
+    let labels = |w: &gtk::Widget| all(w, &|w| w.is::<gtk::Label>()).len();
+    let list = named(&root, "sy-md-list");
+    // A marker and its words for each, and the button.
+    assert!(labels(&list) <= 2 * 125 + 1, "{}", labels(&list));
+    let first = more()
+        .into_iter()
+        .find(|b| b.is_ancestor(&list))
+        .expect("more of the list");
+    assert_eq!(first.label().unwrap(), "Show more (2875 left)");
+    first.emit_clicked();
+    assert_eq!(first.label().unwrap(), "Show more (2750 left)");
+    assert!(labels(&list) > 2 * 125 + 1);
+    // Every part that is left can be had.
+    assert!(count("sy-md-more") >= 2, "the list and what follows it");
+    for _ in 0..200 {
+        match more().first() {
+            Some(button) => button.emit_clicked(),
+            None => break,
+        }
+    }
+    assert!(more().is_empty());
+    assert_eq!(count("sy-md-table"), 1);
+    // Leaving it, with everything shown, does not freeze either.
+    let leaving = Instant::now();
+    window.set_child(gtk::Widget::NONE);
+    window.destroy();
+    drop((view, page, root));
+    pump_until_idle();
+    assert!(leaving.elapsed().as_secs() < 4, "{:?}", leaving.elapsed());
+}
+
 pub(crate) fn the_inbox_page() {
+    long_content_comes_in_parts();
     what_the_app_picks_is_read_only_after_a_moment();
     // With "Unseen only", opening an item makes it seen: it stays, and no other one is opened for it.
     let filter = ViewState {

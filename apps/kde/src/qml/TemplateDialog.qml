@@ -11,7 +11,9 @@ SyDialog {
     title: "Save as template"
     preferredWidth: Kirigami.Units.gridUnit * 40
     function propose(values) {
+        const before = key
         key = app.templates.add(values)
+        if (before !== "") app.templates.revert(before)
         open()
     }
     // Closed without saving: nothing of it stays.

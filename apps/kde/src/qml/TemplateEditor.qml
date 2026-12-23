@@ -101,7 +101,10 @@ ColumnLayout {
             implicitWidth: Kirigami.Units.gridUnit * 20
             editable: true
             model: app.repos.map(r => r.path)
-            onEditTextChanged: editor.set("repo_path", editText)
+            // Only what the owner chooses or types: a list that arrives puts its first entry into the box by itself.
+            onActivated: editor.set("repo_path", currentText)
+            onModelChanged: editor.fill()
+            Connections { target: repo.contentItem; function onTextEdited() { editor.set("repo_path", repo.editText) } }
         }
         QQC2.TextField {
             id: base

@@ -264,9 +264,13 @@ impl QuestionView {
 
     /// Follows what Core says now.
     pub fn refresh(self: &Rc<Self>) {
-        self.answering.sync();
-        let ask = self.current().as_ref().and_then(AgentAsk::of);
-        self.show_bar(ask.as_ref(), self.answering.answers_supported());
+        // One picture of Core for both: see `Answering::sync`.
+        let state = self.answering.state();
+        self.answering.sync(&state);
+        let agent = self.agent.borrow().clone();
+        let session = agent.and_then(|id| state.agents.get(&id).cloned());
+        let ask = session.as_ref().and_then(AgentAsk::of);
+        self.show_bar(ask.as_ref(), state.answers_supported);
         self.update_card();
     }
 
@@ -419,6 +423,7 @@ impl QuestionView {
     }
 
     pub fn open(self: &Rc<Self>) {
+        self.answering.sync(&self.answering.state());
         let supported = self.answering.answers_supported();
         let Some(session) = self.current() else {
             return;

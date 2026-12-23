@@ -136,7 +136,7 @@ Item {
         if (entry.kind === "agent") openAgentPage(entry.id)
         else if (entry.kind === "item") { openInbox(); inboxPage.reveal(entry.id) }
         else if (entry.kind === "new") { newAgent(null); if (entry.id) agentSheet.task = entry.id }
-        else if (entry.kind === "template") { newAgent(null); Qt.callLater(() => agentSheet.useTemplate(entry.id)) }
+        else if (entry.kind === "template") { newAgent(null); agentSheet.useTemplate(entry.id) }
         else if (entry.kind === "yes") app.answerYes(entry.id)
         else if (entry.kind === "questions") openQuestions()
         else if (entry.kind === "refresh") app.refreshInbox()

@@ -36,7 +36,7 @@ fn card(dialog: &adw::Dialog, id: &str) {
 
 fn a_blank_is_asked_for_and_what_is_typed_survives_other_cards() {
     let screen = screen();
-    let dialog = crate::dialogs::new_agent(&screen.ctx, &screen.window, Some("write-tests"));
+    let dialog = crate::dialogs::new_agent(&screen.ctx, &screen.window, "", Some("write-tests"));
     pump_until_idle();
     let start = button(&dialog, "sy-start");
     assert!(!start.is_sensitive(), "a blank is empty");
@@ -75,7 +75,7 @@ fn a_folder_is_asked_for_and_a_missing_computer_is_kept() {
         s.controller.snapshot().templates.loaded().is_some()
     });
     let dialog =
-        crate::dialogs::new_agent(&screen.ctx, &screen.window, Some("review-pull-request"));
+        crate::dialogs::new_agent(&screen.ctx, &screen.window, "", Some("review-pull-request"));
     pump_until_idle();
     let folder = row(&dialog, "sy-new-folder");
     assert!(folder.is_visible());
@@ -208,7 +208,7 @@ fn braces_and_angle_brackets_are_shown_as_text() {
         s.controller.snapshot().templates.loaded().is_some()
     });
     let dialog =
-        crate::dialogs::new_agent(&screen.ctx, &screen.window, Some("review-pull-request"));
+        crate::dialogs::new_agent(&screen.ctx, &screen.window, "", Some("review-pull-request"));
     pump_until_idle();
     let preview: gtk::Label = named(dialog.upcast_ref(), "sy-preview").downcast().unwrap();
     assert_eq!(preview.text(), "<i>{a b}</i> & more");
@@ -245,7 +245,15 @@ fn a_ticket_fills_its_blanks_and_names_the_branch() {
     screen.close();
 }
 
+fn a_huge_line_is_cut_in_the_preview() {
+    let label = crate::template_editor::message_label();
+    let line = "x".repeat(2_000_000);
+    crate::template_editor::show_message(&label, &[app_core::templates::Part::Filled(line)]);
+    assert!(label.text().chars().count() < 5_000);
+}
+
 pub(crate) fn templates() {
+    a_huge_line_is_cut_in_the_preview();
     a_ticket_fills_its_blanks_and_names_the_branch();
     a_blank_is_asked_for_and_what_is_typed_survives_other_cards();
     a_folder_is_asked_for_and_a_missing_computer_is_kept();

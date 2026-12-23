@@ -498,13 +498,23 @@ fn links(links: &[ItemLink], source: SourceKind, jira_base: &str) -> gtk::ListBo
 
 fn comments(comments: &[ItemComment]) -> gtk::Box {
     let column = gtk::Box::new(gtk::Orientation::Vertical, 0);
-    let now = Utc::now();
-    for (i, comment) in comments.iter().enumerate() {
-        if i > 0 {
-            column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    let sizes: Vec<usize> = comments.iter().map(|c| c.markdown.len()).collect();
+    let comments = comments.to_vec();
+    let holder = column.downgrade();
+    markdown_view::in_parts(&column, comments.len(), move |from| {
+        let end = markdown_view::part_end(&sizes, from, 50);
+        let now = Utc::now();
+        if let Some(holder) = holder.upgrade() {
+            for (i, comment) in comments.iter().enumerate().take(end).skip(from) {
+                if i > 0 {
+                    let line = gtk::Separator::new(gtk::Orientation::Horizontal);
+                    markdown_view::append_part(&holder, &line);
+                }
+                markdown_view::append_part(&holder, &comment_view(comment, now));
+            }
         }
-        column.append(&comment_view(comment, now));
-    }
+        end
+    });
     column
 }
 

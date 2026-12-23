@@ -187,7 +187,7 @@ impl QuestionsPage {
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
-        self.answering.sync();
+        self.answering.sync(state);
         let (lines, active) = {
             let screen = self.screen.borrow();
             (screen.lines(state), screen.active(state))
@@ -276,6 +276,16 @@ impl QuestionsPage {
                 .collect()
         };
         for widget in stale {
+            // The keyboard goes back to the page: a field that comes in the place of one that had
+            // it takes no text by itself.
+            if let Some(window) = self.root.root() {
+                let had_keyboard = window
+                    .focus()
+                    .is_some_and(|f| f == widget || f.is_ancestor(&widget));
+                if had_keyboard {
+                    window.set_focus(gtk::Widget::NONE);
+                }
+            }
             list.remove(&widget);
         }
         let mut before: Option<gtk::Widget> = None;
@@ -471,7 +481,7 @@ impl QuestionsPage {
         }
         let go = gtk::Button::new();
         let words = adw::ButtonContent::new();
-        words.set_icon_name("external-link-symbolic");
+        words.set_icon_name("utilities-terminal-symbolic");
         words.set_label("Open agent");
         go.set_child(Some(&words));
         go.set_widget_name("sy-q-open-agent");
@@ -559,7 +569,8 @@ impl QuestionsPage {
         let dialog = window
             .downcast_ref::<adw::ApplicationWindow>()
             .is_some_and(|w| w.visible_dialog().is_some());
-        let focus = gtk::prelude::GtkWindowExt::focus(window);
+        // A field that went with its question may still be named as the focus: it is nowhere.
+        let focus = gtk::prelude::GtkWindowExt::focus(window).filter(|f| f.is_mapped());
         let here = focus.as_ref().is_none_or(|f| {
             f == self.root.upcast_ref::<gtk::Widget>() || f.is_ancestor(&self.root)
         });
