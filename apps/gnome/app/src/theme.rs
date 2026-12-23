@@ -141,7 +141,8 @@ fn stylesheet(dark: bool) -> String {
         .map(|(_, name, light, on_dark)| {
             let shade = if dark { on_dark } else { light };
             format!(
-                ".sy-project-bar.sy-project-{name}, .sy-swatch.sy-project-{name} {{ background-color: #{shade:06x}; }}\n"
+                ".sy-project-bar.sy-project-{name}, .sy-swatch.sy-project-{name} {{ background-color: #{shade:06x}; }}\n\
+                 .sy-q-line.sy-edge-{name}, .sy-ask.sy-q-card.sy-edge-{name} {{ border-left-color: #{shade:06x}; }}\n"
             )
         })
         .collect();
@@ -215,6 +216,12 @@ button.sy-link {{ padding-left: 0; padding-right: 0; }}
 .sy-ask-bar {{ padding: 6px 12px; min-height: 24px; border-radius: 0; font-weight: normal; }}
 .sy-ask-drop {{ box-shadow: 0 4px 12px rgba(0, 0, 0, 0.3); outline: none; }}
 .sy-ask-content {{ padding: 8px 14px 10px 14px; }}
+.sy-ask.sy-q-card {{ border-radius: 9px; border-left-width: 3px; }}
+.sy-q-head {{ padding: 10px 14px 0 14px; }}
+.sy-q-line {{ padding: 7px 14px 7px 11px; border-radius: 9px; border-left: 3px solid transparent; font-weight: normal; }}
+.sy-key-hint {{ font-size: 0.8em; font-weight: 700; padding: 0 6px; border-radius: 4px; background: alpha(currentColor, 0.14); }}
+.sy-count.finished {{ background: {TEAL}; }}
+button.sy-q-finished {{ color: {teal_text}; }}
 .sy-ask-footer {{ padding: 8px 14px 12px 14px; }}
 {orange_ask}{teal_ask}.sy-side-strip {{ padding: 8px 4px; border-left: 1px solid alpha(currentColor, 0.15); }}
 .sy-side-strip button {{ min-width: 30px; min-height: 30px; padding: 2px; }}

@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 pub enum SavedSelection {
     #[default]
     Inbox,
+    Questions,
     Agent {
         id: String,
     },

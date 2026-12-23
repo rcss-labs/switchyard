@@ -8,7 +8,9 @@ use app_core::grouping::{
     color_name, project_path, sections, Grouping, Section, SectionKind, COLORS,
 };
 use app_core::questions::finished_turn;
+use app_core::questions::screen::open_questions;
 use app_core::state::AppState;
+use app_core::viewmodel::agent_title;
 use app_core::viewmodel::*;
 use gtk::{gio, glib};
 use serde_json::{json, Value};
@@ -19,6 +21,7 @@ use switchyard_proto::{method, ProjectColor, Session};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Selection {
     Inbox,
+    Questions,
     Agent(String),
     Extensions,
     Usage,
@@ -39,6 +42,7 @@ pub struct Sidebar {
 fn row_name(selection: &Selection) -> String {
     match selection {
         Selection::Inbox => "inbox".into(),
+        Selection::Questions => "questions".into(),
         Selection::Agent(id) => format!("agent:{id}"),
         Selection::Extensions => "extensions".into(),
         Selection::Usage => "usage".into(),
@@ -208,6 +212,7 @@ impl Sidebar {
     fn activated(&self, name: &str) {
         let command = match name {
             "inbox" => UiCommand::OpenInbox,
+            "questions" => UiCommand::OpenQuestions,
             "extensions" => UiCommand::OpenExtensions,
             "usage" => UiCommand::OpenUsage,
             "machine" => UiCommand::OpenMachine,
@@ -266,7 +271,17 @@ impl Sidebar {
         let search = self.search_text();
         let grouping = self.ctx.view.borrow().grouping();
         let groups = sections(state, &search, grouping);
+        let questions = open_questions(state).len();
+        // Shown while something is open, and while it is the page on show.
+        let listed = questions > 0 || *self.selection.borrow() == Selection::Questions;
+        // What names the agents of Slack items.
+        let titles: Vec<String> = groups
+            .iter()
+            .flat_map(|section| &section.agents)
+            .map(|agent| agent_title(agent, state))
+            .collect();
         let sig = signature(&(
+            (questions, listed, &titles),
             &groups,
             state.inbox_unseen(),
             &search,
@@ -279,6 +294,14 @@ impl Sidebar {
         }
         self.last_signature.set(sig);
         clear_list(&self.list);
+        if listed {
+            self.list.append(&nav_row(
+                "questions",
+                "dialog-question-symbolic",
+                "Questions",
+                questions,
+            ));
+        }
         self.list.append(&nav_row(
             "inbox",
             "mail-unread-symbolic",
@@ -303,7 +326,7 @@ impl Sidebar {
             self.list.append(&header_row);
             for &agent in &section.agents {
                 let color = state.project_colors.get(project_path(agent)).copied();
-                let row = agent_row(agent, color);
+                let row = agent_row(agent, &agent_title(agent, state), color);
                 attach_menu(&self.ctx, &row, agent_menu(state, agent, color));
                 self.list.append(&row);
             }
@@ -588,7 +611,7 @@ fn attach_menu(ctx: &Rc<Ctx>, row: &gtk::ListBoxRow, menu: Menu) {
     row.insert_action_group("row", Some(&actions));
 }
 
-fn agent_row(agent: &Session, color: Option<ProjectColor>) -> gtk::ListBoxRow {
+fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::ListBoxRow {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     line.set_margin_top(6);
     line.set_margin_bottom(6);
@@ -609,7 +632,7 @@ fn agent_row(agent: &Session, color: Option<ProjectColor>) -> gtk::ListBoxRow {
 
     let text = gtk::Box::new(gtk::Orientation::Vertical, 1);
     text.set_hexpand(true);
-    let title = label(&agent.name);
+    let title = label(name);
     title.set_ellipsize(gtk::pango::EllipsizeMode::End);
     text.append(&title);
     let detail = match agent.state {
@@ -639,7 +662,7 @@ fn agent_row(agent: &Session, color: Option<ProjectColor>) -> gtk::ListBoxRow {
     row.set_widget_name(&format!("agent:{}", agent.id));
     row.update_property(&[gtk::accessible::Property::Label(&format!(
         "{}, {}, {}",
-        agent.name,
+        name,
         agent_kind_label(agent.agent),
         state_label(agent.state)
     ))]);

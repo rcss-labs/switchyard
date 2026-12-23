@@ -3,6 +3,8 @@
 //! app (docs/superpowers/specs/2026-12-23-answer-questions-design.md). Everything an agent wrote is
 //! plain text.
 
+pub mod screen;
+
 use crate::error::RpcError;
 use crate::viewmodel::{agent_kind_label, waiting_reason_label};
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -53,6 +55,16 @@ pub struct AgentAsk {
 }
 
 impl AgentAsk {
+    /// The title, and in one line what it is about: for a line that shows nothing else.
+    pub fn summary(&self) -> String {
+        let first = |text: &str| text.lines().next().unwrap_or_default().to_string();
+        match (self.kind, self.questions.first(), &self.detail) {
+            (AskKind::Choice, Some(question), _) => first(&question.question),
+            (AskKind::Permission, _, Some(detail)) => format!("{}: {}", self.title, first(detail)),
+            _ => first(&self.title),
+        }
+    }
+
     /// None when the agent does not wait for an answer (it works, or was interrupted).
     pub fn of(session: &Session) -> Option<AgentAsk> {
         if session.state != SessionState::WaitingOnMe

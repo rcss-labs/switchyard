@@ -158,26 +158,59 @@ pub fn group_of(state: SessionState) -> Group {
 
 /// The short key shown first in an agent's header: the ticket id when there is one.
 pub fn agent_key(session: &Session, state: &AppState) -> String {
-    session
-        .source_item_id
-        .as_ref()
-        .and_then(|id| state.inbox.iter().find(|i| &i.id == id))
-        .map(|item| item.external_id.clone())
-        .unwrap_or_else(|| {
-            let short: String = session.id.chars().take(8).collect();
-            short
-        })
+    linked_item(session, state)
+        .map(readable_id)
+        .unwrap_or_else(|| session.id.chars().take(8).collect())
+}
+
+/// The ticket or pull request of an agent, or its Slack channel, as lists show it. None without one.
+pub fn shown_key(session: &Session, state: &AppState) -> Option<String> {
+    linked_item(session, state).map(readable_id)
+}
+
+/// The agent's name as lists show it. Slack's ids at its start, which nobody reads, are left out.
+pub fn agent_title(session: &Session, state: &AppState) -> String {
+    let rest = linked_item(session, state)
+        .filter(|item| item.source == SourceKind::Slack)
+        .and_then(|item| session.name.strip_prefix(&item.external_id))
+        .map(|rest| rest.trim_start_matches([' ', ':', '·', '-']))
+        .filter(|rest| !rest.is_empty());
+    rest.unwrap_or(&session.name).to_string()
+}
+
+fn linked_item<'a>(session: &Session, state: &'a AppState) -> Option<&'a SourceItem> {
+    let id = session.source_item_id.as_ref()?;
+    state.inbox.iter().find(|i| &i.id == id)
+}
+
+/// What names an item for a person: a ticket or pull request by its number; a Slack message has
+/// only ids that nobody reads, so by its channel.
+pub fn readable_id(item: &SourceItem) -> String {
+    if item.source != SourceKind::Slack {
+        return item.external_id.clone();
+    }
+    item.detail
+        .iter()
+        .flat_map(|detail| &detail.facts)
+        .find(|fact| fact.label == "Channel")
+        .map_or_else(|| "Slack".into(), |fact| fact.text.clone())
+}
+
+/// "Jira DEMO-142", "Slack #platform", "Slack".
+pub fn item_name(item: &SourceItem) -> String {
+    let kind = source_kind_label(item.source);
+    match readable_id(item) {
+        id if id == kind => id,
+        id => format!("{kind} {id}"),
+    }
 }
 
 /// "Manual" for a blank agent, else the linked item's title.
 pub fn source_label(session: &Session, state: &AppState) -> String {
     match &session.source_item_id {
         None => "Manual".into(),
-        Some(id) => state
-            .inbox
-            .iter()
-            .find(|i| &i.id == id)
-            .map(|i| format!("{} {}", source_kind_label(i.source), i.external_id))
+        Some(_) => linked_item(session, state)
+            .map(item_name)
             .unwrap_or_else(|| "Linked item".into()),
     }
 }
@@ -502,10 +535,9 @@ pub fn relative_time(then: DateTime<Utc>, now: DateTime<Utc>) -> String {
 /// Preview of the task brief for the send-to-agent sheet, built from what the inbox already knows.
 pub fn brief_preview(item: &SourceItem) -> String {
     let mut text = format!(
-        "# {}\n\n{} {} · {}\n{}\n",
+        "# {}\n\n{} · {}\n{}\n",
         item.title,
-        source_kind_label(item.source),
-        item.external_id,
+        item_name(item),
         item.status,
         item.url
     );
@@ -691,6 +723,42 @@ mod tests {
     use super::*;
     use crate::testing::sample_data;
     use chrono::Duration;
+
+    #[test]
+    fn a_slack_agent_is_named_by_its_channel_and_never_by_slacks_ids() {
+        let mut data = crate::testing::sample_data();
+        let slack = data
+            .inbox
+            .iter()
+            .find(|i| i.source == SourceKind::Slack)
+            .expect("a Slack item")
+            .clone();
+        data.sessions[0].source_item_id = Some(slack.id.clone());
+        let session = data.sessions[0].clone();
+        let mut state = AppState {
+            inbox: vec![SourceItem {
+                detail: None,
+                ..slack.clone()
+            }],
+            ..AppState::default()
+        };
+        assert_eq!(agent_key(&session, &state), "Slack");
+        assert_eq!(source_label(&session, &state), "Slack");
+        state.inbox = vec![SourceItem {
+            detail: Some(crate::testing::slack_detail("ready")),
+            ..slack
+        }];
+        let key = agent_key(&session, &state);
+        assert!(key.starts_with('#'), "{key}");
+        // A name that begins with the ids loses them.
+        let named = Session {
+            name: format!("{} Raise the upload limit", state.inbox[0].external_id),
+            ..session.clone()
+        };
+        assert_eq!(agent_title(&named, &state), "Raise the upload limit");
+        assert_eq!(source_label(&session, &state), format!("Slack {key}"));
+        assert_eq!(shown_key(&session, &state), Some(key));
+    }
 
     #[test]
     fn a_host_that_needs_an_update_shows_the_command_core_sent_and_others_show_nothing() {

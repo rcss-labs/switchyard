@@ -1,6 +1,7 @@
 //! Switchyard for GNOME: a native GTK 4 and libadwaita front end for Switchyard Core.
 
 mod agent;
+mod answering;
 mod connectors;
 #[cfg(test)]
 mod connectors_tests;
@@ -24,8 +25,12 @@ mod panel;
 mod panel_tests;
 mod programs;
 mod question;
+mod question_card;
 #[cfg(test)]
 mod question_tests;
+mod questions_page;
+#[cfg(test)]
+mod questions_page_tests;
 mod quit;
 mod runterm;
 mod settings;

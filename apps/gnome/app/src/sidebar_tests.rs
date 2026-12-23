@@ -123,6 +123,36 @@ pub(crate) fn the_sidebar() {
     agents_are_grouped_as_chosen_with_pins_on_top_and_colour_bars();
     a_menu_pins_an_agent_and_colours_its_project();
     an_older_core_offers_neither();
+    questions_has_an_entry_above_the_inbox_while_something_is_open();
+}
+
+fn questions_has_an_entry_above_the_inbox_while_something_is_open() {
+    let entry = |rig: &Rig| {
+        all(&rig.root(), &|w| w.widget_name() == "questions")
+            .into_iter()
+            .map(|row| {
+                all(&row, &|w| w.is::<gtk::Label>())
+                    .into_iter()
+                    .map(|l| l.downcast::<gtk::Label>().unwrap().text().to_string())
+                    .collect::<Vec<_>>()
+            })
+            .next()
+    };
+    let rig = Rig::new(app_core::testing::enable_questions);
+    let open = app_core::questions::screen::open_questions(&rig.controller.snapshot()).len();
+    assert_eq!(
+        entry(&rig),
+        Some(vec!["Questions".to_string(), open.to_string()])
+    );
+    rig.close();
+    let rig = Rig::new(|data| {
+        for s in &mut data.sessions {
+            s.state = switchyard_proto::SessionState::Running;
+            s.waiting_reason = None;
+        }
+    });
+    assert_eq!(entry(&rig), None);
+    rig.close();
 }
 
 fn agents_are_grouped_as_chosen_with_pins_on_top_and_colour_bars() {
