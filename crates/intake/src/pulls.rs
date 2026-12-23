@@ -74,6 +74,16 @@ fn is_repo(repo: &str) -> bool {
         .is_some_and(|(owner, name)| part(owner) && part(name))
 }
 
+/// Whether the head of `pull` is `branch` of `owner`.
+fn is_head_of(pull: &Value, owner: &str, branch: &str) -> bool {
+    let head = &pull["head"];
+    let of = head["repo"]["full_name"]
+        .as_str()
+        .and_then(|name| name.split('/').next())
+        .or_else(|| head["user"]["login"].as_str());
+    head["ref"] == branch && of.is_some_and(|of| of.eq_ignore_ascii_case(owner))
+}
+
 /// What was answered before, by address, and the last answer of GraphQL.
 #[derive(Debug, Clone, Default)]
 pub struct Seen {
@@ -224,6 +234,10 @@ impl GithubPulls {
                 let Some(number) = pull["number"].as_u64() else {
                     continue;
                 };
+                // A filter that GitHub does not apply gives every pull request.
+                if !is_head_of(pull, owner, branch) {
+                    continue;
+                }
                 let found = PullRef {
                     repo: target.clone(),
                     number,

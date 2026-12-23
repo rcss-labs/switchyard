@@ -107,7 +107,8 @@ fn github(world: &World, r: &HttpRequest) -> HttpResponse {
         log.body = b"2026-12-20T10:00:00Z ##[error]rows were empty\n".to_vec();
         return log;
     } else if url.contains("/pulls?head=") {
-        json!([{"number": 7, "state": "open"}])
+        json!([{"number": 7, "state": "open",
+                "head": {"ref": "csv", "repo": {"full_name": "acme/tool"}}}])
     } else if url.ends_with("/repos/acme/tool") {
         json!({"default_branch": "main"})
     } else if url.ends_with("/pulls/7") {

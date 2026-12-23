@@ -176,8 +176,18 @@ async fn the_pull_request_of_a_fork_branch_is_found_in_the_parent() {
         let body = if url == "/repos/dana/tool" {
             json!({"default_branch": "main", "fork": true, "parent": {"full_name": "acme/tool"}})
         } else if url.starts_with("/repos/acme/tool/pulls?head=dana:fix%2Fcsv") {
-            json!([{"number": 3, "state": "closed", "created_at": "2025-01-01T00:00:00Z"},
-                   {"number": 7, "state": "open", "created_at": "2026-12-20T00:00:00Z"}])
+            let pull = |number: u64, state: &str, at: &str, branch: &str, owner: &str| {
+                json!({"number": number, "state": state, "created_at": at, "head":
+                       {"ref": branch, "user": {"login": owner},
+                        "repo": {"full_name": format!("{owner}/tool")}}})
+            };
+            // What a filter that did not apply would give comes first.
+            json!([
+                pull(1, "open", "2026-12-20T00:00:00Z", "develop", "dana"),
+                pull(2, "open", "2026-12-20T00:00:00Z", "fix/csv", "evil"),
+                pull(3, "closed", "2025-01-01T00:00:00Z", "fix/csv", "dana"),
+                pull(7, "open", "2026-12-20T00:00:00Z", "fix/csv", "Dana")
+            ])
         } else {
             json!([])
         };

@@ -216,6 +216,10 @@ impl Engine {
         let Ok(Some((origin, branch))) = ws.pushed_branch(&session.path).await else {
             return false;
         };
+        // The branch it started from has its own pull request, which is not the agent's.
+        if session.base_branch.as_deref() == Some(branch.as_str()) {
+            return false;
+        }
         let Some(repo) = github_repo(&origin) else {
             return false;
         };

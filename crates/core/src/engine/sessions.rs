@@ -993,8 +993,13 @@ fn one_line(text: &str) -> String {
 
 /// `owner/name` of a GitHub URL.
 pub(super) fn github_repo(url: &str) -> Option<String> {
-    let rest = url
-        .strip_prefix("https://github.com/")
+    let https = url.strip_prefix("https://").and_then(|rest| {
+        let (host, path) = rest.split_once('/')?;
+        // A login before the host is git's business.
+        let host = host.rsplit_once('@').map_or(host, |(_, host)| host);
+        (host == "github.com").then_some(path)
+    });
+    let rest = https
         .or_else(|| url.strip_prefix("ssh://git@github.com/"))
         .or_else(|| url.strip_prefix("git@github.com:"))?;
     let rest = rest.trim_end_matches('/').trim_end_matches(".git");
@@ -1339,6 +1344,15 @@ mod tests {
         assert_eq!(github_repo("https://example.com/acme/app"), None);
         assert_eq!(github_repo("https://github.com/acme/app/extra"), None);
         assert_eq!(github_repo("https://github.com/acme/.."), None);
-        assert_eq!(github_repo("https://me:secret@github.com/acme/app"), None);
+        // A login in the address is passed over; the name is all that is kept.
+        assert_eq!(
+            github_repo("https://me:secret@github.com/acme/app.git").as_deref(),
+            Some("acme/app")
+        );
+        assert_eq!(github_repo("https://github.com@evil.example.com/a/b"), None);
+        assert_eq!(
+            github_repo("https://evil.example.com/x@github.com/a/b"),
+            None
+        );
     }
 }
