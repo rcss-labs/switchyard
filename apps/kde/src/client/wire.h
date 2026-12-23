@@ -108,6 +108,7 @@ struct ChoiceQuestion {
 struct Question {
     QString id, kind, title, text, detail, from;
     QString dialog; // the terminal takes the answer only once this shows (Codex)
+    QString dialogCommand; // the first line of the command that dialog must show; only for commands
     bool yesNo = false;
     QList<ChoiceQuestion> questions;
     int position = 1, count = 1;

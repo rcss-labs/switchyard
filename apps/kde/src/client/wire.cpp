@@ -121,6 +121,7 @@ std::optional<Question> Question::fromJson(const QJsonObject &o)
     q.detail = str(o, "detail");
     q.from = str(o, "from");
     q.dialog = str(o, "dialog");
+    q.dialogCommand = str(o, "dialog_command");
     q.yesNo = flag(o, "yes_no");
     for (const auto &v : o.value("questions").toArray()) {
         const QJsonObject c = v.toObject();
@@ -140,6 +141,7 @@ QJsonObject Question::toJson() const
     putIf(o, "detail", detail);
     putIf(o, "from", from);
     putIf(o, "dialog", dialog);
+    putIf(o, "dialog_command", dialogCommand);
     putTime(o, "asked_at", askedAt);
     QJsonArray all;
     for (const auto &c : questions) {

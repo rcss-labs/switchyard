@@ -173,6 +173,7 @@ static Question codexPermission(const QString &id = "p1")
 {
     Question q = permission(id);
     q.dialog = "esc to cancel";
+    q.dialogCommand = "ls -la";
     return q;
 }
 
@@ -191,12 +192,13 @@ class TstQuestions : public QObject {
 private slots:
     void aSessionCarriesItsQuestion()
     {
-        const auto s = Session::fromJson(QJsonDocument::fromJson(R"({"id":"s","question":{"id":"q","kind":"choice","title":"Which?","text":"Which?","yes_no":false,"questions":[{"question":"Which?","header":"H","multi":true,"options":[{"label":"A","description":"a"}]}],"from":"Explore","dialog":"esc to cancel","position":2,"count":3,"asked_at":"2026-01-01T00:00:00Z"}})").object());
+        const auto s = Session::fromJson(QJsonDocument::fromJson(R"({"id":"s","question":{"id":"q","kind":"choice","title":"Which?","text":"Which?","yes_no":false,"questions":[{"question":"Which?","header":"H","multi":true,"options":[{"label":"A","description":"a"}]}],"from":"Explore","dialog":"esc to cancel","dialog_command":"ls","position":2,"count":3,"asked_at":"2026-01-01T00:00:00Z"}})").object());
         QVERIFY(s && s->question);
         const Question q = *s->question;
         QCOMPARE(q.kind, QString("choice"));
         QCOMPARE(q.from, QString("Explore"));
         QCOMPARE(q.dialog, QString("esc to cancel"));
+        QCOMPARE(q.dialogCommand, QString("ls"));
         QCOMPARE(q.position, 2);
         QCOMPARE(q.count, 3);
         QVERIFY(q.askedAt.isValid());
@@ -737,27 +739,38 @@ private slots:
     void theCommandInTheDialogIsTheQuestionsOwn_data()
     {
         QTest::addColumn<QStringList>("command");
-        QTest::addColumn<QString>("detail");
+        QTest::addColumn<QString>("dialogCommand");
         QTest::addColumn<bool>("fits");
         QTest::newRow("its own") << QStringList{"  $ ls -la"} << "ls -la" << true;
         QTest::newRow("another") << QStringList{"  $ rm -r build"} << "ls -la" << false;
         QTest::newRow("cut") << QStringList{"  $ aws s3 sync ./build/site s3://acme-st\u2026"} << "aws s3 sync ./build/site s3://acme-static.example.com --delete" << true;
         QTest::newRow("wrapped") << QStringList{"  $ aws s3 sync ./build/site s3://acme-", "    static.example.com --delete"} << "aws s3 sync ./build/site s3://acme-static.example.com --delete" << true;
-        QTest::newRow("several lines") << QStringList{"  $ set -e", "    make clean", "    make"} << "set -e\nmake clean\nmake" << true;
-        QTest::newRow("several lines of another") << QStringList{"  $ set -x", "    make"} << "set -e\nmake" << false;
+        QTest::newRow("several lines") << QStringList{"  $ set -e", "    make clean", "    make"} << "set -e" << true;
+        QTest::newRow("several lines of another") << QStringList{"  $ set -x", "    make"} << "set -e" << false;
         QTest::newRow("one of two") << QStringList{"  $ cat notes", "  $ ls -la"} << "ls -la" << true;
-        QTest::newRow("an edit") << QStringList{"  envs/dev/eks.tf (+2 -1)"} << "/home/sam/infra/envs/dev/eks.tf" << true;
-        QTest::newRow("no detail") << QStringList{"  $ rm -r build"} << "" << true;
-        QTest::newRow("a detail that begins with an empty line") << QStringList{"  $ rm -r build"} << "\nls -la" << false;
-        QTest::newRow("an edit while a command's dialog is up") << QStringList{"  $ rm -r build"} << "/home/sam/infra/eks.tf" << false;
+        QTest::newRow("no command line") << QStringList{"  envs/dev/eks.tf (+2 -1)"} << "ls -la" << true;
+        QTest::newRow("an edit while an old command line shows") << QStringList{"  $ rm -r build", "  envs/dev/eks.tf (+2 -1)"} << "" << true;
         QTest::newRow("a command without words") << QStringList{"  $ :"} << "ls -la" << false;
     }
     void theCommandInTheDialogIsTheQuestionsOwn()
     {
         QFETCH(QStringList, command);
-        QFETCH(QString, detail);
+        QFETCH(QString, dialogCommand);
         QFETCH(bool, fits);
-        QCOMPARE(showsDialog(dialogOf(command), "esc to cancel", detail), fits);
+        QCOMPARE(showsDialog(dialogOf(command), "esc to cancel", dialogCommand), fits);
+    }
+
+    /// Its detail is a path, and Core names no command for it.
+    void anEditIsAnsweredWhileAnOldCommandLineShows()
+    {
+        Setup t;
+        t.terminals.screens["s2"] = dialogOf({"  $ rm -r build", "  envs/dev/eks.tf (+2 -1)"});
+        Question edit = codexPermission();
+        edit.detail = "/home/sam/infra/envs/dev/eks.tf";
+        edit.dialogCommand.clear();
+        askCodex(t, edit);
+        t.c.clickButton(0);
+        QCOMPARE(t.core.answers.size(), 1);
     }
 
     void anotherCommandsDialogIsNotAnswered()

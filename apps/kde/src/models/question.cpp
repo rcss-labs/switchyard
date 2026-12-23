@@ -217,7 +217,7 @@ AnswerControls AnswerControls::of(const AgentAsk &ask, AgentKind agent, bool can
     return controls;
 }
 
-bool showsDialog(const QStringList &screen, const QString &text, const QString &detail)
+bool showsDialog(const QStringList &screen, const QString &text, const QString &dialogCommand)
 {
     const QString wanted = lettersAndDigits(text);
     QString last;
@@ -228,12 +228,7 @@ bool showsDialog(const QStringList &screen, const QString &text, const QString &
         ++lines;
     }
     if (wanted.isEmpty() || !last.contains(wanted)) return false;
-    QString command; // the first line of the detail that says something
-    for (const QString &line : detail.split(QLatin1Char('\n'))) {
-        if (line.trimmed().isEmpty()) continue;
-        command = lettersAndDigits(line);
-        break;
-    }
+    const QString command = lettersAndDigits(dialogCommand);
     if (command.isEmpty()) return true;
     bool commands = false;
     for (const QString &row : screen) {
