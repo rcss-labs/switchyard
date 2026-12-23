@@ -242,11 +242,18 @@ private struct InboxLinks: View {
 private struct InboxComments: View {
     let comments: [ItemComment]
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            ForEach(Array(comments.enumerated()), id: \.offset) { index, comment in
-                if index > 0 { Divider() }
-                InboxComment(comment: comment)
-            }
+        // Long threads are laid out as they are scrolled to. Short ones at once, so that nothing moves.
+        if comments.reduce(0, { $0 + $1.markdown.utf8.count }) > 20_000 {
+            LazyVStack(alignment: .leading, spacing: 0) { rows }
+        } else {
+            VStack(alignment: .leading, spacing: 0) { rows }
+        }
+    }
+
+    private var rows: some View {
+        ForEach(Array(comments.enumerated()), id: \.offset) { index, comment in
+            if index > 0 { Divider() }
+            InboxComment(comment: comment)
         }
     }
 }

@@ -135,6 +135,12 @@ private func depth(_ blocks: [MarkdownBlock]) -> Int {
 
 private func shownWords(_ blocks: [MarkdownBlock]) -> String { outline(blocks).joined(separator: "\n") }
 
+private func only(_ text: String) throws -> MarkdownBlock {
+    let blocks = MarkdownDocument.parse(text).blocks
+    try #require(blocks.count == 1, "\(blocks.count) blocks")
+    return blocks[0]
+}
+
 private let deeplyNested: [String] = {
     let indented: [String] = (0..<400).map { (level: Int) -> String in String(repeating: "  ", count: level) + "- x" }
     let quoted: [String] = (1...400).map { (level: Int) -> String in String(repeating: ">", count: level) + " x" }
@@ -157,6 +163,7 @@ private let deeplyNested: [String] = {
         #expect(depth(document.blocks) <= MarkdownDocument.maxNesting)
         #expect(shownWords(document.blocks).contains("x"))
         #expect(document == document)
+        #expect(document.weight > 0)
         #expect(MarkdownDocument.preview(text).count < 2_000)
     }
 
@@ -178,4 +185,95 @@ private let deeplyNested: [String] = {
         #expect(parsed("<!-- a\nb --> <!-- c -->d") == ["p  d"] || parsed("<!-- a\nb --> <!-- c -->d") == ["p d"])
     }
 
+    /// Every row is filled up to the width of the table: thousands of columns made millions of cells.
+    @Test func aVeryWideTableKeepsOnlySomeColumnsAndSaysSo() throws {
+        let text = String(repeating: "|a", count: 3_000) + "|\n" + String(repeating: "|-", count: 3_000) + "|\n" + String(repeating: "|b|\n", count: 3_000)
+        let began = Date()
+        let blocks = MarkdownDocument.parse(text).blocks
+        #expect(Date().timeIntervalSince(began) < 5, "it took \(Date().timeIntervalSince(began)) s")
+        let block = try #require(blocks.first)
+        // Foundation itself stops filling rows at some point; the rest follows as text, and nothing is lost.
+        guard case .table(let table) = block.kind else { Issue.record("no table"); return }
+        #expect(table.header.count == MarkdownTable.maxColumns)
+        #expect(table.rows.count > 100 && table.rows.allSatisfy { $0.count == MarkdownTable.maxColumns })
+        #expect(table.hiddenColumns == 3_000 - MarkdownTable.maxColumns)
+    }
+
+    @Test func anOrdinaryBlockIsShownWhole() throws {
+        let block = try only((0..<40).map { "- item \($0)\n  - inside" }.joined(separator: "\n"))
+        let part = block.cut(to: MarkdownBlock.partWeight)
+        #expect(part.block == block && part.hidden.isEmpty)
+    }
+
+    @Test func aLongListIsShownInPartsAndSaysWhatIsLeft() throws {
+        let block = try only((0..<5_000).map { "- item \($0)" }.joined(separator: "\n"))
+        let part = block.cut(to: MarkdownBlock.partWeight)
+        guard case .list(let items) = part.block.kind else { Issue.record("no list"); return }
+        #expect(items.count > 50 && items.count < 200)
+        #expect(part.hidden.items == 5_000 - items.count)
+        #expect(part.hidden.summary.contains("list items"))
+        // Asking for more goes on from there, and in the end everything is there.
+        guard case .list(let more) = block.cut(to: MarkdownBlock.partWeight * 2).block.kind else { Issue.record("no list"); return }
+        #expect(more.count > items.count && Array(more.prefix(items.count)) == items)
+        #expect(block.cut(to: block.weight).block == block)
+    }
+
+    @Test func aLongTableIsShownInPartsWithTheSameColumns() throws {
+        let block = try only("| a | b |\n|---|---|\n" + (0..<3_000).map { "| \($0) | \($0 == 2_999 ? "incomprehensibilities" : "x") |\n" }.joined())
+        let part = block.cut(to: MarkdownBlock.partWeight)
+        guard case .table(let table) = part.block.kind else { Issue.record("no table"); return }
+        #expect(table.rows.count > 50 && table.rows.count < 500)
+        #expect(part.hidden.rows == 3_000 - table.rows.count)
+        #expect(table.longestWords == [4, 21], "a word of a row that comes later must not move the columns")
+    }
+
+    @Test func aLongParagraphAndCodeAreShownInParts() throws {
+        for text in [String(repeating: "Some **words** here. ", count: 20_000), "```\n" + String(repeating: "let a = 1\n", count: 30_000) + "```"] {
+            let block = try only(text)
+            let part = block.cut(to: MarkdownBlock.partWeight)
+            #expect(!part.hidden.isEmpty && part.hidden.characters > 100_000)
+            #expect(part.block.weight <= MarkdownBlock.partWeight + 1)
+            #expect(block.cut(to: block.weight).hidden.isEmpty)
+        }
+    }
+
+    @Test func whatIsBehindACutIsCountedInNestedBlocksToo() throws {
+        let block = try only((0..<3).map { list in "> - group \(list)\n" + (0..<200).map { ">   - item \($0)\n" }.joined() }.joined())
+        let part = block.cut(to: MarkdownBlock.partWeight)
+        guard case .quote(_, let inner) = part.block.kind, case .list(let groups)? = inner.first?.kind else { Issue.record("no quote"); return }
+        let shown = groups.count + groups.reduce(0) { sum, group in
+            sum + group.blocks.reduce(0) { if case .list(let items) = $1.kind { $0 + items.count } else { $0 } }
+        }
+        #expect(shown + part.hidden.items == 603)
+    }
+}
+
+@MainActor @Suite struct MarkdownLoaderTests {
+    private let large = "# First\n\n" + String(repeating: "**bold** *slanted* `code` [link](https://a.example) ", count: 4_000)
+
+    @Test func aShortTextIsThereAtOnceAndALongOneAfterIsHasBeenRead() async {
+        let loader = MarkdownLoader(cache: MarkdownCache())
+        #expect(loader.document(for: MarkdownSource("short"))?.blocks.count == 1)
+        #expect(loader.document(for: MarkdownSource(large)) == nil)
+        await loader.load(MarkdownSource(large))
+        #expect(loader.document(for: MarkdownSource(large))?.blocks.count == 2)
+    }
+
+    @Test func aLateResultDoesNotReplaceANewerText() async {
+        let loader = MarkdownLoader(cache: MarkdownCache())
+        let slow = MarkdownSource(String(repeating: large, count: 4)), newer = MarkdownSource("Newer " + large)
+        let first = Task { await loader.load(slow) }
+        while loader.wanted != slow { await Task.yield() }
+        await loader.load(newer)
+        await first.value
+        #expect(loader.readSource == newer)
+    }
+
+    /// Without it an edited ticket would shrink to nothing for a moment and lose its place.
+    @Test func theOlderVersionStandsInWhileAnEditIsRead() async {
+        let loader = MarkdownLoader(cache: MarkdownCache())
+        await loader.load(MarkdownSource(large))
+        #expect(loader.document(for: MarkdownSource(large + "\n\nMore.")) != nil)
+        #expect(loader.document(for: MarkdownSource("Other " + large)) == nil)
+    }
 }
