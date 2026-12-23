@@ -60,9 +60,9 @@ public:
     Q_INVOKABLE void sendOne(const QString &id);
     /// What is marked, else everything.
     Q_INVOKABLE void sendMarked();
-    Q_INVOKABLE void ready();
-    /// `head`: the commit that the owner was shown.
-    Q_INVOKABLE void merge(const QString &method, const QString &head);
+    /// `id`: the agent whose pull request the owner was shown; `head`: the commit.
+    Q_INVOKABLE void ready(const QString &id);
+    Q_INVOKABLE void merge(const QString &id, const QString &method, const QString &head);
     /// Follow this pull request for the agent; empty forgets it.
     Q_INVOKABLE void setUrl(const QString &id, const QString &url);
 
@@ -95,6 +95,7 @@ private:
     QHash<QString, Log> m_logs;
     QSet<QString> m_open, m_marked, m_busy;
     QHash<QString, QString> m_notes;
+    QHash<QString, int> m_changes;      // times the followed pull request was set: an older answer is for another
     QHash<QString, QString> m_getNotes; // why reading failed; gone with the next read that works
     QTimer m_poll;
 };

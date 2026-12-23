@@ -4437,6 +4437,48 @@ private slots:
         QCOMPARE(results->property("contentY").toDouble(), at);
     }
 
+    void thePullRequestDialogsDoNotOutliveTheirAgent()
+    {
+        QList<KNotification *> closed, sent;
+        Harness s;
+        s.window->setNotificationSender([&](KNotification *n) { sent << n; }, [&](KNotification *n) { closed << n; });
+        s.daemon.seedPulls();
+        QJsonObject pull = s.daemon.pulls.value("s3");
+        pull.insert("merge_state", "ready");
+        s.daemon.pulls["s3"] = pull;
+        s.daemon.pulls["s1"] = pull;
+        s.daemon.sessions["s1"].prUrl = pull.value("url").toString();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.controller.pulls()->supported());
+        QObject *root = s.window->quickWidget()->rootObject();
+        auto opened = [&](const char *name) {
+            auto *dialog = root->findChild<QObject *>(name);
+            return dialog && dialog->property("opened").toBool();
+        };
+        for (const auto &[button, dialog] : {std::pair{"pullFollowOther", "followDialog"}, std::pair{"pullMerge", "mergeDialog"}}) {
+            s.controller.openAgent("s3", "pull");
+            QTRY_VERIFY(shown(s, button));
+            s.settle(600);
+            click(s, button);
+            QTRY_VERIFY(opened(dialog));
+            // Another agent's pull request comes up under it.
+            s.controller.openAgent("s1", "pull");
+            QTRY_VERIFY(!opened(dialog));
+            s.settle(600);
+        }
+        // While the panel slides away, the next agent's pull request is not looked at.
+        s.controller.openAgent("s3", "pull");
+        s.settle(600);
+        s.daemon.pushNotice("pull_request_checks", "Another agent", "Lint", "s1", {});
+        QTRY_COMPARE(sent.size(), 1);
+        s.controller.selectAgent("s1");
+        s.settle(600);
+        QVERIFY(closed.isEmpty());
+        s.controller.openAgent("s1", "pull");
+        QTRY_COMPARE(closed.size(), 1);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     // ---- templates (0.1.10, section 12) ----
 
     void aTemplateFillsTheFormAndStartWaitsForItsBlanks()

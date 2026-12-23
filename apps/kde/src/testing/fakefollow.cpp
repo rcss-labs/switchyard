@@ -84,6 +84,7 @@ void FakeDaemon::installFollow()
     auto &s = m_server;
     s.setHandler("pulls.get", [this](const QJsonObject &p) {
         ++pullGets;
+        if (pullGetDeferred) return FakeReply::defer();
         if (!pullGetFails.isEmpty()) return FakeReply::error(error_code::ConnectorRefused, pullGetFails);
         return FakeReply::ok(pullView(p.value("id").toString()));
     });
@@ -104,6 +105,11 @@ void FakeDaemon::installFollow()
             QJsonObject pull = QJsonDocument::fromJson(kPullView).object();
             pull.insert("url", url);
             pulls[id] = pull;
+            if (sessions.contains(id)) {
+                Session x = sessions.value(id);
+                x.prUrl = url;
+                pushSession(x);
+            }
         }
         return FakeReply::ok(pullView(id));
     });

@@ -19,12 +19,18 @@ ColumnLayout {
     property string watched: ""
     function watch() {
         const id = agent.id || ""
-        if (id === watched) return
+        // A panel that slides away keeps what it showed: the next agent's pull request is not looked at.
+        if (id === watched || app.panel !== "pull") return
         if (watched !== "") app.pulls.unwatch(watched)
         watched = id
         if (id !== "") app.pulls.watch(id)
     }
-    onAgentChanged: watch()
+    onAgentChanged: {
+        // What a dialog asks is about the agent it was opened for.
+        if ((agent.id || "") !== watched) { follow.close(); confirm.close() }
+        watch()
+    }
+    Connections { target: app; function onPanelChanged() { tab.watch() } }
     onWatchedChanged: { checksShown = 50; threadsShown = 50 }
     // Rows are made as they are asked for: a thousand of them take seconds.
     property int checksShown: 50
@@ -272,7 +278,7 @@ ColumnLayout {
             spacing: Kirigami.Units.smallSpacing
             QQC2.Button { text: "Open in GitHub"; icon.name: "internet-services"; onClicked: app.openWebLink(tab.card.url) }
             PrimaryButton { objectName: "pullSendAll"; visible: tab.card.canSend === true; enabled: !tab.card.busy; text: tab.card.sendLabel || ""; onClicked: app.pulls.sendMarked() }
-            QQC2.Button { objectName: "pullReady"; visible: tab.card.state === "draft"; enabled: !tab.card.busy; text: "Ready for review"; onClicked: app.pulls.ready() }
+            QQC2.Button { objectName: "pullReady"; visible: tab.card.state === "draft"; enabled: !tab.card.busy; text: "Ready for review"; onClicked: app.pulls.ready(tab.watched) }
             QQC2.ComboBox {
                 id: method
                 objectName: "pullMethod"
@@ -300,12 +306,14 @@ ColumnLayout {
     RowLayout {
         visible: tab.card.known === true
         Layout.margins: Kirigami.Units.smallSpacing
-        QQC2.Button { objectName: "pullFollowOther"; flat: true; text: "Follow another\u2026"; enabled: !tab.card.busy; onClicked: { url.text = ""; follow.open() } }
+        QQC2.Button { objectName: "pullFollowOther"; flat: true; text: "Follow another\u2026"; enabled: !tab.card.busy; onClicked: { url.text = ""; follow.agentId = tab.watched; follow.open() } }
         QQC2.Button { objectName: "pullStop"; flat: true; text: "Stop following"; enabled: !tab.card.busy; onClicked: app.pulls.setUrl(tab.watched, "") }
     }
     SyDialog {
         id: follow
+        objectName: "followDialog"
         title: "Follow another pull request"
+        property string agentId: ""
         ColumnLayout {
             QQC2.TextField { id: url; objectName: "pullUrlField"; Layout.fillWidth: true; placeholderText: "https://github.com/owner/repository/pull/1" }
         }
@@ -316,7 +324,7 @@ ColumnLayout {
             onAccepted: {
                 if (url.text.trim() === "") return
                 follow.close()
-                app.pulls.setUrl(tab.watched, url.text)
+                app.pulls.setUrl(follow.agentId, url.text)
             }
         }
     }
@@ -329,7 +337,7 @@ ColumnLayout {
         function ask() {
             const methods = tab.card.methods || []
             const chosen = methods.find(m => m.id === tab.card.method)
-            shown = { method: tab.card.method, label: chosen ? chosen.label : "", head: tab.card.head, from: tab.card.from, base: tab.card.base,
+            shown = { agentId: tab.watched, method: tab.card.method, label: chosen ? chosen.label : "", head: tab.card.head, from: tab.card.from, base: tab.card.base,
                       repo: tab.card.repo, number: tab.card.number, title: tab.card.title }
             open()
         }
@@ -348,7 +356,7 @@ ColumnLayout {
             objectName: "mergeButtons"
             acceptText: "Merge"
             onRejected: confirm.close()
-            onAccepted: { confirm.close(); app.pulls.merge(confirm.shown.method, confirm.shown.head) }
+            onAccepted: { confirm.close(); app.pulls.merge(confirm.shown.agentId, confirm.shown.method, confirm.shown.head) }
         }
     }
 }

@@ -147,7 +147,8 @@ void PullsController::load(bool refresh)
     const QString id = m_id;
     QJsonObject params{{"id", id}};
     if (refresh) params.insert("refresh", true);
-    m_rpc(QStringLiteral("pulls.get"), params, [this, id](const RpcResult &r) {
+    m_rpc(QStringLiteral("pulls.get"), params, [this, id, asked = m_changes.value(id)](const RpcResult &r) {
+        if (asked != m_changes.value(id)) return;
         if (r.ok) {
             if (m_getNotes.remove(id)) bump();
             take(r.result.toObject());
@@ -165,6 +166,8 @@ void PullsController::take(const QJsonObject &view)
     const QString id = view.value("session_id").toString();
     if (id.isEmpty()) return;
     const QJsonObject now = view.value("pull").toObject(), old = pullOf(id);
+    // The owner stopped following it: what was still on its way does not bring it back.
+    if (const auto s = m_session(id); !now.isEmpty() && s && s->prUrl.isEmpty()) return;
     // An answer that was read before what is shown does not replace it.
     if (!now.isEmpty() && now.value("url") == old.value("url") && now.value("fetched_at").toString() < old.value("fetched_at").toString()) return;
     if (m_views.value(id) == view) return;
@@ -378,11 +381,13 @@ void PullsController::request(const QString &method, const QJsonObject &params, 
     });
     limit->start(kLimitMs);
     const bool url = method == "pulls.set_url";
+    if (url) ++m_changes[id];
     m_rpc(method, params, [this, id, url, params, limit = QPointer<QTimer>(limit), waiting](const RpcResult &r) {
         if (!*waiting) return;
         *waiting = false;
         if (limit) { limit->stop(); limit->deleteLater(); }
         m_busy.remove(id);
+        if (url) ++m_changes[id];
         if (r.ok && url) {
             // Another pull request, or none, whatever was shown.
             m_views.insert(id, r.result.toObject());
@@ -403,11 +408,12 @@ void PullsController::request(const QString &method, const QJsonObject &params, 
     });
 }
 
-void PullsController::ready() { request(QStringLiteral("pulls.ready"), {{"id", m_id}}, m_id); }
+// `pulls.ready` takes no commit: it can name the agent only.
+void PullsController::ready(const QString &id) { request(QStringLiteral("pulls.ready"), {{"id", id}}, id); }
 
-void PullsController::merge(const QString &method, const QString &head)
+void PullsController::merge(const QString &id, const QString &method, const QString &head)
 {
-    request(QStringLiteral("pulls.merge"), {{"id", m_id}, {"method", method}, {"head_sha", head}}, m_id);
+    request(QStringLiteral("pulls.merge"), {{"id", id}, {"method", method}, {"head_sha", head}}, id);
 }
 
 void PullsController::setUrl(const QString &id, const QString &url)

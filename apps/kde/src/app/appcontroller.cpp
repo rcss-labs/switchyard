@@ -141,7 +141,11 @@ AppController::AppController(QObject *parent)
     // The pull request panel asks only while somebody can see it.
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
     connect(this, &AppController::countsChanged, &m_pulls, &PullsController::sessionsChanged);
-    connect(&m_pulls, &PullsController::urlSet, this, [this](const QString &id) { openAgent(id, QStringLiteral("pull")); });
+    // A late answer does not take an owner who has moved on.
+    connect(&m_pulls, &PullsController::urlSet, this, [this](const QString &id) {
+        if (m_selected == id) return openAgent(id, QStringLiteral("pull"));
+        if (const auto s = m_agents.find(id)) Q_EMIT notify(QStringLiteral("pull_url_set"), s->name, QStringLiteral("The pull request is followed now."), id);
+    });
     connect(&m_client, &CoreClient::ready, this, &AppController::onReady);
     connect(&m_client, &CoreClient::eventReceived, this, &AppController::onEvent);
 }
@@ -627,7 +631,9 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         upsertSession(result.toObject());
     } else if (method == QLatin1String("search.continue")) {
         upsertSession(result.toObject());
-        selectAgent(result.toObject().value("id").toString());
+        const QString id = result.toObject().value("id").toString();
+        if (m_selected.isEmpty() && m_section == QLatin1String("search")) selectAgent(id);
+        else if (const auto s = m_agents.find(id)) Q_EMIT notify(QStringLiteral("search_continued"), s->name, QStringLiteral("The conversation was continued."), id);
     } else if (method == QLatin1String(method::SessionsCreate)) {
         upsertSession(result.toObject());
         if (select) selectAgent(result.toObject().value("id").toString());
