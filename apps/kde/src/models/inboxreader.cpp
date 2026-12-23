@@ -4,6 +4,7 @@
 #include <QTimer>
 
 #include "markdownblocks.h"
+#include "noticeplan.h"
 
 namespace sy {
 
@@ -65,6 +66,29 @@ QString stampOf(const SourceItem &item)
 }
 
 QVariantMap chipOf(const QJsonValue &value) { return value.toObject().toVariantMap(); }
+
+/// The actions this app can ask for; one with an input it does not know is left out.
+QVariantList actionsOf(const QJsonObject &detail)
+{
+    static const QStringList inputs{"none", "text", "optional_text", "choice", "person"};
+    QVariantList out;
+    for (const auto &value : detail.value("actions").toArray()) {
+        const QJsonObject action = value.toObject();
+        if (!inputs.contains(action.value("input").toString())) continue;
+        QVariantMap one = action.toVariantMap();
+        one.insert("label", buttonLabel(action.value("label").toString()));
+        QVariantList options;
+        for (const auto &o : action.value("options").toArray()) {
+            QVariantMap option = o.toObject().toVariantMap();
+            option.insert("label", buttonLabel(o.toObject().value("label").toString()));
+            options << option;
+        }
+        one.insert("options", options);
+        one.insert("blocked", action.value("blocked").toString());
+        out << one;
+    }
+    return out;
+}
 
 } // namespace
 
@@ -155,6 +179,8 @@ void InboxReader::keep(const SourceItem &answer)
     const QJsonObject before = m_read.value(answer.id);
     if (detail.value("sections").toArray().isEmpty() && !before.value("sections").toArray().isEmpty()) {
         QJsonObject merged = before;
+        // What can be done is as the newest answer says.
+        if (detail.contains("actions")) merged.insert("actions", detail.value("actions"));
         if (detail.contains("digest")) merged.insert("digest", detail.value("digest"));
         detail = merged;
     }
@@ -170,6 +196,26 @@ void InboxReader::readAgainIfChanged()
     // Reading an unseen item marks it seen: only for one the owner chose, and only while it is on screen.
     if (m_onScreen && (m_chosen || item->seen)) read(m_id);
     else m_read.remove(m_id);
+}
+
+QString InboxReader::inputOf(const QString &id, const QString &action) const
+{
+    for (const auto &value : actionsOf(m_read.value(id)))
+        if (value.toMap().value("id").toString() == action) return value.toMap().value("input").toString();
+    return {};
+}
+
+void InboxReader::took(const QJsonObject &answer)
+{
+    const auto item = SourceItem::fromJson(answer);
+    if (!item) return;
+    // Read after the change, so it stands for what was read before, sections and all.
+    if (!item->detail.isEmpty()) m_read.insert(item->id, item->detail);
+    m_answerStamps.insert(item->id, stampOf(*item));
+    const QString error = answer.value("detail_error").toString();
+    if (error.isEmpty()) m_errors.remove(item->id);
+    else m_errors.insert(item->id, error);
+    refresh();
 }
 
 void InboxReader::retrySummary()
@@ -224,7 +270,7 @@ void InboxReader::refresh()
               {"dismissed", item->dismissed}, {"sessionId", item->sessionId}, {"updatedAt", item->updatedAt},
               {"changes", item->changes.isEmpty() ? m_changes.value(m_id) : item->changes},
               {"typeLabel", detail.value("type_label").toString()}, {"subtitle", detail.value("subtitle").toString()},
-              {"chips", chips}, {"facts", facts}, {"digestState", digest.value("state").toString()},
+              {"chips", chips}, {"facts", facts}, {"actions", actionsOf(detail)}, {"digestState", digest.value("state").toString()},
               {"digestProblem", digest.value("problem").toString()}};
     m_blocks.setRows(rows(detail, item->body));
     emit itemChanged();

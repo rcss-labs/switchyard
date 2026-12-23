@@ -103,11 +103,33 @@ QJsonObject FakeDaemon::slackConversation(const QString &state, const QString &p
             {"digest", digest}, {"sections", QJsonArray{object(kConversation)}}};
 }
 
+const char *const kTicketActions = R"json([
+ {"id":"status","label":"Status","input":"choice","options":[{"value":"11","label":"To Do"},{"value":"21","label":"In Progress"},
+  {"value":"31","label":"In Review"},{"value":"41","label":"Done"},{"value":"51","label":"Released","url":"https://example.atlassian.net/browse/DO-4631"}]},
+ {"id":"assign","label":"Assign","input":"person","options":[{"value":"me","label":"Me"},{"value":"nobody","label":"Nobody"}]},
+ {"id":"comment","label":"Comment","input":"text"}
+])json";
+
+const char *const kPullActions = R"json([
+ {"id":"approve","label":"Approve","input":"optional_text"},
+ {"id":"request_changes","label":"Request changes","input":"text"},
+ {"id":"comment","label":"Comment","input":"text"}
+])json";
+
+const char *const kSlackActions = R"json([
+ {"id":"reply","label":"Reply in thread","input":"text","blocked":"The Slack token may not write messages: it needs chat:write."},
+ {"id":"done","label":"Done","input":"none"}
+])json";
+
 QJsonObject FakeDaemon::sampleDetail(const QString &id)
 {
-    if (id == QLatin1String("i1")) return object(kTicket);
-    if (id == QLatin1String("i2")) return object(kPull);
-    if (id == QLatin1String("i3")) return object(kSlackReady);
+    const auto with = [](QJsonObject detail, const char *actions) {
+        detail.insert("actions", QJsonDocument::fromJson(actions).array());
+        return detail;
+    };
+    if (id == QLatin1String("i1")) return with(object(kTicket), kTicketActions);
+    if (id == QLatin1String("i2")) return with(object(kPull), kPullActions);
+    if (id == QLatin1String("i3")) return with(object(kSlackReady), kSlackActions);
     return {};
 }
 

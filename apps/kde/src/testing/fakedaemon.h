@@ -168,6 +168,14 @@ public:
     /// Folders for the demo agents, a pin and two colours, for pictures of the grouped sidebar.
     void seedProjects();
 
+    // inbox.act, inbox.people and inbox.draft_comment (docs/api.md "Changing an item"). `actDeferred` holds the answer
+    // until the test releases it; `actFailure` is {code, sentence}.
+    QList<QJsonObject> acts, peopleQueries;
+    int opens = 0;
+    bool actDeferred = false;
+    std::optional<QPair<int, QString>> actFailure;
+    QString draftedComment = QStringLiteral("The gateway ran out of ports. The alarm is on its way.");
+
     void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
 
     /// Change a session and push `session_changed`.

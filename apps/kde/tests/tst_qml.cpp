@@ -4012,6 +4012,43 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+
+    // ---- changing an item from the Inbox (0.1.10, section 9) ----
+
+    void aCommentStaysWithItsItemAndIsSentByOneClick()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        // As a choice in the list, so that the list does not take the item away again.
+        auto choose = [&](const QString &id) {
+            QMetaObject::invokeMethod(s.mainView(), "jumpTo", Q_ARG(QVariant, QVariant(QVariantMap{{"kind", "item"}, {"id", id}})));
+        };
+        choose("i1");
+        QQuickItem *text = s.itemNamed("itemText");
+        QTRY_VERIFY(shown(s, "itemText") && shown(s, "itemAction_status") && shown(s, "itemAction_assign"));
+        text->setProperty("text", "Found it.");
+        choose("i2");
+        QTRY_VERIFY(shown(s, "itemAction_approve"));
+        QCOMPARE(text->property("text").toString(), QString());
+        choose("i1");
+        QTRY_COMPARE(text->property("text").toString(), QString("Found it."));
+        s.daemon.actDeferred = true;
+        QTRY_VERIFY(shown(s, "itemAction_comment"));
+        click(s, "itemAction_comment");
+        QTRY_VERIFY(shown(s, "itemSaving"));
+        QVERIFY(!s.itemNamed("itemAction_comment")->isEnabled());
+        QTRY_COMPARE(s.daemon.acts.size(), 1);
+        QVERIFY(s.server.release("inbox.act", FakeReply::error(-32011, "Jira refuses: you may not comment here.")));
+        QTRY_VERIFY(shown(s, "itemActionError"));
+        QCOMPARE(text->property("text").toString(), QString("Found it."));
+        // A blocked one is shown with why.
+        choose("i3");
+        QTRY_VERIFY(shown(s, "itemBlocked"));
+        QVERIFY(!s.itemNamed("itemAction_reply")->isEnabled());
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
 };
 
 int main(int argc, char **argv)

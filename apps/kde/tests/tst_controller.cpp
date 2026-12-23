@@ -4,6 +4,7 @@
 #include <QTextDocument>
 #include <QtTest>
 
+#include "models/itemactions.h"
 #include "app/appcontroller.h"
 #include "app/viewstate.h"
 #include "client/links.h"
@@ -1492,6 +1493,59 @@ private slots:
         QVERIFY(old.controller.loadErrors().isEmpty());
     }
 
+
+    void aChangeIsSentOnceAndWhatWasTypedSurvives()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QJsonObject detail = env.daemon.inbox["i1"].detail;
+        QJsonArray actions = detail.value("actions").toArray();
+        actions << QJsonObject{{"id", "log"}, {"label", "Log time"}, {"input", "duration"}}
+                << QJsonObject{{"id", "watch"}, {"label", "Watch & follow"}, {"input", "none"}};
+        detail.insert("actions", actions);
+        env.daemon.inbox["i1"].detail = detail;
+        InboxReader *reader = env.controller.reader();
+        ItemActions *items = env.controller.itemActions();
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 0);
+        reader->open("i1");
+        QTRY_VERIFY(!reader->item().value("actions").toList().isEmpty());
+        QStringList offered;
+        for (const auto &a : reader->item().value("actions").toList()) offered << a.toMap().value("id").toString() + ':' + a.toMap().value("label").toString();
+        // An input this app does not know is left out; "&" from outside makes no shortcut.
+        QCOMPARE(offered, QStringList({"status:Status", "assign:Assign", "comment:Comment", "watch:Watch \uFF06 follow"}));
+
+        items->setDraft("i1", "Found it: the gateway & the limit");
+        env.daemon.actDeferred = true;
+        items->act("i1", "comment");
+        items->act("i1", "comment"); // the second click of a double click
+        QTRY_COMPARE(env.daemon.acts.size(), 1);
+        QCOMPARE(env.daemon.acts[0].value("value").toString(), QString("Found it: the gateway & the limit"));
+        QCOMPARE(items->busy("i1"), QString("comment"));
+        reader->open("i2");
+        QCOMPARE(items->draft("i2"), QString());
+        reader->open("i1");
+        const int opens = env.daemon.opens;
+        QVERIFY(env.server.release("inbox.act", FakeReply::error(-32012, "Jira did not answer. Look at the ticket before you try again.")));
+        QTRY_COMPARE(items->error("i1"), QString("Jira did not answer. Look at the ticket before you try again."));
+        QCOMPARE(items->draft("i1"), QString("Found it: the gateway & the limit"));
+        QCOMPARE(items->busy("i1"), QString());
+        QTRY_VERIFY(env.daemon.opens > opens); // read again, never sent again
+        QCOMPARE(env.daemon.acts.size(), 1);
+
+        env.daemon.actDeferred = false;
+        items->act("i1", "comment");
+        QTRY_COMPARE(items->draft("i1"), QString());
+        QCOMPARE(items->error("i1"), QString());
+        items->act("i1", "status", "31");
+        QTRY_COMPARE(reader->item().value("status").toString(), QString("In Review"));
+        QCOMPARE(env.daemon.acts.last().value("value").toString(), QString("31"));
+
+        // A draft never takes the place of what was typed.
+        items->setDraft("i1", "Mine.");
+        items->draftComment("i1");
+        QTRY_COMPARE(items->draft("i1"), "Mine.\n\n" + env.daemon.draftedComment);
+        QCOMPARE(env.daemon.acts.size(), 3);
+    }
 
     void noInternalSlackIdIsShownForAnItemOrItsAgent()
     {

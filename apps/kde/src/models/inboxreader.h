@@ -60,6 +60,12 @@ public:
     Q_INVOKABLE void show(const QString &id);
     /// The owner chose this item.
     Q_INVOKABLE void open(const QString &id);
+    /// The `input` of an action of an item that was read; empty when the item does not offer it.
+    QString inputOf(const QString &id, const QString &action) const;
+    /// An item as a change of it answered.
+    void took(const QJsonObject &answer);
+    /// Reads an item again without showing another one.
+    void reread(const QString &id) { read(id); }
     /// Has a Slack conversation read and summarized again.
     Q_INVOKABLE void retrySummary();
     /// Opens or closes a section.
