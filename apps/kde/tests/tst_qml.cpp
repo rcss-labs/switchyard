@@ -2353,6 +2353,19 @@ private slots:
         QVERIFY(!shown(s, "infoSourceLink"));
     }
 
+    void infoShowsWhenAnAgentEndedOnlyWhenItHas()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.sessions["s6"].endedAt = QDateTime::currentDateTimeUtc().addSecs(-600);
+        s.daemon.pushSession(s.daemon.sessions["s6"]);
+        s.controller.openAgent("s3", "info");
+        QTRY_VERIFY(shown(s, "infoAgent"));
+        QVERIFY(!shown(s, "infoEnded"));
+        s.controller.openAgent("s6", "info");
+        QTRY_VERIFY(shown(s, "infoEnded"));
+    }
+
     void loadErrorsAreShownNotSwallowed()
     {
         Harness s;
