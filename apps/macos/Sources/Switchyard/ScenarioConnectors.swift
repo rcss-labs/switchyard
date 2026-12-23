@@ -44,7 +44,7 @@ enum ConnectorTour {
         store.previewConnectors([jira, entry("github", .notSet), entry("slack", .unreachable), onePassword])
         await shot("sources-connected-notset-unreachable")
         store.previewConnectors([entry("jira", .refused, problem: "Jira no longer accepts this email and token."),
-                                 entry("github", .unchecked), entry("slack", .incomplete, account: "sam", missing: ["search:read", "todos:read"]), onePassword])
+                                 entry("github", .unchecked), entry("slack", .incomplete, account: "sam", missing: ["channels:history", "users:read"]), onePassword])
         await shot("sources-refused-unchecked-incomplete")
         await size(1000, 900)
         await shot("sources-narrow")
@@ -135,7 +135,7 @@ enum ConnectorTour {
         await wait(2)
         store.previewConnectors([entry("jira", .connected, account: "Sam Example", place: "acme.atlassian.net", problem: "The value 'ABX' does not exist for the field 'project'."),
                                  entry("github", .refused, problem: "GitHub no longer accepts this token."),
-                                 entry("slack", .incomplete, account: "sam", missing: ["todos:read"]), onePassword])
+                                 entry("slack", .incomplete, account: "sam", missing: ["users:read"]), onePassword])
         await shot("inbox-problem-rows")
         let marked = store.connectors
         await pane("Sources")
