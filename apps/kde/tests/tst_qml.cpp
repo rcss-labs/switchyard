@@ -4004,6 +4004,41 @@ private slots:
     }
 
 
+    void anActionThatStaysOnTheScreenGivesTheTerminalTheKeyboardBack_data()
+    {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("Refresh Inbox") << "refresh" << "refresh";
+        QTest::newRow("the agent already open") << "cloudtrail" << "agent";
+    }
+    void anActionThatStaysOnTheScreenGivesTheTerminalTheKeyboardBack()
+    {
+        QFETCH(QString, typed);
+        QFETCH(QString, kind);
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        if (kind == "agent") typed = s.daemon.sessions.value("s3").name;
+        // With a panel open beside the terminal, nothing else gives the keyboard back.
+        s.controller.openAgent("s3", "info");
+        s.settle(400);
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        terminal->setFocus();
+        QTest::keyClick(terminal, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QQuickItem *field = s.itemNamed("jumpText");
+        QTRY_VERIFY(field->hasActiveFocus());
+        field->setProperty("text", typed);
+        auto current = [&] {
+            auto *item = qvariant_cast<QQuickItem *>(s.itemNamed("jumpList")->property("currentItem"));
+            return item ? item->property("modelData").toMap().value("kind").toString() : QString();
+        };
+        QTRY_COMPARE(current(), kind);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        s.settle(600);
+        QCOMPARE(s.controller.selectedAgentId(), QString("s3"));
+        QCOMPARE(s.controller.panel(), QString("info"));
+        QVERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+    }
+
     // ---- answering from the notification (section 2) ----
 
     void aNotificationAnswersOnlyTheQuestionItShowedAndGoesWhenItEnds()
