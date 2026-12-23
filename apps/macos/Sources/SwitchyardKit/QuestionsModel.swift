@@ -30,6 +30,10 @@ public final class QuestionsModel {
 
     public init() {}
 
+    /// Kept for the window's event handling.
+    @ObservationIgnored public var dropdownHeight: CGFloat = 0
+    @ObservationIgnored public var keyboardInDropdown = false
+
     private struct Place: Hashable { let session: String, key: String }
     private var drafts: [Place: AnswerDraft] = [:]
     private var phases: [Place: AnswerPhase] = [:]

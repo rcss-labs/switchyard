@@ -77,6 +77,8 @@ final class TerminalRegistry {
     @ObservationIgnored var clientId = ""
     /// Where `yard` is; the app bundle's or the PATH's unless a test says otherwise.
     @ObservationIgnored var locateYard: () -> String? = { YardLocator.locate() }
+    /// The owner pressed Enter, `y` or a digit in an agent's terminal.
+    @ObservationIgnored var onAnswerKey: (@MainActor (String) -> Void)?
     /// A direct terminal's program ended: the agent may be offered again.
     @ObservationIgnored var onEnded: (@MainActor (String) -> Void)?
     /// Called when the number of live direct terminals changes (the app must not be killed suddenly while any runs).
@@ -99,6 +101,7 @@ final class TerminalRegistry {
     private func create(_ id: String, takeOver: Bool) {
         let clientId = self.clientId, locate = locateYard
         let t = AgentTerminal(agentId: id, program: { locate().map { .run(session: id, yard: $0, clientId: clientId, takeOver: takeOver) } })
+        t.view.onAnswerKey = { [weak self] in self?.onAnswerKey?(id) }
         t.onEnded = { [weak self, weak t] in
             self?.recount()
             guard let self, self.terminals[id] === t else { return }

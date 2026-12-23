@@ -13,6 +13,20 @@ enum Brand {
             ? NSColor(srgbRed: 0xF5 / 255, green: 0x74 / 255, blue: 0, alpha: 1)
             : NSColor(srgbRed: 0xA8 / 255, green: 0x4F / 255, blue: 0, alpha: 1)
     })
+    // The bar of a waiting agent and its dropdown: its own light or dark orange, with text that reads on it.
+    static let askFill = dynamic(light: 0xFDEEDF, dark: 0x34261A)
+    static let askBox = dynamic(light: 0xFFFFFF, dark: 0x1F1812)
+    static let askText = dynamic(light: 0x111111, dark: 0xFAF9F6)
+    static let askQuietText = dynamic(light: 0x5A4636, dark: 0xD3C2AF)
+    static let askAccentText = dynamic(light: 0x8F4300, dark: 0xFFA14D)
+    static let askEdge = dynamic(light: 0xE8CDB0, dark: 0x5A4531)
+
+    private static func dynamic(light: Int, dark: Int) -> Color {
+        func color(_ rgb: Int) -> NSColor {
+            NSColor(srgbRed: CGFloat(rgb >> 16 & 0xFF) / 255, green: CGFloat(rgb >> 8 & 0xFF) / 255, blue: CGFloat(rgb & 0xFF) / 255, alpha: 1)
+        }
+        return Color(nsColor: NSColor(name: nil) { $0.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? color(dark) : color(light) })
+    }
     static let nsCarbon = NSColor(srgbRed: 0x11 / 255, green: 0x11 / 255, blue: 0x11 / 255, alpha: 1)
     static let nsOffWhite = NSColor(srgbRed: 0xFA / 255, green: 0xF9 / 255, blue: 0xF6 / 255, alpha: 1)
     static let nsOrange = NSColor(srgbRed: 0xF5 / 255, green: 0x74 / 255, blue: 0, alpha: 1)
@@ -56,17 +70,6 @@ extension SessionState {
     }
 }
 
-extension WaitingReason {
-    var label: String {
-        switch self {
-        case .question: return "Has a question"
-        case .terminal: return "Asking in the terminal"
-        case .interrupted: return "Stopped in the middle of its work"
-        case .unknown: return "Waiting for you"
-        }
-    }
-}
-
 extension SourceKind {
     var label: String { self == .github ? "GitHub" : rawValue.capitalized }
     var symbol: String {
@@ -83,7 +86,7 @@ struct StateChip: View {
         let waiting = session.state == .waitingOnMe
         HStack(spacing: 4) {
             if !waiting { Circle().fill(session.state.color).frame(width: 6, height: 6) }
-            Text(waiting ? (session.waitingReason?.label ?? "Waiting for you") : session.state.label)
+            Text(waiting ? AgentAsk.shortWords(for: session) : session.state.label)
         }
         .font(.caption.weight(.semibold))
         .foregroundStyle(waiting ? Brand.carbonBlack : .primary)

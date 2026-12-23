@@ -1,0 +1,367 @@
+import SwiftUI
+import SwitchyardKit
+
+/// The orange bar of a waiting agent: all of it is the button that opens the dropdown under it.
+struct QuestionBar: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let ask: AgentAsk
+    @State private var hovered = false
+
+    var body: some View {
+        let open = store.questionOpen
+        Button { store.toggleQuestion() } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "questionmark.bubble.fill").foregroundStyle(Brand.signalOrange)
+                Text(verbatim: ask.title).fontWeight(.semibold).lineLimit(1).truncationMode(.tail)
+                Spacer(minLength: 8)
+                if let place = ask.place { Text(verbatim: place).font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(Brand.askAccentText).fixedSize() }
+                HStack(spacing: 4) {
+                    Text(open ? "Hide" : ask.kind == .finished ? "Reply" : "Answer")
+                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .bold)).rotationEffect(.degrees(open ? 180 : 0))
+                }
+                .font(.caption.weight(.semibold)).foregroundStyle(Brand.askAccentText).fixedSize()
+            }
+            .font(.callout)
+            .foregroundStyle(Brand.askText)
+            .padding(.horizontal, 12)
+            .frame(height: 30)
+            .frame(maxWidth: .infinity)
+            .background(Brand.askFill)
+            .overlay { if hovered, !open { Brand.signalOrange.opacity(0.08) } }
+            .overlay(alignment: .leading) { Rectangle().fill(Brand.signalOrange).frame(width: 3) }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 }
+        .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: open)
+        .help(ask.title)
+        .accessibilityLabel([ask.title, ask.place].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityHint(open ? "Hides the question" : "Shows the question and the answers")
+        .accessibilityValue(open ? "Open" : "Closed")
+    }
+}
+
+/// The dropdown, hanging from the bar over the terminal: it covers the terminal and never pushes it.
+struct QuestionOverlay: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let session: Session
+
+    var body: some View {
+        GeometryReader { area in
+            ZStack(alignment: .top) {
+                if store.questionOpen, let ask = store.ask(for: session.id) {
+                    QuestionCard(session: session, ask: ask, maxHeight: (area.size.height * 0.6).rounded(.down))
+                        // Another question starts with a clean card.
+                        .id("\(session.id)/\(ask.key)")
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .frame(width: area.size.width, height: area.size.height, alignment: .top)
+            // It comes out from under the bar.
+            .clipped()
+            .animation(reduceMotion ? nil : .snappy(duration: 0.2), value: store.questionOpen)
+        }
+    }
+}
+
+private enum Spot: Hashable { case field, own(Int), option(Int, Int), button(String) }
+
+private struct QuestionCard: View {
+    @Environment(AppStore.self) private var store
+    @Environment(AppModel.self) private var model
+    let session: Session
+    let ask: AgentAsk
+    let maxHeight: CGFloat
+    @FocusState private var focus: Spot?
+    @State private var contentHeight: CGFloat = 0
+    @State private var footerHeight: CGFloat = 0
+
+    private var draft: AnswerDraft { store.questions.draft(session.id, ask.key) }
+    private var phase: AnswerPhase { store.questions.phase(session.id, ask.key) }
+    private var controls: AnswerControls {
+        var terminalOnly = false
+        if case .terminalOnly = phase { terminalOnly = true }
+        return AnswerControls.of(ask, agent: session.agent, canType: model.terminals.existing(session.id)?.canType ?? false,
+                                 terminalOnly: terminalOnly, busy: store.questions.isBusy(session.id) || phase == .sent, draft: draft)
+    }
+
+    private func change(_ edit: (inout AnswerDraft) -> Void) {
+        var new = draft
+        edit(&new)
+        store.questions.setDraft(new, session.id, ask.key)
+    }
+
+    private func send(_ answer: QuestionAnswer) {
+        let id = session.id
+        Task { await store.answer(answer, session: id) }
+    }
+
+    var body: some View {
+        let controls = controls
+        VStack(spacing: 0) {
+            if hasContent {
+                ScrollView {
+                    content(controls)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 14).padding(.top, 8).padding(.bottom, 10)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+                }
+                // The end of a message is where it asks.
+                .defaultScrollAnchor(ask.kind == .message || ask.kind == .finished ? .bottom : .top)
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: max(0, min(contentHeight, maxHeight - footerHeight)))
+                // More below: the answers stay under this line.
+                if contentHeight > maxHeight - footerHeight { Rectangle().fill(Brand.askEdge).frame(height: 1) }
+            }
+            footer(controls)
+                .padding(.horizontal, 14).padding(.top, hasContent ? 4 : 10).padding(.bottom, 12)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { footerHeight = $0 }
+        }
+        .foregroundStyle(Brand.askText)
+        .background {
+            Rectangle().fill(Brand.askFill)
+                .shadow(color: .black.opacity(0.28), radius: 10, y: 4)
+        }
+        .overlay(alignment: .leading) { Rectangle().fill(Brand.signalOrange).frame(width: 3) }
+        .overlay(alignment: .bottom) { Rectangle().fill(Brand.signalOrange).frame(height: 2) }
+        .background { KeyboardHolder(questions: store.questions) }
+        .contentShape(Rectangle())
+        // Not the terminal's text cursor, which its view below would ask for.
+        .pointerStyle(.default)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { store.questions.dropdownHeight = $0 }
+        .onAppear {
+            guard controls.field?.enabled == true else { return }
+            DispatchQueue.main.async { focus = .field }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Question of \(store.title(for: session))")
+    }
+
+    // MARK: What is asked
+
+    private var hasContent: Bool {
+        ask.text != nil || ask.detail != nil || ask.asker != nil || !ask.questions.isEmpty
+    }
+
+    @ViewBuilder private func content(_ controls: AnswerControls) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let asker = ask.asker {
+                Label("Asked by the \(asker) subagent", systemImage: "person.2").font(.caption.weight(.semibold)).foregroundStyle(Brand.askQuietText)
+            }
+            if let text = ask.text { plain(text).font(.callout) }
+            if let detail = ask.detail {
+                plain(detail).font(.system(.callout, design: .monospaced))
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Brand.askBox))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Brand.askEdge))
+            }
+            ForEach(Array(ask.questions.enumerated()), id: \.offset) { index, question in
+                choice(question, at: index, controls: controls).padding(.top, index == 0 ? 0 : 8)
+            }
+        }
+    }
+
+    /// An agent's words: never Markdown, never a link.
+    private func plain(_ text: String) -> some View {
+        Text(verbatim: text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func choice(_ question: ChoiceQuestion, at index: Int, controls: AnswerControls) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !question.header.isEmpty || question.multi {
+                HStack(spacing: 6) {
+                    if !question.header.isEmpty { Text(verbatim: question.header).font(.caption.weight(.bold)).foregroundStyle(Brand.askAccentText) }
+                    if question.multi { Text("Pick any number").font(.caption).foregroundStyle(Brand.askQuietText) }
+                }
+            }
+            plain(question.question).font(.callout.weight(.semibold))
+            ForEach(Array(question.options.enumerated()), id: \.offset) { position, option in
+                let picked = draft.picked[index]?.contains(option.label) == true
+                let click = {
+                    if controls.sendsOnPick { send(.choices([question.question: option.label])) }
+                    else { change { $0.pick(option.label, question: index, multi: question.multi) } }
+                }
+                Button(action: click) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if !controls.sendsOnPick {
+                            Image(systemName: question.multi ? (picked ? "checkmark.square.fill" : "square") : (picked ? "largecircle.fill.circle" : "circle"))
+                                .foregroundStyle(picked ? Brand.askAccentText : Brand.askQuietText)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(verbatim: option.label).fontWeight(.semibold)
+                            if !option.description.isEmpty { Text(verbatim: option.description).font(.caption).foregroundStyle(Brand.askQuietText) }
+                        }
+                        Spacer(minLength: 0)
+                        if controls.sendsOnPick { Image(systemName: "arrow.right").font(.caption.weight(.bold)).foregroundStyle(Brand.askAccentText) }
+                    }
+                    .font(.callout)
+                    .multilineTextAlignment(.leading)
+                }
+                .buttonStyle(OptionButtonStyle(picked: picked))
+                .keyboardReachable(.option(index, position), focus: $focus, action: click)
+                .disabled(!controls.choicesEnabled)
+                .accessibilityLabel(option.description.isEmpty ? option.label : "\(option.label), \(option.description)")
+                .accessibilityAddTraits(picked ? .isSelected : [])
+            }
+            field("Or type your own answer…", spot: .own(index), enabled: controls.choicesEnabled,
+                  text: Binding(get: { draft.own[index] ?? "" }, set: { text in change { $0.setOwn(text, question: index, multi: question.multi) } }))
+                .accessibilityLabel("Your own answer to: \(question.question)")
+        }
+    }
+
+    // MARK: The answers, which stay in view
+
+    @ViewBuilder private func footer(_ controls: AnswerControls) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch phase {
+            case .failed(let sentence), .terminalOnly(let sentence): note("exclamationmark.triangle.fill", sentence).foregroundStyle(Brand.askAccentText)
+            case .sending: note("paperplane", "Sending…").foregroundStyle(Brand.askQuietText)
+            case .sent: note("checkmark", "Sent. Waiting for the agent…").foregroundStyle(Brand.askQuietText)
+            case .ready: if let reason = controls.reason { note("macwindow.on.rectangle", reason).foregroundStyle(Brand.askQuietText) }
+            }
+            if let field = controls.field {
+                if !controls.buttons.isEmpty { HStack(spacing: 8) { answers(controls) } }
+                HStack(alignment: .bottom, spacing: 8) {
+                    self.field(field.placeholder, spot: .field, enabled: field.enabled,
+                               text: Binding(get: { draft.text }, set: { text in change { $0.text = text } }))
+                        .accessibilityLabel(field.placeholder)
+                    if let button = controls.send { sendButton(button) }
+                }
+                HStack { Spacer(minLength: 0); showButton }
+            } else {
+                HStack(spacing: 8) {
+                    if let button = controls.send { sendButton(button) }
+                    Spacer(minLength: 0)
+                    showButton
+                }
+            }
+        }
+    }
+
+    private func note(_ icon: String, _ text: String) -> some View {
+        Label(text, systemImage: icon).font(.callout.weight(.medium)).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func answers(_ controls: AnswerControls) -> some View {
+        ForEach(controls.buttons, id: \.title) { button in
+            answerButton(button.title, primary: button.primary, spot: .button(button.title)) { send(button.answer) }
+                .disabled(!button.enabled)
+        }
+    }
+
+    @ViewBuilder private func sendButton(_ button: AnswerControls.Button) -> some View {
+        answerButton(button.title, primary: button.primary, spot: .button("send")) { send(button.answer) }
+            .keyboardShortcut(.return, modifiers: .command)
+            .help("Command-Return")
+            .disabled(!button.enabled)
+    }
+
+    private var showButton: some View {
+        let show = { QuestionActions.showInTerminal(session.id, model: model) }
+        return Button(action: show) { Label("Show in terminal", systemImage: "terminal") }
+            .buttonStyle(OutlineButtonStyle())
+            .keyboardReachable(.button("show"), focus: $focus, action: show)
+    }
+
+    @ViewBuilder private func answerButton(_ title: String, primary: Bool, spot: Spot, action: @escaping () -> Void) -> some View {
+        let button = Button(title, action: action)
+        if primary { button.buttonStyle(SignalButtonStyle(compact: true)).keyboardReachable(spot, focus: $focus, action: action) }
+        else { button.buttonStyle(OutlineButtonStyle()).keyboardReachable(spot, focus: $focus, action: action) }
+    }
+
+    /// Return is a new line or nothing; Command-Return sends.
+    private func field(_ placeholder: String, spot: Spot, enabled: Bool, text: Binding<String>) -> some View {
+        TextField("", text: text, prompt: Text(placeholder).foregroundStyle(Brand.askQuietText), axis: .vertical)
+            .textFieldStyle(.plain)
+            .lineLimit(1...4)
+            .font(.callout)
+            .focused($focus, equals: spot)
+            .padding(.horizontal, 8).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Brand.askBox))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(focus == spot ? Brand.signalOrange : Brand.askEdge, lineWidth: focus == spot ? 2 : 1))
+            .opacity(enabled ? 1 : 0.5)
+            .disabled(!enabled)
+    }
+}
+
+private extension View {
+    /// Tab reaches it also without the system's keyboard navigation, and Space or Return press it.
+    func keyboardReachable(_ spot: Spot, focus: FocusState<Spot?>.Binding, action: @escaping () -> Void) -> some View {
+        focusable().focused(focus, equals: spot)
+            .onKeyPress(keys: [.space, .return], phases: .down) { press in
+                guard press.modifiers.isEmpty else { return .ignored }
+                action()
+                return .handled
+            }
+    }
+}
+
+/// Every answer but the main one: a button by its edge, never one that warns.
+struct OutlineButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.callout.weight(.semibold))
+            .foregroundStyle(Brand.askText)
+            .padding(.horizontal, 9).padding(.vertical, 3)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Brand.askBox.opacity(configuration.isPressed ? 0.6 : 1)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Brand.askAccentText.opacity(0.55)))
+            .opacity(isEnabled ? 1 : 0.4)
+    }
+}
+
+private struct OptionButtonStyle: ButtonStyle {
+    let picked: Bool
+    @Environment(\.isEnabled) private var isEnabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Brand.askBox.opacity(configuration.isPressed ? 0.6 : 1)))
+            .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(picked ? Brand.signalOrange : Brand.askEdge, lineWidth: picked ? 2 : 1))
+            .contentShape(Rectangle())
+            .opacity(isEnabled ? 1 : 0.5)
+    }
+}
+
+/// Takes the keyboard from the terminal when the dropdown opens, so that Escape and Tab are the dropdown's.
+private struct KeyboardHolder: NSViewRepresentable {
+    let questions: QuestionsModel
+
+    func makeNSView(context: Context) -> Holder { Holder(questions: questions) }
+    func updateNSView(_ view: Holder, context: Context) {}
+
+    final class Holder: NSView {
+        private let questions: QuestionsModel
+        init(questions: QuestionsModel) { self.questions = questions; super.init(frame: .zero) }
+        required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
+        override var acceptsFirstResponder: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            guard let window else { return }
+            questions.keyboardInDropdown = true
+            if window.firstResponder is GhosttyTerminalView { window.makeFirstResponder(self) }
+        }
+    }
+}
+
+/// What the dropdown does outside SwiftUI.
+@MainActor
+enum QuestionActions {
+    /// Closes the dropdown and shows the question where the agent printed it: a dialog is at the bottom, a
+    /// message's question where its words are.
+    static func showInTerminal(_ session: String, model: AppModel) {
+        let store = model.store
+        let ask = store.ask(for: session)
+        store.closeQuestion()
+        // With the terminal elsewhere, the area says so itself.
+        guard let terminal = model.terminals.existing(session), terminal.canType else { return }
+        terminal.view.window?.makeFirstResponder(terminal.view)
+        if let ask, ask.kind == .message, terminal.view.scroll(toTextBeginning: ask.title) { return }
+        terminal.view.scrollToBottom()
+    }
+}

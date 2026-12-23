@@ -254,7 +254,8 @@ final class GhosttyTerminalView: NSView {
     }
 
     private func updateVisibility() {
-        let visible = window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
+        // The pictures of the snapshot mode are taken also while other windows cover this one.
+        let visible = (window?.occlusionState.contains(.visible) == true || (window != nil && Snapshotter.directory != nil)) && !isHiddenOrHasHiddenAncestor
         guard let surface, visible != isDrawing else { return }
         isDrawing = visible
         ghostty_surface_set_occlusion(surface, visible)

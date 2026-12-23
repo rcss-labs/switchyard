@@ -12,6 +12,13 @@ final class AppModel {
         self.store = store
         self.terminals = terminals
         notifier = SystemNotifier { _ in }
+        connectAnswers()
+    }
+
+    /// The orange bar types into these terminals, and hears from them that the owner answered there.
+    private func connectAnswers() {
+        store.questions.terminal = { [terminals] id in terminals.existing(id) }
+        terminals.onAnswerKey = { [store] id in Task { await store.ownerAnsweredInTerminal(id) } }
     }
 
     init() {
@@ -36,6 +43,7 @@ final class AppModel {
                          appVersion: AppVersion.current, relaunchRecord: UserDefaultsRelaunchRecord(defaults: relaunchDefaults))
         box.store = store
         // Direct terminals: Core offers a launch, this app creates the terminal (shown or not) and runs `yard run`.
+        connectAnswers()
         terminals.clientId = store.terminalClientId
         store.startTerminal = { [terminals] id in terminals.start(id) }
         terminals.onEnded = { [store] id in store.terminalEnded(id) }
