@@ -320,6 +320,7 @@ impl Engine {
             host: None,
             first_prompt: None,
             remote_control: None,
+            attachments: Vec::new(),
         };
         self.sessions_create_resuming(request, Some(about.conversation))
             .await
