@@ -61,7 +61,7 @@ public:
     /// What is marked, else everything.
     Q_INVOKABLE void sendMarked();
     /// `id`: the agent whose pull request the owner was shown; `head`: the commit.
-    Q_INVOKABLE void ready(const QString &id);
+    Q_INVOKABLE void ready(const QString &id, const QString &url);
     Q_INVOKABLE void merge(const QString &id, const QString &method, const QString &head);
     /// Follow this pull request for the agent; empty forgets it.
     Q_INVOKABLE void setUrl(const QString &id, const QString &url);

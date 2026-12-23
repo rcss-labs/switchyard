@@ -2020,6 +2020,19 @@ private slots:
         QVERIFY(env.server.release("pulls.get", FakeReply::ok(followed)));
         QTest::qWait(100);
         QVERIFY(!pulls->has("s3"));
+        // Nor does an event of another pull request than the agent's present one.
+        pulls->setUrl("s3", "https://github.com/example/shop-api/pull/88");
+        QTRY_VERIFY(pulls->card().value("url").toString().endsWith("/88"));
+        QTRY_VERIFY(env.controller.session("s3")->prUrl.endsWith("/88"));
+        QJsonObject late = old;
+        QJsonObject other = late.value("pull").toObject();
+        other.insert("fetched_at", "2026-12-23T23:00:00Z");
+        late.insert("pull", other);
+        env.server.pushEvent({{"type", "pull_request_changed"}, {"data", late}});
+        QTest::qWait(100);
+        QVERIFY(pulls->card().value("url").toString().endsWith("/88"));
+        pulls->setUrl("s3", "");
+        QTRY_VERIFY(!pulls->has("s3"));
         // Nor does an event of what is not followed any more.
         pulls->take(old);
         QVERIFY(!pulls->has("s3"));
