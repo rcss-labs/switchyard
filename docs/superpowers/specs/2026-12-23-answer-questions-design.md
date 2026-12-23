@@ -33,6 +33,9 @@ answered, refused or held back by Switchyard itself, and the terminal can always
 - Escape closes the dropdown while the keyboard is in it. Another agent, or the end of its question, closes it.
   Text that was typed and not sent stays for that question while the app runs.
 - An answer belongs to the question that was on screen when the owner clicked. If another one has taken its place by the time it is sent, nothing is sent.
+- The terminal gets the keyboard only when the owner closed the dropdown or gave the last answer. When it closes because the question ended elsewhere, the keyboard
+  goes to the bar, so that the rest of a sentence never lands in the terminal.
+- An answer that failed never opens the dropdown again. When it is closed, the bar says "The answer was not sent".
 - In a text field Return sends, as in the terminal; Shift+Return makes a new line. Return in an empty field does nothing. While an input method composes, Return belongs to it.
 - When more than one question is open (subagents), the oldest is shown, with "1 of 3". After an answer from the dropdown
   it stays open and shows the next one ("2 of 3"), and closes after the last. The next one's buttons and Return take effect
