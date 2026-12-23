@@ -164,9 +164,7 @@ impl Render<'_> {
         let mut out = String::new();
         let mut before: Option<(bool, bool)> = None; // (empty, quoted)
         for line in text.split('\n') {
-            let quoted = line
-                .strip_prefix("&gt;")
-                .or_else(|| line.strip_prefix('>'));
+            let quoted = line.strip_prefix("&gt;").or_else(|| line.strip_prefix('>'));
             let body = quoted.map_or(line, |q| q.strip_prefix(' ').unwrap_or(q));
             let trimmed = body.trim_start();
             let indent = &body[..body.len() - trimmed.len()];
@@ -281,9 +279,7 @@ impl Render<'_> {
             }
         };
         if let Some(id) = target.strip_prefix('@') {
-            let name = (self.names)(id)
-                .or(label)
-                .unwrap_or_else(|| id.to_string());
+            let name = (self.names)(id).or(label).unwrap_or_else(|| id.to_string());
             return words(format!("@{name}"));
         }
         if let Some(id) = target.strip_prefix('#') {
@@ -383,7 +379,10 @@ mod tests {
             md("<https://example.com/x_y>"),
             "[https://example.com/x_y](https://example.com/x_y)"
         );
-        assert_eq!(md("<mailto:a@example.com|mail>"), "[mail](mailto:a@example.com)");
+        assert_eq!(
+            md("<mailto:a@example.com|mail>"),
+            "[mail](mailto:a@example.com)"
+        );
         assert_eq!(md("<file:///etc/passwd|open me>"), "open me");
     }
 
@@ -391,10 +390,7 @@ mod tests {
     fn styles_quotes_bullets_and_code_are_kept() {
         assert_eq!(md("*bold* _it_ ~gone~"), "**bold** _it_ ~~gone~~");
         assert_eq!(md("a `x &lt; *y*` b"), "a `x < *y*` b");
-        assert_eq!(
-            md("```\nif a &amp;&amp; *b*\n```"),
-            "```\nif a && *b*\n```"
-        );
+        assert_eq!(md("```\nif a &amp;&amp; *b*\n```"), "```\nif a && *b*\n```");
         assert_eq!(md("• one\n• two"), "- one  \n- two");
         assert_eq!(md("&gt; quoted\nreply"), "> quoted\n\nreply");
         assert_eq!(md("first\nsecond\n\nthird"), "first  \nsecond\n\nthird");
@@ -404,14 +400,20 @@ mod tests {
     fn text_that_looks_like_markdown_or_html_stays_text() {
         assert_eq!(md("# not a heading"), "\\# not a heading");
         assert_eq!(md("&lt;img src=x&gt; [a](b)"), "\\<img src=x> \\[a\\](b)");
-        assert_eq!(md("2 * 3 and snake_case_name"), "2 \\* 3 and snake_case_name");
+        assert_eq!(
+            md("2 * 3 and snake_case_name"),
+            "2 \\* 3 and snake_case_name"
+        );
         assert_eq!(md("title\n==="), "title  \n\\===");
     }
 
     #[test]
     fn plain_text_has_no_signs() {
         assert_eq!(
-            to_plain("*Deploy* <https://example.com|log> &amp; <@U1> `x_y`", &names),
+            to_plain(
+                "*Deploy* <https://example.com|log> &amp; <@U1> `x_y`",
+                &names
+            ),
             "Deploy log & @Dana Levi x_y"
         );
     }
