@@ -964,7 +964,9 @@ public final class AppStore {
         }
         var refusal: String?
         let saved = await run {
-            do { return try await client.saveSettings(changes: changes) }
+            do {
+                return try await hasConnect() ? client.saveSettings(changes: changes) : client.saveSettingsWhole(changes: changes)
+            }
             catch { refusal = error.localizedDescription; throw error }
         }
         if let saved {
@@ -1047,6 +1049,14 @@ public final class AppStore {
         connectorForm = nil
     }
 
+    /// A current Core refuses a call without parameters, an older one does not know the method: asking changes nothing.
+    private func hasConnect() async throws -> Bool {
+        do { try await client.call("connectors.connect", params: [:]) }
+        catch let e as CoreError where e.isMethodNotFound { return false }
+        catch CoreError.rpc {}
+        return true
+    }
+
     /// `connectors.connect`; with a Core that does not have it, the calls there were before.
     func sendConnect(_ request: ConnectorRequest) async throws -> ConnectorStatus {
         do { return try await client.connectService(request) }
@@ -1059,7 +1069,7 @@ public final class AppStore {
             if let email = request.email { new.jiraEmail = email }
             if let source = ConnectorService(rawValue: request.name)?.source, !new.enabledSources.contains(source) { new.enabledSources.append(source) }
             let changes = new.changes(from: before)
-            if !changes.isEmpty { _ = try await client.saveSettings(changes: changes) }
+            if !changes.isEmpty { _ = try await client.saveSettingsWhole(changes: changes) }
             guard let entry = try await client.listConnectors().first(where: { $0.name == request.name }) else { throw e }
             return entry
         }

@@ -99,8 +99,8 @@ private struct QuestionCard: View {
 
     private func send(_ answer: QuestionAnswer) {
         guard takesPress else { return }
-        let id = session.id
-        Task { await store.answer(answer, session: id) }
+        let id = session.id, key = ask.key
+        Task { await store.answer(answer, session: id, question: key) }
     }
 
     var body: some View {

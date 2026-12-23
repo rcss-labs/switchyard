@@ -246,7 +246,12 @@ import FakeCoreKit
     }
 
     @Test func anOlderCoreSavesByTheOldCalls() async throws {
-        let (server, store) = try await loaded { $0.connectEnabled = false; $0.setConnector("jira", .notSet) }
+        let (server, store) = try await loaded {
+            $0.connectEnabled = false; $0.setConnector("jira", .notSet)
+            var settings = $0.settings
+            settings.scratchRoot = "~/mine"; settings.pollIntervalSeconds = 300
+            $0.setSettings(settings)
+        }
         defer { store.stop(); server.stop() }
         #expect(store.connector("jira")?.state == nil)
         let model = try form(store, .jira)
@@ -257,8 +262,25 @@ import FakeCoreKit
         #expect(server.state.settings.jiraBaseUrl == "https://acme.atlassian.net")
         #expect(server.state.settings.jiraEmail == "sam@acme.example")
         #expect(server.state.settings.enabledSources.contains(.jira))
+        #expect(server.state.settings.scratchRoot == "~/mine" && server.state.settings.pollIntervalSeconds == 300, "nothing else is reset")
         let card = ConnectorCard(.jira, try #require(store.connector("jira")))
         #expect(card.words == "Saved, not checked")
+    }
+
+    /// A Core up to 0.1.2 stores what it is sent as the whole of the settings.
+    @Test func savingWithAnOlderCoreKeepsTheOtherSettings() async throws {
+        let (server, store) = try await loaded {
+            $0.connectEnabled = false
+            var settings = $0.settings
+            settings.scratchRoot = "~/mine"; settings.jiraEmail = "sam@acme.example"
+            $0.setSettings(settings)
+        }
+        defer { store.stop(); server.stop() }
+        var draft = store.settings
+        draft.pollIntervalSeconds = 300
+        #expect(await store.saveSettings(draft))
+        #expect(server.state.settings.pollIntervalSeconds == 300)
+        #expect(server.state.settings.scratchRoot == "~/mine" && server.state.settings.jiraEmail == "sam@acme.example")
     }
 
     @Test func disconnectingAsksOnceThenTurnsTheSourceOff() async throws {
@@ -293,8 +315,11 @@ import FakeCoreKit
         server.state.silentConnectors = true
         let stale = try JSONValue(encoding: store.connectors)
         server.state.delayNextList(.milliseconds(400), answering: stale)
+        let asked = { server.receivedMethods.count { $0 == "connectors.list" } }
+        let before = asked()
         let slow = Task { await store.reloadConnectors() }
-        #expect(await waitUntil { server.receivedMethods.last == "connectors.list" })
+        // Not the last call: the rest of the first load may still be asking other things.
+        #expect(await waitUntil { asked() > before })
         await store.checkConnector(.slack)
         await slow.value
         #expect(store.connector("slack")?.state == .connected)

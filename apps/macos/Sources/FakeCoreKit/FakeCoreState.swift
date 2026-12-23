@@ -367,11 +367,11 @@ public final class FakeCoreState: @unchecked Sendable {
             return ["dismissed": .number(Double(try dismissMany(values.compactMap(\.stringValue))))]
         case "settings.get": return try enc(lock.withLock { settings })
         case "settings.save":
-            // Like Core: a key the request does not have keeps its stored value.
+            // Like Core: a key the request does not have keeps its stored value. Up to 0.1.2, the object is stored whole.
             guard case .object(let sent)? = params["settings"] else { throw RPCFailure(-32602, "missing settings") }
             let old = lock.withLock { settings }
             guard case .object(let stored) = try enc(old) else { throw RPCFailure(-32603, "settings") }
-            let merged = JSONValue.object(stored.merging(sent) { $1 })
+            let merged = JSONValue.object(connectEnabled ? stored.merging(sent) { $1 } : sent)
             let s = try CoreJSON.decoder.decode(CoreSettings.self, from: try CoreJSON.encoder.encode(merged))
             guard s.slackMentionDays <= 365 else { throw RPCFailure(-32602, "slack_mention_days must be 0 to 365") }
             try checkProgramPath(.claude, s.claudePath, was: old.claudePath)
