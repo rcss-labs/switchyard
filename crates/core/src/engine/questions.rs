@@ -10,6 +10,7 @@ use switchyard_proto::{
     AgentKind, Answer, AnswerQuestion, AskedQuestion, HookAnswer, Question, QuestionKind,
     QuestionOption, Step, WaitingReason,
 };
+use switchyard_runner::caller;
 
 /// One `hook.answer` is held at most this long; the hook then asks again.
 const HELD: Duration = Duration::from_secs(20);
@@ -91,13 +92,19 @@ impl Open {
     }
 }
 
+/// An answer on its way to the hook, with its question in case it does not get there.
+struct Unfetched {
+    open: Open,
+    output: Value,
+}
+
 #[derive(Default)]
 struct Asked {
     open: Vec<Open>,
     /// Questions that ended since none was open.
     gone: u32,
-    /// Answers that the waiting hook has not fetched yet, by question id.
-    answers: Vec<(String, Value)>,
+    /// Answers that the waiting hook has not fetched yet.
+    answers: Vec<Unfetched>,
     /// Calls allowed by an answer from here: their end is not the end of another question.
     allowed: Vec<ToolCall>,
     /// The owner said no; the interruption that follows is news to nobody.
@@ -134,6 +141,30 @@ impl Asked {
 
     fn get_mut(&mut self, question: &str) -> Option<&mut Open> {
         self.open.iter_mut().find(|q| q.shown.id == question)
+    }
+
+    fn unfetched(&self, question: &str) -> Option<usize> {
+        self.answers
+            .iter()
+            .position(|a| a.open.shown.id == question)
+    }
+
+    /// Asks again what was answered for a hook that is gone: its agent still shows the dialog.
+    fn take_back(&mut self, question: &str) -> Option<String> {
+        let mut open = self.answers.remove(self.unfetched(question)?).open;
+        (open.polls, open.polled) = (0, None);
+        if let Some(call) = &open.call {
+            if let Some(at) = self.allowed.iter().position(|c| c.is_same(call)) {
+                self.allowed.remove(at);
+            }
+        }
+        self.declined = false;
+        self.gone = self.gone.saturating_sub(1);
+        let title = open.shown.title.clone();
+        let asked_later = |q: &Open| q.shown.asked_at > open.shown.asked_at;
+        let at = self.open.iter().position(asked_later);
+        self.open.insert(at.unwrap_or(self.open.len()), open);
+        Some(title)
     }
 }
 
@@ -195,6 +226,10 @@ impl Questions {
         self.with(session, |a| std::mem::take(&mut a.declined))
     }
 
+    pub(super) fn drop_answers(&self, session: &str) {
+        self.with(session, |a| a.answers.clear());
+    }
+
     pub(super) fn forget(&self, session: &str) {
         self.sessions.lock().unwrap().remove(session);
         self.changed.send_replace(());
@@ -206,6 +241,8 @@ struct Poll<'a> {
     questions: &'a Questions,
     session: &'a str,
     question: &'a str,
+    /// It ran its time, so the hook asks again; else its caller may be gone for good.
+    asks_again: bool,
 }
 
 impl<'a> Poll<'a> {
@@ -219,6 +256,7 @@ impl<'a> Poll<'a> {
             questions,
             session,
             question,
+            asks_again: false,
         }
     }
 }
@@ -230,7 +268,7 @@ impl Drop for Poll<'_> {
         let asked = sessions.get_mut(self.session);
         if let Some(q) = asked.and_then(|a| a.get_mut(self.question)) {
             q.polls = q.polls.saturating_sub(1);
-            q.polled = Some(Instant::now());
+            q.polled = self.asks_again.then(Instant::now);
         }
     }
 }
@@ -430,9 +468,14 @@ impl Engine {
         let mut shown = dialog_question(&call, payload, self.now());
         if session.agent == AgentKind::Codex {
             shown.dialog = Some(CODEX_DIALOG.into());
-            if runs_a_command(&call.tool) {
-                let command = shown.detail.as_deref().unwrap_or_default();
-                shown.dialog_command = command.lines().next().map(str::to_string);
+            // Only a command of one text is on the dialog as it is here.
+            let command = call.input["command"].as_str();
+            if let Some(command) = command.filter(|_| runs_a_command(&call.tool)) {
+                shown.dialog_command = capped(command)
+                    .lines()
+                    .next()
+                    .filter(|line| !line.trim().is_empty())
+                    .map(str::to_string);
             }
         }
         let id = shown.id.clone();
@@ -505,7 +548,7 @@ impl Engine {
         let gone = || Ok(json!({"gone": true}));
         if call.over {
             let removed = self.questions.with(id, |a| {
-                a.answers.retain(|(q, _)| q != question);
+                a.answers.retain(|u| u.open.shown.id != question);
                 let removed = a.remove(question).is_some();
                 a.declined |= removed;
                 removed
@@ -517,17 +560,22 @@ impl Engine {
         }
         let mut changed = self.questions.changed.subscribe();
         let mut stop = self.stop.subscribe();
-        let _poll = Poll::begin(&self.questions, id, question);
+        let mut poll = Poll::begin(&self.questions, id, question);
         let until = tokio::time::Instant::now() + HELD;
         loop {
             changed.borrow_and_update();
+            if caller::is_gone() {
+                drop(poll);
+                self.hook_went_away(id, question);
+                return gone();
+            }
             let answered = {
                 let mut sessions = self.questions.sessions.lock().unwrap();
                 let Some(asked) = sessions.get_mut(id) else {
                     return gone();
                 };
-                match asked.answers.iter().position(|(q, _)| q == question) {
-                    Some(at) => Some(asked.answers.remove(at).1),
+                match asked.unfetched(question) {
+                    Some(at) => Some(asked.answers.remove(at).output),
                     None if asked.get_mut(question).is_some() => None,
                     None => return gone(),
                 }
@@ -538,9 +586,27 @@ impl Engine {
             tokio::select! {
                 _ = changed.changed() => {}
                 _ = stop.wait_for(|stopping| *stopping) => return gone(),
-                _ = tokio::time::sleep_until(until) => return Ok(json!({})),
+                () = caller::gone() => {}
+                _ = tokio::time::sleep_until(until) => {
+                    poll.asks_again = true;
+                    return Ok(json!({}));
+                }
             }
         }
+    }
+
+    /// The hook that was to take an answer is gone. One that was not handed out yet is taken
+    /// back. Core cannot tell whether one it handed out in that very moment arrived.
+    fn hook_went_away(&self, id: &str, question: &str) {
+        let Some(title) = self.questions.with(id, |a| a.take_back(question)) else {
+            return;
+        };
+        if let Ok(seen) = self.session(id) {
+            if super::runs::is_live(seen.state) {
+                self.set_waiting(&seen, WaitingReason::Terminal, Some(title));
+            }
+        }
+        self.publish_questions(id);
     }
 
     pub(super) fn sessions_answer(&self, call: AnswerQuestion) -> ApiResult {
@@ -599,11 +665,14 @@ fn answer_one(
     asked.declined |= refused;
     if let Some(removed) = asked.remove(question) {
         if !refused {
-            asked.allowed.extend(removed.call);
+            asked.allowed.extend(removed.call.clone());
         }
-    }
-    if let Some(output) = output {
-        asked.answers.push((question.to_string(), output));
+        if let Some(output) = output {
+            asked.answers.push(Unfetched {
+                open: removed,
+                output,
+            });
+        }
     }
     Ok(steps)
 }

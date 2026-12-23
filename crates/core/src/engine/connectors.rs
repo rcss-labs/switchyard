@@ -7,10 +7,10 @@ use crate::call::{ConnectParams, SetTokenParams};
 use crate::dispatch::Conn;
 use serde::Deserialize;
 use std::path::Path;
-use std::time::Duration;
 use switchyard_intake::check::{self, CheckError, Field, Identity, PollFailure};
 use switchyard_intake::Token;
 use switchyard_proto::{ConnectorState, ConnectorStatus, NoticeKind, SourceKind};
+use switchyard_runner::caller;
 use switchyard_secrets::{OpCheckError, Secret, SecretsError};
 
 const CONNECTORS: [&str; 4] = ["jira", "github", "slack", "onepassword"];
@@ -238,13 +238,6 @@ fn check_error(error: CheckError) -> RpcError {
 /// SecretsError text never contains a token.
 fn store_unavailable(e: impl std::fmt::Display) -> RpcError {
     rpc(error_code::CREDENTIALS_UNAVAILABLE, e.to_string())
-}
-
-/// Ends when the connection a call arrived on has ended.
-async fn gone(conn: &Conn) {
-    while !conn.is_gone() {
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
 }
 
 fn cancelled() -> RpcError {
@@ -522,7 +515,7 @@ impl Engine {
         if !p.unchecked {
             let answer = tokio::select! {
                 answer = self.ask_service(name, &token, &site, &email) => answer,
-                () = gone(conn) => return Err(cancelled()),
+                () = caller::gone() => return Err(cancelled()),
             };
             checked = Some(answer.map_err(check_error)?);
         }
