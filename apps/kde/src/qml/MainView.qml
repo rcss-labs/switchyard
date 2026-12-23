@@ -22,6 +22,7 @@ Item {
     function openInbox() { leave(function() { app.selectAgent(""); app.section = "inbox" }) }
     function openSkills() { leave(function() { app.selectAgent(""); app.section = "skills" }) }
     function openUsage() { leave(function() { app.selectAgent(""); app.section = "usage" }) }
+    function openSearch() { leave(function() { app.selectAgent(""); app.section = "search" }) }
     function openMachine() { leave(function() { app.selectAgent(""); app.section = "machine" }) }
     function openAgentPage(id) { leave(function() { app.selectAgent(id) }) }
     function closeSheets() { agentSheet.close(); skills.closeDialogs() }
@@ -51,6 +52,7 @@ Item {
             onSkillsRequested: view.openSkills()
             onUsageRequested: view.openUsage()
             onMachineRequested: view.openMachine()
+            onSearchRequested: view.openSearch()
             onAgentRequested: (id) => view.openAgentPage(id)
             onSettingsRequested: (name) => view.openSettings(name)
             onNewAgentRequested: view.newAgent(null)
@@ -85,6 +87,11 @@ Item {
             QuestionsPage {
                 anchors.fill: parent
                 visible: view.connected && !view.agentSelected && view.section === "questions"
+                onOpenAgent: (id) => view.openAgentPage(id)
+            }
+            SearchPage {
+                anchors.fill: parent
+                visible: view.connected && !view.agentSelected && view.section === "search"
                 onOpenAgent: (id) => view.openAgentPage(id)
             }
             InboxPage {
@@ -136,9 +143,10 @@ Item {
         if (entry.kind === "agent") openAgentPage(entry.id)
         else if (entry.kind === "item") { openInbox(); inboxPage.reveal(entry.id) }
         else if (entry.kind === "new") { newAgent(null); if (entry.id) agentSheet.task = entry.id }
-        else if (entry.kind === "template") { newAgent(null); Qt.callLater(() => agentSheet.useTemplate(entry.id)) }
+        else if (entry.kind === "template") { newAgent(null); agentSheet.useTemplate(entry.id) }
         else if (entry.kind === "yes") app.answerYes(entry.id)
         else if (entry.kind === "questions") openQuestions()
+        else if (entry.kind === "search") openSearch()
         else if (entry.kind === "refresh") app.refreshInbox()
         else if (entry.kind === "update") app.checkForUpdates()
         else if (entry.kind === "settings") openSettings(entry.id)

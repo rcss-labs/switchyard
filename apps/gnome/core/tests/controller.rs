@@ -90,6 +90,47 @@ fn pushed_session_events_reach_the_state_and_notices_reach_the_listener() {
 }
 
 #[test]
+fn a_notice_of_a_question_comes_after_the_session_that_shows_it() {
+    let mut data = sample_data();
+    app_core::testing::enable_questions(&mut data);
+    let r = rig(data);
+    let changes = collect_changes(&r.controller);
+    start_and_load(&r);
+    // Core's notice is here before its change of the session.
+    let question = {
+        let mut data = r.core.data();
+        let session = data
+            .sessions
+            .iter_mut()
+            .find(|s| s.id == "q-command")
+            .unwrap();
+        let question = session.question.as_mut().unwrap();
+        question.id = "the-next-one".into();
+        question.id.clone()
+    };
+    r.core.push_event(&Event::Notice {
+        kind: NoticeKind::WaitingOnYou,
+        title: "Agent".into(),
+        body: "Wants to run a command".into(),
+        session_id: Some("q-command".into()),
+        connector: None,
+        question_id: Some(question.clone()),
+    });
+    let notice = loop {
+        match changes
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("a change")
+        {
+            Change::Notice(n) => break n,
+            Change::State | Change::TerminalWanted(_) => continue,
+        }
+    };
+    assert_eq!(notice.question_id.as_ref(), Some(&question));
+    let shown = r.controller.snapshot().agents["q-command"].clone();
+    assert_eq!(shown.question.unwrap().id, question);
+}
+
+#[test]
 fn saving_settings_updates_local_state() {
     let r = rig(sample_data());
     start_and_load(&r);

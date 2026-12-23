@@ -192,6 +192,8 @@ pub struct FakeData {
     pub open_errors: HashMap<String, String>,
     /// How long `inbox.open` takes for an item; other calls are not held up.
     pub open_delays: HashMap<String, Duration>,
+    /// How late `inbox.list` is answered, with the list as it was when it was asked.
+    pub list_delay: Duration,
     /// False makes `sessions.workers` and `sessions.worker` answer method-not-found, like an older Core.
     pub workers_supported: bool,
     /// What `sessions.workers` answers for an agent. Made on the first question, so that asked again
@@ -199,6 +201,9 @@ pub struct FakeData {
     pub workers: BTreeMap<String, Workers>,
     /// False makes `sessions.answer` answer method-not-found, like an older Core.
     pub answers_supported: bool,
+    /// False makes `sessions.pin` and `projects.*` answer method-not-found, like an older Core.
+    pub projects_supported: bool,
+    pub project_colors: BTreeMap<String, ProjectColor>,
     /// Every answer taken: the agent, the question and what was answered.
     pub answers: Vec<(String, Option<String>, Value)>,
     /// What the next `sessions.answer` calls fail with.
@@ -261,6 +266,8 @@ impl Default for FakeData {
             tool_files_supported: true,
             workers_supported: true,
             answers_supported: true,
+            projects_supported: true,
+            project_colors: BTreeMap::new(),
             answers: vec![],
             answer_failure: None,
             failing_answers: vec![],
@@ -283,6 +290,7 @@ impl Default for FakeData {
             open_supported: true,
             open_errors: HashMap::new(),
             open_delays: HashMap::new(),
+            list_delay: Duration::ZERO,
             requests: vec![],
             failing_methods: vec![],
             failing_after_first: vec![],
@@ -587,6 +595,33 @@ fn serve_connection(
                         guard.requests.push((name.clone(), params.clone()));
                         handle(&mut guard, &name, &params)
                     };
+                    let reply = match outcome {
+                        Ok(value) => Response::ok(id, value),
+                        Err((code, message)) => Response::err(Some(id), code, message),
+                    };
+                    let _ = writeln!(late, "{}", serde_json::to_string(&reply).unwrap());
+                });
+                continue;
+            }
+        }
+        let late_list = {
+            let mut guard = data.lock().unwrap();
+            let delay = guard.list_delay;
+            (request.method == method::INBOX_LIST && !delay.is_zero()).then(|| {
+                guard
+                    .requests
+                    .push((request.method.clone(), request.params.clone()));
+                (
+                    delay,
+                    handle(&mut guard, &request.method, &request.params).0,
+                )
+            })
+        };
+        if let Some((delay, outcome)) = late_list {
+            if let Ok(mut late) = writer.try_clone() {
+                let id = request.id;
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
                     let reply = match outcome {
                         Ok(value) => Response::ok(id, value),
                         Err((code, message)) => Response::err(Some(id), code, message),
@@ -954,6 +989,18 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
     (outcome, events)
 }
 
+fn projects(data: &FakeData) -> Value {
+    let list: Vec<Project> = data
+        .project_colors
+        .iter()
+        .map(|(path, color)| Project {
+            path: path.clone(),
+            color: *color,
+        })
+        .collect();
+    json!(list)
+}
+
 fn session_mut<'a>(data: &'a mut FakeData, id: &str) -> Result<&'a mut Session, (i64, String)> {
     data.sessions
         .iter_mut()
@@ -1146,6 +1193,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 state: SessionState::Preparing,
                 waiting_reason: None,
                 pr_url: None,
+                pull_needs_you: false,
                 failure_reason: None,
                 conversation_id: None,
                 earlier_conversations: vec![],
@@ -1190,6 +1238,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             let id = str_param(params, "id")?.to_string();
             let s = session_mut(data, &id)?;
             s.state = SessionState::Review;
+            s.pinned = false;
             let s = s.clone();
             events.push(Event::SessionChanged(s.clone()));
             ok(json!({"session": s, "warnings": []}))
@@ -1215,6 +1264,31 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             s.waiting_reason = None;
             events.push(Event::SessionChanged(s.clone()));
             ok(json!({}))
+        }
+        SESSIONS_PIN if data.projects_supported => {
+            let id = str_param(params, "id")?.to_string();
+            let pinned = params.get("pinned").and_then(Value::as_bool);
+            let s = session_mut(data, &id)?;
+            s.pinned = pinned.ok_or((error_code::INVALID_PARAMS, "missing pinned".into()))?;
+            let s = s.clone();
+            events.push(Event::SessionChanged(s.clone()));
+            ok(json!(s))
+        }
+        PROJECTS_LIST if data.projects_supported => ok(projects(data)),
+        PROJECTS_SET_COLOR if data.projects_supported => {
+            let path = str_param(params, "path")?.to_string();
+            match params.get("color").filter(|c| !c.is_null()) {
+                Some(color) => {
+                    let color = serde_json::from_value(color.clone())
+                        .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+                    data.project_colors.insert(path, color);
+                }
+                None => {
+                    data.project_colors.remove(&path);
+                }
+            }
+            events.push(Event::ProjectsChanged {});
+            ok(projects(data))
         }
         SESSIONS_REMOVE if !data.remove_supported => {
             Err((error_code::METHOD_NOT_FOUND, "method not found".into()))

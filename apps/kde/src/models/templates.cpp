@@ -212,9 +212,10 @@ void TemplatesController::take(const QList<QJsonObject> &list)
 
 void TemplatesController::reload()
 {
-    const int asked = ++m_asked;
-    m_rpc(QStringLiteral("templates.list"), {}, [this, asked](const RpcResult &r) {
+    const int asked = ++m_asked, before = m_changes;
+    m_rpc(QStringLiteral("templates.list"), {}, [this, asked, before](const RpcResult &r) {
         if (asked != m_asked) return;
+        if (r.ok && before != m_changes) return reload(); // it may be the list from before that change
         if (!r.ok) {
             if (r.errorCode != error_code::MethodNotFound) return;
             m_supported = false;
@@ -233,6 +234,12 @@ void TemplatesController::reload()
 QVariantMap TemplatesController::get(const QString &key) const
 {
     if (m_drafts.contains(key)) return m_drafts.value(key).toVariantMap();
+    const int at = indexOf(key);
+    return at < 0 ? QVariantMap() : m_list[at].toVariantMap();
+}
+
+QVariantMap TemplatesController::stored(const QString &key) const
+{
     const int at = indexOf(key);
     return at < 0 ? QVariantMap() : m_list[at].toVariantMap();
 }
@@ -285,7 +292,10 @@ void TemplatesController::write(const QJsonObject &values, std::function<void(co
     m_problem.clear();
     m_rpc(QStringLiteral("templates.save"), {{"template", values}}, [this, done](const RpcResult &r) {
         if (!r.ok) m_problem = r.errorMessage;
-        else put(r.result.toObject());
+        else {
+            ++m_changes;
+            put(r.result.toObject());
+        }
         if (done) done(r.ok ? r.result.toObject() : QJsonObject());
         bump();
     });
@@ -339,6 +349,7 @@ void TemplatesController::remove(const QString &key)
             bump();
             return;
         }
+        ++m_changes;
         m_gone.append({gone, order});
         m_drafts.remove(key);
         const int at = indexOf(key);
@@ -372,6 +383,7 @@ void TemplatesController::sort(const QStringList &ids)
             bump();
             return reload();
         }
+        ++m_changes;
         QList<QJsonObject> list;
         for (const auto &value : r.result.toArray()) list << value.toObject();
         take(list);
@@ -467,7 +479,7 @@ void TemplatesController::fromSession(const QString &sessionId)
     });
 }
 
-QVariantMap TemplatesController::use(const QVariantMap &values, const QVariantMap &item, const QVariantMap &typed) const
+QVariantMap TemplatesController::use(const QVariantMap &values, const QVariantMap &item, const QVariantMap &typed, bool html) const
 {
     const QString prompt = values.value("first_prompt").toString(), pattern = values.value("branch_pattern").toString();
     QVariantMap filled = itemValues(item);
@@ -484,7 +496,7 @@ QVariantMap TemplatesController::use(const QVariantMap &values, const QVariantMa
             {"message", fillBlanks(prompt, filled)},
             {"branch", pattern.isEmpty() ? QString() : branchFrom(pattern, filled)},
             {"complete", complete},
-            {"html", htmlOf(blankParts(prompt, filled))}};
+            {"html", html ? htmlOf(blankParts(prompt, filled)) : QString()}};
 }
 
 QVariantMap TemplatesController::preview(const QString &text) const

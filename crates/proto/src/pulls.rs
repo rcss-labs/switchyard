@@ -112,6 +112,9 @@ pub struct PullRequest {
     /// By file and line.
     #[serde(default)]
     pub threads: Vec<ReviewThread>,
+    /// A reviewer asked for changes, with or without comments.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub changes_requested: bool,
     /// What the repository allows, the one to offer first.
     #[serde(default)]
     pub merge_methods: Vec<MergeMethod>,
@@ -194,6 +197,14 @@ pub struct PullsSend {
     /// Every failed check and every unresolved conversation.
     #[serde(default)]
     pub all: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PullsReady {
+    pub id: String,
+    /// `url` of the pull request the owner was shown; absent: whatever the agent follows.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

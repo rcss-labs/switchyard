@@ -43,16 +43,17 @@ public:
     };
     StartPlan(RpcFunction rpc, World world, TemplatesController *templates, QObject *parent = nullptr);
 
-    QVariantList lines() const;
-    QStringList blanks() const;
+    QVariantList lines() const { return view().lines; }
+    QStringList blanks() const { return view().blanks; }
     QString templateKey() const { return m_template; }
     bool needsRepo() const;
     /// A template for a folder that names none: the owner does, once for all lines.
     bool needsFolder() const;
     Q_INVOKABLE void setFolder(const QString &path);
-    int startCount() const { return int(open().size()); }
-    bool canStart() const;
-    bool done() const;
+    int startCount() const { return view().startCount; }
+    bool canStart() const { return view().canStart; }
+    bool done() const { return view().done; }
+    Q_INVOKABLE QString value(const QString &blank) const { return m_values.value(blank).toString(); }
 
     /// A new plan for these items; what was asked for another one no longer counts.
     Q_INVOKABLE void begin(const QStringList &items);
@@ -68,8 +69,8 @@ public:
     /// Starts every line that is not started yet, all at once.
     Q_INVOKABLE void start();
     Q_INVOKABLE void retry(const QString &item);
-    /// The sessions changed.
-    void refresh() { emit changed(); }
+    /// The sessions, the repositories, the settings or the templates changed; with the sheet closed there is nothing to do.
+    void refresh() { if (!m_lines.isEmpty()) touch(); }
 
 signals:
     void changed();
@@ -85,22 +86,33 @@ private:
         QStringList before; ///< the item's agents when it was sent
         QString agentName, sessionId, error;
     };
+    /// What the screen reads, worked out once per change: filling a template is work on every ticket's whole text.
+    struct View {
+        QVariantList lines;
+        QStringList blanks;
+        int startCount = 0;
+        bool canStart = false, done = false;
+    };
+    const View &view() const;
+    void touch() { m_view.reset(); emit changed(); }
     Line *line(const QString &id);
     const Line *line(const QString &id) const;
     QString repoOf(const Line &line) const;
     QString agentOf(const Line &line) const;
     QString hostOf(const Line &line) const;
-    QString branchOf(const Line &line) const;
+    /// `use` is what `useOf` gives for this line, when the caller has it already.
+    QString branchOf(const Line &line, const QVariantMap *use = nullptr) const;
     QVariantMap useOf(const Line &line) const;
     QString statusOf(const Line &line) const;
     QString errorOf(const Line &line) const;
     QStringList open() const;
-    bool ready(const Line &line) const;
+    bool ready(const Line &line, const QVariantMap *use = nullptr) const;
     void ask();
     void launch(const QStringList &ids);
     bool takeAppeared(Line &line);
     QVariantMap theTemplate() const;
 
+    mutable std::optional<View> m_view;
     RpcFunction m_rpc;
     World m_world;
     TemplatesController *m_templates;

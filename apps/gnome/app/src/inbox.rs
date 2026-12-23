@@ -16,6 +16,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use switchyard_proto::*;
 
+/// How long an item the app picked stays before it counts as read.
+const DWELL: std::time::Duration = std::time::Duration::from_millis(1_500);
+
 pub struct InboxView {
     pub root: gtk::Box,
     /// The list and the open item side by side; they stack in a narrow window.
@@ -30,6 +33,12 @@ pub struct InboxView {
     detail: ItemView,
     back: gtk::Button,
     selected: RefCell<Option<String>>,
+    /// The app picked the selected item, not the owner: it is read once it has stayed.
+    by_itself: Cell<bool>,
+    /// The wait for that, and the item it is for.
+    dwell: RefCell<Option<(String, gtk::glib::SourceId)>>,
+    /// The ids of the rows, for the neighbour of one that goes.
+    listed_ids: RefCell<Vec<String>>,
     /// The rows are being rebuilt: a selection now is not the owner's choice.
     rebuilding: Cell<bool>,
     empty: adw::StatusPage,
@@ -38,6 +47,10 @@ pub struct InboxView {
     /// What "Dismiss all" would dismiss: the listed items that are not dismissed yet.
     dismissable: RefCell<Vec<String>>,
     filter: RefCell<InboxFilter>,
+    /// The toggles that are undone when they hide an item that is asked for.
+    all_sources: gtk::ToggleButton,
+    unseen_only: gtk::CheckButton,
+    show_dismissed: gtk::CheckButton,
     refresh_errors: RefCell<Vec<String>>,
     /// What the list shows, and what the page shows: each is rebuilt only when it changes.
     last_signature: Cell<u64>,
@@ -163,10 +176,16 @@ impl InboxView {
             detail,
             back,
             selected: RefCell::new(None),
+            by_itself: Cell::new(false),
+            dwell: RefCell::new(None),
+            listed_ids: RefCell::default(),
             rebuilding: Cell::new(false),
             empty,
             refresh_button,
             dismiss_all,
+            all_sources: buttons[0].1.clone(),
+            unseen_only: unseen.clone(),
+            show_dismissed: dismissed.clone(),
             dismissable: RefCell::new(vec![]),
             filter: RefCell::new(saved_filter),
             refresh_errors: RefCell::new(vec![]),
@@ -227,6 +246,8 @@ impl InboxView {
                 return;
             }
             let id = row.widget_name().to_string();
+            // A click or an arrow key: read at once.
+            v.by_itself.set(false);
             v.split.set_show_content(true);
             if v.selected.borrow().as_deref() != Some(id.as_str()) {
                 *v.selected.borrow_mut() = Some(id);
@@ -237,7 +258,9 @@ impl InboxView {
         let weak = Rc::downgrade(&view);
         view.list.connect_row_activated(move |_, _| {
             if let Some(v) = weak.upgrade() {
+                v.by_itself.set(false);
                 v.split.set_show_content(true);
+                v.open_shown();
             }
         });
         // An item is read, and marked seen, only when it is on screen.
@@ -261,6 +284,7 @@ impl InboxView {
         view.root.connect_unmap(move |_| {
             if let Some(v) = weak.upgrade() {
                 *v.opened.borrow_mut() = None;
+                v.stop_waiting();
             }
         });
         let weak = Rc::downgrade(&view);
@@ -274,16 +298,41 @@ impl InboxView {
     }
 
     #[cfg(test)]
+    pub(crate) fn selected_id(&self) -> Option<String> {
+        self.selected.borrow().clone()
+    }
+
+    #[cfg(test)]
     pub(crate) fn page_adjustment(&self) -> gtk::Adjustment {
         self.detail.root.vadjustment()
     }
 
-    /// For screenshots: one item, its page scrolled down.
-    pub fn show_for_screen(self: &Rc<Self>, id: &str, scroll: f64) {
+    /// The owner asked for this item.
+    pub fn show_item(self: &Rc<Self>, id: &str) {
         *self.selected.borrow_mut() = Some(id.to_string());
+        self.by_itself.set(false);
         self.last_signature.set(0);
         self.split.set_show_content(true);
-        self.refresh(&self.ctx.controller.snapshot());
+        let state = self.ctx.controller.snapshot();
+        if let Some(item) = state.inbox.iter().find(|i| i.id == id) {
+            let filter = self.filter.borrow().clone();
+            // Each toggle draws again by itself.
+            if filter.source.is_some_and(|source| source != item.source) {
+                self.all_sources.set_active(true);
+            }
+            if filter.unseen_only && item.seen {
+                self.unseen_only.set_active(false);
+            }
+            if item.dismissed && !filter.show_dismissed {
+                self.show_dismissed.set_active(true);
+            }
+        }
+        self.refresh(&state);
+    }
+
+    /// For screenshots: one item, its page scrolled down.
+    pub fn show_for_screen(self: &Rc<Self>, id: &str, scroll: f64) {
+        self.show_item(id);
         let view = self.clone();
         gtk::glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
             view.detail.root.vadjustment().set_value(scroll);
@@ -324,7 +373,7 @@ impl InboxView {
         dialog.present(Some(&self.root));
     }
 
-    fn check_sources(self: &Rc<Self>) {
+    pub fn check_sources(self: &Rc<Self>) {
         self.refresh_button.set_sensitive(false);
         let view = self.clone();
         self.ctx
@@ -358,19 +407,29 @@ impl InboxView {
         };
         let jira_base = state.settings.as_ref().map(|s| &s.jira_base_url);
         let items = self.listed(state, &filter);
-        // The first unseen item is open as soon as the inbox is, and again when the open one leaves the list.
+        // The first unseen item is selected as soon as the inbox is there; when the selected one
+        // leaves the list, its neighbour is.
         let open = {
             let current = self.selected.borrow().clone();
-            current
-                .filter(|id| items.iter().any(|i| i.id == *id))
-                .or_else(|| {
-                    items
-                        .iter()
-                        .find(|i| !i.seen)
-                        .or(items.first())
-                        .map(|i| i.id.clone())
-                })
+            let there = |id: &String| items.iter().any(|i| &i.id == id);
+            current.clone().filter(there).or_else(|| {
+                let before = self.listed_ids.borrow();
+                let neighbour = current
+                    .and_then(|gone| before.iter().position(|id| *id == gone))
+                    .and_then(|at| {
+                        let below = before[at + 1..].iter().find(|id| there(id));
+                        below.or_else(|| before[..at].iter().rev().find(|id| there(id)))
+                    })
+                    .cloned();
+                let picked = neighbour.or_else(|| {
+                    let unseen = items.iter().find(|i| !i.seen);
+                    unseen.or(items.first()).map(|i| i.id.clone())
+                });
+                self.by_itself.set(picked.is_some());
+                picked
+            })
         };
+        *self.listed_ids.borrow_mut() = items.iter().map(|i| i.id.clone()).collect();
         let sig = signature(&(
             &problems,
             &items,
@@ -474,20 +533,52 @@ impl InboxView {
     }
 
     /// Reads the item on screen: when it came on screen, and when the list says that it changed.
+    /// One that the app picked is read, and so marked seen, only after it has stayed for a moment.
     fn open_shown(self: &Rc<Self>) {
         let hidden = self.split.is_collapsed() && !self.split.shows_content();
         if hidden || !self.root.is_mapped() {
             *self.opened.borrow_mut() = None;
+            self.stop_waiting();
             return;
         }
         let Some(id) = self.selected.borrow().clone() else {
+            self.stop_waiting();
             return;
         };
-        let state = self.ctx.controller.snapshot();
         let new = self.opened.borrow().as_deref() != Some(id.as_str());
+        if new && self.by_itself.get() {
+            let waiting = self
+                .dwell
+                .borrow()
+                .as_ref()
+                .is_some_and(|(of, _)| *of == id);
+            if !waiting {
+                self.stop_waiting();
+                let (weak, of) = (Rc::downgrade(self), id.clone());
+                let source = gtk::glib::timeout_add_local_once(DWELL, move || {
+                    let Some(view) = weak.upgrade() else { return };
+                    // Forgotten, not removed: it has run.
+                    view.dwell.borrow_mut().take();
+                    if view.selected.borrow().as_deref() == Some(of.as_str()) {
+                        view.by_itself.set(false);
+                        view.open_shown();
+                    }
+                });
+                *self.dwell.borrow_mut() = Some((id, source));
+            }
+            return;
+        }
+        self.stop_waiting();
+        let state = self.ctx.controller.snapshot();
         if (new || state.is_stale(&id)) && state.is_connected() {
             *self.opened.borrow_mut() = Some(id.clone());
             self.ctx.controller.open_item(&id);
+        }
+    }
+
+    fn stop_waiting(&self) {
+        if let Some((_, source)) = self.dwell.borrow_mut().take() {
+            source.remove();
         }
     }
 

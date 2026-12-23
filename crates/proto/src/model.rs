@@ -506,6 +506,10 @@ pub struct Session {
     pub pinned: bool,
     #[serde(default)]
     pub pr_url: Option<String>,
+    /// Its pull request has failed checks, comments or a request for changes, or is ready to
+    /// merge. Kept with the agent, so that an app can mark it without asking about every one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pull_needs_you: bool,
     /// Why the session is `failed`; absent otherwise.
     #[serde(default)]
     pub failure_reason: Option<String>,

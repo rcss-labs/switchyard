@@ -18,7 +18,7 @@ use app_core::terminalhost::{
 };
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use switchyard_proto::{method, Session, TerminalStatus};
 use vte::prelude::*;
@@ -53,6 +53,9 @@ pub struct Terminals {
     on_pane_changed: RefCell<Option<PaneChanged>>,
     /// Told when the owner presses a key in an agent's terminal that would answer a dialog there.
     on_owner_key: RefCell<Option<OwnerKey>>,
+    /// Told when an agent can be typed into, or no longer; and which can.
+    on_typable_changed: RefCell<Option<Rc<dyn Fn()>>>,
+    typable_now: RefCell<HashSet<String>>,
     pages: RefCell<HashMap<String, Rc<TermPage>>>,
     ctx: Rc<Ctx>,
     /// Which agents have a terminal here, and whether their `yard run` is going (direct terminal).
@@ -255,6 +258,8 @@ impl Terminals {
             root,
             on_pane_changed: RefCell::new(None),
             on_owner_key: RefCell::new(None),
+            on_typable_changed: RefCell::new(None),
+            typable_now: RefCell::default(),
             pages: RefCell::new(HashMap::new()),
             ctx,
             host: RefCell::new(TerminalHost::default()),
@@ -411,6 +416,22 @@ impl Terminals {
 
     pub fn set_on_owner_key(&self, f: impl Fn(&str) + 'static) {
         *self.on_owner_key.borrow_mut() = Some(Rc::new(f));
+    }
+
+    pub fn set_on_typable_changed(&self, f: impl Fn() + 'static) {
+        *self.on_typable_changed.borrow_mut() = Some(Rc::new(f));
+    }
+
+    fn note_typable(&self, id: &str) {
+        let changed = if self.typable(id).is_some() {
+            self.typable_now.borrow_mut().insert(id.to_string())
+        } else {
+            self.typable_now.borrow_mut().remove(id)
+        };
+        let told = self.on_typable_changed.borrow().clone();
+        if let Some(told) = told.filter(|_| changed) {
+            told();
+        }
     }
 
     /// The terminal of `id`, while its program runs: only then can something be typed into it.
@@ -584,13 +605,23 @@ impl Terminals {
 
     /// Shows what the page should show now, from Core's record of the agent and what is held here.
     fn update_page(self: &Rc<Self>, id: &str) {
+        // A card waits for the program to run here, and Core says nothing when it starts.
+        self.note_typable(id);
         let Some(page) = self.pages.borrow().get(id).cloned() else {
             return;
         };
         let Some(session) = self.ctx.controller.snapshot().agents.get(id).cloned() else {
             return;
         };
-        let focus = !self.covered.get() && self.root.visible_child_name().as_deref() == Some(id);
+        // Something that happens by itself takes the keyboard from nothing else: words being typed
+        // elsewhere, in the jump field say, must not end up in the agent.
+        let free = self
+            .root
+            .root()
+            .and_then(|window| window.focus())
+            .is_none_or(|f| f == page.stack || f.is_ancestor(&page.outer));
+        let visible = self.root.visible_child_name().as_deref() == Some(id);
+        let focus = !self.covered.get() && visible && free;
         self.show_direct(&session, &page, focus);
     }
 

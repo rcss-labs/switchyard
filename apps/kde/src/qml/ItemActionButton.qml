@@ -10,11 +10,14 @@ QQC2.Button {
     required property var item
     readonly property bool busy: app.itemActions.revision >= 0 && app.itemActions.busy(item.id) !== ""
 
+    /// The item the open menu is for, whatever is shown by the time of the click in it.
+    property string targetId: ""
     objectName: "itemAction_" + doing.id
     enabled: !busy && doing.blocked === ""
     text: doing.id === "status" && item.status ? app.plainText(item.status) : app.plainText(doing.label)
     icon.name: doing.input === "choice" || doing.input === "person" ? "arrow-down" : ""
     onClicked: {
+        targetId = item.id
         if (doing.input === "choice") choices.popup(button, 0, button.height)
         else if (doing.input === "person") people.open()
         else {
@@ -37,7 +40,7 @@ QQC2.Button {
                 onTriggered: {
                     checked = Qt.binding(() => modelData.label === button.item.status)
                     if (modelData.url) app.openWebLink(modelData.url)
-                    else app.itemActions.act(button.item.id, button.doing.id, modelData.value)
+                    else app.itemActions.act(button.targetId, button.doing.id, modelData.value)
                 }
             }
         }
@@ -49,10 +52,10 @@ QQC2.Button {
         width: Kirigami.Units.gridUnit * 16
         padding: Kirigami.Units.smallSpacing
         focus: true
-        onOpened: { search.text = ""; app.itemActions.searchPeople(button.item.id, ""); search.forceActiveFocus() }
+        onOpened: { search.text = ""; app.itemActions.searchPeople(button.targetId, ""); search.forceActiveFocus() }
         function choose(value) {
             close()
-            app.itemActions.act(button.item.id, button.doing.id, value)
+            app.itemActions.act(button.targetId, button.doing.id, value)
         }
         ColumnLayout {
             width: parent.width
@@ -73,8 +76,8 @@ QQC2.Button {
                 Layout.fillWidth: true
                 placeholderText: "Search by name"
                 // What was found for the text before goes at once, and an answer for it is not taken any more.
-                onTextChanged: { app.itemActions.searchPeople(button.item.id, ""); wait.restart() }
-                Timer { id: wait; interval: 250; onTriggered: app.itemActions.searchPeople(button.item.id, search.text) }
+                onTextChanged: { app.itemActions.searchPeople(button.targetId, ""); wait.restart() }
+                Timer { id: wait; interval: 250; onTriggered: app.itemActions.searchPeople(button.targetId, search.text) }
             }
             QQC2.Label {
                 objectName: "personError"

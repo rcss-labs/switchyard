@@ -120,6 +120,7 @@ impl Engine {
             state: SessionState::Preparing,
             waiting_reason: None,
             pr_url: None,
+            pull_needs_you: false,
             failure_reason: None,
             agent_started: resume.is_some(),
             conversation_id: resume.or((agent == AgentKind::Claude).then(|| id.clone())),

@@ -158,7 +158,9 @@ extension CoreClient {
         return try await call("pulls.send", params: idParams(id, p))
     }
     // Core holds these up to 60 s for GitHub.
-    public func readyPull(_ id: String) async throws -> PullView { try await call("pulls.ready", params: idParams(id), timeout: .seconds(75)) }
+    public func readyPull(_ id: String, url: String? = nil) async throws -> PullView {
+        try await call("pulls.ready", params: idParams(id, url.map { ["url": .string($0)] } ?? [:]), timeout: .seconds(75))
+    }
     public func mergePull(_ id: String, method: MergeMethod, headSha: String) async throws -> PullView {
         try await call("pulls.merge", params: idParams(id, ["method": .string(method.rawValue), "head_sha": .string(headSha)]), timeout: .seconds(75))
     }

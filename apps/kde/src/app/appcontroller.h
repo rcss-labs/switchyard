@@ -25,6 +25,8 @@
 #include "models/itemactions.h"
 #include "models/templates.h"
 #include "models/startplan.h"
+#include "models/pulls.h"
+#include "models/search.h"
 
 class AppController : public QObject {
     Q_OBJECT
@@ -47,6 +49,8 @@ class AppController : public QObject {
     Q_PROPERTY(sy::ItemActions *itemActions READ itemActions CONSTANT)
     Q_PROPERTY(sy::TemplatesController *templates READ templates CONSTANT)
     Q_PROPERTY(sy::StartPlan *startPlan READ startPlan CONSTANT)
+    Q_PROPERTY(sy::PullsController *pulls READ pulls CONSTANT)
+    Q_PROPERTY(sy::SearchController *search READ search CONSTANT)
     Q_PROPERTY(int inboxUnseen READ inboxUnseen NOTIFY countsChanged)
     Q_PROPERTY(int agentCount READ agentCount NOTIFY countsChanged)
     Q_PROPERTY(QString selectedAgentId READ selectedAgentId NOTIFY selectedAgentChanged)
@@ -235,6 +239,8 @@ public:
     sy::ItemActions *itemActions() { return &m_itemActions; }
     sy::TemplatesController *templates() { return &m_templates; }
     sy::StartPlan *startPlan() { return &m_startPlan; }
+    sy::PullsController *pulls() { return &m_pulls; }
+    sy::SearchController *search() { return &m_search; }
     int inboxUnseen() const { return m_inbox.unseenCount(); }
     int agentCount() const { return m_agents.rowCount(); }
     QString selectedAgentId() const { return m_selected; }
@@ -405,6 +411,8 @@ private:
     sy::ItemActions m_itemActions;
     sy::TemplatesController m_templates;
     sy::StartPlan m_startPlan;
+    sy::PullsController m_pulls;
+    sy::SearchController m_search;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
     QString m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     std::function<void()> m_quitProceed, m_quitCancelled;

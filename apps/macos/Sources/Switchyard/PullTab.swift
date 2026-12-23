@@ -131,6 +131,8 @@ struct PullTab: View {
         case .closed: return ItemChip("Closed", .neutral)
         case .draft: return ItemChip("Draft", .neutral)
         case .open, .unknown:
+            // Said before what GitHub says of merging: it is what the owner has to do.
+            if pull.changesRequested == true { return ItemChip("Changes requested", .attention) }
             return pull.mergeState.map { state in
                 switch state {
                 case .ready: ItemChip("Ready to merge", .good)
@@ -297,7 +299,7 @@ struct PullTab: View {
                     .buttonStyle(SignalButtonStyle(compact: true)).disabled(busy)
                 }
                 switch pull.state {
-                case .draft: Button("Ready for review") { Task { await store.readyPull(session.id) } }.disabled(busy)
+                case .draft: Button("Ready for review") { Task { await store.readyPull(session.id, url: pull.url) } }.disabled(busy)
                 case .open:
                     if let method {
                         if (pull.mergeMethods?.count ?? 0) > 1 {

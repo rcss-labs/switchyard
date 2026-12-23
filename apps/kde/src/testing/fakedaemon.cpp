@@ -297,6 +297,7 @@ FakeReply FakeDaemon::withSession(const QJsonObject &params, const std::function
 void FakeDaemon::install()
 {
     auto &s = m_server;
+    installFollow();
     s.setHandler("system.ping", [this](const QJsonObject &) {
         QJsonObject out{{"version", "0.1.0-fake"}};
         if (!capabilities.isEmpty()) out.insert("capabilities", QJsonArray::fromStringList(capabilities));

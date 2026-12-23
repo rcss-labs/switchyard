@@ -6,6 +6,7 @@ use common::{private_tempdir, Client};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_core::app::{self, CoreHandle};
@@ -62,6 +63,18 @@ struct World {
     limited: bool,
     /// The pull request whose answers take this long.
     slow: Option<(u64, u64)>,
+    /// What one review says.
+    review: &'static str,
+    /// Holds one answer until the test lets it go.
+    hold: Option<Arc<Hold>>,
+}
+
+/// The first request whose address ends like this says that it arrived, and waits to be released.
+struct Hold {
+    at: &'static str,
+    taken: AtomicBool,
+    arrived: tokio::sync::mpsc::UnboundedSender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
 }
 
 impl Default for World {
@@ -74,6 +87,8 @@ impl Default for World {
             mergeable: "blocked",
             limited: false,
             slow: None,
+            review: "",
+            hold: None,
         }
     }
 }
@@ -84,6 +99,12 @@ fn github(world: &World, r: &HttpRequest) -> HttpResponse {
             .with_header("retry-after", "600");
     }
     let url = r.url.as_str();
+    if let Some(hold) = &world.hold {
+        if url.contains(hold.at) && !hold.taken.swap(true, Ordering::SeqCst) {
+            hold.arrived.send(()).unwrap();
+            hold.release.lock().unwrap().recv().unwrap();
+        }
+    }
     if let Some((number, millis)) = world.slow {
         if url.ends_with(&format!("/pulls/{number}")) {
             std::thread::sleep(Duration::from_millis(millis));
@@ -97,15 +118,23 @@ fn github(world: &World, r: &HttpRequest) -> HttpResponse {
         if query.starts_with("mutation") {
             json!({"data": {}})
         } else {
+            let reviews: Vec<Value> = match world.review {
+                "" => Vec::new(),
+                state => vec![json!({"id": "R1", "state": state, "author": {"login": "dana"}})],
+            };
+            let threads = match world.review {
+                "" => json!([{"id": "T1", "isResolved": false,
+                    "isOutdated": false, "path": "src/export.rs", "line": 12,
+                    "comments": {"nodes": [{"author": {"login": "dana"},
+                        "body": "Empty rows break this\u{1b}[201~", "createdAt": null,
+                        "url": null}]}}]),
+                _ => json!([]),
+            };
             json!({"data": {"viewer": {"login": "me"}, "repository": {
                 "mergeCommitAllowed": false, "squashMergeAllowed": true, "rebaseMergeAllowed": false,
                 "viewerDefaultMergeMethod": "SQUASH",
-                "pullRequest": {"reviewDecision": null, "reviews": {"nodes": []},
-                    "reviewThreads": {"nodes": [{"id": "T1", "isResolved": false,
-                        "isOutdated": false, "path": "src/export.rs", "line": 12,
-                        "comments": {"nodes": [{"author": {"login": "dana"},
-                            "body": "Empty rows break this\u{1b}[201~", "createdAt": null,
-                            "url": null}]}}]}}}}})
+                "pullRequest": {"reviewDecision": null, "reviews": {"nodes": reviews},
+                    "reviewThreads": {"nodes": threads}}}}})
         }
     } else if url.contains("/check-runs") {
         json!({"check_runs": [{"id": 12, "name": "test", "status": "completed",
@@ -319,6 +348,18 @@ fn git(dir: &Path, args: &[&str]) {
     assert!(out.status.success(), "git {args:?}: {out:?}");
 }
 
+/// A repository of the agent with its branch `csv` pushed to GitHub.
+fn pushed_branch(rig: &Rig) -> String {
+    let repo = rig.dir.join("pushed");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "--initial-branch=csv"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    let origin = "https://github.com/acme/tool.git";
+    git(&repo, &["remote", "add", "origin", origin]);
+    git(&repo, &["update-ref", "refs/remotes/origin/csv", "HEAD"]);
+    repo.display().to_string()
+}
+
 #[tokio::test]
 async fn the_pull_request_of_the_pushed_branch_is_found_by_itself() {
     let mut rig = rig().await;
@@ -407,7 +448,18 @@ async fn a_merge_and_ready_for_review_are_sent_exactly_once() {
     assert_eq!(sent[0]["variables"]["sha"], "aaa111");
 
     rig.change(|w| w.draft = true);
-    rig.ok("pulls.ready", json!({"id": "s1"})).await;
+    // The agent follows another pull request than the one that was shown.
+    let shown = "https://github.com/acme/tool/pull/8";
+    let refused = rig
+        .call("pulls.ready", json!({"id": "s1", "url": shown}))
+        .await;
+    assert_eq!(refused["error"]["code"], -32005, "{refused}");
+    assert_eq!(
+        refused["error"]["message"],
+        "the pull request is another now; look at it again"
+    );
+    assert_eq!(rig.mutations().len(), 1);
+    rig.ok("pulls.ready", json!({"id": "s1", "url": URL})).await;
     assert_eq!(rig.code("pulls.ready", json!({"id": "s1"})).await, -32005);
     assert_eq!(rig.mutations().len(), 2);
 }
@@ -562,4 +614,156 @@ async fn a_removed_agent_leaves_nothing_behind() {
     assert_eq!(removed["removed"], json!(["gone-agent"]), "{removed}");
     let kept = std::fs::read_to_string(&file).unwrap();
     assert!(!kept.contains("gone-agent"), "{kept}");
+}
+
+impl Rig {
+    /// Makes the next request for `at` wait. Gives what says that it arrived, and what lets it go.
+    fn hold(
+        &self,
+        at: &'static str,
+    ) -> (
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (arrived, seen) = tokio::sync::mpsc::unbounded_channel();
+        let (release, held) = std::sync::mpsc::channel();
+        self.change(|w| {
+            w.hold = Some(Arc::new(Hold {
+                at,
+                taken: AtomicBool::new(false),
+                arrived,
+                release: Mutex::new(held),
+            }))
+        });
+        (seen, release)
+    }
+
+    async fn connect(&self) -> Client {
+        Client::connect(&self.cfg.socket_path).await
+    }
+
+    fn stored(&self, id: &str) -> Value {
+        let store = Store::open(self.cfg.db_path()).unwrap();
+        serde_json::to_value(store.get_session(id).unwrap()).unwrap()
+    }
+
+    fn mark(&self, id: &str) -> Value {
+        let text = std::fs::read_to_string(self.cfg.data_dir.join("pulls.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()[id].clone()
+    }
+}
+
+/// Answers of Core that have nothing to do with the held request: by the time they are all here,
+/// a request sent before them that waits for nothing has been answered too.
+async fn round_trips(rig: &mut Rig) {
+    for _ in 0..20 {
+        rig.ok("sessions.list", json!({})).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_on_its_way_does_not_undo_stop_following() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    let (mut arrived, release) = rig.hold("/pulls/7");
+    let mut reader = rig.connect().await;
+    reader
+        .send(1, "pulls.get", json!({"id": "s1", "refresh": true}))
+        .await;
+    arrived.recv().await.unwrap();
+    let mut stopper = rig.connect().await;
+    stopper.send(1, "pulls.set_url", json!({"id": "s1"})).await;
+    round_trips(&mut rig).await;
+    release.send(()).unwrap();
+    stopper.recv().await.unwrap();
+    reader.recv().await.unwrap();
+
+    let view = rig.ok("pulls.get", json!({"id": "s1"})).await;
+    assert!(view.get("pull").is_none(), "{view}");
+    assert_eq!(rig.mark("s1")["forgotten"], true);
+    assert_eq!(rig.stored("s1")["pr_url"], Value::Null);
+    assert!(rig.stored("s1").get("pull_needs_you").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_search_of_the_branch_on_its_way_does_not_undo_stop_following() {
+    let mut rig = rig().await;
+    let repo = pushed_branch(&rig);
+    rig.agent(
+        "s1",
+        json!({"workspace_kind": "worktree", "path": repo, "repo_path": repo,
+               "branch": "csv", "base_branch": "main", "state": "review"}),
+    );
+    let (mut arrived, release) = rig.hold("/pulls?head=");
+    let mut reader = rig.connect().await;
+    reader
+        .send(1, "pulls.get", json!({"id": "s1", "refresh": true}))
+        .await;
+    arrived.recv().await.unwrap();
+    let mut stopper = rig.connect().await;
+    stopper.send(1, "pulls.set_url", json!({"id": "s1"})).await;
+    round_trips(&mut rig).await;
+    release.send(()).unwrap();
+    stopper.recv().await.unwrap();
+    reader.recv().await.unwrap();
+
+    assert_eq!(rig.stored("s1")["pr_url"], Value::Null);
+    assert_eq!(rig.mark("s1")["forgotten"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_of_another_address_than_the_agent_has_by_then_is_dropped() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    let (mut arrived, release) = rig.hold("/pulls/7");
+    let mut reader = rig.connect().await;
+    reader
+        .send(1, "pulls.get", json!({"id": "s1", "refresh": true}))
+        .await;
+    arrived.recv().await.unwrap();
+    // The address changes underneath, as "Finish" with a draft pull request changes it.
+    rig.agent("s1", json!({"pr_url": null}));
+    release.send(()).unwrap();
+    let answer = reader.recv().await.unwrap();
+    assert!(answer["result"].get("pull").is_none(), "{answer}");
+    assert_eq!(rig.told().await, Vec::<String>::new());
+    assert!(rig.stored("s1").get("pull_needs_you").is_none());
+}
+
+#[tokio::test]
+async fn the_agent_says_when_its_pull_request_needs_the_owner() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    // A failed check.
+    rig.get("s1").await;
+    assert_eq!(rig.stored("s1")["pull_needs_you"], true);
+    let listed = rig.ok("sessions.get", json!({"id": "s1"})).await;
+    assert_eq!(listed["pull_needs_you"], true, "{listed}");
+    rig.ok("pulls.set_url", json!({"id": "s1"})).await;
+    assert!(rig.stored("s1").get("pull_needs_you").is_none());
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    rig.change(|w| w.state = "merged");
+    rig.get("s1").await;
+    assert!(rig.stored("s1").get("pull_needs_you").is_none());
+}
+
+#[tokio::test]
+async fn changes_asked_for_without_a_comment_need_the_owner_too() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    rig.change(|w| w.check = "success");
+    let view = rig.get("s1").await;
+    // Only the comment of the stand-in is left to answer.
+    assert!(view["pull"].get("changes_requested").is_none(), "{view}");
+    rig.change(|w| {
+        w.review = "CHANGES_REQUESTED";
+        w.sha = "bbb222";
+    });
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    let view = rig.get("s1").await;
+    assert_eq!(view["pull"]["changes_requested"], true, "{view}");
+    assert_eq!(view["pull"]["threads"], json!([]), "{view}");
+    assert_eq!(rig.stored("s1")["pull_needs_you"], true);
 }

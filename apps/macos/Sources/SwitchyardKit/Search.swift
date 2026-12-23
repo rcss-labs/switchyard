@@ -208,11 +208,13 @@ extension AppStore {
         search.setContinuing(true)
         defer { search.setContinuing(false) }
         search.problem = nil
+        let from = route, shown = search.opened
         do {
             let session = try await client.continueConversation(key, folder: folder)
             take(session)
             search.taken(key, by: session.id)
-            open(agent: session.id)
+            if route == from, search.opened == shown { open(agent: session.id) }
+            else { showToast("\(title(for: session)) was continued.", isError: false) }
         } catch {
             search.problem = sentence(error)
             // An agent may have it by now: the screen then offers to open it.
@@ -246,7 +248,8 @@ extension SearchModel {
         if conversation?.key == key { conversation?.sessionId = session }
     }
     func take(_ new: SearchStatus) {
-        if new.conversations == 0 { awaitingFill = true }
+        // Empty, or being filled when it was first heard of: the list that is shown then lacks some.
+        if new.conversations == 0 || (status == nil && new.indexing) { awaitingFill = true }
         status = new
         if let projects = new.projects { self.projects = projects }
     }

@@ -60,6 +60,8 @@ SyDialog {
                     objectName: "startBlank_" + blank.modelData
                     Layout.fillWidth: true
                     Accessible.name: blank.modelData
+                    // A field made again shows what will be sent.
+                    Component.onCompleted: text = sheet.plan.value(blank.modelData)
                     onTextChanged: sheet.plan.setValue(blank.modelData, text)
                 }
             }
@@ -137,6 +139,7 @@ SyDialog {
                             editable: true
                             model: app.repos.map(r => r.path)
                             Accessible.name: "Repository"
+                            onModelChanged: card.fill()
                             onActivated: sheet.plan.setRepo(card.line.id, currentText)
                             Connections { target: repo.contentItem; function onTextEdited() { sheet.plan.setRepo(card.line.id, repo.editText) } }
                         }

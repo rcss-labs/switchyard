@@ -97,6 +97,8 @@ struct Inner {
     answer_timeout: Mutex<Duration>,
     /// Numbers the questions about connectors: an older answer does not win over a newer one.
     connectors_asked: AtomicU64,
+    /// Numbers the `inbox.list` calls.
+    lists_asked: AtomicU64,
 }
 
 type Done = Box<dyn FnOnce(RpcResult<()>) + Send>;
@@ -148,6 +150,7 @@ impl Controller {
                 connect_timeout: Mutex::new(Duration::from_secs(90)),
                 answer_timeout: Mutex::new(Duration::from_secs(30)),
                 connectors_asked: AtomicU64::new(0),
+                lists_asked: AtomicU64::new(0),
             }
         });
         Controller { inner }
@@ -293,6 +296,7 @@ impl Controller {
                 self.load_all();
                 self.probe_answer_support();
                 self.probe_connect_support();
+                self.load_projects();
             }
             ClientEvent::Disconnected { error } => {
                 self.update(|s| {
@@ -308,6 +312,7 @@ impl Controller {
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 let reload_extensions = matches!(event, Event::ExtensionsChanged {});
                 let reload_connectors = matches!(event, Event::ConnectorsChanged {});
+                let reload_projects = matches!(event, Event::ProjectsChanged {});
                 let was_replaced = self.snapshot().being_replaced();
                 let notice = self.inner.state.lock().unwrap().apply_event(event);
                 self.emit(Change::State);
@@ -316,10 +321,13 @@ impl Controller {
                     self.register_terminals();
                 }
                 if let Some(notice) = notice {
-                    self.emit(Change::Notice(notice));
+                    self.pass_on(notice);
                 }
                 if reload_inbox {
                     self.load_inbox();
+                }
+                if reload_projects {
+                    self.load_projects();
                 }
                 if reload_extensions {
                     self.load_extensions();
@@ -642,6 +650,7 @@ impl Controller {
                 reading.changes.clear();
             }
             item.seen = true;
+            s.inbox_edits += 1;
             reading.asked += 1;
             reading.opening = supported;
             asked = supported.then_some(reading.asked);
@@ -727,11 +736,51 @@ impl Controller {
     }
 
     pub fn load_inbox(&self) {
-        self.load(
+        let number = self.inner.lists_asked.fetch_add(1, Ordering::SeqCst) + 1;
+        let edits = self.snapshot().inbox_edits;
+        let this = self.clone();
+        self.inner.client.call_typed(
             method::INBOX_LIST,
             json!({"include_dismissed": true}),
-            Area::Inbox,
-            |s, v: Vec<SourceItem>| s.set_inbox(v),
+            move |result: RpcResult<Vec<SourceItem>>| {
+                let mut again = false;
+                this.update(|s| {
+                    // An older answer than one already taken says nothing.
+                    if number < s.inbox_list {
+                        return;
+                    }
+                    match result {
+                        // Something was dismissed or opened meanwhile: this list may not know.
+                        Ok(_) if s.inbox_edits != edits => again = true,
+                        Ok(list) => {
+                            s.inbox_list = number;
+                            s.load_errors.remove(&Area::Inbox);
+                            s.set_inbox(list);
+                        }
+                        Err(RpcError::Disconnected) => {}
+                        Err(e) => {
+                            s.load_errors.insert(Area::Inbox, e.user_message());
+                        }
+                    }
+                });
+                if again {
+                    this.load_inbox();
+                }
+            },
+        );
+    }
+
+    /// The colours of the projects. An older Core knows neither them nor pins.
+    pub fn load_projects(&self) {
+        let this = self.clone();
+        self.inner.client.call_typed(
+            method::PROJECTS_LIST,
+            json!({}),
+            move |result: RpcResult<Vec<Project>>| match result {
+                Ok(list) => this.update(|s| s.take_projects(list)),
+                Err(e) if e.is_method_not_found() => this.update(|s| s.projects_supported = false),
+                Err(_) => {}
+            },
         );
     }
 
@@ -1153,6 +1202,33 @@ impl Controller {
         );
     }
 
+    /// A notice may come before the change of the session it is about. Its answers are offered
+    /// for the question it names, so the session is asked for first.
+    fn pass_on(&self, notice: Notice) {
+        let stale = notice.kind == NoticeKind::WaitingOnYou
+            && notice.session_id.as_ref().is_some_and(|id| {
+                self.snapshot().agents.get(id).is_none_or(|s| {
+                    s.state != SessionState::WaitingOnMe
+                        || notice.question_id.as_ref().is_some_and(|wanted| {
+                            s.question.as_ref().is_none_or(|q| &q.id != wanted)
+                        })
+                })
+            });
+        let Some(id) = notice.session_id.clone().filter(|_| stale) else {
+            return self.emit(Change::Notice(notice));
+        };
+        let this = self.clone();
+        self.request::<Session>(method::SESSIONS_GET, json!({"id": id}), move |result| {
+            if let Ok(session) = result {
+                this.update(|s| {
+                    s.agents.insert(session.id.clone(), session);
+                });
+                this.emit(Change::State);
+            }
+            this.emit(Change::Notice(notice));
+        });
+    }
+
     // ----- calls -----
 
     /// A call to Core. On success the local state is updated before `done` runs.
@@ -1194,9 +1270,15 @@ impl Controller {
         use method::*;
         let decode = |v: &Value| v.clone();
         self.update(|s| match method_name {
-            SESSIONS_RETRY | SESSIONS_GRADUATE | SESSIONS_LINK_SOURCE | SESSIONS_CREATE => {
+            SESSIONS_RETRY | SESSIONS_GRADUATE | SESSIONS_LINK_SOURCE | SESSIONS_CREATE
+            | SESSIONS_PIN => {
                 if let Ok(session) = serde_json::from_value::<Session>(decode(value)) {
                     s.agents.insert(session.id.clone(), session);
+                }
+            }
+            PROJECTS_SET_COLOR => {
+                if let Ok(list) = serde_json::from_value::<Vec<Project>>(decode(value)) {
+                    s.take_projects(list);
                 }
             }
             SESSIONS_FINISH => {
@@ -1219,6 +1301,7 @@ impl Controller {
                 }
             }
             INBOX_MARK_SEEN | INBOX_DISMISS => {
+                s.inbox_edits += 1;
                 if let Ok(item) = serde_json::from_value::<SourceItem>(decode(value)) {
                     if let Some(slot) = s.inbox.iter_mut().find(|i| i.id == item.id) {
                         *slot = item;

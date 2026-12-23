@@ -110,7 +110,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `pulls.set_url` | `{id, url?}` (null or empty: forget) | `PullView`; -32602 if not the address of a GitHub pull request |
 | `pulls.log` | `{id, check_id}` | `CheckLog`; -32001 for an unknown check, -32602 for one without a log, -32011 if the token may not read it |
 | `pulls.send` | `{id, checks?: string[], threads?: string[], all?: bool}` | `PullSend`; -32005 while the agent asks something |
-| `pulls.ready` | `{id}` | `PullView`; -32005 if it is not a draft or the request is already on its way |
+| `pulls.ready` | `{id, url?}` (`url`: of the pull request that was shown) | `PullView`; -32005 if the pull request is another now than `url`, it is not a draft, or the request is already on its way |
 | `pulls.merge` | `{id, method, head_sha}` | `PullView`; -32005 if the commit is another now, it cannot be merged, or the request was already sent |
 | `search.query` | `{words, project?, agent?, host?, since?, until?, in_output?, offset?, limit?}` | `SearchResults` (see "Search old work") |
 | `search.conversation` | `{key, words?, in_output?, around?, from?, count?}` | `ConversationView`; -32001 for an unknown key |
@@ -253,8 +253,8 @@ A Core with `pulls` in its `capabilities` follows the pull request of each agent
 ```
 PullView    {session_id, pull?: PullRequest, problem?}
 PullRequest {url, repo, number, title, state, branch, base_branch, head_sha, from_fork,
-             merge_state?, checks: PullCheck[], threads: ReviewThread[], merge_methods,
-             fetched_at, notes?}
+             merge_state?, checks: PullCheck[], threads: ReviewThread[], changes_requested?,
+             merge_methods, fetched_at, notes?}
 PullCheck   {id, name, state, duration_seconds?, url?, text?, has_log}
 ReviewThread {id, path, line?, outdated, url?, comments: {author, body, at?}[]}
 CheckLog    {check_id, step?, text, truncated}
@@ -264,6 +264,8 @@ PullSend    {text, type: Step[], continued}
 - `state`: `draft`, `open`, `merged`, `closed`. `merge_state` (open only): `ready`, `conflicts`, `behind`, `review_missing`, `blocked`, `checking`.
 - A check's `state`: `failed`, `running`, `queued`, `passed`, `skipped`. Checks come in that order. `text` is markdown.
 - `threads` holds only conversations that are not resolved, by file and line.
+- `changes_requested` (left out when false): a reviewer asked for changes, with or without comments.
+- `Session.pull_needs_you` (left out when false): the pull request is open or a draft and has failed checks, unresolved comments or a request for changes, or is ready to merge. Core keeps it with the agent and sends `session_changed`, so an app marks the agent's pull request without calling `pulls.get` (which would count as an open panel), also after a restart.
 - `merge_methods` (`merge`, `squash`, `rebase`) is what the repository allows; offer the first.
 - While a panel is open, call `pulls.get` every 30 s: that keeps Core asking GitHub every 30 s, as it also does while checks run. Otherwise it asks every 5 minutes, and stops when the pull request is merged or closed. `refresh: true` asks now. `pull_request_changed` follows every change.
 - While GitHub limits requests nothing is asked of it; `problem` says for how long. Up to 1000 checks and 1000 review conversations are read; `notes` says what is left out.
@@ -271,7 +273,7 @@ PullSend    {text, type: Step[], continued}
 - There is no `pull_request_merged` notice for a merge made with `pulls.merge`.
 - `pulls.log` gives the lines around the error of the failed step, at most 200.
 - `pulls.send` writes the message for the agent: what failed, file, line, the part of the log. Type `type` into the agent's terminal as for `sessions.answer`. An agent that had ended is continued with the message instead: `type` is then empty and `continued` true.
-- `pulls.ready` and `pulls.merge` are sent to GitHub once. When no answer arrives, `problem` says so; look at the pull request before trying again. Confirm a merge with what is merged into what (`branch`, `base_branch`, `repo`), and send back the `head_sha` shown. After `merged`, offer "Finish agent".
+- `pulls.ready` and `pulls.merge` are sent to GitHub once. When no answer arrives, `problem` says so; look at the pull request before trying again. Confirm a merge with what is merged into what (`branch`, `base_branch`, `repo`), and send back the `head_sha` shown; send the `url` shown with `pulls.ready`. After `merged`, offer "Finish agent".
 
 ## Search old work
 

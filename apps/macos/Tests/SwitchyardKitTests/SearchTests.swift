@@ -92,6 +92,19 @@ import FakeCoreKit
         }
     }
 
+    @Test func aLateAnswerOfContinueDoesNotTakeTheOwnerAway() async throws {
+        try await setup { server, store in
+            store.route = .search
+            server.delays["search.continue"] = .milliseconds(200)
+            let continuing = Task { await store.continueConversation("claude:cc3") }
+            try await Task.sleep(for: .milliseconds(60))
+            store.open(agent: "s1")
+            await continuing.value
+            #expect(store.route == .agent("s1") && store.session("found-claude:cc3") != nil)
+            #expect(store.toast?.message.hasSuffix("was continued.") == true)
+        }
+    }
+
     @Test func itIsInCmdKAndTheSidebarsRouteIsKept() async throws {
         try await setup { _, store in
             let entry = try #require(store.jumpResults("old work").first { $0.action == .searchOldWork })
@@ -201,6 +214,23 @@ import FakeCoreKit
             await store.continueConversation("claude:cc3")
             #expect(store.search.results?.hits.first { $0.key == "claude:cc3" }?.sessionId == "found-claude:cc3")
             #expect(store.search.conversation?.sessionId == "found-claude:cc3")
+        }
+    }
+
+    @Test func openedHalfwayThroughTheFirstFillItSearchesOnceMoreWhenThatFillEnds() async throws {
+        try await setup { server, store in
+            server.state.search.status = SearchStatus(indexing: true, filesDone: 2, filesTotal: 9, conversations: 40)
+            store.route = .search
+            type(store, "multipart")
+            #expect(await waitUntil { store.search.results != nil })
+            let before = server.state.search.count("search.query")
+            server.state.search.status = status(false, 90)
+            store.searchIndexChanged(status(false, 90))
+            #expect(await waitUntil { server.state.search.count("search.query") == before + 1 })
+            // A later look over the files is not the first filling.
+            store.searchIndexChanged(status(true, 90)); store.searchIndexChanged(status(false, 90))
+            try await settle()
+            #expect(server.state.search.count("search.query") == before + 1)
         }
     }
 }

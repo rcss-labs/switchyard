@@ -141,3 +141,28 @@ fn a_summary_tried_again_is_working_and_is_read_again_when_it_is_there() {
         detail.sections.len() == 4
     });
 }
+
+#[test]
+fn a_late_list_does_not_bring_back_what_was_dismissed() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    let asked = |r: &Rig| {
+        let data = r.core.data();
+        data.requests.iter().filter(|q| q.0 == "inbox.list").count()
+    };
+    let before = asked(&r);
+    r.core.data().list_delay = Duration::from_millis(400);
+    r.controller.load_inbox();
+    std::thread::sleep(Duration::from_millis(100));
+    r.core.data().list_delay = Duration::ZERO;
+    r.controller.request::<serde_json::Value>(
+        method::INBOX_DISMISS,
+        serde_json::json!({"id": "item-do-4710"}),
+        |_| {},
+    );
+    std::thread::sleep(Duration::from_millis(700));
+    assert!(asked(&r) > before);
+    let s = r.controller.snapshot();
+    let item = s.inbox.iter().find(|i| i.id == "item-do-4710").unwrap();
+    assert!(item.dismissed);
+}

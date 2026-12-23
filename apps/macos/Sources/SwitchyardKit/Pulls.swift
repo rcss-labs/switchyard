@@ -69,10 +69,13 @@ extension AppStore {
         pulls.supported && (session.prUrl != nil || pulls.views[session.id]?.pull != nil)
     }
 
-    /// Failed checks, a comment to answer, or ready to merge: the strip marks it.
+    /// Failed checks, a comment or changes asked for, or ready to merge: the strip marks it.
+    /// Before the pull request was read here, the agent says what Core last saw.
     public func pullNeedsOwner(_ id: String) -> Bool {
-        guard let pull = pulls.views[id]?.pull, pull.state == .open || pull.state == .draft else { return false }
-        return pull.checks?.contains { $0.state == .failed } == true || pull.threads?.isEmpty == false || pull.mergeState == .ready
+        guard let pull = pulls.views[id]?.pull else { return session(id)?.pullNeedsYou == true }
+        guard pull.state == .open || pull.state == .draft else { return false }
+        return pull.changesRequested == true || pull.checks?.contains { $0.state == .failed } == true
+            || pull.threads?.isEmpty == false || pull.mergeState == .ready
     }
 
     /// Takes the notifications of what is no longer so; `all` of them when the pull request was looked at or is gone.
@@ -82,7 +85,7 @@ extension AppStore {
             if let pull = view.pull {
                 let over = pull.state == .merged || pull.state == .closed
                 if over || pull.checks?.contains(where: { $0.state == .failed }) != true { old.append(.pullRequestChecks) }
-                if over || pull.threads?.isEmpty != false { old.append(.pullRequestReview) }
+                if over || (pull.threads?.isEmpty != false && pull.changesRequested != true) { old.append(.pullRequestReview) }
                 if over || pull.mergeState != .ready { old.append(.pullRequestReady) }
             } else if view.problem == nil {
                 old = PullNotice.kinds
@@ -120,7 +123,8 @@ extension AppStore {
     /// While its panel is shown: at once, then every `interval`, until the task is cancelled.
     public func watchPull(_ id: String, visible: @MainActor () -> Bool = { true }) async {
         while !Task.isCancelled {
-            if visible() {
+            // A panel that is closing may already be given the next agent: that one is not looked at.
+            if panel == .pull, onScreenAgent == id, visible() {
                 await loadPull(id)
                 // Looked at.
                 withdrawPullNotices(id, all: true)
@@ -154,6 +158,14 @@ extension AppStore {
         }
         if done, url == nil, panel == .pull, onScreenAgent == id { closePanel() }
         return done
+    }
+
+    /// Follows the address and shows it, unless the owner has gone elsewhere while Core answered.
+    public func followPull(_ id: String, _ url: String) async -> Bool {
+        guard await setPullURL(id, url) else { return false }
+        if onScreenAgent == id { open(agent: id, panel: .pull) }
+        else if let session = session(id) { showToast("\(title(for: session)) now follows the pull request.", isError: false) }
+        return true
     }
 
     public func toggleLog(_ id: String, check: String) async {
@@ -191,9 +203,9 @@ extension AppStore {
         }
     }
 
-    public func readyPull(_ id: String) async {
+    public func readyPull(_ id: String, url: String? = nil) async {
         await request(id) {
-            pulls.take(try await client.readyPull(id))
+            pulls.take(try await client.readyPull(id, url: url))
             withdrawPullNotices(id)
         }
     }

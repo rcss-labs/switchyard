@@ -178,6 +178,7 @@ mod tests {
             state: SessionState::Done,
             waiting_reason: None,
             pr_url: Some("https://github.com/o/r/pull/9".into()),
+            pull_needs_you: false,
             failure_reason: None,
             conversation_id: None,
             agent_started: false,
