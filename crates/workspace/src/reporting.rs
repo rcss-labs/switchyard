@@ -3,8 +3,8 @@
 //!
 //! Checked with Claude Code 2.1.357 and Codex 0.163.0.
 
-use ring::digest::{digest, SHA256};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 const TIMEOUT_SECONDS: u64 = 30;
 /// The most that Codex gives its `SessionEnd` and `Interrupt` hooks; it warns about more.
@@ -101,8 +101,8 @@ fn codex_hash(event_key: &str, per_tool: bool, command: &str, timeout: u64) -> S
     if per_tool {
         definition["matcher"] = json!(".*");
     }
-    let hash = digest(&SHA256, definition.to_string().as_bytes());
-    let hex: String = hash.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+    let hash = Sha256::digest(definition.to_string());
+    let hex: String = hash.iter().map(|b| format!("{b:02x}")).collect();
     format!("sha256:{hex}")
 }
 
