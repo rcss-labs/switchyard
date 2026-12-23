@@ -299,6 +299,47 @@ fn a_poll_keeps_what_was_read_whole() {
 }
 
 #[test]
+fn a_change_the_poll_sees_leaves_how_a_pull_request_was_reviewed_and_ended() {
+    let store = Store::open_in_memory().unwrap();
+    let chips = |texts: &[&str]| ItemDetail {
+        chips: texts
+            .iter()
+            .map(|text| ItemChip {
+                text: (*text).into(),
+                tone: Tone::Neutral,
+            })
+            .collect(),
+        ..polled("review requested")
+    };
+    let texts = |item: &SourceItem| {
+        let chips = item.detail.iter().flat_map(|d| &d.chips);
+        chips.map(|c| c.text.clone()).collect::<Vec<_>>()
+    };
+    for (source, id, kept) in [
+        (
+            SourceKind::Github,
+            "A-1",
+            &["Draft", "Approved", "Merged"][..],
+        ),
+        // A status of a ticket may have any name.
+        (SourceKind::Jira, "A-2", &["Draft"][..]),
+    ] {
+        let mut first = item(id);
+        first.source = source;
+        first.detail = Some(ItemDetail {
+            fetched_at: Some(ts()),
+            ..chips(&["Checks failing", "Approved", "Merged", "old label"])
+        });
+        store.upsert_source_item(&first).unwrap();
+        let mut poll = first.clone();
+        poll.status = "assigned".into();
+        poll.detail = Some(chips(&["Draft"]));
+        let stored = store.upsert_source_item(&poll).unwrap();
+        assert_eq!(texts(&stored), kept, "{source:?}");
+    }
+}
+
+#[test]
 fn rewording_by_the_upgrade_is_no_change_but_a_real_edit_is() {
     let store = Store::open_in_memory().unwrap();
     for (id, body) in [("A-1", "Why\n- one"), ("A-2", "Why\n- one"), ("A-3", "Why")] {
