@@ -88,10 +88,31 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
         // After the terminal is on screen again: it hides while the field is open.
         if (restore && before) QTimer::singleShot(50, this, [before] { if (before && before->isVisible()) before->setFocus(); });
     });
+    // Every other way out, a window hidden in the tray when the desktop ends the session included.
+    connect(qApp, &QCoreApplication::aboutToQuit, this, &MainWindow::closeNotices);
     updateTray();
 }
 
-MainWindow::~MainWindow() { saveGeometryNow(); }
+MainWindow::~MainWindow()
+{
+    closeNotices();
+    saveGeometryNow();
+}
+
+/// A notification with a question is persistent: it would stay after the app, with buttons that do nothing.
+void MainWindow::closeNotices()
+{
+    bool any = false;
+    for (const AgentNotice &notice : std::as_const(m_notices))
+        if (notice.notification) {
+            m_closer(notice.notification);
+            any = true;
+        }
+    m_notices.clear();
+    // close() only queues its message: a round trip to the bus sees it off before the process goes.
+    const auto bus = QDBusConnection::sessionBus();
+    if (any && bus.isConnected() && bus.interface()) bus.interface()->isServiceRegistered(QStringLiteral("org.freedesktop.Notifications"));
+}
 
 void MainWindow::saveGeometryNow()
 {
@@ -210,6 +231,7 @@ void MainWindow::requestQuit()
 void MainWindow::quitNow()
 {
     m_quitting = true;
+    closeNotices();
     m_quitter();
 }
 
@@ -241,6 +263,7 @@ void MainWindow::closeEvent(QCloseEvent *event)
     if (m_sessionEnding && m_sessionEnding()) {
         if (!m_quitting) stopAgentsForSessionEnd();
         m_quitting = true;
+        closeNotices();
         QMainWindow::closeEvent(event);
         return;
     }
@@ -357,7 +380,7 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         connect(reply.get(), &KNotificationReplyAction::replied, this, [this, sessionId, shown = plan.questionId, title](const QString &text) {
             const auto session = m_controller->session(sessionId);
             if (text.trimmed().isEmpty()) return;
-            answerNotice(sessionId, shown, title, session ? sy::replyAnswer(*session, text) : sy::answer::text(text));
+            answerNotice(sessionId, shown, title, session ? sy::replyAnswer(*session, text) : sy::answer::text(text), text.trimmed());
         });
         n->setReplyAction(std::move(reply));
     }
@@ -367,7 +390,8 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
         m_notices.insert(sessionId, notice);
     }
     // Design 13: notifications never sit on top of the controls for long. One with a question stays until it ends.
-    if (!plan.stays) QTimer::singleShot(5000, n, [this, n] { m_closer(n); });
+    // With the window as context: the notification can outlive it.
+    if (!plan.stays) QTimer::singleShot(5000, this, [this, n = QPointer<KNotification>(n)] { if (n) m_closer(n); });
     m_sender(n);
 }
 
@@ -378,10 +402,17 @@ void MainWindow::openAsked(const QString &sessionId)
 }
 
 /// Sends only to the question the notification showed.
-void MainWindow::answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer)
+void MainWindow::answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer,
+                              const QString &typed)
 {
     if (!sy::stillAsked(m_controller->session(sessionId), questionId)) {
-        showNotification(QStringLiteral("answered"), title, QStringLiteral("That question is already answered."), {});
+        QString said = QStringLiteral("That question is already answered.");
+        bool kept = false;
+        if (!typed.isEmpty()) {
+            kept = m_controller->question()->keepReply(sessionId, typed);
+            said += (kept ? QStringLiteral(" Your reply is kept as a draft: ") : QStringLiteral(" Your reply was not sent: ")) + typed;
+        }
+        showNotification(QStringLiteral("answered"), title, said, kept ? sessionId : QString());
         return;
     }
     m_controller->answerFromNotice(sessionId, answer);

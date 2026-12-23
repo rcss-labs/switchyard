@@ -1284,10 +1284,20 @@ private slots:
         chooseItem(s, "i4");
         QTRY_VERIFY_WITH_TIMEOUT(inboxText(s, "A sentence with"), 3000);
         const qint64 first = timer.elapsed();
-        QTRY_VERIFY_WITH_TIMEOUT(inboxText(s, "The very end."), 10000);
-        qInfo() << "100 KB ticket: first text after" << first << "ms, all after" << timer.elapsed() << "ms";
-        QVERIFY2(timer.elapsed() < 5000, qPrintable(QString::number(timer.elapsed())));
+        // It comes in parts, and says so.
+        QTRY_COMPARE_WITH_TIMEOUT(s.controller.reader()->blocks()->rowCount(), sy::InboxBlocks::kPart, 10000);
+        QVERIFY(shown(s, "inboxShowMore"));
+        const qint64 part = timer.elapsed();
+        qInfo() << "100 KB ticket: first text after" << first << "ms, first part after" << part << "ms";
+        QVERIFY2(part < 5000, qPrintable(QString::number(part)));
         QCOMPARE(page->property("contentY").toDouble(), 0.0); // another item starts at its top
+        // Every part, one press each, to the end.
+        for (int i = 0; i < 20 && shown(s, "inboxShowMore"); ++i) {
+            QMetaObject::invokeMethod(s.itemNamed("inboxShowMore"), "clicked");
+            s.settle(300);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(inboxText(s, "The very end."), 20000);
+        QVERIFY(!shown(s, "inboxShowMore"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -2240,7 +2250,30 @@ private slots:
         const auto first = s.controller.inbox()->get(0);
         QCOMPARE(s.controller.inboxItem(first.value("itemId").toString()).value("seen").toBool(), first.value("seen").toBool());
         QCOMPARE(s.server.countOf("inbox.mark_seen"), 0);
+        QCOMPARE(s.server.countOf("inbox.open"), 0);
         s.shot("87-inbox-first-chosen");
+        // Left on screen, it is read whole and so counts as seen.
+        QVERIFY(!first.value("seen").toBool());
+        QTRY_VERIFY_WITH_TIMEOUT(s.controller.inboxItem(first.value("itemId").toString()).value("seen").toBool(), 4000);
+        QCOMPARE(s.server.countOf("inbox.open"), 1);
+    }
+
+    void anItemNobodyCanSeeIsNotReadByItself_data()
+    {
+        QTest::addColumn<bool>("hidden");
+        QTest::newRow("another screen") << false;
+        QTest::newRow("window in the tray") << true;
+    }
+    void anItemNobodyCanSeeIsNotReadByItself()
+    {
+        QFETCH(bool, hidden);
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.settle(300);
+        if (hidden) s.window->hide();
+        else s.controller.openAgent("s3", "terminal");
+        s.settle(2200);
+        QCOMPARE(s.server.countOf("inbox.open"), 0);
     }
 
     void theThemeChoiceIsAppliedAtOnce()
@@ -3883,6 +3916,46 @@ private slots:
         QCOMPARE(s.daemon.answers[0].value("question_id").toString(), QString("p2"));
     }
 
+    void aKeyThatSendsNothingDoesNotLetTheOwnersSentenceAnswerTheNextQuestion_data()
+    {
+        QTest::addColumn<int>("key");
+        QTest::addColumn<int>("modifiers");
+        QTest::addColumn<bool>("fails");
+        QTest::newRow("a digit on a permission") << int(Qt::Key_3) << int(Qt::NoModifier) << false;
+        QTest::newRow("Ctrl+Return with nothing to send") << int(Qt::Key_Return) << int(Qt::ControlModifier) << false;
+        QTest::newRow("an answer that failed") << int(Qt::Key_Y) << int(Qt::NoModifier) << true;
+    }
+    void aKeyThatSendsNothingDoesNotLetTheOwnersSentenceAnswerTheNextQuestion()
+    {
+        QFETCH(int, key);
+        QFETCH(int, modifiers);
+        QFETCH(bool, fails);
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.daemon.setState("s2", SessionState::Running);
+        s.daemon.wantTerminal("s3");
+        QTRY_VERIFY(s.window->terminalHost()->typable("s3") != 0);
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_COMPARE(s.controller.questions()->count(), 1);
+        openQuestions(s);
+        if (fails) s.daemon.failingAnswers.insert("s3");
+        QKeyEvent press(QEvent::KeyPress, key, Qt::KeyboardModifiers(modifiers));
+        QApplication::sendEvent(s.window->quickWidget(), &press);
+        s.settle(400);
+        QVERIFY(s.daemon.answers.isEmpty());
+        TstQml::key(s, Qt::Key_T);
+        QQuickItem *field = s.itemNamed("page_field");
+        QVERIFY(field->hasActiveFocus());
+        field->setProperty("text", "wait, ");
+        s.daemon.failingAnswers.clear();
+        s.daemon.ask("s3", commandQuestion("p2", "rm -r build"));
+        QTRY_COMPARE(s.controller.questions()->card().value("detail").toString(), QString("rm -r build"));
+        s.settle(600);
+        TstQml::key(s, Qt::Key_Y);
+        s.settle(200);
+        QVERIFY(s.daemon.answers.isEmpty());
+    }
+
     /// Codex takes no key before its dialog shows: it is read from a terminal that is not on screen.
     void theQuestionsPageTypesIntoATerminalThatIsNotShown()
     {
@@ -3964,6 +4037,41 @@ private slots:
     }
 
 
+    void anActionThatStaysOnTheScreenGivesTheTerminalTheKeyboardBack_data()
+    {
+        QTest::addColumn<QString>("typed");
+        QTest::addColumn<QString>("kind");
+        QTest::newRow("Refresh Inbox") << "refresh" << "refresh";
+        QTest::newRow("the agent already open") << "cloudtrail" << "agent";
+    }
+    void anActionThatStaysOnTheScreenGivesTheTerminalTheKeyboardBack()
+    {
+        QFETCH(QString, typed);
+        QFETCH(QString, kind);
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        if (kind == "agent") typed = s.daemon.sessions.value("s3").name;
+        // With a panel open beside the terminal, nothing else gives the keyboard back.
+        s.controller.openAgent("s3", "info");
+        s.settle(400);
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        terminal->setFocus();
+        QTest::keyClick(terminal, Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QQuickItem *field = s.itemNamed("jumpText");
+        QTRY_VERIFY(field->hasActiveFocus());
+        field->setProperty("text", typed);
+        auto current = [&] {
+            auto *item = qvariant_cast<QQuickItem *>(s.itemNamed("jumpList")->property("currentItem"));
+            return item ? item->property("modelData").toMap().value("kind").toString() : QString();
+        };
+        QTRY_COMPARE(current(), kind);
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        s.settle(600);
+        QCOMPARE(s.controller.selectedAgentId(), QString("s3"));
+        QCOMPARE(s.controller.panel(), QString("info"));
+        QVERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+    }
+
     // ---- answering from the notification (section 2) ----
 
     void aNotificationAnswersOnlyTheQuestionItShowedAndGoesWhenItEnds()
@@ -4009,6 +4117,19 @@ private slots:
         emit s.window->noticeReply("s3")->replied("not today");
         QTRY_COMPARE(s.daemon.answers.size(), 2);
         QCOMPARE(s.daemon.answers[1].value("answer").toObject().value("text").toString(), QString("not today"));
+
+        // A reply for a question that ended meanwhile is kept as a draft of the agent, and said.
+        ask(messageQuestion());
+        QPointer<KNotificationReplyAction> late = s.window->noticeReply("s3");
+        s.daemon.ask("s3", commandQuestion("p4", "make test"));
+        QTRY_COMPARE(s.controller.question()->cardOf("s3").value("detail").toString(), QString("make test"));
+        QVERIFY(late);
+        emit late->replied("use the other account");
+        QCOMPARE(s.daemon.answers.size(), 2);
+        QCOMPARE(s.controller.question()->draft("s3", "finished").text, QString("use the other account"));
+        QCOMPARE(s.controller.question()->draft("s3", "p4").text, QString()); // never under another question
+        const QString said = s.window->lastNotification()->text();
+        QVERIFY2(said.contains("That question is already answered.") && said.contains("use the other account"), qPrintable(said));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
@@ -4166,6 +4287,39 @@ private slots:
         QCOMPARE(s.itemNamed("startError_i3")->property("text").toString(), QString("the branch is checked out somewhere else"));
         QTRY_COMPARE(s.itemNamed("startStatus_i2")->property("text").toString(), QString("Started"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void quittingTakesTheQuestionNotificationsAway_data()
+    {
+        QTest::addColumn<bool>("sessionEnds");
+        QTest::newRow("Quit") << false;
+        QTest::newRow("the desktop ends the session") << true;
+    }
+    void quittingTakesTheQuestionNotificationsAway()
+    {
+        QFETCH(bool, sessionEnds);
+        QList<KNotification *> closed;
+        Harness s;
+        int quits = 0;
+        s.window->setQuitter([&] { ++quits; });
+        s.window->setNotificationSender([](KNotification *) {}, [&](KNotification *n) { closed << n; });
+        QVERIFY(s.waitConnected());
+        s.daemon.ask("s3", commandQuestion());
+        s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", "Wants to run a command", "s3", "p1");
+        QTRY_COMPARE(s.window->shownNotifications(), 1);
+        KNotification *stays = s.window->lastNotification();
+        QVERIFY(closed.isEmpty());
+        if (sessionEnds) {
+            s.window->setSessionEnding([] { return true; });
+            s.window->close();
+        } else {
+            s.window->requestQuit();
+            QVERIFY(QTest::qWaitFor([&] { return shown(s, "quitMessage"); }, 3000));
+            QVERIFY(closed.isEmpty()); // not before it is decided
+            QMetaObject::invokeMethod(s.itemNamed("quitConfirm"), "clicked");
+            QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
+        }
+        QVERIFY(closed.contains(stays));
     }
 
 };
