@@ -451,7 +451,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn how_long_to_wait_is_said_in_words() {
         for (seconds, words) in [
             ("0", "a moment"),
