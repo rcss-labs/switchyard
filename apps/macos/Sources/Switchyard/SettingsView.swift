@@ -193,6 +193,11 @@ private struct AgentsPane: View {
             FormColumns {
                 Section("Defaults") {
                     Picker("Agent", selection: draft.defaultAgent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
+                    if draft.wrappedValue.stepLists != nil {
+                        Toggle("Let agents keep a list of their steps", isOn: Binding(get: { draft.wrappedValue.stepLists ?? true }, set: { draft.wrappedValue.stepLists = $0 }))
+                        Text("Applies to agents started or continued from now on. Nothing is written into the settings of Claude Code or Codex.")
+                            .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
                     // An older Core does not know the setting: the switch is not shown, and nothing is saved for it.
                     if draft.wrappedValue.remoteControl != nil {
                         Toggle("Remote control for new Claude Code agents", isOn: Binding(get: { draft.wrappedValue.remoteControl ?? true }, set: { draft.wrappedValue.remoteControl = $0 }))

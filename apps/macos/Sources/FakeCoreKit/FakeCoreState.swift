@@ -59,6 +59,9 @@ public final class FakeCoreState: @unchecked Sendable {
     public var workersEnabled = true
     /// `pulls.*`, offered when its `enabled` is set.
     public let pulls = FakePulls()
+    /// `sessions.progress`, offered when set.
+    public var progressEnabled = false
+    public var lists: [String: SessionProgress] = [:]
     /// `search.*`, offered when its `enabled` is set.
     public let search = FakeSearch()
     /// false: pins and project colours answer "method not found", as an older Core does.
@@ -327,6 +330,7 @@ public final class FakeCoreState: @unchecked Sendable {
             var capabilities: [JSONValue] = lock.withLock { directTerminalEnabled } ? [.string(Capabilities.directTerminal)] : []
             if pulls.enabled { capabilities.append(.string(Capabilities.pulls)) }
             if search.enabled { capabilities.append(.string(Capabilities.search)) }
+            if progressEnabled { capabilities.append(.string(Capabilities.progress)) }
             return capabilities.isEmpty ? ["version": "0.1.0-fake"] : ["version": "0.1.0-fake", "capabilities": .array(capabilities)]
         case "terminals.register":
             guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: terminals.register") }
@@ -361,6 +365,10 @@ public final class FakeCoreState: @unchecked Sendable {
                 emit?(.projectsChanged)
             }
             return try enc(lock.withLock { projectColors.map { Project(path: $0.key, color: $0.value) } })
+        case "sessions.progress":
+            guard progressEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
+            let id = try str("id")
+            return try enc(lock.withLock { lists[id] ?? SessionProgress() })
         case "sessions.list": return try enc(lock.withLock { sessions })
         case "sessions.get": return try enc(try find(try str("id")))
         case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)

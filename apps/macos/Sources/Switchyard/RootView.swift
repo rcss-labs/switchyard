@@ -266,6 +266,10 @@ struct SidebarView: View {
                     GroupHeader(section: section)
                     ForEach(section.agents) { AgentRow(session: $0).tag(Route.agent($0.id)) }
                 }
+                if store.saysStepListsAreOff {
+                    Text("No agent keeps a step list. Turn it on in Settings.").font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).selectionDisabled()
+                }
                 if !store.sessions.isEmpty && sections.isEmpty {
                     Text("No agents match the search.").font(.callout).foregroundStyle(.secondary)
                 }
@@ -380,6 +384,8 @@ private struct AgentRow: View {
             HStack(spacing: 6) {
                 Text(store.title(for: session)).fontWeight(.medium).lineLimit(1)
                 if session.workspaceKind == .scratch { Image(systemName: "pencil.and.scribble").font(.caption2).foregroundStyle(.secondary) }
+                Spacer(minLength: 0)
+                WorkingTime(session: session)
             }
             HStack(spacing: 4) {
                 Circle().fill(session.dotColor).frame(width: 6, height: 6).accessibilityHidden(true)
@@ -388,6 +394,7 @@ private struct AgentRow: View {
                 Text(verbatim: session.state == .waitingOnMe ? AgentAsk.words(for: session) : session.state.label)
             }
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            RowProgress(session: session)
         }
         .padding(.vertical, 1)
         .frame(maxWidth: .infinity, alignment: .leading)

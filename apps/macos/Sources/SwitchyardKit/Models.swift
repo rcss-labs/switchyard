@@ -67,6 +67,7 @@ public enum Capabilities {
     /// `system.ping` names it when Core offers launches and serves `runs.*`.
     public static let directTerminal = "direct_terminal"
     public static let pulls = "pulls", search = "search"
+    public static let progress = "progress"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
     case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet
@@ -247,9 +248,11 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var lastMessage: String?
     /// When the last hook event arrived.
     public var lastEventAt: Date?
+    /// How far the agent is. nil from a Core without `progress`.
+    public var progress: RunProgress?
 
     /// The session without what changes with every event of the agent.
-    var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; return s }
+    var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; s.progress = nil; return s }
     /// Names of the other running agents that already have this agent's folder. Information only; absent from an older Core.
     public var otherAgents: [String] = []
     /// The oldest open question; nil when none, and from an older Core.
@@ -282,7 +285,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case prUrl = "pr_url", createdAt = "created_at", endedAt = "ended_at", usage
         case failureReason = "failure_reason", usesLfs = "uses_lfs", remoteControl = "remote_control"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
-        case otherAgents = "other_agents", question, pinned
+        case otherAgents = "other_agents", question, pinned, progress
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -306,6 +309,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         if !otherAgents.isEmpty { try c.encode(otherAgents, forKey: .otherAgents) }
         try c.encodeIfPresent(question, forKey: .question)
         if pinned { try c.encode(pinned, forKey: .pinned) }
+        try c.encodeIfPresent(progress, forKey: .progress)
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -336,6 +340,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         otherAgents = (try? c.decodeIfPresent([String].self, forKey: .otherAgents)) ?? []
         question = (try? c.decodeIfPresent(Question.self, forKey: .question)) ?? nil
         pinned = (try? c.decodeIfPresent(Bool.self, forKey: .pinned)) ?? false
+        progress = (try? c.decodeIfPresent(RunProgress.self, forKey: .progress)) ?? nil
     }
 }
 
@@ -547,6 +552,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     /// New Claude Code agents can be followed and steered from claude.ai and the Claude app. nil from an older Core,
     /// which does not know the setting: the switch is then not shown and nothing is sent.
     public var remoteControl: Bool?
+    /// Agents keep a list of their steps. nil from an older Core, as `remoteControl`.
+    public var stepLists: Bool?
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -555,7 +562,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
         case obsidianExportDir = "obsidian_export_dir", checkForUpdates = "check_for_updates"
         case claudePath = "claude_path", codexPath = "codex_path", suggestWorkspace = "suggest_workspace"
-        case remoteControl = "remote_control"
+        case remoteControl = "remote_control", stepLists = "step_lists"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -576,6 +583,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         codexPath = try c.decodeIfPresent(String.self, forKey: .codexPath) ?? def.codexPath
         suggestWorkspace = (try? c.decodeIfPresent(Bool.self, forKey: .suggestWorkspace)) ?? def.suggestWorkspace
         remoteControl = (try? c.decodeIfPresent(Bool.self, forKey: .remoteControl)) ?? nil
+        stepLists = (try? c.decodeIfPresent(Bool.self, forKey: .stepLists)) ?? nil
     }
 }
 

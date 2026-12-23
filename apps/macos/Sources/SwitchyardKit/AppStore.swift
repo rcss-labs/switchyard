@@ -216,6 +216,11 @@ public final class AppStore {
     public let search = SearchModel()
     public let itemActions = ItemActions()
     public let templates = TemplatesModel()
+    /// Core has `progress`.
+    public internal(set) var progressSupported = false
+    /// Read one by one, never observed as a whole: see `AgentProgress`.
+    @ObservationIgnored private var progressByAgent: [String: AgentProgress] = [:]
+    private(set) var agentsWithList: Set<String> = []
     /// The template the New agent sheet opens with, from Cmd-K.
     public var newAgentTemplate: String?
     /// The question notifications that are out, by agent.
@@ -333,6 +338,7 @@ public final class AppStore {
         directTerminal = caps.contains(Capabilities.directTerminal)
         pulls.supported = caps.contains(Capabilities.pulls)
         search.supported = caps.contains(Capabilities.search)
+        progressSupported = caps.contains(Capabilities.progress)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -654,7 +660,7 @@ public final class AppStore {
         async let r = try? client.listRepos()
         async let st = try? client.getSettings()
         let (sv, iv, hv, cv, rv, stv) = await (s, i, h, c, r, st)
-        if let sv { sessions = sv }
+        if let sv { sessions = sv; sv.forEach { noteProgress($0) } }
         if let iv { inbox = iv }
         if let hv { hosts = hv }
         if let cv { credentials = cv }
@@ -975,7 +981,24 @@ public final class AppStore {
         inboxChecked.remove(item)
     }
 
+    public func progress(of id: String) -> AgentProgress {
+        if let known = progressByAgent[id] { return known }
+        let new = AgentProgress(session(id)?.progress)
+        progressByAgent[id] = new
+        return new
+    }
+
+    private func noteProgress(_ s: Session) {
+        let box = progress(of: s.id)
+        if box.now != s.progress { box.now = s.progress }
+        let has = s.progress?.hasList == true
+        if has != agentsWithList.contains(s.id) {
+            if has { agentsWithList.insert(s.id) } else { agentsWithList.remove(s.id) }
+        }
+    }
+
     private func upsert(_ s: Session) {
+        noteProgress(s)
         if let i = sessions.firstIndex(where: { $0.id == s.id }) {
             // Every hook event of a working agent moves its last activity. Nothing shown depends on it, and a
             // change of `sessions` redraws the readers of every agent, so it goes to a side table.
