@@ -16,7 +16,7 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use switchyard_proto::{method, Event, Request};
+use switchyard_proto::{error_code, method, Event, Request};
 
 /// What the connection reports to the application.
 // Events are short-lived and few, so boxing the large variant would only burden callers.
@@ -34,6 +34,9 @@ pub enum ClientEvent {
         error: String,
     },
     Event(Event),
+    /// Which connector the notice that follows is about. The shared types do not carry the field
+    /// yet, and a Core without it says it in the title only.
+    NoticeConnector(String),
 }
 
 pub type Handler = Arc<dyn Fn(ClientEvent) + Send + Sync>;
@@ -149,7 +152,10 @@ impl Client {
             let _ = stream.shutdown(std::net::Shutdown::Both);
         }
         if let Some(handle) = self.thread.lock().unwrap().take() {
-            let _ = handle.join();
+            // A callback may drop the last owner of the client on its own thread.
+            if handle.thread().id() != std::thread::current().id() {
+                let _ = handle.join();
+            }
         }
     }
 
@@ -384,6 +390,11 @@ fn handle_line(shared: &Shared, line: &str) {
             let mut params = params.clone();
             crate::updates::tolerate_event(&mut params);
             // An event type or notice kind this version does not know is skipped, not fatal.
+            let kind = params.pointer("/data/kind").and_then(Value::as_str);
+            let connector = params.pointer("/data/connector").and_then(Value::as_str);
+            if let (Some("connector_refused"), Some(name)) = (kind, connector) {
+                emit(shared, ClientEvent::NoticeConnector(name.to_string()));
+            }
             if let Ok(event) = serde_json::from_value::<Event>(params) {
                 emit(shared, ClientEvent::Event(event));
             }
@@ -397,13 +408,19 @@ fn handle_line(shared: &Shared, line: &str) {
         return;
     };
     if let Some(error) = value.get("error").filter(|e| !e.is_null()) {
-        callback(Err(RpcError::Rpc {
-            code: error.get("code").and_then(Value::as_i64).unwrap_or(-32603),
-            message: error
-                .get("message")
-                .and_then(Value::as_str)
-                .unwrap_or("unknown error")
-                .to_string(),
+        let code = error.get("code").and_then(Value::as_i64).unwrap_or(-32603);
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown error")
+            .to_string();
+        let field = error.pointer("/data/field").and_then(Value::as_str);
+        callback(Err(match field {
+            Some(field) if code == error_code::CONNECTOR_REFUSED => RpcError::Refused {
+                field: field.to_string(),
+                message,
+            },
+            _ => RpcError::Rpc { code, message },
         }));
     } else {
         callback(Ok(value.get("result").cloned().unwrap_or(Value::Null)));

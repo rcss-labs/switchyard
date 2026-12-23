@@ -98,6 +98,12 @@ pub struct AppState {
     pub repos: Vec<RepoConfig>,
     pub credentials: Vec<Credential>,
     pub connectors: Connectors,
+    /// False: a Core without `connectors.connect`, which saves without asking the service.
+    pub connect_supported: bool,
+    /// The number of the question `connectors` answers.
+    pub(crate) connectors_at: u64,
+    /// The connector the next notice is about.
+    pub(crate) notice_connector: Option<String>,
     pub programs: Programs,
     pub usage: Option<UsageSummary>,
     pub extensions: Vec<Extension>,
@@ -140,6 +146,8 @@ pub struct Notice {
     pub title: String,
     pub body: String,
     pub session_id: Option<String>,
+    /// Of `connector_refused`, when Core says which.
+    pub connector: Option<String>,
 }
 
 impl Default for AppState {
@@ -154,6 +162,9 @@ impl Default for AppState {
             repos: vec![],
             credentials: vec![],
             connectors: Connectors::Unknown,
+            connect_supported: true,
+            connectors_at: 0,
+            notice_connector: None,
             programs: Programs::Unknown,
             usage: None,
             extensions: vec![],
@@ -291,6 +302,25 @@ impl AppState {
     }
 
     /// Applies a pushed event. Returns a notification when the event deserves one.
+    /// The answer to question `ticket`, unless a newer one is shown already.
+    pub fn take_connectors(&mut self, ticket: u64, connectors: Connectors) {
+        if ticket > self.connectors_at {
+            self.connectors_at = ticket;
+            self.connectors = connectors;
+        }
+    }
+
+    /// One entry, newer than every list asked for before `ticket`.
+    pub fn take_connector(&mut self, ticket: u64, entry: ConnectorStatus) {
+        self.connectors_at = self.connectors_at.max(ticket);
+        if let Connectors::Loaded(list) = &mut self.connectors {
+            match list.iter_mut().find(|c| c.name == entry.name) {
+                Some(slot) => *slot = entry,
+                None => list.push(entry),
+            }
+        }
+    }
+
     pub fn apply_event(&mut self, event: Event) -> Option<Notice> {
         match event {
             Event::SessionChanged(session) => {
@@ -320,11 +350,13 @@ impl AppState {
                 title,
                 body,
                 session_id,
+                ..
             } => Some(Notice {
                 kind,
                 title,
                 body,
                 session_id,
+                connector: self.notice_connector.take(),
             }),
         }
     }

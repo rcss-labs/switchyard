@@ -11,6 +11,9 @@ pub enum RpcError {
     /// Core answered with a JSON-RPC error.
     #[error("{message}")]
     Rpc { code: i64, message: String },
+    /// `connectors.*`: the service or Core does not accept what was entered in one field.
+    #[error("{message}")]
+    Refused { field: String, message: String },
     /// Core answered, but not with the shape the contract promises.
     #[error("unexpected answer from Core: {0}")]
     Decode(String),

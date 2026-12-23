@@ -345,6 +345,7 @@ fn closing_the_app_only_reads_and_never_ends_an_agent() {
             || m == "system.ping"
             // Asked without parameters, which changes nothing.
             || m == "sessions.answer"
+            || m == "connectors.connect"
             || m == "events.subscribe"
             || m == "terminals.register"
             || m == "usage.summary"
