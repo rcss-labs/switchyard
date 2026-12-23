@@ -1222,10 +1222,31 @@ private slots:
         QCOMPARE(page.count(), 0);
         QVERIFY(page.current().isEmpty());
 
-        // Without its terminal here there is only "Open agent", and no key answers.
-        t.terminals.here.remove("s1");
-        t.core.ask("s1", at(permission("p9"), 1));
+        // A line says what it is about.
+        t.core.ask("s1", at(permission("p5"), 1));
+        t.core.ask("s2", at(oneChoice(), 9));
+        t.core.ask("s3", at(permission("p6"), 5));
         page.refresh();
+        QStringList about;
+        for (const auto &l : page.lines()) about << l.toMap().value("title").toString();
+        about << page.card().value("title").toString();
+        QVERIFY2(about.contains("Wants to run a command: ls -la"), qPrintable(about.join(" | ")));
+        page.openLine("s3");
+        about.clear();
+        for (const auto &l : page.lines()) about << l.toMap().value("title").toString();
+        QVERIFY2(about.contains("Which database?"), qPrintable(about.join(" | ")));
+
+        // Claude's hook takes a yes without the terminal here; a typed text does not go.
+        t.terminals.here.remove("s1");
+        page.openLine("s1");
+        QVERIFY(!page.openOnly());
+        QVERIFY(page.controls().value("buttons").toList().first().toMap().value("enabled").toBool());
+        QVERIFY(!page.controls().value("fieldEnabled").toBool());
+
+        // What only a terminal takes: "Open agent", and no key answers.
+        t.core.ask("s1", at(message("m9"), 1));
+        page.refresh();
+        page.openLine("s1");
         QVERIFY(page.openOnly());
         QVERIFY(page.buttons().isEmpty());
         page.press(true);
@@ -1270,9 +1291,15 @@ private slots:
         QVERIFY(plan(choice).buttons[2].answer.isEmpty());
         QVERIFY(plan(twoChoices()).buttons.isEmpty());
 
-        // Another app runs the terminal: only "Open".
-        QCOMPARE(labels(plan(permission(), false)), QStringList{"Open"});
+        // Another app runs the terminal: what Claude's hook takes is still offered, a text is not.
+        QCOMPARE(labels(plan(permission(), false)), QStringList({"Yes", "No"}));
         QVERIFY(!plan(permission(), false).reply);
+        QCOMPARE(labels(plan(oneChoice(), false)), QStringList({"DocumentDB", "Mongo"}));
+        QVERIFY(!plan(oneChoice(), false).reply);
+        QCOMPARE(labels(plan(message(), false)), QStringList{"Open"});
+        Session codex = waitingSession(permission());
+        codex.agent = AgentKind::Codex;
+        QCOMPARE(labels(noticePlan(codex, "p1", "body", false)), QStringList{"Open"});
         // The question is not that one any more: nothing to answer, and it goes by itself.
         const NoticePlan old = plan(permission("p2"), true, "p1");
         QVERIFY(old.buttons.isEmpty() && !old.reply && !old.stays);

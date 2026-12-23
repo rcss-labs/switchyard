@@ -15,6 +15,23 @@ QDateTime askedAt(const Session &s)
     if (s.question && s.question->askedAt.isValid()) return s.question->askedAt;
     return s.lastEventAt.isValid() ? s.lastEventAt : s.createdAt;
 }
+/// What a waiting question is about, in one line: the command or file, the question.
+QString aboutOf(const Session &s)
+{
+    const auto a = askOf(s);
+    if (!a) return waitingWords(s);
+    QString line;
+    if (a->kind == AgentAsk::Kind::Permission) {
+        const QString what = (a->detail.isEmpty() ? a->text : a->detail).simplified();
+        line = what.isEmpty() ? a->title : a->title + QStringLiteral(": ") + what;
+    } else if (a->kind == AgentAsk::Kind::Choice && !a->questions.isEmpty()) {
+        line = a->questions.first().question;
+    } else if (a->kind == AgentAsk::Kind::Message) {
+        line = a->text;
+    }
+    line = line.simplified().left(300);
+    return line.isEmpty() ? waitingWords(s) : line;
+}
 /// One question of one agent.
 QString keyOf(const Session &s) { return s.id + '/' + (s.question ? s.question->id : QStringLiteral("terminal")); }
 QString ago(const QDateTime &then, const QDateTime &now)
@@ -89,7 +106,7 @@ QVariantMap QuestionsPage::lineOf(const Session &s) const
 {
     const QVariantMap about = m_about(s);
     const QStringList meta{about.value("meta").toString(), ago(askedAt(s), m_clock())};
-    return {{"agentId", s.id}, {"title", waitingWords(s)}, {"name", about.value("name")},
+    return {{"agentId", s.id}, {"title", aboutOf(s)}, {"name", about.value("name")},
             {"meta", QStringList(meta.filter(QRegularExpression(QStringLiteral(".")))).join(QStringLiteral(" \u00b7 "))}, {"color", about.value("color")}};
 }
 
@@ -105,7 +122,10 @@ bool QuestionsPage::openOnlyFor(const Session &s) const
 {
     const auto a = askOf(s);
     if (!a || a->kind == AgentAsk::Kind::Terminal || a->kind == AgentAsk::Kind::Unknown) return true;
-    return !m_answers.canType(s.id) || m_answers.phase(s.id, a->key) == QLatin1String("terminalOnly");
+    // Claude's hook takes a yes, a no and choices; what is typed, and all of Codex, needs the terminal here.
+    const bool hook = s.agent == AgentKind::Claude
+                      && (a->kind == AgentAsk::Kind::Permission || a->kind == AgentAsk::Kind::Plan || a->kind == AgentAsk::Kind::Choice);
+    return (!hook && !m_answers.canType(s.id)) || m_answers.phase(s.id, a->key) == QLatin1String("terminalOnly");
 }
 
 bool QuestionsPage::openOnly() const

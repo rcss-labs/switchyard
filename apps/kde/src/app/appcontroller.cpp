@@ -404,7 +404,7 @@ void AppController::dropAgent(const QString &id)
 QVariantMap AppController::aboutAgent(const Session &s) const
 {
     QStringList meta;
-    if (const auto item = m_inbox.find(s.sourceItemId)) meta << item->externalId;
+    if (const auto item = m_inbox.find(s.sourceItemId)) meta << readableId(*item);
     if (!s.repoPath.isEmpty()) meta << m_agentsFiltered.projectOf(s);
     if (!s.host.isEmpty() && s.host != QLatin1String("local")) meta << s.host;
     return {{"name", s.name}, {"meta", meta.join(QStringLiteral(" \u00b7 "))}, {"color", m_agentsFiltered.colorOf(s.repoPath)}};
@@ -422,7 +422,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     for (const Session &s : m_agents.all()) {
         const auto item = m_inbox.find(s.sourceItemId);
         const QString project = s.repoPath.isEmpty() ? QString() : m_agentsFiltered.projectOf(s);
-        const QString ticket = item ? item->externalId : QString();
+        const QString ticket = item ? readableId(*item) : QString();
         QStringList note{ticket, project};
         note.removeAll(QString());
         const bool waiting = s.state == SessionState::WaitingOnMe && !isFinishedTurn(s);
@@ -452,8 +452,8 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     for (const SourceItem &i : m_inbox.all()) {
         if (i.dismissed) continue;
         JumpEntry &item = add("Inbox", "item", i.id, i.title);
-        item.note = i.externalId;
-        item.words = i.externalId + ' ' + toWire(i.source);
+        item.note = readableId(i);
+        item.words = item.note + ' ' + toWire(i.source);
         item.latest = i.updatedAt;
     }
     // Always offered, with what was typed as its task.

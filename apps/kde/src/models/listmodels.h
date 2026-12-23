@@ -165,6 +165,8 @@ private:
     QStringList m_searchRoles;
 };
 
+/// What names an item for a person. A Slack item has only ids that nobody reads, so its channel.
+QString readableId(const SourceItem &item);
 /// "Scratch" without a folder, else its last part; with its parent when another folder of `paths` ends the same.
 QString projectName(const QString &repoPath, const QStringList &paths);
 

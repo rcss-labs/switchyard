@@ -40,7 +40,11 @@ NoticePlan noticePlan(const std::optional<Session> &session, const QString &ques
                            : q->kind == QLatin1String("plan") ? q->title + QLatin1Char('\n') + q->text : q->text;
         if (!what.trimmed().isEmpty()) plan.body = what.size() > kBody ? what.left(kBody) + QChar(0x2026) : what;
     }
-    if (!canType) {
+    // Without the terminal here, only what Claude's hook takes: a yes, a no, a choice.
+    const bool hook = q && session->agent == AgentKind::Claude
+                      && (q->kind == QLatin1String("permission") || q->kind == QLatin1String("plan")
+                          || (q->kind == QLatin1String("choice") && q->questions.size() == 1 && !q->questions.first().multi));
+    if (!canType && !hook) {
         plan.buttons = {openButton()};
         return plan;
     }
@@ -50,7 +54,7 @@ NoticePlan noticePlan(const std::optional<Session> &session, const QString &ques
     }
     if (q->kind == QLatin1String("permission") || q->kind == QLatin1String("plan")) {
         plan.buttons = {{QStringLiteral("Yes"), answer::yes()}, {QStringLiteral("No"), answer::no()}};
-        plan.reply = true;
+        plan.reply = canType;
     } else if (q->kind == QLatin1String("message")) {
         plan.reply = true;
     } else if (q->kind == QLatin1String("choice") && q->questions.size() == 1 && !q->questions.first().multi) {
@@ -59,7 +63,7 @@ NoticePlan noticePlan(const std::optional<Session> &session, const QString &ques
         for (int i = 0; i < one.options.size() && i < (all ? kButtons : kButtons - 1); ++i)
             plan.buttons << NoticeButton{buttonLabel(one.options[i].label), answer::choices({{one.question, one.options[i].label}})};
         if (!all) plan.buttons << openButton();
-        plan.reply = plan.buttons.size() < kButtons; // a field's button is one of the three
+        plan.reply = canType && plan.buttons.size() < kButtons; // a field's button is one of the three
     }
     return plan;
 }

@@ -97,8 +97,16 @@ int AgentModel::finishedTurnCount() const
 
 namespace InboxRole {
 enum { Id = Qt::UserRole + 1, Source, ExternalId, Url, Title, Body, Status, Seen, Dismissed, Changes, SessionId, UpdatedAt,
-       TypeLabel, ChipText, ChipTone, DigestState, Preview };
+       TypeLabel, ChipText, ChipTone, DigestState, Preview, ReadableId };
 }
+QString readableId(const SourceItem &item)
+{
+    if (item.source != SourceKind::Slack) return item.externalId;
+    for (const auto &fact : item.detail.value("facts").toArray())
+        if (fact.toObject().value("label").toString() == QLatin1String("Channel")) return fact.toObject().value("text").toString();
+    return QStringLiteral("Slack");
+}
+
 QHash<int, QByteArray> InboxTraits::roles()
 {
     return {{InboxRole::Id, "itemId"}, {InboxRole::Source, "source"}, {InboxRole::ExternalId, "externalId"},
@@ -106,7 +114,7 @@ QHash<int, QByteArray> InboxTraits::roles()
             {InboxRole::Seen, "seen"}, {InboxRole::Dismissed, "dismissed"}, {InboxRole::Changes, "changes"},
             {InboxRole::SessionId, "sessionId"}, {InboxRole::UpdatedAt, "updatedAt"}, {InboxRole::TypeLabel, "typeLabel"},
             {InboxRole::ChipText, "chipText"}, {InboxRole::ChipTone, "chipTone"}, {InboxRole::DigestState, "digestState"},
-            {InboxRole::Preview, "preview"}};
+            {InboxRole::Preview, "preview"}, {InboxRole::ReadableId, "readableId"}};
 }
 QVariant InboxTraits::data(const SourceItem &s, int role)
 {
@@ -132,6 +140,7 @@ QVariant InboxTraits::data(const SourceItem &s, int role)
     case InboxRole::ChipTone: return s.detail.value("chips").toArray().first().toObject().value("tone").toString("neutral");
     case InboxRole::DigestState: return s.detail.value("digest").toObject().value("state").toString();
     case InboxRole::Preview: return markdownPreview(s.body);
+    case InboxRole::ReadableId: return readableId(s);
     case Qt::DisplayRole: return s.title;
     }
     return {};

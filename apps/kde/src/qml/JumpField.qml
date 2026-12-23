@@ -17,7 +17,9 @@ QQC2.Popup {
 
     function update() {
         results = app.jump(field.text, settingsPages)
-        list.currentIndex = results.length > 0 ? 0 : -1
+        // "New agent" is what Return does only when nothing else matches.
+        const first = results.findIndex(entry => entry.kind !== "new")
+        list.currentIndex = results.length === 0 ? -1 : Math.max(0, first)
     }
     function run(index) {
         if (index < 0 || index >= results.length) return

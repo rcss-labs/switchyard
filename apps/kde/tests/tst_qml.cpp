@@ -3934,6 +3934,23 @@ private slots:
         QTest::keyClick(QApplication::focusWidget(), Qt::Key_A);
         QTRY_COMPARE(fileContent(typed), QByteArray("a"));
 
+        // Return takes the first entry that is not "New agent"; that one only when nothing else matches.
+        auto chosen = [&] {
+            QQuickItem *list = s.itemNamed("jumpList");
+            auto *item = qvariant_cast<QQuickItem *>(list->property("currentItem"));
+            if (!item) return QString();
+            const auto entry = item->property("modelData").toMap();
+            return entry.value("kind").toString();
+        };
+        QTest::keyClick(QApplication::focusWidget(), Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
+        QTRY_VERIFY(field->hasActiveFocus());
+        field->setProperty("text", "refresh");
+        QTRY_COMPARE(chosen(), QString("refresh"));
+        field->setProperty("text", "qqzz");
+        QTRY_COMPARE(chosen(), QString("new"));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_VERIFY(!jump->property("opened").toBool());
+
         // Typed words and Return open what is first.
         QTest::keyClick(QApplication::focusWidget(), Qt::Key_K, Qt::ControlModifier | Qt::ShiftModifier);
         QTRY_VERIFY(field->hasActiveFocus());

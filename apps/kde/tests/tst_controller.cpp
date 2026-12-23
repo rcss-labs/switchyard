@@ -1493,6 +1493,21 @@ private slots:
     }
 
 
+    void noInternalSlackIdIsShownForAnItemOrItsAgent()
+    {
+        Env env;
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.session("s3").has_value());
+        env.controller.callRpc("sessions.link_source", {{"id", "s3"}, {"source_item_id", "i3"}}, [](const RpcResult &) {});
+        QTRY_COMPARE(env.controller.session("s3")->sourceItemId, QString("i3"));
+        QString shown;
+        for (const auto &e : env.controller.jump("jenkins", {}))
+            shown += e.toMap().value("title").toString() + ' ' + e.toMap().value("note").toString() + '\n';
+        // The list carries no channel (docs/api.md), so the source says what it is.
+        QVERIFY2(shown.contains("Slack"), qPrintable(shown));
+        QVERIFY2(!shown.contains("C01/1712"), qPrintable(shown));
+    }
+
     void theJumpFieldsYesGoesOnlyToTheQuestionItShowed()
     {
         Env env;
