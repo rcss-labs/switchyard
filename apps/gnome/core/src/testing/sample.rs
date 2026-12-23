@@ -44,6 +44,7 @@ fn session(
         interruption: None,
         last_message: None,
         question: None,
+        pinned: false,
         last_event_at: None,
         other_agents: vec![],
         created_at: Utc::now() - Duration::minutes(age_minutes),

@@ -117,6 +117,8 @@ pub enum Event {
     ConnectorsChanged {},
     /// Skills, plugins or marketplaces changed; clients re-list.
     ExtensionsChanged {},
+    /// The colour of a project was set or removed; clients re-list with `projects.list`.
+    ProjectsChanged {},
     /// The updater moved on: found a release, made progress, or failed.
     UpdateChanged(UpdateStatus),
     /// Something to show as a native notification.
@@ -128,6 +130,10 @@ pub enum Event {
         /// The connector a `connector_refused` notice is about.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         connector: Option<String>,
+        /// The question a `waiting_on_you` notice is about, when one is open: the one the
+        /// session shows.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        question_id: Option<String>,
     },
 }
 
@@ -158,6 +164,9 @@ pub mod method {
     pub const SESSIONS_DISCARD: &str = "sessions.discard";
     pub const SESSIONS_REMOVE: &str = "sessions.remove";
     pub const SESSIONS_LINK_SOURCE: &str = "sessions.link_source";
+    pub const SESSIONS_PIN: &str = "sessions.pin";
+    pub const PROJECTS_LIST: &str = "projects.list";
+    pub const PROJECTS_SET_COLOR: &str = "projects.set_color";
     pub const SESSIONS_BRIEF: &str = "sessions.brief";
     pub const SESSIONS_DIFF: &str = "sessions.diff";
     pub const SESSIONS_RULES: &str = "sessions.rules";

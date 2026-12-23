@@ -140,6 +140,25 @@ wire_enum!(RuleScope {
     Repo,
     Folder
 });
+// The colours a project can have. Orange, teal and red are not among them: they mean something.
+wire_enum!(ProjectColor {
+    Blue,
+    Purple,
+    Pink,
+    Yellow,
+    Green,
+    Brown,
+    Indigo,
+    Grey
+});
+
+/// A project with a colour, as `projects.list` gives it. `path` is a session's `repo_path`; `""`
+/// is Scratch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Project {
+    pub path: String,
+    pub color: ProjectColor,
+}
 
 wire_enum!(WorkerKind {
     Main,
@@ -380,6 +399,9 @@ pub struct Session {
         deserialize_with = "known_question"
     )]
     pub question: Option<Question>,
+    /// The owner keeps it on top of the list.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pinned: bool,
     #[serde(default)]
     pub pr_url: Option<String>,
     /// Why the session is `failed`; absent otherwise.

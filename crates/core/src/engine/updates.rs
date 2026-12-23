@@ -320,6 +320,7 @@ impl Engine {
             body: "Open Switchyard to update.".into(),
             session_id: None,
             connector: None,
+            question_id: None,
         });
     }
 

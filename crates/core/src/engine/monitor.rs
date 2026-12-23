@@ -73,6 +73,7 @@ impl Engine {
             body: shortened(&body),
             session_id: Some(session.id.clone()),
             connector: None,
+            question_id: session.question.as_ref().map(|q| q.id.clone()),
         });
     }
 

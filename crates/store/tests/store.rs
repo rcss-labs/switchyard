@@ -52,6 +52,7 @@ fn session(id: &str, state: SessionState) -> Session {
         interruption: None,
         last_message: None,
         question: None,
+        pinned: false,
         last_event_at: None,
         created_at: ts(),
         ended_at: None,
@@ -503,6 +504,15 @@ fn a_version_2_database_with_data_migrates_and_its_days_have_no_model() {
         .sessions
         .iter()
         .all(|s| s.name.as_deref() == Some("s")));
+    // Nothing was pinned and no project had a colour; both can be had now.
+    assert!(!store.get_session("old-done").unwrap().unwrap().pinned);
+    assert!(store.list_projects().unwrap().is_empty());
+    store
+        .set_project_color("/srv/shop", Some(ProjectColor::Green))
+        .unwrap();
+    drop(store);
+    let projects = Store::open(&path).unwrap().list_projects().unwrap();
+    assert_eq!(projects.len(), 1);
 }
 
 #[test]

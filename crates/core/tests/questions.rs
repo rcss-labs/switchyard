@@ -569,6 +569,39 @@ async fn claudes_notification_neither_replaces_nor_repeats_a_known_question() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_notice_names_the_question_the_session_shows() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.call(1, "events.subscribe", Value::Null).await;
+
+    async fn named(listener: &mut Client) -> Option<String> {
+        loop {
+            let line = listener.recv().await.unwrap();
+            let data = &line["params"]["data"];
+            if data["kind"] == "waiting_on_you" {
+                return data.get("question_id").map(|q| q.as_str().unwrap().into());
+            }
+        }
+    }
+
+    // A permission, then a question in the message of a turn.
+    let q = ask(&mut rig, &id, bash("make")).await;
+    assert_eq!(named(&mut listener).await, Some(q));
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    rig.event(&id, "Stop", json!({"last_assistant_message": "Push it?"}))
+        .await;
+    let shown = rig.session(&id).await["question"]["id"].clone();
+    assert_eq!(named(&mut listener).await.as_deref(), shown.as_str());
+
+    // No question, no name.
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    rig.event(&id, "Stop", json!({"last_assistant_message": "Pushed."}))
+        .await;
+    assert_eq!(named(&mut listener).await, None);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_question_is_over_with_the_run_and_after_a_restart_of_core() {
     let mut rig = rig().await;
     let id = agent(&mut rig, "claude").await;

@@ -25,6 +25,9 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.discard` | `{id}` | `{}`. Scratch sessions; or any session whose agent never started (failed while preparing): only the worktree and branch Core created are removed (refused if the worktree has changes), never a folder the owner supplied. A worktree or folder session whose agent ran needs `sessions.finish` (conflict error says so). |
 | `sessions.remove` | `{ids: string[]}` (1 to 1000) | `{removed: string[], kept: {id, reason}[]}`. Takes sessions off the list for good (see "Removing sessions"). |
 | `sessions.link_source` | `{id, source_item_id}` | `Session` |
+| `sessions.pin` | `{id, pinned}` | `Session` (see "Pins and project colours") |
+| `projects.list` | none | `{path, color}[]`: the projects that have a colour, by path |
+| `projects.set_color` | `{path, color?}` | the same list (see "Pins and project colours") |
 | `sessions.brief` | `{id}` | `{markdown: string or null}` |
 | `sessions.diff` | `{id}` | `{base, patch}` |
 | `sessions.rules` | `{id}` | `RuleFile[]`, global to folder |
@@ -101,7 +104,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id, connector?}` (`connector`: the name from `connectors.list`, only with `connector_refused`). The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -113,6 +116,13 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `connector_refused` | Jira, GitHub or Slack no longer accepts the login; once, when it becomes `refused` | "NAME is not connected any more"; the entry's `problem` |
 
 Clients ignore a kind they do not know.
+
+### Pins and project colours
+
+Core stores both, so every app of the owner shows the same. A Core without them answers -32601: an app then offers neither.
+
+- `sessions.pin` sets `Session.pinned` (left out when false); `session_changed` follows a change. "Finish" (`sessions.finish`) removes the pin, and it goes with a removed session; an agent that ended by itself keeps it.
+- A project is a session's `repo_path`, stored as given; `""` is Scratch, the sessions without one. It has no colour until one is set. `color` is `blue`, `purple`, `pink`, `yellow`, `green`, `brown`, `indigo` or `grey`; `null` or no `color` removes it; another word is -32602. A colour stays when no session of the project is left. `projects_changed` follows a change; clients re-list. The same path on another computer is the same project here.
 
 ## Connectors
 

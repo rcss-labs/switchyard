@@ -311,6 +311,7 @@ fn the_notice_of_a_refused_login_names_its_connector() {
         body: "x".into(),
         session_id: None,
         connector: None,
+        question_id: None,
     });
     let notice = next();
     assert_eq!(notice.connector, None);

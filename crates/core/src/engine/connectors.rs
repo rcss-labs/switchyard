@@ -298,6 +298,7 @@ impl Engine {
                 body: after.problem.unwrap_or_default(),
                 session_id: None,
                 connector: Some(name.to_string()),
+                question_id: None,
             });
         }
         true

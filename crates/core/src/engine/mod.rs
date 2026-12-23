@@ -12,6 +12,7 @@ mod monitor;
 mod oldtmux;
 mod procs;
 mod programs;
+mod projects;
 mod questions;
 mod remove;
 pub(crate) mod runs;
@@ -294,9 +295,11 @@ impl Engine {
         let waited = session.state == SessionState::WaitingOnMe;
         if change(&mut session) {
             self.store.upsert_session(&session).map_err(store_err)?;
-            self.emit_session(&session);
+            // The notice names the question of exactly what the apps were just told.
+            let shown = self.shown(session.clone());
+            self.bus.publish(&Event::SessionChanged(shown.clone()));
             if session.state == SessionState::WaitingOnMe && !waited {
-                self.publish_waiting(&session, question);
+                self.publish_waiting(&shown, question);
             }
         }
         Ok(session)
@@ -360,6 +363,9 @@ impl Api for Engine {
             Call::SessionsList => self.sessions_list(),
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
+            Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
+            Call::ProjectsList => self.projects_list(),
+            Call::ProjectsSetColor(p) => self.projects_set_color(&p.path, p.color),
             Call::HookAnswer(p) => self.hook_answer(p).await,
             Call::SessionsCreate(req) => self.sessions_create(req).await,
             Call::SessionsAttachCommand(p) => self.sessions_attach_command(&p.id),

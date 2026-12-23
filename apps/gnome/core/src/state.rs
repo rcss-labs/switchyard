@@ -342,6 +342,8 @@ impl AppState {
             Event::TerminalWanted { .. } => None,
             // The controller re-lists the inbox and the extensions.
             Event::InboxChanged { .. } | Event::ExtensionsChanged {} => None,
+            // Project colours are not shown yet.
+            Event::ProjectsChanged {} => None,
             Event::UpdateChanged(status) => {
                 self.apply_update_status(status);
                 None
@@ -356,6 +358,8 @@ impl AppState {
                 body,
                 session_id,
                 connector,
+                // Not answered from the notification yet.
+                question_id: _,
             } => Some(Notice {
                 kind,
                 title,
@@ -400,6 +404,7 @@ mod tests {
                 body: "x".into(),
                 session_id: Some("s1".into()),
                 connector: None,
+                question_id: None,
             })
             .unwrap();
         assert_eq!(notice.kind, NoticeKind::AgentFinished);

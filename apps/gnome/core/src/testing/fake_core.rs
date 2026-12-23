@@ -1142,6 +1142,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 interruption: None,
                 last_message: None,
                 question: None,
+                pinned: false,
                 last_event_at: None,
                 other_agents: vec![],
                 created_at: chrono::Utc::now(),

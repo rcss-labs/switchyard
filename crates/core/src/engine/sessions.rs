@@ -120,6 +120,7 @@ impl Engine {
             interruption: None,
             last_message: None,
             question: None,
+            pinned: false,
             last_event_at: None,
             other_agents,
             earlier_conversations: Vec::new(),
@@ -447,6 +448,7 @@ impl Engine {
                 body: reason,
                 session_id: Some(s.id),
                 connector: None,
+                question_id: None,
             });
         }
     }
@@ -458,6 +460,7 @@ impl Engine {
             body: body.to_string(),
             session_id: Some(session.id.clone()),
             connector: None,
+            question_id: None,
         });
     }
 
@@ -836,6 +839,7 @@ impl Engine {
             };
             s.waiting_reason = None;
             s.interruption = None;
+            s.pinned = false;
             s.pr_url = pr_url.clone();
             s.ended_at = Some(self.now());
             true
