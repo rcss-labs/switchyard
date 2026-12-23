@@ -42,12 +42,11 @@ jobs:
     needs: check
     uses: ./.github/workflows/terminal.yml
 
-  # On an Intel Mac of GitHub, or on our own Mac while scripts/mac-runner.sh runs there: GitHub's
-  # Apple silicon Macs are often not available.
+  # On the owner's Mac (scripts/mac-runner.sh), which has to be on.
   pkg:
     name: macOS package
     needs: [check, terminal]
-    runs-on: ${{ vars.MAC_RUNNER || 'macos-26-intel' }}
+    runs-on: switchyard-mac
     timeout-minutes: 45
     steps:
       - name: Check out

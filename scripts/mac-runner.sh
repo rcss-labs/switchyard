@@ -56,10 +56,9 @@ built here, by "library", never by a job: from a clean checkout of main, and kep
 ~/.switchyard-ci/library. Every virtual machine gets that folder read-only; the job that has to
 fill GitHub's cache only copies from it, so nothing a job runs can decide what the library is.
 
-While it runs, the repository variable MAC_RUNNER tells the workflows to use it, and then no job of
-ours runs on a Mac of GitHub. Without the variable, and always for pull requests of forks, they use
-GitHub's Macs. If this Mac is lost or stays off, delete the variable, or jobs wait for it:
-  gh variable delete MAC_RUNNER
+Every job of ours that needs a Mac asks for this runner by its label, so while it does not run they
+wait. Only pull requests of forks use GitHub's Macs. If this Mac is lost, change "switchyard-mac" in
+.github/workflows to a Mac of GitHub.
 
 Environment:
   MAC_RUNNER_CPUS       Processors for a virtual machine (default: 6)
@@ -297,16 +296,14 @@ run_loop() {
     find "$HOME_DIR/logs" -name '*.log' -mtime +14 -delete
     # shellcheck disable=SC2329 # called by the trap
     stop() {
-        gh variable delete MAC_RUNNER --repo "$REPO" >/dev/null 2>&1 || true
         local child
         for child in $(jobs -rp); do kill "$child" 2>/dev/null || true; done
         wait
         rm -rf "$HOME_DIR/lock"
-        log "stopped; jobs go to GitHub's Macs"
+        log "stopped; jobs wait until it runs again"
     }
     trap stop EXIT
     trap 'exit 0' TERM INT
-    gh variable set MAC_RUNNER --repo "$REPO" --body "$LABEL"
     log "waiting for jobs ($vms at a time, $cpus processors, $memory_mb MB)"
     local waiting running free
     while true; do
@@ -370,13 +367,11 @@ XML
 uninstall_service() {
     launchctl bootout "gui/$(id -u)/$SERVICE" 2>/dev/null || true
     rm -f "$PLIST"
-    gh variable delete MAC_RUNNER --repo "$REPO" 2>/dev/null || true
-    log "stopped; the image is still there: 'tart delete $IMAGE' removes it"
+    log "stopped, and Mac jobs wait; the image is still there: 'tart delete $IMAGE' removes it"
 }
 
 show_status() {
     if launchctl print "gui/$(id -u)/$SERVICE" >/dev/null 2>&1; then echo "service: installed"; else echo "service: not installed"; fi
-    echo "MAC_RUNNER: $(gh variable get MAC_RUNNER --repo "$REPO" 2>/dev/null || echo 'not set, GitHub runs the jobs')"
     echo "waiting jobs: $(waiting_jobs)"
     tart list --source local | grep -E "^Source|$IMAGE" || true
     echo "terminal libraries kept: $(find "$LIBRARY_DIR" -mindepth 1 -maxdepth 1 -not -name '*.new' 2>/dev/null | wc -l | tr -d ' ')"
