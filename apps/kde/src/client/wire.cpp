@@ -184,6 +184,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.lastMessage = str(o, "last_message");
     s.lastEventAt = parseTime(o.value("last_event_at"));
     s.otherAgents = stringList(o, "other_agents");
+    s.pinned = flag(o, "pinned", false);
     if (const auto q = o.value("question"); q.isObject()) s.question = Question::fromJson(q.toObject());
     return s;
 }
@@ -209,6 +210,7 @@ QJsonObject Session::toJson() const
     putTime(o, "last_event_at", lastEventAt);
     if (!otherAgents.isEmpty()) o.insert("other_agents", QJsonArray::fromStringList(otherAgents));
     if (question) o.insert("question", question->toJson());
+    if (pinned) o.insert("pinned", true);
     return o;
 }
 
@@ -440,8 +442,11 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
         e.body = str(data, "body");
         e.sessionId = str(data, "session_id");
         e.connector = str(data, "connector");
+        e.questionId = str(data, "question_id");
     } else if (type == QLatin1String("connectors_changed")) {
         e.type = Type::ConnectorsChanged;
+    } else if (type == QLatin1String("projects_changed")) {
+        e.type = Type::ProjectsChanged;
     } else {
         return std::nullopt; // unknown event from a newer daemon: ignore
     }

@@ -161,6 +161,58 @@ private slots:
         QCOMPARE(model.rowCount(), 1);
         QCOMPARE(model.index(0, 0).data(model.roleNames().key("status")).toString(), QString("connected"));
     }
+
+    void theSidebarGroupsByProjectOrComputerWithPinnedAgentsOnTop()
+    {
+        AgentModel agents;
+        AgentListModel list(&agents);
+        const QDateTime now = QDateTime::currentDateTimeUtc();
+        auto add = [&](const QString &id, const QString &repo, SessionState state, int age, const QString &host = "local") {
+            Session s;
+            s.id = s.name = id; s.repoPath = repo; s.state = state; s.host = host; s.createdAt = now.addSecs(-age);
+            if (state == SessionState::WaitingOnMe) s.waitingReason = WaitingReason::Terminal;
+            agents.upsert(s);
+            return s;
+        };
+        add("run", "/w/infra", SessionState::Running, 1);
+        add("done", "/w/infra", SessionState::Done, 2);
+        Session finished = add("finished", "/w/infra", SessionState::WaitingOnMe, 3);
+        finished.waitingReason = WaitingReason::Question;
+        agents.upsert(finished);
+        add("asks", "/w/infra/", SessionState::WaitingOnMe, 4);
+        add("other", "/old/infra", SessionState::Running, 5, "debian-box");
+        add("loose", "", SessionState::Running, 6);
+        Session pinned = add("pinned", "/w/shop", SessionState::Done, 7);
+        pinned.pinned = true;
+        agents.upsert(pinned);
+
+        auto ids = [&] { QStringList out; for (int i = 0; i < list.rowCount(); ++i) out << list.get(i).value("agentId").toString(); return out; };
+        auto titles = [&] {
+            QStringList out;
+            for (int i = 0; i < list.rowCount(); ++i) {
+                const QString title = list.group(list.get(i).value("group").toString()).value("title").toString();
+                if (out.isEmpty() || out.last() != title) out << title;
+            }
+            return out;
+        };
+        QCOMPARE(titles(), QStringList({"Pinned", "Waiting on me", "Running", "Done"}));
+        QCOMPARE(ids().first(), QString("pinned"));
+
+        list.setGroupBy("project");
+        QCOMPARE(titles(), QStringList({"Pinned", "old/infra", "w/infra", "Scratch"}));
+        QCOMPARE(ids(), QStringList({"pinned", "other", "asks", "finished", "run", "done", "loose"}));
+        QCOMPARE(list.group("project:/w/infra").value("count").toInt(), 4);
+
+        list.setColors({{"/w/infra", "blue"}});
+        QCOMPARE(list.get(2).value("projectColor").toString(), QString("blue"));
+
+        list.setGroupBy("computer");
+        QCOMPARE(titles(), QStringList({"Pinned", "This computer", "debian-box"}));
+        // A change moves the agent into its place.
+        pinned.pinned = false;
+        agents.upsert(pinned);
+        QCOMPARE(titles(), QStringList({"This computer", "debian-box"}));
+    }
 };
 
 QTEST_MAIN(TstModels)

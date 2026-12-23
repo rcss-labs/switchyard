@@ -68,7 +68,6 @@ AppController::AppController(QObject *parent)
     connect(&m_questions, &QuestionsController::failed, this, [this](const QString &id, const QString &sentence, bool onScreen) {
         if (const auto s = m_agents.find(id); s && !onScreen) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
     });
-    m_agentsFiltered.setSourceModel(&m_agents);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
     m_inboxFiltered.setSourceModel(&m_inbox);
     m_inboxFiltered.setSearchRoles({"title", "externalId", "status"});
@@ -154,6 +153,7 @@ void AppController::refreshAll()
         restoreView();
     });
     refreshInbox();
+    loadProjects();
     load(method::HostsList, "hosts", {}, [this](const QJsonValue &v) {
         QList<Host> list;
         for (const auto &x : v.toArray()) if (const auto h = Host::fromJson(x.toObject())) list << *h;
@@ -183,6 +183,45 @@ void AppController::refreshAll()
                    {"unpricedModels", unpriced}};
         Q_EMIT configChanged();
     });
+}
+
+void AppController::loadProjects()
+{
+    m_client.call(QLatin1String(method::ProjectsList), {}, this, [this](const RpcResult &r) {
+        if (!r.ok && r.errorCode != error_code::MethodNotFound) { setLoadError(QStringLiteral("projects"), r.errorMessage); return; }
+        setLoadError(QStringLiteral("projects"), {});
+        if (m_projectsSupported != r.ok) { m_projectsSupported = r.ok; Q_EMIT configChanged(); }
+        applyProjects(r.ok ? r.result : QJsonValue(QJsonArray()));
+    });
+}
+
+void AppController::applyProjects(const QJsonValue &list)
+{
+    QMap<QString, QString> colors;
+    for (const auto &entry : list.toArray()) colors.insert(entry.toObject().value("path").toString(), entry.toObject().value("color").toString());
+    m_agentsFiltered.setColors(colors);
+}
+
+void AppController::setPinned(const QString &id, bool pinned)
+{
+    callRpc(QLatin1String(method::SessionsPin), {{"id", id}, {"pinned", pinned}}, [this](const RpcResult &r) {
+        if (!r.ok) Q_EMIT errorMessage(r.errorMessage);
+    });
+}
+
+void AppController::setProjectColor(const QString &repoPath, const QString &color)
+{
+    const QJsonValue value = color.isEmpty() ? QJsonValue(QJsonValue::Null) : QJsonValue(color);
+    callRpc(QLatin1String(method::ProjectsSetColor), {{"path", repoPath}, {"color", value}}, [this](const RpcResult &r) {
+        if (!r.ok) Q_EMIT errorMessage(r.errorMessage);
+    });
+}
+
+void AppController::setGroupBy(const QString &groupBy)
+{
+    m_agentsFiltered.setGroupBy(groupBy);
+    if (m_view) m_view->setGroupAgentsBy(this->groupBy());
+    Q_EMIT viewChanged();
 }
 
 void AppController::loadSettings()
@@ -376,6 +415,9 @@ void AppController::onEvent(const Event &event)
     case Event::Type::InboxChanged:
         refreshInbox();
         break;
+    case Event::Type::ProjectsChanged:
+        loadProjects();
+        break;
     case Event::Type::ExtensionsChanged:
         refreshExtensions();
         break;
@@ -415,7 +457,11 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
     auto upsertSession = [this](const QJsonObject &o) {
         if (const auto s = Session::fromJson(o)) { m_agents.upsert(*s); emitCounts(); if (s->id == m_selected) Q_EMIT selectedAgentChanged(); }
     };
-    if (method == QLatin1String(method::SessionsCreate)) {
+    if (method == QLatin1String(method::ProjectsSetColor)) {
+        applyProjects(result);
+    } else if (method == QLatin1String(method::SessionsPin)) {
+        upsertSession(result.toObject());
+    } else if (method == QLatin1String(method::SessionsCreate)) {
         upsertSession(result.toObject());
         selectAgent(result.toObject().value("id").toString());
         // A sourced agent changes the inbox row ("agent already working on this").
@@ -684,6 +730,7 @@ void AppController::setViewState(ViewState *state)
     const auto f = m_view->inboxFilter();
     setInboxFilter(f.value("source").toString(), f.value("unseenOnly").toBool(), f.value("showDismissed").toBool());
     setAgentSearch(m_view->agentSearch());
+    m_agentsFiltered.setGroupBy(m_view->groupAgentsBy());
     Q_EMIT viewChanged();
 }
 

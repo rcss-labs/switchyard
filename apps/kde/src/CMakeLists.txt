@@ -75,6 +75,7 @@ qt_add_qml_module(switchyard_ui
         qml/Brand.qml
         qml/BriefTab.qml
         qml/Chip.qml
+        qml/ColourMenu.qml
         qml/ConnectorCard.qml
         qml/ConnectorForm.qml
         qml/FormField.qml

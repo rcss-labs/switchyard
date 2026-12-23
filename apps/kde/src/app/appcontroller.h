@@ -31,7 +31,11 @@ class AppController : public QObject {
     Q_PROPERTY(QString connectionError READ connectionError NOTIFY connectionStateChanged)
     Q_PROPERTY(QString socketPath READ socketPath CONSTANT)
     Q_PROPERTY(QString coreVersion READ coreVersion NOTIFY connectionStateChanged)
-    Q_PROPERTY(sy::ListFilterModel *agents READ agents CONSTANT)
+    Q_PROPERTY(sy::AgentListModel *agents READ agents CONSTANT)
+    /// "state", "project" or "computer"; kept in the view state.
+    Q_PROPERTY(QString groupBy READ groupBy WRITE setGroupBy NOTIFY viewChanged)
+    /// Core keeps pins and project colours; false for an older one, which offers neither.
+    Q_PROPERTY(bool projectsSupported READ projectsSupported NOTIFY configChanged)
     Q_PROPERTY(sy::ListFilterModel *inbox READ inbox CONSTANT)
     Q_PROPERTY(sy::HostModel *hosts READ hosts CONSTANT)
     Q_PROPERTY(int waitingCount READ waitingCount NOTIFY countsChanged)
@@ -200,7 +204,14 @@ public:
     QString connectionError() const { return m_client.lastError(); }
     QString socketPath() const { return m_client.socketPath(); }
     QString coreVersion() const { return m_client.coreVersion(); }
-    sy::ListFilterModel *agents() { return &m_agentsFiltered; }
+    sy::AgentListModel *agents() { return &m_agentsFiltered; }
+    QString groupBy() const { return m_agentsFiltered.groupBy(); }
+    void setGroupBy(const QString &groupBy);
+    bool projectsSupported() const { return m_projectsSupported; }
+    Q_INVOKABLE QString projectColor(const QString &repoPath) const { return m_agentsFiltered.colorOf(repoPath); }
+    Q_INVOKABLE void setPinned(const QString &id, bool pinned);
+    /// An empty colour removes it.
+    Q_INVOKABLE void setProjectColor(const QString &repoPath, const QString &color);
     sy::ListFilterModel *inbox() { return &m_inboxFiltered; }
     sy::HostModel *hosts() { return &m_hosts; }
     sy::AgentModel *agentModel() { return &m_agents; }
@@ -345,7 +356,11 @@ private:
     sy::AgentModel m_agents;
     sy::InboxModel m_inbox;
     sy::HostModel m_hosts;
-    sy::ListFilterModel m_agentsFiltered, m_inboxFiltered;
+    sy::AgentListModel m_agentsFiltered{&m_agents};
+    sy::ListFilterModel m_inboxFiltered;
+    bool m_projectsSupported = false;
+    void loadProjects();
+    void applyProjects(const QJsonValue &list);
     sy::UsageController m_usageHistory;
     sy::MachineController m_machine;
     sy::ToolFilesController m_toolFiles;

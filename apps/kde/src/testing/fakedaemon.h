@@ -161,6 +161,13 @@ public:
     /// One agent for each thing the orange dropdown can show, the Mac demo's cases (ids "q-...").
     void seedQuestions();
 
+    // sessions.pin and projects.* (docs/api.md "Pins and project colours"). A false `projectsMethod` is an older Core.
+    bool projectsMethod = true;
+    QMap<QString, QString> projectColors; // repo path ("" is Scratch) -> colour
+    QList<QJsonObject> pins, colorCalls;  // what the app sent
+    /// Folders for the demo agents, a pin and two colours, for pictures of the grouped sidebar.
+    void seedProjects();
+
     void setDiff(const QString &sessionId, const QString &patch) { diffs[sessionId] = patch; }
 
     /// Change a session and push `session_changed`.

@@ -1466,6 +1466,32 @@ private slots:
         QCOMPARE(AppController::installedExecutablePath("/usr/bin/switchyard (deleted)"), QString("/usr/bin/switchyard"));
         QCOMPARE(AppController::installedExecutablePath("/usr/bin/switchyard"), QString("/usr/bin/switchyard"));
     }
+    void pinsAndProjectColoursComeFromCoreAndAnOlderCoreOffersNeither()
+    {
+        {
+            Env env;
+            QVERIFY(env.connected());
+            QTRY_VERIFY(env.controller.projectsSupported());
+            env.controller.setPinned("s3", true);
+            QTRY_VERIFY(env.controller.agentModel()->find("s3")->pinned);
+            env.controller.setProjectColor("/w/infra", "blue");
+            QTRY_COMPARE(env.controller.projectColor("/w/infra"), QString("blue"));
+            env.controller.setProjectColor("/w/infra", {});
+            QTRY_COMPARE(env.controller.projectColor("/w/infra"), QString());
+            QVERIFY(env.daemon.colorCalls.last().value("color").isNull());
+            // Another app's change.
+            env.daemon.projectColors.insert("", "grey");
+            env.server.pushEvent({{"type", "projects_changed"}, {"data", QJsonObject()}});
+            QTRY_COMPARE(env.controller.projectColor(""), QString("grey"));
+        }
+        Env old;
+        old.daemon.projectsMethod = false;
+        QVERIFY(old.connected());
+        QTest::qWait(150);
+        QVERIFY(!old.controller.projectsSupported());
+        QVERIFY(old.controller.loadErrors().isEmpty());
+    }
+
 };
 
 QTEST_MAIN(TstController)

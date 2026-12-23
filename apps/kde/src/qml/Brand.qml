@@ -33,6 +33,13 @@ QtObject {
         if (name === "info") return dark ? "#8FC0F5" : "#1F5A96"
         return plain
     }
+    /// The colours a project can have (projects.set_color). None is orange, teal or red, which mean something.
+    readonly property var projectColorNames: ["blue", "purple", "pink", "yellow", "green", "brown", "indigo", "grey"]
+    function projectColor(name) {
+        const colors = { blue: "#3B82F6", purple: "#8B5CF6", pink: "#EC4899", yellow: "#EAB308",
+                         green: "#22A355", brown: "#9A6B43", indigo: "#4F46E5", grey: "#8A8F98" }
+        return colors[name] || "transparent"
+    }
     /// State words and shapes, readable on both backgrounds (the Mac's ConnectorPalette).
     function status(dark) {
         return dark ? { ok: "#6FD68A", problem: "#FFA14D", quiet: "#BDBDC2" } : { ok: "#1C6B30", problem: "#A23B00", quiet: "#55555A" }

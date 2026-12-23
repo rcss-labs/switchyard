@@ -211,6 +211,16 @@ void FakeDaemon::seedQuestions()
     failingAnswers << "q-failed";
 }
 
+void FakeDaemon::seedProjects()
+{
+    const QString infra = "/home/sam/IdeaProjects/infra", shop = "/home/sam/IdeaProjects/shop-api";
+    const QMap<QString, QString> folders{{"s1", infra}, {"s2", infra}, {"s3", shop}, {"s4", shop}, {"s5", infra}, {"s6", shop}};
+    for (auto it = folders.cbegin(); it != folders.cend(); ++it)
+        if (sessions.contains(it.key())) sessions[it.key()].repoPath = it.value();
+    if (sessions.contains("s2")) sessions["s2"].pinned = true;
+    projectColors = {{infra, "blue"}, {shop, "purple"}};
+}
+
 void FakeDaemon::wantTerminal(const QString &sessionId)
 {
     offered.insert(sessionId);
@@ -408,6 +418,34 @@ void FakeDaemon::install()
             return FakeReply::ok(QJsonObject{{"type", steps}});
         });
     });
+    auto colorList = [this] {
+        QJsonArray list;
+        for (auto it = projectColors.cbegin(); it != projectColors.cend(); ++it) list << QJsonObject{{"path", it.key()}, {"color", it.value()}};
+        return FakeReply::ok(list);
+    };
+    s.setHandler("sessions.pin", [this](const QJsonObject &p) {
+        if (!projectsMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        pins << p;
+        return withSession(p, [this, p](Session &x) {
+            x.pinned = p.value("pinned").toBool();
+            pushSession(x);
+            return sessionReply(x);
+        });
+    });
+    s.setHandler("projects.list", [this, colorList](const QJsonObject &) {
+        return projectsMethod ? colorList() : FakeReply::error(error_code::MethodNotFound, "unknown method");
+    });
+    s.setHandler("projects.set_color", [this, colorList](const QJsonObject &p) {
+        if (!projectsMethod) return FakeReply::error(error_code::MethodNotFound, "unknown method");
+        colorCalls << p;
+        static const QStringList colors{"blue", "purple", "pink", "yellow", "green", "brown", "indigo", "grey"};
+        const QString color = p.value("color").toString();
+        if (!p.value("color").isString()) projectColors.remove(p.value("path").toString());
+        else if (!colors.contains(color)) return FakeReply::error(error_code::InvalidParams, "unknown colour");
+        else projectColors.insert(p.value("path").toString(), color);
+        m_server.pushEvent({{"type", "projects_changed"}, {"data", QJsonObject()}});
+        return colorList();
+    });
     s.setHandler("sessions.attach_command", [this](const QJsonObject &p) {
         if (!sessions.contains(p.value("id").toString())) return notFound("agent");
         return FakeReply::ok(QJsonObject{{"argv", QJsonArray::fromStringList(attachArgv)}});
@@ -439,6 +477,7 @@ void FakeDaemon::install()
     s.setHandler("sessions.finish", [this](const QJsonObject &p) {
         return withSession(p, [this](Session &x) {
             x.state = x.workspaceKind == WorkspaceKind::Scratch ? SessionState::Done : SessionState::Review;
+            x.pinned = false;
             x.endedAt = QDateTime::currentDateTimeUtc();
             pushSession(x);
             return FakeReply::ok(QJsonObject{{"session", x.toJson()}, {"warnings", QJsonArray{"Obsidian export directory not set"}}});

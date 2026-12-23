@@ -32,6 +32,8 @@ void ViewState::setInboxFilter(const QString &source, bool unseenOnly, bool show
     m_settings.setValue("inbox/unseenOnly", unseenOnly);
     m_settings.setValue("inbox/showDismissed", showDismissed);
 }
+QString ViewState::groupAgentsBy() const { return m_settings.value("sidebar/groupBy", "state").toString(); }
+void ViewState::setGroupAgentsBy(const QString &groupBy) { m_settings.setValue("sidebar/groupBy", groupBy); }
 QString ViewState::agentSearch() const { return m_settings.value("sidebar/search").toString(); }
 void ViewState::setAgentSearch(const QString &text) { m_settings.setValue("sidebar/search", text); }
 

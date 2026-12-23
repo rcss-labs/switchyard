@@ -3,6 +3,8 @@
 #pragma once
 
 #include <QAbstractListModel>
+#include <QMap>
+#include <functional>
 #include <QSortFilterProxyModel>
 #include <QVariantMap>
 #include <algorithm>
@@ -161,6 +163,47 @@ private:
     QString m_search;
     QVariantMap m_filters;
     QStringList m_searchRoles;
+};
+
+/// "Scratch" without a folder, else its last part; with its parent when another folder of `paths` ends the same.
+QString projectName(const QString &repoPath, const QStringList &paths);
+
+/// The sidebar's agents: grouped by state, project or computer, with the pinned ones on top, and searched.
+class AgentListModel : public ListFilterModel {
+    Q_OBJECT
+    Q_PROPERTY(QString groupBy READ groupBy WRITE setGroupBy NOTIFY groupsChanged)
+    /// Counts changes of what `group()` answers.
+    Q_PROPERTY(int revision READ revision NOTIFY groupsChanged)
+public:
+    explicit AgentListModel(AgentModel *agents, QObject *parent = nullptr);
+    /// "state" (any other word too), "project" or "computer".
+    QString groupBy() const { return m_groupBy; }
+    void setGroupBy(const QString &groupBy);
+    int revision() const { return m_revision; }
+    /// Repo path ("" is Scratch) -> colour word.
+    void setColors(const QMap<QString, QString> &colors);
+    /// {title, count, kind, path, color} of a section, its key being the `group` role.
+    Q_INVOKABLE QVariantMap group(const QString &key) const;
+    QString projectOf(const Session &session) const;
+    QString colorOf(const QString &repoPath) const { return m_colors.value(repoPath); }
+    QVariant data(const QModelIndex &index, int role) const override;
+    QHash<int, QByteArray> roleNames() const override;
+
+signals:
+    void groupsChanged();
+
+protected:
+    bool lessThan(const QModelIndex &left, const QModelIndex &right) const override;
+
+private:
+    QString keyOf(const Session &session) const;
+    QString titleOf(const QString &key) const;
+    QStringList paths() const;
+    void regroup(const std::function<void()> &change);
+    AgentModel *m_agents;
+    QString m_groupBy = QStringLiteral("state");
+    QMap<QString, QString> m_colors;
+    int m_revision = 0;
 };
 
 } // namespace sy

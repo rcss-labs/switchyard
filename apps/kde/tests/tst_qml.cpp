@@ -3776,6 +3776,29 @@ private slots:
         }
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
+    // ---- groups, pins and colours (docs/superpowers/specs/2026-12-23-answer-and-find-design.md, section 6) ----
+
+    void theSidebarGroupsByProjectAndShowsPinsAndColours()
+    {
+        Harness s(false);
+        s.daemon.seedDemo();
+        s.daemon.seedProjects();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "group_Pinned"));
+        QTRY_VERIFY(shown(s, "projectBar_s1"));
+        QVERIFY(shown(s, "group_Waiting on me"));
+        s.controller.setGroupBy("project");
+        QTRY_VERIFY(shown(s, "group_shop-api"));
+        QVERIFY(shown(s, "group_infra"));
+        QVERIFY(!shown(s, "group_Waiting on me"));
+        s.shot("sidebar-by-project");
+        click(s, "row_s3");
+        s.settle();
+        s.controller.setPinned("s3", true);
+        QTRY_COMPARE(s.controller.agents()->get(1).value("agentId").toString(), QString("s3"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
 };
 
 int main(int argc, char **argv)
