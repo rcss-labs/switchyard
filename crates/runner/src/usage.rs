@@ -69,7 +69,7 @@ pub fn rollouts_of(codex_home: &Path, conversation: &str) -> Vec<PathBuf> {
 }
 
 /// `<projects>/<project-dir>/<session-id>.jsonl`; Claude names the file after `--session-id`.
-fn find_transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
+pub(crate) fn find_transcript(projects: &Path, session_id: &str) -> Option<PathBuf> {
     let file = format!("{session_id}.jsonl");
     std::fs::read_dir(projects)
         .ok()?

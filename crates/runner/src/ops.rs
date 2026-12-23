@@ -6,13 +6,14 @@
 use crate::programs::ProgramFinder;
 use crate::server::Executor;
 use crate::usage::{self, UsageAsk, UsageRead};
+use crate::workers::{WorkerCache, WorkersAsk};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile};
+use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile, WorkerDetail, Workers};
 use switchyard_usage::DayTable;
 use switchyard_workspace::git::{self, Git};
 use switchyard_workspace::rules;
@@ -145,6 +146,15 @@ pub enum Op {
         sessions: Vec<UsageAsk>,
         zone: String,
         days: DayTable,
+    },
+    /// The agent's subagents and background commands, from the CLI's logs.
+    Workers {
+        ask: WorkersAsk,
+    },
+    /// The task and latest steps of one of them.
+    Worker {
+        ask: WorkersAsk,
+        worker: String,
     },
     /// Removes the private directory of a session that is over.
     ForgetSession {
@@ -287,6 +297,7 @@ pub struct LocalBackend {
     yard: PathBuf,
     programs: Arc<ProgramFinder>,
     data_dir: PathBuf,
+    workers: Arc<WorkerCache>,
 }
 
 impl LocalBackend {
@@ -300,6 +311,7 @@ impl LocalBackend {
         Self {
             programs: Arc::new(ProgramFinder::from_env(&home)),
             data_dir: home.join(".local/share/switchyard"),
+            workers: Arc::default(),
             home,
             agent_socket: PathBuf::new(),
             yard: PathBuf::from("yard"),
@@ -314,6 +326,12 @@ impl LocalBackend {
     /// Switchyard's own data folder on this computer.
     pub fn with_data_dir(mut self, data_dir: PathBuf) -> Self {
         self.data_dir = data_dir;
+        self
+    }
+
+    /// Shares what was read of the logs, for a backend that is made anew for every operation.
+    pub fn with_workers(mut self, workers: Arc<WorkerCache>) -> Self {
+        self.workers = workers;
         self
     }
 
@@ -475,7 +493,21 @@ impl LocalBackend {
                     |ask| usage::read(&claude_home, &codex_home, &self.data_dir, ask, &zone, &days);
                 json!(sessions.iter().filter_map(read).collect::<Vec<_>>())
             }
+            Op::Workers { ask } => json!(self.workers.workers(
+                &self.programs.claude_home(&self.home),
+                &self.programs.codex_home(&self.home),
+                &self.data_dir,
+                &ask
+            )),
+            Op::Worker { ask, worker } => json!(self.workers.detail(
+                &self.programs.claude_home(&self.home),
+                &self.programs.codex_home(&self.home),
+                &self.data_dir,
+                &ask,
+                &worker
+            )),
             Op::ForgetSession { session_id } => {
+                self.workers.forget(&session_id);
                 let dir = session_dir(&self.data_dir, &session_id)
                     .ok_or_else(|| OpError("that is not the id of a session".into()))?;
                 match std::fs::remove_dir_all(dir) {
@@ -720,6 +752,26 @@ impl Workspace {
             days,
         })
         .await
+    }
+    /// A Runner that is too old to read them is like logs that are not understood.
+    pub async fn workers(&self, ask: WorkersAsk) -> OpResult<Workers> {
+        match self.typed(Op::Workers { ask }).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(Workers {
+                supported: false,
+                workers: Vec::new(),
+            }),
+            found => found,
+        }
+    }
+    pub async fn worker(&self, ask: WorkersAsk, worker: &str) -> OpResult<WorkerDetail> {
+        let op = Op::Worker {
+            ask,
+            worker: worker.into(),
+        };
+        match self.typed(op).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(WorkerDetail::default()),
+            found => found,
+        }
     }
     pub async fn forget_session(&self, session_id: &str) -> OpResult<()> {
         let done = self.typed::<Value>(Op::ForgetSession {

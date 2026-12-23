@@ -6,10 +6,12 @@ use std::path::Path;
 use switchyard_intake::finish::{draft_pr_in_repo, tagged_comment, DraftPr, SystemCommandRunner};
 use switchyard_intake::{brief, obsidian};
 use switchyard_proto::{
-    AgentKind, CreateSession, FinishSteps, NoticeKind, SessionState, SourceItem, WaitingReason,
-    WorkspaceKind, WorkspaceRequest, LOCAL_HOST,
+    AgentKind, CreateSession, FinishSteps, HostStatus, NoticeKind, SessionState, SourceItem,
+    TerminalStatus, WaitingReason, WorkerDetail, WorkerState, Workers, WorkspaceKind,
+    WorkspaceRequest, LOCAL_HOST,
 };
 use switchyard_runner::ops::CodexConversation;
+use switchyard_runner::workers::WorkersAsk;
 use switchyard_workspace::launch::{self, LaunchSpec};
 use switchyard_workspace::{expand_tilde, git, reporting};
 
@@ -504,6 +506,73 @@ impl Engine {
             .await
             .map_err(|e| internal(e.0))?;
         to_value(&files)
+    }
+
+    pub(crate) async fn sessions_workers(&self, id: &str) -> ApiResult {
+        let session = self.session(id)?;
+        // A Runner that Core sends nothing to is as old as one that does not know the question.
+        if self.host_needs_update(&session.host) {
+            return to_value(&Workers {
+                supported: false,
+                workers: Vec::new(),
+            });
+        }
+        let ws = self.workspace(&session.host)?;
+        let ask = self.workers_ask(&session);
+        to_value(&ws.workers(ask).await.map_err(|e| internal(e.0))?)
+    }
+
+    pub(crate) async fn sessions_worker(&self, id: &str, worker: &str) -> ApiResult {
+        let session = self.session(id)?;
+        if self.host_needs_update(&session.host) {
+            return to_value(&WorkerDetail::default());
+        }
+        let ws = self.workspace(&session.host)?;
+        let ask = self.workers_ask(&session);
+        to_value(&ws.worker(ask, worker).await.map_err(|e| internal(e.0))?)
+    }
+
+    fn host_needs_update(&self, host: &str) -> bool {
+        let hosts = self.links().map(|l| l.hosts()).unwrap_or_default();
+        hosts
+            .iter()
+            .any(|h| h.name == host && h.status == HostStatus::NeedsUpdate)
+    }
+
+    fn workers_ask(&self, session: &Session) -> WorkersAsk {
+        let alive = matches!(
+            session.terminal,
+            TerminalStatus::Live | TerminalStatus::Elsewhere
+        );
+        let interrupted = session.waiting_reason == Some(WaitingReason::Interrupted);
+        let state = match session.state {
+            SessionState::Preparing => WorkerState::Running,
+            SessionState::Running if alive => WorkerState::Running,
+            SessionState::Running => WorkerState::Stopped,
+            SessionState::WaitingOnMe if interrupted && !alive => WorkerState::Stopped,
+            SessionState::WaitingOnMe => WorkerState::Waiting,
+            SessionState::Review | SessionState::Done => WorkerState::Done,
+            SessionState::Failed => WorkerState::Failed,
+        };
+        WorkersAsk {
+            id: session.id.clone(),
+            agent: session.agent,
+            conversations: session
+                .earlier_conversations
+                .iter()
+                .chain(&session.conversation_id)
+                .cloned()
+                .collect(),
+            alive,
+            // The clock of another computer is not this one's.
+            since: (session.host == LOCAL_HOST)
+                .then(|| self.run_started(&session.id))
+                .flatten(),
+            name: session.name.clone(),
+            state,
+            started_at: session.created_at,
+            ended_at: session.ended_at,
+        }
     }
 
     pub(crate) fn sessions_link_source(&self, id: &str, item_id: &str) -> ApiResult {

@@ -379,6 +379,13 @@ impl Engine {
         )
     }
 
+    /// When the CLI that runs for this session now was started.
+    pub(crate) fn run_started(&self, id: &str) -> Option<DateTime<Utc>> {
+        let inner = self.runs.inner.lock().unwrap();
+        let process = inner.slots.get(id)?.run.as_ref()?.record.process?;
+        DateTime::from_timestamp_micros(i64::try_from(process.start).ok()?)
+    }
+
     /// Saves the slot and makes `Session.terminal` say what it says.
     fn slot_changed(&self, id: &str) {
         let (record, terminal) = {

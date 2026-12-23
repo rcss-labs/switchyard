@@ -17,6 +17,7 @@ pub mod ssh;
 pub mod tools;
 pub mod usage;
 pub mod wire;
+pub mod workers;
 
 /// Version of the Core <-> Runner link protocol. Version 1 started agents in tmux, version 2 in a
 /// sandbox; neither side speaks them any more, and each says that the other needs an update.
