@@ -177,6 +177,12 @@ extension CoreClient {
     public func saveSettings(_ settings: CoreSettings) async throws -> CoreSettings {
         try await call("settings.save", params: ["settings": try JSONValue(encoding: settings)])
     }
+    /// The whole object, for a Core up to 0.1.2, which stores what it is sent as all the settings: what it has,
+    /// with `changes` on top, the keys this app does not know included.
+    public func saveSettingsWhole(changes: [String: JSONValue]) async throws -> CoreSettings {
+        let stored: [String: JSONValue] = try await call("settings.get")
+        return try await call("settings.save", params: ["settings": .object(stored.merging(changes) { $1 })])
+    }
     /// Only these keys; Core keeps the others as stored.
     public func saveSettings(changes: [String: JSONValue]) async throws -> CoreSettings {
         try await call("settings.save", params: ["settings": .object(changes)])
