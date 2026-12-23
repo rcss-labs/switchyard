@@ -2,6 +2,10 @@
 
 Checked against docs.slack.dev (Dec 2026). Closes design open question 3.
 
+## What is fetched
+
+Settings choose the types (`slack_mentions`, `slack_saved`, `slack_reactions`, all on by default) and how old a mention may be (`slack_mention_days`, default 7, 0 is no limit). A type that is off makes no request; with mentions and reactions both off, `auth.test` is not called either. See "Slack items in the inbox" in api.md.
+
 ## Saved items
 
 - `stars.list` (`stars:read`, user token) is deprecated since March 2023. It still answers but does not list new saves, so Switchyard does not use it.
@@ -11,6 +15,8 @@ Checked against docs.slack.dev (Dec 2026). Closes design open question 3.
 ## Mentions
 
 `search.messages` with query `<@USERID>` (user token, scope `search:read`, Tier 2, `page` and `count` up to 100). Slack labels it legacy and recommends the Real-time Search API (`assistant.search.context`); that API is built for app-level assistant use, so v1 stays on `search.messages`. Revisit if Slack retires it.
+
+With a day limit the query also carries `after:YYYY-MM-DD`. Slack leaves the named day out and reads it in the user's time zone, so Switchyard names the day two days before the limit, then drops older matches by their `ts`. Results are newest first, so paging stops after a page that has only older ones.
 
 ## Trigger emoji
 

@@ -155,6 +155,7 @@ pub mod method {
     pub const INBOX_REFRESH: &str = "inbox.refresh";
     pub const INBOX_MARK_SEEN: &str = "inbox.mark_seen";
     pub const INBOX_DISMISS: &str = "inbox.dismiss";
+    pub const INBOX_DISMISS_MANY: &str = "inbox.dismiss_many";
     pub const POLICIES_LIST: &str = "policies.list";
     pub const POLICIES_SAVE: &str = "policies.save";
     pub const POLICIES_DELETE: &str = "policies.delete";

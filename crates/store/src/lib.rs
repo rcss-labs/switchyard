@@ -277,6 +277,8 @@ impl Store {
     /// an incoming `Some(session_id)` is kept. When `title`, `status` or `body`
     /// differ, a description of each difference is appended to `changes` and `seen`
     /// is cleared; `dismissed` is left alone. Marking the item seen clears `changes`.
+    /// A Slack item's `status` is the type it was fetched as (mention, saved, reacted), and each
+    /// type words the message its own way: when it changes, nothing is recorded as a difference.
     pub fn upsert_source_item(&self, incoming: &SourceItem) -> Result<SourceItem> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -300,6 +302,8 @@ impl Store {
                     merged.session_id = old.session_id.clone();
                 }
                 let mut diffs = Vec::new();
+                let other_type =
+                    incoming.source == SourceKind::Slack && old.status != incoming.status;
                 if old.title != incoming.title {
                     diffs.push(format!("title changed from {:?}", old.title));
                 }
@@ -312,7 +316,7 @@ impl Store {
                 if old.body != incoming.body {
                     diffs.push("body changed".to_string());
                 }
-                if !diffs.is_empty() {
+                if !diffs.is_empty() && !other_type {
                     merged.changes.extend(diffs);
                     merged.seen = false;
                 }
@@ -343,6 +347,26 @@ impl Store {
                 item.dismissed = dismissed;
             }
         })
+    }
+
+    /// Dismisses the named items in one transaction and returns how many were not dismissed
+    /// before. Unknown ids are skipped.
+    pub fn dismiss_source_items(&self, ids: &[String]) -> Result<usize> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let mut dismissed = 0;
+        for id in ids {
+            let Some(mut item) = get_doc::<SourceItem>(&tx, "source_items", "id", id)? else {
+                continue;
+            };
+            if !item.dismissed {
+                item.dismissed = true;
+                write_source_item(&tx, &item)?;
+                dismissed += 1;
+            }
+        }
+        tx.commit()?;
+        Ok(dismissed)
     }
 
     /// Links (or with `None` unlinks) the session working on this item.

@@ -1474,7 +1474,7 @@ pub(crate) fn git_host_of(binding_name: &str) -> Option<&str> {
     binding_name.strip_prefix("git:").filter(|h| !h.is_empty())
 }
 
-fn valid_env_name(name: &str) -> bool {
+pub(crate) fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()

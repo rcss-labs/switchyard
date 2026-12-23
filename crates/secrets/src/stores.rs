@@ -19,6 +19,15 @@ fn source_name(source: SourceKind) -> &'static str {
     }
 }
 
+/// The store entry of a binding: its reference, or its name when that is empty.
+fn item_name(binding: &CredentialBinding) -> &str {
+    if binding.reference.is_empty() {
+        &binding.name
+    } else {
+        &binding.reference
+    }
+}
+
 fn strip_newline(s: &str) -> Secret {
     Secret::new(s.strip_suffix('\n').unwrap_or(s).to_string())
 }
@@ -185,10 +194,11 @@ impl Broker {
     }
 
     /// Reads a secret from the store named by the binding kind.
-    /// Keychain items live under service `switchyard`, with the reference as account;
-    /// KWallet entries under folder `switchyard`.
+    /// Keychain items live under service `switchyard`, with the reference as account
+    /// (the binding's name when empty); KWallet entries under folder `switchyard`.
     pub fn resolve(&self, binding: &CredentialBinding) -> Result<Secret, SecretsError> {
         let reference = binding.reference.as_str();
+        let item = item_name(binding);
         match binding.kind {
             CredentialKind::OnePassword => {
                 if !reference.starts_with("op://") || reference.chars().any(|c| c.is_control()) {
@@ -218,18 +228,40 @@ impl Broker {
                 }
                 Ok(strip_newline(out.stdout.expose()))
             }
-            CredentialKind::Keychain => self.require(Store::Keychain, KEYCHAIN_SERVICE, reference),
-            CredentialKind::Kwallet => self.require(Store::KWallet, KWALLET_FOLDER, reference),
+            CredentialKind::Keychain => self.require(Store::Keychain, KEYCHAIN_SERVICE, item),
+            CredentialKind::Kwallet => self.require(Store::KWallet, KWALLET_FOLDER, item),
             CredentialKind::SecretService => {
-                self.require(Store::SecretService, KEYCHAIN_SERVICE, reference)
+                self.require(Store::SecretService, KEYCHAIN_SERVICE, item)
             }
             CredentialKind::Env => (self.env_lookup)(reference)
                 .map(Secret::new)
                 .ok_or(SecretsError::NotFound),
+            CredentialKind::AwsSecretsManager => self.secrets_manager_get(binding),
             CredentialKind::AwsRole => Err(SecretsError::Unsupported(
                 "AWS role bindings are not plain secrets; use aws_credentials".into(),
             )),
         }
+    }
+
+    /// Writes the value of a credential to where `resolve` reads it. Credentials never use
+    /// the connector tokens' service, so no name can collide with one.
+    pub fn save_secret(
+        &self,
+        binding: &CredentialBinding,
+        value: Secret,
+    ) -> Result<(), SecretsError> {
+        let (store, service) = match binding.kind {
+            CredentialKind::Keychain => (Store::Keychain, KEYCHAIN_SERVICE),
+            CredentialKind::Kwallet => (Store::KWallet, KWALLET_FOLDER),
+            CredentialKind::SecretService => (Store::SecretService, KEYCHAIN_SERVICE),
+            CredentialKind::AwsSecretsManager => return self.secrets_manager_save(binding, value),
+            CredentialKind::OnePassword | CredentialKind::Env | CredentialKind::AwsRole => {
+                return Err(SecretsError::InvalidInput(
+                    "a value can only be saved to a key store or AWS Secrets Manager".into(),
+                ))
+            }
+        };
+        self.store_in(store, service, item_name(binding), value)
     }
 
     /// The daemon's own connector token (Keychain on macOS, KWallet on Linux).
@@ -243,7 +275,12 @@ impl Broker {
     }
 
     pub fn set_op_service_account_token(&self, token: Secret) -> Result<(), SecretsError> {
-        self.store(OP_TOKEN_ACCOUNT, token)
+        self.store_in(
+            self.primary_store(),
+            CONNECTOR_SERVICE,
+            OP_TOKEN_ACCOUNT,
+            token,
+        )
     }
 
     /// Stores a connector token without putting it in argv.
@@ -256,22 +293,28 @@ impl Broker {
         source: SourceKind,
         token: Secret,
     ) -> Result<(), SecretsError> {
-        self.store(source_name(source), token)
+        let name = source_name(source);
+        self.store_in(self.primary_store(), CONNECTOR_SERVICE, name, token)
     }
 
-    fn store(&self, name: &str, token: Secret) -> Result<(), SecretsError> {
+    fn store_in(
+        &self,
+        store: Store,
+        service: &str,
+        name: &str,
+        token: Secret,
+    ) -> Result<(), SecretsError> {
         check_plain_arg("item name", name)?;
-        let store = self.primary_store();
         let spec = match store {
             Store::Keychain => {
                 return self
                     .keychain
-                    .set(CONNECTOR_SERVICE, name, &token)
+                    .set(service, name, &token)
                     .map_err(|e| keychain_unavailable(&e));
             }
             Store::KWallet => CommandSpec::new(
                 "kwallet-query",
-                ["-f", CONNECTOR_SERVICE, "-w", name, KWALLET]
+                ["-f", service, "-w", name, KWALLET]
                     .map(String::from)
                     .to_vec(),
             )
@@ -282,7 +325,7 @@ impl Broker {
                     "store".into(),
                     format!("--label=Switchyard {name}"),
                     "service".into(),
-                    CONNECTOR_SERVICE.into(),
+                    service.into(),
                     "account".into(),
                     name.into(),
                 ],

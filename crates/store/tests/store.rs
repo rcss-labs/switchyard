@@ -1188,3 +1188,40 @@ fn no_stored_type_reads_a_field_under_another_name() {
         }
     }
 }
+
+#[test]
+fn dismiss_source_items_counts_what_it_dismissed_and_skips_the_unknown() {
+    let store = Store::open_in_memory().unwrap();
+    for id in ["A-1", "A-2", "A-3"] {
+        store.upsert_source_item(&item(id)).unwrap();
+    }
+    store
+        .set_source_item_flags("item-A-2", None, Some(true))
+        .unwrap();
+    let ids = ["item-A-1", "item-A-2", "nope", "item-A-1"].map(String::from);
+    assert_eq!(store.dismiss_source_items(&ids).unwrap(), 1);
+    let dismissed = |id| store.get_source_item(id).unwrap().unwrap().dismissed;
+    assert!(dismissed("item-A-1"));
+    assert!(!dismissed("item-A-3"));
+}
+
+/// The same Slack message is fetched as whichever of its types counts, and the services word it
+/// differently; that is not news about the message.
+#[test]
+fn a_slack_message_fetched_as_another_type_stays_seen() {
+    let store = Store::open_in_memory().unwrap();
+    let mut mention = item("C1:1");
+    mention.source = SourceKind::Slack;
+    mention.status = "mention".into();
+    store.upsert_source_item(&mention).unwrap();
+    store
+        .set_source_item_flags("item-C1:1", Some(true), None)
+        .unwrap();
+    let mut saved = mention.clone();
+    saved.status = "saved".into();
+    saved.body = "Body, shortened".into();
+    let stored = store.upsert_source_item(&saved).unwrap();
+    assert_eq!(stored.status, "saved");
+    assert!(stored.seen);
+    assert!(stored.changes.is_empty(), "{:?}", stored.changes);
+}

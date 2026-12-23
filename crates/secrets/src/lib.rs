@@ -1,9 +1,10 @@
 //! Secrets broker: AWS role credentials via the `aws` CLI, a git credential
-//! helper, secret-store lookups and connector tokens.
+//! helper, secret stores (AWS Secrets Manager among them) and connector tokens.
 //!
 //! Rules: secret values never appear in argv, `Debug` output, errors or logs.
 //! Secrets travel through stdin/stdout of child processes only.
 
+mod asm;
 mod aws;
 mod broker;
 mod error;

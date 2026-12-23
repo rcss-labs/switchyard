@@ -93,7 +93,7 @@ fn check_identity(what: &str, value: &str) -> Result<(), SecretsError> {
     }
 }
 
-fn is_sso_expired(stderr: &str) -> bool {
+pub(crate) fn is_sso_expired(stderr: &str) -> bool {
     let s = stderr.to_ascii_lowercase();
     s.contains("token has expired")
         || s.contains("sso session")
@@ -102,7 +102,7 @@ fn is_sso_expired(stderr: &str) -> bool {
         || s.contains("the sso session")
 }
 
-fn truncated(stderr: &str) -> String {
+pub(crate) fn truncated(stderr: &str) -> String {
     let t: String = stderr.trim().chars().take(300).collect();
     if t.is_empty() {
         String::new()

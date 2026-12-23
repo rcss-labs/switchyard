@@ -181,7 +181,8 @@ wire_enum!(CredentialKind {
     Keychain,
     Kwallet,
     SecretService,
-    Env
+    Env,
+    AwsSecretsManager
 });
 wire_enum!(CredentialVisibility {
     HelperOnly,
@@ -725,6 +726,12 @@ pub struct Settings {
     pub jira_email: String,
     pub jira_jql: String,
     pub slack_trigger_emoji: String,
+    /// Mentions from the last this many days, 0 to 365; 0 is no limit.
+    pub slack_mention_days: u32,
+    /// Which kinds of Slack items are fetched and listed.
+    pub slack_mentions: bool,
+    pub slack_saved: bool,
+    pub slack_reactions: bool,
     pub enabled_sources: Vec<SourceKind>,
     pub default_agent: AgentKind,
     pub default_policy: String,
@@ -758,6 +765,10 @@ impl Default for Settings {
             jira_email: String::new(),
             jira_jql: "assignee = currentUser() AND statusCategory != Done".into(),
             slack_trigger_emoji: "robot_face".into(),
+            slack_mention_days: 7,
+            slack_mentions: true,
+            slack_saved: true,
+            slack_reactions: true,
             enabled_sources: Vec::new(),
             default_agent: AgentKind::Claude,
             default_policy: "balanced".into(),

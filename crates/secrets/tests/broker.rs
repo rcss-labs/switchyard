@@ -893,3 +893,226 @@ impl CommandRunner for NoCommands {
         panic!("no command expected: {}", spec.program)
     }
 }
+
+// ---- AWS Secrets Manager ----
+
+const VALUE: &str = "pa55-\"word\"\n\u{e4}";
+
+fn asm(reference: &str) -> CredentialBinding {
+    binding(CredentialKind::AwsSecretsManager, reference)
+}
+
+fn secret_string(value: &str) -> String {
+    serde_json::json!({"Name": "n", "SecretString": value}).to_string()
+}
+
+fn stdin_text(call: &CommandSpec) -> &str {
+    call.stdin.as_ref().unwrap().expose()
+}
+
+/// Seen with aws 2.34.4: it takes the value of `--secret-string` from stdin as it is, and refuses
+/// `--cli-input-json` from there.
+fn write_argv<'a>(command: &'a str, id: [&'a str; 2]) -> Vec<&'a str> {
+    let mut args = argv(command);
+    args.extend(id);
+    args.extend(["--secret-string", "file:///dev/stdin", "--output", "json"]);
+    args
+}
+
+fn argv(command: &str) -> Vec<&str> {
+    let mut args = vec!["secretsmanager", command, "--profile", "dev-sso"];
+    args.extend(["--region", "eu-west-1"]);
+    args
+}
+
+#[test]
+fn secrets_manager_reads_the_secret_with_the_bindings_profile_and_region() {
+    let (fake, broker, _) = setup();
+    fake.reply(0, &secret_string(VALUE), "");
+    let s = broker.resolve(&asm("team/token")).unwrap();
+    assert_eq!(s.expose(), VALUE);
+    let c = &fake.calls()[0];
+    assert_eq!(c.program, "aws");
+    let mut expected = argv("get-secret-value");
+    expected.extend(["--secret-id", "team/token", "--output", "json"]);
+    assert_eq!(c.args, expected);
+}
+
+#[test]
+fn secrets_manager_picks_one_key_and_defaults_to_the_credentials_name() {
+    let (fake, broker, _) = setup();
+    fake.reply(0, &secret_string(r#"{"user":"u","port":5432}"#), "");
+    assert_eq!(broker.resolve(&asm("db#port")).unwrap().expose(), "5432");
+    assert!(fake.calls()[0].args.contains(&"db".to_string()));
+
+    fake.reply(0, &secret_string("v"), "");
+    broker.resolve(&asm("")).unwrap();
+    assert!(fake.calls()[1].args.contains(&"agent-readonly".to_string()));
+
+    fake.reply(0, &secret_string(r#"{"user":"u"}"#), "");
+    assert!(matches!(
+        broker.resolve(&asm("db#absent")),
+        Err(SecretsError::NotFound)
+    ));
+    fake.reply(0, &secret_string(SECRET_TOKEN), "");
+    let err = broker.resolve(&asm("db#user")).unwrap_err();
+    assert!(matches!(err, SecretsError::InvalidInput(_)), "{err:?}");
+    assert!(!err.to_string().contains(SECRET_TOKEN));
+}
+
+#[test]
+fn secrets_manager_expired_sso_and_missing_secret_are_told_apart() {
+    let (fake, broker, _) = setup();
+    fake.reply(
+        255,
+        "",
+        "Error loading SSO Token: Token for x does not exist",
+    );
+    assert!(matches!(
+        broker.resolve(&asm("a")),
+        Err(SecretsError::SsoExpired)
+    ));
+    fake.reply(
+        254,
+        "",
+        "An error occurred (ResourceNotFoundException) when calling the GetSecretValue operation",
+    );
+    assert!(matches!(
+        broker.resolve(&asm("a")),
+        Err(SecretsError::NotFound)
+    ));
+    fake.reply(255, "", "Token has expired and refresh failed");
+    assert!(matches!(
+        broker.save_secret(&asm("a"), Secret::new(VALUE.into())),
+        Err(SecretsError::SsoExpired)
+    ));
+}
+
+#[test]
+fn secrets_manager_saves_through_stdin_putting_or_creating() {
+    let (fake, broker, _) = setup();
+    fake.reply(0, "{}", "");
+    broker
+        .save_secret(&asm("team/token"), Secret::new(VALUE.into()))
+        .unwrap();
+    let put = fake.calls()[0].clone();
+    let expected = write_argv("put-secret-value", ["--secret-id", "team/token"]);
+    assert_eq!(put.args, expected);
+    assert_eq!(stdin_text(&put), VALUE);
+
+    fake.reply(
+        254,
+        "",
+        "An error occurred (ResourceNotFoundException) when calling the PutSecretValue operation",
+    );
+    fake.reply(0, "{}", "");
+    broker
+        .save_secret(&asm(""), Secret::new(VALUE.into()))
+        .unwrap();
+    let create = fake.calls()[2].clone();
+    let expected = write_argv("create-secret", ["--name", "agent-readonly"]);
+    assert_eq!(create.args, expected);
+    assert_eq!(stdin_text(&create), VALUE);
+    assert!(fake
+        .calls()
+        .iter()
+        .all(|c| !c.args.iter().any(|a| a.contains("pa55"))));
+}
+
+#[test]
+fn saving_one_key_keeps_the_other_keys_of_the_secret() {
+    let (fake, broker, _) = setup();
+    fake.reply(0, &secret_string(r#"{"user":"u","password":"old"}"#), "");
+    fake.reply(0, "{}", "");
+    broker
+        .save_secret(&asm("db#password"), Secret::new("new".into()))
+        .unwrap();
+    let put = fake.calls()[1].clone();
+    assert!(put.args.contains(&"db".to_string()));
+    let value: serde_json::Value = serde_json::from_str(stdin_text(&put)).unwrap();
+    assert_eq!(value, serde_json::json!({"user": "u", "password": "new"}));
+
+    // A secret that is not a JSON object is not overwritten.
+    fake.reply(0, &secret_string("plain"), "");
+    assert!(broker
+        .save_secret(&asm("db#password"), Secret::new("new".into()))
+        .is_err());
+    assert_eq!(fake.calls().len(), 3);
+}
+
+#[test]
+fn secrets_manager_write_errors_never_carry_the_value() {
+    let (fake, broker, _) = setup();
+    fake.reply(255, "", &format!("Invalid JSON received: {SECRET_TOKEN}"));
+    let err = broker
+        .save_secret(&asm("a"), Secret::new(SECRET_TOKEN.into()))
+        .unwrap_err();
+    assert!(!format!("{err} {err:?}").contains(SECRET_TOKEN));
+}
+
+// ---- saving into the key stores ----
+
+#[test]
+fn a_saved_keychain_value_is_read_back_and_stays_apart_from_connector_tokens() {
+    let (fake, broker, _) = setup();
+    let mut b = binding(CredentialKind::Keychain, "");
+    b.name = "jira".into();
+    broker
+        .save_secret(&b, Secret::new(SECRET_TOKEN.into()))
+        .unwrap();
+    assert_eq!(
+        fake.keychain.stored("switchyard", "jira").as_deref(),
+        Some(SECRET_TOKEN)
+    );
+    assert!(broker.connector_token(SourceKind::Jira).unwrap().is_none());
+    assert_eq!(broker.resolve(&b).unwrap().expose(), SECRET_TOKEN);
+}
+
+#[test]
+fn saving_into_kwallet_and_secret_service_uses_stdin() {
+    for (kind, program, args) in [
+        (
+            CredentialKind::Kwallet,
+            "kwallet-query",
+            vec!["-f", "switchyard", "-w", "my-item", "kdewallet"],
+        ),
+        (
+            CredentialKind::SecretService,
+            "secret-tool",
+            vec![
+                "store",
+                "--label=Switchyard my-item",
+                "service",
+                "switchyard",
+                "account",
+                "my-item",
+            ],
+        ),
+    ] {
+        let (fake, broker, _) = setup();
+        fake.reply(0, "", "");
+        broker
+            .save_secret(&binding(kind, "my-item"), Secret::new(SECRET_TOKEN.into()))
+            .unwrap();
+        let c = &fake.calls()[0];
+        assert_eq!(c.program, program);
+        assert_eq!(c.args, args);
+        assert_eq!(c.stdin.as_ref().unwrap().expose(), SECRET_TOKEN);
+    }
+}
+
+#[test]
+fn other_kinds_cannot_have_a_value_saved() {
+    let (fake, broker, _) = setup();
+    for (kind, reference) in [
+        (CredentialKind::AwsRole, ROLE),
+        (CredentialKind::OnePassword, "op://v/i/f"),
+        (CredentialKind::Env, "HOME"),
+    ] {
+        assert!(matches!(
+            broker.save_secret(&binding(kind, reference), Secret::new("x".into())),
+            Err(SecretsError::InvalidInput(_))
+        ));
+    }
+    assert!(fake.calls().is_empty());
+}

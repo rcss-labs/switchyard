@@ -12,6 +12,7 @@ use switchyard_proto::{
     RpcError, RuleMode, Settings,
 };
 use switchyard_proto::{AdoptRun, ClaimRun, RegisterTerminal, RunExited, RunStarted, StopAll};
+use switchyard_secrets::Secret;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct IdParams {
@@ -128,6 +129,18 @@ impl<'de> Deserialize<'de> for SaveSettingsParams {
 #[derive(Debug, Clone, Deserialize)]
 pub struct SaveBindingParams {
     pub binding: CredentialBinding,
+    /// The value to put into the binding's store. `Secret` never prints it.
+    #[serde(default, deserialize_with = "secret_text")]
+    pub secret: Option<Secret>,
+}
+
+/// serde's own type errors quote the input, so this one does not come from it.
+fn secret_text<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<Secret>, D::Error> {
+    match Value::deserialize(input)? {
+        Value::Null => Ok(None),
+        Value::String(text) => Ok((!text.is_empty()).then(|| Secret::new(text))),
+        _ => Err(serde::de::Error::custom("secret must be text")),
+    }
 }
 #[derive(Clone, Deserialize)]
 pub struct HostsAddParams {
@@ -353,6 +366,7 @@ calls! {
         InboxList(InboxListParams) = "inbox.list",
         InboxMarkSeen(IdParams) = "inbox.mark_seen",
         InboxDismiss(IdParams) = "inbox.dismiss",
+        InboxDismissMany(IdsParams) = "inbox.dismiss_many",
         PoliciesSave(SaveProfileParams) = "policies.save",
         PoliciesDelete(NameParams) = "policies.delete",
         SettingsSave(SaveSettingsParams) = "settings.save",
@@ -521,6 +535,9 @@ impl Call {
             }
             Call::RunsExited(r) if !id_ok(&r.session_id) || !id_ok(&r.run_id) => {
                 bad("session_id and run_id are required")
+            }
+            Call::InboxDismissMany(p) if p.ids.iter().any(|id| !id_ok(id)) => {
+                bad("each id must be 1 to 256 characters")
             }
             Call::SessionsRetry(p) if !id_ok(&p.id) => bad("id must be 1 to 256 characters"),
             Call::SessionsRemove(p) if p.ids.is_empty() || p.ids.len() > 1000 => {
@@ -715,6 +732,7 @@ mod tests {
             ("inbox.refresh", Value::Null),
             ("inbox.mark_seen", id.clone()),
             ("inbox.dismiss", id.clone()),
+            ("inbox.dismiss_many", json!({"ids": []})),
             ("policies.list", Value::Null),
             ("policies.delete", json!({"name": "n"})),
             ("settings.get", Value::Null),
@@ -784,6 +802,7 @@ mod tests {
             INBOX_REFRESH,
             INBOX_MARK_SEEN,
             INBOX_DISMISS,
+            INBOX_DISMISS_MANY,
             POLICIES_LIST,
             POLICIES_SAVE,
             POLICIES_DELETE,
@@ -870,6 +889,23 @@ mod tests {
         )
         .unwrap();
         assert!(!format!("{call:?}").contains("ghp_supersecret"));
+    }
+
+    #[test]
+    fn credential_values_never_appear_in_debug_output_or_errors() {
+        let binding = json!({"name": "n", "kind": "aws_secrets_manager", "reference": "",
+            "ttl_seconds": 900, "visibility": "env_visible"});
+        let params = json!({"binding": binding, "secret": "hunter2-value"});
+        let call = Call::parse("credentials.save", &params).unwrap();
+        assert!(!format!("{call:?}").contains("hunter2-value"));
+        let params = json!({"binding": binding, "secret": 918273645});
+        let refused = Call::parse("credentials.save", &params).unwrap_err();
+        assert_eq!(refused.code, error_code::INVALID_PARAMS);
+        assert!(
+            !refused.message.contains("918273645"),
+            "{}",
+            refused.message
+        );
     }
 
     #[test]

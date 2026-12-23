@@ -4365,3 +4365,206 @@ async fn a_setting_the_client_does_not_send_keeps_its_stored_value() {
     let s = rig.scratch(json!({})).await;
     assert_ne!(s["remote_control"], true, "{s}");
 }
+
+// ---------- the inbox and the Slack settings ----------
+
+fn inbox_item(
+    id: &str,
+    source: switchyard_proto::SourceKind,
+    status: &str,
+    age_days: i64,
+) -> switchyard_proto::SourceItem {
+    switchyard_proto::SourceItem {
+        id: id.into(),
+        source,
+        external_id: id.into(),
+        url: String::new(),
+        title: id.into(),
+        body: String::new(),
+        status: status.into(),
+        seen: false,
+        dismissed: false,
+        changes: vec![],
+        session_id: None,
+        updated_at: chrono::Utc::now() - chrono::Duration::days(age_days),
+    }
+}
+
+/// The unseen count of the next `inbox_changed` event.
+async fn next_unseen(watcher: &mut Client) -> u64 {
+    loop {
+        let line = tokio::time::timeout(common::PATIENCE, watcher.recv())
+            .await
+            .expect("no inbox_changed event")
+            .expect("connection closed");
+        if line["params"]["type"] == "inbox_changed" {
+            return line["params"]["data"]["unseen"].as_u64().unwrap();
+        }
+    }
+}
+
+impl Rig {
+    async fn shown(&mut self) -> Vec<String> {
+        let list = self.ok(800, "inbox.list", json!({})).await;
+        let items = list.as_array().unwrap();
+        let mut ids: Vec<String> = items
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_string())
+            .collect();
+        ids.sort();
+        ids
+    }
+
+    async fn save_settings(&mut self, token: &str, change: Value) -> Value {
+        self.client
+            .call(
+                801,
+                "settings.save",
+                json!({"settings": change, "admin_token": token}),
+            )
+            .await
+    }
+
+    async fn watcher(&self) -> Client {
+        let mut watcher = Client::connect(&self.cfg.socket_path).await;
+        watcher.call(1, "events.subscribe", Value::Null).await;
+        watcher
+    }
+}
+
+#[tokio::test]
+async fn the_slack_settings_apply_to_items_that_were_fetched_earlier() {
+    use switchyard_proto::SourceKind::{Github, Slack};
+    let mut rig = rig().await;
+    for item in [
+        inbox_item("fresh", Slack, "mention", 1),
+        inbox_item("old", Slack, "mention", 30),
+        inbox_item("old-linked", Slack, "mention", 30),
+        inbox_item("saved", Slack, "saved", 30),
+        inbox_item("reacted", Slack, "reacted", 30),
+        inbox_item("issue", Github, "open", 30),
+    ] {
+        rig.store().upsert_source_item(&item).unwrap();
+    }
+    rig.store()
+        .set_source_item_session("old-linked", Some("a-session"))
+        .unwrap();
+
+    let settings = rig.ok(1, "settings.get", Value::Null).await;
+    assert_eq!(settings["slack_mention_days"], 7);
+    for key in ["slack_mentions", "slack_saved", "slack_reactions"] {
+        assert_eq!(settings[key], true, "{key}");
+    }
+    let by_default = ["fresh", "issue", "old-linked", "reacted", "saved"];
+    assert_eq!(rig.shown().await, by_default);
+
+    let token = rig.unlock().await;
+    let mut watcher = rig.watcher().await;
+    rig.save_settings(&token, json!({"slack_mention_days": 0}))
+        .await;
+    assert_eq!(next_unseen(&mut watcher).await, 6);
+    assert_eq!(rig.shown().await.len(), 6);
+
+    rig.save_settings(&token, json!({"slack_mentions": false}))
+        .await;
+    assert_eq!(next_unseen(&mut watcher).await, 4);
+    assert_eq!(
+        rig.shown().await,
+        ["issue", "old-linked", "reacted", "saved"]
+    );
+
+    rig.save_settings(
+        &token,
+        json!({"slack_saved": false, "slack_reactions": false}),
+    )
+    .await;
+    assert_eq!(next_unseen(&mut watcher).await, 2);
+    assert_eq!(rig.shown().await, ["issue", "old-linked"]);
+
+    rig.save_settings(
+        &token,
+        json!({"slack_mention_days": 7, "slack_mentions": true, "slack_saved": true,
+               "slack_reactions": true}),
+    )
+    .await;
+    assert_eq!(next_unseen(&mut watcher).await, 5);
+    assert_eq!(rig.shown().await, by_default);
+}
+
+#[tokio::test]
+async fn slack_mention_days_is_0_to_365() {
+    let mut rig = rig().await;
+    let token = rig.unlock().await;
+    for bad in [json!(366), json!(-1)] {
+        let answer = rig
+            .save_settings(&token, json!({"slack_mention_days": bad}))
+            .await;
+        assert_eq!(
+            answer["error"]["code"],
+            error_code::INVALID_PARAMS,
+            "{answer}"
+        );
+    }
+    let answer = rig
+        .save_settings(&token, json!({"slack_mention_days": 365}))
+        .await;
+    assert_eq!(answer["result"]["slack_mention_days"], 365, "{answer}");
+}
+
+#[tokio::test]
+async fn dismiss_many_dismisses_the_named_items_with_one_event() {
+    use switchyard_proto::SourceKind::Github;
+    let mut rig = rig().await;
+    for id in ["a", "b", "c", "d"] {
+        rig.store()
+            .upsert_source_item(&inbox_item(id, Github, "open", 1))
+            .unwrap();
+    }
+    let mut watcher = rig.watcher().await;
+    let done = rig
+        .ok(
+            1,
+            "inbox.dismiss_many",
+            json!({"ids": ["a", "b", "nope", "a"]}),
+        )
+        .await;
+    assert_eq!(done, json!({"dismissed": 2}));
+    assert_eq!(next_unseen(&mut watcher).await, 2);
+    rig.ok(2, "inbox.mark_seen", json!({"id": "c"})).await;
+    assert_eq!(
+        next_unseen(&mut watcher).await,
+        1,
+        "a second event was sent"
+    );
+    assert_eq!(rig.shown().await, ["c", "d"]);
+    let again = rig
+        .ok(3, "inbox.dismiss_many", json!({"ids": ["a", "d"]}))
+        .await;
+    assert_eq!(again, json!({"dismissed": 1}));
+    let none = rig.ok(4, "inbox.dismiss_many", json!({"ids": []})).await;
+    assert_eq!(none, json!({"dismissed": 0}));
+}
+
+#[tokio::test]
+async fn slack_types_that_are_off_are_not_asked_for() {
+    let mut rig = rig().await;
+    let token = rig.unlock().await;
+    rig.ok(
+        1,
+        "connectors.set_token",
+        json!({"name": "slack", "token": "xoxp-test", "admin_token": token}),
+    )
+    .await;
+    // The fake service answers `{}`, which fails every request there is.
+    rig.save_settings(&token, json!({"enabled_sources": ["slack"]}))
+        .await;
+    let asked = rig.ok(2, "inbox.refresh", Value::Null).await;
+    assert_ne!(asked["errors"], json!([]), "{asked}");
+    rig.save_settings(
+        &token,
+        json!({"slack_mentions": false, "slack_saved": false, "slack_reactions": false}),
+    )
+    .await;
+    let quiet = rig.ok(3, "inbox.refresh", Value::Null).await;
+    assert_eq!(quiet["errors"], json!([]), "{quiet}");
+}

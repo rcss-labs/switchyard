@@ -1,5 +1,6 @@
 //! Configuration methods: policies, settings, credentials, hosts, repos, notes, connectors.
 
+use super::sessions::valid_env_name;
 use super::*;
 use crate::call::{HostsAddParams, SetTokenParams};
 use switchyard_intake::obsidian;
@@ -7,7 +8,7 @@ use switchyard_proto::{
     AgentKind, ConnectorStatus, CredentialBinding, CredentialKind, Host, HostStatus, RepoConfig,
     SessionState, SourceKind, LOCAL_HOST,
 };
-use switchyard_secrets::Secret;
+use switchyard_secrets::{Secret, SecretsError};
 
 const CONNECTORS: [&str; 4] = ["jira", "github", "slack", "onepassword"];
 
@@ -79,6 +80,9 @@ impl Engine {
         if settings.poll_interval_seconds < 30 {
             return Err(invalid("poll_interval_seconds must be at least 30"));
         }
+        if settings.slack_mention_days > 365 {
+            return Err(invalid("slack_mention_days must be 0 to 365"));
+        }
         self.profile(&settings.default_policy)?;
         for (agent, path) in [
             (AgentKind::Claude, &settings.claude_path),
@@ -89,22 +93,73 @@ impl Engine {
                 self.check_program(path).map_err(invalid)?;
             }
         }
+        let inbox_filter = |s: &switchyard_proto::Settings| {
+            (
+                s.slack_mention_days,
+                s.slack_mentions,
+                s.slack_saved,
+                s.slack_reactions,
+            )
+        };
+        let before = inbox_filter(&self.settings());
         self.store.put_settings(&settings).map_err(store_err)?;
+        // The inbox shows other items now: clients are told to read it again.
+        if inbox_filter(&settings) != before {
+            self.publish_unseen();
+        }
         to_value(&settings)
     }
 
-    pub(crate) fn credentials_save(&self, binding: CredentialBinding) -> ApiResult {
-        if !valid_name(&binding.name) || binding.reference.trim().is_empty() {
+    /// The value, when one is sent, is written first: a binding is only saved once it is there.
+    pub(crate) async fn credentials_save(
+        &self,
+        mut binding: CredentialBinding,
+        secret: Option<Secret>,
+    ) -> ApiResult {
+        // These kinds look for an item named like the binding when the reference is empty.
+        let named_by_default = matches!(
+            binding.kind,
+            CredentialKind::Keychain
+                | CredentialKind::Kwallet
+                | CredentialKind::SecretService
+                | CredentialKind::AwsSecretsManager
+        );
+        if binding.reference.trim().is_empty() {
+            binding.reference.clear();
+        }
+        if !valid_name(&binding.name) || (binding.reference.is_empty() && !named_by_default) {
             return Err(invalid("a binding needs a valid name and a reference"));
         }
-        if binding.kind == CredentialKind::AwsRole
-            && (binding.aws_source_profile.is_none() || binding.aws_region.is_none())
+        if matches!(
+            binding.kind,
+            CredentialKind::AwsRole | CredentialKind::AwsSecretsManager
+        ) && (binding.aws_source_profile.is_none() || binding.aws_region.is_none())
         {
             return Err(invalid(
-                "an AWS role binding needs aws_source_profile and aws_region",
+                "an AWS binding needs aws_source_profile and aws_region",
             ));
         }
-        // The reference names a secret (ARN, op:// path, keychain item); the value never passes through here.
+        binding.env_var = binding.env_var.filter(|v| !v.is_empty());
+        if binding
+            .env_var
+            .as_deref()
+            .is_some_and(|v| !valid_env_name(v))
+        {
+            return Err(invalid("not an environment variable name"));
+        }
+        if let Some(secret) = secret {
+            let (broker, target) = (self.broker.clone(), binding.clone());
+            super::blocking(self.cfg.secret_timeout, move || {
+                broker.save_secret(&target, secret)
+            })
+            .await
+            .map_err(internal)?
+            // SecretsError text never contains the value.
+            .map_err(|e| match e {
+                SecretsError::InvalidInput(_) => invalid(e.to_string()),
+                _ => rpc(error_code::CREDENTIALS_UNAVAILABLE, e.to_string()),
+            })?;
+        }
         self.store.upsert_credential(&binding).map_err(store_err)?;
         to_value(&binding)
     }

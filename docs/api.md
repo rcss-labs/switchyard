@@ -47,6 +47,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `inbox.list` | `{include_dismissed?}` | `SourceItem[]` |
 | `inbox.refresh` | none | `{errors: string[]}` |
 | `inbox.mark_seen`, `inbox.dismiss` | `{id}` | `SourceItem` |
+| `inbox.dismiss_many` | `{ids: string[]}` | `{dismissed}`: how many were not dismissed before and are now; unknown ids are skipped; one `inbox_changed` event |
 | `policies.list` | none | `PolicyProfile[]` |
 | `policies.save` (admin) | `{profile}` | `PolicyProfile` |
 | `policies.delete` (admin) | `{name}` | `{}` |
@@ -55,7 +56,7 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 | `extensions.warnings` | none | `string[]`: what the most recent `extensions.list`, `extensions.available` or `marketplaces.list` could not read, in plain words (see "Skills and plugins") |
 | `agents.programs` | none | `AgentProgram[]`, Claude Code then Codex; this computer only (see "Finding the agent programs") |
 | `credentials.list` | none | `CredentialBinding[]` |
-| `credentials.save` (admin) | `{binding}` | `CredentialBinding` |
+| `credentials.save` (admin) | `{binding, secret?}` | `CredentialBinding` (see "Credentials"; the value is never returned) |
 | `credentials.delete` (admin) | `{name}` | `{}` |
 | `hosts.list` | none | `Host[]` |
 | `hosts.add` (admin) | `{name, ssh_target, claude_path?, codex_path?}` | `Host`; the same name and target again changes the stored host (see "Finding the agent programs") |
@@ -91,6 +92,17 @@ Request ids are unsigned integers. Requests on one connection may be answered ou
 New in this revision, all additive: `Session.failure_reason` (string or null, set when `state` is `failed`); `TokenUsage.unpriced_models` (models seen in the transcripts with no price; their cost counts as 0, so the total is a lower bound); `connectors.*`. Clients must ignore unknown fields and default these when absent.
 
 "Send to agent" is `sessions.create` with a `source_item_id`.
+
+## Slack items in the inbox
+
+A Slack item's `status` is the type it was fetched as: `mention`, `saved` or `reacted`. A message of several types is one item, listed as the first of these that is on and, for a mention, recent enough; a change of type alone does not make it unseen again.
+
+| Setting | Default | |
+|---|---|---|
+| `slack_mentions`, `slack_saved`, `slack_reactions` | true | A type that is off is not asked for at Slack. |
+| `slack_mention_days` | 7 | Mentions from the last this many days, 0 to 365 (else -32602); 0 is no limit. |
+
+`inbox.list` and the `unseen` count of `inbox_changed` apply these to items fetched earlier too, so they follow a changed setting at once and come back when it is changed back; clients do not filter by them. An item linked to a session is always listed. `settings.save` sends `inbox_changed` when one of the four changed. Settings stored or sent without these keys keep the defaults or the stored values.
 
 ## Suggested repository
 
@@ -189,6 +201,10 @@ When a session starts with plan-first (the request, else the setting for sourced
 Per-session files are written outside the worktree, in Core's data directory (`<data>/sessions/<id>/.switchyard/`, or `~/.local/share/switchyard/sessions/<id>/.switchyard/` on a remote host): the Claude settings (passed with `--settings`), the Codex profile (`CODEX_HOME` points there, with a link to the user's `auth.json`) and `aws-config`. The agent environment has `SWITCHYARD_SOCKET`, `AWS_CONFIG_FILE`, `AWS_SHARED_CREDENTIALS_FILE=/dev/null`, `AWS_PROFILE`, `AWS_EC2_METADATA_DISABLED`, `GIT_TERMINAL_PROMPT=0` and a git credential helper for `git:<host>` bindings. The environment is built from nothing, so `AWS_*` and personal tokens in Core's environment never reach the agent. Only bindings with `visibility: env_visible` are injected as variables.
 
 `creds.aws` and `creds.git` fail unless the session is live (-32004 otherwise), the binding is in the session's policy `credential_bindings` (-32003 otherwise) and `use_credential_helpers` is `allow` after the session's overrides (-32003). A binding named `git:<host>` grants the git helper for that host (username `x-access-token`). An expired AWS SSO login is -32004, the session becomes `waiting_on_me`/`credentials_unavailable` and a `sso_login_needed` notice is emitted.
+
+`CredentialKind` is `aws_role`, `aws_secrets_manager`, `one_password`, `keychain`, `kwallet`, `secret_service` or `env`. `reference` is a role ARN, a secret name or ARN (`name#key` picks one key of a JSON secret), an `op://` reference, a store item name or an environment variable of Core. For `keychain`, `kwallet`, `secret_service` and `aws_secrets_manager` it may be empty, which means the binding's `name` (so does `#key` with nothing before it). `aws_role` and `aws_secrets_manager` need `aws_source_profile` and `aws_region`. `env_var`, when given, must be an environment variable name.
+
+`credentials.save` with a non-empty `secret` first writes the value into the store of the binding, creating or replacing it, and then saves the binding; when writing fails, nothing is saved. Without `secret`, the binding uses a value that is already there. Only the four kinds above that may have an empty reference take a value (-32602 otherwise). Key store items are under `switchyard` (Keychain and Secret Service service, KDE Wallet folder) with the reference as account, apart from the connector tokens under `switchyard-connector`. AWS Secrets Manager is used through the `aws` command line tool; the value goes to it on stdin. With `name#key` only that key of the JSON secret changes. A store failure or an expired AWS SSO login is -32004. The value is never returned, logged or kept in Core's data.
 
 ## Environment and tools
 
