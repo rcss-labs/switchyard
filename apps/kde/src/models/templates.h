@@ -47,7 +47,8 @@ public:
     QVariantList rows() const;
     QString problem() const { return m_problem; }
     QString report() const { return m_report; }
-    QString deletedName() const { return m_deleted.value("name").toString(); }
+    QString deletedName() const { return m_gone.isEmpty() ? QString() : m_gone.last().first.value("name").toString(); }
+    bool hasUnsaved() const { return !m_drafts.isEmpty(); }
     QString selection() const { return m_selection; }
     Q_INVOKABLE void select(const QString &key);
     int revision() const { return m_revision; }
@@ -92,13 +93,16 @@ private:
     void put(const QJsonObject &saved);
     void write(const QJsonObject &values, std::function<void(const QJsonObject &)> done);
     void sort(const QStringList &ids);
+    /// Core's list as it is now; what was edited here is moved onto it.
+    void take(const QList<QJsonObject> &list);
 
     RpcFunction m_rpc;
     QList<QJsonObject> m_list;
     QHash<QString, QJsonObject> m_drafts;
-    QStringList m_new, m_orderBeforeDelete;
+    QStringList m_new;
     QSet<QString> m_saving;
-    QJsonObject m_deleted;
+    /// The deletes of this visit, the last one at the end: the template and the order it was in.
+    QList<std::pair<QJsonObject, QStringList>> m_gone;
     QString m_problem, m_report, m_selection;
     bool m_supported = false;
     int m_made = 0, m_asked = 0, m_revision = 0;

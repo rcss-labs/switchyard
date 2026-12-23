@@ -67,8 +67,9 @@ QString htmlOf(const QVariantList &parts)
 QVariantList blankParts(const QString &text, const QVariantMap &values)
 {
     // A word of letters, digits, spaces, "-" and "_" between braces (docs/api.md). Marks belong to letters.
-    static const QRegularExpression blank(QStringLiteral("\\{([\\p{L}\\p{M}\\p{N} _\\-]*[\\p{L}\\p{N}_\\-][\\p{L}\\p{M}\\p{N} _\\-]*)\\}"),
-                                          QRegularExpression::UseUnicodePropertiesOption);
+    static const QRegularExpression blank(QStringLiteral("\\{([\\p{L}\\p{M}\\p{N} _\\-]+)\\}"), QRegularExpression::UseUnicodePropertiesOption);
+    // Only spaces and marks make no name. Checked apart: two repeats around it would be quadratic.
+    static const QRegularExpression word(QStringLiteral("[\\p{L}\\p{N}_\\-]"), QRegularExpression::UseUnicodePropertiesOption);
     QVariantList out;
     auto add = [&out](const QString &kind, const QString &part, const QString &name = {}) {
         out << QVariantMap{{"kind", kind}, {"text", part}, {"name", name}};
@@ -77,6 +78,7 @@ QVariantList blankParts(const QString &text, const QVariantMap &values)
     // Only the text given here is looked through, once.
     for (auto found = blank.globalMatch(text); found.hasNext();) {
         const auto match = found.next();
+        if (!word.match(match.captured(1)).hasMatch()) continue;
         if (match.capturedStart() > from) add("text", text.mid(from, match.capturedStart() - from));
         const QString name = match.captured(1);
         if (values.contains(name)) add("filled", values.value(name).toString(), name);
@@ -126,12 +128,20 @@ QString branchFrom(const QString &pattern, const QVariantMap &values)
         if (kind == "text") name += safe(text, "/._-");
         else if (kind == "filled") name += safe(value.toMap().value("name") == "ticket" ? text : text.toLower(), "._").left(50);
     }
+    // What git refuses in a name: "..", a part that begins with "." or ends with ".lock", an end of "." or "/".
+    static const QRegularExpression dots(QStringLiteral("\\.{2,}"));
+    auto part = [](QString one) {
+        one = trimmed(one.split('-', Qt::SkipEmptyParts).join('-').replace(dots, QStringLiteral(".")), "-.");
+        while (one.endsWith(".lock")) one = trimmed(one.chopped(5), "-.");
+        return one;
+    };
     QStringList parts;
-    for (const QString &part : name.split('/', Qt::SkipEmptyParts)) {
-        const QString one = trimmed(part.split('-', Qt::SkipEmptyParts).join('-'), "-.");
-        if (!one.isEmpty()) parts << one;
-    }
-    return trimmed(parts.join('/').left(100), "-./");
+    for (const QString &piece : name.split('/', Qt::SkipEmptyParts))
+        if (const QString one = part(piece); !one.isEmpty()) parts << one;
+    parts = parts.join('/').left(100).split('/', Qt::SkipEmptyParts);
+    if (!parts.isEmpty()) parts.last() = part(parts.last()); // the cut may have left a new end
+    parts.removeAll(QString());
+    return parts.join('/');
 }
 
 TemplatesController::TemplatesController(RpcFunction rpc, QObject *parent) : QObject(parent), m_rpc(std::move(rpc)) {}
@@ -171,6 +181,35 @@ void TemplatesController::select(const QString &key)
     bump();
 }
 
+void TemplatesController::take(const QList<QJsonObject> &list)
+{
+    const QList<QJsonObject> before = std::exchange(m_list, list);
+    for (const QString &key : m_drafts.keys()) {
+        if (m_new.contains(key)) continue;
+        const auto was = std::find_if(before.begin(), before.end(), [&](const QJsonObject &t) { return t.value("id").toString() == key; });
+        const int at = indexOf(key);
+        if (was == before.end()) continue;
+        const QJsonObject draft = m_drafts.value(key);
+        if (at < 0) {
+            // Kept under its id: saving it puts it back.
+            m_new << key;
+            m_report = QStringLiteral("\u201c%1\u201d was deleted elsewhere. Your edits are still here; Save puts it back.")
+                           .arg(draft.value("name").toString());
+            continue;
+        }
+        QJsonObject merged = m_list[at];
+        QStringList fields = was->keys() + draft.keys();
+        fields.removeDuplicates();
+        for (const QString &field : std::as_const(fields)) {
+            if (draft.value(field) == was->value(field)) continue;
+            if (draft.contains(field)) merged.insert(field, draft.value(field));
+            else merged.remove(field);
+        }
+        if (merged == m_list[at]) m_drafts.remove(key);
+        else m_drafts.insert(key, merged);
+    }
+}
+
 void TemplatesController::reload()
 {
     const int asked = ++m_asked;
@@ -182,8 +221,9 @@ void TemplatesController::reload()
             m_list.clear();
         } else {
             m_supported = true;
-            m_list.clear();
-            for (const auto &value : r.result.toArray()) m_list << value.toObject();
+            QList<QJsonObject> list;
+            for (const auto &value : r.result.toArray()) list << value.toObject();
+            take(list);
             if (m_selection.isEmpty() && !m_list.isEmpty()) m_selection = m_list.first().value("id").toString();
         }
         bump();
@@ -299,8 +339,7 @@ void TemplatesController::remove(const QString &key)
             bump();
             return;
         }
-        m_deleted = gone;
-        m_orderBeforeDelete = order;
+        m_gone.append({gone, order});
         m_drafts.remove(key);
         const int at = indexOf(key);
         if (at >= 0) m_list.removeAt(at);
@@ -312,13 +351,11 @@ void TemplatesController::remove(const QString &key)
 
 void TemplatesController::undoDelete()
 {
-    if (m_deleted.isEmpty()) return;
-    const QJsonObject back = m_deleted;
-    const QStringList order = m_orderBeforeDelete;
-    m_deleted = {};
+    if (m_gone.isEmpty()) return;
+    const auto [back, order] = m_gone.takeLast();
     write(back, [this, back, order](const QJsonObject &result) {
         if (result.isEmpty()) {
-            m_deleted = back; // still to be put back
+            m_gone.append({back, order}); // still to be put back
             return;
         }
         m_selection = back.value("id").toString();
@@ -335,8 +372,9 @@ void TemplatesController::sort(const QStringList &ids)
             bump();
             return reload();
         }
-        m_list.clear();
-        for (const auto &value : r.result.toArray()) m_list << value.toObject();
+        QList<QJsonObject> list;
+        for (const auto &value : r.result.toArray()) list << value.toObject();
+        take(list);
         bump();
     });
 }
@@ -368,13 +406,25 @@ void TemplatesController::exportFile(const QUrl &file)
 void TemplatesController::importFile(const QUrl &file)
 {
     QFile from(file.toLocalFile());
-    QJsonArray found;
-    if (from.open(QIODevice::ReadOnly) && from.size() <= kImportLimit) found = QJsonDocument::fromJson(from.readAll()).array();
+    QString why;
+    QJsonDocument document;
+    if (!from.open(QIODevice::ReadOnly)) why = from.errorString();
+    else if (from.size() > kImportLimit) why = QStringLiteral("it is larger than 8 MB.");
+    else if (document = QJsonDocument::fromJson(from.readAll()); !document.isArray()) why = QStringLiteral("it is not a list of templates.");
+    if (!why.isEmpty()) {
+        m_report = "The file was not read: " + why;
+        bump();
+        return;
+    }
+    const QJsonArray found = document.array();
     QList<QJsonObject> add;
-    int there = 0;
+    int there = 0, nameless = 0;
     for (const auto &value : std::as_const(found)) {
         QJsonObject one = value.toObject();
-        if (one.value("name").toString().isEmpty()) continue;
+        if (one.value("name").toString().isEmpty()) {
+            ++nameless;
+            continue;
+        }
         if (std::any_of(m_list.cbegin(), m_list.cend(), [&](const QJsonObject &t) { return withoutId(t) == withoutId(one); })) {
             ++there;
             continue;
@@ -382,21 +432,26 @@ void TemplatesController::importFile(const QUrl &file)
         if (indexOf(one.value("id").toString()) >= 0) one.insert("id", "");
         add << one;
     }
+    const QString left = nameless == 0 ? QString()
+        : nameless == 1 ? QStringLiteral(" 1 entry has no name and was left out.")
+        : QStringLiteral(" %1 entries have no name and were left out.").arg(nameless);
     if (add.isEmpty()) {
-        m_report = there > 0 ? QStringLiteral("All of them are already there.") : QStringLiteral("This file has no templates.");
+        m_report = (there > 0 ? QStringLiteral("All of them are already there.") : nameless > 0 ? QString() : QStringLiteral("This file has no templates."))
+            + (there > 0 || nameless == 0 ? left : left.mid(1));
         bump();
         return;
     }
     struct Count { int left, added = 0, failed = 0; QString why; };
     auto count = std::make_shared<Count>(Count{int(add.size())});
     for (const auto &one : std::as_const(add)) {
-        write(one, [this, count, there](const QJsonObject &result) {
+        write(one, [this, count, there, left](const QJsonObject &result) {
             if (result.isEmpty()) { ++count->failed; count->why = m_problem; }
             else ++count->added;
             if (--count->left > 0) return;
             m_report = QStringLiteral("%1 %2 added").arg(count->added).arg(count->added == 1 ? "template" : "templates");
             if (there > 0) m_report += QStringLiteral(", %1 already there").arg(there);
             m_report += count->failed > 0 ? QStringLiteral(", %1 could not be added: %2").arg(count->failed).arg(count->why) : QStringLiteral(".");
+            m_report += left;
         });
     }
 }
