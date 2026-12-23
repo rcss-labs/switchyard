@@ -253,7 +253,7 @@ struct SidebarView: View {
                 ForEach(AgentGroup.allCases) { group in
                     let agents = store.agents(in: group)
                     if !agents.isEmpty {
-                        GroupHeader(group: group, count: agents.count)
+                        GroupHeader(group: group, count: agents.count, onlyFinished: agents.allSatisfy(\.isFinishedTurn))
                         ForEach(agents) { AgentRow(session: $0).tag(Route.agent($0.id)) }
                     }
                 }
@@ -311,12 +311,13 @@ private struct GroupHeader: View {
     @Environment(AppStore.self) private var store
     let group: AgentGroup
     let count: Int
+    let onlyFinished: Bool
     var body: some View {
         HStack {
             Text(group.title.uppercased()).font(.caption2.weight(.semibold))
-                .foregroundStyle(group == .waitingOnMe ? Brand.orangeText : .secondary)
+                .foregroundStyle(group == .waitingOnMe ? (onlyFinished ? Brand.tealText : Brand.orangeText) : .secondary)
             Spacer()
-            CountBadge(count: count, highlighted: group == .waitingOnMe)
+            CountBadge(count: count, highlighted: group == .waitingOnMe, tint: onlyFinished ? Brand.teal : Brand.signalOrange)
         }
         .padding(.top, 4)
         .selectionDisabled()
