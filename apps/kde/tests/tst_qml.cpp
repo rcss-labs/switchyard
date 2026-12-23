@@ -1885,6 +1885,30 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    void allowingAllFoldersIsOffAtFirstAndSendsTheRootFolder()
+    {
+        for (const bool on : {false, true}) {
+            Harness s;
+            QVERIFY(s.waitConnected());
+            s.openInbox();
+            s.newAgent();
+            auto *sw = s.itemNamed("allFoldersSwitch");
+            QVERIFY(sw && sw->isVisible());
+            QVERIFY(!sw->property("checked").toBool());
+            QVERIFY(shown(s, "alsoAllow"));
+            if (on) {
+                QMetaObject::invokeMethod(sw, "toggle");
+                s.settle(100);
+                QVERIFY(!shown(s, "alsoAllow"));
+            }
+            pressCreate(s);
+            QVERIFY(QTest::qWaitFor([&] { return !s.daemon.lastCreate.isEmpty(); }, 3000));
+            if (on) QCOMPARE(s.daemon.lastCreate.value("extra_folders").toArray(), QJsonArray({"/"}));
+            else QVERIFY(!s.daemon.lastCreate.contains("extra_folders"));
+        }
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
     void theRemoteControlSettingSitsNextToPlanFirstAndSurvivesASave()
     {
         Harness s;

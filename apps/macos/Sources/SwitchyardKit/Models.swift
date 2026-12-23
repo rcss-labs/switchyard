@@ -1035,6 +1035,17 @@ public struct CreateSession: Codable, Sendable, Equatable {
 }
 
 /// What a form does with the remote-control switch.
+/// The switch that opens every folder of the agent's computer for one session. Off for every new form.
+public enum AllFoldersChoice {
+    public static let title = "Allow all folders"
+    /// On the row "Also allow changes in".
+    public static let shortTitle = "All folders"
+    public static let shortNote = "Everything, logins and keys included"
+    public static let note = "No questions about folders: the agent reads and changes everything on that computer, your logins and keys and Switchyard's own data included. It could approve its own requests."
+    /// What goes into `extra_folders`: the root folder holds every other one, so nothing else is sent with it.
+    public static func toSend(all: Bool, chosen: [String]) -> [String] { all ? ["/"] : chosen }
+}
+
 public enum RemoteControlChoice {
     /// Whether the switch is shown: only for a Core that has the setting.
     public static func isShown(setting: Bool?) -> Bool { setting != nil }

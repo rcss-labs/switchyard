@@ -81,6 +81,7 @@ SyDialog {
         app.suggest.setHost("local")
         planFirst.checked = sourced ? app.settings.plan_first_sourced !== false : app.settings.plan_first_blank === true
         remoteOn = app.settings.remote_control !== false
+        allFolders.checked = false
         applyRepoDefaults()
         refreshGaps()
         if (sourced) app.suggest.startForItem(String(sourceItem.id), sheet.agentName)
@@ -197,6 +198,7 @@ SyDialog {
             // Other repositories and folders this agent may change. They are offered, never ticked for the owner.
             ColumnLayout {
                 objectName: "alsoAllow"
+                visible: !allFolders.checked
                 Kirigami.FormData.label: "Also allow changes in:"
                 Kirigami.FormData.labelAlignment: Qt.AlignTop
                 Layout.fillWidth: true
@@ -246,6 +248,29 @@ SyDialog {
                         onAccepted: app.suggest.addTyped()
                     }
                     QQC2.Button { objectName: "addTypedButton"; text: "Add"; enabled: typedFolder.text.trim() !== ""; onClicked: app.suggest.addTyped() }
+                }
+            }
+
+            ColumnLayout {
+                Kirigami.FormData.label: "Allow all folders:"
+                Kirigami.FormData.buddyFor: allFolders
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                QQC2.Switch {
+                    id: allFolders
+                    objectName: "allFoldersSwitch"
+                    Accessible.name: "Allow all folders"
+                    Accessible.description: allFoldersHelp.text
+                }
+                QQC2.Label {
+                    id: allFoldersHelp
+                    textFormat: Text.PlainText
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: Kirigami.Units.gridUnit * 20
+                    wrapMode: Text.Wrap
+                    opacity: 0.8
+                    font: Kirigami.Theme.smallFont
+                    text: "No questions about folders: the agent reads and changes everything on that computer, your logins and keys and Switchyard's own data included. It could approve its own requests."
                 }
             }
 
@@ -321,7 +346,8 @@ SyDialog {
             }
             if (kind === "folder") request.folderPath = folder.text.trim()
             if (sheet.remoteAvailable && sheet.agentName === "claude") request.remoteControl = remoteSwitch.checked
-            const extra = app.suggest.extraFolders(sheet.mainPath)
+            // The root folder holds every other one, so nothing else is sent with it.
+            const extra = allFolders.checked ? ["/"] : app.suggest.extraFolders(sheet.mainPath)
             if (extra.length > 0) request.extraFolders = extra
             app.suggest.ownerChose() // the request is what is on screen; a late answer must not change it
             if (sheet.sourced) request.sourceItemId = sheet.sourceItem.id

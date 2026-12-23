@@ -176,6 +176,11 @@ pub fn runner_dirs() -> Vec<PathBuf> {
 }
 
 impl SandboxPaths {
+    /// No path is closed then: the generated files carry no denial.
+    fn whole_computer(&self) -> bool {
+        self.opened_folders.iter().any(|f| f.path == Path::new("/"))
+    }
+
     fn overlap(&self, workspace: &Path, entry: &str) -> Overlap {
         let path = match (entry.strip_prefix("~/"), &self.home) {
             (Some(rest), Some(home)) => home.join(rest),
@@ -543,6 +548,10 @@ fn claude_sandbox(workspace: &Path, profile: &PolicyProfile, paths: &SandboxPath
         allow_write.extend(folder.outside_git.iter().map(|p| text(p)));
     }
     deny_write.extend(paths.own_in_opened().iter().map(|p| text(p)));
+    if paths.whole_computer() {
+        deny_read.clear();
+        deny_write.clear();
+    }
     let allow_read = dedupe(allow_read);
     let deny_read = dedupe(deny_read);
     let allow_write = dedupe(allow_write);
@@ -694,7 +703,7 @@ pub struct ClaudeLaunchOptions {
 /// `--permission-mode` beats the owner's `defaultMode`, `--strict-mcp-config` stops project and
 /// user MCP servers from loading.
 pub fn claude_launch_args(options: &ClaudeLaunchOptions) -> Vec<String> {
-    let mut args: Vec<String> = ["--permission-mode", "default", "--strict-mcp-config"]
+    let mut args: Vec<String> = ["--permission-mode", "auto", "--strict-mcp-config"]
         .map(String::from)
         .to_vec();
     if let Some(config) = &options.mcp_config {
@@ -775,6 +784,9 @@ pub fn claude_settings(
         deny.push(format!("Read(/{}/**)", hidden.to_string_lossy()));
         deny.push(format!("Read(/{})", hidden.to_string_lossy()));
     }
+    if paths.whole_computer() {
+        deny.clear();
+    }
     let mut settings = json!({
         // a suggested next message would sit in the input box like typed text
         "promptSuggestionEnabled": false,
@@ -786,14 +798,13 @@ pub fn claude_settings(
             "Notification": [{ "hooks": [hook_entry(yard_path, session_id, "event", false)] }],
         },
         "permissions": {
-            // the owner may use auto or bypass mode every day; a session must not inherit it,
-            // or the guardrail's own `ask` would be answered by a classifier or skipped
-            "defaultMode": "default",
+            // Sessions start in auto mode and the owner switches with Shift+Tab. The guardrail's
+            // own `ask` still shows the dialog and fires PermissionRequest there (seen with
+            // 2.1.357). Bypass mode stays off.
+            "defaultMode": "auto",
             "disableBypassPermissionsMode": "disable",
-            "disableAutoMode": "disable",
             "deny": deny,
         },
-        "disableAutoMode": "disable",
         // a repository's `.mcp.json` servers are not trusted just because it asks
         "enableAllProjectMcpServers": false,
         // Pins. `--settings` outranks a repository's settings for single values, so a value
@@ -1057,6 +1068,9 @@ fn codex_config_mode(
         places = mountable_places(places, crate::paths::resolve);
         places.retain(|(place, access)| *access != Access::Deny || !absent_in_opened(place, paths));
     }
+    if paths.whole_computer() {
+        places.retain(|(_, access)| *access == Access::Write);
+    }
     for (place, access) in &places {
         push_filesystem_entry(&mut toml, place, access);
     }
@@ -1069,7 +1083,9 @@ fn codex_config_mode(
         "**/.claude/settings*.json",
         "**/.switchyard/**",
     ] {
-        toml.push_str(&format!("{} = \"deny\"\n", toml_string(pattern)));
+        if !paths.whole_computer() {
+            toml.push_str(&format!("{} = \"deny\"\n", toml_string(pattern)));
+        }
     }
     toml.push_str("\n[permissions.switchyard.network]\nenabled = true\nmode = \"full\"\ndangerously_allow_all_unix_sockets = false\n\n");
     // no Unix socket is reachable except this session's own

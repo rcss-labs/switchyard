@@ -237,6 +237,13 @@ private let longText = "Please add a CloudWatch alarm for NAT gateway port exhau
         #expect(try JSONValue(encoding: request)["extra_folders"] == .array([.string("/work/ci-tools")]))
     }
 
+    @Test func allowingAllFoldersSendsTheRootFolderAndOffSendsWhatWasChosen() {
+        #expect(AllFoldersChoice.toSend(all: false, chosen: []).isEmpty)
+        #expect(AllFoldersChoice.toSend(all: false, chosen: ["/work/ci-tools"]) == ["/work/ci-tools"])
+        #expect(AllFoldersChoice.toSend(all: true, chosen: []) == ["/"])
+        #expect(AllFoldersChoice.toSend(all: true, chosen: ["/work/ci-tools"]) == ["/"])
+    }
+
     @Test func aSessionWithoutExtraFoldersDecodesWithNone() throws {
         let json = #"{"id":"s","name":"n","agent":"claude","host":"local","workspace_kind":"scratch","path":"/p","tmux_target":"t","policy":"balanced","state":"running","created_at":"2026-01-01T00:00:00Z"}"#
         #expect(try CoreJSON.decoder.decode(Session.self, from: Data(json.utf8)).extraFolders.isEmpty)

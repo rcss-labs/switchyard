@@ -35,7 +35,7 @@ WORKDIR /src
 # Cheap liveness probe so orchestrators can tell the toolchain image is usable.
 HEALTHCHECK --interval=60s --timeout=5s CMD cargo --version >/dev/null || exit 1
 
-FROM toolchain AS verify
+FROM toolchain AS source
 # The root manifest and the crates list are needed because switchyard-proto inherits from the workspace.
 COPY --chown=builder:builder Cargo.toml Cargo.lock /src/
 COPY --chown=builder:builder crates /src/crates
@@ -45,4 +45,10 @@ COPY --chown=builder:builder apps/gnome /src/apps/gnome
 COPY --chown=builder:builder apps/macos/Sources/SwitchyardKit/DirectPaneState.swift /src/apps/macos/Sources/SwitchyardKit/
 COPY --chown=builder:builder apps/macos/Sources/Switchyard/DirectTerminalPane.swift /src/apps/macos/Sources/Switchyard/
 WORKDIR /src/apps/gnome
+
+# What every pull request has to pass; `verify` has every test.
+FROM source AS critical
+RUN ./scripts/container-test.sh --critical
+
+FROM source AS verify
 RUN ./scripts/container-test.sh

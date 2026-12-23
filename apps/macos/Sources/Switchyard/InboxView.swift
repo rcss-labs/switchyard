@@ -183,6 +183,7 @@ struct SendToAgentSheet: View {
     @State private var host = localHostName
     @State private var planFirst = true
     @State private var remoteControl: Bool?
+    @State private var allFolders = false
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
     /// Repositories Core suggested that are not saved ones: the field must be able to show them.
@@ -201,7 +202,7 @@ struct SendToAgentSheet: View {
                     Button("Add repository…") { addRepo() }.controlSize(.small)
                 }
                 if let suggester { SuggestionNotes(suggester: suggester) }
-                if let suggester { AlsoAllowFolders(suggester: suggester, main: repoPath, host: host) }
+                if let suggester { AlsoAllowFolders(suggester: suggester, main: repoPath, host: host, all: $allFolders) }
                 TextField("Branch", text: $branch).font(.system(.body, design: .monospaced))
                 TextField("Base branch", text: $baseBranch).font(.system(.body, design: .monospaced))
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
@@ -273,7 +274,7 @@ struct SendToAgentSheet: View {
     private func create() async {
         working = true
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
-        let extras = suggester?.extraFolders(main: repoPath, host: host) ?? []
+        let extras = AllFoldersChoice.toSend(all: allFolders, chosen: suggester?.extraFolders(main: repoPath, host: host) ?? [])
         suggester?.close()
         var request = CreateSession(name: "\(item.externalId) \(item.title)",
                                     workspace: .worktree(repoPath: repoPath, branch: branch, baseBranch: baseBranch.isEmpty ? nil : baseBranch),
@@ -303,6 +304,7 @@ struct NewAgentSheet: View {
     @State private var prompt = ""
     @State private var planFirst = false
     @State private var remoteControl: Bool?
+    @State var allFolders = false
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
     @State private var suggestedRepos: [RepoCandidate] = []
@@ -358,7 +360,7 @@ struct NewAgentSheet: View {
                 case .scratch:
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
-                if let suggester { AlsoAllowFolders(suggester: suggester, main: mainPath, host: host) }
+                if let suggester { AlsoAllowFolders(suggester: suggester, main: mainPath, host: host, all: $allFolders) }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
                 Picker("Policy", selection: $policy) { ForEach(store.policies) { Text($0.name).tag($0.name) } }
                 Picker("Host", selection: $host) { ForEach(store.hosts) { Text($0.name).tag($0.name) } }
@@ -414,7 +416,7 @@ struct NewAgentSheet: View {
         }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
-        let extras = suggester?.extraFolders(main: mainPath, host: host) ?? []
+        let extras = AllFoldersChoice.toSend(all: allFolders, chosen: suggester?.extraFolders(main: mainPath, host: host) ?? [])
         suggester?.close()
         var request = CreateSession(name: name.isEmpty ? nil : name, workspace: workspace, agent: agent, policy: policy, host: host,
                                     firstPrompt: text.isEmpty ? nil : text, planFirst: text.isEmpty ? nil : planFirst,

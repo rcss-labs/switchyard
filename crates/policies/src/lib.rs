@@ -24,7 +24,9 @@ pub use agents::{
 };
 pub use classify::{classify, writes_only_in_opened, Classified, Context, Floor};
 pub use evaluate::{decide, evaluate, Grant};
-pub use folders::{about_folder, folder_candidates, is_own_place, leads_to, visible};
+pub use folders::{
+    about_folder, folder_candidates, is_own_place, is_whole_computer, leads_to, visible,
+};
 pub use gitfiles::GitDirs;
 pub use gitplaces::{git_places, outside_git_record, own_git_dirs, GitPlaces};
 pub use paths::{mountable_places, protected_link_targets, Access};

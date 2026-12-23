@@ -226,12 +226,14 @@ impl<'a> Engine<'a> {
     }
 
     /// In a folder the owner opened, where the agent has full access: not the session's own
-    /// workspace, which keeps its rules, and not one of Switchyard's own places.
+    /// workspace, which keeps its rules, and not one of Switchyard's own places. With the whole
+    /// computer open there is no such exception.
     pub fn is_free(&self, p: &std::path::Path) -> bool {
-        self.in_opened_folder(p)
-            && !paths::is_within(p, &self.roots[..1])
-            && !paths::is_within(&paths::on_disk(p), &self.roots[..1])
-            && !crate::folders::is_own_place(p, &self.ctx.own_places)
+        crate::folders::is_whole_computer(&self.opened)
+            || (self.in_opened_folder(p)
+                && !paths::is_within(p, &self.roots[..1])
+                && !paths::is_within(&paths::on_disk(p), &self.roots[..1])
+                && !crate::folders::is_own_place(p, &self.ctx.own_places))
     }
 
     /// The next command runs in an opened folder, wherever that is; not knowing counts as no.
@@ -249,6 +251,9 @@ impl<'a> Engine<'a> {
     /// Moving or removing a folder that holds one of Switchyard's own places reaches that place.
     /// The sandbox refuses it too; this says why.
     pub fn keep_own_places(&mut self, text: &str) {
+        if crate::folders::is_whole_computer(&self.opened) {
+            return;
+        }
         let own = self.ctx.own_places.clone();
         let holds = |p: &PathBuf| {
             own.iter()

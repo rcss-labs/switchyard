@@ -789,7 +789,7 @@ fn claudes_lock_on_outside_writes_is_left_out_only_while_a_folder_is_open() {
     assert_eq!(check["hooks"][0]["onFailure"], "block");
     // everything else is as without a folder
     assert_eq!(open["sandbox"]["enabled"], true);
-    assert_eq!(open["permissions"]["defaultMode"], "default");
+    assert_eq!(open["permissions"]["defaultMode"], "auto");
     assert!(open["permissions"].get("additionalDirectories").is_none());
 }
 
