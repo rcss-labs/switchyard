@@ -617,7 +617,10 @@ fn a_short_dropdown_shows_all_it_says() {
     open(&page);
     let area = page.bounds(&page.terminals.root);
     let card = page.bounds(&mapped(&page, "sy-ask-card").unwrap());
-    assert!(card.3 < area.3 * 60 / 100, "there is room: {card:?} in {area:?}");
+    assert!(
+        card.3 < area.3 * 60 / 100,
+        "there is room: {card:?} in {area:?}"
+    );
     let view = page.bounds(&named(&page.root(), "sy-ask-scroll"));
     let field = page.bounds(&named(&page.root(), "sy-ask-own-0"));
     assert!(
