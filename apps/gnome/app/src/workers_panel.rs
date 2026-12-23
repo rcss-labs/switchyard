@@ -12,9 +12,130 @@ use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
-use switchyard_proto::{method, WorkerDetail};
+use switchyard_proto::{method, Worker, WorkerDetail, WorkerKind, WorkerState, WorkerStep};
 
 const INTERVAL: Duration = Duration::from_secs(2);
+
+struct Details {
+    worker: String,
+    mark: gtk::Box,
+    marked: Cell<Option<(WorkerState, WorkerKind)>>,
+    title: gtk::Label,
+    /// The second line, which counts the time.
+    meta: gtk::Label,
+    spinner: gtk::Spinner,
+    /// Task and steps, hidden until Core has answered.
+    content: gtk::Box,
+    task: gtk::Label,
+    more: gtk::Button,
+    no_task: gtk::Label,
+    steps: gtk::Box,
+    /// The steps that have a row, in the order of the rows.
+    shown: RefCell<Vec<WorkerStep>>,
+    no_steps: gtk::Label,
+}
+
+impl Details {
+    fn head(&self, worker: &Worker) {
+        set_if_changed(&self.title, &worker.title);
+        let marked = Some((worker.state, worker.kind));
+        if self.marked.replace(marked) != marked {
+            clear_box(&self.mark);
+            self.mark.append(&state_mark(worker.state, worker.kind));
+        }
+    }
+
+    fn body(&self, detail: &WorkerDetail) {
+        let first = !self.content.is_visible();
+        self.spinner.set_visible(false);
+        self.content.set_visible(true);
+        let task = detail.task.as_deref().unwrap_or_default();
+        if first || self.task.text() != task {
+            self.task.set_text(task);
+            // A long task must not push the steps out of sight.
+            let long = task.chars().count() > 320 || task.matches('\n').count() > 4;
+            shorten(&self.task, &self.more, long);
+            self.more.set_visible(long);
+            self.task.set_visible(!task.is_empty());
+            self.no_task.set_visible(task.is_empty());
+        }
+        // Core sends the newest steps: the oldest rows go, new ones come below.
+        let mut shown = self.shown.borrow_mut();
+        let gone = (0..=shown.len())
+            .find(|&from| detail.steps.starts_with(&shown[from..]))
+            .unwrap_or(shown.len());
+        for _ in 0..gone {
+            if let Some(row) = self.steps.first_child() {
+                self.steps.remove(&row);
+            }
+        }
+        shown.drain(..gone);
+        for step in &detail.steps[shown.len()..] {
+            self.steps.append(&step_row(step));
+            shown.push(step.clone());
+        }
+        self.no_steps.set_visible(shown.is_empty());
+    }
+}
+
+/// Setting a text again would drop its selection.
+fn set_if_changed(label: &gtk::Label, text: &str) {
+    if label.text() != text {
+        label.set_text(text);
+    }
+}
+
+fn heading(text: &str) -> gtk::Label {
+    let l = dim_label(text);
+    l.add_css_class("caption-heading");
+    l
+}
+
+/// Text that wraps anywhere and can be selected.
+fn wrapped(text: &str) -> gtk::Label {
+    let l = label(text);
+    l.set_wrap(true);
+    l.set_wrap_mode(pango::WrapMode::WordChar);
+    l.set_selectable(true);
+    l
+}
+
+/// Five lines of the task, or all of it.
+fn shorten(task: &gtk::Label, more: &gtk::Button, short: bool) {
+    task.set_lines(if short { 5 } else { -1 });
+    task.set_ellipsize(if short {
+        pango::EllipsizeMode::End
+    } else {
+        pango::EllipsizeMode::None
+    });
+    more.set_label(if short {
+        "Show the whole task"
+    } else {
+        "Show less"
+    });
+}
+
+fn step_row(step: &WorkerStep) -> gtk::Box {
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+    let at = step
+        .at
+        .map(|at| {
+            at.with_timezone(&chrono::Local)
+                .format("%H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_default();
+    let time = dim_label(&at);
+    time.add_css_class("numeric");
+    time.add_css_class("caption");
+    time.set_width_chars(9);
+    time.set_valign(gtk::Align::Start);
+    row.append(&time);
+    let what = wrapped(&step.text);
+    what.set_hexpand(true);
+    row.append(&what);
+    row
+}
 
 pub struct WorkersPane {
     /// "loading", "message" or "diagram".
@@ -23,15 +144,15 @@ pub struct WorkersPane {
     canvas: Canvas,
     zoom: gtk::Box,
     details: gtk::Box,
-    /// The second line of the details, which counts the time.
-    meta: gtk::Label,
+    /// The widgets of the open details. They stay while their box is open, so that what the owner
+    /// reads keeps its scroll position, selection and focus.
+    open: RefCell<Option<Rc<Details>>>,
     ctx: Rc<Ctx>,
     model: RefCell<Model>,
     /// Counts the watches: an answer for an earlier one is dropped.
     generation: Cell<u64>,
     interval: Cell<Duration>,
     redraws: Cell<u64>,
-    whole_task: Cell<bool>,
 }
 
 impl WorkersPane {
@@ -94,23 +215,18 @@ impl WorkersPane {
         });
         root.add_named(&diagram, Some("diagram"));
 
-        let meta = dim_label("");
-        meta.add_css_class("caption");
-        meta.set_wrap(true);
-        meta.set_wrap_mode(pango::WrapMode::WordChar);
         let this = Rc::new(WorkersPane {
             root,
             message,
             canvas,
             zoom,
             details,
-            meta,
+            open: RefCell::default(),
             ctx,
             model: RefCell::default(),
             generation: Cell::new(0),
             interval: Cell::new(INTERVAL),
             redraws: Cell::new(0),
-            whole_task: Cell::new(false),
         });
         this.add_zoom_buttons();
         let weak = Rc::downgrade(&this);
@@ -273,7 +389,6 @@ impl WorkersPane {
             return;
         }
         self.model.borrow_mut().select(worker);
-        self.whole_task.set(false);
         self.canvas.select(worker);
         self.show_details();
         self.load_detail();
@@ -314,8 +429,8 @@ impl WorkersPane {
     }
 
     fn tick_details(&self) {
-        let model = self.model.borrow();
-        if let Some(worker) = model.chosen() {
+        let open = self.open.borrow().clone();
+        if let (Some(open), Some(worker)) = (open, self.model.borrow().chosen()) {
             let text = [
                 workers::subtitle(worker, Utc::now()),
                 worker.role.clone().unwrap_or_default(),
@@ -325,40 +440,57 @@ impl WorkersPane {
             .filter(|s| !s.is_empty())
             .collect::<Vec<_>>()
             .join(" · ");
-            if self.meta.text() != text {
-                self.meta.set_text(&text);
-            }
+            set_if_changed(&open.meta, &text);
         }
     }
 
+    /// Brings the details up to date; only another box starts them anew.
     fn show_details(self: &Rc<Self>) {
-        clear_box(&self.details);
         let worker = self.model.borrow().chosen().cloned();
         self.details.set_visible(worker.is_some());
         self.zoom.set_visible(worker.is_none());
-        let Some(worker) = worker else { return };
+        let Some(worker) = worker else {
+            self.open.replace(None);
+            clear_box(&self.details);
+            return;
+        };
+        let open = self.open.borrow().clone();
+        let open = match open.filter(|open| open.worker == worker.id) {
+            Some(open) => open,
+            None => {
+                clear_box(&self.details);
+                let open = self.build_details(&worker.id);
+                self.open.replace(Some(open.clone()));
+                open
+            }
+        };
+        open.head(&worker);
+        self.tick_details();
+        if let Some(detail) = self.model.borrow().detail.as_ref() {
+            open.body(detail);
+        }
+    }
 
+    fn build_details(self: &Rc<Self>, worker: &str) -> Rc<Details> {
         self.details
             .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         head.add_css_class("sy-workers-details-head");
-        let mark = state_mark(worker.state, worker.kind);
+        let mark = gtk::Box::new(gtk::Orientation::Vertical, 0);
         mark.set_margin_top(2);
         head.append(&mark);
         let names = gtk::Box::new(gtk::Orientation::Vertical, 2);
         names.set_hexpand(true);
-        let title = label(&worker.title);
+        let title = wrapped("");
         title.add_css_class("heading");
-        title.set_wrap(true);
-        title.set_wrap_mode(pango::WrapMode::WordChar);
         title.set_lines(3);
         title.set_ellipsize(pango::EllipsizeMode::End);
-        title.set_selectable(true);
         names.append(&title);
-        if let Some(parent) = self.meta.parent().and_downcast::<gtk::Box>() {
-            parent.remove(&self.meta);
-        }
-        names.append(&self.meta);
+        let meta = dim_label("");
+        meta.add_css_class("caption");
+        meta.set_wrap(true);
+        meta.set_wrap_mode(pango::WrapMode::WordChar);
+        names.append(&meta);
         head.append(&names);
         let close = gtk::Button::from_icon_name("window-close-symbolic");
         close.set_widget_name("sy-workers-details-close");
@@ -376,95 +508,56 @@ impl WorkersPane {
         self.details.append(&head);
         self.details
             .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        self.tick_details();
 
         let body = gtk::Box::new(gtk::Orientation::Vertical, 6);
         body.add_css_class("sy-workers-details-body");
-        match self.model.borrow().detail.as_ref() {
-            None => {
-                let spinner = gtk::Spinner::new();
-                spinner.set_spinning(true);
-                body.append(&spinner);
-            }
-            Some(detail) => self.detail_body(&body, detail),
-        }
-        self.details.append(&scrolled(&body));
-    }
+        let spinner = gtk::Spinner::new();
+        spinner.set_spinning(true);
+        body.append(&spinner);
 
-    fn detail_body(self: &Rc<Self>, body: &gtk::Box, detail: &WorkerDetail) {
-        let heading = |text: &str| {
-            let l = dim_label(text);
-            l.add_css_class("caption-heading");
-            l
-        };
-        let text = |content: &str| {
-            let l = label(content);
-            l.set_wrap(true);
-            l.set_wrap_mode(pango::WrapMode::WordChar);
-            l.set_selectable(true);
-            l
-        };
-        body.append(&heading("Task"));
-        match detail.task.as_deref().filter(|t| !t.is_empty()) {
-            Some(task) => {
-                let label = text(task);
-                // A long task must not push the steps out of sight.
-                if task.chars().count() > 320 || task.matches('\n').count() > 4 {
-                    let whole = self.whole_task.get();
-                    if !whole {
-                        label.set_lines(5);
-                        label.set_ellipsize(pango::EllipsizeMode::End);
-                    }
-                    body.append(&label);
-                    let more = gtk::Button::with_label(if whole {
-                        "Show less"
-                    } else {
-                        "Show the whole task"
-                    });
-                    more.add_css_class("flat");
-                    more.set_halign(gtk::Align::Start);
-                    let weak = Rc::downgrade(self);
-                    more.connect_clicked(move |_| {
-                        if let Some(this) = weak.upgrade() {
-                            this.whole_task.set(!this.whole_task.get());
-                            // Not while the button that was clicked is being taken away.
-                            glib::idle_add_local_once(move || this.show_details());
-                        }
-                    });
-                    body.append(&more);
-                } else {
-                    body.append(&label);
-                }
-            }
-            None => body.append(&dim_label("Not recorded.")),
-        }
-        let steps = heading("Latest steps");
-        steps.set_margin_top(8);
-        body.append(&steps);
-        if detail.steps.is_empty() {
-            body.append(&dim_label("None yet."));
-        }
-        for step in &detail.steps {
-            let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
-            let at = step
-                .at
-                .map(|at| {
-                    at.with_timezone(&chrono::Local)
-                        .format("%H:%M:%S")
-                        .to_string()
-                })
-                .unwrap_or_default();
-            let time = dim_label(&at);
-            time.add_css_class("numeric");
-            time.add_css_class("caption");
-            time.set_width_chars(9);
-            time.set_valign(gtk::Align::Start);
-            row.append(&time);
-            let what = text(&step.text);
-            what.set_hexpand(true);
-            row.append(&what);
-            body.append(&row);
-        }
+        let content = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.set_visible(false);
+        body.append(&content);
+        content.append(&heading("Task"));
+        let task = wrapped("");
+        content.append(&task);
+        let more = gtk::Button::with_label("Show the whole task");
+        more.add_css_class("flat");
+        more.set_halign(gtk::Align::Start);
+        let label = task.clone();
+        more.connect_clicked(move |more| {
+            let whole = label.lines() < 0;
+            shorten(&label, more, whole);
+        });
+        content.append(&more);
+        let no_task = dim_label("Not recorded.");
+        content.append(&no_task);
+        let latest = heading("Latest steps");
+        latest.set_margin_top(8);
+        content.append(&latest);
+        let no_steps = dim_label("None yet.");
+        content.append(&no_steps);
+        let steps = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        content.append(&steps);
+
+        let scroller = scrolled(&body);
+        scroller.set_widget_name("sy-workers-details-scroll");
+        self.details.append(&scroller);
+        Rc::new(Details {
+            worker: worker.to_string(),
+            mark,
+            marked: Cell::new(None),
+            title,
+            meta,
+            spinner,
+            content,
+            task,
+            more,
+            no_task,
+            steps,
+            shown: RefCell::default(),
+            no_steps,
+        })
     }
 
     /// For screenshots: opens the details of a box, or shows everything.
