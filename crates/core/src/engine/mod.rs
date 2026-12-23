@@ -401,6 +401,7 @@ impl Api for Engine {
             Call::CredsGit(p) => self.creds_git(p).await,
             Call::InboxList(p) => self.inbox_list(p.include_dismissed.unwrap_or(false)),
             Call::InboxRefresh => self.inbox_refresh().await,
+            Call::InboxOpen(p) => self.inbox_open(&p.id).await,
             Call::InboxMarkSeen(p) => self.inbox_flags(&p.id, Some(true), None),
             Call::InboxDismiss(p) => self.inbox_flags(&p.id, None, Some(true)),
             Call::InboxDismissMany(p) => self.inbox_dismiss_many(&p.ids),

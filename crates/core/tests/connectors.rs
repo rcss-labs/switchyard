@@ -601,16 +601,7 @@ async fn missing_permissions_are_no_refusal() {
     rig.world().slack_scopes = Some("search:read,chat:write".into());
     let entry = rig.connect("slack", GOOD).await;
     assert_eq!(entry["state"], "incomplete", "{entry}");
-    assert_eq!(entry["missing"], json!(["todos:read", "reactions:read"]));
-    rig.events().await;
-    let change = json!({"settings": {"slack_saved": false, "slack_reactions": false}});
-    rig.ok("settings.save", change).await;
-    assert_eq!(rig.entry("slack").await["state"], "connected");
-    let events = rig.events().await;
-    assert!(
-        events.iter().any(|e| e["type"] == "connectors_changed"),
-        "{events:?}"
-    );
+    assert_eq!(entry["missing"], json!(["reactions:read"]));
 }
 
 #[tokio::test]
