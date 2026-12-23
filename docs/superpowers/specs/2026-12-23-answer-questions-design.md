@@ -55,14 +55,17 @@ Claude:
   runs on; `PostToolUse` comes only when the command ends.
 Codex:
 - **While its `PermissionRequest` hook runs, its terminal shows no dialog.** The hook must return at once, as today.
+- The dialog comes only after **every** hook has ended, also the owner's own (iTerm's status hook takes 2 s and more). A key
+  pressed before that is lost without a trace, and Codex goes on waiting.
 - Then its dialog takes `y` for yes; Escape for no, followed by an `Interrupt` event and the prompt.
 
 ## Contract
 
 `Session.question` (omitted when none): the oldest open question.
-`{id, kind, title, text, detail?, yes_no, questions?: [{question, header, multi, options: [{label, description}]}], from?, position, count, asked_at}`
+`{id, kind, title, text, detail?, yes_no, questions?: [{question, header, multi, options: [{label, description}]}], from?, dialog?, position, count, asked_at}`
 - `title`: the bar's words. `text`: what is asked, shown whole. `detail`: command, path or the like. `yes_no`: offer Yes and No.
 - `from`: the kind of subagent that asks. `id` is new for every question.
+- `dialog` (Codex): the terminal takes the answer only once this text is in the last lines of its screen. See "Before a key is typed".
 - Texts are capped at 16 KB each, `detail` too, and marked with "…" when cut. They are plain text everywhere.
 
 `waiting_reason` keeps its values: `terminal` while a `permission`, `choice` or `plan` is open, else `question`.
@@ -101,6 +104,14 @@ that ended plus one: "1 of 3", then "2 of 3".
 - `paste` is a bracketed paste: a line break in the text does not send it.
 - The app that has the agent's terminal types. With the terminal elsewhere, steps cannot be carried out: the text field and
   Codex's buttons are disabled, with the reason.
+
+**Before a key is typed (Codex).** With `question.dialog` the app first waits until the last five lines of the screen that are not empty hold
+that text, compared by letters and digits only, in any case, joined over line ends. Only then it calls `sessions.answer`.
+- While it waits the dropdown shows that it is sending. The question stays open in Core, so the bar stays too.
+- After 15 s without it nothing is sent, and the dropdown says: "The question has not appeared in the terminal yet. Nothing was sent." The typed text is kept.
+- If the question ends meanwhile, or the owner leaves for another agent, nothing is sent.
+- A key press of the owner counts as `in_terminal` only while that text is on the screen.
+- The next question follows the same rule. Claude needs none of this: its hook takes the answer at once, also while other hooks run.
 
 **The waiting hook (Claude only).** `yard hook event` delivers the event as today, then, for a `PermissionRequest` of Claude,
 asks `hook.answer {session_id, question_id}` (the id is in the answer of `hook.event`) again and again (each call at most 20 s) until there is an answer, the
