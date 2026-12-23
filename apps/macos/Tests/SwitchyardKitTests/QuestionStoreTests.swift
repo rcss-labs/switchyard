@@ -164,6 +164,24 @@ extension AppStore {
             await t.store.answerFromNotice(old, .text("do it"))
             #expect(t.answers.count == 1 && t.terminal("s2").typed.isEmpty)
             #expect(t.notifier.told == ["That question is already answered."])
+            #expect(t.store.questions.draft("s2", "finished").text == "do it", "the reply is kept as the agent's draft")
+            #expect(t.store.questions.draft("s2", "m2") == AnswerDraft())
+        }
+    }
+
+    /// Its Reply must not be gone while the owner types in it.
+    @Test func theNotificationOfAFinishedTurnStaysUntilTheAgentWorksAgain() async throws {
+        try await setup { t in
+            t.core.finishTurn("s1", saying: "Done.")
+            #expect(await t.shows("s1", nil))
+            t.server.broadcast(.notice(kind: .agentFinished, title: "n", body: "b", sessionId: "s1"))
+            #expect(await waitUntil { t.notifier.asked.count == 1 })
+            let notice = try #require(t.notifier.asked.first)
+            #expect(notice.reply && notice.stays && t.notifier.withdrawn.isEmpty)
+            var session = try #require(t.store.session("s1"))
+            session.state = .running; session.waitingReason = nil
+            t.core.upsert(session)
+            #expect(await waitUntil { t.notifier.withdrawn == [notice.id] })
         }
     }
 
