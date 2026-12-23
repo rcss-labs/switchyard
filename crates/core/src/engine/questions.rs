@@ -18,6 +18,9 @@ const BETWEEN_POLLS: Duration = Duration::from_secs(3);
 const LONGEST_TEXT: usize = 16 << 10;
 /// A question in a message ends within this many characters of the message's end.
 const NEAR_THE_END: usize = 600;
+/// The end of every dialog of Codex. It comes only after all hooks have ended, the owner's own
+/// ones too, and a key pressed before that is lost.
+const CODEX_DIALOG: &str = "esc to cancel";
 const ANSWERABLE_WITH_YES: &[&str] = &[
     "do", "does", "did", "is", "are", "was", "should", "shall", "can", "could", "would", "will",
     "want", "may",
@@ -424,7 +427,10 @@ impl Engine {
     /// `PermissionRequest`: the agent shows a dialog. Gives the id of the question.
     pub(super) fn ask_permission(&self, session: &Session, payload: &Value) -> Option<String> {
         let call = ToolCall::of(payload)?;
-        let shown = dialog_question(&call, payload, self.now());
+        let mut shown = dialog_question(&call, payload, self.now());
+        if session.agent == AgentKind::Codex {
+            shown.dialog = Some(CODEX_DIALOG.into());
+        }
         let id = shown.id.clone();
         let body = match shown.kind {
             QuestionKind::Permission => {
@@ -629,6 +635,7 @@ fn new_question(kind: QuestionKind, title: &str, text: &str, asked_at: DateTime<
         yes_no: false,
         questions: Vec::new(),
         from: None,
+        dialog: None,
         position: 1,
         count: 1,
         asked_at,
