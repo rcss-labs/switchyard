@@ -1,4 +1,4 @@
-//! The orange bar of a waiting agent and the dropdown that hangs from it over the terminal. The
+//! The bar of a waiting agent (orange; teal after a finished turn) and the dropdown that hangs from it over the terminal. The
 //! dropdown is an overlay, so the terminal never changes its size. Everything an agent wrote is shown
 //! as plain text. What is typed goes into the terminal of the agent that was asked, or nowhere.
 
@@ -330,7 +330,13 @@ impl QuestionView {
         self.bar.set_visible(ask.is_some() || self.bar.is_focus());
         let Some(ask) = ask else { return };
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let icon = gtk::Image::from_icon_name("dialog-question-symbolic");
+        let finished = ask.kind == AskKind::Finished;
+        // A check mark, not a question mark: nothing is asked.
+        let icon = gtk::Image::from_icon_name(if finished {
+            "object-select-symbolic"
+        } else {
+            "dialog-question-symbolic"
+        });
         icon.add_css_class("sy-ask-accent");
         row.append(&icon);
         let title = gtk::Label::new(Some(&one_line(&ask.title)));
@@ -360,13 +366,14 @@ impl QuestionView {
             row.set_widget_name("sy-ask-bar");
             row.add_css_class("sy-ask");
             row.add_css_class("sy-ask-bar");
+            mark_finished(&row, finished);
             row.set_tooltip_text(Some(&ask.title));
             self.bar.append(&row);
             return;
         }
         let word = gtk::Label::new(Some(if open {
             "Hide"
-        } else if ask.kind == AskKind::Finished {
+        } else if finished {
             "Reply"
         } else {
             "Answer"
@@ -386,6 +393,7 @@ impl QuestionView {
         button.add_css_class("flat");
         button.add_css_class("sy-ask");
         button.add_css_class("sy-ask-bar");
+        mark_finished(&button, finished);
         button.set_tooltip_text(Some(&ask.title));
         button.update_property(&[gtk::accessible::Property::Label(&spoken)]);
         button.update_state(&[gtk::accessible::State::Expanded(Some(open))]);
@@ -493,6 +501,7 @@ impl QuestionView {
 
     fn build(self: &Rc<Self>, session: &str, ask: AgentAsk) -> Rc<Card> {
         clear_box(&self.drop);
+        mark_finished(&self.drop, ask.kind == AskKind::Finished);
         let draft = self.questions.borrow().draft(session, &ask.key);
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.add_css_class("sy-ask-content");
@@ -1196,6 +1205,15 @@ fn row_of(terminal: &vte::Terminal, adjustment: &gtk::Adjustment, needle: &str) 
 fn contents(buffer: &gtk::TextBuffer) -> String {
     let (start, end) = buffer.bounds();
     buffer.text(&start, &end, false).to_string()
+}
+
+/// Teal instead of orange (theme).
+fn mark_finished(widget: &impl IsA<gtk::Widget>, finished: bool) {
+    if finished {
+        widget.add_css_class("finished");
+    } else {
+        widget.remove_css_class("finished");
+    }
 }
 
 /// The bar is one line.

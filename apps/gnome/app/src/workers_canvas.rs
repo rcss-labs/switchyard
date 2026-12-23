@@ -2,7 +2,7 @@
 //! allocation; the lines are drawn behind them. Only what is in view is allocated, and the widget asks
 //! for no size of its own, so a large picture never widens the panel.
 
-use crate::theme::SIGNAL_ORANGE;
+use crate::theme::{SIGNAL_ORANGE, TEAL};
 use adw::prelude::*;
 use adw::subclass::prelude::*;
 use app_core::workers::{self, Content, Layout, Point, Viewport, BOX_HEIGHT, BOX_WIDTH};
@@ -19,9 +19,13 @@ const DRAG_THRESHOLD: f64 = 4.0;
 /// How far one notch of a wheel moves the picture.
 const WHEEL_STEP: f64 = 40.0;
 
-fn orange() -> (f64, f64, f64) {
-    let c = gdk::RGBA::parse(SIGNAL_ORANGE).expect("the brand colour");
+fn rgb(colour: &str) -> (f64, f64, f64) {
+    let c = gdk::RGBA::parse(colour).expect("the brand colour");
     (c.red().into(), c.green().into(), c.blue().into())
+}
+
+fn orange() -> (f64, f64, f64) {
+    rgb(SIGNAL_ORANGE)
 }
 
 /// How the picture follows the work.
@@ -37,7 +41,8 @@ enum View {
 }
 
 /// The state, told by a shape of its own as well as by its colour.
-pub fn state_mark(state: WorkerState, kind: WorkerKind) -> gtk::DrawingArea {
+/// `finished`: the box is the main agent's and its turn ended with nothing asked.
+pub fn state_mark(state: WorkerState, kind: WorkerKind, finished: bool) -> gtk::DrawingArea {
     let area = gtk::DrawingArea::new();
     area.set_content_width(14);
     area.set_content_height(16);
@@ -82,6 +87,16 @@ pub fn state_mark(state: WorkerState, kind: WorkerKind) -> gtk::DrawingArea {
                 accent(orange());
                 circle(4.5);
                 let _ = cr.fill();
+            }
+            WorkerState::Waiting if finished => {
+                accent(rgb(TEAL));
+                circle(6.5);
+                let _ = cr.fill();
+                cr.set_source_rgb(0.07, 0.07, 0.07);
+                cr.set_line_width(1.6);
+                line((-3.0, 0.2), (-0.9, 2.3));
+                cr.line_to(x + 3.2, y - 2.2);
+                let _ = cr.stroke();
             }
             WorkerState::Waiting => {
                 accent(orange());
@@ -161,6 +176,9 @@ struct Card {
 pub struct State {
     layout: Layout,
     workers: Vec<Worker>,
+    /// The agent's turn ended with nothing asked: the main agent's box then does not ask.
+    finished: bool,
+    selected: Option<String>,
     cards: HashMap<String, Card>,
     view: View,
     /// As last laid out.
@@ -388,6 +406,24 @@ impl Canvas {
         self.reset_view();
     }
 
+    /// Follows what Core says about the agent now, without waiting for its workers.
+    pub fn set_finished(&self, finished: bool) {
+        let (workers, selected) = {
+            let mut state = self.imp().state.borrow_mut();
+            if std::mem::replace(&mut state.finished, finished) == finished {
+                return;
+            }
+            (state.workers.clone(), state.selected.clone())
+        };
+        if !workers.is_empty() {
+            self.show(&workers, selected.as_deref());
+        }
+    }
+
+    pub fn finished(&self) -> bool {
+        self.imp().state.borrow().finished
+    }
+
     /// The new picture. A box that stays keeps its widget, and with it the keyboard.
     pub fn show(&self, workers: &[Worker], selected: Option<&str>) {
         let layout = Layout::new(workers);
@@ -413,8 +449,9 @@ impl Canvas {
             let parent = parents
                 .get(node.id.as_str())
                 .and_then(|p| titles.get(p).copied());
+            let finished = state.finished && node.id == "main";
             let made_from = match &node.content {
-                Content::Worker(i) => format!("{:?} {parent:?}", workers[*i]),
+                Content::Worker(i) => format!("{:?} {parent:?} {finished}", workers[*i]),
                 Content::Finished { count, .. } => format!("{count} {parent:?}"),
             };
             if state
@@ -430,7 +467,7 @@ impl Canvas {
                         Some(card) => card.widget.clone().downcast().expect("a worker's button"),
                         None => self.button(&node.id),
                     };
-                    let subtitle = fill(&button, &workers[*i], parent);
+                    let subtitle = fill(&button, &workers[*i], parent, finished);
                     state.cards.insert(
                         node.id.clone(),
                         Card {
@@ -484,6 +521,7 @@ impl Canvas {
     }
 
     pub fn select(&self, selected: Option<&str>) {
+        self.imp().state.borrow_mut().selected = selected.map(str::to_string);
         for (id, card) in &self.imp().state.borrow().cards {
             if selected == Some(id.as_str()) {
                 card.widget.add_css_class("selected");
@@ -635,9 +673,9 @@ impl Canvas {
 }
 
 /// Puts a worker on its button; returns the line that counts the time.
-fn fill(button: &gtk::Button, worker: &Worker, parent: Option<&str>) -> gtk::Label {
+fn fill(button: &gtk::Button, worker: &Worker, parent: Option<&str>, finished: bool) -> gtk::Label {
     let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
-    let mark = state_mark(worker.state, worker.kind);
+    let mark = state_mark(worker.state, worker.kind, finished);
     mark.set_margin_top(9);
     row.append(&mark);
     let lines = gtk::Box::new(gtk::Orientation::Vertical, 1);

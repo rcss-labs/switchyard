@@ -130,6 +130,7 @@ pub(crate) fn the_orange_bar_and_its_dropdown() {
     return_sends_and_shift_return_does_not();
     show_in_terminal_finds_the_question();
     an_older_core_has_the_words_only();
+    a_finished_turn_is_teal_until_the_agent_asks_again();
 }
 
 fn the_dropdown_lies_over_the_terminal() {
@@ -464,6 +465,53 @@ fn the_next_question_follows_an_answer() {
     follow(&page, "the dropdown to close", || {
         mapped(&page, "sy-ask-card").is_none()
     });
+    page.close();
+}
+
+/// The bar and, once opened, the dropdown: teal with a check mark, or not.
+fn looks_finished(page: &Page, finished: bool) {
+    let bar = mapped(page, "sy-ask-bar").expect("the bar");
+    assert_eq!(bar.has_css_class("finished"), finished, "the bar");
+    let icon = all(&bar, &|w| w.is::<gtk::Image>())
+        .into_iter()
+        .next()
+        .and_downcast::<gtk::Image>()
+        .expect("its icon");
+    assert_eq!(
+        icon.icon_name().as_deref(),
+        Some(if finished {
+            "object-select-symbolic"
+        } else {
+            "dialog-question-symbolic"
+        })
+    );
+    open(page);
+    let card = mapped(page, "sy-ask-card").unwrap();
+    assert_eq!(card.has_css_class("finished"), finished, "the dropdown");
+    page.click("sy-ask-bar");
+}
+
+fn a_finished_turn_is_teal_until_the_agent_asks_again() {
+    let page = page("q-finished", 1200, |_| {});
+    looks_finished(&page, true);
+
+    ask_again(&page, enabled_question("q-command"));
+    follow(&page, "the question", || {
+        says(&page, "Wants to run a command")
+    });
+    looks_finished(&page, false);
+
+    let mut data = page._core.data();
+    let s = data.sessions.iter_mut().find(|s| s.id == page.id).unwrap();
+    s.waiting_reason = Some(switchyard_proto::WaitingReason::Question);
+    s.question = None;
+    let event = switchyard_proto::Event::SessionChanged(s.clone());
+    drop(data);
+    page._core.push_event(&event);
+    follow(&page, "the finished turn", || {
+        says(&page, "Finished, your turn")
+    });
+    looks_finished(&page, true);
     page.close();
 }
 

@@ -19,7 +19,7 @@ const INTERVAL: Duration = Duration::from_secs(2);
 struct Details {
     worker: String,
     mark: gtk::Box,
-    marked: Cell<Option<(WorkerState, WorkerKind)>>,
+    marked: Cell<Option<(WorkerState, WorkerKind, bool)>>,
     title: gtk::Label,
     /// The second line, which counts the time.
     meta: gtk::Label,
@@ -36,12 +36,14 @@ struct Details {
 }
 
 impl Details {
-    fn head(&self, worker: &Worker) {
+    fn head(&self, worker: &Worker, finished: bool) {
         set_if_changed(&self.title, &worker.title);
-        let marked = Some((worker.state, worker.kind));
+        let finished = finished && worker.id == "main";
+        let marked = Some((worker.state, worker.kind, finished));
         if self.marked.replace(marked) != marked {
             clear_box(&self.mark);
-            self.mark.append(&state_mark(worker.state, worker.kind));
+            self.mark
+                .append(&state_mark(worker.state, worker.kind, finished));
         }
     }
 
@@ -299,6 +301,14 @@ impl WorkersPane {
         }
     }
 
+    /// Whether the agent's turn ended with nothing asked.
+    pub fn set_finished(self: &Rc<Self>, finished: bool) {
+        if self.canvas.finished() != finished {
+            self.canvas.set_finished(finished);
+            self.show_details();
+        }
+    }
+
     /// Asks Core until the panel goes or another agent is watched.
     fn watch(self: &Rc<Self>) {
         let generation = self.generation.get() + 1;
@@ -464,7 +474,7 @@ impl WorkersPane {
                 open
             }
         };
-        open.head(&worker);
+        open.head(&worker, self.canvas.finished());
         self.tick_details();
         if let Some(detail) = self.model.borrow().detail.as_ref() {
             open.body(detail);
