@@ -11,7 +11,7 @@ use switchyard_proto::{
 };
 use switchyard_proto::{
     AdoptRun, AnswerQuestion, CirclesQuiet, ClaimRun, CollisionQuiet, HookAnswer, RegisterTerminal,
-    RunExited, RunStarted, StopAll, TellSession,
+    RunExited, RunStarted, StatusLineReport, StopAll, TellSession,
 };
 use switchyard_proto::{InboxAct, InboxPeople, SaveTemplate};
 use switchyard_proto::{PullsGet, PullsLog, PullsMerge, PullsSend, PullsSetUrl};
@@ -337,6 +337,7 @@ calls! {
         AgentsPrograms = "agents.programs",
         ExtensionsWarnings = "extensions.warnings",
         ProjectsList = "projects.list",
+        LimitsGet = "limits.get",
         CollisionsList = "collisions.list",
         CollisionsNotes = "collisions.notes",
         ToolFilesList = "tool_files.list",
@@ -364,6 +365,7 @@ calls! {
         SessionsContinue(IdParams) = "sessions.continue",
         SessionsTell(TellSession) = "sessions.tell",
         SessionsCircles(IdParams) = "sessions.circles",
+        HookStatusLine(StatusLineReport) = "hook.status_line",
         CollisionsDiff(IdParams) = "collisions.diff",
         CollisionsQuiet(CollisionQuiet) = "collisions.quiet",
         SessionsCirclesQuiet(CirclesQuiet) = "sessions.circles_quiet",
@@ -471,6 +473,7 @@ impl Call {
         match self {
             Call::HookEvent(h) => Some(&h.session_id),
             Call::HookAnswer(h) => Some(&h.session_id),
+            Call::HookStatusLine(s) => Some(&s.session_id),
             Call::RunsExited(r) => Some(&r.session_id),
             Call::RunsAdopt(a) => Some(&a.session_id),
             Call::CredsAws(c) => Some(&c.session_id),
@@ -543,6 +546,7 @@ impl Call {
                 bad("session_id and question_id are required")
             }
             Call::SessionsAnswer(a) if !id_ok(&a.id) => bad("id must be 1 to 256 characters"),
+            Call::HookStatusLine(s) if !id_ok(&s.session_id) => bad("session_id is required"),
             Call::CollisionsQuiet(q) if !id_ok(&q.id) => bad("id must be 1 to 256 characters"),
             Call::SessionsCirclesQuiet(q) if !id_ok(&q.id) => bad("id must be 1 to 256 characters"),
             Call::SessionsTell(t) if !id_ok(&t.id) || t.text.len() > 16 * 1024 => {
@@ -719,6 +723,11 @@ mod tests {
             ),
             ("sessions.tell", json!({"id": "s", "text": "t"})),
             ("sessions.circles", id.clone()),
+            ("limits.get", Value::Null),
+            (
+                "hook.status_line",
+                json!({"session_id": "s", "auto_continue": true}),
+            ),
             ("collisions.list", Value::Null),
             ("collisions.notes", Value::Null),
             ("collisions.diff", id.clone()),
@@ -868,6 +877,8 @@ mod tests {
             SESSIONS_TELL,
             SESSIONS_CIRCLES,
             COLLISIONS_LIST,
+            LIMITS_GET,
+            HOOK_STATUS_LINE,
             COLLISIONS_NOTES,
             COLLISIONS_DIFF,
             COLLISIONS_QUIET,

@@ -48,6 +48,7 @@ impl Engine {
         }
         let asked = self.apply_event(&session, &event);
         self.watch_circles(&session, &event);
+        self.watch_limits(&session, &event);
         let wrote = event.payload["tool_name"]
             .as_str()
             .is_some_and(|tool| super::circles::WRITES.contains(&tool));

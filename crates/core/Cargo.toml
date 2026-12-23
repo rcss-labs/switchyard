@@ -27,6 +27,7 @@ switchyard-store.workspace = true
 switchyard-workspace.workspace = true
 switchyard-secrets.workspace = true
 switchyard-search.workspace = true
+switchyard-usage.workspace = true
 switchyard-intake.workspace = true
 switchyard-extensions.workspace = true
 switchyard-update.workspace = true

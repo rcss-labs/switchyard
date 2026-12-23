@@ -418,7 +418,9 @@ terminal_type {session_id, client_id, steps: Step[], reason: "limit_reset"}     
 - Settings `continue_after_limit` and `suggest_agent_by_limits`, both off at first.
 - `hook.status_line {session_id, rate_limits, auto_continue, problem?}` -> `{}`: for `yard statusline` only.
 
-**The status line.** Switchyard's settings file for a Claude Code agent sets `statusLine` to `yard statusline`, which hands `rate_limits` to Core and then runs the owner's own status line command with the same input and prints what it prints. An owner without one sees one blank row above the footer.
+**The status line.** Switchyard's settings file for a Claude Code agent sets `statusLine` to `yard statusline`, which hands `rate_limits` to Core and then runs the owner's own status line command with the same input and prints what it prints. An owner without one sees one blank row above the footer. Claude Code merges the two `statusLine` settings, so the owner's `padding` and the like still apply (seen).
+
+Claude Code's figures and reset times come from the status line only; its log is not read. Codex has no hook for a turn that a limit ends: its log says it, and the agent then waits with `limit_stop` set.
 
 ### What was tested for this
 

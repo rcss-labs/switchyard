@@ -74,6 +74,12 @@ pub enum Command {
     /// Entry points called by agent CLIs
     #[command(subcommand)]
     Hook(HookCommand),
+    /// Claude Code's status line in an agent of Switchyard: your own line, unchanged
+    Statusline {
+        /// Session id
+        #[arg(long)]
+        session: Option<String>,
+    },
     /// Credential helpers called by tools in an agent's environment
     #[command(subcommand)]
     Creds(CredsCommand),
@@ -297,6 +303,16 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
         let _ = out.flush();
         std::process::exit(code)
     }
+    // Prints the owner's status line with or without a Core.
+    if let Command::Statusline { session } = &cli.command {
+        let socket = paths::socket_path(cli.socket.clone());
+        let config = std::env::var_os("CLAUDE_CONFIG_DIR")
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".claude")));
+        let input = crate::statusline::read_input();
+        crate::statusline::run(socket.as_deref(), session.clone(), &input, config, out);
+        return Ok(());
+    }
     let Some(socket) = paths::socket_path(cli.socket.clone()) else {
         return Err(Failure::new(
             "cannot locate the Core socket: set SWITCHYARD_SOCKET",
@@ -333,6 +349,7 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             hook_event(&ctx, event, session, agent, out);
             Ok(())
         }
+        Command::Statusline { .. } => Ok(()),
         Command::Creds(CredsCommand::Aws { session, binding }) => {
             creds_aws(&ctx, session, binding, out)
         }

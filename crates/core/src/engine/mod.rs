@@ -11,6 +11,7 @@ mod digest;
 mod ext;
 mod hooks;
 mod inbox;
+mod limits;
 mod machine;
 mod monitor;
 mod oldtmux;
@@ -154,6 +155,7 @@ pub struct Engine {
     search: search::Searcher,
     circles: circles::Watcher,
     collisions: collisions::Collisions,
+    limits: limits::LimitsWatch,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -179,6 +181,7 @@ impl Engine {
         let project_colors = projects::ProjectColors::load(&cfg.data_dir);
         let templates = templates::Templates::load(&cfg.data_dir);
         let collisions = collisions::Collisions::load(&cfg.data_dir);
+        let limits = limits::LimitsWatch::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
@@ -217,6 +220,7 @@ impl Engine {
             updates: Default::default(),
             circles: Default::default(),
             collisions,
+            limits,
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -282,6 +286,7 @@ impl Engine {
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
         tasks.push(tokio::spawn(search::index_loop(self.clone())));
         tasks.push(tokio::spawn(collisions::collisions_loop(self.clone())));
+        tasks.push(tokio::spawn(limits::limits_loop(self.clone())));
         // A summary that the last stop cut off.
         self.summarize_waiting();
         Ok(())
@@ -406,6 +411,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_SEARCH,
             switchyard_proto::CAPABILITY_CIRCLES,
             switchyard_proto::CAPABILITY_COLLISIONS,
+            switchyard_proto::CAPABILITY_LIMITS,
         ]
         .map(str::to_string)
         .to_vec()
@@ -429,6 +435,8 @@ impl Api for Engine {
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),
+            Call::LimitsGet => self.limits_get().await,
+            Call::HookStatusLine(p) => self.limits_status_line(p),
             Call::CollisionsList => self.collisions_list(),
             Call::CollisionsNotes => self.collisions_notes(),
             Call::CollisionsDiff(p) => self.collisions_diff(&p.id).await,

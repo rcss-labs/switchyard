@@ -3,6 +3,7 @@
 //! the local host ([`LocalBackend`]) and travel over the link for remote hosts, where the
 //! Runner executes them with [`OpExecutor`].
 
+use crate::limits::LimitsRead;
 use crate::programs::ProgramFinder;
 use crate::server::Executor;
 use crate::usage::{self, UsageAsk, UsageRead};
@@ -154,6 +155,10 @@ pub enum Op {
         path: String,
         start: String,
         file: String,
+    },
+    /// The limits in Codex's logs: see `limits::read`.
+    Limits {
+        agents: Vec<(String, String)>,
     },
     /// Where Codex has this conversation; null when it does not.
     FindCodexConversation {
@@ -477,6 +482,10 @@ impl LocalBackend {
             Op::FilePatch { path, start, file } => {
                 json!(self.git().file_patch(&p(&path), &start, &file)?)
             }
+            Op::Limits { agents } => json!(crate::limits::read(
+                &self.programs.codex_home(&self.home),
+                &agents
+            )),
             Op::PushedBranch { path } => {
                 let git = self.git();
                 let path = p(&path);
@@ -788,6 +797,9 @@ impl Workspace {
             file: file.into(),
         })
         .await
+    }
+    pub async fn limits(&self, agents: Vec<(String, String)>) -> OpResult<LimitsRead> {
+        self.typed(Op::Limits { agents }).await
     }
     pub async fn pushed_branch(&self, path: &str) -> OpResult<Option<(String, String)>> {
         self.typed(Op::PushedBranch { path: path.into() }).await
