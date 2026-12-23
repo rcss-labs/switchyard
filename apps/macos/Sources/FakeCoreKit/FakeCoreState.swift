@@ -23,6 +23,15 @@ public final class FakeCoreState: @unchecked Sendable {
     public var extensionsEnabled = true
     /// false: `sessions.remove` answers "method not found", as an older Core does.
     public var removeEnabled = true
+    /// false: `sessions.answer` answers "method not found", as an older Core does.
+    public var answersEnabled = true
+    public internal(set) var answers: [FakeAnswer] = []
+    public var answerFailure: RPCFailure?
+    /// The agent does not come back to its prompt by itself after being told no.
+    public var holdsPrompt = false
+    var queuedQuestions: [String: [Question]] = [:]
+    /// Agents whose answers Core cannot deliver.
+    var failingAnswers: Set<String> = []
     /// false: `sessions.workers` answers "method not found", as an older Core does.
     public var workersEnabled = true
     /// The times of the made-up workers count from here, so that an answer asked again is the same.
@@ -282,6 +291,9 @@ public final class FakeCoreState: @unchecked Sendable {
         case "sessions.continue":
             guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: sessions.continue") }
             return try enc(try mutate(try str("id")) { $0.state = .running; $0.waitingReason = nil; $0.interruption = nil })
+        case "sessions.answer":
+            guard answersEnabled else { throw RPCFailure(-32601, "unknown method sessions.answer") }
+            return try answer(try str("id"), params: params)
         case "sessions.list": return try enc(lock.withLock { sessions })
         case "sessions.get": return try enc(try find(try str("id")))
         case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)
@@ -528,12 +540,13 @@ public final class FakeCoreState: @unchecked Sendable {
     /// For tests: takes a session out without any event.
     public func removeForTest(_ id: String) { lock.withLock { sessions.removeAll { $0.id == id } } }
 
-    private func find(_ id: String) throws -> Session {
+    func find(_ id: String) throws -> Session {
         guard let s = lock.withLock({ sessions.first { $0.id == id } }) else { throw RPCFailure(CoreError.notFoundCode, "no such agent") }
         return s
     }
 
-    private func mutate(_ id: String, _ change: (inout Session) -> Void) throws -> Session {
+    @discardableResult
+    func mutate(_ id: String, _ change: (inout Session) -> Void) throws -> Session {
         let updated: Session = try lock.withLock {
             guard let i = sessions.firstIndex(where: { $0.id == id }) else { throw RPCFailure(CoreError.notFoundCode, "no such agent") }
             change(&sessions[i])

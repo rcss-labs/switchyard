@@ -171,7 +171,9 @@ final class PanelEventView: NSView {
 
     /// True when the event is used up here.
     private func sees(_ event: NSEvent) -> Bool {
-        guard let window, event.window === window, let panel = store.panel else { clickedInPanel = false; return false }
+        guard let window, event.window === window else { clickedInPanel = false; return false }
+        if store.questionOpen { return seesWithDropdown(event, in: window) }
+        guard let panel = store.panel else { clickedInPanel = false; return false }
         if event.type == .leftMouseDown {
             let point = convert(event.locationInWindow, from: nil)
             clickedInPanel = bounds.contains(point) && point.x >= bounds.maxX - AgentPanel.width(for: panel, available: bounds.width, filled: store.panelFilled)
@@ -198,6 +200,33 @@ final class PanelEventView: NSView {
         // The details of a box close first.
         if panel == .workers, store.workers.selected != nil { store.workers.select(nil) } else { store.closePanel() }
         return true
+    }
+
+    /// The orange dropdown hangs from the top of this area: a click below it closes it, and Escape while the
+    /// keyboard is in it.
+    private func seesWithDropdown(_ event: NSEvent, in window: NSWindow) -> Bool {
+        let questions = store.questions
+        switch event.type {
+        case .leftMouseDown:
+            let point = convert(event.locationInWindow, from: nil)
+            let inside = bounds.contains(point) && point.y >= bounds.maxY - questions.dropdownHeight
+            // A click on the bar above keeps the keyboard where it is; one beside the area takes it along.
+            if inside { questions.keyboardInDropdown = true }
+            else if point.x < bounds.minX || point.x > bounds.maxX { questions.keyboardInDropdown = false }
+            pressedOutside = !inside && bounds.contains(point)
+            return false
+        case .leftMouseUp:
+            if pressedOutside { DispatchQueue.main.async { [store] in store.closeQuestion() } }
+            pressedOutside = false
+            return false
+        default:
+            // Escape in the terminal is the agent's, and an input method's while it composes.
+            guard event.keyCode == 53, event.modifierFlags.isDisjoint(with: [.command, .control, .option, .shift]),
+                  questions.keyboardInDropdown, window.attachedSheet == nil, !(window.firstResponder is GhosttyTerminalView),
+                  (window.firstResponder as? NSTextView)?.hasMarkedText() != true else { return false }
+            store.closeQuestion()
+            return true
+        }
     }
 }
 

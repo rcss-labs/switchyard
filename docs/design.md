@@ -319,7 +319,11 @@ Both apps have the same structure and differ only in platform conventions.
   - **Workers** — the agent, its subagents, theirs and its background commands as boxes joined by lines, live (`docs/superpowers/specs/2026-12-23-workers-diagram-design.md`)
 - **Header** of the focus pane: task title, source link (or "Manual" + Link to ticket…), agent badge, host, state. Scratch agents also show **Graduate to repo…** and **Finish & discard**.
 
-**Terminal first.** The live terminal takes most of the window. Everything else is compressed above it: one header row (key, title, agent, host, state) and a banner of one row only when needed. The branch (or folder) and the source are at the top of Info. Notifications auto-dismiss after a few seconds so they never sit on top of the controls.
+**Terminal first.** The live terminal takes most of the window. Everything else is compressed above it: one header row (key, title, agent, host, state) and a banner of one row only when needed. The branch (or folder) and the source are at the top of Info.
+
+**The orange bar.** A waiting agent's banner says what it asks: the question itself, "Wants to run a command", "Has a plan for you", or "Finished, your turn". All of it is a button that opens a dropdown over the terminal (which keeps its size) with the question, the answers, a text field and **Show in terminal**, which scrolls to where the agent printed it. It never opens by itself, and it and a side panel are never open together. An answer goes through the CLI's own hook, or is typed into the agent's terminal; with the terminal elsewhere nothing is typed (`docs/superpowers/specs/2026-12-23-answer-questions-design.md`).
+
+Notifications auto-dismiss after a few seconds so they never sit on top of the controls.
 
 ### 12.2 macOS specifics
 

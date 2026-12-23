@@ -1,0 +1,274 @@
+import Foundation
+import Testing
+import FakeCoreKit
+@testable import SwitchyardKit
+
+/// Records what would be typed into one agent's terminal.
+@MainActor final class RecordingTerminal: AnswerTerminal {
+    var canType = true
+    var typed: [TerminalStep] = []
+    var onType: (() -> Void)?
+    func press(_ key: TerminalKey) { typed.append(.key(key)); onType?() }
+    func paste(_ text: String) { typed.append(.paste(text)); onType?() }
+}
+
+/// Opening the dropdown, sending an answer and typing what Core says to type.
+@MainActor @Suite(.serialized) struct QuestionStoreTests {
+    @MainActor private struct Setup {
+        let server: FakeCoreServer
+        let store: AppStore
+        let terminals: [String: RecordingTerminal]
+        var core: FakeCoreState { server.state }
+        func terminal(_ id: String) -> RecordingTerminal { terminals[id]! }
+        func question(_ id: String) -> Question? { store.session(id)?.question }
+        func shows(_ id: String, _ questionId: String?) async -> Bool {
+            await waitUntil { store.session(id)?.state == .waitingOnMe && store.session(id)?.question?.id == questionId }
+        }
+        var answers: [FakeAnswer] { core.answers }
+    }
+
+    private func setup(older: Bool = false, _ body: (Setup) async throws -> Void) async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        server.state.answersEnabled = !older
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server)
+        let terminals = Dictionary(uniqueKeysWithValues: ["s1", "s2", "s3"].map { ($0, RecordingTerminal()) })
+        store.questions.terminal = { terminals[$0] }
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && server.subscriberCount == 1 })
+        try await body(Setup(server: server, store: store, terminals: terminals))
+    }
+
+    private let permission = Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "Lists files", detail: "ls", yesNo: true)
+    private let message = Question(id: "m1", kind: .message, title: "Should I apply it?", text: "Should I apply it?", yesNo: true)
+
+    private func open(_ t: Setup, _ id: String) {
+        t.store.open(agent: id)
+        t.store.toggleQuestion()
+    }
+
+    @Test func theDropdownAndThePanelAreNeverOpenTogether() async throws {
+        try await setup { t in
+            #expect(t.store.questions.supported)
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            t.store.open(agent: "s1", panel: .diff)
+            t.store.toggleQuestion()
+            #expect(t.store.questionOpen && t.store.panel == nil)
+            t.store.toggle(.info)
+            #expect(!t.store.questionOpen && t.store.panel == .info)
+            t.store.toggleQuestion()
+            t.store.open(agent: "s3")
+            #expect(!t.store.questionOpen)
+            t.store.toggleQuestion()
+            #expect(!t.store.questionOpen, "a working agent asks nothing")
+        }
+    }
+
+    @Test func anOlderCoreHasNoDropdown() async throws {
+        try await setup(older: true) { t in
+            #expect(!t.store.questions.supported)
+            open(t, "s1")
+            #expect(!t.store.questionOpen)
+        }
+    }
+
+    @Test func aClickSendsTheAnswerWithTheQuestionsId() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            await t.store.answer(.yes(auto: false), session: "s1")
+            #expect(t.answers == [FakeAnswer(session: "s1", question: "p1", answer: ["yes": [:]])])
+            #expect(t.terminal("s1").typed.isEmpty, "Claude is answered through its hook")
+            #expect(await waitUntil { !t.store.questionOpen }, "the question is gone")
+        }
+    }
+
+    @Test func textToAPermissionIsTypedAfterTheAgentIsBackAtItsPrompt() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            t.core.holdsPrompt = true
+            let sending = Task { await t.store.answer(.text("use find\ninstead"), session: "s1") }
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(t.terminal("s1").typed.isEmpty, "not before the prompt is there")
+            #expect(t.store.questions.isBusy("s1"))
+            t.core.finishTurn("s1", saying: "Stopped.")
+            await sending.value
+            #expect(t.terminal("s1").typed == [.paste("use find\ninstead"), .key(.enter)])
+            #expect(!t.store.questions.isBusy("s1"))
+        }
+    }
+
+    @Test func nothingIsTypedWhenThePromptDoesNotCome() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            t.store.questions.promptLimit = .milliseconds(300)
+            t.core.holdsPrompt = true
+            await t.store.answer(.text("use find"), session: "s1")
+            #expect(t.terminal("s1").typed.isEmpty)
+            // The agent counts as working by now, so there is no dropdown to say it in.
+            #expect(t.store.toast?.message.contains("The text was not sent") == true)
+            t.core.finishTurn("s1", saying: "Stopped.")
+            #expect(await t.shows("s1", nil))
+            #expect(t.store.questions.draft("s1", "finished").text == "use find", "what was typed is not lost")
+            guard case .failed = t.store.questions.phase("s1", "finished") else { Issue.record("the dropdown says so too"); return }
+        }
+    }
+
+    /// Enter in a dialog that opened meanwhile would accept it.
+    @Test func textIsNotTypedIntoAnotherQuestion() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            let terminal = t.terminal("s1")
+            terminal.onType = { [core = t.core] in
+                terminal.onType = nil
+                core.ask("s1", Question(id: "p2", kind: .permission, title: "Wants to edit a file", text: "x", yesNo: true))
+            }
+            t.store.questions.enterDelay = .milliseconds(500)
+            await t.store.answer(.text("go on"), session: "s1")
+            #expect(terminal.typed == [.paste("go on")])
+        }
+    }
+
+    @Test func nothingIsTypedIntoAnotherTerminal() async throws {
+        try await setup { t in
+            t.core.ask("s1", message)
+            #expect(await t.shows("s1", "m1"))
+            open(t, "s1")
+            let first = t.terminal("s1"), replacement = RecordingTerminal()
+            var used = first
+            t.store.questions.terminal = { $0 == "s1" ? used : t.terminals[$0] }
+            first.onType = { used = replacement }
+            t.store.questions.enterDelay = .milliseconds(10)
+            await t.store.answer(.text("yes please"), session: "s1")
+            #expect(first.typed == [.paste("yes please")] && replacement.typed.isEmpty)
+            #expect(t.terminal("s2").typed.isEmpty)
+            #expect(t.store.toast?.message.contains("was not sent") == true || t.store.questionOpen)
+        }
+    }
+
+    /// The owner looks at another agent while the steps run: they still go to the agent that was asked.
+    @Test func switchingAgentsDoesNotMoveTheTyping() async throws {
+        try await setup { t in
+            t.core.ask("s1", message)
+            #expect(await t.shows("s1", "m1"))
+            open(t, "s1")
+            t.terminal("s1").onType = { t.store.open(agent: "s2") }
+            await t.store.answer(.text("fine"), session: "s1")
+            #expect(t.terminal("s1").typed == [.paste("fine"), .key(.enter)])
+            #expect(t.terminal("s2").typed.isEmpty)
+        }
+    }
+
+    @Test func codexIsAnsweredWithItsOwnKeys() async throws {
+        try await setup { t in
+            var codex = try #require(t.store.session("s2"))
+            codex.agent = .codex
+            t.core.upsert(codex)
+            t.core.ask("s2", permission)
+            #expect(await t.shows("s2", "p1"))
+            open(t, "s2")
+            await t.store.answer(.yes(auto: false), session: "s2")
+            #expect(t.terminal("s2").typed == [.key(.y)])
+        }
+    }
+
+    @Test func anAnswerThatIsTooLateIsNotAppliedToTheNextQuestion() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            // Answered in the terminal, and another one asked, before the app heard of it.
+            t.core.answerFailure = RPCFailure(-32009, "that question is not open any more")
+            await t.store.answer(.yes(auto: false), session: "s1")
+            #expect(t.terminal("s1").typed.isEmpty)
+            #expect(t.store.toast?.message.contains("already") == true)
+        }
+    }
+
+    @Test func withoutAWaitingHookOnlyTheTerminalIsOffered() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            t.core.answerFailure = RPCFailure(-32010, "no hook is waiting")
+            await t.store.answer(.yes(auto: false), session: "s1")
+            guard case .terminalOnly = t.store.questions.phase("s1", "p1") else { Issue.record("\(t.store.questions.phase("s1", "p1"))"); return }
+            #expect(t.store.questionOpen)
+        }
+    }
+
+    @Test func aRefusedAnswerCanBeSentAgain() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            t.core.answerFailure = RPCFailure(-32602, "the answer does not fit")
+            await t.store.answer(.yes(auto: false), session: "s1")
+            #expect(t.store.questions.phase("s1", "p1") == .failed("The answer was not sent: the answer does not fit"))
+            #expect(!t.store.questions.isBusy("s1"))
+        }
+    }
+
+    @Test func theNextQuestionFollowsAndTheDropdownCloses() async throws {
+        try await setup { t in
+            var first = permission, second = permission
+            first.count = 3; second.id = "p2"; second.count = 2; second.position = 2
+            t.core.ask("s1", first, then: [second])
+            #expect(await t.shows("s1", "p1"))
+            #expect(t.store.ask(for: "s1")?.place == "1 of 3")
+            open(t, "s1")
+            await t.store.answer(.no, session: "s1")
+            #expect(await t.shows("s1", "p2"))
+            #expect(!t.store.questionOpen)
+            #expect(t.store.ask(for: "s1")?.place == "2 of 2")
+            #expect(t.store.questions.phase("s1", "p2") == .ready)
+        }
+    }
+
+    @Test func whatWasTypedStaysWithItsQuestion() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            var draft = AnswerDraft()
+            draft.text = "half a sentence"
+            t.store.questions.setDraft(draft, "s1", "p1")
+            open(t, "s1")
+            t.store.closeQuestion()
+            t.store.open(agent: "s2"); t.store.open(agent: "s1")
+            #expect(t.store.questions.draft("s1", "p1").text == "half a sentence")
+            #expect(t.store.questions.draft("s1", "p2").text.isEmpty && t.store.questions.draft("s2", "p1").text.isEmpty)
+        }
+    }
+
+    @Test func aFinishedTurnTakesTheNextMessage() async throws {
+        try await setup { t in
+            t.core.finishTurn("s1", saying: "All done.")
+            #expect(await waitUntil { t.store.session("s1")?.question == nil && t.store.ask(for: "s1")?.text == "All done." })
+            open(t, "s1")
+            await t.store.answer(.text("now the tests"), session: "s1")
+            #expect(t.answers == [FakeAnswer(session: "s1", question: nil, answer: ["text": "now the tests"])])
+            #expect(t.terminal("s1").typed == [.paste("now the tests"), .key(.enter)])
+        }
+    }
+
+    @Test(arguments: [QuestionKind.permission, .plan, .choice, .message])
+    func aKeyInTheTerminalEndsOnlyADialogCoreCannotSee(kind: QuestionKind) async throws {
+        try await setup { t in
+            t.core.ask("s1", Question(id: "k", kind: kind, title: "t", text: "x"))
+            #expect(await t.shows("s1", "k"))
+            await t.store.ownerAnsweredInTerminal("s1")
+            await t.store.ownerAnsweredInTerminal("s1")
+            let expected = kind == .permission || kind == .plan ? [FakeAnswer(session: "s1", question: "k", answer: ["in_terminal": [:]])] : []
+            #expect(t.answers == expected)
+            #expect(t.store.toast == nil)
+        }
+    }
+}

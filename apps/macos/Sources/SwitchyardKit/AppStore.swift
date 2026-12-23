@@ -110,7 +110,7 @@ public final class AppStore {
     public private(set) var connection: ConnectionState = .connecting
     public private(set) var hasLoaded = false
     private var extensionsLoad: Task<Void, Never>?
-    public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames() } }
+    public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue) } }
     public private(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
     public private(set) var hosts: [AgentHost] = []
     public private(set) var credentials: [CredentialBinding] = []
@@ -165,11 +165,13 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion() }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
             guard panel != oldValue else { return }
+            // The panel and the dropdown are not open together.
+            if panel != nil { closeQuestion() }
             panelFilled = false
             if oldValue == .workers { workers.select(nil) }
         }
@@ -177,6 +179,9 @@ public final class AppStore {
     /// The open panel fills the terminal area.
     public private(set) var panelFilled = false
     public let workers: WorkersModel
+    public let questions = QuestionsModel()
+    /// The dropdown of the orange bar is open, for the agent on screen.
+    public internal(set) var questionOpen = false
     public var searchText = ""
     public var showNewAgent = false
     public var includeDismissed = false { didSet { persist() } }
@@ -528,6 +533,7 @@ public final class AppStore {
         await reloadConnectors()
         await reloadUpdates()
         await probeRemoveSupport()
+        await probeAnswerSupport()
         await detectDirectTerminal()
         hasLoaded = true
         reconcileRoute()
@@ -778,6 +784,8 @@ public final class AppStore {
     /// When the agent last did anything, and what it said, without being observed (see `upsert`).
     @ObservationIgnored private var activity: [String: (at: Date?, message: String?)] = [:]
     public func lastActivity(of id: String) -> Date? { activity[id]?.at ?? session(id)?.lastEventAt }
+    /// The last thing the agent said, without being observed (see `upsert`).
+    public func lastMessage(of id: String) -> String? { activity[id].map(\.message) ?? session(id)?.lastMessage }
     // MARK: Navigation
 
     /// Shows an agent: its terminal, with `panel` over it when one is asked for.

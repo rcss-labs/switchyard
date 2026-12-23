@@ -1,0 +1,204 @@
+import AppKit
+import SwiftUI
+import Testing
+import FakeCoreKit
+@testable import SwitchyardKit
+@testable import Switchyard
+
+/// The orange dropdown over the terminal, in the real window, with real events through this process's own queue.
+@MainActor @Suite(.serialized) struct QuestionViewTests {
+    @MainActor private struct Shown {
+        let model: AppModel
+        let window: NSWindow
+        let terminal: GhosttyTerminalView
+        let server: FakeCoreServer
+        var store: AppStore { model.store }
+        var frame: NSRect { terminal.convert(terminal.bounds, to: nil) }
+
+        func hitsTerminal(_ y: CGFloat) -> Bool {
+            let content = window.contentView!
+            let point = NSPoint(x: frame.midX, y: y)
+            return content.hitTest(content.superview!.convert(point, from: nil))?.isDescendant(of: terminal) ?? false
+        }
+
+        func settle() async throws { try await Task.sleep(for: .milliseconds(500)) }
+
+        func send(_ event: NSEvent) async throws {
+            NSApp.sendEvent(event)
+            try await settle()
+        }
+
+        func click(_ point: NSPoint) async throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                try await send(try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)))
+            }
+        }
+
+        /// Monitors see it first. The rest is what AppKit does for the key window, which a window outside the
+        /// screens of a background process never is.
+        func key(_ characters: String, code: UInt16, _ flags: NSEvent.ModifierFlags = []) async throws {
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: ProcessInfo.processInfo.systemUptime,
+                                                         windowNumber: window.windowNumber, context: nil, characters: characters,
+                                                         charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code))
+            if flags.contains(.command) { #expect(window.performKeyEquivalent(with: event), "a button takes it") }
+            else { window.sendEvent(event) }
+            try await settle()
+        }
+
+        func escape() async throws {
+            try await send(try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                         windowNumber: window.windowNumber, context: nil, characters: "\u{1b}",
+                                                         charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53)))
+        }
+
+        func open(_ question: Question) async throws {
+            server.state.ask("s1", question)
+            #expect(await waitUntil { store.session("s1")?.question?.id == question.id })
+            try await settle()
+            store.toggleQuestion()
+            try await settle()
+        }
+    }
+
+    private let permission = Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "Lists the files", detail: "ls -la", yesNo: true)
+    private let message = Question(id: "m1", kind: .message, title: "Should I apply it?", text: "Should I apply it?", yesNo: true)
+
+    private func withTerminal(_ body: (Shown) async throws -> Void) async throws {
+        _ = NSApplication.shared
+        let server = FakeCoreServer(socketPath: "/tmp/sy-question-\(getpid()).sock")
+        server.state.enableDirectTerminals()
+        try server.start(); defer { server.stop() }
+        let yard = NSTemporaryDirectory() + "sy-question-yard-\(getpid())"
+        // Like a CLI: bracketed paste, and it shows each line it gets.
+        try "#!/bin/sh\nprintf '\\033[?2004h'\necho ready\nwhile read -r line; do echo \"got <$line>\"; done\n".write(toFile: yard, atomically: true, encoding: .utf8)
+        chmod(yard, 0o755)
+        defer { try? FileManager.default.removeItem(atPath: yard) }
+        let store = AppStore(client: CoreClient(socketPath: server.socketPath), notifier: NoQuestionNotifier())
+        let registry = TerminalRegistry()
+        registry.locateYard = { yard }
+        registry.clientId = "c"
+        let model = AppModel(store: store, terminals: registry)
+        store.start(); defer { store.stop() }
+        for _ in 0..<100 where !store.hasLoaded { try await Task.sleep(for: .milliseconds(50)) }
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1300, height: 800), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: RootView().environment(store).environment(model))
+        window.setContentSize(NSSize(width: 1300, height: 800))
+        window.orderFrontRegardless()
+        // Far outside every screen: the owner must not see it.
+        window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        defer { window.orderOut(nil) }
+        do {
+            store.open(agent: "s1")
+            model.terminals.start("s1")
+            let terminal = try #require(model.terminals.existing("s1")).view
+            for _ in 0..<100 where window.firstResponder !== terminal { try await Task.sleep(for: .milliseconds(50)) }
+            // The bar takes its row of the window before the terminal is measured.
+            server.state.ask("s1", permission)
+            try await Task.sleep(for: .milliseconds(700))
+            try await body(Shown(model: model, window: window, terminal: terminal, server: server))
+        } catch { await registry.endAll(); throw error }
+        await registry.endAll()
+    }
+
+    @Test func theDropdownCoversTheTerminalAndNeverResizesIt() async throws {
+        try await withTerminal { shown in
+            let frame = shown.frame, grid = shown.terminal.grid
+            #expect(frame.height > 500, "the terminal is shown: \(frame)")
+            #expect(shown.hitsTerminal(frame.maxY - 20))
+            try await shown.open(permission)
+            #expect(shown.store.questionOpen)
+            #expect(shown.frame == frame && shown.terminal.grid == grid)
+            #expect(!shown.hitsTerminal(frame.maxY - 20), "it covers the top")
+            #expect(shown.hitsTerminal(frame.minY + 20), "and leaves the bottom")
+            // As long as it may be: still at most 60 % of the area.
+            var long = permission
+            long.id = "p2"
+            long.detail = String(repeating: "aws s3 sync ./build s3://bucket --delete && ", count: 300)
+            try await shown.open(long)
+            #expect(shown.store.questionOpen)
+            #expect(shown.frame == frame && shown.terminal.grid == grid)
+            #expect(!shown.hitsTerminal(frame.maxY - frame.height * 0.45))
+            #expect(shown.hitsTerminal(frame.maxY - frame.height * 0.65))
+            shown.store.closeQuestion()
+            try await shown.settle()
+            #expect(shown.frame == frame && shown.terminal.grid == grid && shown.hitsTerminal(frame.maxY - 20))
+        }
+    }
+
+    @Test func escapeAndAClickOnTheTerminalCloseIt() async throws {
+        try await withTerminal { shown in
+            try await shown.open(permission)
+            #expect(shown.window.firstResponder !== shown.terminal, "the keyboard is in the dropdown")
+            try await shown.escape()
+            #expect(!shown.store.questionOpen)
+            #expect(shown.window.firstResponder === shown.terminal)
+            shown.store.toggleQuestion()
+            try await shown.settle()
+            try await shown.click(NSPoint(x: shown.frame.midX, y: shown.frame.minY + 30))
+            #expect(!shown.store.questionOpen)
+            #expect(shown.window.firstResponder === shown.terminal)
+        }
+    }
+
+    @Test func commandReturnSendsWhatIsInTheFieldIntoTheTerminal() async throws {
+        try await withTerminal { shown in
+            try await shown.open(message)
+            #expect(shown.window.firstResponder is NSTextView, "the field has the keyboard: \(String(describing: shown.window.firstResponder))")
+            (shown.window.firstResponder as? NSTextView)?.insertText("only to dev", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try await shown.settle()
+            #expect(shown.store.questions.draft("s1", "m1").text == "only to dev")
+            try await shown.key("\r", code: 36, .command)
+            #expect(await waitUntil { shown.terminal.screenText.contains("got <only to dev>") }, "\(shown.terminal.screenText)")
+            #expect(shown.server.state.answers.last?.answer == ["text": "only to dev"])
+            #expect(!shown.store.questionOpen)
+        }
+    }
+
+    @Test func tabReachesTheButtonsAndSpacePressesThem() async throws {
+        try await withTerminal { shown in
+            try await shown.open(permission)
+            // Back from the field: the button before it.
+            try await shown.key("\u{19}", code: 48, .shift)
+            try await shown.key(" ", code: 49)
+            #expect(await waitUntil { shown.server.state.answers.last?.answer == ["no": [:]] }, "\(shown.server.state.answers) \(String(describing: shown.window.firstResponder))")
+        }
+    }
+
+    @Test func theOwnersAnswerInTheTerminalIsTold() async throws {
+        try await withTerminal { shown in
+            shown.window.makeFirstResponder(shown.terminal)
+            try await shown.key("1", code: 18)
+            #expect(await waitUntil { shown.server.state.answers == [FakeAnswer(session: "s1", question: "p1", answer: ["in_terminal": [:]])] })
+        }
+    }
+
+    @Test func showInTerminalScrollsToTheQuestionAndGivesTheKeyboard() async throws {
+        try await withTerminal { shown in
+            // The question, then more than a screen of other output.
+            shown.terminal.pasteAnswer("Should I apply it?\n")
+            shown.terminal.press(.enter)
+            for i in 0..<80 { shown.terminal.pasteAnswer("line \(i)"); shown.terminal.press(.enter) }
+            #expect(await waitUntil { shown.terminal.screenText.contains("got <line 79>") })
+            try await shown.open(message)
+            #expect(!shown.terminal.screenText.contains("Should I apply it?"))
+            QuestionActions.showInTerminal("s1", model: shown.model)
+            try await shown.settle()
+            #expect(!shown.store.questionOpen)
+            #expect(shown.terminal.screenText.contains("Should I apply it?"), "\(shown.terminal.screenText)")
+            #expect(shown.window.firstResponder === shown.terminal)
+        }
+    }
+}
+
+private struct NoQuestionNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {} }
+
+@MainActor
+private func waitUntil(_ condition: @MainActor () -> Bool) async -> Bool {
+    for _ in 0..<100 {
+        if condition() { return true }
+        try? await Task.sleep(for: .milliseconds(50))
+    }
+    return condition()
+}

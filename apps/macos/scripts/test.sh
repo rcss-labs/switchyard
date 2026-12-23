@@ -3,7 +3,7 @@
 set -euo pipefail
 
 # What every pull request has to pass (--critical): talking to Core and keeping what is on screen right. The app itself is built and linked, but its window and terminal tests are not run.
-critical='(ModelsTests|ClientTests|StoreTests|ContractAdditionsTests|RealCoreDifferencesTests|SessionSafety[A-Za-z]*Tests|ConfirmationTests|WorkspaceModelTests|DirectPaneStateTests|DirectTerminalModelsTests|WorkersLayoutTests|WorkersModelTests)'
+critical='(ModelsTests|ClientTests|StoreTests|ContractAdditionsTests|RealCoreDifferencesTests|SessionSafety[A-Za-z]*Tests|ConfirmationTests|WorkspaceModelTests|DirectPaneStateTests|DirectTerminalModelsTests|WorkersLayoutTests|WorkersModelTests|QuestionModelTests|QuestionStoreTests|ScrollbackSearchTests)'
 only=()
 faster=()
 case "${1:-}" in

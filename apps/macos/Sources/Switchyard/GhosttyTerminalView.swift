@@ -1,6 +1,7 @@
 import AppKit
 import Carbon
 import GhosttyKit
+import SwitchyardKit
 
 /// One terminal drawn by Ghostty, looking like Terminal.app. The program and its screen live as long
 /// as the view, whether or not it is in a window; it draws only while it can be seen.
@@ -126,10 +127,15 @@ final class GhosttyTerminalView: NSView {
     }
 
     /// The visible screen as plain text.
-    var screenText: String {
+    var screenText: String { text(GHOSTTY_POINT_VIEWPORT, rows: nil) }
+
+    /// The screen (`VIEWPORT`) or all of it with the scrollback (`SCREEN`), or the first `rows` rows of the screen.
+    private func text(_ tag: ghostty_point_tag_e, rows: Int?) -> String {
         guard let surface else { return "" }
-        func corner(_ coordinate: ghostty_point_coord_e) -> ghostty_point_s { ghostty_point_s(tag: GHOSTTY_POINT_VIEWPORT, coord: coordinate, x: 0, y: 0) }
-        let all = ghostty_selection_s(top_left: corner(GHOSTTY_POINT_COORD_TOP_LEFT), bottom_right: corner(GHOSTTY_POINT_COORD_BOTTOM_RIGHT), rectangle: false)
+        func corner(_ coordinate: ghostty_point_coord_e, x: UInt32 = 0, y: UInt32 = 0) -> ghostty_point_s { ghostty_point_s(tag: tag, coord: coordinate, x: x, y: y) }
+        // A column past the end is the last one.
+        let last = rows.map { corner(GHOSTTY_POINT_COORD_EXACT, x: .max, y: UInt32(max(0, $0 - 1))) } ?? corner(GHOSTTY_POINT_COORD_BOTTOM_RIGHT)
+        let all = ghostty_selection_s(top_left: corner(GHOSTTY_POINT_COORD_TOP_LEFT), bottom_right: last, rectangle: false)
         var text = ghostty_text_s()
         guard ghostty_surface_read_text(surface, all, &text) else { return "" }
         defer { ghostty_surface_free_text(surface, &text) }
@@ -155,6 +161,54 @@ final class GhosttyTerminalView: NSView {
         let size = ghostty_surface_size(surface)
         return (Int(size.columns), Int(size.rows), CGSize(width: Int(size.cell_width_px), height: Int(size.cell_height_px)))
     }
+
+    // MARK: Answering from the orange bar
+
+    /// The owner pressed a key that answers a CLI's dialog: Enter, `y` or a digit. Not for what `press` types.
+    var onAnswerKey: (() -> Void)?
+
+    /// There is a program that takes input.
+    var canType: Bool { surface != nil && !hasExited }
+
+    /// Types one key of an answer, as pressing and releasing it does.
+    func press(_ key: TerminalKey) {
+        guard let surface else { return }
+        var input = ghostty_input_key_s()
+        input.keycode = UInt32(key == .y ? kVK_ANSI_Y : key == .escape ? kVK_Escape : kVK_Return)
+        input.unshifted_codepoint = key == .y ? 0x79 : key == .escape ? 0x1B : 0x0D
+        input.action = GHOSTTY_ACTION_PRESS
+        if key == .y { "y".withCString { input.text = $0; _ = ghostty_surface_key(surface, input) } }
+        else { _ = ghostty_surface_key(surface, input) }
+        input.text = nil
+        input.action = GHOSTTY_ACTION_RELEASE
+        _ = ghostty_surface_key(surface, input)
+    }
+
+    /// Pastes, bracketed when the program asks for that: a line break in the text then does not send it.
+    func pasteAnswer(_ text: String) {
+        guard let surface else { return }
+        text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
+    }
+
+    func scrollToBottom() { scroll(toRow: Int(UInt32.max)) }
+
+    /// Shows the line where `needle` begins, the last time it is in the scrollback, with a line above it.
+    /// False when it is not found; the terminal is then at its bottom.
+    @discardableResult
+    func scroll(toTextBeginning needle: String) -> Bool {
+        guard surface != nil else { return false }
+        // Rows deep in the scrollback cannot be read by their number (Ghostty clamps it to the screen's height),
+        // so each is brought on screen to be read. All of it happens before the next frame.
+        let row = ScrollbackSearch.row(of: needle, in: text(GHOSTTY_POINT_SCREEN, rows: nil), height: grid.rows) { top, rows in
+            scroll(toRow: top)
+            return text(GHOSTTY_POINT_VIEWPORT, rows: rows)
+        }
+        guard let row else { return false }
+        scroll(toRow: row == ScrollbackSearch.bottom ? row : max(0, row - 1))
+        return true
+    }
+
+    private func scroll(toRow row: Int) { run("scroll_to_row:\(row)") }
 
     /// Sends text as if it was typed, not pasted.
     func type(_ text: String) { sendKey(GHOSTTY_ACTION_PRESS, text: text) }
@@ -200,7 +254,8 @@ final class GhosttyTerminalView: NSView {
     }
 
     private func updateVisibility() {
-        let visible = window?.occlusionState.contains(.visible) == true && !isHiddenOrHasHiddenAncestor
+        // The pictures of the snapshot mode are taken also while other windows cover this one.
+        let visible = (window?.occlusionState.contains(.visible) == true || (window != nil && Snapshotter.directory != nil)) && !isHiddenOrHasHiddenAncestor
         guard let surface, visible != isDrawing else { return }
         isDrawing = visible
         ghostty_surface_set_occlusion(surface, visible)
@@ -343,6 +398,8 @@ final class GhosttyTerminalView: NSView {
 
     override func keyDown(with event: NSEvent) {
         guard let surface else { return interpretKeyEvents([event]) }
+        // While an input method composes, Return is its own.
+        if !hasMarkedText(), Self.answersADialog(event) { onAnswerKey?() }
 
         // Where Option is Alt for the program, the input system must not see it. The event is replaced
         // only when it differs: Korean input depends on getting the original object.
@@ -385,6 +442,13 @@ final class GhosttyTerminalView: NSView {
         } else if !belongsToInputMethod(event.characters) {
             sendKey(action, event, translated: translated, text: Self.characters(translated), composing: composing)
         }
+    }
+
+    private static func answersADialog(_ event: NSEvent) -> Bool {
+        guard event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command]) else { return false }
+        if [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode)) { return true }
+        guard let characters = event.characters, characters.count == 1, let character = characters.first else { return false }
+        return character.lowercased() == "y" || ("0"..."9").contains(character)
     }
 
     override func keyUp(with event: NSEvent) { sendKey(GHOSTTY_ACTION_RELEASE, event) }

@@ -340,7 +340,7 @@ private struct AgentRow: View {
             HStack(spacing: 4) {
                 Text(store.key(for: session)).font(.caption2.monospaced())
                 Text("·")
-                Text(session.state == .waitingOnMe ? (session.waitingReason?.label ?? session.state.label) : session.state.label)
+                Text(verbatim: session.state == .waitingOnMe ? AgentAsk.words(for: session) : session.state.label)
             }
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
