@@ -157,4 +157,4 @@ import FakeCoreKit
     }
 }
 
-private struct NoNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?) {} }
+private struct NoNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {} }

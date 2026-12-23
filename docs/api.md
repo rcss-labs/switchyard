@@ -101,7 +101,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id}`. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `update_changed` (`UpdateStatus`) and `notice {kind, title, body, session_id, connector?}` (`connector`: the name from `connectors.list`, only with `connector_refused`). The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|

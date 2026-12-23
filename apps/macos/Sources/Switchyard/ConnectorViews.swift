@@ -11,7 +11,7 @@ extension Brand {
 }
 
 /// A line under a field or a card: a shape and words.
-private struct ProblemLine: View {
+struct ProblemLine: View {
     let text: String
     var symbol = "exclamationmark.triangle.fill"
     var ink = Brand.problemInk
@@ -67,9 +67,12 @@ private struct ScrollHere: NSViewRepresentable {
     func updateNSView(_ view: NSView, context: Context) {
         guard wanted else { return }
         Task { @MainActor in
-            // After the page is laid out.
-            try? await Task.sleep(for: .milliseconds(300))
-            // SwiftUI also makes copies to measure them; only the one on screen can scroll.
+            // After the page is laid out, which takes longer on a busy machine. SwiftUI also makes copies to
+            // measure them; those never come into a window.
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(300))
+                if view.window != nil { break }
+            }
             guard view.window != nil else { return }
             // The page's scroll view is the outermost one: the form has one of its own, which cannot move.
             var page: NSScrollView?
@@ -203,80 +206,33 @@ struct JqlField: View {
     }
 }
 
-/// A text field over a value that changes what is put into it (white space out of a token, the host of an address).
-/// A field being edited keeps its own text, so the changed value is given back to it.
-private struct CleanedField: View {
-    let title: String
-    @Binding var value: String
-    let prompt: String
-    let field: ConnectorField
-    let focus: FocusState<ConnectorField?>.Binding
-    var hidden = false
-    @State private var text = ""
-
-    init(_ title: String, value: Binding<String>, prompt: String, field: ConnectorField, focus: FocusState<ConnectorField?>.Binding, hidden: Bool = false) {
-        self.title = title; _value = value; self.prompt = prompt; self.field = field; self.focus = focus; self.hidden = hidden
-    }
-
-    var body: some View {
-        Group {
-            // On the field itself: put on a view around it, the keyboard cannot be given to it from code.
-            if hidden { SecureField(title, text: $text, prompt: Text(prompt)).focused(focus, equals: field) }
-            else { TextField(title, text: $text, prompt: Text(prompt)).focused(focus, equals: field) }
-        }
-        .onAppear { text = value }
-        .onChange(of: text) { _, new in
-            value = new
-            if text != value { text = value }
-        }
-        .onChange(of: value) { _, new in if text != new { text = new } }
-        .onDisappear { text = "" }
-    }
-}
-
 /// The one form of all services, as a sheet.
 struct ConnectorFormView: View {
     @Environment(AppStore.self) private var store
     let model: ConnectorFormModel
     @State private var revealed = false
+    @State private var window = WindowReader.Ref()
     @FocusState private var focused: ConnectorField?
 
     var body: some View {
         @Bindable var model = model
         let service = model.form.service
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 18) {
             Text(model.form.title).font(.headline)
-            Form {
-                if service.fields.contains(.site) {
-                    field(.site) {
-                        CleanedField("Site", value: $model.form.site, prompt: "team.atlassian.net", field: .site, focus: $focused)
-                    }
-                    field(.email) {
-                        CleanedField("Email", value: $model.form.email, prompt: "you@example.com", field: .email, focus: $focused)
-                    }
-                }
-                field(.token) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack {
-                            CleanedField("Token", value: $model.form.token, prompt: "Paste the token", field: .token, focus: $focused, hidden: !revealed)
-                            .font(.system(.body, design: .monospaced))
-                            Button(revealed ? "Hide" : "Show") {
-                                revealed.toggle()
-                                Task { focused = .token }
-                            }
-                            .accessibilityLabel(revealed ? "Hide the token" : "Show the token")
-                            .disabled(model.checking)
-                        }
-                        if let hint = model.form.tokenHint { Text(hint).font(.caption).foregroundStyle(Brand.quietInk) }
-                    }
-                }
+            if service.fields.contains(.site) {
+                BoxedField(label: "Site", value: $model.form.site, prompt: "team.atlassian.net", key: ConnectorField.site,
+                           focus: $focused, error: refusal(.site))
+                BoxedField(label: "Email", value: $model.form.email, prompt: "you@example.com", key: ConnectorField.email,
+                           focus: $focused, error: refusal(.email))
             }
-            .formStyle(.grouped).scrollDisabled(true).fixedSize(horizontal: false, vertical: true)
-            .autocorrectionDisabled()
-            VStack(alignment: .leading, spacing: 3) {
-                Link(destination: service.tokenPage) { Label(service.tokenPageTitle, systemImage: "arrow.up.right.square") }
-                    .foregroundStyle(Brand.orangeText)
-                Text(service.permissions).font(.caption).foregroundStyle(Brand.quietInk).fixedSize(horizontal: false, vertical: true)
+            BoxedField(label: "Token", value: $model.form.token, prompt: "Paste the token", key: ConnectorField.token, focus: $focused,
+                       revealed: $revealed, showDisabled: model.checking, error: refusal(.token), monospaced: true) {
+                VStack(alignment: .leading, spacing: 3) {
+                    if let hint = model.form.tokenHint { Text(hint).font(.caption).foregroundStyle(Brand.quietInk) }
+                    Link(destination: service.tokenPage) { Label(service.tokenPageTitle, systemImage: "arrow.up.right.square") }
+                        .font(.callout).foregroundStyle(Brand.orangeText)
+                    Text(service.permissions).font(.caption).foregroundStyle(Brand.quietInk).fixedSize(horizontal: false, vertical: true)
+                }
             }
             switch model.failure {
             case .unreachable(let words), .other(let words): ProblemLine(text: words)
@@ -298,20 +254,40 @@ struct ConnectorFormView: View {
                 .disabled(!model.form.canSubmit || model.checking || store.connection != .connected)
             }
         }
+        .autocorrectionDisabled()
         .padding(20).frame(width: 520)
+        .background(WindowReader(ref: window))
         .defaultFocus($focused, model.form.firstEmptyField)
         .task { focused = model.form.firstEmptyField }
         .onChange(of: focused) { old, _ in if old == .site { model.form.normalizeSite() } }
+        .onChange(of: model.refusals) { select() }
         .onChange(of: model.finished) { _, finished in if finished { store.closeConnectorForm() } }
         .onDisappear { model.close() }
     }
 
-    /// A field with what was wrong with it underneath.
-    private func field(_ which: ConnectorField, @ViewBuilder content: () -> some View) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
-            content()
-            if case .field(let refused, let words) = model.failure, refused == which { ProblemLine(text: words) }
+    private func refusal(_ field: ConnectorField) -> String? {
+        if case .field(let refused, let words) = model.failure, refused == field { return words }
+        return nil
+    }
+
+    /// The keyboard goes to what was refused, with its text selected: a paste replaces it. Asked of AppKit,
+    /// because `focused` does not move from one field to another in every window.
+    private func select() {
+        guard case .field(let refused, _) = model.failure else { return }
+        Task {
+            // After the error is laid out under the field.
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let content = window.view?.window?.contentView,
+                  let index = model.form.service.fields.firstIndex(of: refused) else { return }
+            // The form's fields, from the top, are those of the service.
+            let fields = Self.textFields(in: content).sorted { $0.convert($0.bounds, to: nil).midY > $1.convert($1.bounds, to: nil).midY }
+            if fields.indices.contains(index) { fields[index].selectText(nil) }
         }
+    }
+
+    private static func textFields(in view: NSView) -> [NSTextField] {
+        if let field = view as? NSTextField, field.isEditable { return [field] }
+        return view.subviews.flatMap(textFields)
     }
 }
 

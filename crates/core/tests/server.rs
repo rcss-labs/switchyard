@@ -146,6 +146,7 @@ async fn a_slow_subscriber_cannot_block_others() {
             title: format!("t{i}"),
             body: big.clone(),
             session_id: None,
+            connector: None,
         });
         tokio::task::yield_now().await;
     }

@@ -376,36 +376,43 @@ struct CredentialEditor: View {
     let isNew: Bool
     @State private var saving = false
     @State private var refusal: String?
+    @State private var revealed = false
+    @FocusState private var focused: Field?
+
+    private enum Field { case name, envVar, value, reference, profile, region }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 16) {
             Text(isNew ? "New credential" : "Edit \(form.binding.name)").font(.headline)
-            Form {
-                TextField("Name", text: $form.binding.name).disabled(!isNew)
+            BoxedField(label: "Name", value: $form.binding.name, key: Field.name, focus: $focused).disabled(!isNew)
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Stored in").font(.callout.weight(.medium)).accessibilityHidden(true)
                 Picker("Stored in", selection: $form.binding.kind) {
                     ForEach(kinds, id: \.self) { Text($0.label).tag($0) }
                 }
-                if form.takesEnvVar {
-                    TextField("Environment variable", text: optional(\.envVar)).font(.system(.body, design: .monospaced))
-                }
-                if form.takesSecret {
-                    SecureField("Value", text: $form.secret).textContentType(.password).disableAutocorrection(true)
-                    Text("Leave empty to use a secret that is already there.").font(.caption).foregroundStyle(.secondary)
-                }
-                TextField(referenceLabel, text: $form.binding.reference).font(.system(.body, design: .monospaced))
-                if let hint = referenceHint { Text(hint).font(.caption).foregroundStyle(.secondary) }
-                if form.usesAws {
-                    TextField("AWS profile", text: optional(\.awsSourceProfile))
-                    TextField("Region", text: optional(\.awsRegion))
-                }
-                if form.binding.kind == .awsRole {
-                    Stepper(value: $form.binding.ttlSeconds, in: 900...43200, step: 900) { LabeledContent("Lifetime") { Text("\(form.binding.ttlSeconds / 60) minutes").monospacedDigit() } }
-                }
-            }.formStyle(.grouped)
-            if let refusal {
-                Label(refusal, systemImage: "exclamationmark.triangle.fill").font(.callout).foregroundStyle(.red).textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
+                .labelsHidden()
             }
+            if form.takesEnvVar {
+                BoxedField(label: "Environment variable", value: optional(\.envVar), key: Field.envVar, focus: $focused, monospaced: true)
+            }
+            if form.takesSecret {
+                BoxedField(label: "Value", value: $form.secret, key: Field.value, focus: $focused, revealed: $revealed, monospaced: true) {
+                    hint("Leave empty to use a secret that is already there.")
+                }
+            }
+            BoxedField(label: referenceLabel, value: $form.binding.reference, key: Field.reference, focus: $focused, monospaced: true) {
+                if let referenceHint { hint(referenceHint) }
+            }
+            if form.usesAws {
+                HStack(alignment: .top, spacing: 12) {
+                    BoxedField(label: "AWS profile", value: optional(\.awsSourceProfile), key: Field.profile, focus: $focused)
+                    BoxedField(label: "Region", value: optional(\.awsRegion), key: Field.region, focus: $focused)
+                }
+            }
+            if form.binding.kind == .awsRole {
+                Stepper(value: $form.binding.ttlSeconds, in: 900...43200, step: 900) { Text("Lifetime: \(form.binding.ttlSeconds / 60) minutes").monospacedDigit() }
+            }
+            if let refusal { ProblemLine(text: refusal) }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -419,7 +426,14 @@ struct CredentialEditor: View {
                 } label: { HStack { if saving { ProgressView().controlSize(.small) }; Text("Save") } }
                 .buttonStyle(SignalButtonStyle()).disabled(!form.canSave || saving || store.connection != .connected).keyboardShortcut(.defaultAction)
             }
-        }.padding(20).frame(width: 540)
+        }
+        .autocorrectionDisabled()
+        .padding(20).frame(width: 540)
+        .defaultFocus($focused, isNew ? .name : .reference)
+    }
+
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(Brand.quietInk)
     }
 
     /// A stored kind that is not offered stays selectable for its own credential.

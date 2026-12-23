@@ -226,6 +226,7 @@ impl Engine {
             title: format!("The credential {name} is not available"),
             body: why.to_string(),
             session_id: Some(session.id.clone()),
+            connector: None,
         });
     }
 }
