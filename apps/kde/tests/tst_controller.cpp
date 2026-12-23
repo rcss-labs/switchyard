@@ -1976,6 +1976,23 @@ private slots:
         QTRY_COMPARE(pulls->card().value("note").toString(), QString());
     }
 
+    void thePullRequestMarkComesWithTheAgentAfterARestart()
+    {
+        Env env;
+        env.daemon.seedPulls();
+        QVERIFY(env.connected());
+        PullsController *pulls = env.controller.pulls();
+        QTRY_VERIFY(pulls->supported());
+        QTRY_VERIFY(env.controller.session("s3"));
+        QVERIFY(pulls->needsOwner("s3")); // nothing was asked of Core about it
+        QCOMPARE(env.daemon.pullGets, 0);
+        QVERIFY(!pulls->needsOwner("s1"));
+        Session quiet = env.daemon.sessions.value("s3");
+        quiet.pullNeedsYou = false;
+        env.daemon.pushSession(quiet);
+        QTRY_VERIFY(!pulls->needsOwner("s3"));
+    }
+
     void aCoreWithoutTheCapabilitiesOffersNeitherPullRequestsNorSearch()
     {
         Env env(true);

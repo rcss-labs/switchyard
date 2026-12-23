@@ -37,7 +37,7 @@ public:
     /// Whether the strip of this agent has "Pull request".
     Q_INVOKABLE bool has(const QString &id) const;
     QVariantMap card() const;
-    /// Failed checks, comments that ask for something, or ready to merge.
+    /// `Session.pull_needs_you`: failed checks, a request for changes, or ready to merge.
     Q_INVOKABLE bool needsOwner(const QString &id) const;
     /// Whether what a `pull_request_*` notice said still holds.
     bool stillTrue(const QString &id, const QString &kind) const;

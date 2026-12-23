@@ -131,6 +131,7 @@ struct Session {
     SessionState state = SessionState::Preparing;
     std::optional<WaitingReason> waitingReason;
     QString prUrl;
+    bool pullNeedsYou = false; // Core: its pull request waits for the owner
     QDateTime createdAt, endedAt;
     TokenUsage usage;
     QString failureReason;     // why the session is failed

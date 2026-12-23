@@ -4574,6 +4574,9 @@ private slots:
         s.daemon.pushNotice("waiting_on_you", "Jenkins agent image", "Wants to run a command", "s3", "p1");
         QTRY_COMPARE(s.window->shownNotifications(), 1);
         KNotification *stays = s.window->lastNotification();
+        s.daemon.pushNotice("pull_request_checks", "Jenkins agent image", "Lint", "s3", {});
+        QTRY_COMPARE(s.window->shownNotifications(), 2);
+        KNotification *pull = s.window->lastNotification();
         QVERIFY(closed.isEmpty());
         if (sessionEnds) {
             s.window->setSessionEnding([] { return true; });
@@ -4586,6 +4589,7 @@ private slots:
             QVERIFY(QTest::qWaitFor([&] { return quits == 1; }, 3000));
         }
         QVERIFY(closed.contains(stays));
+        QVERIFY(closed.contains(pull)); // at once, not only when the window is destroyed
     }
 
 

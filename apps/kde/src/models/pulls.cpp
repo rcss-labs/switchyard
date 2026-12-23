@@ -95,12 +95,11 @@ void PullsController::poll()
     }
 }
 
+// Core says it on the agent: asking about each pull request would count as an open panel.
 bool PullsController::needsOwner(const QString &id) const
 {
-    const QJsonObject pull = pullOf(id);
-    const QString state = pull.value("state").toString();
-    if (state != "open" && state != "draft") return false;
-    return !ids(pull.value("checks"), "failed").isEmpty() || !ids(pull.value("threads")).isEmpty() || pull.value("merge_state").toString() == "ready";
+    const auto s = m_session(id);
+    return s && s->pullNeedsYou;
 }
 
 bool PullsController::stillTrue(const QString &id, const QString &kind) const

@@ -54,6 +54,7 @@ void FakeDaemon::seedPulls()
 {
     pulls["s3"] = QJsonDocument::fromJson(kPullView).object();
     sessions["s3"].prUrl = pulls["s3"].value("url").toString();
+    sessions["s3"].pullNeedsYou = true;
     checkLogs["c1"] = "Compiling shop-api v0.4.0\nerror: unused variable: `total`\n  --> src/upload.rs:44:9\nError: Process completed with exit code 101.";
 }
 
@@ -94,6 +95,7 @@ void FakeDaemon::installFollow()
             if (sessions.contains(id)) {
                 Session x = sessions.value(id);
                 x.prUrl.clear();
+                x.pullNeedsYou = false;
                 pushSession(x);
             }
         }

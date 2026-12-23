@@ -173,6 +173,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.state = enumField(o, "state", SessionState::Running);
     s.waitingReason = fromWire<WaitingReason>(str(o, "waiting_reason"));
     s.prUrl = str(o, "pr_url");
+    s.pullNeedsYou = flag(o, "pull_needs_you", false);
     s.createdAt = parseTime(o.value("created_at"));
     s.endedAt = parseTime(o.value("ended_at"));
     s.usage = TokenUsage::fromJson(o.value("usage").toObject());
@@ -200,6 +201,7 @@ QJsonObject Session::toJson() const
     putIf(o, "base_branch", baseBranch);
     putIf(o, "graduated_to", graduatedTo);
     putIf(o, "pr_url", prUrl);
+    if (pullNeedsYou) o.insert("pull_needs_you", true);
     if (waitingReason) o.insert("waiting_reason", toWire(*waitingReason));
     putTime(o, "created_at", createdAt);
     putTime(o, "ended_at", endedAt);

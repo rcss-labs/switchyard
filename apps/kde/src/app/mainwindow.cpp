@@ -108,11 +108,10 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
 MainWindow::~MainWindow()
 {
     closeNotices();
-    withdrawPullNotices([](const QString &, const QString &) { return true; });
     saveGeometryNow();
 }
 
-/// A notification with a question is persistent: it would stay after the app, with buttons that do nothing.
+/// A notification with a question or of a pull request is persistent: it would stay after the app.
 void MainWindow::closeNotices()
 {
     bool any = false;
@@ -122,6 +121,8 @@ void MainWindow::closeNotices()
             any = true;
         }
     m_notices.clear();
+    for (const auto &notice : std::as_const(m_pullNotices)) any = any || notice;
+    withdrawPullNotices([](const QString &, const QString &) { return true; });
     // close() only queues its message: a round trip to the bus sees it off before the process goes.
     const auto bus = QDBusConnection::sessionBus();
     if (any && bus.isConnected() && bus.interface()) bus.interface()->isServiceRegistered(QStringLiteral("org.freedesktop.Notifications"));
