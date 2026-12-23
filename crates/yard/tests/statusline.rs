@@ -127,3 +127,69 @@ fn a_worktree_uses_the_local_settings_of_its_main_checkout() {
     let (printed, _) = statusline(dir.path(), &dir.path().join("no.sock"), &input.to_string());
     assert_eq!(printed, "main-local\n");
 }
+
+fn yard(home: &Path, socket: &Path) -> std::process::Child {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yard"))
+        .args(["statusline", "--session", "s-1", "--socket"])
+        .arg(socket)
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("HOME", home)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(b"{}").unwrap();
+    child
+}
+
+#[test]
+fn a_child_in_the_background_does_not_lose_what_was_printed() {
+    let dir = tempfile::tempdir().unwrap();
+    settings(dir.path(), "settings.json", "echo mine; sleep 5 &");
+    let gone = dir.path().join("no.sock");
+    let started = std::time::Instant::now();
+    assert_eq!(statusline(dir.path(), &gone, "{}").0, "mine\n");
+    assert!(started.elapsed().as_secs() < 4);
+}
+
+/// Claude Code ends a status line that is out of date.
+#[test]
+fn a_cancelled_status_line_ends_the_owners_command() {
+    let dir = tempfile::tempdir().unwrap();
+    let pid_file = dir.path().join("pid");
+    let command = format!("sleep 30 & echo $! > '{}'; wait", pid_file.display());
+    settings(dir.path(), "settings.json", &command);
+    let mut child = yard(dir.path(), &dir.path().join("no.sock"));
+    let soon = |check: &mut dyn FnMut() -> bool| {
+        for _ in 0..500 {
+            if check() {
+                return true;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        false
+    };
+    let mut sleeper = 0;
+    assert!(soon(&mut || {
+        let text = std::fs::read_to_string(&pid_file).unwrap_or_default();
+        sleeper = text.trim().parse::<i32>().unwrap_or(0);
+        text.ends_with('\n')
+    }));
+    // SAFETY: the process this test started.
+    unsafe { libc::kill(child.id() as i32, libc::SIGTERM) };
+    child.wait().unwrap();
+    // SAFETY: signal 0 only asks whether the process is there.
+    assert!(soon(&mut || unsafe { libc::kill(sleeper, 0) } != 0));
+}
+
+#[test]
+fn a_silent_core_does_not_hold_the_line_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("core.sock");
+    let _listener = UnixListener::bind(&socket).unwrap();
+    let started = std::time::Instant::now();
+    yard(dir.path(), &socket).wait().unwrap();
+    let took = started.elapsed();
+    assert!(took < std::time::Duration::from_millis(900), "{took:?}");
+}

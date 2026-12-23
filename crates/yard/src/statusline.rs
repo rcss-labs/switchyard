@@ -9,13 +9,19 @@ use std::io::{Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use switchyard_proto::method;
 
 /// The owner's command gets this long.
 const OWNERS_LIMIT: Duration = Duration::from_secs(2);
-/// And Core this long: the line does not wait for it.
-const CORE_LIMIT: Duration = Duration::from_secs(1);
+/// And Core this long: Claude Code shows the line when this program ends. The request is sent
+/// before the wait, so a busy Core still gets it.
+const CORE_LIMIT: Duration = Duration::from_millis(200);
+/// Once the command ended, this long without a byte is the end of what it prints: something it
+/// left in the background may hold the pipe.
+const QUIET: Duration = Duration::from_millis(100);
 const MAX_LINE: u64 = 64 * 1024;
 
 /// Where the owner's settings are.
@@ -75,8 +81,50 @@ pub fn owners_settings(places: &Places) -> (Option<String>, bool) {
     (command, auto.unwrap_or(true))
 }
 
+/// The process group of the owner's command while it is waited for.
+static OWNERS_GROUP: AtomicI32 = AtomicI32::new(0);
+
+fn end_owners_command() {
+    let group = OWNERS_GROUP.load(Ordering::SeqCst);
+    if group > 0 {
+        // SAFETY: the process group that was made for the owner's command.
+        unsafe { libc::kill(-group, libc::SIGKILL) };
+    }
+}
+
+extern "C" fn cancelled(signal: libc::c_int) {
+    end_owners_command();
+    // SAFETY: ends the process at once; allowed in a signal handler.
+    unsafe { libc::_exit(128 + signal) }
+}
+
+/// Claude Code ends a status line that is out of date; the owner's command goes with it.
+fn end_the_command_when_cancelled() {
+    // SAFETY: a zeroed sigaction with a handler that calls only what a handler may.
+    unsafe {
+        let mut act: libc::sigaction = std::mem::zeroed();
+        act.sa_sigaction = cancelled as *const () as usize;
+        libc::sigemptyset(&mut act.sa_mask);
+        for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+            libc::sigaction(signal, &act, std::ptr::null_mut());
+        }
+    }
+}
+
+/// What arrived by the time the pipe ends, falls quiet or `until` is reached.
+fn collect(output: &Receiver<Vec<u8>>, mut bytes: Vec<u8>, until: Instant) -> Vec<u8> {
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match output.recv_timeout(left.min(QUIET)) {
+            Ok(more) => bytes.extend(more),
+            Err(_) => return bytes,
+        }
+    }
+}
+
 /// What the owner's command prints, or why it prints nothing.
 fn owners_line(command: &str, input: &[u8]) -> Result<Vec<u8>, String> {
+    end_the_command_when_cancelled();
     let mut child = Command::new("/bin/sh")
         .args(["-c", command])
         .stdin(Stdio::piped())
@@ -85,6 +133,7 @@ fn owners_line(command: &str, input: &[u8]) -> Result<Vec<u8>, String> {
         .process_group(0)
         .spawn()
         .map_err(|e| format!("your status line command did not start: {e}"))?;
+    OWNERS_GROUP.store(child.id() as i32, Ordering::SeqCst);
     let mut stdin = child.stdin.take().expect("piped");
     let input = input.to_vec();
     // A command that reads nothing keeps nobody waiting.
@@ -94,17 +143,22 @@ fn owners_line(command: &str, input: &[u8]) -> Result<Vec<u8>, String> {
     let stdout = child.stdout.take().expect("piped");
     let (printed, output) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let _ = stdout.take(MAX_LINE).read_to_end(&mut bytes);
-        let _ = printed.send(bytes);
+        let mut stdout = stdout.take(MAX_LINE);
+        let mut part = [0; 4096];
+        while let Ok(n @ 1..) = stdout.read(&mut part) {
+            if printed.send(part[..n].to_vec()).is_err() {
+                return;
+            }
+        }
     });
     let started = Instant::now();
-    loop {
+    let mut bytes = Vec::new();
+    let done = loop {
+        // Taken while it runs, so that the pipe never fills.
+        bytes.extend(output.try_iter().flatten());
         if let Ok(Some(status)) = child.try_wait() {
-            let left = OWNERS_LIMIT.saturating_sub(started.elapsed());
-            let bytes = output.recv_timeout(left).unwrap_or_default();
-            return match status.success() {
-                true => Ok(bytes),
+            break match status.success() {
+                true => Ok(collect(&output, bytes, started + OWNERS_LIMIT)),
                 false => Err(format!(
                     "your status line command ended with code {}",
                     status.code().unwrap_or(-1)
@@ -112,13 +166,14 @@ fn owners_line(command: &str, input: &[u8]) -> Result<Vec<u8>, String> {
             };
         }
         if started.elapsed() > OWNERS_LIMIT {
-            // SAFETY: the process group this function made for the child it still holds.
-            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            end_owners_command();
             let _ = child.wait();
-            return Err("your status line command took longer than 2 seconds".into());
+            break Err("your status line command took longer than 2 seconds".into());
         }
         std::thread::sleep(Duration::from_millis(5));
-    }
+    };
+    OWNERS_GROUP.store(0, Ordering::SeqCst);
+    done
 }
 
 /// `input` is what Claude Code gave; `config` is its own folder.
