@@ -203,6 +203,13 @@ fn the_cards_follow_core_without_losing_what_was_typed() {
         .downcast::<adw::EntryRow>()
         .unwrap();
     jql.set_text("project = TYPED");
+    let result = named(&host.root(), "sy-jql-result");
+    host.button("sy-jql-test").emit_clicked();
+    pump_until("the count", || result.is_mapped());
+    {
+        // Disconnected elsewhere: what the query found was found with that login.
+        host.core.data().connectors.as_mut().unwrap()[0].is_set = false;
+    }
     {
         let mut data = host.core.data();
         let entry = &mut data.connectors.as_mut().unwrap()[1];
@@ -222,6 +229,7 @@ fn the_cards_follow_core_without_losing_what_was_typed() {
                 .is_active()
     });
     assert_eq!(jql.text(), "project = TYPED");
+    assert!(!result.is_mapped(), "the count of a login that is gone");
     assert!(named(&host.root(), "sy-conn-disconnect-github").is_mapped());
     host.button("sy-conn-replace-github").emit_clicked();
     pump_until("its form", || !host.form_is_closed());

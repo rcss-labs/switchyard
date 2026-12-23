@@ -11,7 +11,7 @@ use app_core::api_types::Credential;
 use app_core::connectors::{query_or_default, Service};
 use app_core::forms::*;
 use app_core::markdown::escape;
-use app_core::state::{AppState, Area};
+use app_core::state::{AppState, Area, Connectors};
 use app_core::viewmodel::*;
 use app_core::viewstate::Theme;
 use app_core::Secret;
@@ -47,10 +47,21 @@ pub struct SettingsView {
 struct SourcesLive {
     switches: Vec<(SourceKind, adw::SwitchRow)>,
     jql: adw::EntryRow,
+    /// What "Test" found.
+    found: adw::PreferencesRow,
     base: Rc<RefCell<Settings>>,
 }
 
 impl SourcesLive {
+    /// What the query found was found with the login that is gone now.
+    fn forget_found(&self, connectors: &Connectors) {
+        let gone = matches!(connectors, Connectors::Loaded(list)
+            if list.iter().any(|c| c.name == Service::Jira.name() && !c.is_set));
+        if gone {
+            self.found.set_visible(false);
+        }
+    }
+
     /// Takes over what changed elsewhere, where the owner has not changed it here.
     fn follow(&self, now: &Settings) {
         let mut base = self.base.borrow_mut();
@@ -294,9 +305,11 @@ impl SettingsView {
         for card in self.cards.borrow().iter() {
             card.refresh(state);
         }
-        if let (Some(live), Some(settings)) = (self.sources_live.borrow().as_ref(), &state.settings)
-        {
-            live.follow(settings);
+        if let Some(live) = self.sources_live.borrow().as_ref() {
+            live.forget_found(&state.connectors);
+            if let Some(settings) = &state.settings {
+                live.follow(settings);
+            }
         }
         let live = self.live_signature(state);
         if live != 0 && live != self.page_signature.get() {
@@ -551,6 +564,7 @@ impl SettingsView {
         *self.sources_live.borrow_mut() = Some(SourcesLive {
             switches: switches.clone(),
             jql: jql.clone(),
+            found: found.clone(),
             base: base.clone(),
         });
         *self.cards.borrow_mut() = cards;
