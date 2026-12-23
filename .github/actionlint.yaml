@@ -1,3 +1,4 @@
 self-hosted-runner:
-  # GitHub-hosted, but newer than this actionlint knows.
-  labels: [ubuntu-26.04, ubuntu-26.04-arm]
+  # ubuntu-26.04 is GitHub-hosted, but newer than this actionlint knows. switchyard-mac is the owner's
+  # Mac (scripts/mac-runner.sh).
+  labels: [ubuntu-26.04, ubuntu-26.04-arm, switchyard-mac]

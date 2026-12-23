@@ -22,9 +22,9 @@ jobs:
   pkg:
     name: macOS installer (.pkg)
     needs: terminal
-    # Our own Mac while scripts/mac-runner.sh runs there, else an Intel Mac of GitHub: its Apple
-    # silicon Macs are so short that jobs are cancelled without ever starting. The same for a release.
-    runs-on: ${{ vars.MAC_RUNNER || 'macos-26-intel' }}
+    # The owner's Mac (scripts/mac-runner.sh), the same for a release: GitHub is often out of Apple
+    # silicon Macs and then cancels the job.
+    runs-on: switchyard-mac
     timeout-minutes: 45
     steps:
       - name: Check out
@@ -54,7 +54,7 @@ jobs:
       - name: Build
         run: packaging/macos/build-pkg.sh --arch arm64
 
-      # Built on an Intel Mac it cannot be started there, so it can be fetched and tried.
+      # So it can be fetched and tried.
       - name: Keep the package for a few days
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

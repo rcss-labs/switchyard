@@ -1,8 +1,7 @@
 # Keeps the Mac app's terminal library in the cache, once for every version of its script and
-# patches. Building it needs Xcode, which the virtual machines of our own Mac runner do not have:
-# with MAC_RUNNER set, the owner builds it on that Mac (scripts/mac-runner.sh library) and the job
-# only copies it into the cache. A GitHub Mac builds it only for a fork's pull request, or while
-# MAC_RUNNER is not set.
+# patches. Building it needs Xcode, which the virtual machines of our own Mac runner do not have: the
+# owner builds it on that Mac (scripts/mac-runner.sh library) and the job only copies it into the
+# cache. A GitHub Mac builds it only for a fork's pull request.
 name: terminal
 
 on:
@@ -38,12 +37,12 @@ jobs:
     needs: look
     # With nothing to keep any machine will do; the job is not skipped, because the jobs that need
     # this workflow could then be skipped as well. Otherwise our own Mac, except for a fork's pull
-    # request, which must never run there; then an Intel Mac of GitHub, which builds the library
+    # request, which must never run there; then an Apple silicon Mac of GitHub, which builds the library
     # for both processors.
     runs-on: >-
       ${{ needs.look.outputs.kept == 'true' && 'ubuntu-26.04'
-      || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && vars.MAC_RUNNER
-      || 'macos-26-intel' }}
+      || (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'switchyard-mac'
+      || 'macos-26' }}
     timeout-minutes: 45
     steps:
       - name: Check out
