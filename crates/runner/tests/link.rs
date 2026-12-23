@@ -195,7 +195,13 @@ async fn the_agents_socket_has_no_other_methods() {
         }),
     );
     connected(&mut link).await;
-    for method in ["sessions.list", "hook.check", "hosts.add", "runner.exec"] {
+    for method in [
+        "sessions.list",
+        "sessions.answer",
+        "hook.check",
+        "hosts.add",
+        "runner.exec",
+    ] {
         let err = agent_call(f.dir.path(), method, json!({}))
             .await
             .unwrap_err();

@@ -16,6 +16,10 @@ use tokio::sync::{mpsc, oneshot, watch, Semaphore};
 
 pub const INVALID_REQUEST: i64 = -32600;
 const MAX_IN_FLIGHT: usize = 32;
+/// Calls that are answered when the owner does something: they wait apart, so that they never
+/// hold up the reading of the stream.
+const HELD_METHODS: &[&str] = &["hook.answer"];
+const MAX_HELD: usize = 256;
 const OUTBOUND_QUEUE: usize = 256;
 
 #[async_trait]
@@ -161,6 +165,7 @@ impl Peer {
             let _ = ready.await;
             let mut reader = BufReader::new(reader);
             let permits = Arc::new(Semaphore::new(MAX_IN_FLIGHT));
+            let held = Arc::new(Semaphore::new(MAX_HELD));
             loop {
                 match wire::read_line_limited(&mut reader, MAX_LINE_BYTES).await {
                     Ok(Line::Data(bytes)) => {
@@ -170,7 +175,15 @@ impl Peer {
                                 .await;
                             continue;
                         };
-                        route(value, &reader_pending, &reader_out, &handler, &permits).await;
+                        route(
+                            value,
+                            &reader_pending,
+                            &reader_out,
+                            &handler,
+                            &permits,
+                            &held,
+                        )
+                        .await;
                     }
                     Ok(Line::TooLong) => {
                         let _ = reader_out
@@ -279,6 +292,7 @@ async fn route(
     out: &mpsc::Sender<String>,
     handler: &Arc<dyn Handler>,
     permits: &Arc<Semaphore>,
+    held: &Arc<Semaphore>,
 ) {
     if value.get("method").is_some() {
         let id = value.get("id").and_then(Value::as_u64);
@@ -295,8 +309,18 @@ async fn route(
         };
         let method = method.to_owned();
         let params = value.get("params").cloned().unwrap_or(Value::Null);
-        let Ok(permit) = permits.clone().acquire_owned().await else {
-            return;
+        let permit = if HELD_METHODS.contains(&method.as_str()) {
+            let Ok(permit) = held.clone().try_acquire_owned() else {
+                let busy = error_line(Some(id), error_code::INTERNAL, "too many calls wait");
+                let _ = out.send(busy).await;
+                return;
+            };
+            permit
+        } else {
+            let Ok(permit) = permits.clone().acquire_owned().await else {
+                return;
+            };
+            permit
         };
         let handler = handler.clone();
         let out = out.clone();
@@ -332,7 +356,7 @@ mod tests {
         async fn handle(&self, method: &str, params: Value) -> Result<Value, RpcError> {
             match method {
                 "echo" => Ok(params),
-                "slow" => {
+                "slow" | "hook.answer" => {
                     tokio::time::sleep(Duration::from_secs(30)).await;
                     Ok(Value::Null)
                 }
@@ -379,6 +403,21 @@ mod tests {
             .await
             .unwrap();
         assert!(a.is_closed());
+    }
+
+    #[tokio::test]
+    async fn calls_that_wait_for_the_owner_hold_nothing_else_up() {
+        let (a, _b) = pair();
+        for _ in 0..3 * MAX_IN_FLIGHT {
+            let a = a.clone();
+            tokio::spawn(async move {
+                a.call("hook.answer", Value::Null, Duration::from_secs(20))
+                    .await
+            });
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let echo = a.call("echo", json!(1), Duration::from_secs(5)).await;
+        assert_eq!(echo.unwrap(), json!(1));
     }
 
     #[tokio::test]
