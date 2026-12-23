@@ -492,11 +492,14 @@ impl MainWindow {
                 let id = parts.next().unwrap_or_default().to_string();
                 let panel = parts.next().and_then(Panel::from_name);
                 self.select(Selection::Agent(id), panel);
-                if parts.next() == Some("bottom") {
+                if let Some(then) = parts.next().map(str::to_string) {
                     let agent = self.agent.clone();
                     gtk::glib::timeout_add_local_once(
                         std::time::Duration::from_secs(3),
-                        move || agent.scroll_info_to_end(),
+                        move || match then.as_str() {
+                            "bottom" => agent.scroll_info_to_end(),
+                            what => agent.workers_screen(what),
+                        },
                     );
                 }
             }

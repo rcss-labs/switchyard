@@ -25,6 +25,7 @@ pub mod updates;
 pub mod usage;
 pub mod viewmodel;
 pub mod viewstate;
+pub mod workers;
 
 pub use error::{RpcError, RpcResult};
 pub use secret::Secret;

@@ -297,3 +297,192 @@ pub(crate) fn the_agent_page_without_a_tab_row() {
     assert_eq!(status[0].margin_end(), 0);
     page.close();
 }
+
+fn labels(root: &gtk::Widget) -> Vec<String> {
+    all(root, &|w| w.is::<gtk::Label>() && w.is_mapped())
+        .into_iter()
+        .map(|w| w.downcast::<gtk::Label>().unwrap().text().to_string())
+        .collect()
+}
+
+fn says(root: &gtk::Widget, text: &str) -> bool {
+    labels(root).iter().any(|l| l == text)
+}
+
+/// The boxes of the diagram that are on screen.
+fn worker_boxes(page: &Page) -> usize {
+    all(&page.root(), &|w| {
+        w.widget_name().starts_with("sy-worker-") && w.is_mapped()
+    })
+    .len()
+}
+
+fn pump_for(duration: std::time::Duration) {
+    let end = std::time::Instant::now() + duration;
+    while std::time::Instant::now() < end {
+        pump_until_idle();
+    }
+}
+
+pub(crate) fn the_workers_panel() {
+    use std::time::{Duration, Instant};
+    let page = Page::new(1200, |_| {});
+    page.view.set_workers_interval(Duration::from_millis(100));
+    let terminal = running_terminal(&page);
+    let size = || {
+        (
+            terminal.column_count(),
+            terminal.row_count(),
+            page.bounds(&terminal),
+        )
+    };
+    let before = size();
+    let asked = || {
+        page._core
+            .methods_called()
+            .iter()
+            .filter(|m| *m == "sessions.workers")
+            .count()
+    };
+    pump_for(Duration::from_millis(300));
+    assert_eq!(asked(), 0, "Core is not asked while the panel is closed");
+
+    page.click("sy-panel-workers");
+    pump_until("the diagram", || worker_boxes(&page) == 5);
+    assert_eq!(size(), before, "the terminal keeps its size");
+    let area = page.bounds(&page.terminals.root);
+    assert_eq!(page.bounds(&page.card()).2, 720.min(area.2));
+    let root = page.root();
+    assert!(says(&root, "Main agent") && says(&root, "Check pictures"));
+    let main = named(&root, "sy-worker-main");
+    assert_eq!(main.tooltip_text().as_deref(), Some("Main agent"));
+    let (top, child) = (
+        page.bounds(&main),
+        page.bounds(&named(&root, "sy-worker-a1")),
+    );
+    assert_eq!((top.2, top.3), (208, 66), "at its own size");
+    assert!(child.1 >= top.1 + top.3, "the main agent is on top");
+
+    // The same answer again draws nothing again.
+    let (drawn, questions) = (page.view.workers_redraws(), asked());
+    pump_until("Core to be asked again", || asked() >= questions + 3);
+    assert_eq!(page.view.workers_redraws(), drawn);
+
+    // A changed one does. Once the owner has zoomed, the box that was there stays where it was.
+    page.click("sy-workers-zoom-out");
+    let held = page.bounds(&main);
+    assert!(held.2 < top.2, "zoomed out");
+    {
+        let mut data = page._core.data();
+        let workers = &mut data.workers.get_mut(&page.id).unwrap().workers;
+        let mut one = workers[1].clone();
+        one.id = "new".into();
+        one.title = "A new one".into();
+        workers.push(one);
+    }
+    pump_until("the new box", || worker_boxes(&page) == 6);
+    assert_eq!(page.view.workers_redraws(), drawn + 1);
+    assert_eq!(page.bounds(&main), held);
+
+    // A click shows the task and the steps; Escape closes those first.
+    page.click("sy-worker-a1");
+    pump_until("the details", || says(&page.root(), "Latest steps"));
+    assert!(says(&page.root(), "Read the plan"));
+    assert_eq!(size(), before);
+    assert!(press_escape(&page.card(), gdk::ModifierType::empty()));
+    pump_until_idle();
+    assert!(!says(&page.root(), "Latest steps"));
+    assert!(page.card().is_mapped(), "the panel stays");
+
+    // Filled, it covers the whole terminal area, and the terminal keeps its size.
+    page.click("sy-panel-fill");
+    assert_eq!(page.bounds(&page.card()).2, area.2);
+    assert_eq!(size(), before);
+    page.click("sy-panel-fill");
+    assert_eq!(page.bounds(&page.card()).2, 720.min(area.2));
+    page.click("sy-panel-info");
+    assert!(!named(&page.root(), "sy-panel-fill").is_visible());
+
+    // Closed, nothing is asked.
+    page.click("sy-panel-workers");
+    page.click("sy-panel-workers");
+    assert!(!page.card().is_mapped());
+    pump_until_idle();
+    let questions = asked();
+    pump_for(Duration::from_millis(500));
+    assert_eq!(asked(), questions);
+
+    let open = |id: &str| {
+        page.view
+            .select(id, Some(Panel::Workers), &page.controller.snapshot());
+        pump_until_idle();
+    };
+    open("ag-scratch");
+    pump_until("the agent alone", || {
+        says(&page.root(), "No subagents or background work yet.")
+    });
+    assert_eq!(worker_boxes(&page), 1);
+    open("ag-done");
+    pump_until("the sentence about the logs", || {
+        says(&page.root(), "Switchyard cannot show the workers of this agent: its logs are missing or in a format it does not know.")
+    });
+    assert_eq!(worker_boxes(&page), 0);
+
+    // A thousand: folded, quick to appear, and quick to move about.
+    let started = Instant::now();
+    open("ag-flaky");
+    pump_until("the thousand", || worker_boxes(&page) > 5);
+    assert!(
+        started.elapsed() < Duration::from_secs(3),
+        "{:?}",
+        started.elapsed()
+    );
+    assert!(worker_boxes(&page) <= 30);
+    let main = named(&page.root(), "sy-worker-main");
+    let button = |name: &str| {
+        named(&page.root(), name)
+            .downcast::<gtk::Button>()
+            .expect("a button")
+    };
+    let (zoom_in, zoom_out) = (button("sy-workers-zoom-in"), button("sy-workers-zoom-out"));
+    let context = gtk::glib::MainContext::default();
+    let started = Instant::now();
+    for step in 0..40 {
+        let wide = page.bounds(&main).2;
+        if step % 2 == 0 { &zoom_in } else { &zoom_out }.emit_clicked();
+        // Until the picture has been laid out anew.
+        while page.bounds(&main).2 == wide && started.elapsed() < Duration::from_secs(20) {
+            context.iteration(false);
+        }
+    }
+    println!(
+        "40 zoom steps over a thousand workers: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        started.elapsed()
+    );
+    page.click("sy-workers-fit");
+    page.close();
+
+    let old = Page::new(1200, |data| data.workers_supported = false);
+    old.view.set_workers_interval(Duration::from_millis(100));
+    old.show(Some(Panel::Workers));
+    pump_until("the sentence about Core", || {
+        says(
+            &old.root(),
+            "This version of Core does not report workers. Update Switchyard to see them.",
+        )
+    });
+    pump_for(Duration::from_millis(500));
+    let asked = old
+        ._core
+        .methods_called()
+        .iter()
+        .filter(|m| *m == "sessions.workers")
+        .count();
+    assert_eq!(asked, 1, "and it does not ask again");
+    old.close();
+}

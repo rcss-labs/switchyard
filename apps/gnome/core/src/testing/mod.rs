@@ -4,6 +4,7 @@
 mod fake_core;
 mod insight_sample;
 mod sample;
+mod workers_sample;
 
 pub use fake_core::{
     FakeCore, FakeData, FakeDocker, FakeSuggest, FakeUpdate, Insight, InstallOutcome,
@@ -14,3 +15,4 @@ pub use insight_sample::{
     FakeToolFile,
 };
 pub use sample::{sample_data, sample_suggestion};
+pub use workers_sample::{sample_worker_detail, sample_workers};

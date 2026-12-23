@@ -81,6 +81,33 @@ fn stylesheet(dark: bool) -> String {
   outline: none;
 }}
 .sy-side-panel-head {{ padding: 2px 6px 2px 16px; min-height: 36px; }}
+button.sy-worker {{
+  padding: 0 9px;
+  min-width: 0;
+  min-height: 0;
+  font-weight: normal;
+  border-radius: 8px;
+  border: 1px solid alpha(currentColor, 0.2);
+  background-color: @card_bg_color;
+}}
+button.sy-worker:hover {{ background-image: image(alpha(currentColor, 0.05)); }}
+button.sy-worker.done {{ background-color: transparent; border-color: alpha(currentColor, 0.12); }}
+button.sy-worker.done label {{ opacity: 0.65; }}
+button.sy-worker.selected {{ border: 2px solid {accent_text}; padding: 0 8px; }}
+.sy-worker-title {{ font-size: 13px; font-weight: 700; }}
+.done .sy-worker-title {{ font-weight: 400; }}
+.sy-worker-line {{ font-size: 11px; font-feature-settings: "tnum"; opacity: 0.7; }}
+.sy-worker-line.live {{ opacity: 1; }}
+.sy-worker-fold {{
+  border: 1px dashed alpha(currentColor, 0.4);
+  border-radius: 8px;
+  font-size: 12px;
+  font-weight: 600;
+  color: alpha(currentColor, 0.65);
+}}
+.sy-workers-zoom {{ margin: 10px; border-radius: 9px; background-color: @window_bg_color; }}
+.sy-workers-details-head {{ padding: 8px 8px 8px 14px; }}
+.sy-workers-details-body {{ padding: 14px; }}
 .subtitle, .sy-secondary {{ font-size: 0.88em; }}
 .sy-group-header.failed {{ color: @error_color; opacity: 1; }}
 .sy-hint {{ font-size: 0.9em; opacity: 0.75; }}
