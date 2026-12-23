@@ -119,7 +119,12 @@ public final class AppStore {
     public private(set) var hasLoaded = false
     private var extensionsLoad: Task<Void, Never>?
     public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue); withdrawAnswered() } }
-    public internal(set) var inbox: [SourceItem] = [] { didSet { refreshMachineNames() } }
+    public internal(set) var inbox: [SourceItem] = [] {
+        didSet {
+            refreshMachineNames()
+            if !inboxChecked.isEmpty { inboxChecked.formIntersection(inbox.map(\.id)) }
+        }
+    }
     public private(set) var hosts: [AgentHost] = []
     public private(set) var credentials: [CredentialBinding] = []
     public private(set) var repos: [RepoConfig] = []
@@ -203,6 +208,10 @@ public final class AppStore {
     public private(set) var panelFilled = false
     public let workers: WorkersModel
     public let questions = QuestionsModel()
+    public let itemActions = ItemActions()
+    public let templates = TemplatesModel()
+    /// The template the New agent sheet opens with, from Cmd-K.
+    public var newAgentTemplate: String?
     /// The question notifications that are out, by agent.
     @ObservationIgnored var askNotices: [String: AskNotice] = [:]
     /// The dropdown of the orange bar is open, for the agent on screen.
@@ -230,6 +239,7 @@ public final class AppStore {
     public var inboxUnseenOnly = false { didSet { persist() } }
     /// The item whose details the Inbox shows.
     public var inboxSelection: String?
+    public internal(set) var inboxChecked: Set<String> = []
     /// What `inbox.open` answered, by item: the list has only the short form of an item.
     private var openedDetails: [String: ItemDetail] = [:]
     public private(set) var openingItems: Set<String> = []
@@ -428,6 +438,8 @@ public final class AppStore {
         usage.changed = { [unowned self] in persist() }
         machine.changed = { [unowned self] in persist() }
         if let saved = viewState?.load() { apply(saved) }
+        itemActions.store = self
+        templates.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -569,7 +581,12 @@ public final class AppStore {
     /// "Dismiss all". The ids are taken now, so an item that arrives while the question is open is not dismissed.
     /// `nil` when nothing shown can be dismissed.
     public func dismissAllQuestion() -> ConfirmationQuestion? {
-        let ids = shownInbox.filter { !$0.dismissed }.map(\.id)
+        dismissQuestion(shownInbox.filter { !$0.dismissed }.map(\.id))
+    }
+
+    /// The same question for items that were picked.
+    public func dismissQuestion(_ ids: [String]) -> ConfirmationQuestion? {
+        let ids = ids.filter { sourceItem($0)?.dismissed == false }
         guard !ids.isEmpty else { return nil }
         return ConfirmationQuestion(
             title: "Dismiss \(ids.count) \(ids.count == 1 ? "item" : "items")?",
@@ -606,6 +623,7 @@ public final class AppStore {
         if let rv { repos = rv }
         if let stv { settings = stv }
         await reloadProjects()
+        await templates.reload()
         await reloadConnectors()
         await reloadUpdates()
         await probeRemoveSupport()
@@ -882,6 +900,7 @@ public final class AppStore {
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
         case .projectsChanged: Task { await reloadProjects() }
+        case .templatesChanged: Task { await templates.reload() }
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
@@ -1034,6 +1053,17 @@ public final class AppStore {
         watchedItem = (id, ItemSignature(item))
         setSeen(id)
         guard openSupported else { return await markSeenOnly(item) }
+        await read(item)
+    }
+
+    /// Reads an item without saying that the owner looks at it, after a change of it that failed.
+    func readAgain(_ id: String) async {
+        guard openSupported, let item = sourceItem(id) else { return }
+        await read(item)
+    }
+
+    private func read(_ item: SourceItem) async {
+        let id = item.id
         let request = (openRequests[id] ?? 0) + 1
         openRequests[id] = request
         openingItems.insert(id)
@@ -1051,6 +1081,18 @@ public final class AppStore {
             openErrors[id] = error.localizedDescription
         }
         openingItems.remove(id)
+    }
+
+    /// An item as its service returned it after a change.
+    func applyActed(_ answer: OpenedItem) {
+        let id = answer.item.id
+        // An item that was asked for before the change must not come back over it.
+        openRequests[id] = (openRequests[id] ?? 0) + 1
+        openingItems.remove(id)
+        openErrors[id] = answer.detailError
+        keep(answer.item)
+        if watchedItem?.id == id { watchedItem = (id, ItemSignature(answer.item)) }
+        if answer.item.dismissed, !includeDismissed { inbox.removeAll { $0.id == id } }
     }
 
     /// The detail of no item is on screen.
@@ -1075,7 +1117,7 @@ public final class AppStore {
         var item = answer
         item.dismissed = item.dismissed || inbox[i].dismissed
         // The short form of the answer has no sections: what was read before is not thrown away for it.
-        if let detail = item.detail, !detail.sections.isEmpty || openedDetails[item.id] == nil { openedDetails[item.id] = detail }
+        if let detail = item.detail, !detail.sections.isEmpty || !detail.actions.isEmpty || openedDetails[item.id] == nil { openedDetails[item.id] = detail }
         inbox[i] = item
     }
 

@@ -8,6 +8,7 @@ public enum JumpAction: Equatable, Sendable {
     case agent(String)
     case inbox(String)
     case newAgent(task: String)
+    case newFromTemplate(String)
     /// `key`: of the question that was listed, so that Yes never goes to another.
     case answerYes(session: String, key: String)
     case questions, refreshInbox, checkUpdates
@@ -92,7 +93,7 @@ extension Session {
 }
 
 extension AppStore {
-    static let settingsPanes = ["General", "Sources", "Agents", "Credentials", "Hosts", "Finish defaults", "Obsidian export"]
+    static let settingsPanes = ["General", "Sources", "Agents", "Credentials", "Hosts", "Finish defaults", "Templates", "Obsidian export"]
 
     /// What the field shows for what is typed in it.
     public func jumpResults(_ query: String) -> [JumpEntry] {
@@ -138,7 +139,12 @@ extension AppStore {
             entry.latest = item.updatedAt
             return entry
         }
-        let settingsEntries = Self.settingsPanes.map {
+        if templates.supported == true {
+            for template in templates.list {
+                act("template-\(template.id)", "New agent: \(template.name)", .newFromTemplate(template.id))
+            }
+        }
+        let settingsEntries = Self.settingsPanes.filter { $0 != "Templates" || templates.supported == true }.map {
             JumpEntry(id: "settings-\($0)", group: .settings, title: $0, detail: "Settings", action: .settings(pane: $0), words: "settings \($0.lowercased())")
         }
         return JumpSearch.matches(agents + inboxEntries + acts + settingsEntries, typed)
@@ -162,10 +168,15 @@ extension AppStore {
         case .agent(let id): open(agent: id)
         case .inbox(let id):
             inboxSource = nil; inboxUnseenOnly = false; searchText = ""
+            inboxChecked = []
             inboxSelection = id
             route = .inbox
         case .newAgent(let task):
             newAgentTask = task
+            showNewAgent = true
+        case .newFromTemplate(let id):
+            newAgentTask = ""
+            newAgentTemplate = id
             showNewAgent = true
         case .answerYes(let id, let key): Task { await answer(.yes(auto: false), session: id, question: key) }
         case .questions: route = .questions
