@@ -461,6 +461,7 @@ impl Api for Engine {
             Call::SessionsTell(p) => self.sessions_tell(&p),
             Call::LimitsGet => self.limits_get().await,
             Call::HookStatusLine(p) => self.limits_status_line(p),
+            Call::TerminalsTyped(p) => self.terminals_typed(p),
             Call::CollisionsList => self.collisions_list(),
             Call::CollisionsNotes => self.collisions_notes(),
             Call::CollisionsDiff(p) => self.collisions_diff(&p.id).await,

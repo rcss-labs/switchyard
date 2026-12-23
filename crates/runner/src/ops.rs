@@ -9,6 +9,7 @@ use crate::server::Executor;
 use crate::usage::{self, UsageAsk, UsageRead};
 use crate::workers::{WorkerCache, WorkersAsk};
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::ErrorKind;
@@ -159,6 +160,11 @@ pub enum Op {
     /// The limits in Codex's logs: see `limits::read`.
     Limits {
         agents: Vec<(String, String)>,
+    },
+    /// See `limits::log_written`.
+    LogWritten {
+        agent: AgentKind,
+        conversations: Vec<String>,
     },
     /// Where Codex has this conversation; null when it does not.
     FindCodexConversation {
@@ -511,6 +517,15 @@ impl LocalBackend {
                 &self.programs.codex_home(&self.home),
                 &agents
             )),
+            Op::LogWritten {
+                agent,
+                conversations,
+            } => json!(crate::limits::log_written(
+                &self.programs.claude_home(&self.home),
+                &self.programs.codex_home(&self.home),
+                agent,
+                &conversations
+            )),
             Op::PushedBranch { path } => {
                 let git = self.git();
                 let path = p(&path);
@@ -862,6 +877,17 @@ impl Workspace {
     }
     pub async fn limits(&self, agents: Vec<(String, String)>) -> OpResult<LimitsRead> {
         self.typed(Op::Limits { agents }).await
+    }
+    pub async fn log_written(
+        &self,
+        agent: AgentKind,
+        conversations: Vec<String>,
+    ) -> OpResult<Option<DateTime<Utc>>> {
+        self.typed(Op::LogWritten {
+            agent,
+            conversations,
+        })
+        .await
     }
     pub async fn pushed_branch(&self, path: &str) -> OpResult<Option<(String, String)>> {
         self.typed(Op::PushedBranch { path: path.into() }).await

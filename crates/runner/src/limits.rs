@@ -1,12 +1,13 @@
 //! The limits of the plan, as Codex writes them into its logs on this computer. Only figures
 //! leave the computer, never what was said.
 
-use crate::usage::{collect_rollouts, rollouts_of};
+use crate::usage::{collect_rollouts, find_transcript, rollouts_of};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
+use switchyard_proto::AgentKind;
 use switchyard_usage::{codex_rate_limits, codex_stopped_for_limit, CodexLimits};
 
 /// Only this much of the end of a log is read.
@@ -35,6 +36,22 @@ fn tail(path: &Path) -> Option<String> {
 
 fn written(path: &Path) -> Option<SystemTime> {
     std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// When a log of one of these conversations was last written. Nothing of it is read.
+pub fn log_written(
+    claude_home: &Path,
+    codex_home: &Path,
+    agent: AgentKind,
+    conversations: &[String],
+) -> Option<DateTime<Utc>> {
+    let logs = conversations.iter().flat_map(|id| match agent {
+        AgentKind::Claude => find_transcript(&claude_home.join("projects"), id)
+            .into_iter()
+            .collect(),
+        AgentKind::Codex => rollouts_of(codex_home, id),
+    });
+    logs.filter_map(|path| written(&path)).max().map(Into::into)
 }
 
 /// `agents`: the session and Codex's id of its conversation.

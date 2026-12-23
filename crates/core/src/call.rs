@@ -376,6 +376,7 @@ calls! {
         RunsAdopt(AdoptRun) = "runs.adopt",
         RunsStopAll(StopAll) = "runs.stop_all",
         TerminalsRegister(RegisterTerminal) = "terminals.register",
+        TerminalsTyped(switchyard_proto::TerminalTyped) = "terminals.typed",
         CredsAws(CredsAwsParams) = "creds.aws",
         CredsGit(CredsGitParams) = "creds.git",
         InboxList(InboxListParams) = "inbox.list",

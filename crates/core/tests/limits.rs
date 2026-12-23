@@ -68,7 +68,8 @@ async fn codex_windows_are_named_by_their_minutes() {
     let mut rig = rig().await;
     let resets = (now(&rig) + TimeDelta::days(2)).timestamp();
     let week = json!({"used_percent": 11.0, "window_minutes": 10080, "resets_at": resets});
-    let hours = json!({"used_percent": 42.0, "window_minutes": 300, "resets_at": resets});
+    let soon = (now(&rig) + TimeDelta::hours(2)).timestamp();
+    let hours = json!({"used_percent": 42.0, "window_minutes": 300, "resets_at": soon});
     // The week stands first.
     codex_log(&rig, "c-1", &[token_count(now(&rig), week, hours)]);
     later(&rig, 6 * MINUTE);
@@ -120,6 +121,7 @@ async fn full_at_is_said_only_before_the_reset() {
     );
 
     // A new window that is used slowly is enough.
+    later(&rig, 2 * 60 * MINUTE);
     let resets = resets + TimeDelta::hours(5);
     reads(&mut rig, &id, 2.0, resets).await;
     later(&rig, 10 * MINUTE);
@@ -160,6 +162,46 @@ async fn stopped(rig: &mut Rig) -> (String, Client, Yard, DateTime<Utc>) {
     // The status line follows the failed turn.
     reads(rig, &id, 100.0, resets).await;
     (id, app, yard, resets)
+}
+
+/// Core has seen that the reset, `delay` minutes before the line would be due, is past.
+async fn seen(rig: &mut Rig, id: &str, resets: DateTime<Utc>, delay: i64) {
+    let due = DateTime::from_timestamp(resets.timestamp(), 0).unwrap() + TimeDelta::minutes(delay);
+    for _ in 0..200 {
+        let limits = rig.ok("limits.get", Value::Null).await;
+        let found = limits["waiting"].as_array().unwrap().iter().any(|w| {
+            let at = w["continues_at"].as_str();
+            w["session_id"] == id
+                && at.is_some_and(|at| at.parse::<DateTime<Utc>>().unwrap() != due)
+        });
+        if found {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("Core never saw the reset");
+}
+
+/// The reset passes, and Core has seen it.
+async fn reset_passes(rig: &mut Rig, id: &str, resets: DateTime<Utc>) {
+    later(rig, (resets - now(rig)).num_seconds() + 1);
+    seen(rig, id, resets, 3).await;
+}
+
+/// The app's answer to a `terminal_type`.
+async fn answer(rig: &mut Rig, told: &Value, reason: Option<&str>) {
+    let params = json!({"type_id": told["type_id"], "typed": reason.is_none(), "reason": reason});
+    rig.ok("terminals.typed", params).await;
+}
+
+async fn continued(rig: &mut Rig, id: &str) -> Value {
+    rig.session(id).await["limit_stop"]["continued"].clone()
+}
+
+async fn listener(rig: &Rig) -> Client {
+    let mut client = Client::connect(&rig.cfg.socket_path).await;
+    client.call(1, "events.subscribe", Value::Null).await;
+    client
 }
 
 async fn switch_on(rig: &mut Rig) {
@@ -211,9 +253,10 @@ async fn continue_is_off_at_first_and_types_nothing() {
 async fn continue_waits_for_claudes_own() {
     let mut rig = rig().await;
     switch_on(&mut rig).await;
-    let (id, mut app, _yard, _) = stopped(&mut rig).await;
+    let (id, mut app, _yard, resets) = stopped(&mut rig).await;
     // Two minutes after the reset Claude Code may still go on by itself.
-    later(&rig, 7 * MINUTE);
+    reset_passes(&mut rig, &id, resets).await;
+    later(&rig, 2 * MINUTE);
     nothing_typed(&mut app, "nothing").await;
     later(&rig, 2 * MINUTE);
     let told = typed(&mut app).await;
@@ -246,21 +289,26 @@ async fn continue_waits_for_claudes_own() {
 async fn continue_stops_after_three() {
     let mut rig = rig().await;
     switch_on(&mut rig).await;
-    let (id, mut app, _yard, _) = stopped(&mut rig).await;
+    let (id, mut app, _yard, mut resets) = stopped(&mut rig).await;
     for round in 1..=4 {
         // Claude Code says that it will not: one minute is enough then.
         let stale = json!({"notification_type": "quota_auto_resume_stale"});
         rig.event(&id, "Notification", stale).await;
         later(&rig, 7 * MINUTE);
+        if round <= 3 {
+            seen(&mut rig, &id, resets, 1).await;
+            later(&rig, 2 * MINUTE);
+        }
         if round > 3 {
             nothing_typed(&mut app, "not a fourth time").await;
             break;
         }
-        typed(&mut app).await;
-        assert_eq!(rig.session(&id).await["limit_stop"]["continued"], round);
+        let told = typed(&mut app).await;
+        answer(&mut rig, &told, None).await;
+        assert_eq!(continued(&mut rig, &id).await, round);
         let prompt = json!({"prompt": "Continue where you stopped."});
         rig.event(&id, "UserPromptSubmit", prompt).await;
-        let resets = now(&rig) + TimeDelta::minutes(5);
+        resets = now(&rig) + TimeDelta::minutes(5);
         reads(&mut rig, &id, 100.0, resets).await;
         rig.event(&id, "StopFailure", json!({"error": "rate_limit"}))
             .await;
@@ -345,7 +393,187 @@ async fn a_file_given_to_a_stopped_agent_keeps_switchyard_from_typing() {
     std::fs::write(&file, "see this").unwrap();
     rig.ok("sessions.attach", json!({"id": id, "paths": [file]}))
         .await;
-    later(&rig, 10 * MINUTE);
+    let mut said = listener(&rig).await;
+    // No time is told for a line that will not be typed: move on until the owner is told.
+    let mut told = Vec::new();
+    for _ in 0..40 {
+        later(&rig, 5 * MINUTE);
+        told = notices(&mut said, "limit_waits", 0).await;
+        if !told.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(told.len(), 1);
     nothing_typed(&mut app, "nothing").await;
     assert!(rig.session(&id).await.get("limit_stop").is_some());
+}
+
+/// A tool call or the end of a turn says that the agent went on; a subagent's says nothing.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_call_or_the_end_of_a_turn_after_the_mark_ends_it() {
+    let mut rig = rig().await;
+    for event in ["PostToolUse", "Stop"] {
+        let (id, _app, _yard, _) = stopped(&mut rig).await;
+        rig.event(&id, event, json!({"agent_id": "a1", "tool_name": "Read"}))
+            .await;
+        assert!(rig.session(&id).await.get("limit_stop").is_some());
+        rig.event(&id, event, json!({"tool_name": "Read"})).await;
+        assert!(
+            rig.session(&id).await.get("limit_stop").is_none(),
+            "{event}"
+        );
+    }
+}
+
+/// What a computer that slept finds: the reset is long past, and Claude Code gets its time all
+/// the same.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_time_counts_from_when_the_reset_was_seen() {
+    let mut rig = rig().await;
+    switch_on(&mut rig).await;
+    let (id, mut app, _yard, resets) = stopped(&mut rig).await;
+    later(&rig, 90 * MINUTE);
+    seen(&mut rig, &id, resets, 3).await;
+    nothing_typed(&mut app, "at once").await;
+    later(&rig, 3 * MINUTE);
+    typed(&mut app).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_what_the_app_typed_counts_and_is_said() {
+    let mut rig = rig().await;
+    switch_on(&mut rig).await;
+    let mut said = listener(&rig).await;
+    let (id, mut app, _yard, resets) = stopped(&mut rig).await;
+    reset_passes(&mut rig, &id, resets).await;
+    later(&rig, 3 * MINUTE);
+    let told = typed(&mut app).await;
+    assert!(told["submitted_at"].is_string(), "{told}");
+    assert_eq!(continued(&mut rig, &id).await, 0);
+    assert!(notices(&mut said, "limit_continued", 0).await.is_empty());
+    answer(&mut rig, &told, None).await;
+    assert_eq!(continued(&mut rig, &id).await, 1);
+    let said = notices(&mut said, "limit_continued", 1).await;
+    assert_eq!(said.len(), 1, "{said:?}");
+    let again = json!({"type_id": told["type_id"], "typed": true});
+    assert_eq!(rig.err("terminals.typed", again).await.0, -32001);
+}
+
+/// The owner has something in the prompt line, or the app never answers: nothing was typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_was_not_typed_is_the_owners_to_do() {
+    let mut rig = rig().await;
+    switch_on(&mut rig).await;
+    for reason in [Some("owner_input"), None] {
+        let mut said = listener(&rig).await;
+        let (id, mut app, _yard, resets) = stopped(&mut rig).await;
+        reset_passes(&mut rig, &id, resets).await;
+        later(&rig, 3 * MINUTE);
+        let told = typed(&mut app).await;
+        match reason {
+            Some(reason) => answer(&mut rig, &told, Some(reason)).await,
+            None => later(&rig, 31),
+        }
+        let said = notices(&mut said, "limit_waits", 1).await;
+        let name = rig.session(&id).await["name"].as_str().unwrap().to_string();
+        assert_eq!(said, [format!("The limit is over. {name} waits for you.")]);
+        assert_eq!(continued(&mut rig, &id).await, 0);
+        later(&rig, 10 * MINUTE);
+        nothing_typed(&mut app, "no second try").await;
+        rig.event(&id, "Stop", json!({})).await;
+    }
+}
+
+/// The agent's log, written `seconds` from now, as far as the file system says.
+fn transcript(rig: &Rig, id: &str, seconds: u64) {
+    let dir = rig.conversation_files().join("-w");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = std::fs::File::create(dir.join(format!("{id}.jsonl"))).unwrap();
+    let at = std::time::SystemTime::now() + Duration::from_secs(seconds);
+    file.set_modified(at).unwrap();
+}
+
+/// Hooks may be lost while Core is away: before it types, it looks whether the agent went on.
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_restart_core_looks_before_it_types() {
+    for went_on in [true, false] {
+        let mut rig = rig().await;
+        switch_on(&mut rig).await;
+        let (id, _app, yard, resets) = stopped(&mut rig).await;
+        let launch = yard.launch();
+        transcript(&rig, &id, if went_on { 600 } else { 0 });
+        let cli = yard.vanish().await;
+        rig.stop_core().await;
+        rig.start_core().await;
+        let mut conn = Client::connect(&rig.cfg.socket_path).await;
+        let adopt = json!({"session_id": id, "run_id": launch.run_id,
+            "generation": launch.generation, "pid": cli.pid(), "pgid": cli.pid(),
+            "process_start_time": common::direct::start_time(cli.pid())});
+        conn.call(1, "runs.adopt", adopt).await;
+        let mut app = listener(&rig).await;
+        app.call(2, "terminals.register", json!({"client_id": "app"}))
+            .await;
+        reset_passes(&mut rig, &id, resets).await;
+        later(&rig, 3 * MINUTE);
+        match went_on {
+            true => {
+                rig.wait_for(&id, "the mark ended", |s| s.get("limit_stop").is_none())
+                    .await;
+                nothing_typed(&mut app, "it went on").await;
+            }
+            false => {
+                typed(&mut app).await;
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_figure_that_cannot_be_is_not_told() {
+    let mut rig = rig().await;
+    let id = claude(&mut rig).await;
+    let resets = now(&rig) + TimeDelta::hours(2);
+    reads(&mut rig, &id, 140.0, resets).await;
+    reads(&mut rig, &id, -3.0, resets).await;
+    reads(&mut rig, &id, 40.0, resets + TimeDelta::days(300)).await;
+    assert_eq!(windows(&mut rig, "claude").await, Vec::<Value>::new());
+    reads(&mut rig, &id, 30.0, resets).await;
+    assert_eq!(windows(&mut rig, "claude").await[0]["used_percent"], 30.0);
+}
+
+/// A figure that only repeats stays as old as it is, and what was once foreseen is not said as
+/// if it were still to come.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_old_projection_is_not_repeated() {
+    let mut rig = rig().await;
+    let id = claude(&mut rig).await;
+    let resets = now(&rig) + TimeDelta::hours(4);
+    // 20 points in 10 minutes: full 20 minutes later.
+    reads(&mut rig, &id, 40.0, resets).await;
+    later(&rig, 10 * MINUTE);
+    reads(&mut rig, &id, 60.0, resets).await;
+    let first = windows(&mut rig, "claude").await.remove(0);
+    assert!(first.get("full_at").is_some(), "{first}");
+    later(&rig, 40 * MINUTE);
+    let mut said = listener(&rig).await;
+    reads(&mut rig, &id, 60.0, resets).await;
+    let window = windows(&mut rig, "claude").await.remove(0);
+    assert_eq!(window["as_of"], first["as_of"], "{window}");
+    assert!(window.get("full_at").is_none(), "{window}");
+    assert!(notices(&mut said, "limit_near", 0).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_limit_with_no_known_reset_is_said_again_another_day() {
+    let mut rig = rig().await;
+    let id = claude(&mut rig).await;
+    let mut said = listener(&rig).await;
+    let failed = json!({"error": "rate_limit"});
+    for _ in 0..2 {
+        rig.event(&id, "StopFailure", failed.clone()).await;
+    }
+    later(&rig, 25 * 60 * MINUTE);
+    rig.event(&id, "StopFailure", failed).await;
+    let said = notices(&mut said, "limit_reached", 2).await;
+    assert_eq!(said.len(), 2, "{said:?}");
 }

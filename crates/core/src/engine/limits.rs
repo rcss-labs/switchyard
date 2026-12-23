@@ -11,7 +11,7 @@ use std::path::Path;
 use switchyard_proto::{
     AgentKind, HookEvent, LimitOutlook, LimitSource, LimitStop, LimitWait, LimitWindow,
     LimitWindowId, Limits, NoticeKind, ProgramSource, StatusLineReport, Step, TerminalStatus,
-    ToolLimits, WaitingReason, LOCAL_HOST, TYPE_LIMIT_RESET,
+    TerminalTyped, ToolLimits, WaitingReason, LOCAL_HOST, NOT_TYPED_NO_MARK, TYPE_LIMIT_RESET,
 };
 use switchyard_usage::CodexLimits;
 
@@ -23,6 +23,12 @@ const CONTINUE_AFTER: TimeDelta = TimeDelta::minutes(1);
 /// Claude Code goes on by itself; it gets this long first.
 const CLAUDE_FIRST: TimeDelta = TimeDelta::minutes(3);
 const BETWEEN_AGENTS: TimeDelta = TimeDelta::seconds(20);
+/// The app answers a `terminal_type` within this, or it did not type.
+const ANSWER_WITHIN: TimeDelta = TimeDelta::seconds(30);
+/// A log written this long after a limit stopped the agent says that it went on.
+const WENT_ON: TimeDelta = TimeDelta::minutes(1);
+/// A reset may be this much further away than its window is long: clocks differ.
+const RESET_SLACK: TimeDelta = TimeDelta::minutes(5);
 /// A figure is kept this often, for a day.
 const SAMPLE: TimeDelta = TimeDelta::minutes(5);
 const KEPT: TimeDelta = TimeDelta::hours(24);
@@ -80,7 +86,15 @@ impl Tool {
         used: f64,
         resets_at: Option<DateTime<Utc>>,
         as_of: DateTime<Utc>,
+        stamped: bool,
     ) {
+        // What cannot be is not told.
+        let length = TimeDelta::minutes(minutes.into());
+        let too_far = |at: DateTime<Utc>| minutes > 0 && at - as_of > length + RESET_SLACK;
+        if !(0.0..=100.0).contains(&used) || resets_at.is_some_and(too_far) {
+            return;
+        }
+        let known = self.windows.contains_key(&minutes);
         let figure = self.windows.entry(minutes).or_default();
         let same = match (figure.resets_at, resets_at) {
             (Some(a), Some(b)) => same_reset(a, b),
@@ -94,7 +108,11 @@ impl Tool {
             *figure = Figure::default();
         }
         // Within one window the figure only rises; an idle agent repeats an old one.
-        if same && used < figure.used {
+        if known && same && used < figure.used {
+            return;
+        }
+        // The same figure again is new only when its source says when it was made (`stamped`).
+        if known && same && used == figure.used && !(stamped && as_of > figure.as_of) {
             return;
         }
         figure.used = used;
@@ -148,7 +166,7 @@ fn shown_window(minutes: u32, figure: &Figure, now: DateTime<Utc>) -> LimitWindo
     if rise >= 1.0 && figure.used < 100.0 {
         let seconds = (figure.as_of - *at).num_seconds() as f64 * (100.0 - figure.used) / rise;
         let full = figure.as_of + TimeDelta::seconds(seconds as i64);
-        if figure.resets_at.is_none_or(|resets| full < resets) {
+        if full > now && figure.resets_at.is_none_or(|resets| full < resets) {
             window.full_at = Some(full);
             window.outlook = LimitOutlook::FullBeforeReset;
         }
@@ -160,10 +178,23 @@ fn shown_window(minutes: u32, figure: &Figure, now: DateTime<Utc>) -> LimitWindo
 struct Stop {
     stop: LimitStop,
     at: DateTime<Utc>,
-    /// The line was sent to an app.
-    sent: bool,
+    /// An app was asked to type, or the owner was told: nothing more is tried.
+    done: bool,
+    /// Something of the owner was put into the prompt line.
+    #[serde(default)]
+    owner_wrote: bool,
     /// Claude Code said that it will not go on by itself.
     own_refused: bool,
+    /// When the agent last took a message.
+    #[serde(default)]
+    submitted_at: Option<DateTime<Utc>>,
+}
+
+/// A `terminal_type` that no app has answered yet.
+struct Asked {
+    session: String,
+    name: String,
+    at: DateTime<Utc>,
 }
 
 /// What a restart of Core must not forget, in a file of its own.
@@ -192,6 +223,15 @@ struct Passing {
     typed_at: Option<DateTime<Utc>>,
     /// The names of the agents continued in this round.
     continued: Vec<String>,
+    /// When each agent last took a message.
+    submitted: HashMap<String, DateTime<Utc>>,
+    /// The stops whose hooks Core has all heard since: not after a restart, nor after the
+    /// agent's computer was away.
+    sure: std::collections::HashSet<String>,
+    /// When the reset of each stop was first seen as past.
+    passed: HashMap<String, DateTime<Utc>>,
+    /// By `type_id`.
+    asked: HashMap<String, Asked>,
 }
 
 pub(super) struct LimitsWatch {
@@ -326,7 +366,7 @@ impl Engine {
                     .as_i64()
                     .and_then(|s| DateTime::from_timestamp(s, 0));
                 tool.source = LimitSource::StatusLine;
-                tool.take(minutes, used, resets_at, now);
+                tool.take(minutes, used, resets_at, now, false);
             }
             resolve(state, &hosts, now);
         });
@@ -345,7 +385,13 @@ impl Engine {
             tool.credits = limits.credits;
             for window in limits.windows {
                 let as_of = limits.as_of.min(now);
-                tool.take(window.minutes, window.used_percent, window.resets_at, as_of);
+                tool.take(
+                    window.minutes,
+                    window.used_percent,
+                    window.resets_at,
+                    as_of,
+                    true,
+                );
             }
             resolve(state, &hosts, now);
         });
@@ -359,6 +405,8 @@ impl Engine {
         }
         let id = session.id.as_str();
         match event.event.as_str() {
+            // It works, or its turn ended well: it went on, whoever made it.
+            "PostToolUse" | "PostToolUseFailure" | "Stop" => self.end_limit_stop(id),
             "StopFailure" if event.payload["error"] == "rate_limit" => {
                 self.stopped_for_limit(session, self.now());
             }
@@ -380,7 +428,12 @@ impl Engine {
                 }
             }
             "UserPromptSubmit" => {
-                let resumed = self.limits.passing.lock().unwrap().resuming.remove(id);
+                let now = self.now();
+                let resumed = {
+                    let mut passing = self.limits.passing.lock().unwrap();
+                    passing.submitted.insert(id.to_string(), now);
+                    passing.resuming.remove(id)
+                };
                 let owners = !resumed && event.payload["prompt"] != CONTINUE;
                 let known = {
                     let state = self.limits.state.lock().unwrap();
@@ -408,14 +461,30 @@ impl Engine {
         }
         self.limits.change(|state| {
             if let Some(stop) = state.stops.get_mut(id) {
-                stop.sent = true;
+                stop.owner_wrote = true;
             }
         });
+    }
+
+    fn end_limit_stop(&self, id: &str) {
+        if !self.limits.state.lock().unwrap().stops.contains_key(id) {
+            return;
+        }
+        self.limits.change(|state| {
+            state.stops.remove(id);
+        });
+        let _ = self.update_session(id, |_| true);
     }
 
     fn stopped_for_limit(&self, session: &Session, at: DateTime<Utc>) {
         let hosts = self.limit_hosts();
         let now = self.now();
+        let submitted_at = {
+            let mut passing = self.limits.passing.lock().unwrap();
+            passing.sure.insert(session.id.clone());
+            passing.passed.remove(&session.id);
+            passing.submitted.get(&session.id).copied()
+        };
         let stop = self.limits.change(|state| {
             let continued = state.continued.get(&session.id).copied().unwrap_or(0);
             let stop = Stop {
@@ -426,8 +495,10 @@ impl Engine {
                     continued,
                 },
                 at,
-                sent: false,
+                done: false,
+                owner_wrote: false,
                 own_refused: false,
+                submitted_at,
             };
             state.stops.insert(session.id.clone(), stop);
             resolve(state, &hosts, now);
@@ -435,7 +506,12 @@ impl Engine {
         });
         let _ = self.update_session(&session.id, |_| true);
         let window = stop.window.map_or(String::new(), |w| format!("{w:?}"));
-        let key = format!("reached|{:?}|{window}|{:?}", session.agent, stop.resets_at);
+        // With no reset to tell one limit from the next, the day does.
+        let which = match stop.resets_at {
+            Some(resets) => resets.to_rfc3339(),
+            None => now.date_naive().to_string(),
+        };
+        let key = format!("reached|{:?}|{window}|{which}", session.agent);
         let body = match stop.resets_at {
             Some(resets) => format!("{}: new at {}", tool_name(session.agent), clock(resets)),
             None => tool_name(session.agent).to_string(),
@@ -468,7 +544,9 @@ impl Engine {
         for tool in &self.limits.state.lock().unwrap().tools {
             for (minutes, figure) in &tool.windows {
                 let window = shown_window(*minutes, figure, now);
-                let soon = window.full_at.is_some_and(|at| at - now <= FULL_SOON);
+                // A speed that was measured a while ago says nothing of now.
+                let fresh = now - figure.as_of <= SPEED_SPAN;
+                let soon = fresh && window.full_at.is_some_and(|at| at - now <= FULL_SOON);
                 let full = window
                     .used_percent
                     .is_some_and(|u| (NEARLY_FULL..100.0).contains(&u));
@@ -586,6 +664,7 @@ impl Engine {
                 }
             }));
         }
+        let passed = self.limits.passing.lock().unwrap().passed.clone();
         let mut waiting: Vec<LimitWait> = state
             .stops
             .iter()
@@ -595,8 +674,10 @@ impl Engine {
                 continues_at: stop
                     .stop
                     .resets_at
-                    .filter(|_| !stop.sent && stop.stop.continued < MOST_IN_A_ROW)
-                    .map(|at| at + delay(stop)),
+                    .filter(|_| {
+                        !stop.done && !stop.owner_wrote && stop.stop.continued < MOST_IN_A_ROW
+                    })
+                    .map(|at| passed.get(id).copied().unwrap_or(at) + delay(stop)),
             })
             .collect();
         waiting.sort_by(|a, b| a.session_id.cmp(&b.session_id));
@@ -722,19 +803,22 @@ impl Engine {
     }
 
     /// Has an app type the line into the next agent that is due, if the owner wants that.
-    fn continue_after_limit(&self) {
+    async fn continue_after_limit(&self) {
+        let now = self.now();
+        self.note_passed_and_unheard(now);
+        self.drop_unanswered(now);
         if !self.settings().continue_after_limit {
             return;
         }
-        let now = self.now();
         let mut due: Vec<(DateTime<Utc>, String)> = {
             let state = self.limits.state.lock().unwrap();
+            let passing = self.limits.passing.lock().unwrap();
             state
                 .stops
                 .iter()
-                .filter(|(_, s)| !s.sent && s.stop.continued < MOST_IN_A_ROW)
+                .filter(|(_, s)| !s.done && s.stop.continued < MOST_IN_A_ROW)
                 .filter_map(|(id, s)| {
-                    let at = s.stop.resets_at? + delay(s);
+                    let at = *passing.passed.get(id)? + delay(s);
                     (at <= now).then(|| (at, id.clone()))
                 })
                 .collect()
@@ -746,6 +830,7 @@ impl Engine {
             let waits = session.state == SessionState::WaitingOnMe
                 && session.waiting_reason == Some(WaitingReason::Question)
                 && !self.questions.dialog_is_open(id)
+                && self.host_connected(&session.host)
                 && matches!(
                     session.terminal,
                     TerminalStatus::Live | TerminalStatus::Elsewhere
@@ -754,13 +839,27 @@ impl Engine {
             Some((session, terminal))
         });
         let Some((session, (conn, client_id))) = next else {
-            let names = std::mem::take(&mut self.limits.passing.lock().unwrap().continued);
-            if !names.is_empty() && self.settings().limit_notices {
-                let body = format!("Switchyard typed \"{CONTINUE}\" for {}", names.join(", "));
-                self.publish_limit_notice(NoticeKind::LimitContinued, "Agents continued", body);
-            }
+            self.say_continued();
             return;
         };
+        let id = session.id.as_str();
+        let stop = self.limits.state.lock().unwrap().stops.get(id).cloned();
+        let Some(stop) = stop else { return };
+        if stop.owner_wrote {
+            self.leave_to_owner(id, &session.name);
+            return;
+        }
+        if !self.limits.passing.lock().unwrap().sure.contains(id) {
+            match self.went_on(&session, stop.at).await {
+                Some(true) => return self.end_limit_stop(id),
+                Some(false) => {
+                    let mut passing = self.limits.passing.lock().unwrap();
+                    passing.sure.insert(id.to_string());
+                }
+                None => return self.leave_to_owner(id, &session.name),
+            }
+        }
+        let type_id = uuid::Uuid::new_v4().to_string();
         {
             let passing = self.limits.passing.lock().unwrap();
             if passing.typed_at.is_some_and(|at| now - at < BETWEEN_AGENTS) {
@@ -768,30 +867,163 @@ impl Engine {
             }
         }
         let event = Event::TerminalType {
-            type_id: String::new(),
-            submitted_at: None,
+            type_id: type_id.clone(),
+            submitted_at: stop.submitted_at,
             session_id: session.id.clone(),
             client_id,
             steps: vec![Step::Paste(CONTINUE.into()), Step::Key("enter".into())],
             reason: TYPE_LIMIT_RESET.into(),
         };
-        // The app types only if the session still shows the mark.
+        // Known before the app can answer.
+        {
+            let mut passing = self.limits.passing.lock().unwrap();
+            let asked = Asked {
+                session: session.id.clone(),
+                name: session.name.clone(),
+                at: now,
+            };
+            passing.asked.insert(type_id.clone(), asked);
+        }
         if !self.bus.publish_to(conn, &event) {
+            self.limits.passing.lock().unwrap().asked.remove(&type_id);
+            return;
+        }
+        self.limits.passing.lock().unwrap().typed_at = Some(now);
+        self.limits.change(|state| {
+            if let Some(stop) = state.stops.get_mut(id) {
+                stop.done = true;
+            }
+        });
+    }
+
+    /// Notes when each reset was first seen as past, and which computers were away.
+    fn note_passed_and_unheard(&self, now: DateTime<Utc>) {
+        let stops: Vec<(String, bool)> = {
+            let state = self.limits.state.lock().unwrap();
+            let past = |s: &Stop| s.stop.resets_at.is_some_and(|at| at <= now);
+            let of = |(id, s): (&String, &Stop)| (id.clone(), past(s));
+            state.stops.iter().map(of).collect()
+        };
+        for (id, past) in stops {
+            let away = self
+                .session(&id)
+                .is_ok_and(|s| !self.host_connected(&s.host));
+            let mut passing = self.limits.passing.lock().unwrap();
+            if away {
+                passing.sure.remove(&id);
+            }
+            if past && !passing.passed.contains_key(&id) {
+                passing.passed.insert(id, now);
+                passing.changed = true;
+            }
+        }
+    }
+
+    /// Whether the agent's own log was written since the limit stopped it; None: cannot look.
+    async fn went_on(&self, session: &Session, stopped_at: DateTime<Utc>) -> Option<bool> {
+        let workspace = self.workspace(&session.host).ok()?;
+        let mut conversations = vec![session.id.clone()];
+        conversations.extend(session.conversation_id.clone());
+        let asked = workspace.log_written(session.agent, conversations);
+        let written = tokio::time::timeout(HOST_TIMEOUT, asked)
+            .await
+            .ok()?
+            .ok()??;
+        Some(written > stopped_at + WENT_ON)
+    }
+
+    /// Nothing is typed for this stop: the owner is told that the agent waits.
+    fn leave_to_owner(&self, id: &str, name: &str) {
+        if !self.limits.state.lock().unwrap().stops.contains_key(id) {
             return;
         }
         self.limits.change(|state| {
-            let count = state.continued.entry(session.id.clone()).or_default();
-            *count += 1;
-            if let Some(stop) = state.stops.get_mut(&session.id) {
-                stop.sent = true;
-                stop.stop.continued = *count;
+            if let Some(stop) = state.stops.get_mut(id) {
+                stop.done = true;
             }
         });
-        let mut passing = self.limits.passing.lock().unwrap();
-        passing.typed_at = Some(now);
-        passing.continued.push(session.name.clone());
-        drop(passing);
-        let _ = self.update_session(&session.id, |_| true);
+        if self.settings().limit_notices {
+            self.bus.publish(&Event::Notice {
+                kind: NoticeKind::LimitWaits,
+                title: "Limit over".into(),
+                body: format!("The limit is over. {name} waits for you."),
+                session_id: Some(id.to_string()),
+                connector: None,
+                question_id: None,
+            });
+        }
+        let _ = self.update_session(id, |_| true);
+    }
+
+    fn drop_unanswered(&self, now: DateTime<Utc>) {
+        let late: Vec<Asked> = {
+            let mut passing = self.limits.passing.lock().unwrap();
+            let ids: Vec<String> = passing
+                .asked
+                .iter()
+                .filter(|(_, asked)| now - asked.at > ANSWER_WITHIN)
+                .map(|(id, _)| id.clone())
+                .collect();
+            ids.iter()
+                .filter_map(|id| passing.asked.remove(id))
+                .collect()
+        };
+        for asked in late {
+            self.leave_to_owner(&asked.session, &asked.name);
+        }
+    }
+
+    /// `terminals.typed`.
+    pub(super) fn terminals_typed(&self, answer: TerminalTyped) -> ApiResult {
+        let now = self.now();
+        let asked = {
+            let mut passing = self.limits.passing.lock().unwrap();
+            let in_time = passing
+                .asked
+                .get(&answer.type_id)
+                .is_some_and(|asked| now - asked.at <= ANSWER_WITHIN);
+            in_time
+                .then(|| passing.asked.remove(&answer.type_id))
+                .flatten()
+        };
+        let asked = asked.ok_or_else(|| not_found("question"))?;
+        let id = asked.session.as_str();
+        if answer.typed {
+            // The typed line may have ended the mark before this answer came.
+            self.limits.change(|state| {
+                let count = state.continued.entry(id.to_string()).or_default();
+                *count += 1;
+                let count = *count;
+                if let Some(stop) = state.stops.get_mut(id) {
+                    stop.stop.continued = count;
+                }
+            });
+            self.limits
+                .passing
+                .lock()
+                .unwrap()
+                .continued
+                .push(asked.name);
+            let _ = self.update_session(id, |_| true);
+        } else if answer.reason.as_deref() != Some(NOT_TYPED_NO_MARK) {
+            self.leave_to_owner(id, &asked.name);
+        }
+        empty()
+    }
+
+    /// One notice for the agents of a round, once no app owes an answer.
+    fn say_continued(&self) {
+        let names = {
+            let mut passing = self.limits.passing.lock().unwrap();
+            if !passing.asked.is_empty() {
+                return;
+            }
+            std::mem::take(&mut passing.continued)
+        };
+        if !names.is_empty() && self.settings().limit_notices {
+            let body = format!("Switchyard typed \"{CONTINUE}\" for {}", names.join(", "));
+            self.publish_limit_notice(NoticeKind::LimitContinued, "Agents continued", body);
+        }
     }
 
     fn publish_limits(&self) {
@@ -822,7 +1054,7 @@ pub(super) async fn limits_loop(engine: Arc<Engine>) {
             _ = stop.changed() => return,
         }
         engine.read_codex_limits().await;
-        engine.continue_after_limit();
+        engine.continue_after_limit().await;
         engine.publish_limits();
     }
 }
