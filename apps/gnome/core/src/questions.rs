@@ -750,12 +750,12 @@ pub fn dialog_is_up(screen: &str, question: &Question) -> bool {
     let Some(dialog) = &question.dialog else {
         return true;
     };
-    screen_shows(screen, dialog) && command_fits(screen, question.detail.as_deref())
+    screen_shows(screen, dialog) && command_fits(screen, question.dialog_command.as_deref())
 }
 
 /// A `$ ` line holds the command, cut or wrapped as the CLI likes; an edit has none.
-fn command_fits(screen: &str, detail: Option<&str>) -> bool {
-    let Some(asked) = detail.and_then(|d| d.lines().next()).map(plain) else {
+fn command_fits(screen: &str, command: Option<&str>) -> bool {
+    let Some(asked) = command.map(plain) else {
         return true;
     };
     let mut shown = screen

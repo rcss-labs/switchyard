@@ -16,6 +16,7 @@ fn question(id: &str, kind: QuestionKind, title: &str, text: &str) -> Question {
         questions: vec![],
         from: None,
         dialog: None,
+        dialog_command: None,
         position: 1,
         count: 1,
         asked_at: Utc::now(),
@@ -718,16 +719,18 @@ fn a_question_that_ends_while_the_key_waits_is_not_followed() {
     assert!(!q.advances(&waiting(plan())));
 }
 
-fn codex(detail: Option<&str>) -> Question {
+fn codex(command: Option<&str>) -> Question {
     Question {
         dialog: Some(DIALOG.into()),
-        detail: detail.map(str::to_string),
+        dialog_command: command.map(str::to_string),
+        // What is shown is not what is compared.
+        detail: Some("/home/dev/main.tf".into()),
         ..permission()
     }
 }
 
-fn fits(screen: &str, detail: Option<&str>) -> bool {
-    dialog_is_up(screen, &codex(detail))
+fn fits(screen: &str, command: Option<&str>) -> bool {
+    dialog_is_up(screen, &codex(command))
 }
 
 fn dialog_of(command: &str) -> String {
@@ -748,14 +751,17 @@ fn the_dialog_is_the_one_of_the_questions_command() {
         &dialog_of("kubectl -n ci rollout\n  restart deploy/runner"),
         asked
     ));
-    // Of a command of several lines the first is compared.
-    let script = Some("set -e\nmake all");
-    assert!(fits(&dialog_of("set -e\n  make all"), script));
-    assert!(!fits(&dialog_of("set -x"), script));
-    // An edit has no such line, and a question may name nothing.
-    let edit = "  Would you like to edit main.tf?\n  esc to cancel\n";
-    assert!(fits(edit, Some("/home/dev/main.tf")));
-    assert!(fits(&dialog_of("ls"), None));
+    // Core sends the first line of a command of several lines.
+    assert!(fits(&dialog_of("set -e\n  make all"), Some("set -e")));
+    assert!(!fits(&dialog_of("set -x"), Some("set -e")));
+    // An edit has no command: an old `$ ` line on the screen is nothing to it.
+    let edit = "  $ ls -la\n  Would you like to edit main.tf?\n  esc to cancel\n";
+    assert!(fits(edit, None));
+    // A command's dialog without such a line.
+    assert!(fits(
+        "  Would you like to run it?\n  esc to cancel\n",
+        asked
+    ));
     // The first rule still counts.
     assert!(!fits(
         "  $ kubectl -n ci rollout restart deploy/runner\n> ",

@@ -519,6 +519,8 @@ fn codex_asking(id: &str, dir: &std::path::Path) -> (Page, vte::Terminal) {
     let page = page(id, 1200, |data| {
         data.sessions[0].agent = switchyard_proto::AgentKind::Codex;
         data.sessions[0].question.as_mut().unwrap().dialog = Some("esc to cancel".into());
+        data.sessions[0].question.as_mut().unwrap().dialog_command =
+            Some("aws docdb create-db-cluster --db-cluster-identifier dev-docdb".into());
     });
     let script = format!(
         "stty raw -echo; printf 'Esc to cancel\\r\\n1\\r\\n2\\r\\n3\\r\\n4\\r\\n5\\r\\n'; : > '{0}/ready'; (while [ ! -e '{0}/other' ] && [ ! -e '{0}/dialog' ]; do sleep 0.05; done; [ -e '{0}/other' ] && printf '$ rm -rf build\\r\\nesc to cancel\\r\\n'; while [ ! -e '{0}/dialog' ]; do sleep 0.05; done; printf '\\033[2J\\033[H$ aws docdb create-db-cluster --db-cluster\\r\\nRun it? (esc to\\r\\ncancel)\\r\\n') & exec cat > '{0}/typed'",
