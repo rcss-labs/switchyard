@@ -130,6 +130,11 @@ private struct GeneralPane: View {
             }
         } right: {
             UpdateSettingsSection(draft: $draft)
+            if store.search.supported {
+                Section("Search old work") {
+                    LabeledContent("The index of your conversations on this computer") { DeleteIndexButton() }
+                }
+            }
             Section("Core") {
                 LabeledContent("Status") {
                     switch store.connection {
