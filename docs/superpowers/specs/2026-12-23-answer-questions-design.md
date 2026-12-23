@@ -30,9 +30,12 @@ answered, refused or held back by Switchyard itself, and the terminal can always
 - **message**: the end of the message with the question; `Yes`, `No` only when it can be answered with them (a rule on the
   first word of the question: do, does, did, is, are, was, should, shall, can, could, would, will, want, may); text field.
 - **Finished, your turn**: the last message and the text field. Sidebar and notifications use the same words as the bar.
-- Escape closes the dropdown while the keyboard is in it. Another agent, or an answer from anywhere, closes it.
+- Escape closes the dropdown while the keyboard is in it. Another agent, or the end of its question, closes it.
   Text that was typed and not sent stays for that question while the app runs.
-- When more than one question is open (subagents), the oldest is shown, with "1 of 3"; the next follows after the answer.
+- When more than one question is open (subagents), the oldest is shown, with "1 of 3". After an answer from the dropdown
+  it stays open and shows the next one ("2 of 3"), and closes after the last. The next one's buttons and Return take effect
+  only after half a second, and only for a press that began after it appeared; no text or selection is carried over. A
+  question that arrives after the dropdown closed, or follows one answered in the terminal, does not open it.
 - After a click the buttons are disabled until the question is gone. If it could not be delivered, the dropdown says so in a
   sentence and offers "Show in terminal".
 - **Show in terminal** closes the dropdown, gives the terminal the keyboard, and scrolls: to the bottom for a dialog that is
@@ -104,6 +107,10 @@ that ended plus one: "1 of 3", then "2 of 3".
 
 **Before a key is typed (Codex).** With `question.dialog` the app first waits until the last five lines of the screen that are not empty hold
 that text, compared by letters and digits only, in any case, joined over line ends. Only then it calls `sessions.answer`.
+- Codex can ask for several commands at once; it shows one dialog after the other, in the order in which the hooks end, which need not be
+  Core's (tested with 0.163.0). Its dialog has the command in a line that starts with `$ `. So when the screen has such lines, at least one must also fit the
+  question's `detail`: what follows `$ ` and the first line of `detail` are compared by letters and digits, over the length of the shorter one. If none fits, it is the
+  dialog of another question: go on waiting. Without such a line (an edit) or without `detail` only the first rule counts. The same goes for `in_terminal`.
 - While it waits the dropdown shows that it is sending. The question stays open in Core, so the bar stays too.
 - After 15 s without it nothing is sent, and the dropdown says: "The question has not appeared in the terminal yet. Nothing was sent." The typed text is kept.
 - If the question ends meanwhile, or the owner leaves for another agent, nothing is sent.

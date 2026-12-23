@@ -61,6 +61,10 @@ extension FakeCoreState {
             "qf", "Wants to run a command", "Restart the runner", "kubectl -n ci rollout restart deploy/runner"))
         add("q-elsewhere", "Open in another window", agent: .codex, terminal: .elsewhere, question: permission(
             "qw", "Wants to run a command", "List the clusters", "aws eks list-clusters --profile dev --region eu-west-1"))
+        // Codex: its dialog comes late (the fake yard), and only then is the answer typed.
+        var codex = permission("qx", "Wants to run a command", "List the buckets", "aws s3 ls --profile dev")
+        codex.dialog = "esc to cancel"
+        add("q-codex", "List the buckets", agent: .codex, question: codex)
         failingAnswers = ["q-failed"]
     }
 }

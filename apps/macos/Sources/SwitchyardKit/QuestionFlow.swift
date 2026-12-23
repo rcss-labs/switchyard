@@ -17,18 +17,25 @@ extension AppStore {
     public func closeQuestion() {
         guard questionOpen else { return }
         questionOpen = false
-        if let id = onScreenAgent { questions.seen(id) }
+        if let id = onScreenAgent { questions.seen(id); questions.answering[id] = nil; questions.stayedPut(id) }
     }
 
-    /// An answer from anywhere, or the next question, closes the dropdown.
+    /// The dropdown closes when its question ends, except after an answer from it while the agent has another
+    /// question waiting: that one is shown instead.
     func noteQuestionChanges(since old: [Session]) {
         let before = Dictionary(old.map { ($0.id, AgentAsk.of($0)?.key) }, uniquingKeysWith: { a, _ in a })
         for session in sessions {
             guard let had = before[session.id], had != AgentAsk.of(session)?.key else { continue }
             questions.changed(session.id)
-            // Not `closeQuestion`: a failure that the owner has not seen stays. One in the open dropdown was seen.
-            if session.id == onScreenAgent {
-                if questionOpen { questions.seen(session.id) }
+            let answeredHere = had != nil && questions.answering.removeValue(forKey: session.id) == had
+            guard session.id == onScreenAgent, questionOpen else { continue }
+            // A failure in the open dropdown was seen.
+            questions.seen(session.id)
+            // Not `closeQuestion`: a failure that the owner has not seen stays.
+            if answeredHere, let next = AgentAsk.of(session)?.questionId {
+                questions.moved(session.id, to: next)
+            } else {
+                questions.stayedPut(session.id)
                 questionOpen = false
             }
         }
@@ -48,27 +55,43 @@ extension AppStore {
         // Before the call: the steps go to the terminal that was there at the click, or nowhere.
         let terminal = questions.terminal?(id)
         questions.began(id, ask.key)
+        if let question = session(id)?.question, question.id == ask.questionId, let dialog = question.dialog {
+            switch await waitForDialog(dialog, question: question.id, terminal: terminal, session: id) {
+            case .shown: break
+            case .over:
+                questions.ended(id, ask.key, .ready)
+                return
+            case .failed(let sentence):
+                questions.ended(id, ask.key, .ready)
+                report(sentence, session: id, asked: ask.key, unsent: answer)
+                return
+            }
+        }
+        questions.answering[id] = ask.questionId
         let steps: [TerminalStep]
         do {
             steps = try await client.answerQuestion(id, questionId: ask.questionId, answer: answer)
         } catch CoreError.rpc(CoreError.questionGoneCode, _) {
+            questions.answering[id] = nil
             questions.ended(id, ask.key, .ready)
             if onScreenAgent == id { closeQuestion() }
             showToast("That question was already answered. Nothing was sent.", isError: true)
             return
         } catch CoreError.rpc(CoreError.noHookCode, _) {
+            questions.answering[id] = nil
             questions.ended(id, ask.key, .terminalOnly("Switchyard can no longer answer this one. Answer it in the terminal."))
             return
         } catch {
             let reason = if case CoreError.rpc(_, let message) = error { message } else { error.localizedDescription }
+            questions.answering[id] = nil
             questions.ended(id, ask.key, .ready)
-            report("The answer was not sent: \(reason)", session: id, unsent: answer)
+            report("The answer was not sent: \(reason)", session: id, asked: ask.key, unsent: answer)
             return
         }
         let problem = await type(steps, into: terminal, session: id)
         if let problem {
             questions.ended(id, ask.key, .ready)
-            report(problem, session: id, unsent: answer)
+            report(problem, session: id, asked: ask.key, unsent: answer)
         } else {
             questions.setDraft(AnswerDraft(), id, ask.key)
             // A finished turn has no question that would go away.
@@ -76,13 +99,32 @@ extension AppStore {
         }
     }
 
+    private enum DialogWait { case shown, over, failed(String) }
+
+    /// Waits until the CLI has its dialog on the screen: a key typed before that is lost. Over when the question
+    /// ends or the owner leaves this agent meanwhile.
+    private func waitForDialog(_ text: String, question: String, terminal: (any AnswerTerminal)?, session id: String) async -> DialogWait {
+        let deadline = questions.now() + questions.dialogLimit
+        while true {
+            guard session(id)?.question?.id == question, onScreenAgent == id else { return .over }
+            guard let terminal, terminal.canType, questions.terminal?(id) === terminal else {
+                return .failed("The answer was not sent. This agent's terminal is not the one it was.")
+            }
+            if DialogText.isOn(terminal.activeScreen, text: text) { return .shown }
+            guard questions.now() < deadline else { return .failed("The question has not appeared in the terminal yet. Nothing was sent.") }
+            await questions.pause(.milliseconds(100))
+        }
+    }
+
     /// Says so where the owner looks, and keeps what was typed.
-    private func report(_ sentence: String, session id: String, unsent answer: QuestionAnswer) {
+    private func report(_ sentence: String, session id: String, asked: String, unsent answer: QuestionAnswer) {
         let key = ask(for: id)?.key
         if case .text(let text) = answer {
-            var draft = questions.draft(id, key ?? "finished")
+            // Never under another question: then it waits for the finished turn.
+            let place = key == asked ? asked : "finished"
+            var draft = questions.draft(id, place)
             if draft.text.isEmpty { draft.text = text }
-            questions.setDraft(draft, id, key ?? "finished")
+            questions.setDraft(draft, id, place)
         }
         questions.failed(id, sentence)
         if key != nil, onScreenAgent == id {
@@ -135,10 +177,17 @@ extension AppStore {
     }
 
     /// Enter, `y` or a digit was pressed in this agent's terminal: Core cannot see that a permission or a plan
-    /// was answered there.
-    public func ownerAnsweredInTerminal(_ id: String) async {
-        guard questions.supported, let question = session(id)?.question, question.kind == .permission || question.kind == .plan,
-              questions.reported.insert(question.id).inserted else { return }
-        _ = try? await client.answerQuestion(id, questionId: question.id, answer: .inTerminal)
+    /// was answered there. Before the CLI shows its dialog the key answers nothing.
+    public func ownerAnsweredInTerminal(_ id: String) async { await ownerPressedAnswerKey(id)?.value }
+
+    /// The same, looking at the screen at once: before the program has heard of the key.
+    @discardableResult
+    public func ownerPressedAnswerKey(_ id: String) -> Task<Void, Never>? {
+        guard questions.supported, let question = session(id)?.question, question.kind == .permission || question.kind == .plan else { return nil }
+        if let dialog = question.dialog {
+            guard let terminal = questions.terminal?(id), DialogText.isOn(terminal.activeScreen, text: dialog) else { return nil }
+        }
+        guard questions.reported.insert(question.id).inserted else { return nil }
+        return Task { _ = try? await client.answerQuestion(id, questionId: question.id, answer: .inTerminal) }
     }
 }
