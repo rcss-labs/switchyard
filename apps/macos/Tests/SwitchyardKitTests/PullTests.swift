@@ -76,6 +76,13 @@ import FakeCoreKit
         }
     }
 
+    @Test func aPullRequestNotificationOpensTheAgentWithItsPanel() async throws {
+        try await setup { _, store, _ in
+            store.openFromNotice(kind: .pullRequestChecks, sessionId: "s1", connector: nil)
+            #expect(store.route == .agent("s1") && store.panel == .pull)
+        }
+    }
+
     @Test func aLogOfAVeryLongLineIsCutForDrawing() {
         let log = CheckLog(checkId: "c", text: String(repeating: "x", count: 5_000_000) + "\nerror: here")
         #expect(log.shownText.count < 3000 && log.shownText.hasSuffix("error: here"))
