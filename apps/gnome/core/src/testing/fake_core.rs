@@ -182,6 +182,20 @@ pub struct FakeData {
     /// What `sessions.workers` answers for an agent. Made on the first question, so that asked again
     /// it is the same; a test changes it here.
     pub workers: BTreeMap<String, Workers>,
+    /// False makes `sessions.answer` answer method-not-found, like an older Core.
+    pub answers_supported: bool,
+    /// Every answer taken: the agent, the question and what was answered.
+    pub answers: Vec<(String, Option<String>, Value)>,
+    /// What the next `sessions.answer` calls fail with.
+    pub answer_failure: Option<(i64, String)>,
+    /// Agents whose answers cannot be delivered.
+    pub failing_answers: Vec<String>,
+    /// The questions of an agent that follow the open one.
+    pub queued_questions: BTreeMap<String, Vec<Question>>,
+    /// True: an agent that was told no does not come back to its prompt by itself.
+    pub holds_prompt: bool,
+    /// Agents whose terminal Core asks for as soon as an app registers.
+    pub wanted_on_register: Vec<String>,
     /// Every request seen, in order. Parameters are kept so tests can check what was sent.
     pub requests: Vec<(String, Value)>,
     /// Methods that answer with an internal error, to exercise error states.
@@ -228,6 +242,13 @@ impl Default for FakeData {
             settings_without_remote_control: false,
             tool_files_supported: true,
             workers_supported: true,
+            answers_supported: true,
+            answers: vec![],
+            answer_failure: None,
+            failing_answers: vec![],
+            queued_questions: BTreeMap::new(),
+            holds_prompt: false,
+            wanted_on_register: vec![],
             workers: BTreeMap::new(),
             tool_files: vec![],
             extension_warnings: Some(vec![]),
@@ -750,7 +771,15 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         {
             Err((error_code::METHOD_NOT_FOUND, "method not found".into()))
         }
-        TERMINALS_REGISTER | RUNS_STARTED | RUNS_EXITED => ok(json!({})),
+        TERMINALS_REGISTER => {
+            events.extend(data.wanted_on_register.iter().map(|id| {
+                Event::TerminalWanted {
+                    session_id: id.clone(),
+                }
+            }));
+            ok(json!({}))
+        }
+        RUNS_STARTED | RUNS_EXITED => ok(json!({})),
         RUNS_CLAIM => {
             let id = str_param(params, "session_id")?;
             match data.launches.remove(id) {
@@ -912,6 +941,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 terminal: TerminalStatus::None,
                 interruption: None,
                 last_message: None,
+                question: None,
                 last_event_at: None,
                 other_agents: vec![],
                 created_at: chrono::Utc::now(),
@@ -1042,6 +1072,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             events.push(Event::SessionChanged(s.clone()));
             ok(json!(s))
         }
+        SESSIONS_ANSWER if data.answers_supported => answer_question(data, params, events),
         SESSIONS_BRIEF => {
             let id = str_param(params, "id")?;
             ok(json!({"markdown": data.briefs.get(id)}))
@@ -1488,4 +1519,91 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             format!("method not found: {name}"),
         )),
     }
+}
+
+/// `sessions.answer` as the design's contract has it.
+fn answer_question(
+    data: &mut FakeData,
+    params: &Value,
+    events: &mut Vec<Event>,
+) -> Result<Value, (i64, String)> {
+    let asked: switchyard_proto::rpc::AnswerQuestion = serde_json::from_value(params.clone())
+        .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+    if let Some(failure) = &data.answer_failure {
+        return Err(failure.clone());
+    }
+    if data.failing_answers.contains(&asked.id) {
+        return Err((
+            error_code::INTERNAL,
+            "the Runner of this agent did not answer".into(),
+        ));
+    }
+    let holds_prompt = data.holds_prompt;
+    let queue = data.queued_questions.get_mut(&asked.id);
+    let next = queue.and_then(|q| (!q.is_empty()).then(|| q.remove(0)));
+    let session = session_mut(data, &asked.id)?;
+    let open = session.question.as_ref().map(|q| q.id.clone());
+    if asked.question_id != open || session.state != SessionState::WaitingOnMe {
+        return Err((
+            error_code::QUESTION_GONE,
+            "that question is not open any more".into(),
+        ));
+    }
+    let dialog = session
+        .question
+        .as_ref()
+        .is_some_and(|q| q.kind != QuestionKind::Message);
+    let codex = session.agent == AgentKind::Codex;
+    let key = |k: &str| Step::Key(k.into());
+    let typed = |text: &String| vec![Step::Paste(text.clone()), key("enter")];
+    let mut steps = vec![];
+    let mut stops = false;
+    match &asked.answer {
+        Answer::InTerminal {} => {}
+        Answer::Text(text) if dialog => {
+            if codex {
+                steps.push(key("escape"));
+            }
+            steps.push(Step::Wait("prompt".into()));
+            steps.extend(typed(&text));
+            stops = true;
+        }
+        Answer::Text(text) => steps = typed(&text),
+        Answer::Yes { .. } if !dialog => steps = typed(&"yes".into()),
+        Answer::No {} if !dialog => steps = typed(&"no".into()),
+        Answer::Yes { .. } if codex => steps.push(key("y")),
+        Answer::No {} => {
+            if codex {
+                steps.push(key("escape"));
+            }
+            stops = dialog;
+        }
+        _ => {}
+    }
+    let answer = params.get("answer").cloned().unwrap_or(Value::Null);
+    match next {
+        Some(next) => {
+            session.waiting_reason = Some(if next.kind == QuestionKind::Message {
+                WaitingReason::Question
+            } else {
+                WaitingReason::Terminal
+            });
+            session.question = Some(next);
+        }
+        None => {
+            session.question = None;
+            session.state = SessionState::Running;
+            session.waiting_reason = None;
+        }
+    }
+    events.push(Event::SessionChanged(session.clone()));
+    // Told no, the agent stops and is back at its prompt.
+    if stops && !holds_prompt && session.question.is_none() {
+        session.state = SessionState::WaitingOnMe;
+        session.waiting_reason = Some(WaitingReason::Question);
+        session.last_message = Some("Stopped, as you asked.".into());
+        events.push(Event::SessionChanged(session.clone()));
+    }
+    data.answers.push((asked.id, asked.question_id, answer));
+    Ok(json!({ "type": steps }))
 }

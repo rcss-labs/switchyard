@@ -13,7 +13,7 @@ use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::AttachCommand;
 use app_core::terminalhost::{
-    run_argv, terminal_view, wording, PageAction, TerminalHost, TerminalView, WantedAction,
+    run_argv, terminal_view, wording, Local, PageAction, TerminalHost, TerminalView, WantedAction,
     WAITING_LONG,
 };
 use gtk::{gdk, gio, glib, pango};
@@ -45,11 +45,14 @@ struct TermPage {
 }
 
 type PaneChanged = Box<dyn Fn(&str)>;
+type OwnerKey = Rc<dyn Fn(&str)>;
 
 pub struct Terminals {
     pub root: gtk::Stack,
     /// Told when what an agent's page shows changed (the banner offers Continue only when the page does not).
     on_pane_changed: RefCell<Option<PaneChanged>>,
+    /// Told when the owner presses a key in an agent's terminal that would answer a dialog there.
+    on_owner_key: RefCell<Option<OwnerKey>>,
     pages: RefCell<HashMap<String, Rc<TermPage>>>,
     ctx: Rc<Ctx>,
     /// Which agents have a terminal here, and whether their `yard run` is going (direct terminal).
@@ -251,6 +254,7 @@ impl Terminals {
         let this = Rc::new(Terminals {
             root,
             on_pane_changed: RefCell::new(None),
+            on_owner_key: RefCell::new(None),
             pages: RefCell::new(HashMap::new()),
             ctx,
             host: RefCell::new(TerminalHost::default()),
@@ -405,6 +409,42 @@ impl Terminals {
         *self.on_pane_changed.borrow_mut() = Some(Box::new(f));
     }
 
+    pub fn set_on_owner_key(&self, f: impl Fn(&str) + 'static) {
+        *self.on_owner_key.borrow_mut() = Some(Rc::new(f));
+    }
+
+    /// The terminal of `id`, while its program runs: only then can something be typed into it.
+    pub fn typable(&self, id: &str) -> Option<vte::Terminal> {
+        if self.host.borrow().local(id) != Some(Local::Running) {
+            return None;
+        }
+        self.pages.borrow().get(id)?.terminal.borrow().clone()
+    }
+
+    /// Enter, `y` or a digit pressed by the owner. What the app types does not come this way.
+    fn owner_keys(self: &Rc<Self>, id: &str, terminal: &vte::Terminal) {
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (weak, id) = (Rc::downgrade(self), id.to_string());
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let chord = gdk::ModifierType::CONTROL_MASK
+                | gdk::ModifierType::ALT_MASK
+                | gdk::ModifierType::SUPER_MASK;
+            let answers = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter)
+                || key
+                    .to_unicode()
+                    .is_some_and(|c| c == 'y' || c == 'Y' || c.is_ascii_digit());
+            if answers && !modifiers.intersects(chord) {
+                let told = weak.upgrade().and_then(|t| t.on_owner_key.borrow().clone());
+                if let Some(told) = told {
+                    told(&id);
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        terminal.add_controller(keys);
+    }
+
     fn show_status(
         &self,
         page: &Rc<TermPage>,
@@ -507,6 +547,7 @@ impl Terminals {
         prepare(&terminal);
         clipboard_keys(&terminal);
         context_menu(&terminal);
+        self.owner_keys(id, &terminal);
         let holder = gtk::ScrolledWindow::new();
         holder.set_child(Some(&terminal));
         holder.set_hscrollbar_policy(gtk::PolicyType::Never);

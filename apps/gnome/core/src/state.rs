@@ -118,6 +118,8 @@ pub struct AppState {
     pub tool_files: Remote<Vec<ToolFile>>,
     /// Core predates the skills and plugins methods: the page explains instead of listing.
     pub extensions_unsupported: bool,
+    /// Core knows `sessions.answer`: the orange bar of a waiting agent opens.
+    pub answers_supported: bool,
     pub load_errors: BTreeMap<Area, String>,
     /// What the updater says; None until the first answer, and always None when unsupported.
     pub update: Option<UpdateStatus>,
@@ -165,6 +167,7 @@ impl Default for AppState {
             machine_period: MachinePeriod::Hour,
             tool_files: Remote::NotAsked,
             extensions_unsupported: false,
+            answers_supported: false,
             load_errors: BTreeMap::new(),
             update: None,
             updates_unsupported: false,

@@ -43,6 +43,7 @@ fn session(
         terminal: TerminalStatus::None,
         interruption: None,
         last_message: None,
+        question: None,
         last_event_at: None,
         other_agents: vec![],
         created_at: Utc::now() - Duration::minutes(age_minutes),

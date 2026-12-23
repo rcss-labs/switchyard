@@ -1,0 +1,453 @@
+//! The orange bar and its dropdown on the agent page, in a real window with a real terminal against
+//! the fake Core. Called from the one test that owns GTK (`runterm::tests`).
+
+use crate::panel_tests::{all, named, running_terminal, Page};
+use crate::runterm::tests::{pump_until, pump_until_idle};
+use adw::prelude::*;
+use app_core::panel::Panel;
+use app_core::testing::{enable_questions, FakeData};
+use gtk::{gdk, glib};
+use std::cell::RefCell;
+use std::time::Duration;
+use switchyard_proto::Question;
+use vte::prelude::*;
+
+/// The page of one agent of the demo's questions.
+fn page(id: &str, width: i32, edit: impl FnOnce(&mut FakeData)) -> Page {
+    let page = Page::new(width, |data| {
+        enable_questions(data);
+        data.wanted_on_register = vec![];
+        let at = data.sessions.iter().position(|s| s.id == id).expect("a session");
+        data.sessions.swap(0, at);
+        edit(data);
+    });
+    pump_until("the answers to be offered", || {
+        page.controller.snapshot().answers_supported
+    });
+    page.view.refresh(&page.controller.snapshot());
+    pump_until_idle();
+    page
+}
+
+/// Follows Core as the window does, until `done`.
+fn follow(page: &Page, what: &str, mut done: impl FnMut() -> bool) {
+    pump_until(what, || {
+        page.view.refresh(&page.controller.snapshot());
+        done()
+    });
+    pump_until_idle();
+}
+
+fn mapped(page: &Page, name: &str) -> Option<gtk::Widget> {
+    all(&page.root(), &|w| w.widget_name() == name && w.is_mapped())
+        .into_iter()
+        .next()
+}
+
+fn says(page: &Page, text: &str) -> bool {
+    all(&page.root(), &|w| w.is::<gtk::Label>() && w.is_mapped())
+        .into_iter()
+        .any(|w| w.downcast::<gtk::Label>().unwrap().text() == text)
+}
+
+fn open(page: &Page) {
+    page.click("sy-ask-bar");
+    assert!(mapped(page, "sy-ask-card").is_some(), "the dropdown is open");
+}
+
+fn text_of(page: &Page, name: &str) -> gtk::TextBuffer {
+    named(&page.root(), name)
+        .downcast::<gtk::TextView>()
+        .expect("a field")
+        .buffer()
+}
+
+fn answers(page: &Page) -> Vec<(String, Option<String>, serde_json::Value)> {
+    page._core.data().answers.clone()
+}
+
+fn press(widget: &impl IsA<gtk::Widget>, key: gdk::Key) {
+    let controllers = widget.observe_controllers();
+    for keys in (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+    {
+        keys.emit_by_name::<bool>(
+            "key-pressed",
+            &[
+                &glib::translate::IntoGlib::into_glib(key),
+                &0u32,
+                &gdk::ModifierType::empty(),
+            ],
+        );
+    }
+}
+
+/// A program like a CLI at its prompt: it asks for bracketed pastes and keeps what it is given.
+fn keeping(page: &Page, id: &str, file: &std::path::Path) -> vte::Terminal {
+    let script = format!(
+        "printf '\\033[?2004h'; stty raw -echo; printf ready; exec cat > '{}'",
+        file.display()
+    );
+    page.terminals
+        .run_for_test(id, vec!["bash".into(), "-c".into(), script]);
+    pump_until("the program to be ready", || file.exists());
+    pump_until_idle();
+    page.terminals.typable(id).expect("a terminal")
+}
+
+fn read(file: &std::path::Path) -> String {
+    String::from_utf8_lossy(&std::fs::read(file).unwrap_or_default()).into_owned()
+}
+
+pub(crate) fn the_orange_bar_and_its_dropdown() {
+    the_dropdown_lies_over_the_terminal();
+    what_is_clicked_and_typed_reaches_core_and_the_terminal();
+    nothing_is_typed_into_another_terminal();
+    the_next_question_follows_an_answer();
+    show_in_terminal_finds_the_question();
+    an_older_core_has_the_words_only();
+}
+
+fn the_dropdown_lies_over_the_terminal() {
+    let page = page("q-long", 1200, |data| {
+        let q = data.sessions[0].question.as_mut().unwrap();
+        q.title = "Wants to <b>run</b> & more".into();
+        q.text = "<span size='99999'>not markup</span>".into();
+    });
+    let terminal = running_terminal(&page);
+    let size = || {
+        (
+            terminal.column_count(),
+            terminal.row_count(),
+            page.bounds(&terminal),
+        )
+    };
+    let before = size();
+    assert!(says(&page, "Wants to <b>run</b> & more"), "plain text");
+    assert!(mapped(&page, "sy-ask-card").is_none(), "not opened by itself");
+    open(&page);
+    assert!(says(&page, "<span size='99999'>not markup</span>"));
+    assert_eq!(size(), before, "the terminal keeps its size");
+    let area = page.bounds(&page.terminals.root);
+    let card = page.bounds(&mapped(&page, "sy-ask-card").unwrap());
+    assert_eq!((card.0, card.1, card.2), (area.0, area.1, area.2), "from the bar down");
+    assert!(card.3 <= area.3 * 60 / 100 && card.3 > area.3 / 2, "{card:?} in {area:?}");
+    for name in ["sy-ask-answer-0", "sy-ask-field", "sy-ask-show"] {
+        let at = page.bounds(&named(&page.root(), name));
+        assert!(at.1 + at.3 <= card.1 + card.3, "{name} stays in view: {at:?}");
+    }
+
+    // Never together with the side panel.
+    page.click("sy-panel-info");
+    assert!(mapped(&page, "sy-ask-card").is_none());
+    assert!(page.card().is_mapped());
+    open(&page);
+    pump_until("the panel to go", || !page.card().is_mapped());
+    assert_eq!(size(), before);
+
+    // Escape in the dropdown closes it; what was typed stays with the question.
+    text_of(&page, "sy-ask-field").set_text("half a sentence");
+    press(&mapped(&page, "sy-ask-card").unwrap(), gdk::Key::Escape);
+    pump_until_idle();
+    assert!(mapped(&page, "sy-ask-card").is_none());
+    assert!(page.focus_is_in(&terminal), "typing goes to the agent again");
+    open(&page);
+    let field = text_of(&page, "sy-ask-field");
+    let (from, to) = field.bounds();
+    assert_eq!(field.text(&from, &to, false), "half a sentence");
+
+    // Another agent: closed.
+    page.view
+        .select("q-plan", None, &page.controller.snapshot());
+    pump_until_idle();
+    assert!(mapped(&page, "sy-ask-card").is_none());
+    assert!(says(&page, "Has a plan for you"));
+    page.close();
+}
+
+fn what_is_clicked_and_typed_reaches_core_and_the_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("typed");
+    let first: RefCell<Option<Question>> = RefCell::new(None);
+    let page = page("q-command", 1200, |data| {
+        *first.borrow_mut() = data.sessions[0].question.clone();
+    });
+    let terminal = keeping(&page, "q-command", &file);
+
+    // Enter in the terminal answers a permission there, and Core is told once.
+    press(&terminal, gdk::Key::a);
+    press(&terminal, gdk::Key::Return);
+    press(&terminal, gdk::Key::y);
+    follow(&page, "Core to be told", || !answers(&page).is_empty());
+    assert_eq!(answers(&page).len(), 1);
+    assert_eq!(answers(&page)[0].2, serde_json::json!({"in_terminal": {}}));
+    follow(&page, "the bar to go", || mapped(&page, "sy-ask-bar").is_none());
+
+    // Asked again: a click is answered through the hook, nothing is typed.
+    let ask = |id: &str| {
+        let mut data = page._core.data();
+        let s = data.sessions.iter_mut().find(|s| s.id == "q-command").unwrap();
+        s.state = switchyard_proto::SessionState::WaitingOnMe;
+        s.waiting_reason = Some(switchyard_proto::WaitingReason::Terminal);
+        let mut q = first.borrow().clone().unwrap();
+        q.id = id.into();
+        s.question = Some(q);
+        let event = switchyard_proto::Event::SessionChanged(s.clone());
+        drop(data);
+        page._core.push_event(&event);
+    };
+    ask("again");
+    follow(&page, "the next question", || mapped(&page, "sy-ask-bar").is_some());
+    open(&page);
+    page.click("sy-ask-answer-0");
+    follow(&page, "the answer", || answers(&page).len() == 2);
+    assert_eq!(answers(&page)[1].1.as_deref(), Some("again"));
+    assert_eq!(answers(&page)[1].2, serde_json::json!({"yes": {}}));
+    follow(&page, "the dropdown to close", || mapped(&page, "sy-ask-card").is_none());
+    assert_eq!(read(&file), "", "Claude is answered through its hook");
+
+    // Text: typed as one paste once the agent is at its prompt, then Enter; and no key press of the
+    // owner as far as Core is told.
+    ask("third");
+    follow(&page, "the third question", || mapped(&page, "sy-ask-bar").is_some());
+    open(&page);
+    text_of(&page, "sy-ask-field").set_text("use find\ninstead");
+    page.click("sy-ask-send");
+    follow(&page, "the text to be typed", || read(&file).ends_with('\r') && read(&file).contains("instead"));
+    assert_eq!(read(&file), "\x1b[200~use find\rinstead\x1b[201~\r");
+    pump_for(&page, Duration::from_millis(200));
+    assert_eq!(answers(&page).len(), 3, "{:?}", answers(&page));
+    page.close();
+}
+
+fn pump_for(page: &Page, long: Duration) {
+    let end = std::time::Instant::now() + long;
+    follow(page, "a moment", || std::time::Instant::now() >= end);
+}
+
+fn nothing_is_typed_into_another_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let (asked, other) = (dir.path().join("asked"), dir.path().join("other"));
+    let page = page("q-message", 1200, |_| {});
+    keeping(&page, "q-message", &asked);
+    // The owner looks at another agent at once, before Core has answered.
+    page.view
+        .select("q-plan", None, &page.controller.snapshot());
+    pump_until_idle();
+    keeping(&page, "q-plan", &other);
+    page.view
+        .select("q-message", None, &page.controller.snapshot());
+    pump_until_idle();
+    open(&page);
+    named(&page.root(), "sy-ask-answer-0")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    page.view.select("q-plan", None, &page.controller.snapshot());
+    follow(&page, "the answer to be typed", || read(&asked).ends_with('\r'));
+    assert_eq!(read(&asked), "\x1b[200~yes\x1b[201~\r");
+    assert_eq!(read(&other), "");
+    page.close();
+}
+
+fn show_in_terminal_finds_the_question() {
+    let page = page("q-message", 1200, |_| {});
+    let title = "Should I apply it to the dev account now?";
+    let script = String::from(
+        "for i in $(seq 200); do echo line $i; done; printf '  Should I apply it to the dev\\n  account now?\\n'; for i in $(seq 200); do echo later $i; done; exec sleep 60"
+    );
+    page.terminals
+        .run_for_test("q-message", vec!["bash".into(), "-c".into(), script]);
+    pump_until("the terminal", || page.terminals.typable("q-message").is_some());
+    let terminal = page.terminals.typable("q-message").unwrap();
+    let adjustment = terminal.vadjustment().unwrap();
+    pump_until("the output", || adjustment.upper() - adjustment.lower() >= 400.0);
+    pump_until_idle();
+    assert!(says(&page, title));
+    open(&page);
+    page.click("sy-ask-show");
+    assert!(mapped(&page, "sy-ask-card").is_none());
+    assert!(page.focus_is_in(&terminal));
+    assert_eq!(adjustment.value() - adjustment.lower(), 200.0, "the line it begins on");
+
+    // A dialog is on the last screen.
+    adjustment.set_value(adjustment.lower());
+    {
+        let mut data = page._core.data();
+        let s = data.sessions.iter_mut().find(|s| s.id == "q-message").unwrap();
+        let q = s.question.as_mut().unwrap();
+        q.kind = switchyard_proto::QuestionKind::Permission;
+        q.id = "dialog".into();
+        let event = switchyard_proto::Event::SessionChanged(s.clone());
+        drop(data);
+        page._core.push_event(&event);
+    }
+    follow(&page, "the dialog", || {
+        page.controller.snapshot().agents["q-message"]
+            .question
+            .as_ref()
+            .is_some_and(|q| q.id == "dialog")
+    });
+    open(&page);
+    page.click("sy-ask-show");
+    assert_eq!(adjustment.value(), adjustment.upper() - adjustment.page_size());
+    page.close();
+}
+
+fn an_older_core_has_the_words_only() {
+    let old = Page::new(1200, |data| {
+        enable_questions(data);
+        data.wanted_on_register = vec![];
+        data.answers_supported = false;
+    });
+    old.view.refresh(&old.controller.snapshot());
+    pump_until_idle();
+    let bar = mapped(&old, "sy-ask-bar").expect("the bar");
+    assert!(!bar.is::<gtk::Button>(), "nothing to press");
+    assert!(says(&old, "Wants to run a command"));
+    old.view.open_question();
+    pump_until_idle();
+    assert!(mapped(&old, "sy-ask-card").is_none());
+    old.view
+        .select(&old.id, Some(Panel::Info), &old.controller.snapshot());
+    pump_until_idle();
+    old.close();
+}
+
+fn the_next_question_follows_an_answer() {
+    let permission = |id: &str, position: u32| Question {
+        id: id.into(),
+        position,
+        count: 3,
+        ..enabled_question("q-command")
+    };
+    let page = page("q-command", 1200, |data| {
+        data.sessions[0].question = Some(permission("first", 1));
+        data.queued_questions.insert(
+            "q-command".into(),
+            vec![permission("second", 2), permission("third", 3)],
+        );
+    });
+    let terminal = running_terminal(&page);
+    open(&page);
+    assert!(says(&page, "1 of 3"));
+    text_of(&page, "sy-ask-field").set_text("only for the first");
+
+    // Return is down while the next question appears.
+    let card = mapped(&page, "sy-ask-card").unwrap();
+    assert!(!key_down(&card, gdk::Key::Return));
+    page.click("sy-ask-answer-0");
+    // Not `follow`, which lets time pass: what comes next is a double click's second click.
+    pump_until("the next question", || {
+        page.view.refresh(&page.controller.snapshot());
+        says(&page, "2 of 3")
+    });
+    named(&page.root(), "sy-ask-answer-0")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    pump_until_idle();
+    assert!(mapped(&page, "sy-ask-card").is_some(), "the dropdown stays");
+    let field = text_of(&page, "sy-ask-field");
+    assert_eq!(field.char_count(), 0, "nothing typed is carried over");
+
+    // The second click of a double click, and a Return that is still held, answer nothing.
+    assert_eq!(answers(&page).len(), 1);
+    pump_for(&page, Duration::from_millis(600));
+    assert!(key_down(&card, gdk::Key::Return), "held since before: swallowed");
+    key_up(&card, gdk::Key::Return);
+    assert!(!key_down(&card, gdk::Key::Return), "a new press works");
+    key_up(&card, gdk::Key::Return);
+
+    // A failure that was read in the dropdown does not follow to the next question.
+    page._core.data().answer_failure = Some((-32603, "Core is not connected".into()));
+    page.click("sy-ask-answer-0");
+    follow(&page, "the failure", || {
+        mapped(&page, "sy-ask-note").is_some()
+    });
+    page._core.data().answer_failure = None;
+    page.click("sy-ask-answer-0");
+    follow(&page, "the last question", || says(&page, "3 of 3"));
+    assert!(mapped(&page, "sy-ask-note").is_none(), "no old sentence");
+
+    // After the last one it closes, and a later question does not open it.
+    pump_for(&page, Duration::from_millis(600));
+    page.click("sy-ask-answer-0");
+    follow(&page, "the dropdown to close", || {
+        mapped(&page, "sy-ask-card").is_none()
+    });
+    assert!(page.focus_is_in(&terminal));
+    ask_again(&page, permission("later", 1));
+    follow(&page, "the later question", || mapped(&page, "sy-ask-bar").is_some());
+    assert!(mapped(&page, "sy-ask-card").is_none());
+
+    // A question that goes without an answer from here closes it, next one waiting or not.
+    open(&page);
+    ask_again(&page, permission("another", 1));
+    follow(&page, "the dropdown to close", || {
+        mapped(&page, "sy-ask-card").is_none()
+    });
+    page.close();
+}
+
+fn enabled_question(id: &str) -> Question {
+    let mut data = app_core::testing::sample_data();
+    enable_questions(&mut data);
+    let session = data.sessions.into_iter().find(|s| s.id == id).unwrap();
+    session.question.unwrap()
+}
+
+fn ask_again(page: &Page, question: Question) {
+    let mut data = page._core.data();
+    let s = data.sessions.iter_mut().find(|s| s.id == page.id).unwrap();
+    s.state = switchyard_proto::SessionState::WaitingOnMe;
+    s.waiting_reason = Some(switchyard_proto::WaitingReason::Terminal);
+    s.question = Some(question);
+    let event = switchyard_proto::Event::SessionChanged(s.clone());
+    drop(data);
+    page._core.push_event(&event);
+}
+
+/// A key going down on `widget`; true when it was swallowed there.
+fn key_down(widget: &impl IsA<gtk::Widget>, key: gdk::Key) -> bool {
+    key_events(widget, |keys| {
+        keys.emit_by_name::<bool>(
+            "key-pressed",
+            &[
+                &glib::translate::IntoGlib::into_glib(key),
+                &0u32,
+                &gdk::ModifierType::empty(),
+            ],
+        )
+    })
+}
+
+fn key_up(widget: &impl IsA<gtk::Widget>, key: gdk::Key) {
+    key_events(widget, |keys| {
+        keys.emit_by_name::<()>(
+            "key-released",
+            &[
+                &glib::translate::IntoGlib::into_glib(key),
+                &0u32,
+                &gdk::ModifierType::empty(),
+            ],
+        );
+        false
+    });
+}
+
+fn key_events(
+    widget: &impl IsA<gtk::Widget>,
+    mut send: impl FnMut(&gtk::EventControllerKey) -> bool,
+) -> bool {
+    let controllers = widget.observe_controllers();
+    let mut stopped = false;
+    for keys in (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+    {
+        stopped |= send(&keys);
+    }
+    stopped
+}

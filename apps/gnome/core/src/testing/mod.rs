@@ -3,6 +3,7 @@
 
 mod fake_core;
 mod insight_sample;
+mod questions_sample;
 mod sample;
 mod workers_sample;
 
@@ -16,3 +17,4 @@ pub use insight_sample::{
 };
 pub use sample::{sample_data, sample_suggestion};
 pub use workers_sample::{sample_worker_detail, sample_workers};
+pub use questions_sample::enable_questions;

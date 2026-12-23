@@ -343,6 +343,8 @@ fn closing_the_app_only_reads_and_never_ends_an_agent() {
         called.iter().all(|m| m.ends_with(".list")
             || m.ends_with(".get")
             || m == "system.ping"
+            // Asked without parameters, which changes nothing.
+            || m == "sessions.answer"
             || m == "events.subscribe"
             || m == "terminals.register"
             || m == "usage.summary"
@@ -727,4 +729,17 @@ fn a_saved_credential_sends_its_value_once_and_never_keeps_it() {
     .unwrap();
     let sent = r.core.last_params("credentials.save").unwrap();
     assert!(sent.get("secret").is_none());
+}
+
+#[test]
+fn a_core_that_takes_answers_is_told_from_one_that_does_not() {
+    let r = rig(sample_data());
+    start_and_load(&r);
+    wait_for_state(&r.controller, "the answer support", |s| s.answers_supported);
+    let mut old = sample_data();
+    old.answers_supported = false;
+    let r = rig(old);
+    start_and_load(&r);
+    // Asked with the lists, so it has had its answer by now.
+    assert!(!r.controller.snapshot().answers_supported);
 }
