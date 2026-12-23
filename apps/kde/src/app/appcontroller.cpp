@@ -101,6 +101,9 @@ AppController::AppController(QObject *parent)
         if (const auto s = m_agents.find(id); s && m_fromNotice.remove(id)) Q_EMIT notify(QStringLiteral("waiting_on_you"), s->name, sentence, id);
     });
     connect(this, &AppController::countsChanged, &m_startPlan, &StartPlan::refresh);
+    connect(this, &AppController::configChanged, &m_startPlan, &StartPlan::refresh);
+    connect(this, &AppController::settingsChanged, &m_startPlan, &StartPlan::refresh);
+    connect(&m_templates, &TemplatesController::changed, &m_startPlan, &StartPlan::refresh);
     m_agentsFiltered.setSearchRoles({"name", "branch", "host"});
     m_inboxFiltered.setSourceModel(&m_inbox);
     m_inboxFiltered.setSearchRoles({"title", "externalId", "status"});

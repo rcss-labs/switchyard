@@ -23,17 +23,16 @@ SyDialog {
     /// The chosen template, empty for none; what the owner typed into its blanks.
     property string templateKey: ""
     property var blankValues: ({})
-    readonly property var template: templateKey === "" || app.templates.revision < 0 ? ({}) : app.templates.get(templateKey)
+    readonly property var template: templateKey === "" || app.templates.revision < 0 ? ({}) : app.templates.stored(templateKey)
     readonly property var use: templateKey === "" ? ({}) : app.templates.use(template, sourced ? sourceItem : {}, blankValues)
 
     /// A template's computer stays a choice when it is gone: the start then fails, and never runs here instead.
     readonly property var hostChoices: app.hostNames.concat(template.host && app.hostNames.indexOf(template.host) < 0 ? [template.host] : [])
     /// Fills the form from a template; "" empties it again.
     function useTemplate(key) {
-        templateKey = key
-        blankValues = ({})
+        templateKey = key // what was typed into blanks stays: a field of the same name keeps showing it
         app.suggest.ownerChose()
-        const t = key === "" ? {} : app.templates.get(key)
+        const t = key === "" ? {} : app.templates.stored(key)
         name.text = sourced ? sourceItem.title : (t.name || "")
         workspace.current = sourced ? "worktree" : (t.workspace || "worktree")
         branch.text = ""
@@ -43,6 +42,7 @@ SyDialog {
             const index = repo.find(t.repo_path)
             if (index >= 0) repo.currentIndex = index
             else repo.editText = t.repo_path
+            repo.kept = repo.editText
         }
         applyRepoDefaults()
         if (t.base_branch) base.text = t.base_branch
@@ -112,12 +112,13 @@ SyDialog {
         const index = repo.find(path)
         if (index >= 0) repo.currentIndex = index
         else repo.editText = path
+        repo.kept = repo.editText
         base.text = ""
         applyRepoDefaults()
     }
     Connections { target: app.suggest; function onRepositorySuggested(path) { sheet.fillRepository(path) } }
     Connections { target: prompt.area; function onTextChanged() { if (sheet.visible && !sheet.sourced && sheet.templateKey === "") app.suggest.textEdited(prompt.text, sheet.agentName) } }
-    Connections { target: repo.contentItem; function onTextEdited() { app.suggest.ownerChose() } }
+    Connections { target: repo.contentItem; function onTextEdited() { repo.kept = repo.editText; app.suggest.ownerChose() } }
     onClosed: app.suggest.reset()
     onOpened: if (!sourced && templateKey === "" && prompt.text !== "") app.suggest.textEdited(prompt.text, sheet.agentName)
     // Before the sheet slides in: what is put into it from then on (the task of the jump field, typing) stays.
@@ -133,6 +134,7 @@ SyDialog {
         workspace.current = "worktree"
         repo.currentIndex = app.repos.length > 0 ? 0 : -1
         if (app.repos.length === 0) repo.editText = ""
+        repo.kept = repo.editText
         agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(app.settings.default_agent || "claude"))
         hostBox.currentIndex = 0
         app.suggest.setHost("local")
@@ -171,6 +173,7 @@ SyDialog {
                         Layout.fillWidth: true
                         placeholderText: app.plainText("{" + blank.modelData + "}")
                         Accessible.name: blank.modelData
+                        Component.onCompleted: text = sheet.blankValues[blank.modelData] || ""
                         onTextChanged: {
                             const next = Object.assign({}, sheet.blankValues)
                             next[blank.modelData] = text
@@ -251,7 +254,13 @@ SyDialog {
                 editable: true
                 implicitWidth: Kirigami.Units.gridUnit * 20 // a long path fills the field, it does not widen the sheet
                 model: app.repos.map(r => r.path)
-                onActivated: { app.suggest.ownerChose(); base.text = ""; sheet.applyRepoDefaults() }
+                /// The repository meant; a change of the list must not put another one in its place.
+                property string kept: ""
+                onModelChanged: {
+                    if (kept === "") { kept = editText; sheet.applyRepoDefaults() }
+                    else if (editText !== kept) editText = kept
+                }
+                onActivated: { kept = currentText; app.suggest.ownerChose(); base.text = ""; sheet.applyRepoDefaults() }
                 onAccepted: sheet.applyRepoDefaults()
             }
             // What the suggestion says about the field above: quiet lines, never an error.

@@ -237,6 +237,12 @@ QVariantMap TemplatesController::get(const QString &key) const
     return at < 0 ? QVariantMap() : m_list[at].toVariantMap();
 }
 
+QVariantMap TemplatesController::stored(const QString &key) const
+{
+    const int at = indexOf(key);
+    return at < 0 ? QVariantMap() : m_list[at].toVariantMap();
+}
+
 void TemplatesController::edit(const QString &key, const QString &field, const QVariant &value)
 {
     const int at = indexOf(key);
@@ -467,7 +473,7 @@ void TemplatesController::fromSession(const QString &sessionId)
     });
 }
 
-QVariantMap TemplatesController::use(const QVariantMap &values, const QVariantMap &item, const QVariantMap &typed) const
+QVariantMap TemplatesController::use(const QVariantMap &values, const QVariantMap &item, const QVariantMap &typed, bool html) const
 {
     const QString prompt = values.value("first_prompt").toString(), pattern = values.value("branch_pattern").toString();
     QVariantMap filled = itemValues(item);
@@ -484,7 +490,7 @@ QVariantMap TemplatesController::use(const QVariantMap &values, const QVariantMa
             {"message", fillBlanks(prompt, filled)},
             {"branch", pattern.isEmpty() ? QString() : branchFrom(pattern, filled)},
             {"complete", complete},
-            {"html", htmlOf(blankParts(prompt, filled))}};
+            {"html", html ? htmlOf(blankParts(prompt, filled)) : QString()}};
 }
 
 QVariantMap TemplatesController::preview(const QString &text) const
