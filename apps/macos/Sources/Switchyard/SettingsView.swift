@@ -489,13 +489,13 @@ struct HostsView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Hosts run agents. Local is always available; remote hosts run Switchyard Runner over SSH.").font(.callout).foregroundStyle(.secondary)
+                Text("Agents run on this Mac and on the hosts you add, which run Switchyard Runner over SSH.").font(.callout).foregroundStyle(.secondary)
                 Spacer()
                 Button("Add host…") { showAdd = true }.disabled(store.connection != .connected)
             }.padding(12)
             Divider()
             if store.hosts.isEmpty {
-                EmptyState(title: "No hosts", symbol: "server.rack", message: "Core did not report any hosts.")
+                EmptyState(title: "No other hosts", symbol: "server.rack", message: "Agents run on this Mac. Add a host to run them on another computer too.")
             } else {
                 List(store.hosts) { host in
                     HStack {
