@@ -217,6 +217,21 @@ import FakeCoreKit
         }
     }
 
+    @Test func aFailureReadInTheDropdownDoesNotFollowToTheNextQuestion() async throws {
+        try await setup { t in
+            t.core.ask("s1", permission)
+            #expect(await t.shows("s1", "p1"))
+            open(t, "s1")
+            t.core.answerFailure = RPCFailure(-32603, "Core is not connected")
+            await t.store.answer(.yes(auto: false), session: "s1")
+            #expect(t.store.questionOpen, "it is shown where the click was")
+            // The question goes, as when Core starts again.
+            t.core.ask("s1", message)
+            #expect(await t.shows("s1", "m1"))
+            #expect(t.store.questions.phase("s1", "m1") == .ready)
+        }
+    }
+
     @Test func theNextQuestionFollowsAndTheDropdownCloses() async throws {
         try await setup { t in
             var first = permission, second = permission
