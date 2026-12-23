@@ -175,7 +175,7 @@ What cannot be told: Claude Code sends its `Notification` a few seconds after th
 
 ## Questions
 
-`Session.question`: `{id, kind, title, text, detail?, yes_no, questions?: [{question, header, multi, options: [{label, description}]}], from?, position, count, asked_at}`. Every text is plain text without control characters but tab and newline, at most 16 KB, marked with "…" when cut. `id` is new for every question; `from` is the kind of subagent that asks.
+`Session.question`: `{id, kind, title, text, detail?, yes_no, questions?: [{question, header, multi, options: [{label, description}]}], from?, dialog?, position, count, asked_at}`. Every text is plain text without control characters but tab and newline, at most 16 KB, marked with "…" when cut. `id` is new for every question; `from` is the kind of subagent that asks. `dialog` (Codex only): answer it only once this text is in the last lines of the terminal's screen; a key typed before that is lost.
 
 | `kind` | When | `title`, `text`, `detail`, `yes_no` |
 |---|---|---|

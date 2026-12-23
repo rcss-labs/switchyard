@@ -307,6 +307,9 @@ async fn a_late_answer_is_refused_and_never_applies_to_the_next_question() {
     let id = agent(&mut rig, "claude").await;
     let first = ask(&mut rig, &id, bash("one")).await;
     let hook = Hook::wait(&rig, &id, &first).await;
+    // Claude shows its dialog while the hook waits, and takes the answer from the hook.
+    let shown = rig.session(&id).await["question"].clone();
+    assert!(shown.get("dialog").is_none(), "{shown}");
     // The owner said yes in the terminal: the command ran.
     rig.event(&id, "PostToolUse", bash("one")).await;
     assert_eq!(hook.told().await, json!({"gone": true}));
@@ -374,6 +377,8 @@ async fn a_yes_in_the_terminal_of_codex_ends_its_question() {
     rig.event(&id, "PermissionRequest", asks).await;
     let s = rig.session(&id).await;
     assert_eq!(s["question"]["text"], "Do you approve make?");
+    // Codex shows its dialog only after every hook has ended, so the app looks for it first.
+    assert_eq!(s["question"]["dialog"], "esc to cancel");
     rig.event(&id, "PostToolUse", bash("make")).await;
     let s = rig.session(&id).await;
     assert!(runs_again(&s), "{s}");

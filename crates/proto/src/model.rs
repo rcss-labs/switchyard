@@ -327,6 +327,9 @@ pub struct Question {
     /// The kind of subagent that asks.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<String>,
+    /// What the terminal shows once it takes the answer, when it does not at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dialog: Option<String>,
     pub position: u32,
     pub count: u32,
     pub asked_at: DateTime<Utc>,
