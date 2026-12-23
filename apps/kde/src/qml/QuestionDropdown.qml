@@ -172,7 +172,7 @@ FocusScope {
                             enabled: !!drop.controls.choicesEnabled
                             activeFocusOnTab: true
                             padding: Kirigami.Units.smallSpacing * 1.5
-                            text: modelData.label
+                            // Not `text`, where "&" would make an Alt shortcut of the agent's words.
                             Accessible.name: modelData.label + (modelData.description ? ". " + modelData.description : "")
                             Accessible.checkable: !drop.controls.sendsOnPick
                             Accessible.checked: chosen

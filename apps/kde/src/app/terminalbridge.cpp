@@ -1,5 +1,6 @@
 #include "terminalbridge.h"
 
+#include <QApplication>
 #include <QFontMetrics>
 #include <QToolTip>
 
@@ -15,7 +16,16 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     sy::QuestionsController *question = controller->question();
     question->setTerminals(host);
     connect(question, &sy::QuestionsController::openChanged, this, [this, question] {
-        if (!question->open() && m_controller->panel().isEmpty()) focusTerminal();
+        // Gone by itself while the owner was typing in it: the rest of the sentence must not reach the terminal.
+        if (!question->open() && !question->closedByOwner() && !m_host->isAncestorOf(QApplication::focusWidget())) m_holding = true;
+        else {
+            m_holding = false;
+            if (!question->open() && m_controller->panel().isEmpty()) focusTerminal();
+        }
+    });
+    // Until the owner goes there themselves.
+    connect(qApp, &QApplication::focusChanged, this, [this](QWidget *, QWidget *now) {
+        if (now && m_host->isAncestorOf(now)) m_holding = false;
     });
     connect(host, &TerminalHost::ownerAnswerKey, question, &sy::QuestionsController::ownerAnsweredInTerminal);
     connect(controller, &AppController::agentRemoved, this, [this](const QString &id) {
@@ -96,7 +106,7 @@ void TerminalBridge::sync()
     // Core asks for terminals (`terminal_wanted`); a run in another window is not taken without being asked. So a
     // terminal is not started just because the agent is on screen.
     // While a panel is open the keyboard may be in it, and is not taken back just because something moved.
-    if (show && m_host->hasTerminal(id) && ((m_controller->panel().isEmpty() && !m_controller->question()->open()) || m_host->currentAgent() != id)) m_host->showTerminal(id);
+    if (show && m_host->hasTerminal(id) && ((m_controller->panel().isEmpty() && !m_controller->question()->open() && !m_holding) || m_host->currentAgent() != id)) m_host->showTerminal(id);
     // A program that ended leaves its last screen in view; with no picture of it there is nothing to show.
     m_host->setVisible(show && m_host->hasTerminal(id) && (!m_exited.contains(id) || m_host->hasLastScreen(id)));
     // Told only when what the page shows changes: a new size of the slot must not set the page's own bindings off again.

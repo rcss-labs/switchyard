@@ -50,6 +50,12 @@ AppController::AppController(QObject *parent)
     connect(&m_agents, &QAbstractItemModel::dataChanged, this, sessionsChanged);
     connect(&m_agents, &QAbstractItemModel::rowsInserted, this, sessionsChanged);
     connect(&m_agents, &QAbstractItemModel::modelReset, this, sessionsChanged);
+    // The list was read anew, after a reconnect: what was kept for agents that are gone goes.
+    connect(&m_agents, &QAbstractItemModel::modelReset, this, [this] {
+        QSet<QString> ids;
+        for (const Session &session : m_agents.all()) ids.insert(session.id);
+        m_questions.keepOnly(ids);
+    });
     connect(this, &AppController::selectedAgentChanged, this, [this] { m_questions.setAgent(m_selected); });
     connect(this, &AppController::settingsChanged, this, [this] { m_connectorCards.setSettings(m_settings.toJson()); });
     connect(&m_connectorCards, &ConnectorsController::settingsStale, this, [this] { loadSettings(); });
@@ -180,8 +186,7 @@ void AppController::refreshAll()
 void AppController::loadSettings()
 {
     load(method::SettingsGet, "settings", {}, [this](const QJsonValue &v) {
-        m_settings = Settings::fromJson(v.toObject());
-        Q_EMIT settingsChanged();
+        applySettings(v.toObject());
     });
 }
 
@@ -193,6 +198,14 @@ void AppController::showConnector(const QString &service)
         selectAgent({});
         setSection(QStringLiteral("settings"));
     });
+}
+
+/// Told only when something differs, so that a reload does not disturb an open page.
+void AppController::applySettings(const QJsonObject &stored)
+{
+    if (stored == m_settings.received) return;
+    m_settings = Settings::fromJson(stored);
+    Q_EMIT settingsChanged();
 }
 
 void AppController::saveSettings(const QVariantMap &patch, const QJSValue &callback)
@@ -209,8 +222,7 @@ void AppController::saveSettings(const QVariantMap &patch, const QJSValue &callb
         // The whole object with the changes on top: an older Core may store what it is sent as all of the settings.
         const QJsonObject merged = sy::connectors::rebased(wanted, base, fresh);
         if (merged == fresh) {
-            m_settings = Settings::fromJson(fresh);
-            Q_EMIT settingsChanged();
+            applySettings(fresh);
             report(true, {});
             return;
         }
@@ -427,8 +439,7 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
     } else if (method == QLatin1String(method::InboxRefresh) || method == QLatin1String(method::InboxDismissMany)) {
         refreshInbox();
     } else if (method == QLatin1String(method::SettingsSave)) {
-        m_settings = Settings::fromJson(result.toObject());
-        Q_EMIT settingsChanged();
+        applySettings(result.toObject());
         if (m_programsState != QLatin1String("idle") && m_programsState != QLatin1String("unsupported")) refreshPrograms();
     } else if (method == QLatin1String(method::CredentialsSave) || method == QLatin1String(method::CredentialsDelete)) {
         load(method::CredentialsList, "credentials", {}, [this](const QJsonValue &v) {

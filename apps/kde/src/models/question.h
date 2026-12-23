@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QMap>
 #include <QStringList>
+#include <functional>
 #include <optional>
 
 #include "client/wire.h"
@@ -99,5 +100,7 @@ bool showsDialog(const QStringList &screen, const QString &text, const QString &
 /// The row of a terminal where `needle` begins, the last time it shows. A CLI wraps and indents what it prints and
 /// draws Markdown its own way, so only letters and digits are compared.
 std::optional<int> findRow(const QString &needle, const QStringList &rows);
+/// The same over `count` rows that are costly to read: blocks from the bottom, until one of them has it.
+std::optional<int> findRowFromBottom(const QString &needle, int count, const std::function<QStringList(int first, int end)> &read, int block = 2000);
 
 } // namespace sy

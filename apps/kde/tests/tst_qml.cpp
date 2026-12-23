@@ -3349,6 +3349,128 @@ private slots:
         QCOMPARE(bar->value(), bar->maximum());
     }
 
+    /// A sentence the owner is typing to a question must not end up in the terminal, where its Return could accept
+    /// the next dialog.
+    void theKeyboardStaysAwayFromTheTerminalWhenTheDropdownClosesByItself()
+    {
+        Harness s;
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty raw -echo; exec cat >%1").arg(typed));
+        QWidget *terminal = s.window->terminalHost()->display("s3");
+        auto type = [](const QByteArray &text) { for (const char c : text) QTest::keyClick(QApplication::focusWidget(), c); };
+        auto returns = [] {
+            QTest::keyClick(QApplication::focusWidget(), Qt::Key_Return);
+            QKeyEvent held(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier, "\r", true);
+            QApplication::sendEvent(QApplication::focusWidget(), &held);
+        };
+        // The question ends elsewhere.
+        s.daemon.ask("s3", commandQuestion());
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        type("no, do");
+        s.daemon.setState("s3", SessionState::Running);
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        s.settle(300);
+        type(" this instead");
+        returns();
+        s.settle(300);
+        QVERIFY(QApplication::focusWidget() != terminal);
+        QCOMPARE(fileContent(typed), QByteArray());
+        QVERIFY(s.daemon.answers.isEmpty());
+        // Another question takes its place: typing neither opens nor answers it.
+        s.daemon.ask("s3", commandQuestion("p2"));
+        QTRY_VERIFY(shown(s, "askBar"));
+        click(s, "askBar");
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        type("wait");
+        s.daemon.ask("s3", commandQuestion("p3", "rm -r build"));
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        s.settle(300);
+        type(" a moment");
+        returns();
+        s.settle(300);
+        QVERIFY(!shown(s, "questionDropdown"));
+        QCOMPARE(fileContent(typed), QByteArray());
+        QVERIFY(s.daemon.answers.isEmpty());
+        // Closed by the owner, the terminal has the keyboard again: by a click on the bar, by Escape, and after the
+        // last answer.
+        click(s, "askBar");
+        click(s, "askBar");
+        QTRY_COMPARE(QApplication::focusWidget(), terminal);
+        click(s, "askBar");
+        QTRY_VERIFY(s.itemNamed("answerField")->hasActiveFocus());
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Escape);
+        QTRY_COMPARE(QApplication::focusWidget(), terminal);
+        click(s, "askBar");
+        click(s, "answer_0");
+        QTRY_VERIFY(!shown(s, "questionDropdown"));
+        QTRY_COMPARE(QApplication::focusWidget(), terminal);
+    }
+
+    void whatAnAgentWroteIsNoKeyboardShortcut()
+    {
+        Harness s;
+        openTerminalRunning(s, "exec sleep 100000");
+        Question q;
+        q.id = "c"; q.kind = "choice"; q.title = "Which &xfiles?"; q.text = "Which?";
+        q.questions = {{"Which?", "", false, {{"Q&A", ""}, {"Docs", ""}}}};
+        s.daemon.ask("s3", q);
+        QTRY_VERIFY(shown(s, "askBar"));
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+        s.window->quickWidget()->setFocus();
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_X, Qt::AltModifier);
+        s.settle(300);
+        QVERIFY(!shown(s, "questionDropdown"));
+        click(s, "askBar");
+        QTRY_VERIFY(shown(s, "option_0_0"));
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_A, Qt::AltModifier);
+        s.settle(300);
+        QVERIFY(s.daemon.answers.isEmpty());
+        QCOMPARE(::textOf(s, "askTitle"), QString("Which &xfiles?"));
+    }
+
+    void whatAnAgentWroteIsNotMarkupInANotification()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        emit s.controller.notify("waiting_on_you", "a <b>name</b>", "<a href=\"http://x\">click</a> & more", "s1", {});
+        QVERIFY(s.window->lastNotification());
+        QCOMPARE(s.window->lastNotification()->title(), QString("a &lt;b&gt;name&lt;/b&gt;"));
+        QCOMPARE(s.window->lastNotification()->text(), QString("&lt;a href=&quot;http://x&quot;&gt;click&lt;/a&gt; &amp; more"));
+    }
+
+    /// A connect or a disconnect reloads the settings; a page with unsaved edits keeps them.
+    void unsavedSettingsSurviveAReload()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(s.itemNamed("settingPoll"));
+        QSignalSpy changed(&s.controller, &AppController::settingsChanged);
+        // Nothing differs: nothing is said.
+        int asked = s.server.countOf("settings.get");
+        s.daemon.setConnector("jira", "connected");
+        QTRY_VERIFY(s.server.countOf("settings.get") > asked);
+        s.settle(200);
+        QCOMPARE(changed.size(), 0);
+        s.itemNamed("settingPoll")->setProperty("value", 600);
+        s.itemNamed("scratchFolders")->setProperty("text", "~/mine");
+        s.openSettings("finish");
+        const bool pr = s.itemNamed("finishPr")->property("checked").toBool();
+        s.itemNamed("finishPr")->setProperty("checked", !pr);
+        s.openSettings("obsidian");
+        s.itemNamed("obsidianDir")->setProperty("text", "/notes/mine");
+        s.daemon.settings.graduateRoot = "~/elsewhere";
+        s.daemon.setConnector("jira", "not_set");
+        QTRY_COMPARE(changed.size(), 1);
+        QCOMPARE(::textOf(s, "obsidianDir"), QString("/notes/mine"));
+        QCOMPARE(s.itemNamed("finishPr")->property("checked").toBool(), !pr);
+        QCOMPARE(s.itemNamed("settingPoll")->property("value").toInt(), 600);
+        QCOMPARE(::textOf(s, "scratchFolders"), QString("~/mine"));
+    }
+
     void anOlderCoreShowsTheBarWhichDoesNotOpen()
     {
         Harness s;

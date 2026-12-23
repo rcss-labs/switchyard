@@ -902,6 +902,89 @@ private slots:
         }
     }
 
+    /// The dropdown the owner closed stays closed: the bar says that something was not sent.
+    void aFailureDoesNotOpenTheDropdownAgain()
+    {
+        Setup t;
+        t.core.ask("s1", message());
+        t.open("s1");
+        t.c.setText("apply it");
+        t.core.silent = true;
+        t.c.send();
+        t.c.close();
+        t.core.silent = false;
+        RpcResult refused;
+        refused.errorCode = error_code::Internal;
+        refused.errorMessage = "boom";
+        t.core.held.takeFirst()(refused);
+        QVERIFY(!t.c.open());
+        QCOMPARE(t.c.bar().value("title").toString(), QString("The answer was not sent"));
+        t.c.toggle();
+        QCOMPARE(t.c.controls().value("note").toString(), QString("The answer was not sent: boom"));
+        QCOMPARE(t.c.draftText(), QString("apply it"));
+        t.c.close();
+        QCOMPARE(t.c.bar().value("title").toString(), QString("Should I apply it?"));
+    }
+
+    void aFailedReportOfAKeyInTheTerminalIsTriedAgain()
+    {
+        Setup t;
+        t.core.ask("s1", permission("p1"));
+        t.core.failure = {error_code::Internal, "boom"};
+        t.c.ownerAnsweredInTerminal("s1");
+        t.c.ownerAnsweredInTerminal("s1");
+        QCOMPARE(t.core.answers.size(), 1);
+    }
+
+    void whatBelongsToASessionThatIsGoneIsForgotten()
+    {
+        Setup t;
+        for (const QString id : {"s1", "s2"}) {
+            t.core.ask(id, message());
+            t.open(id);
+            t.c.setText("half");
+        }
+        t.c.keepOnly({"s2"}); // the list after a reconnect
+        QVERIFY(t.c.draft("s1", "m1").isEmpty());
+        QVERIFY(!t.c.draft("s2", "m1").isEmpty());
+    }
+
+    void theWaitForThePromptIsOnTheSameClock()
+    {
+        Setup t;
+        qint64 now = 1000;
+        t.c.setClock([&] { return now; });
+        t.c.setPromptLimit(60000);
+        t.core.holdsPrompt = true;
+        t.core.ask("s1", permission("p1"), {permission("p2")});
+        t.open("s1");
+        t.c.setText("use find");
+        t.c.send();
+        QTest::qWait(150);
+        QVERIFY(t.c.busy("s1"));
+        now += 61000;
+        QTRY_VERIFY_WITH_TIMEOUT(!t.c.busy("s1"), 2000);
+    }
+
+    void theAskedPlaceIsReadFromTheBottom()
+    {
+        QStringList rows;
+        for (int i = 0; i < 10000; ++i) rows << QString("line %1 of the output").arg(i);
+        rows[9700] = "Should I apply it to the dev account?";
+        rows[30] = "Which region should it be in?";
+        rows[7999] = "Is the name of the";
+        rows[8000] = "cluster right?";
+        QList<QPair<int, int>> read;
+        auto range = [&](int first, int end) { read << qMakePair(first, end); return rows.mid(first, end - first); };
+        QCOMPARE(findRowFromBottom("Should I apply it to the dev account?", int(rows.size()), range, 1000), std::optional<int>(9700));
+        QCOMPARE(read.size(), 1);
+        QCOMPARE(read[0], qMakePair(9000, 10000));
+        QCOMPARE(findRowFromBottom("Is the name of the cluster right?", int(rows.size()), range, 1000), std::optional<int>(7999));
+        QCOMPARE(findRowFromBottom("Which region should it be in?", int(rows.size()), range, 1000), std::optional<int>(30));
+        QCOMPARE(findRowFromBottom("nothing that was ever printed here", int(rows.size()), range, 1000), std::optional<int>());
+        QCOMPARE(findRowFromBottom("abc", int(rows.size()), range, 1000), std::optional<int>());
+    }
+
     void theDraftsOfAnEndedSessionAreDropped()
     {
         Setup t;

@@ -281,4 +281,15 @@ std::optional<int> findRow(const QString &needle, const QStringList &rows)
     return std::nullopt;
 }
 
+std::optional<int> findRowFromBottom(const QString &needle, int count, const std::function<QStringList(int first, int end)> &read, int block)
+{
+    if (lettersAndDigits(needle).size() < 4) return std::nullopt;
+    constexpr int overlap = 50; // what begins in one block may end in the next
+    for (int end = count; end > 0; end -= block) {
+        const int first = std::max(0, end - block);
+        if (const auto row = findRow(needle, read(first, std::min(count, end + overlap)))) return first + *row;
+    }
+    return std::nullopt;
+}
+
 } // namespace sy
