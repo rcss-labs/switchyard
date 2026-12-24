@@ -3,6 +3,7 @@
 mod agent;
 mod answering;
 mod attach_ui;
+mod collision_views;
 mod connectors;
 #[cfg(test)]
 mod connectors_tests;
@@ -30,6 +31,8 @@ mod jump_tests;
 #[cfg(test)]
 mod later_tests;
 mod leaving;
+mod limit_typing;
+mod limits_view;
 mod machine;
 mod markdown_view;
 mod multi_select;
@@ -67,6 +70,7 @@ mod start_tests;
 mod steps_view;
 mod suggest_ui;
 mod teach_dialog;
+mod tell_field;
 mod template_editor;
 mod template_use;
 mod templates_page;
@@ -80,6 +84,9 @@ mod tray;
 mod updates;
 mod usage;
 mod util;
+mod watch;
+#[cfg(test)]
+mod watch_tests;
 mod window;
 mod workers_canvas;
 mod workers_panel;

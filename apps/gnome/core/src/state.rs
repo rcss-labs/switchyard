@@ -218,6 +218,13 @@ pub struct AppState {
     /// before one is dropped.
     pub(crate) pull_versions: BTreeMap<String, u64>,
     pub(crate) search_version: u64,
+    /// `collisions.list` and `collisions.notes`, and the number of the call they answer.
+    pub collisions: Vec<Collision>,
+    pub collision_notes: Vec<String>,
+    pub(crate) collisions_at: u64,
+    /// `limits.get`, or what `limits_changed` said since.
+    pub limits: Option<Limits>,
+    pub(crate) limits_version: u64,
     /// How the search index is doing, once Core has said.
     pub search_status: Option<SearchStatus>,
 }
@@ -288,6 +295,11 @@ impl Default for AppState {
             pulls: BTreeMap::new(),
             pull_versions: BTreeMap::new(),
             search_version: 0,
+            collisions: vec![],
+            collision_notes: vec![],
+            collisions_at: 0,
+            limits: None,
+            limits_version: 0,
             search_status: None,
         }
     }
@@ -582,14 +594,17 @@ impl AppState {
             Event::InboxChanged { .. }
             | Event::ExtensionsChanged {}
             | Event::TemplatesChanged {} => None,
-            // 0.1.12 and 0.1.13: their GNOME sides are joined later.
-            Event::CollisionsChanged {} | Event::LimitsChanged(_) | Event::TerminalType { .. } => {
-                None
-            }
-            // Taken by `copies::State`, not yet here.
+            // The controller hands it to `copies::Disk`.
             Event::CopiesChanged(_) => None,
             // The controller lists them again.
-            Event::ProjectsChanged {} => None,
+            Event::ProjectsChanged {} | Event::CollisionsChanged {} => None,
+            // The controller hands this to the window, which owns the terminals.
+            Event::TerminalType { .. } => None,
+            Event::LimitsChanged(limits) => {
+                self.limits = Some(limits);
+                self.limits_version += 1;
+                None
+            }
             Event::TicketCheckChanged(check) => {
                 *self.check_events.entry(check.item_id.clone()).or_default() += 1;
                 self.ticket_checks.insert(check.item_id.clone(), *check);

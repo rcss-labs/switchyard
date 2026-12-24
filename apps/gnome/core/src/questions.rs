@@ -443,7 +443,7 @@ pub enum Act {
 const PROMPT_LIMIT: Duration = Duration::from_secs(5);
 /// Enter follows pasted text after this: a CLI may take an Enter that comes at once for a part of the
 /// paste.
-const ENTER_DELAY: Duration = Duration::from_millis(120);
+pub const ENTER_DELAY: Duration = Duration::from_millis(120);
 
 /// Carries out Core's steps, one act at a time.
 #[derive(Debug)]

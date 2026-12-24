@@ -13,11 +13,13 @@ use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::AttachCommand;
 use app_core::inputline::InputLine;
+use app_core::limits::PromptInput;
 use app_core::questions::dialog_open;
 use app_core::terminalhost::{
     run_argv, terminal_view, wording, Local, PageAction, TerminalHost, TerminalView, WantedAction,
     WAITING_LONG,
 };
+use chrono::Utc;
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -63,6 +65,10 @@ pub struct Terminals {
     /// typing right now: that is not the owner's.
     inputs: RefCell<HashMap<String, InputLine>>,
     app_types: Cell<bool>,
+    /// What is known of each prompt line, for the line after a limit reset.
+    prompts: RefCell<HashMap<String, PromptInput>>,
+    /// The agents that such a line is on its way to.
+    typing_after_limit: RefCell<HashSet<String>>,
     /// Told when an agent can be typed into, or no longer; and which can.
     on_typable_changed: RefCell<Option<Rc<dyn Fn()>>>,
     typable_now: RefCell<HashSet<String>>,
@@ -275,6 +281,8 @@ impl Terminals {
             on_owner_key: RefCell::new(None),
             inputs: RefCell::default(),
             app_types: Cell::new(false),
+            prompts: RefCell::default(),
+            typing_after_limit: RefCell::default(),
             on_typable_changed: RefCell::new(None),
             typable_now: RefCell::default(),
             pages: RefCell::new(HashMap::new()),
@@ -524,11 +532,40 @@ impl Terminals {
     /// pressed at a dialog is not part of it.
     fn follow_input(self: &Rc<Self>, id: &str, terminal: &vte::Terminal) {
         self.inputs.borrow_mut().remove(id);
+        self.prompts
+            .borrow_mut()
+            .insert(id.to_string(), PromptInput::new(Utc::now()));
+        // Every key of the owner counts, also one that sends nothing. Return counts by what it
+        // sends.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let (weak, key_id) = (Rc::downgrade(self), id.to_string());
+        keys.connect_key_pressed(move |controller, key, _, _| {
+            let modifier = controller
+                .current_event()
+                .and_then(|e| e.downcast::<gdk::KeyEvent>().ok())
+                .is_some_and(|e| e.is_modifier());
+            let enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter);
+            if let Some(this) = weak.upgrade().filter(|_| !modifier && !enter) {
+                if let Some(prompt) = this.prompts.borrow_mut().get_mut(&key_id) {
+                    prompt.key(Utc::now());
+                }
+            }
+            glib::Propagation::Proceed
+        });
+        terminal.add_controller(keys);
         let (weak, id) = (Rc::downgrade(self), id.to_string());
         terminal.connect_commit(move |_, text, _| {
             let Some(this) = weak.upgrade() else { return };
             let session = this.ctx.controller.agent(&id);
-            if this.app_types.get() || session.is_some_and(|s| dialog_open(&s)) {
+            if this.app_types.get() {
+                return;
+            }
+            if let Some(prompt) = this.prompts.borrow_mut().get_mut(&id) {
+                let asked = session.as_ref().is_some_and(crate::limit_typing::asks);
+                prompt.commit(Utc::now(), text, asked);
+            }
+            if session.is_some_and(|s| dialog_open(&s)) {
                 return;
             }
             this.inputs
@@ -544,6 +581,40 @@ impl Terminals {
         self.app_types.set(true);
         type_it();
         self.app_types.set(false);
+    }
+
+    pub fn prompt(&self, id: &str) -> Option<PromptInput> {
+        self.prompts.borrow().get(id).cloned()
+    }
+
+    /// The owner gave the agent's terminal something that reaches its line later: files that
+    /// Core copies first. From now on the line counts as holding it.
+    pub fn owner_gave(&self, id: &str) {
+        if let Some(prompt) = self.prompts.borrow_mut().get_mut(id) {
+            prompt.key(Utc::now());
+        }
+    }
+
+    /// The app pasted into the prompt line of this agent, and `app_returned`: it sent it.
+    pub fn app_pasted(&self, id: &str) {
+        if let Some(prompt) = self.prompts.borrow_mut().get_mut(id) {
+            prompt.app_pasted();
+        }
+    }
+
+    pub fn app_returned(&self, id: &str) {
+        if let Some(prompt) = self.prompts.borrow_mut().get_mut(id) {
+            prompt.app_returned();
+        }
+    }
+
+    /// False while a line after a limit is on its way to this agent already.
+    pub fn begin_typing_after_limit(&self, id: &str) -> bool {
+        self.typing_after_limit.borrow_mut().insert(id.to_string())
+    }
+
+    pub fn end_typing_after_limit(&self, id: &str) {
+        self.typing_after_limit.borrow_mut().remove(id);
     }
 
     /// Pastes the path of a file that was given for this agent; it counts as text in its line.

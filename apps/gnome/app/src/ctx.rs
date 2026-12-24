@@ -97,6 +97,8 @@ pub enum UiCommand {
     /// The pull request panel of this agent was opened.
     PullShown(String),
     OpenQuestions,
+    /// The files that two agents change.
+    OpenCollisions,
     /// The agent with the dropdown of its question open.
     AskAgent(String),
     /// The agent at its terminal, with a panel over it when one is named.
@@ -142,6 +144,8 @@ pub struct Ctx {
     /// What is remembered between runs (selection, filters, sizes).
     pub view: RefCell<ViewState>,
     view_path: PathBuf,
+    /// The words written for agents and not sent.
+    pub tells: RefCell<app_core::tell::Tells>,
     /// What is typed on inbox items and what is being sent, by item.
     pub actions: RefCell<app_core::itemactions::ItemActions>,
     /// The templates and what was changed of them and not saved.
@@ -175,6 +179,7 @@ impl Ctx {
             said: Default::default(),
             view: RefCell::new(view),
             view_path,
+            tells: RefCell::default(),
             actions: RefCell::default(),
             templates: RefCell::default(),
             asks: RefCell::default(),

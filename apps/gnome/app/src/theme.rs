@@ -199,6 +199,9 @@ button.sy-swatch-button.chosen {{ border-color: @accent_color; }}
 .sy-banner.warning {{ background: alpha({SIGNAL_ORANGE}, 0.20); border-bottom: 2px solid {SIGNAL_ORANGE}; }}
 .sy-banner.info {{ background: alpha({INFO_BLUE}, 0.18); }}
 .sy-banner.error {{ background: alpha(@error_bg_color, 0.30); }}
+.sy-banner.sy-circles {{ padding: 8px 12px; background: alpha(@warning_bg_color, 0.20); border-bottom: 2px solid @warning_bg_color; }}
+.sy-collision {{ margin-top: 6px; margin-bottom: 2px; }}
+progressbar.sy-limit-high > trough > progress {{ background: @error_bg_color; }}
 
 .sy-key {{ font-family: monospace; opacity: 0.7; }}
 {inbox}
