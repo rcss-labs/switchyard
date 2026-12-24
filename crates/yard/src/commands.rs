@@ -11,6 +11,8 @@ use switchyard_proto::{method, AgentKind, CreateSession, Session, WorkspaceReque
 
 pub const EXIT_FAILURE: i32 = 1;
 pub const EXIT_UNREACHABLE: i32 = 3;
+/// What was given does not fit.
+pub const EXIT_USAGE: i32 = 2;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_RESPONSE: usize = 32 << 20;
@@ -62,6 +64,9 @@ pub enum Command {
     /// Manage remote hosts
     #[command(subcommand)]
     Host(HostCommand),
+    /// The plan that the owner sees in Switchyard: state it, and say where a step stands
+    #[command(subcommand)]
+    Plan(crate::plan::PlanCommand),
     /// List the plugins of the agent CLIs
     #[command(subcommand)]
     Plugins(ExtensionCommand),
@@ -350,6 +355,7 @@ pub fn run(cli: Cli, out: &mut dyn Write) -> Result<(), Failure> {
             Ok(())
         }
         Command::Statusline { .. } => Ok(()),
+        Command::Plan(command) => crate::plan::run(&ctx.socket, command, require_session, out),
         Command::Creds(CredsCommand::Aws { session, binding }) => {
             creds_aws(&ctx, session, binding, out)
         }

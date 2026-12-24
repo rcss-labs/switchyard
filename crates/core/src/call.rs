@@ -339,6 +339,7 @@ calls! {
         ProjectsList = "projects.list",
         CopiesStop = "copies.stop",
         LimitsGet = "limits.get",
+        PlanGet = "plan.get",
         CollisionsList = "collisions.list",
         CollisionsNotes = "collisions.notes",
         ToolFilesList = "tool_files.list",
@@ -442,6 +443,9 @@ calls! {
         SearchQuery(SearchQuery) = "search.query",
         SearchConversation(SearchConversation) = "search.conversation",
         SearchContinue(SearchContinue) = "search.continue",
+        PlanReport(switchyard_proto::PlanReport) = "plan.report",
+        PlanStep(switchyard_proto::PlanStepSet) = "plan.step",
+        PlanShow(switchyard_proto::PlanShow) = "plan.show",
     }
 }
 
@@ -487,6 +491,9 @@ impl Call {
             Call::HookEvent(h) => Some(&h.session_id),
             Call::HookAnswer(h) => Some(&h.session_id),
             Call::HookStatusLine(s) => Some(&s.session_id),
+            Call::PlanReport(p) => Some(&p.session_id),
+            Call::PlanStep(p) => Some(&p.session_id),
+            Call::PlanShow(p) => Some(&p.session_id),
             Call::RunsExited(r) => Some(&r.session_id),
             Call::RunsAdopt(a) => Some(&a.session_id),
             Call::CredsAws(c) => Some(&c.session_id),
@@ -901,6 +908,10 @@ mod tests {
             SESSIONS_CIRCLES,
             COLLISIONS_LIST,
             LIMITS_GET,
+            PLAN_GET,
+            PLAN_REPORT,
+            PLAN_STEP,
+            PLAN_SHOW,
             HOOK_STATUS_LINE,
             COLLISIONS_NOTES,
             COLLISIONS_DIFF,

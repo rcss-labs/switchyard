@@ -282,6 +282,12 @@ pub struct PlanStepSet {
     pub waiting_for: Option<String>,
 }
 
+/// `plan.show`: the answer is `{plan: StatedPlan?}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanShow {
+    pub session_id: String,
+}
+
 /// `plan.ask`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanAsk {

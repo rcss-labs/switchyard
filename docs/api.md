@@ -458,6 +458,7 @@ plan.get    {} -> Plan
 plan.seen   {} -> Plan                        "Mark as seen", and when the screen is left
 plan.report {session_id, plan} -> {steps}     what `yard plan set` calls
 plan.step   {session_id, id, state, note?, waiting_for?} -> {}
+plan.show   {session_id} -> {plan?}           the agent's own stated plan, for `yard plan show`
 plan.ask    {session_id} -> {type: Step[]}    the message that asks an agent for its plan; type it
 plan.edit   {op, ...} -> Plan                 the owner's additions
 
