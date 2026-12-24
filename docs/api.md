@@ -354,7 +354,7 @@ TeachEntry {id, said, conversations, line, state, files?: string[], branch?, pul
 ```
 
 - `project` is the path, as in `projects.list`. `state` of the view: `idle`, `looking`, `failed`. Of an entry: `open`, `adding`, `branch` ("On branch …: merge it"), `pull_request`, `merged`, `already_there`, `refused` (show only under "Show refused"; `undo: true` is "Propose again").
-- `teach.list` looks by itself when the last look is more than a day old; `teach.look` is "Look again". `teach_changed {project, open}` follows every change.
+- `teach.list` looks by itself when the last look is more than a day old; `teach.look` is "Look again". `teach_changed {project, open}` follows every change. The connection that registers with `terminals.register` for the first time, having subscribed, also gets `teach_changed` for every project Core has looked at, so that the counts are there without opening a panel; nothing is looked at for this.
 - `teach.add` makes one commit on the branch `switchyard/agents-know` from the base branch, in a worktree of Core's own; the owner's checkout, index and branch are not touched. With GitHub and an `origin` the branch is pushed and a pull request opened. In a folder that is not a git repository the files are written directly.
 - A relative `core.hooksPath` whose folder git does not track is not in Core's own worktree: those hooks do not run for this commit.
 - When the pushed branch is gone from `origin` (its pull request was merged or closed), the next line starts from the base branch again.
