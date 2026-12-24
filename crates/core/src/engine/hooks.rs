@@ -53,6 +53,7 @@ impl Engine {
         }
         let asked = self.apply_event(&session, &event);
         self.watch_circles(&session, &event);
+        self.note_files(&session, &event);
         self.watch_limits(&session, &event);
         let wrote = event.payload["tool_name"]
             .as_str()

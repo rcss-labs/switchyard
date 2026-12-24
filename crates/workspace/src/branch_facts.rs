@@ -104,6 +104,21 @@ impl Git {
         Some(facts)
     }
 
+    /// The files git tracks, relative to `path`. `under`: only those that stand directly in one
+    /// of these folders (`""`: the top); none: all. `None` when git cannot say all of them.
+    pub fn tracked_files(&self, path: &Path, under: &[String]) -> Option<Vec<String>> {
+        let near: Vec<String> = under
+            .iter()
+            .map(|folder| match folder.as_str() {
+                "" => ":(glob)*".to_string(),
+                folder => format!(":(glob){}/*", escaped(folder)),
+            })
+            .collect();
+        let mut args = vec!["ls-files", "-z", "--"];
+        args.extend(near.iter().map(String::as_str));
+        self.listing(path, &args).ok()
+    }
+
     /// `git fetch --prune`. The error is git's first line, without what an address holds of a
     /// login.
     pub fn fetch(&self, repo: &Path) -> std::result::Result<(), String> {
@@ -113,6 +128,18 @@ impl Git {
             Err(e) => Err(without_logins(&e.to_string())),
         }
     }
+}
+
+/// A folder name as a pattern that stands for itself.
+fn escaped(name: &str) -> String {
+    let mut out = String::new();
+    for c in name.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
 }
 
 fn without_logins(said: &str) -> String {

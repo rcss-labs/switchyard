@@ -262,6 +262,11 @@ pub enum Op {
         path: String,
         with_base: bool,
     },
+    /// The files git tracks in a folder; `under`: of these folders alone, not of those below.
+    TrackedFiles {
+        path: String,
+        under: Vec<String>,
+    },
     /// The owner's button in "Branches".
     Fetch {
         repo: String,
@@ -743,6 +748,9 @@ impl LocalBackend {
             Op::BranchFacts { path, with_base } => {
                 json!(self.git().branch_facts(&p(&path), with_base))
             }
+            Op::TrackedFiles { path, under } => {
+                json!(self.git().tracked_files(&p(&path), &under))
+            }
             Op::Fetch { repo } => match self.git().fetch(&p(&repo)) {
                 Ok(()) => Value::Null,
                 Err(why) => json!(why),
@@ -1147,6 +1155,21 @@ impl Workspace {
             with_base,
         })
         .await
+    }
+    /// `None`: not a folder of git, or too many files to list, or a Runner too old to say.
+    pub async fn tracked_files(
+        &self,
+        path: &str,
+        under: Vec<String>,
+    ) -> OpResult<Option<Vec<String>>> {
+        let op = Op::TrackedFiles {
+            path: path.into(),
+            under,
+        };
+        match self.typed(op).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(None),
+            found => found,
+        }
     }
     /// What git said when it did not work.
     pub async fn fetch(&self, repo: &str) -> OpResult<Option<String>> {

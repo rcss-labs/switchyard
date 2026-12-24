@@ -14,6 +14,7 @@ mod copies;
 mod creds;
 mod digest;
 mod ext;
+mod files_seen;
 mod hooks;
 mod inbox;
 mod limits;
@@ -116,6 +117,7 @@ pub struct Engine {
     accounts: account::Accounts,
     toolboxes: toolbox::Toolboxes,
     branches: branches::BranchesState,
+    files_seen: files_seen::FilesSeen,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
@@ -219,6 +221,7 @@ impl Engine {
             accounts: Default::default(),
             toolboxes: Default::default(),
             branches: Default::default(),
+            files_seen: Default::default(),
             attaching: Mutex::default(),
             pulls,
             search,
@@ -460,6 +463,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_ACCOUNT,
             switchyard_proto::CAPABILITY_TOOLBOX,
             switchyard_proto::CAPABILITY_BRANCHES,
+            switchyard_proto::CAPABILITY_FILES_SEEN,
         ]
         .map(str::to_string)
         .to_vec()
@@ -498,6 +502,7 @@ impl Api for Engine {
             Call::SessionsToolbox(p) => self.sessions_toolbox(p),
             Call::AgentsRefreshPath(p) => self.agents_refresh_path(p).await,
             Call::BranchesList => self.branches_list().await,
+            Call::SessionsFiles(p) => self.sessions_files(p).await,
             Call::BranchesFetch(p) => self.branches_fetch(p).await,
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),

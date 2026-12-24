@@ -395,6 +395,7 @@ calls! {
         SessionsToolbox(switchyard_proto::SessionToolbox) = "sessions.toolbox",
         AgentsRefreshPath(switchyard_proto::RefreshPath) = "agents.refresh_path",
         BranchesFetch(switchyard_proto::BranchesFetch) = "branches.fetch",
+        SessionsFiles(switchyard_proto::SessionFiles) = "sessions.files",
         TeachList(switchyard_proto::TeachProject) = "teach.list",
         TeachLook(switchyard_proto::TeachProject) = "teach.look",
         TeachAdd(switchyard_proto::TeachAdd) = "teach.add",
