@@ -35,6 +35,7 @@ fn session(
         state,
         waiting_reason: reason,
         pr_url: None,
+        pull_needs_you: false,
         failure_reason: None,
         conversation_id: None,
         earlier_conversations: vec![],

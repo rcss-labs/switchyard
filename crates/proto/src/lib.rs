@@ -19,6 +19,7 @@ pub mod rpc;
 pub mod search;
 pub mod sweep;
 pub mod teach;
+pub mod watch;
 
 pub use attach::*;
 pub use copies::*;
@@ -30,3 +31,4 @@ pub use ready::*;
 pub use rpc::*;
 pub use search::*;
 pub use teach::*;
+pub use watch::*;

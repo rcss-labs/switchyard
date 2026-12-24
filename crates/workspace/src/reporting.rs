@@ -65,7 +65,14 @@ pub fn claude_settings(yard: &str, session_id: &str) -> Value {
         }
         hooks.insert(event.to_string(), json!([entry]));
     }
-    json!({ "hooks": hooks })
+    // It hands the limits of the plan to Core and prints what the owner's own status line
+    // prints (`yard statusline`). Claude Code takes one command line, not a program and args.
+    let status_line = format!(
+        "{} statusline --session {}",
+        shell_quote(yard),
+        shell_quote(session_id)
+    );
+    json!({ "hooks": hooks, "statusLine": {"type": "command", "command": status_line} })
 }
 
 /// `-c` options for `codex`. They add these hooks to the owner's own for this one start; nothing
@@ -166,9 +173,15 @@ mod tests {
     }
 
     #[test]
-    fn claude_gets_nothing_but_hooks() {
+    fn claude_gets_nothing_but_hooks_and_the_status_line() {
+        let settings = claude_settings("/opt/my tools/yard", "s-1");
+        assert_eq!(
+            settings["statusLine"],
+            json!({"type": "command",
+                   "command": "'/opt/my tools/yard' statusline --session s-1"})
+        );
         let settings = claude_settings("/opt/yard", "s-1");
-        assert_eq!(settings.as_object().unwrap().len(), 1);
+        assert_eq!(settings.as_object().unwrap().len(), 2);
         assert_eq!(
             settings["hooks"]["Stop"],
             json!([{"hooks": [{"type": "command", "command": "/opt/yard", "timeout": 30,

@@ -9,6 +9,7 @@ pub mod paths;
 pub mod proc;
 pub mod run;
 pub mod secret_input;
+pub mod statusline;
 pub mod tools;
 
 /// Entry point shared by the `yard` binary and the Runner (which runs as `yard` when invoked

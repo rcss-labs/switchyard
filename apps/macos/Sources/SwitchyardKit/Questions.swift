@@ -110,7 +110,7 @@ public enum QuestionAnswer: Sendable, Equatable {
 public enum TerminalKey: String, Codable, Sendable, Equatable { case y, escape, enter }
 
 /// What the app types into the agent's terminal, as Core decided.
-public enum TerminalStep: Decodable, Sendable, Equatable {
+public enum TerminalStep: Codable, Sendable, Equatable {
     case key(TerminalKey)
     case paste(String)
     case waitForPrompt
@@ -124,6 +124,15 @@ public enum TerminalStep: Decodable, Sendable, Equatable {
         throw DecodingError.dataCorrupted(.init(codingPath: d.codingPath, debugDescription: "unknown step"))
     }
     private enum CodingKeys: String, CodingKey { case key, paste, wait }
+
+    public func encode(to e: Encoder) throws {
+        var c = e.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .key(let key): try c.encode(key, forKey: .key)
+        case .paste(let text): try c.encode(text, forKey: .paste)
+        case .waitForPrompt: try c.encode("prompt", forKey: .wait)
+        }
+    }
 }
 
 extension CoreClient {

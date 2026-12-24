@@ -473,6 +473,7 @@ impl Engine {
             .copy_in(&session, &ws, files, false)
             .await
             .map_err(conflict)?;
+        self.limits_owner_wrote(&p.id);
         let paste = done
             .iter()
             .map(|c| quoted(&c.path))

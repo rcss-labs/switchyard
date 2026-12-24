@@ -10,11 +10,11 @@ use switchyard_proto::{
     ProjectColor, RepoConfig, RpcError, Settings,
 };
 use switchyard_proto::{
-    AdoptRun, AnswerQuestion, ClaimRun, HookAnswer, RegisterTerminal, RunExited, RunStarted,
-    StopAll,
+    AdoptRun, AnswerQuestion, CirclesQuiet, ClaimRun, CollisionQuiet, HookAnswer, RegisterTerminal,
+    RunExited, RunStarted, StatusLineReport, StopAll, TellSession,
 };
 use switchyard_proto::{InboxAct, InboxPeople, SaveTemplate};
-use switchyard_proto::{PullsGet, PullsLog, PullsMerge, PullsSend, PullsSetUrl};
+use switchyard_proto::{PullsGet, PullsLog, PullsMerge, PullsReady, PullsSend, PullsSetUrl};
 use switchyard_proto::{SearchContinue, SearchConversation, SearchQuery};
 use switchyard_secrets::Secret;
 
@@ -338,6 +338,9 @@ calls! {
         ExtensionsWarnings = "extensions.warnings",
         ProjectsList = "projects.list",
         CopiesStop = "copies.stop",
+        LimitsGet = "limits.get",
+        CollisionsList = "collisions.list",
+        CollisionsNotes = "collisions.notes",
         ToolFilesList = "tool_files.list",
     }
     typed {
@@ -362,12 +365,19 @@ calls! {
         HookAnswer(HookAnswer) = "hook.answer",
         SessionsAnswer(AnswerQuestion) = "sessions.answer",
         SessionsContinue(IdParams) = "sessions.continue",
+        SessionsTell(TellSession) = "sessions.tell",
+        SessionsCircles(IdParams) = "sessions.circles",
+        HookStatusLine(StatusLineReport) = "hook.status_line",
+        CollisionsDiff(IdParams) = "collisions.diff",
+        CollisionsQuiet(CollisionQuiet) = "collisions.quiet",
+        SessionsCirclesQuiet(CirclesQuiet) = "sessions.circles_quiet",
         RunsClaim(ClaimRun) = "runs.claim",
         RunsStarted(RunStarted) = "runs.started",
         RunsExited(RunExited) = "runs.exited",
         RunsAdopt(AdoptRun) = "runs.adopt",
         RunsStopAll(StopAll) = "runs.stop_all",
         TerminalsRegister(RegisterTerminal) = "terminals.register",
+        TerminalsTyped(switchyard_proto::TerminalTyped) = "terminals.typed",
         CredsAws(CredsAwsParams) = "creds.aws",
         CredsGit(CredsGitParams) = "creds.git",
         InboxList(InboxListParams) = "inbox.list",
@@ -427,7 +437,7 @@ calls! {
         PullsSetUrl(PullsSetUrl) = "pulls.set_url",
         PullsLog(PullsLog) = "pulls.log",
         PullsSend(PullsSend) = "pulls.send",
-        PullsReady(IdParams) = "pulls.ready",
+        PullsReady(PullsReady) = "pulls.ready",
         PullsMerge(PullsMerge) = "pulls.merge",
         SearchQuery(SearchQuery) = "search.query",
         SearchConversation(SearchConversation) = "search.conversation",
@@ -476,6 +486,7 @@ impl Call {
         match self {
             Call::HookEvent(h) => Some(&h.session_id),
             Call::HookAnswer(h) => Some(&h.session_id),
+            Call::HookStatusLine(s) => Some(&s.session_id),
             Call::RunsExited(r) => Some(&r.session_id),
             Call::RunsAdopt(a) => Some(&a.session_id),
             Call::CredsAws(c) => Some(&c.session_id),
@@ -497,6 +508,8 @@ impl Call {
             | Call::SessionsDiff(p)
             | Call::SessionsRules(p)
             | Call::SessionsWorkers(p)
+            | Call::SessionsCircles(p)
+            | Call::CollisionsDiff(p)
             | Call::InboxOpen(p)
             | Call::InboxDraftComment(p)
             | Call::TemplatesDelete(p)
@@ -549,6 +562,12 @@ impl Call {
                 bad("session_id and question_id are required")
             }
             Call::SessionsAnswer(a) if !id_ok(&a.id) => bad("id must be 1 to 256 characters"),
+            Call::HookStatusLine(s) if !id_ok(&s.session_id) => bad("session_id is required"),
+            Call::CollisionsQuiet(q) if !id_ok(&q.id) => bad("id must be 1 to 256 characters"),
+            Call::SessionsCirclesQuiet(q) if !id_ok(&q.id) => bad("id must be 1 to 256 characters"),
+            Call::SessionsTell(t) if !id_ok(&t.id) || t.text.len() > 16 * 1024 => {
+                bad("id must be 1 to 256 characters and the text at most 16 KB")
+            }
             Call::RunsClaim(c)
                 if !id_ok(&c.session_id) || c.client_id.as_deref().is_some_and(|id| !id_ok(id)) =>
             {
@@ -718,6 +737,18 @@ mod tests {
                 "hook.answer",
                 json!({"session_id": "s", "question_id": "q"}),
             ),
+            ("sessions.tell", json!({"id": "s", "text": "t"})),
+            ("sessions.circles", id.clone()),
+            ("limits.get", Value::Null),
+            (
+                "hook.status_line",
+                json!({"session_id": "s", "auto_continue": true}),
+            ),
+            ("collisions.list", Value::Null),
+            ("collisions.notes", Value::Null),
+            ("collisions.diff", id.clone()),
+            ("collisions.quiet", json!({"id": "s", "scope": "pair"})),
+            ("sessions.circles_quiet", json!({"id": "s", "quiet": true})),
             (
                 "sessions.answer",
                 json!({"id": "s", "question_id": null, "answer": {"in_terminal": {}}}),
@@ -866,6 +897,15 @@ mod tests {
             SESSIONS_WORKERS,
             SESSIONS_WORKER,
             HOOK_EVENT,
+            SESSIONS_TELL,
+            SESSIONS_CIRCLES,
+            COLLISIONS_LIST,
+            LIMITS_GET,
+            HOOK_STATUS_LINE,
+            COLLISIONS_NOTES,
+            COLLISIONS_DIFF,
+            COLLISIONS_QUIET,
+            SESSIONS_CIRCLES_QUIET,
             CREDS_AWS,
             CREDS_GIT,
             INBOX_LIST,

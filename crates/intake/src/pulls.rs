@@ -9,6 +9,7 @@ use crate::http::{refusal, send_checked, wait_of, HttpClient, HttpRequest, Retry
 use crate::source::Token;
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
+use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -472,6 +473,7 @@ impl GithubPulls {
                 .map(|t| t.id.clone()),
         );
 
+        let changes_requested = changes_requested(reviewed);
         let state = if pull["merged"] == true {
             PullState::Merged
         } else if pull["state"] == "closed" {
@@ -515,6 +517,7 @@ impl GithubPulls {
                 merge_state,
                 checks,
                 threads,
+                changes_requested,
                 merge_methods: merge_methods(repository),
                 fetched_at: Utc::now(),
                 notes,
@@ -754,6 +757,21 @@ fn threads(nodes: &Value) -> Vec<ReviewThread> {
         .collect();
     out.sort_by(|a, b| (&a.path, a.line).cmp(&(&b.path, b.line)));
     out
+}
+
+/// GitHub says so only where reviews are required; elsewhere the last word of each reviewer
+/// does. A comment takes nothing back.
+fn changes_requested(pull: &Value) -> bool {
+    let mut last: BTreeMap<&str, bool> = BTreeMap::new();
+    for review in pull["reviews"]["nodes"].as_array().into_iter().flatten() {
+        let asks = match review["state"].as_str() {
+            Some("CHANGES_REQUESTED") => true,
+            Some("APPROVED" | "DISMISSED") => false,
+            _ => continue,
+        };
+        last.insert(review["author"]["login"].as_str().unwrap_or_default(), asks);
+    }
+    pull["reviewDecision"] == "CHANGES_REQUESTED" || last.values().any(|asks| *asks)
 }
 
 /// What the repository allows, the one that GitHub would offer the owner first.

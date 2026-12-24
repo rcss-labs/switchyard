@@ -27,7 +27,7 @@ struct UsageView: View {
             controls(model)
             Divider()
             if let report = model.report {
-                if report.isEmpty { empty(report, model) } else { content(report, model) }
+                if report.isEmpty { VStack { limitsPanel.padding([.horizontal, .top], 20); empty(report, model) } } else { content(report, model) }
             } else {
                 InsightMessage(phase: model.phase, unsupportedTitle: "Usage history is not available",
                                unsupportedMessage: "This version of Switchyard Core does not record usage history. Update Core to use this screen.",
@@ -36,6 +36,10 @@ struct UsageView: View {
         }
         .navigationTitle("Usage")
         .task(id: "\(model.days)-\(store.connection == .connected)") { if store.connection == .connected { await model.load() } }
+    }
+
+    @ViewBuilder private var limitsPanel: some View {
+        if store.limits.supported, store.limits.limits != nil { Panel("Limits") { LimitsCard().frame(maxWidth: 520, alignment: .leading).frame(maxWidth: .infinity, alignment: .leading) } }
     }
 
     private func controls(_ model: UsageModel) -> some View {
@@ -67,6 +71,7 @@ struct UsageView: View {
         let palette = ModelPalette(model.models)
         return ScrollView {
             VStack(spacing: 20) {
+                limitsPanel
                 figures(report, model)
                 SideBySide(rightWidth: 320, threshold: 1040) {
                     Panel(title: metric == .cost ? "Cost per day" : "Tokens per day", trailing: { if model.splitByModel, let models = model.models { modelLegend(models, palette, metric) } else { legend(report, metric) } }) {

@@ -14,6 +14,10 @@
 #include "themeapplier.h"
 #include "client/coreclient.h"
 #include "client/links.h"
+#include "models/attachments.h"
+#include "models/progress.h"
+#include "models/teach.h"
+#include "models/ticketcheck.h"
 #include "models/inboxreader.h"
 #include "models/connectorscontroller.h"
 #include "models/questionscontroller.h"
@@ -25,6 +29,8 @@
 #include "models/itemactions.h"
 #include "models/templates.h"
 #include "models/startplan.h"
+#include "models/pulls.h"
+#include "models/search.h"
 
 class AppController : public QObject {
     Q_OBJECT
@@ -47,6 +53,8 @@ class AppController : public QObject {
     Q_PROPERTY(sy::ItemActions *itemActions READ itemActions CONSTANT)
     Q_PROPERTY(sy::TemplatesController *templates READ templates CONSTANT)
     Q_PROPERTY(sy::StartPlan *startPlan READ startPlan CONSTANT)
+    Q_PROPERTY(sy::PullsController *pulls READ pulls CONSTANT)
+    Q_PROPERTY(sy::SearchController *search READ search CONSTANT)
     Q_PROPERTY(int inboxUnseen READ inboxUnseen NOTIFY countsChanged)
     Q_PROPERTY(int agentCount READ agentCount NOTIFY countsChanged)
     Q_PROPERTY(QString selectedAgentId READ selectedAgentId NOTIFY selectedAgentChanged)
@@ -222,6 +230,8 @@ public:
     Q_INVOKABLE QString projectColor(const QString &repoPath) const { return m_agentsFiltered.colorOf(repoPath); }
     Q_INVOKABLE void setPinned(const QString &id, bool pinned);
     /// An empty colour removes it.
+    /// False for a project whose agents run on another computer: it has no "What agents should know".
+    Q_INVOKABLE bool isLocalProject(const QString &path) const;
     Q_INVOKABLE void setProjectColor(const QString &repoPath, const QString &color);
     sy::ListFilterModel *inbox() { return &m_inboxFiltered; }
     sy::HostModel *hosts() { return &m_hosts; }
@@ -235,6 +245,8 @@ public:
     sy::ItemActions *itemActions() { return &m_itemActions; }
     sy::TemplatesController *templates() { return &m_templates; }
     sy::StartPlan *startPlan() { return &m_startPlan; }
+    sy::PullsController *pulls() { return &m_pulls; }
+    sy::SearchController *search() { return &m_search; }
     int inboxUnseen() const { return m_inbox.unseenCount(); }
     int agentCount() const { return m_agents.rowCount(); }
     QString selectedAgentId() const { return m_selected; }
@@ -321,6 +333,14 @@ public:
     /// The owner puts these away: they may leave the list.
     /// What leaving now would lose besides the global files, in words; empty when nothing.
     Q_INVOKABLE QString unsavedWork() const;
+    Q_PROPERTY(sy::ProgressController *progress READ progress CONSTANT)
+    sy::ProgressController *progress() { return &m_progress; }
+    Q_PROPERTY(sy::AttachmentsController *attachments READ attachments CONSTANT)
+    sy::AttachmentsController *attachments() { return &m_attachments; }
+    Q_PROPERTY(sy::TeachController *teach READ teach CONSTANT)
+    sy::TeachController *teach() { return &m_teach; }
+    Q_PROPERTY(sy::TicketCheckController *ticketCheck READ ticketCheck CONSTANT)
+    sy::TicketCheckController *ticketCheck() { return &m_ticketCheck; }
     Q_INVOKABLE void putAway(const QStringList &ids) { m_putAway.unite(QSet<QString>(ids.begin(), ids.end())); }
     Q_INVOKABLE void setAgentSearch(const QString &text);
     Q_INVOKABLE QString formatTime(const QVariant &time) const;
@@ -403,8 +423,14 @@ private:
     sy::WorkspaceSuggestController m_suggest;
     sy::InboxReader m_reader;
     sy::ItemActions m_itemActions;
+    sy::TicketCheckController m_ticketCheck; // after the reader it follows
     sy::TemplatesController m_templates;
     sy::StartPlan m_startPlan;
+    sy::ProgressController m_progress;
+    sy::TeachController m_teach;
+    sy::AttachmentsController m_attachments;
+    sy::PullsController m_pulls;
+    sy::SearchController m_search;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
     QString m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     std::function<void()> m_quitProceed, m_quitCancelled;

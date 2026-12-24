@@ -10,8 +10,9 @@ import FakeCoreKit
     var activeScreen: String { screen }
     var typed: [TerminalStep] = []
     var onType: (() -> Void)?
+    var inputAt: Date?
     func press(_ key: TerminalKey) { typed.append(.key(key)); onType?() }
-    func paste(_ text: String) { typed.append(.paste(text)); onType?() }
+    func paste(_ text: String) { typed.append(.paste(text)); inputAt = Date(); onType?() }
 }
 
 extension AppStore {

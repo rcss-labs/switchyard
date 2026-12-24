@@ -13,6 +13,7 @@ use crate::leaving::Leaving;
 use crate::machine::MachineView;
 use crate::notify::{Desktop, Notifications};
 use crate::questions_page::QuestionsPage;
+use crate::search_page::SearchPage;
 use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
 use crate::terminal::Terminals;
@@ -36,6 +37,7 @@ use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Instant;
+use switchyard_proto::NoticeKind;
 
 pub struct MainWindow {
     pub window: adw::ApplicationWindow,
@@ -55,6 +57,7 @@ pub struct MainWindow {
     extensions: Rc<ExtensionsView>,
     usage: Rc<UsageView>,
     machine: Rc<MachineView>,
+    search: Rc<SearchPage>,
     sidebar_page: adw::NavigationPage,
     agent: Rc<AgentView>,
     settings: Rc<SettingsView>,
@@ -147,6 +150,7 @@ impl MainWindow {
         let extensions = ExtensionsView::new(ctx.clone());
         let usage = UsageView::new(ctx.clone());
         let machine = MachineView::new(ctx.clone());
+        let search = SearchPage::new(ctx.clone());
         let answering = Answering::new(ctx.clone(), terminals.clone());
         let agent = AgentView::new(ctx.clone(), answering.clone());
         let questions = QuestionsPage::new(ctx.clone(), answering.clone());
@@ -175,6 +179,7 @@ impl MainWindow {
         stack.add_named(&extensions.root, Some("extensions"));
         stack.add_named(&usage.root, Some("usage"));
         stack.add_named(&machine.root, Some("machine"));
+        stack.add_named(&search.root, Some("search"));
 
         let window_title = adw::WindowTitle::new("Inbox", "");
         let title_stack = gtk::Stack::new();
@@ -288,6 +293,7 @@ impl MainWindow {
             extensions,
             usage,
             machine,
+            search,
             sidebar_page,
             agent,
             settings,
@@ -403,6 +409,7 @@ impl MainWindow {
 
     fn handle(self: &Rc<Self>, command: UiCommand) {
         match command {
+            UiCommand::PullShown(id) => self.notifications.pull_opened(&id),
             UiCommand::OpenInbox => self.select(Selection::Inbox, None),
             UiCommand::OpenQuestions => self.select(Selection::Questions, None),
             UiCommand::AskAgent(id) => {
@@ -432,6 +439,10 @@ impl MainWindow {
             }
             UiCommand::OpenUsage => self.select(Selection::Usage, None),
             UiCommand::OpenMachine => self.select(Selection::Machine, None),
+            UiCommand::OpenSearch => {
+                self.select(Selection::Search, None);
+                self.search.focus_words();
+            }
             UiCommand::UsagePeriod(days) => self.usage.set_days(days),
             UiCommand::UsageMetric(metric) => self.usage.set_metric(metric),
             UiCommand::UsageSplit(split) => self.usage.set_split(split),
@@ -487,6 +498,7 @@ impl MainWindow {
             Selection::Extensions => SavedSelection::Extensions,
             Selection::Usage => SavedSelection::Usage,
             Selection::Machine => SavedSelection::Machine,
+            Selection::Search => SavedSelection::Search,
             Selection::Settings(page) => SavedSelection::Settings {
                 page: page.name().to_string(),
             },
@@ -530,6 +542,11 @@ impl MainWindow {
             }
             JumpAction::Questions => self.command(UiCommand::OpenQuestions),
             JumpAction::RefreshInbox => self.inbox.check_sources(),
+            JumpAction::SearchOldWork => {
+                // The list, not a conversation that was left open.
+                self.search.back();
+                self.command(UiCommand::OpenSearch);
+            }
             JumpAction::CheckUpdates => crate::updates::check_now(&self.ctx, || {}),
             JumpAction::Finish(id) => {
                 let state = self.ctx.controller.snapshot();
@@ -590,6 +607,7 @@ impl MainWindow {
             SavedSelection::Extensions => Selection::Extensions,
             SavedSelection::Usage => Selection::Usage,
             SavedSelection::Machine => Selection::Machine,
+            SavedSelection::Search => Selection::Search,
             SavedSelection::Settings { page } => {
                 Selection::Settings(SettingsPage::from_name(&page).unwrap_or(SettingsPage::General))
             }
@@ -648,6 +666,7 @@ impl MainWindow {
                         move || match then.as_str() {
                             "bottom" => agent.scroll_info_to_end(),
                             "ask" => agent.open_question(),
+                            "log" => agent.open_first_log(),
                             // Only against the fake Core: a command line must not answer a
                             // real agent.
                             "answer" => {
@@ -683,6 +702,16 @@ impl MainWindow {
                         .preselect_container(parts.next().unwrap_or_default());
                 }
                 self.select(Selection::Machine, None)
+            }
+            // `search:WORDS[:read:KEY]`
+            Some("search") => {
+                self.select(Selection::Search, None);
+                let rest = spec.strip_prefix("search:").unwrap_or_default();
+                let (words, key) = match rest.split_once(":read:") {
+                    Some((words, key)) => (words, Some(key)),
+                    None => (rest, None),
+                };
+                self.search.show_for_screen(words, key);
             }
             Some("files") => self.handle(UiCommand::OpenGlobalFiles),
             Some("extensions") => {
@@ -962,6 +991,7 @@ impl MainWindow {
                 self.machine.refresh(&state);
                 self.show_page("machine", "Machine", "");
             }
+            Selection::Search => self.show_page("search", "Search old work", ""),
             Selection::Settings(page) => {
                 self.settings.refresh(&state);
                 self.show_page("settings", "Settings", page.label());
@@ -975,6 +1005,7 @@ impl MainWindow {
                 }
             }
         }
+        self.search.refresh(&state);
     }
 
     fn show_page(&self, page: &str, title: &str, subtitle: &str) {
@@ -1004,8 +1035,21 @@ impl MainWindow {
 
     fn on_notice(self: &Rc<Self>, notice: &app_core::state::Notice) {
         // The person is already looking at that agent: the banner says it.
-        let looking = self.window.is_active()
+        let mut looking = self.window.is_active()
             && matches!((&self.selected(), &notice.session_id), (Selection::Agent(a), Some(b)) if a == b);
+        // The banner does not say what became of its pull request: only the open panel does.
+        if matches!(
+            notice.kind,
+            NoticeKind::PullRequestChecks
+                | NoticeKind::PullRequestReview
+                | NoticeKind::PullRequestReady
+                | NoticeKind::PullRequestMerged
+        ) {
+            looking &= notice
+                .session_id
+                .as_ref()
+                .is_some_and(|id| self.agent.shows_pull_of(id));
+        }
         if looking {
             return;
         }

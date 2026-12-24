@@ -10,15 +10,17 @@ pub enum Panel {
     Rules,
     Info,
     Workers,
+    PullRequest,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 5] = [
+    pub const ALL: [Panel; 6] = [
         Panel::Brief,
         Panel::Diff,
         Panel::Rules,
         Panel::Info,
         Panel::Workers,
+        Panel::PullRequest,
     ];
 
     pub fn name(self) -> &'static str {
@@ -28,6 +30,7 @@ impl Panel {
             Panel::Rules => "rules",
             Panel::Info => "info",
             Panel::Workers => "workers",
+            Panel::PullRequest => "pull",
         }
     }
 
@@ -38,6 +41,7 @@ impl Panel {
             Panel::Rules => "Rules",
             Panel::Info => "Info",
             Panel::Workers => "Workers",
+            Panel::PullRequest => "Pull request",
         }
     }
 
@@ -49,6 +53,7 @@ impl Panel {
             Panel::Rules => "view-list-bullet-symbolic",
             Panel::Info => "help-about-symbolic",
             Panel::Workers => "network-workgroup-symbolic",
+            Panel::PullRequest => "network-transmit-receive-symbolic",
         }
     }
 
@@ -56,11 +61,13 @@ impl Panel {
         Panel::ALL.into_iter().find(|p| p.name() == name)
     }
 
-    /// How wide the panel is over a terminal area of this width: 720 for a diff and the workers, 440 for the others,
+    /// How wide the panel is over a terminal area of this width: 720 for a diff and the workers, 560 for a pull request, 440 for the
+    /// others,
     /// and never more than the area.
     pub fn width(self, area: i32) -> i32 {
         let wanted = match self {
             Panel::Diff | Panel::Workers => 720,
+            Panel::PullRequest => 560,
             _ => 440,
         };
         wanted.min(area).max(0)
@@ -86,11 +93,11 @@ mod tests {
     fn every_panel_has_a_name_a_title_and_an_icon_and_the_terminal_is_not_one() {
         assert_eq!(
             Panel::ALL.map(Panel::name),
-            ["brief", "diff", "rules", "info", "workers"]
+            ["brief", "diff", "rules", "info", "workers", "pull"]
         );
         assert_eq!(
             Panel::ALL.map(Panel::title),
-            ["Brief", "Diff", "Rules", "Info", "Workers"]
+            ["Brief", "Diff", "Rules", "Info", "Workers", "Pull request"]
         );
         for panel in Panel::ALL {
             assert!(panel.icon().ends_with("-symbolic"), "{panel:?}");
@@ -103,6 +110,7 @@ mod tests {
     fn a_diff_is_wider_and_no_panel_is_wider_than_the_terminal_area() {
         assert_eq!(Panel::Diff.width(1000), 720);
         assert_eq!(Panel::Workers.width(1000), 720);
+        assert_eq!(Panel::PullRequest.width(1000), 560);
         for panel in [Panel::Brief, Panel::Rules, Panel::Info] {
             assert_eq!(panel.width(1000), 440);
         }

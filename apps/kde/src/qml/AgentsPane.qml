@@ -18,6 +18,22 @@ SettingsPane {
         text: app.plainText("Could not load repos: " + app.loadErrors.repos)
         actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshAll() }
     }
+    QQC2.Switch {
+        id: stepLists
+        objectName: "settingStepLists"
+        visible: app.progress.supported
+        property string error: ""
+        text: "Let agents keep a list of their steps"
+        checked: app.settings.step_lists !== false
+        // Saved on the click; the switch then says what is stored.
+        onToggled: app.call("settings.save", { settings: { step_lists: checked } }, function(ok, r, m) {
+            stepLists.error = ok ? "" : m
+            stepLists.checked = Qt.binding(() => app.settings.step_lists !== false)
+        })
+    }
+    QQC2.Label { visible: stepLists.visible; Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.75; font: Kirigami.Theme.smallFont; text: "For agents that Switchyard starts or continues. Nothing is written into the tools' own settings." }
+    Kirigami.InlineMessage { Layout.fillWidth: true; visible: stepLists.error !== ""; type: Kirigami.MessageType.Error; text: app.plainText(stepLists.error) }
+
     Repeater {
         model: app.repos
         delegate: Rectangle {

@@ -506,6 +506,10 @@ pub struct Session {
     pub pinned: bool,
     #[serde(default)]
     pub pr_url: Option<String>,
+    /// Its pull request has failed checks, comments or a request for changes, or is ready to
+    /// merge. Kept with the agent, so that an app can mark it without asking about every one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub pull_needs_you: bool,
     /// Why the session is `failed`; absent otherwise.
     #[serde(default)]
     pub failure_reason: Option<String>,
@@ -520,6 +524,18 @@ pub struct Session {
     /// replaced by a fresh one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub agent_started: bool,
+    /// The agent seems to go in circles.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub circles: Option<crate::watch::Circles>,
+    /// "It is fine": this agent is not watched for circles.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub circles_quiet: bool,
+    /// The cards of files that another agent changes too, without the quiet ones.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub collisions: u32,
+    /// The agent stopped for a limit of the plan.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_stop: Option<crate::watch::LimitStop>,
     /// Claude is started with its Remote Control on, also when it is resumed. Off for sessions
     /// stored before this field existed: the owner was never asked about those.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -552,6 +568,10 @@ pub struct Session {
     /// When its copy of the code was freed, while it is not brought back. Core keeps it apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_removed_at: Option<DateTime<Utc>>,
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
 
 /// A question this build cannot read, such as one of a kind a newer Core has, is left out alone:
@@ -896,6 +916,14 @@ pub struct Settings {
     /// New Claude Code agents can be followed and steered from claude.ai and the Claude app. While
     /// it is on, Anthropic also stores the conversation.
     pub remote_control: bool,
+    /// A notice when an agent seems to go in circles. Off: the bar is shown all the same.
+    pub notice_circles: bool,
+    /// Notices about the limits of the plans.
+    pub limit_notices: bool,
+    /// Type "Continue where you stopped." into the agents that a limit stopped, after its reset.
+    pub continue_after_limit: bool,
+    /// The New agent form starts with the tool that has more of its limit left.
+    pub suggest_agent_by_limits: bool,
     /// Agents that Switchyard starts or continues keep a list of their steps, unless the owner's
     /// own setting of the tool says otherwise.
     pub step_lists: bool,
@@ -925,6 +953,10 @@ impl Default for Settings {
             codex_path: String::new(),
             suggest_workspace: true,
             remote_control: true,
+            notice_circles: true,
+            limit_notices: true,
+            continue_after_limit: false,
+            suggest_agent_by_limits: false,
             step_lists: true,
             ticket_check: true,
             teach_suggestions: true,

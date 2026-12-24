@@ -43,6 +43,7 @@ AppController::AppController(QObject *parent)
       m_suggest([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_reader([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_inbox),
       m_itemActions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_reader),
+      m_ticketCheck([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_reader),
       m_templates([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       // Several agents started together open none of them: the sheet shows each result.
       m_startPlan([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) {
@@ -59,8 +60,28 @@ AppController::AppController(QObject *parent)
                        return ids;
                    },
                    [this] { return m_repos.values(); }, [this] { return m_settings; }},
-                  &m_templates)
+                  &m_templates),
+      m_progress([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                 {[this](const QString &id) { return m_agents.find(id); },
+                  [this] {
+                      bool running = false;
+                      for (const Session &s : m_agents.all()) {
+                          if (s.state != SessionState::Running && s.state != SessionState::WaitingOnMe) continue;
+                          if (s.progress && s.progress->hasList) return false;
+                          running = true;
+                      }
+                      return running;
+                  },
+                  [this] { return !m_settings.received.value("step_lists").toBool(true); }}),
+      m_teach([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_attachments([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+              [this](const QString &id) { return m_agents.find(id); }, &m_questions),
+      m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
 {
+    connect(this, &AppController::countsChanged, &m_progress, &ProgressController::refresh);
+    connect(this, &AppController::settingsChanged, &m_progress, &ProgressController::refresh);
+    connect(this, &AppController::settingsChanged, this, [this] { m_ticketCheck.settingChanged(m_settings.received.value("ticket_check").toBool(true)); });
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
     connect(this, &AppController::windowShownChanged, this, [this] { m_workers.setPaused(!m_windowShown); });
@@ -129,7 +150,24 @@ AppController::AppController(QObject *parent)
         Q_EMIT connectionStateChanged();
         Q_EMIT updateChanged(); // the banner is only for a connected Core
     });
-    connect(&m_client, &CoreClient::ready, this, [this] { m_reader.reset(); m_templates.reload(); });
+    connect(&m_client, &CoreClient::ready, this, [this] {
+        m_reader.reset();
+        m_templates.reload();
+        m_pulls.setSupported(m_client.hasCapability(QStringLiteral("pulls")));
+        m_search.setSupported(m_client.hasCapability(QStringLiteral("search")));
+        m_progress.setSupported(m_client.hasCapability(QStringLiteral("progress")));
+        m_ticketCheck.setSupported(m_client.hasCapability(QStringLiteral("ticket_check")));
+        m_teach.setSupported(m_client.hasCapability(QStringLiteral("teach")));
+        m_attachments.setSupported(m_client.hasCapability(QStringLiteral("attachments")));
+    });
+    // The pull request panel asks only while somebody can see it.
+    connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
+    connect(this, &AppController::countsChanged, &m_pulls, &PullsController::sessionsChanged);
+    // A late answer does not take an owner who has moved on.
+    connect(&m_pulls, &PullsController::urlSet, this, [this](const QString &id) {
+        if (m_selected == id) return openAgent(id, QStringLiteral("pull"));
+        if (const auto s = m_agents.find(id)) Q_EMIT notify(QStringLiteral("pull_url_set"), s->name, QStringLiteral("The pull request is followed now."), id);
+    });
     connect(&m_client, &CoreClient::ready, this, &AppController::onReady);
     connect(&m_client, &CoreClient::eventReceived, this, &AppController::onEvent);
 }
@@ -224,6 +262,13 @@ void AppController::refreshAll()
                    {"unpricedModels", unpriced}};
         Q_EMIT configChanged();
     });
+}
+
+bool AppController::isLocalProject(const QString &path) const
+{
+    for (const Session &s : m_agents.all())
+        if (s.repoPath == path && !isLocalHost(s.host)) return false;
+    return !path.isEmpty();
 }
 
 void AppController::loadProjects()
@@ -503,7 +548,17 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     create->id = typed;
     create->shortcut = QStringLiteral("Ctrl+N");
     action("questions", "Questions");
+    if (m_teach.supported()) {
+        // The projects of this computer: the repos and the folders agents came from.
+        QSet<QString> projects;
+        for (const RepoConfig &r : m_repos) projects.insert(r.path);
+        for (const Session &s : m_agents.all())
+            if (isLocalHost(s.host) && !s.repoPath.isEmpty()) projects.insert(s.repoPath);
+        for (const QString &path : std::as_const(projects))
+            add("Do", "teach", path, QStringLiteral("What agents should know: %1").arg(path.section('/', -1))).note = path;
+    }
     action("refresh", "Refresh Inbox");
+    if (m_search.supported()) action("search", "Search old work");
     if (m_updateSupported) action("update", "Check for updates");
     for (const QVariant &page : pages) {
         const QVariantMap p = page.toMap();
@@ -545,16 +600,41 @@ QVariantMap AppController::groupCounts() const
 void AppController::onEvent(const Event &event)
 {
     switch (event.type) {
-    case Event::Type::SessionChanged:
+    case Event::Type::SessionChanged: {
+        // Progress alone moves one row and the step list: agents report often.
+        auto withoutProgress = [](Session s) {
+            s.progress.reset();
+            return s.toJson();
+        };
+        const auto before = m_agents.find(event.session.id);
+        const bool onlyProgress = before && before->progress != event.session.progress && withoutProgress(*before) == withoutProgress(event.session);
         m_agents.upsert(event.session);
+        m_progress.took(event.session);
+        if (onlyProgress) {
+            m_progress.refresh();
+            break;
+        }
         emitCounts();
         if (event.session.id == m_selected) Q_EMIT selectedAgentChanged();
         break;
+    }
     case Event::Type::SessionRemoved:
         dropAgent(event.id);
         break;
     case Event::Type::InboxChanged:
         refreshInbox();
+        break;
+    case Event::Type::TicketCheckChanged:
+        m_ticketCheck.take(event.data);
+        break;
+    case Event::Type::TeachChanged:
+        m_teach.projectChanged(event.data.value("project").toString(), event.data.value("open").toInt());
+        break;
+    case Event::Type::PullRequestChanged:
+        m_pulls.take(event.data);
+        break;
+    case Event::Type::SearchIndexChanged:
+        m_search.indexChanged(event.data);
         break;
     case Event::Type::TemplatesChanged:
         m_templates.reload();
@@ -606,6 +686,11 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         applyProjects(result);
     } else if (method == QLatin1String(method::SessionsPin)) {
         upsertSession(result.toObject());
+    } else if (method == QLatin1String("search.continue")) {
+        upsertSession(result.toObject());
+        const QString id = result.toObject().value("id").toString();
+        if (m_selected.isEmpty() && m_section == QLatin1String("search")) selectAgent(id);
+        else if (const auto s = m_agents.find(id)) Q_EMIT notify(QStringLiteral("search_continued"), s->name, QStringLiteral("The conversation was continued."), id);
     } else if (method == QLatin1String(method::SessionsCreate)) {
         upsertSession(result.toObject());
         if (select) selectAgent(result.toObject().value("id").toString());
@@ -701,6 +786,7 @@ void AppController::createAgent(const QVariantMap &r, const QJSValue &callback)
     req.host = wireString(r, "host");
     req.firstPrompt = wireString(r, "firstPrompt");
     if (r.contains("remoteControl")) req.remoteControl = r.value("remoteControl").toBool();
+    req.attachments = r.value("attachments").toStringList();
     call(method::SessionsCreate, req.toJson().toVariantMap(), callback);
 }
 
@@ -775,6 +861,8 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["stateLabel"] = stateLabel(s.state);
     m["group"] = stateGroup(s.state);
     m["waitingReason"] = s.waitingReason ? toWire(*s.waitingReason) : QString();
+    m["waitingWords"] = s.state == SessionState::WaitingOnMe ? waitingWords(s) : QString();
+    m["workingSince"] = s.progress && s.progress->workingSince.isValid() ? double(s.progress->workingSince.toMSecsSinceEpoch()) : 0.0;
     m["waitingShortWords"] = s.state == SessionState::WaitingOnMe ? waitingShortWords(s) : QString();
     m["finishedTurn"] = isFinishedTurn(s);
     m["terminal"] = toWire(s.terminal);
@@ -940,7 +1028,8 @@ void AppController::setSection(const QString &section)
 {
     if (m_section == section) return;
     m_section = section;
-    if (m_view) m_view->setSection(section);
+    // A project's panel is not opened again at the next start: the project was chosen for that moment.
+    if (m_view && section != QLatin1String("teach")) m_view->setSection(section);
     Q_EMIT viewChanged();
 }
 void AppController::setSettingsSection(const QString &section)

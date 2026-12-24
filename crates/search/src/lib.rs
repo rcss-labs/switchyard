@@ -81,6 +81,8 @@ pub struct Progress {
     pub files_total: u64,
     pub bytes_done: u64,
     pub bytes_total: u64,
+    /// This look found something new, changed or gone.
+    pub changed: bool,
 }
 
 /// One conversation, as `search.continue` needs it.
@@ -500,7 +502,7 @@ impl Index {
             progress.bytes_done = before + file.size;
             progress.files_done += 1;
         }
-        self.mark_gone()?;
+        progress.changed |= self.mark_gone()?;
         going_on(&progress);
         Ok(())
     }
@@ -518,14 +520,16 @@ impl Index {
         let known = file_row(&self.write(), &path)?;
         if let Some(row) = known.filter(unchanged) {
             if let Some(conv) = row.0 {
-                self.write().execute(
+                let back = self.write().execute(
                     "UPDATE conversations SET gone = 0 WHERE id = ?1 AND gone = 1",
                     [conv],
                 )?;
+                progress.changed |= back > 0;
             }
             return Ok(());
         }
         let mut handle = std::fs::File::open(&file.path)?;
+        progress.changed = true;
         let mut line = Vec::new();
         let mut whole = false;
         while !whole {
@@ -618,7 +622,8 @@ impl Index {
     }
 
     /// Marks the conversations of which no file is left.
-    fn mark_gone(&self) -> Result<()> {
+    /// True when a file is gone since the last look.
+    fn mark_gone(&self) -> Result<bool> {
         let mut db = self.write();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let known: Vec<(String, Option<i64>)> = {
@@ -626,10 +631,12 @@ impl Index {
             let rows = all.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
             rows.collect::<rusqlite::Result<_>>()?
         };
+        let mut any = false;
         for (path, conv) in known {
             // Only a file that is certainly not there: an error says nothing.
             if matches!(Path::new(&path).try_exists(), Ok(false)) {
                 tx.execute("DELETE FROM files WHERE path = ?1", [&path])?;
+                any = true;
                 if let Some(conv) = conv {
                     tx.execute(
                         "UPDATE conversations SET gone = 1 WHERE id = ?1
@@ -640,7 +647,7 @@ impl Index {
             }
         }
         tx.commit()?;
-        Ok(())
+        Ok(any)
     }
 
     /// Deletes everything; the next [`Self::update`] builds it again.

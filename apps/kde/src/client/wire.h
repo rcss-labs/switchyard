@@ -35,7 +35,8 @@ enum class TerminalStatus { None, Wanted, Live, Elsewhere };
 enum class HostStatus { Connected, Connecting, Disconnected, NeedsUpdate };
 enum class NoteKind { Plan, Decision, Summary };
 enum class RuleScope { Global, Repo, Folder };
-enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, UpdateAvailable, WaitingOnYou, ConnectorRefused };
+enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, UpdateAvailable, WaitingOnYou, ConnectorRefused,
+                        PullRequestChecks, PullRequestReview, PullRequestReady, PullRequestMerged };
 enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
 SY_WIRE_ENUM(SourceKind, "jira", "github", "slack")
@@ -48,7 +49,8 @@ SY_WIRE_ENUM(HostStatus, "connected", "connecting", "disconnected", "needs_updat
 SY_WIRE_ENUM(NoteKind, "plan", "decision", "summary")
 SY_WIRE_ENUM(RuleScope, "global", "repo", "folder")
 SY_WIRE_ENUM(NoticeKind, "agent_finished", "agent_failed", "credential_unavailable",
-             "update_available", "waiting_on_you", "connector_refused")
+             "update_available", "waiting_on_you", "connector_refused",
+             "pull_request_checks", "pull_request_review", "pull_request_ready", "pull_request_merged")
 SY_WIRE_ENUM(UpdatePhase, "idle", "checking", "downloading", "installing")
 SY_WIRE_ENUM(SuggestConfidence, "high", "medium", "low", "none")
 
@@ -120,6 +122,17 @@ struct Question {
     bool operator==(const Question &) const = default;
 };
 
+/// `Session.progress` (docs/api.md, "Progress"): the agent's own account of how far it is.
+struct RunProgress {
+    QDateTime workingSince, activityAt;
+    int done = 0, total = 0;
+    QString current, activity;
+    bool hasList = false;
+    static RunProgress fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+    bool operator==(const RunProgress &) const = default;
+};
+
 struct Session {
     QString id, name, sourceItemId;
     AgentKind agent = AgentKind::Claude;
@@ -129,6 +142,7 @@ struct Session {
     SessionState state = SessionState::Preparing;
     std::optional<WaitingReason> waitingReason;
     QString prUrl;
+    bool pullNeedsYou = false; // Core: its pull request waits for the owner
     QDateTime createdAt, endedAt;
     TokenUsage usage;
     QString failureReason;     // why the session is failed
@@ -139,6 +153,7 @@ struct Session {
     std::optional<Question> question;  // what the agent asks; none from a Core that does not say
     QStringList otherAgents;          // other running agents that already had this agent's folder; information only
     bool pinned = false;              // pinned by the owner (sessions.pin)
+    std::optional<RunProgress> progress; // none from a Core without the capability
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -384,6 +399,7 @@ struct UpdateStatus {
 
 namespace method {
 inline constexpr auto SessionsPin = "sessions.pin";
+inline constexpr auto SessionsProgress = "sessions.progress";
 inline constexpr auto ProjectsList = "projects.list";
 inline constexpr auto ProjectsSetColor = "projects.set_color";
 inline constexpr auto ExtensionsList = "extensions.list";
@@ -464,7 +480,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged
@@ -475,6 +491,7 @@ struct Event {
     QString connector;              // a connector_refused notice; an older Core sends none
     QString questionId;             // a waiting_on_you notice while a question is open
     UpdateStatus update; // UpdateChanged
+    QJsonObject data;    // PullRequestChanged (`PullView`), SearchIndexChanged, TicketCheckChanged, TeachChanged
     static std::optional<Event> fromJson(const QJsonObject &o);
 };
 
@@ -501,6 +518,7 @@ struct CreateSessionRequest {
     QString repoPath, branch, baseBranch, folderPath; // worktree / folder fields
     QString sourceItemId, agent, host, firstPrompt;
     std::optional<bool> remoteControl; // Claude only; none: Core uses its setting
+    QStringList attachments;           // absolute paths on Core's computer (capability "attachments")
     QJsonObject toJson() const;
 };
 

@@ -10,6 +10,9 @@ import SwitchyardKit
 final class GhosttyTerminalView: NSView {
     /// The program ended by itself, with this status.
     var onExit: ((Int32) -> Void)?
+    /// Whether dropped or pasted files can be given to this agent, and what to do with them.
+    var takesFiles: (() -> Bool)?
+    var onFiles: ((PasteContent) -> Void)?
     /// What Ghostty was last told about this view being on screen.
     private(set) var isDrawing = false
     private(set) var look: TerminalLook?
@@ -31,6 +34,7 @@ final class GhosttyTerminalView: NSView {
         setAccessibilityElement(true)
         setAccessibilityRole(.textArea)
         setAccessibilityLabel("Agent terminal")
+        registerForDraggedTypes(NSPasteboard.agentDragTypes)
         addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .mouseMoved, .inVisibleRect, .activeAlways], owner: self))
         let center = NotificationCenter.default
         center.addObserver(self, selector: #selector(windowVisibilityChanged), name: NSWindow.didChangeOcclusionStateNotification, object: nil)
@@ -49,6 +53,7 @@ final class GhosttyTerminalView: NSView {
     /// Starts a program in an unused terminal. Returns false when Ghostty could not make one.
     func start(_ program: TerminalProgram) -> Bool {
         close()
+        inputAt = nil
         guard let app = GhosttyRuntime.shared.app else { return false }
         var config = ghostty_surface_config_new()
         config.userdata = Unmanaged.passUnretained(self).toOpaque()
@@ -170,6 +175,12 @@ final class GhosttyTerminalView: NSView {
     /// The owner pressed a key that answers a CLI's dialog: Enter, `y` or a digit. Not for what `press` types.
     var onAnswerKey: (() -> Void)?
 
+    /// When something last went into the program's prompt line: a key or a paste of the owner, or a paste of the
+    /// app. nil: nothing since the program started. What a limit reset types would send such words along.
+    private(set) var inputAt: Date?
+    /// There are lines above the screen; Ghostty says so.
+    var hasHistory = false
+
     /// There is a program that takes input.
     var canType: Bool { surface != nil && !hasExited }
 
@@ -190,6 +201,7 @@ final class GhosttyTerminalView: NSView {
     /// Pastes, bracketed when the program asks for that: a line break in the text then does not send it.
     func pasteAnswer(_ text: String) {
         guard let surface else { return }
+        inputAt = Date()
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
     }
 
@@ -214,7 +226,10 @@ final class GhosttyTerminalView: NSView {
     private func scroll(toRow row: Int) { run("scroll_to_row:\(row)") }
 
     /// Sends text as if it was typed, not pasted.
-    func type(_ text: String) { sendKey(GHOSTTY_ACTION_PRESS, text: text) }
+    func type(_ text: String) {
+        inputAt = Date()
+        sendKey(GHOSTTY_ACTION_PRESS, text: text)
+    }
 
     // MARK: Look, size and visibility
 
@@ -370,6 +385,9 @@ final class GhosttyTerminalView: NSView {
         case .mayBegin: 6
         default: 0
         }
+        // With nothing to scroll back to, the program may get arrow keys instead (the alternate screen), and
+        // those bring old messages back into the prompt line. A program that takes the mouse gets the wheel itself.
+        if !hasHistory, !ghostty_surface_mouse_captured(surface), event.scrollingDeltaY != 0 { inputAt = Date() }
         ghostty_surface_mouse_scroll(surface, event.scrollingDeltaX * factor, event.scrollingDeltaY * factor, (precise ? 1 : 0) | (momentum << 1))
     }
 
@@ -393,14 +411,39 @@ final class GhosttyTerminalView: NSView {
     }
     override func selectAll(_ sender: Any?) { run("select_all") }
     @objc func paste(_ sender: Any?) {
+        // Files and pictures are copied to the agent; a paste of text stays the terminal's own.
+        if takeFiles(from: GhosttyRuntime.shared.pasteboard) { return }
         guard let surface, let text = GhosttyRuntime.shared.pasteboard.string(forType: .string) else { return }
+        inputAt = Date()
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
     }
+
+    private func files(on pasteboard: NSPasteboard, dropped: Bool = false) -> PasteContent? {
+        guard takesFiles?() == true else { return nil }
+        switch dropped ? pasteboard.dropContent : pasteboard.agentContent {
+        case .text, .nothing: return nil
+        case let content: return content
+        }
+    }
+
+    private func takeFiles(from pasteboard: NSPasteboard, dropped: Bool = false) -> Bool {
+        guard let content = files(on: pasteboard, dropped: dropped) else { return false }
+        onFiles?(content)
+        return true
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        takesFiles?() == true && sender.draggingPasteboard.takesDrop ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool { takeFiles(from: sender.draggingPasteboard, dropped: true) }
 
     // MARK: Keyboard
 
     override func keyDown(with event: NSEvent) {
         guard let surface else { return interpretKeyEvents([event]) }
+        // Any key counts, also one that leaves nothing behind: in doubt, nothing is typed after a limit reset.
+        inputAt = Date()
         // While an input method composes, Return is its own.
         if !hasMarkedText(), Self.answersADialog(event) { onAnswerKey?() }
 
@@ -586,7 +629,7 @@ extension GhosttyTerminalView: NSMenuItemValidation {
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
         switch item.action {
         case #selector(copy(_:)): return surface.map { ghostty_surface_has_selection($0) } ?? false
-        case #selector(paste(_:)): return GhosttyRuntime.shared.pasteboard.availableType(from: [.string]) != nil
+        case #selector(paste(_:)): return GhosttyRuntime.shared.pasteboard.availableType(from: [.string]) != nil || files(on: GhosttyRuntime.shared.pasteboard) != nil
         default: return true
         }
     }

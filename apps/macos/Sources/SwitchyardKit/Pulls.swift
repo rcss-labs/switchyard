@@ -9,6 +9,12 @@ public enum CheckLogState: Equatable, Sendable {
     case failed(String)
 }
 
+/// The notifications of a pull request stay until they are opened or out of date, so each has a name.
+public enum PullNotice {
+    public static let kinds: [NoticeKind] = [.pullRequestChecks, .pullRequestReview, .pullRequestReady, .pullRequestMerged]
+    public static func id(_ session: String, _ kind: NoticeKind) -> String { "pull-\(session)-\(kind.rawValue)" }
+}
+
 @MainActor @Observable
 public final class PullsModel {
     /// Core has `pulls`.
@@ -23,6 +29,10 @@ public final class PullsModel {
     public private(set) var busy: Set<String> = []
     /// What did not work, by agent.
     public var notes: [String: String] = [:]
+    /// Agents whose note says why a reading did not work: the next good one clears it.
+    @ObservationIgnored var readingNotes: Set<String> = []
+    /// One more with every other or forgotten address: a reading of the old one is dropped.
+    @ObservationIgnored var address: [String: Int] = [:]
     /// Core counts a `pulls.get` as an open panel for 70 s.
     @ObservationIgnored public var interval = Duration.seconds(30)
 
@@ -35,7 +45,13 @@ public final class PullsModel {
     }
 
     /// Another pull request, or none, whatever was shown.
-    func replace(_ view: PullView) { views[view.sessionId] = view }
+    func replace(_ view: PullView) {
+        let id = view.sessionId
+        address[id, default: 0] += 1
+        selected[id] = nil
+        readingNotes.remove(id)
+        views[id] = view
+    }
     func begin(_ id: String) -> Bool { busy.insert(id).inserted }
     func end(_ id: String) { busy.remove(id) }
     func setLog(_ state: CheckLogState, _ key: String) { logs[key] = state }
@@ -45,6 +61,7 @@ public final class PullsModel {
 }
 
 extension AppStore {
+    static let answerFirst = "The agent asks something. Answer that first."
     static let lostAnswer = "No answer arrived. Look at the pull request before trying again."
 
     /// Whether the strip of this agent has "Pull request".
@@ -52,17 +69,66 @@ extension AppStore {
         pulls.supported && (session.prUrl != nil || pulls.views[session.id]?.pull != nil)
     }
 
+    /// Failed checks, a comment or changes asked for, or ready to merge: the strip marks it.
+    /// Before the pull request was read here, the agent says what Core last saw.
+    public func pullNeedsOwner(_ id: String) -> Bool {
+        guard let pull = pulls.views[id]?.pull else { return session(id)?.pullNeedsYou == true }
+        guard pull.state == .open || pull.state == .draft else { return false }
+        return pull.changesRequested == true || pull.checks?.contains { $0.state == .failed } == true
+            || pull.threads?.isEmpty == false || pull.mergeState == .ready
+    }
+
+    /// Takes the notifications of what is no longer so; `all` of them when the pull request was looked at or is gone.
+    func withdrawPullNotices(_ id: String, all: Bool = false) {
+        var old = all ? PullNotice.kinds : []
+        if !all, let view = pulls.views[id] {
+            if let pull = view.pull {
+                let over = pull.state == .merged || pull.state == .closed
+                if over || pull.checks?.contains(where: { $0.state == .failed }) != true { old.append(.pullRequestChecks) }
+                if over || (pull.threads?.isEmpty != false && pull.changesRequested != true) { old.append(.pullRequestReview) }
+                if over || pull.mergeState != .ready { old.append(.pullRequestReady) }
+            } else if view.problem == nil {
+                old = PullNotice.kinds
+            }
+        }
+        for kind in old { notifier.withdraw(PullNotice.id(id, kind)) }
+    }
+
+    /// The question that kept a message back has ended.
+    func questionEnded(_ id: String) {
+        if pulls.notes[id] == Self.answerFirst, !asksSomething(id) { pulls.notes[id] = nil }
+    }
+
+    private func asksSomething(_ id: String) -> Bool {
+        if let ask = ask(for: id), ask.kind != .finished { return true }
+        return session(id)?.waitingReason == .terminal
+    }
+
     public func loadPull(_ id: String, refresh: Bool = false) async {
         guard pulls.supported else { return }
-        do { pulls.take(try await client.pull(id, refresh: refresh)) }
-        catch CoreError.rpc(_, let message) { pulls.notes[id] = message }
-        catch {}
+        let address = pulls.address[id]
+        do {
+            let view = try await client.pull(id, refresh: refresh)
+            guard address == pulls.address[id] else { return }
+            if pulls.readingNotes.remove(id) != nil { pulls.notes[id] = nil }
+            pulls.take(view)
+            withdrawPullNotices(id)
+        } catch CoreError.rpc(_, let message) {
+            guard address == pulls.address[id] else { return }
+            pulls.notes[id] = message
+            pulls.readingNotes.insert(id)
+        } catch {}
     }
 
     /// While its panel is shown: at once, then every `interval`, until the task is cancelled.
     public func watchPull(_ id: String, visible: @MainActor () -> Bool = { true }) async {
         while !Task.isCancelled {
-            if visible() { await loadPull(id) }
+            // A panel that is closing may already be given the next agent: that one is not looked at.
+            if panel == .pull, onScreenAgent == id, visible() {
+                await loadPull(id)
+                // Looked at.
+                withdrawPullNotices(id, all: true)
+            }
             do { try await Task.sleep(for: pulls.interval) } catch { return }
         }
     }
@@ -72,9 +138,10 @@ extension AppStore {
         guard pulls.begin(id) else { return }
         defer { pulls.end(id) }
         pulls.notes[id] = nil
+        pulls.readingNotes.remove(id)
         do { try await work() }
         catch CoreError.timeout { pulls.notes[id] = Self.lostAnswer }
-        catch CoreError.rpc(_, let message) { pulls.notes[id] = message }
+        catch CoreError.rpc(_, let message) { pulls.notes[id] = message.contains("answer that first") ? Self.answerFirst : message }
         catch { pulls.notes[id] = error.localizedDescription }
     }
 
@@ -83,6 +150,7 @@ extension AppStore {
         await request(id) {
             do {
                 pulls.replace(try await client.setPullURL(id, url.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }))
+                withdrawPullNotices(id, all: true)
                 done = true
             } catch CoreError.rpc(-32602, _) {
                 pulls.notes[id] = "That is not the address of a GitHub pull request."
@@ -90,6 +158,14 @@ extension AppStore {
         }
         if done, url == nil, panel == .pull, onScreenAgent == id { closePanel() }
         return done
+    }
+
+    /// Follows the address and shows it, unless the owner has gone elsewhere while Core answered.
+    public func followPull(_ id: String, _ url: String) async -> Bool {
+        guard await setPullURL(id, url) else { return false }
+        if onScreenAgent == id { open(agent: id, panel: .pull) }
+        else if let session = session(id) { showToast("\(title(for: session)) now follows the pull request.", isError: false) }
+        return true
     }
 
     public func toggleLog(_ id: String, check: String) async {
@@ -110,7 +186,7 @@ extension AppStore {
         let ended = [.done, .failed, .review].contains(session.state) || session.waitingReason == .interrupted
         let terminal = questions.terminal?(id)
         if !ended, let ask = ask(for: id), ask.kind != .finished {
-            pulls.notes[id] = "The agent asks something. Answer that first."
+            pulls.notes[id] = Self.answerFirst
             return
         }
         // Before the call: Core's message must have somewhere to go.
@@ -127,12 +203,18 @@ extension AppStore {
         }
     }
 
-    public func readyPull(_ id: String) async {
-        await request(id) { pulls.take(try await client.readyPull(id)) }
+    public func readyPull(_ id: String, url: String? = nil) async {
+        await request(id) {
+            pulls.take(try await client.readyPull(id, url: url))
+            withdrawPullNotices(id)
+        }
     }
 
     /// `headSha`: of what the owner confirmed.
     public func mergePull(_ id: String, method: MergeMethod, headSha: String) async {
-        await request(id) { pulls.take(try await client.mergePull(id, method: method, headSha: headSha)) }
+        await request(id) {
+            pulls.take(try await client.mergePull(id, method: method, headSha: headSha))
+            withdrawPullNotices(id)
+        }
     }
 }

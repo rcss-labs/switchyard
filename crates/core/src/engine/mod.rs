@@ -4,6 +4,8 @@
 mod actions;
 mod admin;
 mod attach;
+mod circles;
+mod collisions;
 mod connectors;
 mod copies;
 mod creds;
@@ -11,6 +13,7 @@ mod digest;
 mod ext;
 mod hooks;
 mod inbox;
+mod limits;
 mod machine;
 mod monitor;
 mod oldtmux;
@@ -29,6 +32,7 @@ mod sessions;
 mod suggest;
 mod teach;
 mod teach_files;
+mod tell;
 mod templates;
 mod tool_files;
 pub mod updates;
@@ -46,6 +50,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, OnceLock};
 use switchyard_intake::HttpClient;
 use switchyard_proto::SessionState;
@@ -161,6 +166,9 @@ pub struct Engine {
     pulls: pulls::Pulls,
     /// The index of old conversations.
     search: search::Searcher,
+    circles: circles::Watcher,
+    collisions: collisions::Collisions,
+    limits: limits::LimitsWatch,
     tasks: Mutex<Vec<tokio::task::JoinHandle<()>>>,
     me: std::sync::Weak<Engine>,
 }
@@ -188,6 +196,8 @@ impl Engine {
         let search = search::Searcher::new(&cfg.data_dir);
         let project_colors = projects::ProjectColors::load(&cfg.data_dir);
         let templates = templates::Templates::load(&cfg.data_dir);
+        let collisions = collisions::Collisions::load(&cfg.data_dir);
+        let limits = limits::LimitsWatch::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
@@ -229,6 +239,9 @@ impl Engine {
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
             updates: Default::default(),
+            circles: Default::default(),
+            collisions,
+            limits,
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -297,6 +310,8 @@ impl Engine {
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
         tasks.push(tokio::spawn(search::index_loop(self.clone())));
+        tasks.push(tokio::spawn(collisions::collisions_loop(self.clone())));
+        tasks.push(tokio::spawn(limits::limits_loop(self.clone())));
         tasks.push(tokio::spawn(teach::weekly_loop(self.clone())));
         // A summary that the last stop cut off.
         self.summarize_waiting();
@@ -318,7 +333,8 @@ impl Engine {
     }
 
     pub(crate) fn now(&self) -> DateTime<Utc> {
-        Utc::now()
+        let ahead = self.cfg.clock_ahead.load(Ordering::SeqCst);
+        Utc::now() + chrono::TimeDelta::seconds(ahead)
     }
 
     pub(crate) fn settings(&self) -> Settings {
@@ -420,6 +436,9 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_DIRECT_TERMINAL,
             switchyard_proto::CAPABILITY_PULLS,
             switchyard_proto::CAPABILITY_SEARCH,
+            switchyard_proto::CAPABILITY_CIRCLES,
+            switchyard_proto::CAPABILITY_COLLISIONS,
+            switchyard_proto::CAPABILITY_LIMITS,
             switchyard_proto::CAPABILITY_PROGRESS,
             switchyard_proto::CAPABILITY_TICKET_CHECK,
             switchyard_proto::CAPABILITY_TEACH,
@@ -447,6 +466,16 @@ impl Api for Engine {
             Call::SessionsList => self.sessions_list(),
             Call::SessionsGet(p) => to_value(&self.shown(self.session(&p.id)?)),
             Call::SessionsAnswer(p) => self.sessions_answer(p),
+            Call::SessionsTell(p) => self.sessions_tell(&p),
+            Call::LimitsGet => self.limits_get().await,
+            Call::HookStatusLine(p) => self.limits_status_line(p),
+            Call::TerminalsTyped(p) => self.terminals_typed(p),
+            Call::CollisionsList => self.collisions_list(),
+            Call::CollisionsNotes => self.collisions_notes(),
+            Call::CollisionsDiff(p) => self.collisions_diff(&p.id).await,
+            Call::CollisionsQuiet(p) => self.collisions_quiet(&p.id, p.scope),
+            Call::SessionsCircles(p) => self.sessions_circles(&p.id),
+            Call::SessionsCirclesQuiet(p) => self.sessions_circles_quiet(&p.id, p.quiet),
             Call::SessionsProgress(p) => self.sessions_progress(&p.id),
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),
@@ -578,7 +607,7 @@ impl Api for Engine {
             Call::PullsSetUrl(p) => self.pulls_set_url(p).await,
             Call::PullsLog(p) => self.pulls_log(p).await,
             Call::PullsSend(p) => self.pulls_send(p).await,
-            Call::PullsReady(p) => self.pulls_ready(&p.id).await,
+            Call::PullsReady(p) => self.pulls_ready(p).await,
             Call::PullsMerge(p) => self.pulls_merge(p).await,
             Call::SearchQuery(p) => self.search_query(p).await,
             Call::SearchConversation(p) => self.search_conversation(p).await,

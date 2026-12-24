@@ -67,6 +67,8 @@ public enum Capabilities {
     /// `system.ping` names it when Core offers launches and serves `runs.*`.
     public static let directTerminal = "direct_terminal"
     public static let pulls = "pulls", search = "search"
+    public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
+    public static let circles = "circles", collisions = "collisions", limits = "limits"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
     case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet
@@ -125,6 +127,8 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case connectorRefused = "connector_refused"
     case pullRequestChecks = "pull_request_checks", pullRequestReview = "pull_request_review"
     case pullRequestReady = "pull_request_ready", pullRequestMerged = "pull_request_merged"
+    case agentInCircles = "agent_in_circles", agentsSameFile = "agents_same_file"
+    case limitNear = "limit_near", limitReached = "limit_reached", limitContinued = "limit_continued", limitWaits = "limit_waits"
     /// A kind from a newer Core. Still shown as a plain notification.
     case unknown
 
@@ -247,15 +251,24 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var lastMessage: String?
     /// When the last hook event arrived.
     public var lastEventAt: Date?
+    /// How far the agent is. nil from a Core without `progress`.
+    public var progress: RunProgress?
+    /// The agent seems to go in circles; "It is fine" sets `circlesQuiet`.
+    public var circles: Circles?
+    public var circlesQuiet = false
+    /// The agent stopped for a limit of its plan.
+    public var limitStop: LimitStop?
 
     /// The session without what changes with every event of the agent.
-    var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; return s }
+    var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; s.progress = nil; return s }
     /// Names of the other running agents that already have this agent's folder. Information only; absent from an older Core.
     public var otherAgents: [String] = []
     /// The oldest open question; nil when none, and from an older Core.
     public var question: Question?
     /// The owner keeps it on top of the list. False from an older Core.
     public var pinned = false
+    /// Its pull request wants the owner: Core keeps this, so that no app has to ask about every agent.
+    public var pullNeedsYou = false
 
     public init(id: String, name: String, sourceItemId: String? = nil, agent: AgentKind = .claude,
                 host: String = localHostName, workspaceKind: WorkspaceKind = .worktree, path: String = "",
@@ -282,7 +295,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case prUrl = "pr_url", createdAt = "created_at", endedAt = "ended_at", usage
         case failureReason = "failure_reason", usesLfs = "uses_lfs", remoteControl = "remote_control"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
-        case otherAgents = "other_agents", question, pinned
+        case otherAgents = "other_agents", question, pinned, progress, pullNeedsYou = "pull_needs_you"
+        case circles, circlesQuiet = "circles_quiet", limitStop = "limit_stop"
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -306,6 +320,11 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         if !otherAgents.isEmpty { try c.encode(otherAgents, forKey: .otherAgents) }
         try c.encodeIfPresent(question, forKey: .question)
         if pinned { try c.encode(pinned, forKey: .pinned) }
+        try c.encodeIfPresent(progress, forKey: .progress)
+        if pullNeedsYou { try c.encode(pullNeedsYou, forKey: .pullNeedsYou) }
+        try c.encodeIfPresent(circles, forKey: .circles)
+        if circlesQuiet { try c.encode(true, forKey: .circlesQuiet) }
+        try c.encodeIfPresent(limitStop, forKey: .limitStop)
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -336,6 +355,11 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         otherAgents = (try? c.decodeIfPresent([String].self, forKey: .otherAgents)) ?? []
         question = (try? c.decodeIfPresent(Question.self, forKey: .question)) ?? nil
         pinned = (try? c.decodeIfPresent(Bool.self, forKey: .pinned)) ?? false
+        progress = (try? c.decodeIfPresent(RunProgress.self, forKey: .progress)) ?? nil
+        pullNeedsYou = (try? c.decodeIfPresent(Bool.self, forKey: .pullNeedsYou)) ?? false
+        circles = (try? c.decodeIfPresent(Circles.self, forKey: .circles)) ?? nil
+        circlesQuiet = (try? c.decodeIfPresent(Bool.self, forKey: .circlesQuiet)) ?? false
+        limitStop = (try? c.decodeIfPresent(LimitStop.self, forKey: .limitStop)) ?? nil
     }
 }
 
@@ -547,6 +571,18 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     /// New Claude Code agents can be followed and steered from claude.ai and the Claude app. nil from an older Core,
     /// which does not know the setting: the switch is then not shown and nothing is sent.
     public var remoteControl: Bool?
+    /// Agents keep a list of their steps. nil from an older Core, as `remoteControl`.
+    public var stepLists: Bool?
+    /// An opened ticket is checked for what an agent would miss. nil from an older Core.
+    public var ticketCheck: Bool?
+    /// Core looks by itself, once a week, for what agents should know. nil from an older Core.
+    public var teachSuggestions: Bool?
+    /// A notice when an agent seems to go in circles. nil from an older Core.
+    public var noticeCircles: Bool?
+    /// Notices about limits, going on by itself after a reset, and suggesting the tool with more left. nil from an older Core.
+    public var limitNotices: Bool?
+    public var continueAfterLimit: Bool?
+    public var suggestAgentByLimits: Bool?
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -555,7 +591,9 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case scratchRoot = "scratch_root", graduateRoot = "graduate_root", finishDefaults = "finish_defaults"
         case obsidianExportDir = "obsidian_export_dir", checkForUpdates = "check_for_updates"
         case claudePath = "claude_path", codexPath = "codex_path", suggestWorkspace = "suggest_workspace"
-        case remoteControl = "remote_control"
+        case remoteControl = "remote_control", stepLists = "step_lists", ticketCheck = "ticket_check"
+        case teachSuggestions = "teach_suggestions", noticeCircles = "notice_circles", limitNotices = "limit_notices"
+        case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -576,6 +614,13 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         codexPath = try c.decodeIfPresent(String.self, forKey: .codexPath) ?? def.codexPath
         suggestWorkspace = (try? c.decodeIfPresent(Bool.self, forKey: .suggestWorkspace)) ?? def.suggestWorkspace
         remoteControl = (try? c.decodeIfPresent(Bool.self, forKey: .remoteControl)) ?? nil
+        stepLists = (try? c.decodeIfPresent(Bool.self, forKey: .stepLists)) ?? nil
+        ticketCheck = (try? c.decodeIfPresent(Bool.self, forKey: .ticketCheck)) ?? nil
+        teachSuggestions = (try? c.decodeIfPresent(Bool.self, forKey: .teachSuggestions)) ?? nil
+        noticeCircles = (try? c.decodeIfPresent(Bool.self, forKey: .noticeCircles)) ?? nil
+        limitNotices = (try? c.decodeIfPresent(Bool.self, forKey: .limitNotices)) ?? nil
+        continueAfterLimit = (try? c.decodeIfPresent(Bool.self, forKey: .continueAfterLimit)) ?? nil
+        suggestAgentByLimits = (try? c.decodeIfPresent(Bool.self, forKey: .suggestAgentByLimits)) ?? nil
     }
 }
 
@@ -719,11 +764,17 @@ public enum Event: Codable, Sendable, Equatable {
     /// A connector's state, account or settings changed; clients re-list.
     case connectorsChanged
     case templatesChanged
+    case collisionsChanged
+    case limitsChanged(Limits)
+    case terminalType(TerminalTypeRequest)
+    case ticketCheckChanged(TicketCheck)
+    case teachChanged(project: String, open: Int)
     /// Core offers a launch: create a terminal for this agent, shown or not, and run `yard run`.
     case terminalWanted(sessionId: String)
 
     enum TypeKey: String, CodingKey { case type, data }
     struct RemovedData: Codable { var id: String }
+    struct TeachData: Codable { var project: String; var open: Int }
     struct NoticeSession: Codable { var sessionId: String; enum CodingKeys: String, CodingKey { case sessionId = "session_id" } }
     struct InboxData: Codable { var unseen: UInt32 }
     struct NoticeData: Codable {
@@ -743,6 +794,15 @@ public enum Event: Codable, Sendable, Equatable {
         case "projects_changed": self = .projectsChanged
         case "search_index_changed": self = .searchIndexChanged(try c.decode(SearchStatus.self, forKey: .data))
         case "pull_request_changed": self = .pullRequestChanged(try c.decode(PullView.self, forKey: .data))
+        case "ticket_check_changed": self = .ticketCheckChanged(try c.decode(TicketCheck.self, forKey: .data))
+        case "teach_changed":
+            let data = try c.decode(TeachData.self, forKey: .data)
+            self = .teachChanged(project: data.project, open: data.open)
+        case "collisions_changed": self = .collisionsChanged
+        case "limits_changed": self = .limitsChanged(try c.decode(Limits.self, forKey: .data))
+        case "terminal_type":
+            // A step this app does not know fails the whole event: nothing of it is typed.
+            self = .terminalType(try c.decode(TerminalTypeRequest.self, forKey: .data))
         case "connectors_changed": self = .connectorsChanged
         case "templates_changed": self = .templatesChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
@@ -767,6 +827,11 @@ public enum Event: Codable, Sendable, Equatable {
         case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .limitsChanged(let limits): try c.encode("limits_changed", forKey: .type); try c.encode(limits, forKey: .data)
+        case .terminalType(let request): try c.encode("terminal_type", forKey: .type); try c.encode(request, forKey: .data)
+        case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .teachChanged(let project, let open): try c.encode("teach_changed", forKey: .type); try c.encode(TeachData(project: project, open: open), forKey: .data)
+        case .ticketCheckChanged(let check): try c.encode("ticket_check_changed", forKey: .type); try c.encode(check, forKey: .data)
         case .templatesChanged: try c.encode("templates_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .terminalWanted(let id): try c.encode("terminal_wanted", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .updateChanged(let u): try c.encode("update_changed", forKey: .type); try c.encode(u, forKey: .data)
@@ -820,6 +885,8 @@ public struct CreateSession: Codable, Sendable, Equatable {
     public var firstPrompt: String?
     /// Claude only: follow and steer this agent from claude.ai or the Claude app. nil: Core uses its setting. Never sent for Codex.
     public var remoteControl: Bool?
+    /// Files of this computer that the agent gets with its first message.
+    public var attachments: [String]?
 
     public init(name: String? = nil, workspace: WorkspaceRequest, sourceItemId: String? = nil, agent: AgentKind? = nil,
                 host: String? = nil, firstPrompt: String? = nil, remoteControl: Bool? = nil) {
@@ -829,7 +896,7 @@ public struct CreateSession: Codable, Sendable, Equatable {
     }
     enum CodingKeys: String, CodingKey {
         case name, workspace, sourceItemId = "source_item_id", agent, host
-        case firstPrompt = "first_prompt", remoteControl = "remote_control"
+        case firstPrompt = "first_prompt", remoteControl = "remote_control", attachments
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -841,6 +908,7 @@ public struct CreateSession: Codable, Sendable, Equatable {
         try c.encodeIfPresent(firstPrompt, forKey: .firstPrompt)
         // Codex cannot do it for a single agent; nothing is sent, whatever the form held.
         if agent != .codex { try c.encodeIfPresent(remoteControl, forKey: .remoteControl) }
+        if attachments?.isEmpty == false { try c.encode(attachments, forKey: .attachments) }
     }
 }
 

@@ -13,6 +13,8 @@ public enum JumpAction: Equatable, Sendable {
     case answerYes(session: String, key: String)
     case questions, refreshInbox, checkUpdates, searchOldWork
     case finish(String)
+    /// "What agents should know" of a project.
+    case teach(String)
     case settings(pane: String)
 }
 
@@ -145,6 +147,9 @@ extension AppStore {
                 act("template-\(template.id)", "New agent: \(template.name)", .newFromTemplate(template.id))
             }
         }
+        for path in teachProjects {
+            act("teach-\(path)", "What agents should know: \(projectTitle(path))", .teach(path))
+        }
         let settingsEntries = Self.settingsPanes.filter { $0 != "Templates" || templates.supported == true }.map {
             JumpEntry(id: "settings-\($0)", group: .settings, title: $0, detail: "Settings", action: .settings(pane: $0), words: "settings \($0.lowercased())")
         }
@@ -183,6 +188,7 @@ extension AppStore {
         case .searchOldWork: search.close(); route = .search
         case .refreshInbox: Task { let errors = await refreshInbox(); if !errors.isEmpty { showToast(errors.joined(separator: "\n"), isError: true) } }
         case .checkUpdates: Task { await checkForUpdates() }
+        case .teach(let project): Task { await teach.open(project) }
         case .finish(let id):
             open(agent: id)
             finishRequested = id

@@ -11,6 +11,7 @@ pub mod check;
 pub mod codex_config;
 pub mod link;
 pub use switchyard_proto::linkkey;
+pub mod limits;
 pub mod ops;
 pub mod peer;
 pub mod programs;
@@ -28,7 +29,13 @@ pub mod workers;
 pub const LINK_PROTOCOL: u32 = 3;
 
 /// What a `yard` on a remote host asks Core through the Runner.
-pub const AGENT_METHODS: &[&str] = &["hook.event", "hook.answer", "creds.aws", "creds.git"];
+pub const AGENT_METHODS: &[&str] = &[
+    "hook.event",
+    "hook.answer",
+    "hook.status_line",
+    "creds.aws",
+    "creds.git",
+];
 
 /// What `yard run --host` reports and the Runner relays up the link.
 pub const RUN_METHODS: &[&str] = &["runs.started", "runs.exited", "runs.adopt"];

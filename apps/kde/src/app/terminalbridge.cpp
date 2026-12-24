@@ -15,6 +15,10 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     // The dropdown of the orange bar, too.
     sy::QuestionsController *question = controller->question();
     question->setTerminals(host);
+    sy::AttachmentsController *attachments = controller->attachments();
+    attachments->setTerminals(host);
+    host->takesFiles = [attachments](const QString &id) { return attachments->wants(id); };
+    connect(host, &TerminalHost::filesGiven, attachments, &sy::AttachmentsController::give);
     connect(question, &sy::QuestionsController::openChanged, this, [this, question] {
         // Gone by itself while the owner was typing in it: the rest of the sentence must not reach the terminal.
         if (!question->open() && !question->closedByOwner() && !m_host->isAncestorOf(QApplication::focusWidget())) m_holding = true;

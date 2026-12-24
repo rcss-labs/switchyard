@@ -14,13 +14,17 @@ SettingsPane {
         graduate.text = settings.graduate_root || ""
         checkUpdates.checked = settings.check_for_updates !== false
         suggestWorkspace.checked = settings.suggest_workspace !== false
+        ticketCheck.checked = settings.ticket_check !== false
+        teachSuggestions.checked = settings.teach_suggestions !== false
     }
     // A Core without remote_control is not given one: saving keeps every field Core sent.
     function collect() {
         return Object.assign({
             poll_interval_seconds: poll.value, default_agent: agent.currentIndex === 1 ? "codex" : "claude",
             scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked, suggest_workspace: suggestWorkspace.checked },
-            app.settings.remote_control !== undefined ? { remote_control: remoteControl.checked } : {})
+            app.settings.remote_control !== undefined ? { remote_control: remoteControl.checked } : {},
+            app.ticketCheck.supported ? { ticket_check: ticketCheck.checked } : {},
+            app.teach.supported ? { teach_suggestions: teachSuggestions.checked } : {})
     }
     function load() { keepingEdits(fill, collect) }
     // Kept apart from load(): configChanged fires for unrelated loads and must not wipe a path being typed.
@@ -32,7 +36,7 @@ SettingsPane {
         programs = stored
     }
     // The first lookup can take seconds, so ask when the pane is shown, not at start-up.
-    onVisibleChanged: if (visible) app.refreshPrograms()
+    onVisibleChanged: if (visible) { app.refreshPrograms(); app.search.loadStatus() }
     Component.onCompleted: { load(); loadPrograms(); if (visible) app.refreshPrograms() }
     Connections { target: app; function onSettingsChanged() { pane.loadPrograms(); pane.load() } function onConfigChanged() { pane.load() } }
     onSaveRequested: saveSettings(Object.assign(collect(), { claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() }))
@@ -113,6 +117,27 @@ SettingsPane {
             opacity: 0.8
             text: "Sends the ticket's text and the names, origins and short descriptions of your repositories to Claude Code or Codex"
         }
+        QQC2.CheckBox {
+            id: ticketCheck
+            objectName: "ticketCheckBox"
+            visible: app.ticketCheck.supported
+            Kirigami.FormData.label: "Inbox:"
+            text: "Check whether a ticket is ready for an agent"
+        }
+        QQC2.Label {
+            visible: ticketCheck.visible
+            textFormat: Text.PlainText
+            Layout.maximumWidth: Kirigami.Units.gridUnit * 30
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: "Sends the text of a ticket you open, with its comments, to Claude Code or Codex through your own login."
+        }
+        QQC2.CheckBox {
+            id: teachSuggestions
+            objectName: "teachSuggestionsBox"
+            visible: app.teach.supported
+            text: "Look each week for what agents should know"
+        }
         QQC2.TextField { id: scratch; objectName: "scratchFolders"; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }
                 }
@@ -134,6 +159,17 @@ SettingsPane {
             Layout.preferredWidth: 1
             Layout.alignment: Qt.AlignTop
             spacing: Kirigami.Units.largeSpacing
+            Panel {
+                title: "Search old work"
+                visible: app.search.supported
+                Layout.fillWidth: true
+                RowLayout {
+                    Layout.fillWidth: true
+                    QQC2.Label { textFormat: Text.PlainText; Layout.fillWidth: true; wrapMode: Text.Wrap; text: app.search.indexLine || "The index of old conversations" }
+                    QQC2.Button { objectName: "settingsDeleteIndex"; text: "Delete the index\u2026"; onClicked: deleteIndex.open() }
+                }
+                SearchIndexDialog { id: deleteIndex }
+            }
             Panel {
                 title: "Updates"
                 visible: app.updateSupported

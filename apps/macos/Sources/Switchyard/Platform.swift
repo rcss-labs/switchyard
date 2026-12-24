@@ -29,8 +29,8 @@ struct AskedNotices {
     func leftOver(_ delivered: [String]) -> [String] { delivered.filter { $0.hasPrefix("ask-") && byId[$0] == nil } }
 }
 
-/// Native notifications. One with a question stays until the question ends; the others remove themselves after
-/// five seconds, and the menu bar item keeps the count.
+/// Native notifications. One with a question stays until the question ends; one of a pull request until it is opened or out of
+/// date; the others remove themselves after five seconds, and the menu bar item keeps the count.
 final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegate, @unchecked Sendable {
     private let enabled: Bool
     private let handler: @Sendable (NotificationAction) -> Void
@@ -52,6 +52,8 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
     /// The question notifications that are out, for their buttons.
     private let lock = NSLock()
     private var asked = AskedNotices()
+    /// The notifications of pull requests that are out.
+    private var kept: Set<String> = []
 
     private static let replyAction = "reply", openAction = "open"
 
@@ -89,6 +91,7 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
         let center = UNUserNotificationCenter.current()
         center.removePendingNotificationRequests(withIdentifiers: [id])
         center.removeDeliveredNotifications(withIdentifiers: [id])
+        lock.withLock { _ = kept.remove(id) }
         center.setNotificationCategories(categories { $0.remove(id) })
     }
 
@@ -106,8 +109,9 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
     func withdrawAll() {
         guard enabled else { return }
         let ids = lock.withLock {
-            let ids = asked.ids
+            let ids = asked.ids + Array(kept)
             asked = AskedNotices()
+            kept = []
             return ids
         }
         let center = UNUserNotificationCenter.current()
@@ -146,7 +150,15 @@ final class SystemNotifier: NSObject, Notifying, UNUserNotificationCenterDelegat
 
     func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {
         guard enabled else { return }
-        deliver(Self.content(kind: kind, title: title, body: body, sessionId: sessionId, connector: connector), id: UUID().uuidString, stays: false)
+        let content = Self.content(kind: kind, title: title, body: body, sessionId: sessionId, connector: connector)
+        // One of a pull request stays until it is opened or out of date.
+        if let sessionId, PullNotice.kinds.contains(kind) {
+            let id = PullNotice.id(sessionId, kind)
+            lock.withLock { _ = kept.insert(id) }
+            deliver(content, id: id, stays: true)
+        } else {
+            deliver(content, id: UUID().uuidString, stays: false)
+        }
     }
 
     func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {

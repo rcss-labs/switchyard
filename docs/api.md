@@ -34,6 +34,13 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `sessions.workers` | `{id}` | `{supported, workers: Worker[]}` (see "Workers") |
 | `sessions.worker` | `{id, worker}` | `{task: string or null, steps: [{at, text}]}`: the newest 30 steps, oldest first (see "Workers") |
 | `sessions.answer` | `{id, question_id: string or null, answer}` | `{type: Step[]}`: what the app now types into the agent's terminal (see "Questions") |
+| `sessions.tell` | `{id, text}` | `{type: Step[]}` (see "Circles, collisions and limits", also the next six) |
+| `sessions.circles` | `{id}` | `{tries}` |
+| `sessions.circles_quiet` | `{id, quiet}` | `Session` |
+| `collisions.list`, `collisions.notes` | none | `Collision[]`, `string[]` |
+| `collisions.diff`, `collisions.quiet` | `{id}`, `{id, scope}` | the two patches, `Collision[]` |
+| `limits.get` | none | `Limits` |
+| `hook.status_line` | `{session_id, rate_limits, auto_continue, problem?}` | `{}` |
 | `sessions.progress` | `{id}` | `{lists: ProgressList[], activity?}` (see "Progress") |
 | `sessions.attach` | `{id, paths: string[]}` | `{files: AttachedFile[], type: Step[]}` (see "Attachments") |
 | `inbox.ready` | `{id, refresh?}` | `TicketCheck` (see "Ticket check") |
@@ -110,7 +117,7 @@ Errors: -32700 not JSON, -32601 unknown method, -32602 bad parameters, -32603 in
 | `pulls.set_url` | `{id, url?}` (null or empty: forget) | `PullView`; -32602 if not the address of a GitHub pull request |
 | `pulls.log` | `{id, check_id}` | `CheckLog`; -32001 for an unknown check, -32602 for one without a log, -32011 if the token may not read it |
 | `pulls.send` | `{id, checks?: string[], threads?: string[], all?: bool}` | `PullSend`; -32005 while the agent asks something |
-| `pulls.ready` | `{id}` | `PullView`; -32005 if it is not a draft or the request is already on its way |
+| `pulls.ready` | `{id, url?}` (`url`: of the pull request that was shown) | `PullView`; -32005 if the pull request is another now than `url`, it is not a draft, or the request is already on its way |
 | `pulls.merge` | `{id, method, head_sha}` | `PullView`; -32005 if the commit is another now, it cannot be merged, or the request was already sent |
 | `search.query` | `{words, project?, agent?, host?, since?, until?, in_output?, offset?, limit?}` | `SearchResults` (see "Search old work") |
 | `search.conversation` | `{key, words?, in_output?, around?, from?, count?}` | `ConversationView`; -32001 for an unknown key |
@@ -132,7 +139,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -147,6 +154,11 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 | `pull_request_review` | A review comment that is not resolved arrived; once for each commit | The session's name and "a review arrived"; the title of the pull request |
 | `pull_request_ready` | It is ready to merge; once for each commit | The session's name and "ready to merge"; the title of the pull request |
 | `pull_request_merged` | It was merged | The session's name and "merged"; the title of the pull request |
+| `agent_in_circles` | An agent seems to go in circles; once in a turn | The session's name and "seems to go in circles"; the numbers in a sentence |
+| `agents_same_file` | Two agents changed the same lines; once for a pair and file | "Two agents, one file"; the path and the two names |
+| `limit_near` | A window will be full within 30 minutes and before its reset, or passes 90 % | The tool and window; when it is full, when new |
+| `limit_reached` | An agent stopped for a limit | The tool and window; when new, when known |
+| `limit_continued` | Agents were continued after a reset | What was done; their names |
 
 Clients ignore a kind they do not know.
 
@@ -253,8 +265,8 @@ A Core with `pulls` in its `capabilities` follows the pull request of each agent
 ```
 PullView    {session_id, pull?: PullRequest, problem?}
 PullRequest {url, repo, number, title, state, branch, base_branch, head_sha, from_fork,
-             merge_state?, checks: PullCheck[], threads: ReviewThread[], merge_methods,
-             fetched_at, notes?}
+             merge_state?, checks: PullCheck[], threads: ReviewThread[], changes_requested?,
+             merge_methods, fetched_at, notes?}
 PullCheck   {id, name, state, duration_seconds?, url?, text?, has_log}
 ReviewThread {id, path, line?, outdated, url?, comments: {author, body, at?}[]}
 CheckLog    {check_id, step?, text, truncated}
@@ -264,6 +276,8 @@ PullSend    {text, type: Step[], continued}
 - `state`: `draft`, `open`, `merged`, `closed`. `merge_state` (open only): `ready`, `conflicts`, `behind`, `review_missing`, `blocked`, `checking`.
 - A check's `state`: `failed`, `running`, `queued`, `passed`, `skipped`. Checks come in that order. `text` is markdown.
 - `threads` holds only conversations that are not resolved, by file and line.
+- `changes_requested` (left out when false): a reviewer asked for changes, with or without comments.
+- `Session.pull_needs_you` (left out when false): the pull request is open or a draft and has failed checks, unresolved comments or a request for changes, or is ready to merge. Core keeps it with the agent and sends `session_changed`, so an app marks the agent's pull request without calling `pulls.get` (which would count as an open panel), also after a restart.
 - `merge_methods` (`merge`, `squash`, `rebase`) is what the repository allows; offer the first.
 - While a panel is open, call `pulls.get` every 30 s: that keeps Core asking GitHub every 30 s, as it also does while checks run. Otherwise it asks every 5 minutes, and stops when the pull request is merged or closed. `refresh: true` asks now. `pull_request_changed` follows every change.
 - While GitHub limits requests nothing is asked of it; `problem` says for how long. Up to 1000 checks and 1000 review conversations are read; `notes` says what is left out.
@@ -271,7 +285,7 @@ PullSend    {text, type: Step[], continued}
 - There is no `pull_request_merged` notice for a merge made with `pulls.merge`.
 - `pulls.log` gives the lines around the error of the failed step, at most 200.
 - `pulls.send` writes the message for the agent: what failed, file, line, the part of the log. Type `type` into the agent's terminal as for `sessions.answer`. An agent that had ended is continued with the message instead: `type` is then empty and `continued` true.
-- `pulls.ready` and `pulls.merge` are sent to GitHub once. When no answer arrives, `problem` says so; look at the pull request before trying again. Confirm a merge with what is merged into what (`branch`, `base_branch`, `repo`), and send back the `head_sha` shown. After `merged`, offer "Finish agent".
+- `pulls.ready` and `pulls.merge` are sent to GitHub once. When no answer arrives, `problem` says so; look at the pull request before trying again. Confirm a merge with what is merged into what (`branch`, `base_branch`, `repo`), and send back the `head_sha` shown; send the `url` shown with `pulls.ready`. After `merged`, offer "Finish agent".
 
 ## Search old work
 
@@ -463,6 +477,95 @@ An agent runs as it does in the owner's own terminal: the owner's `claude` or `c
 | no event within 5 s after the start | `waiting_on_me` / `terminal`: the program asks something before its first hook, for example whether to trust the folder |
 
 What cannot be told: Claude Code sends its `Notification` a few seconds after the question appears. A session that waits for an answer in its terminal counts as running again with the next `PostToolUse`, also that of another tool that ran at the same time.
+
+## Circles, collisions and limits
+
+Core watches and tells; none of it stops, delays or refuses anything an agent does. Three capabilities: `circles`, `collisions`, `limits`. Without one, an app shows nothing of that part.
+
+### Words for a working agent
+
+`sessions.tell {id, text}` -> `{type: Step[]}`: a `paste` and an `enter`, typed as for `sessions.answer`. Both tools keep a message typed while they work and take it after the running tool call. -32005 while the agent asks something in its terminal or its program is not running; -32602 for empty text or more than 16 KB.
+
+### Circles
+
+```
+Session.circles?  {since, kind, tries, calls?, sample?, command?, changed_after_try?}
+Session.circles_quiet                                        (left out when false)
+sessions.circles {id} -> {tries: [{at, command, error, changed_before?}]}   (newest 20, oldest first)
+sessions.circles_quiet {id, quiet} -> Session
+```
+
+- `kind`: `same_error` (the same call, by its whole input, failed with the same error 4 times since the folder last changed, the first and the last at least 10 minutes apart; `tries` says how often) or `no_change` (30 minutes and 30 tool calls of one turn, no file changed, no commit; `calls` says how many, `tries` is 0). `since` is the first of those tries, or for `no_change` the start of the turn or the last change. The app makes the sentence from the numbers.
+- `changed_after_try`: nothing in the folder changed since the try with this number (1 is the first); left out: not known. Texts are at most 300 characters.
+- It ends by itself when a file changes, a commit is made, the owner sends a message or the turn ends. "It is fine" is `quiet: true`, kept for this agent until `quiet: false`.
+- Codex tells no exit code to its hooks: Codex agents get only `no_change`.
+- Notice `agent_in_circles`, once in a turn; setting `notice_circles`.
+
+### Collisions
+
+```
+collisions.list -> Collision[]
+collisions.notes -> string[]          (what the panel says once: agents that are left out, and why)
+Collision {id, project, host?, path, lines, sides: Side[], second, found_at, quiet, generated?, notes?}
+Side      {session_id, name, state, branch, ranges?: [from, to][], whole?, pull_url?}
+collisions.diff {id} -> {path, sides: [{session_id, patch, cut}]}            (256 KB a side)
+collisions.quiet {id, scope} -> Collision[]      (scope: "pair", "file" or "undo")
+```
+
+- `lines`: `collide`, `apart` or `unknown`. One `Collision` for a file, with every agent that changes it and the worst of the pairs. `second` is the session that "Tell the second one" goes to (`sessions.tell`).
+- Quiet cards are listed too, with `quiet: true`. `generated`: a lock file or the like, shown greyed, never a notice. `Session.collisions` (left out when 0) counts the cards that are not quiet.
+- Event `collisions_changed {}`; clients list again. -32001 for a card that is gone.
+- Notice `agents_same_file`, once for a pair and file, only for `collide`.
+- Agents on two computers are not compared. A Runner without the operation leaves its agents out.
+
+### Limits
+
+```
+limits.get -> Limits
+Limits      {tools: ToolLimits[], waiting: [{session_id, continues_at?}], suggested_agent?}
+ToolLimits  {agent, host?, plan?, source, problem?, credits?, continues_itself?, windows: LimitWindow[]}
+LimitWindow {id, minutes, used_percent?, resets_at?, as_of, full_at?, outlook, reached}
+Session.limit_stop? {agent, window?, resets_at?, continued}
+terminal_type {type_id, session_id, client_id, steps: Step[], reason: "limit_reset", submitted_at?}   (event)
+terminals.typed {type_id, typed, reason?} -> {}
+```
+
+- `source`: `status_line`, `log`, `none`. `id`: `five_hours`, `week`, `other` (then `minutes` says it). `outlook`: `full_before_reset`, `enough`, `unknown`. No figure is ever estimated.
+- A window without `used_percent` whose `resets_at` is past: new since then.
+- Event `limits_changed` (`Limits`), at most every 30 seconds.
+- **Typing after a reset.** `terminal_type` goes to the app whose `terminals.register` had this `client_id`. The app types the steps and answers `terminals.typed {type_id, typed: true}`, or types nothing and answers `typed: false` with a `reason`. It types only when all of this holds, because anything that stands in the prompt line would be sent along:
+  - else `owner_input`: the last input of the owner in that terminal was a Return, with nothing after it, or there was none since the program in it started; and there was none after `submitted_at` (RFC 3339, when the agent last took a message). A half sentence typed after a queued message, or left when a message came by remote control, is older than `submitted_at` and still stands there.
+  - else `failed`: no question or dialog of the agent is open, and the program in the terminal started before `submitted_at` (without `submitted_at` that cannot be told: not typed).
+  - `no_mark`: the session shows no `limit_stop` any more.
+  - `no_terminal`: the app has no terminal of this agent. `failed` also: it could not type.
+  Core counts the agent as continued, and says `limit_continued`, only after `typed: true`. With `owner_input`, `no_terminal`, `failed`, or no answer within 30 seconds, nothing is tried again and the notice `limit_waits` says "The limit is over. NAME waits for you." (`session_id` set). An answer that comes too late or names no question is -32001. An app that does not know the event types nothing.
+- The mark of a stop ends with the next message, tool call or end of a turn of the agent. The line is due 1 minute (Claude Code: 3, unless it said it will not go on) after Core first saw the reset as past. After a restart of Core, or when the agent's computer was away, Core first looks whether the agent's log was written since the stop; if it was, the mark ends.
+- An agent whose program was started again after the stop gets no `terminal_type`: the tool may still be loading or ask something. It gets `limit_waits` when the line would have been due; the mark stays until it works again.
+- A percentage outside 0 to 100, or a reset further away than the window is long, is not taken. `as_of` moves only with a new figure; `full_at` is never in the past (once it has passed without a new figure, the outlook is `unknown`).
+- `continued`: how often in a row Switchyard continued the agent without a message of the owner; after 3 it types no more.
+- Notices `limit_near`, `limit_reached`, once for a window and its reset (setting `limit_notices`), `limit_continued` and `limit_waits`.
+- Settings `continue_after_limit` and `suggest_agent_by_limits`, both off at first.
+- `hook.status_line {session_id, rate_limits, auto_continue, problem?}` -> `{}`: for `yard statusline` only.
+
+**The status line.** Switchyard's settings file for a Claude Code agent sets `statusLine` to `yard statusline`, which hands `rate_limits` to Core and then runs the owner's own status line command with the same input and prints what it prints. An owner without one sees one blank row above the footer. Claude Code merges the two `statusLine` settings, so the owner's `padding` and the like still apply (seen).
+
+Claude Code's figures and reset times come from the status line only; its log is not read. Codex has no hook for a turn that a limit ends: its log says it, and the agent then waits with `limit_stop` set.
+
+### What was tested for this
+
+With Claude Code 2.1.357 and Codex 0.163.0, temporary `HOME`s without a login and a stand-in for both model APIs (2026-12-23):
+
+| Question | Result |
+|---|---|
+| `statusLine` of `--settings` against the user, project and local settings | It wins over all three |
+| The order of the owner's own | Local, then project, then user; run with `/bin/sh -c`. Project settings are those of the folder of the start; in a worktree the local settings of the main checkout count too |
+| A status line that prints nothing | No text, but one blank row; without a `statusLine` there is none |
+| Its input | Has `rate_limits.five_hour` and `seven_day`, each `{used_percentage, resets_at}` |
+| A limit of the plan (HTTP 429) | `StopFailure` with `error: "rate_limit"`. Claude Code then continues by itself: `Notification` `quota_auto_resume_fired`, then a `UserPromptSubmit` of its own |
+| Codex `PostToolUse` of a failed command | `tool_response` is the output text; no exit code |
+| A message typed while the tool works | Both take it after the running tool call, in the same turn, with a `UserPromptSubmit` |
+
+Not tested: a real plan limit of either service, and a Team plan.
 
 ## Questions
 

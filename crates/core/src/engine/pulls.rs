@@ -152,7 +152,7 @@ impl Pulls {
         f(followed.entry(id.to_string()).or_default())
     }
 
-    fn view(&self, id: &str) -> PullView {
+    pub(super) fn view(&self, id: &str) -> PullView {
         self.with(id, |f| PullView {
             session_id: id.to_string(),
             pull: f.read.as_ref().map(|r| r.pull.clone()),
@@ -221,6 +221,15 @@ fn next_look(looks: u32) -> Option<Duration> {
         n if n < LOOKS => Some((RARELY * 2u32.pow(n - 1)).min(LONGEST_BETWEEN_LOOKS)),
         _ => None,
     }
+}
+
+/// Whether the owner has something to do with it: the mark of the apps.
+fn needs_you(pull: &PullRequest) -> bool {
+    let open = matches!(pull.state, PullState::Open | PullState::Draft);
+    open && (pull.changes_requested
+        || !pull.threads.is_empty()
+        || pull.merge_state == Some(MergeState::Ready)
+        || pull.checks.iter().any(|c| c.state == CheckState::Failed))
 }
 
 fn over(state: Option<PullState>) -> bool {
@@ -334,7 +343,8 @@ impl Engine {
             Ok(Some(pr)) => {
                 let url = pr.url();
                 self.update_session(&session.id, |s| {
-                    if s.pr_url.is_some() {
+                    // The owner may have stopped the following while GitHub was asked.
+                    if s.pr_url.is_some() || self.pulls.mark(&session.id).forgotten {
                         return false;
                     }
                     s.pr_url = Some(url.clone());
@@ -353,14 +363,19 @@ impl Engine {
 
     /// Reads the pull request of the session, gives the notices and tells the apps of a change.
     async fn follow(&self, id: &str, full: bool) {
+        let gate = self.pulls.gate(id);
+        let _one = gate.lock().await;
+        self.follow_held(id, full).await;
+    }
+
+    /// [`Self::follow`] for one who holds the agent's gate.
+    async fn follow_held(&self, id: &str, full: bool) {
         let Ok(session) = self.session(id) else {
             return;
         };
         let Some(pr) = session.pr_url.as_deref().and_then(PullRef::from_url) else {
             return;
         };
-        let gate = self.pulls.gate(id);
-        let _one = gate.lock().await;
         let mut seen = self.pulls.with(id, |f| {
             f.asked = Some(Instant::now());
             // What was read of another pull request says nothing of this one.
@@ -378,6 +393,14 @@ impl Engine {
             }),
             (None, Err(e)) => Err(e),
         };
+        // The address may have changed or gone meanwhile: this says nothing of the new one.
+        if self.session(id).map(|s| s.pr_url) != Ok(session.pr_url.clone()) {
+            self.pulls.with(id, |f| {
+                f.read = None;
+                f.seen = Seen::default();
+            });
+            return;
+        }
         let changed = self.pulls.with(id, |f| {
             f.seen = seen;
             match &read {
@@ -400,10 +423,23 @@ impl Engine {
         });
         if let Ok(read) = &read {
             self.tell(&session, read);
+            self.needs_owner(id, needs_you(&read.pull));
         }
         if changed {
             let view = self.pulls.view(id);
             self.bus.publish(&Event::PullRequestChanged(Box::new(view)));
+        }
+    }
+
+    /// Kept with the agent; its apps hear of a change.
+    fn needs_owner(&self, id: &str, needs: bool) {
+        let kept = self.update_session(id, |s| {
+            let changed = s.pull_needs_you != needs;
+            s.pull_needs_you = needs;
+            changed
+        });
+        if let Err(e) = kept {
+            tracing::debug!(session = %id, "not kept: {}", e.message);
         }
     }
 
@@ -505,18 +541,22 @@ impl Engine {
                     .url(),
             ),
         };
+        // After whatever reads or searches for this agent now, so that it cannot undo this.
+        let gate = self.pulls.gate(&p.id);
+        let _one = gate.lock().await;
         self.update_session(&p.id, |s| {
             s.pr_url = url.clone();
+            s.pull_needs_you = false;
+            self.pulls.set_mark(
+                &p.id,
+                Mark {
+                    url: url.clone().unwrap_or_default(),
+                    forgotten: url.is_none(),
+                    ..Mark::default()
+                },
+            );
             true
         })?;
-        self.pulls.set_mark(
-            &p.id,
-            Mark {
-                url: url.clone().unwrap_or_default(),
-                forgotten: url.is_none(),
-                ..Mark::default()
-            },
-        );
         self.pulls.with(&p.id, |f| {
             *f = Followed {
                 watched: Some(Instant::now()),
@@ -524,7 +564,7 @@ impl Engine {
             }
         });
         match url {
-            Some(_) => self.follow(&p.id, true).await,
+            Some(_) => self.follow_held(&p.id, true).await,
             None => {
                 let view = self.pulls.view(&p.id);
                 self.bus.publish(&Event::PullRequestChanged(Box::new(view)));
@@ -804,10 +844,17 @@ impl Engine {
         to_value(&view)
     }
 
-    pub(super) async fn pulls_ready(&self, id: &str) -> ApiResult {
+    pub(super) async fn pulls_ready(&self, p: PullsReady) -> ApiResult {
+        let id = &p.id;
         self.pull_of(id).await?;
         self.follow(id, true).await;
         let read = self.pull_of(id).await?;
+        let shown = p.url.as_deref().map(PullRef::from_url);
+        if shown.is_some_and(|url| url.map(|u| u.url()) != Some(read.pull.url.clone())) {
+            return Err(conflict(
+                "the pull request is another now; look at it again",
+            ));
+        }
         if read.pull.state != PullState::Draft {
             return Err(conflict("the pull request is not a draft"));
         }

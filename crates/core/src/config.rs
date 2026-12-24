@@ -24,6 +24,9 @@ pub struct CoreConfig {
     /// A launch that waited longer than this for a terminal is built again when it is claimed: the
     /// credentials may have changed since.
     pub offer_fresh: Duration,
+    /// Seconds that Core's wall clock is ahead. Zero but in tests, which move it instead of
+    /// waiting.
+    pub clock_ahead: std::sync::Arc<std::sync::atomic::AtomicI64>,
     /// Ends what the earlier runs of a session left behind, given the session and Core's
     /// socket. Another one only in tests: no process there outlives SIGKILL.
     pub sweep: Sweep,
@@ -127,6 +130,7 @@ impl CoreConfig {
         Ok(Self {
             adopt_window: Duration::from_secs(5),
             offer_fresh: Duration::from_secs(30),
+            clock_ahead: Default::default(),
             sweep: sweep_session,
             programs: std::sync::Arc::new(switchyard_runner::programs::ProgramFinder::from_env(
                 &home,

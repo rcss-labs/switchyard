@@ -3,11 +3,13 @@
 //! the local host ([`LocalBackend`]) and travel over the link for remote hosts, where the
 //! Runner executes them with [`OpExecutor`].
 
+use crate::limits::LimitsRead;
 use crate::programs::ProgramFinder;
 use crate::server::Executor;
 use crate::usage::{self, UsageAsk, UsageRead};
 use crate::workers::{WorkerCache, WorkersAsk};
 use async_trait::async_trait;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::io::ErrorKind;
@@ -18,6 +20,7 @@ use switchyard_usage::DayTable;
 use switchyard_workspace::copies::{
     folder_size, with_low_disk_priority, CopyAsk, CopyFacts, FolderSize, Removed,
 };
+use switchyard_workspace::git::Changes;
 use switchyard_workspace::git::{self, Git};
 use switchyard_workspace::rules;
 
@@ -171,6 +174,36 @@ pub enum Op {
     PushBranch {
         path: String,
         branch: String,
+    },
+    /// See `Git::folder_mark`.
+    FolderMark {
+        path: String,
+    },
+    /// See `Git::changed_lines`.
+    ChangedLines {
+        path: String,
+        base: String,
+    },
+    /// See `Git::changed_between`.
+    ChangedBetween {
+        path: String,
+        from: String,
+        to: String,
+    },
+    /// See `Git::file_patch`.
+    FilePatch {
+        path: String,
+        start: String,
+        file: String,
+    },
+    /// The limits in Codex's logs: see `limits::read`.
+    Limits {
+        agents: Vec<(String, String)>,
+    },
+    /// See `limits::log_written`.
+    LogWritten {
+        agent: AgentKind,
+        conversations: Vec<String>,
     },
     /// Where Codex has this conversation; null when it does not.
     FindCodexConversation {
@@ -551,6 +584,29 @@ impl LocalBackend {
                 })
             }
             Op::OriginUrl { path } => json!(self.git().origin_url(&p(&path))),
+            Op::FolderMark { path } => json!(self.git().folder_mark(&p(&path))?),
+            Op::ChangedLines { path, base } => {
+                json!(self.git().changed_lines(&p(&path), &base)?)
+            }
+            Op::ChangedBetween { path, from, to } => {
+                json!(self.git().changed_between(&p(&path), &from, &to)?)
+            }
+            Op::FilePatch { path, start, file } => {
+                json!(self.git().file_patch(&p(&path), &start, &file)?)
+            }
+            Op::Limits { agents } => json!(crate::limits::read(
+                &self.programs.codex_home(&self.home),
+                &agents
+            )),
+            Op::LogWritten {
+                agent,
+                conversations,
+            } => json!(crate::limits::log_written(
+                &self.programs.claude_home(&self.home),
+                &self.programs.codex_home(&self.home),
+                agent,
+                &conversations
+            )),
             Op::PushedBranch { path } => {
                 let git = self.git();
                 let path = p(&path);
@@ -930,6 +986,55 @@ impl Workspace {
     }
     pub async fn origin_url(&self, path: &str) -> OpResult<Option<String>> {
         self.typed(Op::OriginUrl { path: path.into() }).await
+    }
+    /// None also for a Runner that is too old to look.
+    pub async fn folder_mark(&self, path: &str) -> OpResult<Option<String>> {
+        match self.typed(Op::FolderMark { path: path.into() }).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(None),
+            found => found,
+        }
+    }
+    pub async fn changed_lines(&self, path: &str, base: &str) -> OpResult<Option<Changes>> {
+        self.typed(Op::ChangedLines {
+            path: path.into(),
+            base: base.into(),
+        })
+        .await
+    }
+    pub async fn changed_between(&self, path: &str, from: &str, to: &str) -> OpResult<Vec<String>> {
+        self.typed(Op::ChangedBetween {
+            path: path.into(),
+            from: from.into(),
+            to: to.into(),
+        })
+        .await
+    }
+    pub async fn file_patch(
+        &self,
+        path: &str,
+        start: &str,
+        file: &str,
+    ) -> OpResult<(String, bool)> {
+        self.typed(Op::FilePatch {
+            path: path.into(),
+            start: start.into(),
+            file: file.into(),
+        })
+        .await
+    }
+    pub async fn limits(&self, agents: Vec<(String, String)>) -> OpResult<LimitsRead> {
+        self.typed(Op::Limits { agents }).await
+    }
+    pub async fn log_written(
+        &self,
+        agent: AgentKind,
+        conversations: Vec<String>,
+    ) -> OpResult<Option<DateTime<Utc>>> {
+        self.typed(Op::LogWritten {
+            agent,
+            conversations,
+        })
+        .await
     }
     pub async fn pushed_branch(&self, path: &str) -> OpResult<Option<(String, String)>> {
         self.typed(Op::PushedBranch { path: path.into() }).await

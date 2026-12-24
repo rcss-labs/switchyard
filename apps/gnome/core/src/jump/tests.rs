@@ -186,6 +186,21 @@ fn five_hundred_entries_are_filtered_without_a_delay() {
 }
 
 #[test]
+fn search_old_work_is_found_where_core_can_search() {
+    let mut state = state();
+    let has = |state: &AppState| {
+        find(state, "old work")
+            .iter()
+            .any(|e| e.action == JumpAction::SearchOldWork)
+    };
+    assert!(!has(&state));
+    state
+        .capabilities
+        .push(switchyard_proto::CAPABILITY_SEARCH.into());
+    assert!(has(&state));
+}
+
+#[test]
 fn a_template_is_found_by_its_name() {
     let mut state = state();
     let mut template = crate::templates::blank_template();
