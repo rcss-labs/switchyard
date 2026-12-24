@@ -55,6 +55,7 @@ final class GhosttyTerminalView: NSView {
         close()
         inputAt = nil
         lineClear = true
+        endsInBackslash = false
         startedAt = nil
         guard let app = GhosttyRuntime.shared.app else { return false }
         var config = ghostty_surface_config_new()
@@ -184,6 +185,10 @@ final class GhosttyTerminalView: NSView {
     /// Nothing stands in the prompt line: the last that went there was a Return, or nothing did.
     private(set) var lineClear = true
     private(set) var startedAt: Date?
+    /// What went into the line last ends in a backslash: Return then makes a new line.
+    private var endsInBackslash = false
+    /// A dialog of the agent is open, which a Return answers. Set by the app.
+    var dialogOpen: (() -> Bool)?
     /// There are lines above the screen; Ghostty says so.
     var hasHistory = false
 
@@ -194,8 +199,8 @@ final class GhosttyTerminalView: NSView {
     func press(_ key: TerminalKey, intoDialog: Bool = true) {
         guard let surface else { return }
         // Outside a dialog Return sends what stands in the line, and `y` stays there.
-        if !intoDialog, key == .enter { lineClear = true }
-        if !intoDialog, key == .y { wentIntoLine() }
+        if !intoDialog, key == .enter { lineClear = !endsInBackslash }
+        if !intoDialog, key == .y { wentIntoLine("y") }
         var input = ghostty_input_key_s()
         input.keycode = UInt32(key == .y ? kVK_ANSI_Y : key == .escape ? kVK_Escape : kVK_Return)
         input.unshifted_codepoint = key == .y ? 0x79 : key == .escape ? 0x1B : 0x0D
@@ -210,13 +215,14 @@ final class GhosttyTerminalView: NSView {
     /// Pastes, bracketed when the program asks for that: a line break in the text then does not send it.
     func pasteAnswer(_ text: String) {
         guard let surface else { return }
-        wentIntoLine()
+        wentIntoLine(text)
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
     }
 
-    private func wentIntoLine() {
+    private func wentIntoLine(_ text: String = "") {
         inputAt = Date()
         lineClear = false
+        endsInBackslash = text.hasSuffix("\\")
     }
 
     func scrollToBottom() { scroll(toRow: Int(UInt32.max)) }
@@ -241,7 +247,7 @@ final class GhosttyTerminalView: NSView {
 
     /// Sends text as if it was typed, not pasted.
     func type(_ text: String) {
-        wentIntoLine()
+        wentIntoLine(text)
         sendKey(GHOSTTY_ACTION_PRESS, text: text)
     }
 
@@ -428,7 +434,7 @@ final class GhosttyTerminalView: NSView {
         // Files and pictures are copied to the agent; a paste of text stays the terminal's own.
         if takeFiles(from: GhosttyRuntime.shared.pasteboard) { return }
         guard let surface, let text = GhosttyRuntime.shared.pasteboard.string(forType: .string) else { return }
-        wentIntoLine()
+        wentIntoLine(text)
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
     }
 
@@ -459,8 +465,13 @@ final class GhosttyTerminalView: NSView {
         // Any key counts, also one that leaves nothing behind: in doubt, nothing is typed after a limit reset.
         inputAt = Date()
         // Shift or Option with Return is a new line, and what was typed stays.
-        lineClear = !hasMarkedText() && [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode))
+        let sends = !hasMarkedText() && [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode))
             && event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command])
+        // A dialog's Return answers it and leaves the line as it was.
+        if !sends || dialogOpen?() != true {
+            lineClear = sends && !endsInBackslash
+            endsInBackslash = event.characters == "\\"
+        }
         // While an input method composes, Return is its own.
         if !hasMarkedText(), Self.answersADialog(event) { onAnswerKey?() }
 

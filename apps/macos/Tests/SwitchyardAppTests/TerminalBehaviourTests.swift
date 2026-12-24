@@ -128,6 +128,16 @@ import SwitchyardKit
         #expect(terminal.lineClear)
         terminal.press(.y, intoDialog: false)
         #expect(!terminal.lineClear)
+        // A backslash and Return is a new line.
+        try key("\\", 42)
+        try key("\r", 36)
+        #expect(!terminal.lineClear)
+        try key("\r", 36)
+        #expect(terminal.lineClear)
+        GhosttyRuntime.shared.pasteboard.setString("a path\\", forType: .string)
+        terminal.view.paste(nil)
+        try key("\r", 36)
+        #expect(!terminal.lineClear)
     }
 
     @Test func aClickedLinkOpensWhateverItsScheme() {
