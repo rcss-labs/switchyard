@@ -2,9 +2,10 @@
 //! subagents, and what happens to its work afterwards. A step still to come is shown only when it
 //! is certain to come.
 
-use super::after::{After, Release};
+use super::after::{Record, Release, Repo};
 use super::{step, text, ENDED};
 use chrono::{DateTime, Utc};
+use std::collections::HashSet;
 use switchyard_proto::{
     CheckState, MergeState, PlanLink, PlanLinkKind, PlanState, PlanStep, ProgressList, PullRequest,
     PullState, Session, SessionState, StepSource, StepState, Worker, WorkerKind, WorkerState,
@@ -21,8 +22,24 @@ pub(super) struct Observed {
     pub activity: Option<String>,
     /// As they were last read.
     pub workers: Vec<Worker>,
-    pub pull: Option<PullRequest>,
-    pub after: Option<After>,
+    /// The present pull request of the agent.
+    pub pull: Option<Record>,
+    /// Those it had before, in that order.
+    pub earlier: Vec<Record>,
+    /// What was read of its repository.
+    pub repo: Repo,
+    /// The `owner/name` on GitHub of its own repository, when known.
+    pub home: Option<String>,
+}
+
+/// What stated steps speak of: it is not shown a second time.
+#[derive(Default)]
+pub(super) struct Tied {
+    /// Addresses of pull requests.
+    pub pulls: HashSet<String>,
+    pub tags: HashSet<String>,
+    pub releases: HashSet<String>,
+    pub workers: HashSet<String>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -99,24 +116,25 @@ fn whole_work(seen: &Observed) -> PlanStep {
 
 /// Each subagent at work is a step; the ended ones are one line together.
 fn workers(seen: &Observed, steps: &mut Vec<PlanStep>) {
-    let mut over = Vec::new();
-    let mut failed = 0;
-    let mut last: Option<DateTime<Utc>> = None;
-    for worker in &seen.workers {
-        let kind = match worker.kind {
-            WorkerKind::Subagent => "Subagent",
-            WorkerKind::Command => "Command",
-            WorkerKind::Main => continue,
-        };
+    at_work(seen, &HashSet::new(), steps);
+    ended(seen, &HashSet::new(), steps);
+}
+
+fn kind(worker: &Worker) -> Option<&'static str> {
+    match worker.kind {
+        WorkerKind::Subagent => Some("Subagent"),
+        WorkerKind::Command => Some("Command"),
+        WorkerKind::Main => None,
+    }
+}
+
+fn at_work(seen: &Observed, tied: &HashSet<String>, steps: &mut Vec<PlanStep>) {
+    for worker in seen.workers.iter().filter(|w| !tied.contains(&w.id)) {
+        let Some(kind) = kind(worker) else { continue };
         let state = match worker.state {
             WorkerState::Running => PlanState::Running,
             WorkerState::Waiting => PlanState::Waiting,
-            WorkerState::Done | WorkerState::Failed | WorkerState::Stopped => {
-                failed += u32::from(worker.state == WorkerState::Failed);
-                last = last.max(worker.ended_at);
-                over.push(kind);
-                continue;
-            }
+            WorkerState::Done | WorkerState::Failed | WorkerState::Stopped => continue,
         };
         let title = format!("{kind}: {}", worker.title);
         let id = format!("w:{}", worker.id);
@@ -126,6 +144,25 @@ fn workers(seen: &Observed, steps: &mut Vec<PlanStep>) {
         step.since = worker.started_at;
         step.note = worker.activity.as_deref().map(|a| text::cut(a, NOTE));
         steps.push(step);
+    }
+}
+
+/// The ended subagents as one line.
+fn ended(seen: &Observed, tied: &HashSet<String>, steps: &mut Vec<PlanStep>) {
+    let mut over = Vec::new();
+    let mut failed = 0;
+    let mut names = Vec::new();
+    let mut last: Option<DateTime<Utc>> = None;
+    for worker in seen.workers.iter().filter(|w| !tied.contains(&w.id)) {
+        let Some(kind) = kind(worker) else { continue };
+        if !matches!(worker.state, WorkerState::Running | WorkerState::Waiting) {
+            if worker.state == WorkerState::Failed {
+                failed += 1;
+                names.push(worker.title.as_str());
+            }
+            last = last.max(worker.ended_at);
+            over.push(kind);
+        }
     }
     if over.is_empty() {
         return;
@@ -146,6 +183,7 @@ fn workers(seen: &Observed, steps: &mut Vec<PlanStep>) {
     };
     let mut step = own(seen, ENDED.into(), &title, state, StepSource::Worker);
     step.since = last;
+    step.note = (failed > 0).then(|| text::cut(&format!("Failed: {}", names.join(", ")), NOTE));
     steps.push(step);
 }
 
@@ -180,44 +218,94 @@ pub(super) fn checks(seen: &Observed, pull: &PullRequest) -> Option<PlanStep> {
     Some(step)
 }
 
-pub(super) fn pull_link(pull: &PullRequest) -> PlanLink {
+/// `home` is the agent's own repository: one of another says which.
+pub(super) fn pull_link(pull: &PullRequest, home: Option<&str>) -> PlanLink {
+    let number = pull.number;
+    let text = match home.is_some_and(|home| !home.eq_ignore_ascii_case(&pull.repo)) {
+        true => format!("{}#{number}", pull.repo),
+        false => format!("#{number}"),
+    };
     PlanLink {
         kind: PlanLinkKind::Pull,
-        text: format!("#{}", pull.number),
+        text,
         url: Some(pull.url.clone()),
     }
 }
 
-/// The pull request, its checks and its merge.
-fn after_the_work(seen: &Observed, steps: &mut Vec<PlanStep>) {
-    let Some(pull) = &seen.pull else { return };
-    let number = pull.number;
-    let state = match pull.state {
-        PullState::Draft => PlanState::Running,
-        PullState::Open | PullState::Merged => PlanState::Done,
-        PullState::Closed => PlanState::Skipped,
-    };
-    let title = format!("Pull request #{number}");
-    let mut opened = own(seen, "pull".into(), &title, state, StepSource::Pull);
-    opened.link = Some(pull_link(pull));
-    steps.push(opened);
-    if pull.state == PullState::Closed {
-        return;
+/// An id of a step about a pull request, by its number; two repositories can share one.
+fn pull_id(steps: &[PlanStep], what: &str, pull: &PullRequest) -> String {
+    let id = format!("{what}:{}", pull.number);
+    match steps.iter().any(|s| s.id == id) {
+        true => format!("{what}:{}#{}", pull.repo, pull.number),
+        false => id,
     }
-    steps.extend(checks(seen, pull));
-    let (title, state) = match (pull.state, pull.merge_state) {
-        (PullState::Merged, _) => ("Merged", PlanState::Done),
-        (_, Some(MergeState::Ready)) => ("Merge", PlanState::Waiting),
-        _ => ("Merge", PlanState::Todo),
+}
+
+/// The first tag that holds the merge.
+fn first_tag<'a>(seen: &'a Observed, record: &Record) -> Option<&'a String> {
+    seen.repo.holding.get(record.commit.as_ref()?)?.first()
+}
+
+/// A pull request that the agent has left behind, as one line.
+fn earlier(seen: &Observed, record: &Record, steps: &mut Vec<PlanStep>) {
+    let pull = &record.pull;
+    let (how, state) = match pull.state {
+        PullState::Merged => ("merged", PlanState::Done),
+        PullState::Closed => ("closed", PlanState::Skipped),
+        PullState::Open | PullState::Draft => ("still open", PlanState::Todo),
     };
-    let mut merge = own(seen, "merge".into(), title, state, StepSource::Pull);
-    merge.link = Some(pull_link(pull));
-    if state == PlanState::Waiting {
-        merge.waiting_for = Some("you".into());
+    let mut title = format!("Pull request #{}: {how}", pull.number);
+    if let Some(tag) = first_tag(seen, record) {
+        title += &format!(", {tag}");
     }
-    steps.push(merge);
+    let id = pull_id(steps, "pull", pull);
+    let mut step = own(seen, id, &title, state, StepSource::Pull);
+    step.link = Some(pull_link(pull, seen.home.as_deref()));
+    steps.push(step);
+}
+
+/// The pull requests, the present one's checks and merge, and what became of it.
+fn after_the_work(seen: &Observed, tied: &Tied, steps: &mut Vec<PlanStep>) {
+    let untied = |r: &&Record| !tied.pulls.contains(&r.pull.url);
+    for record in seen.earlier.iter().filter(untied) {
+        earlier(seen, record, steps);
+    }
+    let Some(record) = &seen.pull else { return };
+    let pull = &record.pull;
+    if untied(&record) {
+        let number = pull.number;
+        let state = match pull.state {
+            PullState::Draft => PlanState::Running,
+            PullState::Open | PullState::Merged => PlanState::Done,
+            PullState::Closed => PlanState::Skipped,
+        };
+        let title = format!("Pull request #{number}");
+        let id = pull_id(steps, "pull", pull);
+        let mut opened = own(seen, id, &title, state, StepSource::Pull);
+        opened.link = Some(pull_link(pull, seen.home.as_deref()));
+        steps.push(opened);
+        if pull.state == PullState::Closed {
+            return;
+        }
+        if let Some(mut checks) = checks(seen, pull) {
+            checks.id = pull_id(steps, "checks", pull);
+            steps.push(checks);
+        }
+        let (title, state) = match (pull.state, pull.merge_state) {
+            (PullState::Merged, _) => ("Merged", PlanState::Done),
+            (_, Some(MergeState::Ready)) => ("Merge", PlanState::Waiting),
+            _ => ("Merge", PlanState::Todo),
+        };
+        let id = pull_id(steps, "merge", pull);
+        let mut merge = own(seen, id, title, state, StepSource::Pull);
+        merge.link = Some(pull_link(pull, seen.home.as_deref()));
+        if state == PlanState::Waiting {
+            merge.waiting_for = Some("you".into());
+        }
+        steps.push(merge);
+    }
     if pull.state == PullState::Merged {
-        tagged(seen, steps);
+        tagged(seen, record, tied, steps);
     }
 }
 
@@ -230,26 +318,41 @@ pub(super) fn release_link(release: &Release) -> PlanLink {
 }
 
 /// The first tag that holds the merge, and its release.
-fn tagged(seen: &Observed, steps: &mut Vec<PlanStep>) {
-    let Some(after) = &seen.after else { return };
-    let Some(tag) = after.holding.first() else {
+fn tagged(seen: &Observed, record: &Record, tied: &Tied, steps: &mut Vec<PlanStep>) {
+    let Some(tag) = first_tag(seen, record) else {
         return;
     };
-    let title = format!("Tag {tag}");
-    let mut step = own(seen, "tag".into(), &title, PlanState::Done, StepSource::Tag);
-    step.link = Some(PlanLink {
-        kind: PlanLinkKind::Tag,
-        text: text::cut(tag, TITLE),
-        url: None,
-    });
-    steps.push(step);
-    if let Some(release) = after.releases.iter().find(|r| r.tag == *tag) {
-        let title = format!("Release {tag}");
-        let state = PlanState::Done;
-        let mut step = own(seen, "release".into(), &title, state, StepSource::Release);
-        step.link = Some(release_link(release));
+    if !tied.tags.contains(tag) {
+        let id = format!("tag:{tag}");
+        let title = format!("Tag {tag}");
+        let mut step = own(seen, id, &title, PlanState::Done, StepSource::Tag);
+        step.link = Some(PlanLink {
+            kind: PlanLinkKind::Tag,
+            text: text::cut(tag, TITLE),
+            url: None,
+        });
         steps.push(step);
     }
+    let release = seen.repo.releases.iter().find(|r| r.tag == *tag);
+    if let Some(release) = release {
+        if !tied.releases.contains(&release.tag) && !tied.releases.contains(&release.name) {
+            let id = format!("release:{tag}");
+            let title = format!("Release {tag}");
+            let state = PlanState::Done;
+            let mut step = own(seen, id, &title, state, StepSource::Release);
+            step.link = Some(release_link(release));
+            steps.push(step);
+        }
+    }
+}
+
+/// What Core sees of an agent that stated a plan, and that no step of it speaks of.
+pub(super) fn untied(seen: &Observed, tied: &Tied) -> Vec<PlanStep> {
+    let mut steps = Vec::new();
+    at_work(seen, &tied.workers, &mut steps);
+    ended(seen, &tied.workers, &mut steps);
+    after_the_work(seen, tied, &mut steps);
+    steps
 }
 
 /// The steps of an agent that stated nothing.
@@ -272,6 +375,6 @@ pub(super) fn steps(seen: &Observed) -> Vec<PlanStep> {
         }
     }
     workers(seen, &mut steps);
-    after_the_work(seen, &mut steps);
+    after_the_work(seen, &Tied::default(), &mut steps);
     steps
 }

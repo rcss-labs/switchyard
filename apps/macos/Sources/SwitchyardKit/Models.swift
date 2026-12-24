@@ -797,6 +797,7 @@ public enum Event: Codable, Sendable, Equatable {
     case copiesChanged(Copies)
     case limitsChanged(Limits)
     case branchesChanged
+    case runningChanged
     case toolboxChanged(sessionId: String)
     case bundleChanged(sessionId: String, bundle: LogBundle)
     case terminalType(TerminalTypeRequest)
@@ -837,6 +838,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "copies_changed": self = .copiesChanged(try c.decode(Copies.self, forKey: .data))
         case "limits_changed": self = .limitsChanged(try c.decode(Limits.self, forKey: .data))
         case "branches_changed": self = .branchesChanged
+        case "running_changed": self = .runningChanged
         case "toolbox_changed": self = .toolboxChanged(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
         case "bundle_changed":
             let data = try c.decode(BundleData.self, forKey: .data)
@@ -874,6 +876,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .planChanged: try c.encode("plan_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .branchesChanged: try c.encode("branches_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .runningChanged: try c.encode("running_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .toolboxChanged(let id): try c.encode("toolbox_changed", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .bundleChanged(let id, let bundle): try c.encode("bundle_changed", forKey: .type); try c.encode(BundleData(sessionId: id, bundle: bundle), forKey: .data)
         case .teachChanged(let project, let open): try c.encode("teach_changed", forKey: .type); try c.encode(TeachData(project: project, open: open), forKey: .data)

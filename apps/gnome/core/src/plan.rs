@@ -2,10 +2,11 @@
 //! counts steps: no percentage, no time left, no date of an end. Texts come from agents and are
 //! plain text.
 
-use crate::questions::screen::open_questions;
 use crate::state::AppState;
 use chrono::{DateTime, Duration, FixedOffset, Utc};
-use serde_json::json;
+use serde::Deserialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
 use switchyard_proto::{
     Plan, PlanChange, PlanEdit, PlanGoal, PlanGroup, PlanLinkKind, PlanSource, PlanState, PlanStep,
     PlanWaitKind, SessionState, StepSource, CAPABILITY_PLAN,
@@ -256,6 +257,11 @@ fn for_you(plan: &Plan, change: &PlanChange) -> bool {
 
 /// The one line under the counts. Nothing before the owner has looked once.
 pub fn since_line(plan: &Plan, now: Now) -> Option<String> {
+    since(plan, now, &HashMap::new())
+}
+
+/// `unknown`: the changes to a state that this app does not know, by their place in the list.
+fn since(plan: &Plan, now: Now, unknown: &HashMap<usize, String>) -> Option<String> {
     let looked = match ago(plan.seen_at?, now) {
         moment if moment == "just now" => moment,
         passed => format!("{passed} ago"),
@@ -266,7 +272,9 @@ pub fn since_line(plan: &Plan, now: Now) -> Option<String> {
     let count = |to: PlanState, yours: Option<bool>| {
         plan.changes
             .iter()
-            .filter(|c| c.to == to && yours.is_none_or(|y| y == for_you(plan, c)))
+            .enumerate()
+            .filter(|(at, c)| !unknown.contains_key(at) && c.to == to)
+            .filter(|(_, c)| yours.is_none_or(|y| y == for_you(plan, c)))
             .count()
     };
     let kinds = [
@@ -293,6 +301,7 @@ pub fn since_line(plan: &Plan, now: Now) -> Option<String> {
             "was skipped",
             "were skipped",
         ),
+        (unknown.len(), "changed", "changed"),
     ];
     let mut parts = vec![];
     for (n, one, more) in kinds.into_iter().filter(|k| k.0 > 0) {
@@ -428,18 +437,199 @@ pub fn drop_on_group(plan: &Plan, dragged: &str, target: &str) -> Vec<PlanEdit> 
     }
 }
 
-/// What the mark of "Plan" counts: the open questions, which the app knows at any time, and the
-/// other waits of the plan as it was last read.
+/// What the mark of "Plan" counts: what the plan lists under "Waits for you".
 pub fn waits_mark(state: &AppState) -> usize {
-    let others = state.plan.as_deref().map_or(0, |plan| {
-        let waits = plan.waits.iter();
-        waits.filter(|w| w.kind != PlanWaitKind::Question).count()
-    });
-    open_questions(state).len() + others
+    state.plan.as_deref().map_or(0, |plan| plan.waits.len())
+}
+
+/// The words of a later Core that this app does not know, by where they stand.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Unknown {
+    /// Of steps, by goal and step.
+    states: HashMap<(String, String), String>,
+    sources: HashMap<(String, String), String>,
+    said: HashMap<(String, String), String>,
+    /// By their place in the list.
+    changes: HashMap<usize, String>,
+    waits: HashMap<usize, String>,
+}
+
+/// A plan as the app holds it. Where Core used a word that this app does not know, the plan has a
+/// stand-in and the word is kept here.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Read {
+    plan: Plan,
+    unknown: Unknown,
+    /// Goes up with every plan that is kept.
+    pub number: u64,
+}
+
+impl std::ops::Deref for Read {
+    type Target = Plan;
+    fn deref(&self) -> &Plan {
+        &self.plan
+    }
+}
+
+impl Read {
+    /// Whether both show the same.
+    pub fn same(&self, other: &Read) -> bool {
+        self.plan == other.plan && self.unknown == other.unknown
+    }
+
+    pub fn state_unknown(&self, goal: &str, step: &str) -> Option<&str> {
+        self.unknown
+            .states
+            .get(&key(goal, step))
+            .map(String::as_str)
+    }
+
+    pub fn wait_word(&self, at: usize) -> Option<&str> {
+        self.unknown.waits.get(&at).map(String::as_str)
+    }
+
+    pub fn source_word(&self, goal: &str, step: &PlanStep) -> String {
+        let unknown = self.unknown.sources.get(&key(goal, &step.id));
+        unknown.map_or_else(|| source_word(step.source).to_string(), String::clone)
+    }
+
+    pub fn step_detail(
+        &self,
+        goal: &str,
+        step: &PlanStep,
+        agent: Option<(&str, SessionState)>,
+        now: Now,
+    ) -> String {
+        let id = key(goal, &step.id);
+        let said = self.unknown.said.get(&id);
+        let mut detail = match self.unknown.states.get(&id) {
+            Some(word) => {
+                let mut parts = vec![match step.since {
+                    Some(at) => format!("{word} {}", when(at, now)),
+                    None => word.clone(),
+                }];
+                parts.extend(step.note.as_deref().map(|note| plain(note, 120)));
+                parts.join(" \u{b7} ")
+            }
+            None => step_detail(step, agent, now),
+        };
+        if let Some(word) = said {
+            detail = format!("{detail} \u{b7} the agent said {word}");
+        }
+        detail
+    }
+
+    /// How many steps come from where, for the legend; a source unknown here by its own word.
+    pub fn source_counts(&self) -> Vec<(&str, usize)> {
+        let mut known = self.plan.clone();
+        for goal in known.groups.iter_mut().flat_map(|g| &mut g.goals) {
+            let id = &goal.id;
+            goal.steps
+                .retain(|s| !self.unknown.sources.contains_key(&key(id, &s.id)));
+        }
+        let mut counts: Vec<(&str, usize)> = source_counts(&known);
+        let mut others: Vec<&str> = self.unknown.sources.values().map(String::as_str).collect();
+        others.sort_unstable();
+        for word in others {
+            match counts.iter_mut().find(|c| c.0 == word) {
+                Some(count) => count.1 += 1,
+                None => counts.push((word, 1)),
+            }
+        }
+        counts
+    }
+
+    pub fn change_detail(&self, at: usize, now: Now) -> String {
+        let Some(change) = self.plan.changes.get(at) else {
+            return String::new();
+        };
+        let detail = change_detail(&self.plan, change, now);
+        match self.unknown.changes.get(&at) {
+            // The word of the state comes first.
+            Some(word) => match detail.split_once(" \u{b7} ") {
+                Some((_, rest)) => format!("{word} \u{b7} {rest}"),
+                None => word.clone(),
+            },
+            None => detail,
+        }
+    }
+
+    pub fn since_line(&self, now: Now) -> Option<String> {
+        since(&self.plan, now, &self.unknown.changes)
+    }
+}
+
+fn key(goal: &str, step: &str) -> (String, String) {
+    (goal.to_string(), step.to_string())
+}
+
+/// Puts `stand_in` where the word at `field` is not one of `T`, and gives that word.
+fn replace_unknown<T: serde::de::DeserializeOwned>(
+    of: &mut Value,
+    field: &str,
+    stand_in: &str,
+) -> Option<String> {
+    let value = of.get_mut(field)?;
+    if T::deserialize(&*value).is_ok() {
+        return None;
+    }
+    let word = plain(&value.as_str()?.replace('_', " "), 40);
+    *value = json!(stand_in);
+    Some(word)
+}
+
+fn each<'a>(of: &'a mut Value, field: &str) -> impl Iterator<Item = &'a mut Value> {
+    let list = of.get_mut(field).and_then(Value::as_array_mut);
+    list.into_iter().flatten()
+}
+
+/// Takes out what this app does not know, so that one new word does not break the whole plan.
+fn stand_ins(plan: &mut Value) -> Unknown {
+    let mut unknown = Unknown::default();
+    for group in each(plan, "groups") {
+        replace_unknown::<PlanSource>(group, "source", "stated");
+        for goal in each(group, "goals") {
+            replace_unknown::<PlanSource>(goal, "source", "stated");
+            let goal_id = goal["id"].as_str().unwrap_or_default().to_string();
+            for step in each(goal, "steps") {
+                let id = key(&goal_id, step["id"].as_str().unwrap_or_default());
+                // "skipped": no count leads to it.
+                if let Some(word) = replace_unknown::<PlanState>(step, "state", "skipped") {
+                    unknown.states.insert(id.clone(), word);
+                }
+                if let Some(word) = replace_unknown::<StepSource>(step, "source", "stated") {
+                    unknown.sources.insert(id.clone(), word);
+                }
+                let said = step.get_mut("said").filter(|s| s.is_object());
+                if let Some(word) =
+                    said.and_then(|s| replace_unknown::<PlanState>(s, "state", "skipped"))
+                {
+                    unknown.said.insert(id, word);
+                    step["said"] = Value::Null;
+                }
+                let link = step.get("link").and_then(|l| l.get("kind"));
+                if link.is_some_and(|kind| PlanLinkKind::deserialize(kind).is_err()) {
+                    step["link"] = Value::Null;
+                }
+            }
+        }
+    }
+    for (at, change) in each(plan, "changes").enumerate() {
+        replace_unknown::<PlanState>(change, "from", "skipped");
+        if let Some(word) = replace_unknown::<PlanState>(change, "to", "skipped") {
+            unknown.changes.insert(at, word);
+        }
+    }
+    for (at, wait) in each(plan, "waits").enumerate() {
+        if let Some(word) = replace_unknown::<PlanWaitKind>(wait, "kind", "question") {
+            unknown.waits.insert(at, word);
+        }
+    }
+    unknown
 }
 
 /// The answer of `plan.*`. A count that is not there is 0.
-pub fn read(mut value: serde_json::Value) -> Result<Plan, String> {
+pub fn read(mut value: Value) -> Result<Read, String> {
     if let Some(plan) = value.as_object_mut() {
         let counts = plan.entry("counts").or_insert_with(|| json!({}));
         if let Some(counts) = counts.as_object_mut() {
@@ -448,7 +638,14 @@ pub fn read(mut value: serde_json::Value) -> Result<Plan, String> {
             }
         }
     }
-    serde_json::from_value(value).map_err(|e| format!("The plan could not be read: {e}"))
+    let unknown = stand_ins(&mut value);
+    let plan = serde_json::from_value(value);
+    let plan = plan.map_err(|e| format!("The plan could not be read: {e}"))?;
+    Ok(Read {
+        plan,
+        unknown,
+        number: 0,
+    })
 }
 
 /// What the counts leave out: said to run or wait, by an agent that does not work.

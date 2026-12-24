@@ -348,6 +348,10 @@ pub enum Op {
         folder: String,
         ids: Vec<String>,
     },
+    /// The folders of bundles that are there, to make a damaged list anew.
+    BundleFolders {
+        folder: String,
+    },
     /// Cancels the unpacking and removes the bundle.
     RemoveBundle {
         folder: String,
@@ -930,6 +934,7 @@ impl LocalBackend {
             op @ (Op::PutBundlePart { .. }
             | Op::UnpackBundle { .. }
             | Op::Bundles { .. }
+            | Op::BundleFolders { .. }
             | Op::RemoveBundle { .. }) => crate::bundles::run(op)?,
             Op::Rules { agent, repo, cwd } => {
                 json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))

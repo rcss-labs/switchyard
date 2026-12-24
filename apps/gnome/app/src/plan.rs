@@ -7,7 +7,7 @@ use crate::ctx::{Ctx, UiCommand};
 use crate::util::*;
 use adw::prelude::*;
 use app_core::panel::Panel;
-use app_core::plan::{self, Opens};
+use app_core::plan::{self, Opens, Read};
 use app_core::pulls::{ASKS_SOMETHING, TEXT_IN_INPUT};
 use app_core::questions::{terminal_steps, Typing};
 use app_core::state::AppState;
@@ -19,7 +19,6 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::time::Instant;
 use switchyard_proto::{
     method, Plan, PlanEdit, PlanGoal, PlanGroup, PlanSource, PlanState, PlanStep, PlanWait,
@@ -157,6 +156,8 @@ struct GoalRow {
     stated: gtk::Label,
     ask: gtk::Button,
     ask_whom: Rc<RefCell<String>>,
+    /// "4 done": the done steps of a goal in work, folded to one row.
+    earlier: gtk::Button,
     steps_box: gtk::Box,
     steps: Keyed<Kept<StepRow>>,
     id: Rc<RefCell<String>>,
@@ -179,7 +180,7 @@ struct LineRow {
 /// What every row needs to draw itself.
 struct Draw<'a> {
     state: &'a AppState,
-    plan: &'a Plan,
+    plan: &'a Read,
     now: Now,
     asking: HashSet<String>,
 }
@@ -233,6 +234,10 @@ pub struct PlanView {
     show_finished: Cell<bool>,
     show_hidden: Cell<bool>,
     show_changes: Cell<bool>,
+    /// Goals whose folded done steps are open.
+    earlier: RefCell<HashSet<String>>,
+    /// Agents being asked for their plan, from the click until the typing has ended.
+    asked: RefCell<HashSet<String>>,
     shown: Cell<bool>,
     drawn: Cell<u64>,
     #[cfg(test)]
@@ -494,6 +499,8 @@ impl PlanView {
             show_finished: Cell::new(false),
             show_hidden: Cell::new(false),
             show_changes: Cell::new(false),
+            earlier: RefCell::default(),
+            asked: RefCell::default(),
             shown: Cell::new(false),
             drawn: Cell::new(0),
             #[cfg(test)]
@@ -579,6 +586,7 @@ impl PlanView {
                 if view.shown.get() {
                     view.ctx.controller.load_plan();
                 } else {
+                    view.ctx.controller.plan_tick(Instant::now());
                     view.ctx.controller.resend_seen();
                 }
                 glib::ControlFlow::Continue
@@ -671,6 +679,9 @@ impl PlanView {
 
     pub fn refresh(&self, state: &AppState) {
         let Some(plan) = state.plan.as_deref() else {
+            let why = state.plan_error.as_deref();
+            self.waiting
+                .set_text(why.unwrap_or("Reading the plan\u{2026}"));
             self.waiting.set_visible(true);
             self.body.set_visible(false);
             self.drawn.set(0);
@@ -697,11 +708,8 @@ impl PlanView {
             })
             .collect();
         agents.dedup_by(|a, b| a.0 == b.0);
-        let drawn = crate::ctx::signature(&(
-            state.plan.as_ref().map(Arc::as_ptr),
-            now.timestamp() / 60,
-            agents,
-        ));
+        let drawn =
+            crate::ctx::signature(&(plan.number, &state.plan_error, now.timestamp() / 60, agents));
         if self.drawn.replace(drawn) == drawn {
             return;
         }
@@ -726,8 +734,14 @@ impl PlanView {
             name_for_readers(&self.stale, &format!("{words}. Go to the next one"));
         }
         self.draw_changes(&draw);
-        self.notes.set_visible(!plan.notes.is_empty());
-        let notes: Vec<String> = plan.notes.iter().map(|n| plan::plain(n, 300)).collect();
+        // A plan that could not be read again leaves the last one, and says so.
+        let notes: Vec<String> = state
+            .plan_error
+            .iter()
+            .chain(&plan.notes)
+            .map(|n| plan::plain(n, 300))
+            .collect();
+        self.notes.set_visible(!notes.is_empty());
         self.notes.set_text(&notes.join("\n"));
         self.draw_waits(&draw);
         self.draw_sources(plan);
@@ -735,7 +749,7 @@ impl PlanView {
     }
 
     fn draw_changes(&self, draw: &Draw) {
-        let line = plan::since_line(draw.plan, draw.now);
+        let line = draw.plan.since_line(draw.now);
         self.since.set_visible(line.is_some());
         self.since_words.set_text(&line.unwrap_or_default());
         let open = self.show_changes.get() && !draw.plan.changes.is_empty();
@@ -744,7 +758,8 @@ impl PlanView {
             draw.plan
                 .changes
                 .iter()
-                .map(|c| (format!("{}\u{1}{}\u{1}{}", c.goal, c.step, c.at), c))
+                .enumerate()
+                .map(|(at, c)| (format!("{}\u{1}{}\u{1}{}", c.goal, c.step, c.at), (at, c)))
                 .collect()
         } else {
             vec![]
@@ -752,7 +767,7 @@ impl PlanView {
         self.change_rows.sync(
             &self.changes,
             wanted,
-            |change| {
+            |(_, change)| {
                 let (goal, step) = (change.goal.clone(), change.step.clone());
                 let view = self.me.clone();
                 let row = line_row("sy-plan-change", "Show");
@@ -763,7 +778,7 @@ impl PlanView {
                 });
                 row
             },
-            |row, change| {
+            |row, (at, change)| {
                 let title = plan::plain(&change.title, 120);
                 let there = plan::has_step(draw.plan, &change.goal, &change.step);
                 row.of.button.set_visible(there);
@@ -771,7 +786,7 @@ impl PlanView {
                 row.of.title.set_text(&title);
                 row.of
                     .detail
-                    .set_text(&plan::change_detail(draw.plan, change, draw.now));
+                    .set_text(&draw.plan.change_detail(*at, draw.now));
             },
         );
     }
@@ -782,22 +797,26 @@ impl PlanView {
         self.waits_count.set_text(&waits.len().to_string());
         let wanted = waits
             .iter()
-            .map(|w| {
+            .enumerate()
+            .map(|(at, w)| {
+                let word = draw.plan.wait_word(at);
                 let id = format!(
-                    "{:?}\u{1}{}\u{1}{:?}\u{1}{:?}\u{1}{:?}\u{1}{:?}",
+                    "{word:?}\u{1}{:?}\u{1}{}\u{1}{:?}\u{1}{:?}\u{1}{:?}\u{1}{:?}",
                     w.kind, w.session_id, w.goal, w.step, w.question_id, w.url
                 );
-                (id, w)
+                (id, (word, w))
             })
             .collect();
         self.wait_rows.sync(
             &self.waits_box,
             wanted,
-            |wait| self.wait_row(wait),
-            |row, wait| {
+            |(word, wait)| self.wait_row(*word, wait),
+            |row, (word, wait)| {
                 let title = plan::plain(&wait.title, 120);
                 let agent = draw.state.agents.contains_key(&wait.session_id);
                 let leads = match (wait.kind, &wait.goal, &wait.step) {
+                    // Of a kind unknown here only the agent is sure.
+                    _ if word.is_some() => agent,
                     (PlanWaitKind::Step, Some(goal), Some(step)) => {
                         plan::has_step(draw.plan, goal, step)
                     }
@@ -813,8 +832,9 @@ impl PlanView {
                     .clone()
                     .or_else(|| draw.name(&wait.session_id))
                     .unwrap_or_default();
+                let kind = word.map(|w| format!("{w} \u{b7} ")).unwrap_or_default();
                 row.of.detail.set_text(&format!(
-                    "{} \u{b7} {}",
+                    "{kind}{} \u{b7} {}",
                     plan::plain(&whom, 160),
                     plan::ago(wait.since, draw.now)
                 ));
@@ -822,9 +842,11 @@ impl PlanView {
         );
     }
 
-    fn wait_row(&self, wait: &&PlanWait) -> Kept<LineRow> {
-        let wait = (*wait).clone();
+    fn wait_row(&self, word: Option<&str>, wait: &PlanWait) -> Kept<LineRow> {
+        let wait = wait.clone();
+        let unknown = word.is_some();
         let kind = match wait.kind {
+            _ if unknown => ("other", "Open"),
             PlanWaitKind::Question => ("question", "Answer"),
             PlanWaitKind::Step => ("step", "Show"),
             PlanWaitKind::Pull => ("pull", "Open"),
@@ -838,6 +860,7 @@ impl PlanView {
             let Some(view) = view.upgrade() else { return };
             let session = wait.session_id.clone();
             match (wait.kind, &wait.goal, &wait.step) {
+                _ if unknown => view.ctx.command(UiCommand::OpenAgent(session, None)),
                 (PlanWaitKind::Question, ..) => view.ctx.command(UiCommand::AskAgent(session)),
                 (PlanWaitKind::Step, Some(goal), Some(step)) => view.reveal(goal, step),
                 (PlanWaitKind::Step, ..) => view.ctx.command(UiCommand::OpenAgent(session, None)),
@@ -861,7 +884,7 @@ impl PlanView {
     }
 
     /// Where the steps come from: the legend of the source words.
-    fn draw_sources(&self, plan: &Plan) {
+    fn draw_sources(&self, plan: &Read) {
         clear_box(&self.sources);
         let title = words(&["heading", "dim-label"]);
         title.set_text("Where a step comes from");
@@ -869,7 +892,7 @@ impl PlanView {
         let card = column(4);
         card.add_css_class("card");
         card.add_css_class("sy-plan-legend");
-        for (word, n) in plan::source_counts(plan) {
+        for (word, n) in plan.source_counts() {
             let row = line(8);
             margins(&row, 10, 2);
             let name = words(&["caption"]);
@@ -999,6 +1022,11 @@ impl PlanView {
         let ask = flat("Ask for its plan", "sy-plan-ask");
         under.append(&ask);
         root.append(&under);
+        let earlier = flat("", &format!("sy-plan-done:{}", goal.id));
+        earlier.add_css_class("sy-plan-earlier");
+        earlier.set_halign(gtk::Align::Start);
+        earlier.set_margin_start(4);
+        root.append(&earlier);
         let steps_box = column(0);
         steps_box.set_margin_bottom(4);
         root.append(&steps_box);
@@ -1019,6 +1047,16 @@ impl PlanView {
                 .state_goal(&goal)
                 .is_some_and(|goal| view.goal_open(&goal));
             view.opened.borrow_mut().insert(goal, !open);
+            view.redraw();
+        });
+        let (view, this) = (self.me.clone(), id.clone());
+        earlier.connect_clicked(move |_| {
+            let Some(view) = view.upgrade() else { return };
+            let goal = this.borrow().clone();
+            let was = view.earlier.borrow_mut().remove(&goal);
+            if !was {
+                view.earlier.borrow_mut().insert(goal);
+            }
             view.redraw();
         });
         let drag = gtk::DragSource::new();
@@ -1042,6 +1080,7 @@ impl PlanView {
                 stated,
                 ask,
                 ask_whom,
+                earlier,
                 steps_box,
                 steps: Keyed::default(),
                 id,
@@ -1124,12 +1163,32 @@ impl PlanView {
         } else {
             "Show its steps"
         }));
-        of.steps_box.set_visible(open && !goal.steps.is_empty());
-        let wanted = if open {
-            goal.steps.iter().map(|s| (s.id.clone(), s)).collect()
-        } else {
-            vec![]
-        };
+        // Of a goal in work, the present steps come first: the done ones are one row.
+        let in_work = goal.steps.iter().any(|s| {
+            use PlanState::*;
+            matches!(s.state, Running | Waiting | Failed) && !s.stale
+        });
+        let done = |s: &PlanStep| s.state == PlanState::Done;
+        let finished = goal.steps.iter().filter(|s| done(s)).count();
+        let folds = open && in_work && finished >= 2;
+        let unfolded = self.earlier.borrow().contains(&goal.id);
+        of.earlier.set_visible(folds);
+        if folds {
+            let words = if unfolded {
+                format!("Hide the {finished} done")
+            } else {
+                format!("{finished} done")
+            };
+            of.earlier.set_label(&words);
+            name_for_readers(&of.earlier, &format!("{words}: {title}"));
+        }
+        let wanted: Vec<(String, &PlanStep)> = goal
+            .steps
+            .iter()
+            .filter(|s| open && !(folds && !unfolded && done(s)))
+            .map(|s| (s.id.clone(), s))
+            .collect();
+        of.steps_box.set_visible(!wanted.is_empty());
         of.steps.sync(
             &of.steps_box,
             wanted,
@@ -1181,8 +1240,9 @@ impl PlanView {
         let title = words(&[]);
         title.set_hexpand(true);
         texts.append(&title);
-        let right = column(0);
+        let right = line(8);
         let detail = words(&["dim-label", "caption"]);
+        detail.set_max_width_chars(72);
         right.append(&detail);
         let source = words(&["dim-label", "caption", "sy-plan-source"]);
         right.append(&source);
@@ -1282,7 +1342,8 @@ impl PlanView {
         *of.now.borrow_mut() = (goal.to_string(), step.clone());
         let id = step.session_id.as_deref();
         let agent = id.and_then(|id| Some((draw.name(id)?, draw.state.agents.get(id)?.state)));
-        let detail = plan::step_detail(
+        let detail = draw.plan.step_detail(
+            goal,
             step,
             agent.as_ref().map(|(name, state)| (name.as_str(), *state)),
             draw.now,
@@ -1296,13 +1357,15 @@ impl PlanView {
         });
         let action = if waits_for_owner && asking {
             Some("Answer")
-        } else if (waits_for_owner || step.state == PlanState::Failed) && id.is_some() {
+        } else if (waits_for_owner || step.state == PlanState::Failed) && agent.is_some() {
             Some("Open")
         } else {
             None
         };
         let narrow = self.narrow.get();
-        if !row.differs(&(step, &detail, action, narrow)) {
+        let source = draw.plan.source_word(goal, step);
+        let unknown = draw.plan.state_unknown(goal, &step.id).is_some();
+        if !row.differs(&(step, &detail, &source, action, narrow, unknown)) {
             return;
         }
         of.texts.set_orientation(if narrow {
@@ -1318,7 +1381,7 @@ impl PlanView {
         });
         of.dot.set_margin_top(if narrow { 5 } else { 0 });
         let title = plan::plain(&step.title, 200);
-        if step.state == PlanState::Skipped {
+        if step.state == PlanState::Skipped && !unknown {
             let strike = pango::AttrList::new();
             strike.insert(pango::AttrInt::new_strikethrough(true));
             of.title.set_attributes(Some(&strike));
@@ -1327,9 +1390,14 @@ impl PlanView {
         }
         of.title.set_text(&title);
         of.detail.set_text(&detail);
-        of.source.set_text(plan::source_word(step.source));
-        // In two columns the facts stand at the right, as far as they need.
-        if let Some(right) = of.detail.parent() {
+        of.source.set_text(&source);
+        // In two columns the facts stand at the right, on one line with their source.
+        if let Some(right) = of.detail.parent().and_downcast::<gtk::Box>() {
+            right.set_orientation(if narrow {
+                gtk::Orientation::Vertical
+            } else {
+                gtk::Orientation::Horizontal
+            });
             right.set_halign(if narrow {
                 gtk::Align::Start
             } else {
@@ -1344,7 +1412,9 @@ impl PlanView {
                 of.dot.remove_css_class(&class);
             }
         }
-        let class = if step.stale {
+        let class = if unknown {
+            "unknown"
+        } else if step.stale {
             "stale"
         } else {
             match step.state {
@@ -1359,8 +1429,7 @@ impl PlanView {
         of.dot.add_css_class(&format!("state-{class}"));
         of.open
             .update_property(&[gtk::accessible::Property::Label(&format!(
-                "{title}. {detail}. {}",
-                plan::source_word(step.source)
+                "{title}. {detail}. {source}"
             ))]);
         of.action.set_visible(action.is_some());
         of.action.set_label(action.unwrap_or_default());
@@ -1376,11 +1445,18 @@ impl PlanView {
 
     fn open_step(&self, step: &PlanStep) {
         let state = self.ctx.controller.snapshot();
+        let mut step = step.clone();
+        // An agent that is gone is not opened; an address still is.
+        let there = |id: &String| state.agents.contains_key(id);
+        if !step.session_id.as_ref().is_some_and(there) {
+            step.session_id = None;
+            step.worker = None;
+        }
         let held = step
             .session_id
             .as_deref()
             .and_then(|id| held_pull(&state, id));
-        match plan::opens(step, held.as_deref()) {
+        match plan::opens(&step, held.as_deref()) {
             Opens::Nothing => {}
             Opens::Agent(id) => self.ctx.command(UiCommand::OpenAgent(id, None)),
             Opens::Worker(id, worker) => self.ctx.command(UiCommand::OpenWorker(id, worker)),
@@ -1394,8 +1470,14 @@ impl PlanView {
     /// Shows the step: its goal open, and the keyboard on it, which scrolls there.
     fn reveal(&self, goal: &str, step: &str) {
         self.opened.borrow_mut().insert(goal.to_string(), true);
-        if self.state_goal(goal).is_some_and(|g| g.hidden) {
-            self.show_hidden.set(true);
+        if let Some(found) = self.state_goal(goal) {
+            if found.hidden {
+                self.show_hidden.set(true);
+            }
+            let done = |s: &PlanStep| s.id == step && s.state == PlanState::Done;
+            if found.steps.iter().any(done) {
+                self.earlier.borrow_mut().insert(goal.to_string());
+            }
         }
         self.redraw();
         let found = self
@@ -1506,6 +1588,10 @@ impl PlanView {
 
     /// Types the message that asks an agent for its plan, as words for a working agent are typed.
     fn ask(&self, id: String) {
+        // Once, however often it is clicked before the text is typed.
+        if self.asked.borrow().contains(&id) {
+            return;
+        }
         let state = self.ctx.controller.snapshot();
         let Some(session) = state.agents.get(&id) else {
             return;
@@ -1526,21 +1612,40 @@ impl PlanView {
         let terminal = terminals.typable(&id);
         let (ctx, answering) = (self.ctx.clone(), self.answering.clone());
         let params = json!({"session_id": id});
+        self.asked.borrow_mut().insert(id.clone());
+        let (view, whom) = (self.me.clone(), id.clone());
+        let ended = move || {
+            if let Some(view) = view.upgrade() {
+                view.asked.borrow_mut().remove(&whom);
+            }
+        };
         self.ctx
             .call::<Value>(method::PLAN_ASK, params, move |answer| {
                 let steps = match answer {
                     Ok(answer) => serde_json::from_value::<Vec<Step>>(answer["type"].clone())
                         .ok()
                         .and_then(|steps| terminal_steps(&steps)),
-                    Err(e) => return ctx.report(&e),
+                    Err(e) => {
+                        ended();
+                        return ctx.report(&e);
+                    }
                 };
                 let Some(steps) = steps else {
+                    ended();
                     ctx.toast("Core asked for keys that this app does not know.");
                     return;
                 };
-                // Typed by the owner while Core answered.
-                if answering.terminals().input_has_text(&id) {
-                    ctx.toast(&format!("{name}: {TEXT_IN_INPUT}"));
+                // What changed while Core answered: the agent asks, or the owner typed.
+                let now = ctx.controller.agent(&id);
+                let block = if now.is_some_and(|s| crate::limit_typing::asks(&s)) {
+                    Some(ASKS_SOMETHING)
+                } else {
+                    let typed = answering.terminals().input_has_text(&id);
+                    typed.then_some(TEXT_IN_INPUT)
+                };
+                if let Some(why) = block {
+                    ended();
+                    ctx.toast(&format!("{name}: {why}"));
                     return;
                 }
                 answering.type_into(
@@ -1548,9 +1653,12 @@ impl PlanView {
                     terminal,
                     Typing::new(steps),
                     Instant::now(),
-                    Box::new(move |typed| match typed {
-                        Ok(()) => ctx.toast(&format!("Asked {name} for its plan.")),
-                        Err(why) => ctx.toast(&format!("{name}: {why}")),
+                    Box::new(move |typed| {
+                        ended();
+                        match typed {
+                            Ok(()) => ctx.toast(&format!("Asked {name} for its plan.")),
+                            Err(why) => ctx.toast(&format!("{name}: {why}")),
+                        }
                     }),
                 );
             });

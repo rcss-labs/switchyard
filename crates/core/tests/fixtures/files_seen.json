@@ -16,5 +16,7 @@
   "unread_changed": ["Cargo.lock"],
   "never": ["src/refund.rs", "src/money.rs"],
   "never_total": 2,
+  "never_known": false,
+  "notes": ["The kept list of files could not be read and was set aside: it counts anew."],
   "more": {"read": 12}
 }

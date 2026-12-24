@@ -345,6 +345,7 @@ impl Engine {
         self.end_old_tmux().await;
         self.recover().await;
         self.recovered.send_replace(true);
+        self.follow_bundles();
         self.settle_removals();
         self.timeline.trim(self.now());
         let mut tasks = self.tasks.lock().unwrap();
@@ -530,7 +531,7 @@ impl Api for Engine {
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),
             Call::LimitsGet => self.limits_get().await,
-            Call::PlanGet => self.plan_get(),
+            Call::PlanGet(p) => self.plan_get(p),
             Call::PlanSeen => self.plan_seen(),
             Call::TimelineGet(p) => self.timeline_get(p).await,
             Call::PlanAsk(p) => self.plan_ask(&p.session_id).await,
@@ -614,7 +615,7 @@ impl Api for Engine {
             Call::SessionsAttach(p) => self.sessions_attach(p).await,
             Call::BundlesAdd(p) => self.bundles_add(p).await,
             Call::BundlesFromTicket(p) => self.bundles_from_ticket(p).await,
-            Call::BundlesList(p) => self.bundles_list(&p),
+            Call::BundlesList(p) => self.bundles_list(&p).await,
             Call::BundlesCancel(p) | Call::BundlesRemove(p) => self.bundles_remove(&p).await,
             Call::BundlesTold(p) => self.bundles_told(&p),
             Call::LogsOpen(p) => self.logs_open(p).await,

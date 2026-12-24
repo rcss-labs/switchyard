@@ -90,3 +90,43 @@ async fn a_broken_line_is_skipped() {
         .collect();
     assert_eq!(ids, ["kept"]);
 }
+
+#[tokio::test]
+async fn a_wait_says_its_kind() {
+    let mut rig = rig().await;
+    let folder = rig.root.join("home/shop");
+    std::fs::create_dir_all(&folder).unwrap();
+    let session = rig
+        .create(
+            json!({"kind": "folder", "path": folder}),
+            json!({"first_prompt": "x", "agent": "claude"}),
+        )
+        .await;
+    let id = id_of(&session);
+    let call = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+    let done = |call: &Value| call.clone();
+    rig.event(&id, "PermissionRequest", done(&call)).await;
+    rig.event(&id, "PostToolUse", done(&call)).await;
+    let notice = json!({"notification_type": "permission_prompt"});
+    rig.event(&id, "Notification", notice).await;
+    rig.event(&id, "PostToolUse", done(&call)).await;
+    // Its terminal and Core go away in the middle of a turn: the run is interrupted.
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go on"}))
+        .await;
+    let yard = rig.yard(&id).await;
+    let mut cli = yard.vanish().await;
+    rig.stop_core().await;
+    cli.end();
+    rig.start_core().await;
+    rig.wait_for(&id, "interrupted", |s| s["waiting_reason"] == "interrupted")
+        .await;
+    let waits: Vec<(Value, bool)> = lines(&rig)
+        .iter()
+        .filter(|l| l["kind"] == "question")
+        .map(|l| (l["wait"].clone(), l["end"] == true))
+        .collect();
+    let pair = |wait: &str| [(json!(wait), false), (json!(wait), true)];
+    let mut expected = [pair("question"), pair("terminal")].concat();
+    expected.push((json!("interrupted"), false));
+    assert_eq!(waits, expected, "{:?}", lines(&rig));
+}

@@ -447,6 +447,13 @@ pub(crate) fn markdown(bundle: &Bundle) -> String {
     for f in &bundle.largest {
         let _ = writeln!(out, "- {}: {}", code(&f.path), size(f.bytes));
     }
+    let notes: Vec<&String> = bundle.notes.iter().filter(|n| *n != READABLE).collect();
+    if !notes.is_empty() {
+        out.push_str("\n## Notes\n\n");
+        for note in notes {
+            let _ = writeln!(out, "- {note}");
+        }
+    }
     if !bundle.left_out.is_empty() {
         out.push_str("\n## Left out\n\n");
         for l in &bundle.left_out {

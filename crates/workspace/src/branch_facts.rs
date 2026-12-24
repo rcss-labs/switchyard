@@ -1,12 +1,16 @@
 //! Where the branch of a folder stands, for "Branches". Nothing is changed by looking; `fetch` is
 //! the owner's button.
 
-use crate::git::Git;
+use crate::git::{Git, TOOK_TOO_LONG};
+use crate::WorkspaceError;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+/// All that is asked of one folder.
+const FOLDER_LIMIT: Duration = Duration::from_secs(4);
 /// A fetch of a large repository over a slow line.
 const FETCH_LIMIT: Duration = Duration::from_secs(120);
 
@@ -27,59 +31,103 @@ pub struct BranchFacts {
     /// First line of its message, and when.
     pub last_commit: Option<(String, DateTime<Utc>)>,
     pub fetched_at: Option<DateTime<Utc>>,
+    /// Git did not say all of it in time.
+    #[serde(default)]
+    pub late: bool,
+}
+
+/// What `git status` says of the branch and the files.
+#[derive(Default)]
+struct Status {
+    branch: Option<String>,
+    upstream: Option<String>,
+    /// Commits that the upstream does not have; only while the upstream is there.
+    ahead_of_upstream: Option<u32>,
+    changed: u32,
+    untracked: u32,
+}
+
+fn status_of(entries: impl IntoIterator<Item = String>) -> Status {
+    let mut status = Status::default();
+    let mut entries = entries.into_iter();
+    while let Some(entry) = entries.next() {
+        match entry.split_once(' ') {
+            Some(("#", header)) => {
+                let (name, value) = header.split_once(' ').unwrap_or((header, ""));
+                match name {
+                    "branch.head" if value != "(detached)" => status.branch = Some(value.into()),
+                    "branch.upstream" => status.upstream = Some(value.into()),
+                    "branch.ab" => {
+                        let ahead = value.split(' ').next().and_then(|a| a.strip_prefix('+'));
+                        status.ahead_of_upstream = ahead.and_then(|a| a.parse().ok());
+                    }
+                    _ => {}
+                }
+            }
+            Some(("?", _)) => status.untracked += 1,
+            Some(("1" | "u", _)) => status.changed += 1,
+            Some(("2", _)) => {
+                status.changed += 1;
+                // The name it had follows.
+                entries.next();
+            }
+            _ => {}
+        }
+    }
+    status
 }
 
 impl Git {
     /// `None`: not a folder of a git work tree. `with_base`: compare with the default branch.
+    /// Ends within [`FOLDER_LIMIT`], with what git has said by then.
     pub fn branch_facts(&self, path: &Path, with_base: bool) -> Option<BranchFacts> {
-        let inside = self.run(path, &["rev-parse", "--is-inside-work-tree"]);
-        if inside.ok().as_deref() != Some("true") {
-            return None;
-        }
-        let said = |args: &[&str]| self.run(path, args).ok().filter(|s| !s.is_empty());
+        let until = Instant::now() + FOLDER_LIMIT;
+        let out = |args: &[&str]| {
+            let left = until.saturating_duration_since(Instant::now());
+            self.output(path, args, &[], left)
+        };
+        let said = |args: &[&str]| {
+            let text = out(args).ok().filter(|o| !o.over_cap)?.text();
+            Some(text).filter(|t| !t.is_empty())
+        };
         let count = |range: &str| said(&["rev-list", "--count", range])?.parse().ok();
+
+        let status = [
+            "--no-optional-locks",
+            "status",
+            "--porcelain=v2",
+            "--branch",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ];
+        let listed = match out(&status) {
+            Ok(listed) => listed,
+            Err(WorkspaceError::Command { message, .. }) if message == TOOK_TOO_LONG => {
+                return Some(BranchFacts {
+                    late: true,
+                    ..Default::default()
+                })
+            }
+            Err(_) => return None,
+        };
+        let complete = !listed.over_cap;
+        let entries = listed.stdout.split(|b| *b == 0).filter(|e| !e.is_empty());
+        let status = status_of(entries.map(|e| String::from_utf8_lossy(e).into_owned()));
         let mut facts = BranchFacts {
-            branch: said(&["symbolic-ref", "--quiet", "--short", "HEAD"]),
-            head: said(&["rev-parse", "--verify", "--quiet", "--short", "HEAD"]),
+            branch: status.branch.clone(),
+            changed: complete.then_some(status.changed),
+            untracked: complete.then_some(status.untracked),
             ..Default::default()
         };
 
-        if with_base {
-            facts.base = self.base_of(path).map(|b| b.name);
-        }
-        let base = facts.base.as_ref().and_then(|name| {
-            [
-                format!("refs/remotes/origin/{name}"),
-                format!("refs/heads/{name}"),
-            ]
-            .into_iter()
-            .find(|rev| self.commit_of(path, rev).is_some())
-        });
-        if let Some(base) = base {
-            let range = format!("{base}...HEAD");
-            if let Some(both) = said(&["rev-list", "--left-right", "--count", &range]) {
-                let mut both = both.split_whitespace().map(|n| n.parse().ok());
-                (facts.behind, facts.ahead) = (both.next().flatten(), both.next().flatten());
-            }
-        }
-
-        if let Some(branch) = &facts.branch {
-            let remote = [
-                "@{upstream}".to_string(),
-                format!("refs/remotes/origin/{branch}"),
-            ]
-            .into_iter()
-            .filter_map(|rev| self.commit_of(path, &rev))
-            .next();
-            facts.has_remote = remote.is_some();
-            facts.unpushed = remote.and_then(|sha| count(&format!("{sha}..HEAD")));
-        }
-
-        if let Ok((changed, untracked)) = self.change_counts(path) {
-            (facts.changed, facts.untracked) = (Some(changed), Some(untracked));
-        }
-        let git_dir = said(&["rev-parse", "--absolute-git-dir"]);
-        facts.in_progress = git_dir.and_then(|dir| {
+        // The folder of this work tree, and the one that all of the repository's share.
+        let folders = said(&["rev-parse", "--absolute-git-dir", "--git-common-dir"]);
+        let folders: Vec<_> = folders
+            .iter()
+            .flat_map(|said| said.lines().map(|line| path.join(line)))
+            .collect();
+        if let Some(own) = folders.first() {
             let open = [
                 ("rebase-merge", "rebase"),
                 ("rebase-apply", "rebase"),
@@ -88,19 +136,95 @@ impl Git {
                 ("REVERT_HEAD", "revert"),
                 ("BISECT_LOG", "bisect"),
             ];
-            let dir = Path::new(&dir);
-            let (_, what) = open.iter().find(|(file, _)| dir.join(file).exists())?;
-            Some(format!("a {what} is not finished"))
-        });
-        facts.last_commit = said(&["log", "-1", "--no-show-signature", "--format=%cI%x00%s"])
-            .and_then(|line| {
-                let (at, subject) = line.split_once('\0')?;
+            let found = open.iter().find(|(file, _)| own.join(file).exists());
+            facts.in_progress = found.map(|(_, what)| format!("a {what} is not finished"));
+            // During a rebase HEAD is on no branch.
+            if facts.branch.is_none() {
+                facts.branch = ["rebase-merge", "rebase-apply"].iter().find_map(|folder| {
+                    let name = std::fs::read_to_string(own.join(folder).join("head-name")).ok()?;
+                    Some(name.trim().strip_prefix("refs/heads/")?.to_string())
+                });
+            }
+        }
+        // `git fetch` writes into the folder of the work tree it was run in.
+        facts.fetched_at = folders
+            .iter()
+            .filter_map(|folder| {
+                std::fs::metadata(folder.join("FETCH_HEAD"))
+                    .ok()?
+                    .modified()
+                    .ok()
+            })
+            .max()
+            .map(DateTime::from);
+
+        let refs = said(&[
+            "for-each-ref",
+            "--format=%(refname)%00%(symref)",
+            "refs/heads",
+            "refs/remotes/origin",
+        ])
+        .unwrap_or_default();
+        let refs: HashMap<&str, &str> = refs
+            .lines()
+            .filter_map(|line| line.split_once('\0'))
+            .collect();
+        let there = |name: String| refs.contains_key(name.as_str()).then_some(name);
+        let local = |name: &str| there(format!("refs/heads/{name}"));
+        let remote = |name: &str| there(format!("refs/remotes/origin/{name}"));
+
+        if with_base {
+            // As `origin/HEAD` names it, or the usual one, or what is checked out.
+            let named = refs
+                .get("refs/remotes/origin/HEAD")
+                .and_then(|to| to.strip_prefix("refs/remotes/origin/"))
+                .filter(|name| remote(name).is_some());
+            let usual = ["main", "master"]
+                .into_iter()
+                .find(|n| remote(n).is_some() || local(n).is_some());
+            let name = named.or(usual).or(status.branch.as_deref());
+            let base = name.and_then(|name| Some((name, remote(name).or_else(|| local(name))?)));
+            if let Some((name, rev)) = base {
+                facts.base = Some(name.to_string());
+                let range = format!("{rev}...HEAD");
+                if let Some(both) = said(&["rev-list", "--left-right", "--count", &range]) {
+                    let mut both = both.split_whitespace().map(|n| n.parse().ok());
+                    (facts.behind, facts.ahead) = (both.next().flatten(), both.next().flatten());
+                }
+            }
+        }
+
+        if let Some(branch) = &facts.branch {
+            // An upstream of another name, such as `origin/main`, is not this branch there.
+            let own_upstream = status
+                .upstream
+                .as_deref()
+                .is_some_and(|up| up.ends_with(&format!("/{branch}")));
+            let upstream = status.ahead_of_upstream.filter(|_| own_upstream);
+            let origin = remote(branch);
+            facts.has_remote = upstream.is_some() || origin.is_some();
+            // During a rebase HEAD says nothing of what was pushed.
+            if status.branch.is_some() {
+                facts.unpushed =
+                    upstream.or_else(|| origin.and_then(|rev| count(&format!("{rev}..HEAD"))));
+            }
+        }
+
+        let log = said(&[
+            "log",
+            "-1",
+            "--no-show-signature",
+            "--format=%h%x00%cI%x00%s",
+        ]);
+        if let Some(line) = log {
+            let mut parts = line.splitn(3, '\0');
+            facts.head = parts.next().map(str::to_string);
+            facts.last_commit = parts.next().zip(parts.next()).and_then(|(at, subject)| {
                 let at = DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Utc);
                 Some((subject.to_string(), at))
             });
-        facts.fetched_at = said(&["rev-parse", "--git-path", "FETCH_HEAD"])
-            .and_then(|file| std::fs::metadata(path.join(file)).ok()?.modified().ok())
-            .map(DateTime::from);
+        }
+        facts.late = Instant::now() >= until;
         Some(facts)
     }
 

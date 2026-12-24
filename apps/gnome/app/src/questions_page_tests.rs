@@ -256,6 +256,8 @@ fn words_typed_for_a_question_that_ended_answer_nothing_and_are_kept() {
     rig.settle();
     assert!(!field().has_focus(), "it takes no text by itself");
     // The words go on: none of them does anything, the ones that lead into the field included.
+    // The last one was typed a moment ago, however long the drawing took.
+    rig.page.typed_now();
     assert!(rig.key_down(gdk::Key::t, 28));
     rig.key_up(gdk::Key::t, 28);
     assert!(rig.key_down(gdk::Key::Tab, 23));

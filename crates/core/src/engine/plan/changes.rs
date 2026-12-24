@@ -67,6 +67,7 @@ pub(super) fn since(
     log: &VecDeque<PlanChange>,
     seen_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
+    there: impl Fn(&PlanChange) -> bool,
 ) -> Vec<PlanChange> {
     let oldest = now - chrono::TimeDelta::days(DAYS);
     let news = log
@@ -85,7 +86,7 @@ pub(super) fn since(
             }
         }
     }
-    steps.retain(|c| c.from != Some(c.to));
+    steps.retain(|c| c.from != Some(c.to) && there(c));
     steps.truncate(SHOWN);
     steps
 }
@@ -94,6 +95,7 @@ pub(in crate::engine) async fn plan_loop(engine: Arc<Engine>) {
     let mut ticker = tokio::time::interval(engine.cfg.monitor_interval);
     loop {
         ticker.tick().await;
+        engine.plan_keep_again();
         if !engine.plan.touched.swap(false, Ordering::SeqCst) {
             continue;
         }
@@ -152,6 +154,7 @@ impl Engine {
     pub(in crate::engine) fn plan_seen(&self) -> ApiResult {
         let now = self.now();
         self.plan.kept.lock().unwrap().seen_at = Some(now);
+        self.plan.broken.lock().unwrap().take();
         self.plan_keep();
         to_value(&self.plan_refresh()?)
     }

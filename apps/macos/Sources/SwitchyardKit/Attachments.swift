@@ -120,7 +120,8 @@ public final class AttachedFiles {
             var isFolder: ObjCBool = false
             let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isFolder)
             let bytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
-            let bundle = takesBundles && exists && !isFolder.boolValue && LogBundle.takes(path)
+            let bundle = takesBundles && exists && !isFolder.boolValue
+                && (LogBundle.takes(path) || bytes > Self.maxFileBytes && LogBundle.isArchive(path))
             let taken = chips.filter { $0.problem == nil && !$0.isBundle }
             let total = taken.reduce(0) { $0 + (sizes[$1.path] ?? 0) }
             let problem: String? = if !exists { "There is no such file." }

@@ -336,6 +336,14 @@ impl MainWindow {
             }
         });
 
+        // A minimised window reads no plan.
+        let weak = Rc::downgrade(&win);
+        win.window.connect_suspended_notify(move |window| {
+            if let Some(win) = weak.upgrade() {
+                win.ctx.controller.plan_pause(window.is_suspended());
+            }
+        });
+
         // Remember the window and sidebar size. Closing the window hides it (see `close_action`): the agents
         // run in the app's terminals, which keep running.
         let weak = Rc::downgrade(&win);
@@ -371,7 +379,8 @@ impl MainWindow {
                     });
                     return gtk::glib::Propagation::Stop;
                 }
-                // The app goes with this window.
+                // The app goes with this window, and the screen is left with it.
+                win.plan.set_shown(false);
                 win.notifications.withdraw_questions();
             }
             gtk::glib::Propagation::Proceed
@@ -1394,6 +1403,7 @@ impl MainWindow {
         self.ctx.save_view();
         match crate::updates::start_again_after_exit() {
             Ok(()) => {
+                self.plan.set_shown(false);
                 self.notifications.withdraw_questions();
                 self.app.quit()
             }
