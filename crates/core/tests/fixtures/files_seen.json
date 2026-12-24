@@ -1,0 +1,20 @@
+{
+  "tool": "claude",
+  "reads_known": true,
+  "since": "2026-12-24T07:00:00Z",
+  "read": [
+    {"path": "src/pay.rs", "times": 3, "first_at": "2026-12-24T07:01:00Z", "last_at": "2026-12-24T07:30:00Z"},
+    {"path": "/etc/hosts", "times": 1, "partial": true, "first_at": "2026-12-24T07:02:00Z", "last_at": "2026-12-24T07:02:00Z", "workers": ["Explore"]}
+  ],
+  "changed": [
+    {"path": "src/pay.rs", "times": 2, "first_at": "2026-12-24T07:10:00Z", "last_at": "2026-12-24T07:20:00Z"},
+    {"path": "Cargo.lock", "times": 0, "by_command": true}
+  ],
+  "created": [
+    {"path": "src/retry.rs", "times": 1, "first_at": "2026-12-24T07:11:00Z", "last_at": "2026-12-24T07:11:00Z"}
+  ],
+  "unread_changed": ["Cargo.lock"],
+  "never": ["src/refund.rs", "src/money.rs"],
+  "never_total": 2,
+  "more": {"read": 12}
+}

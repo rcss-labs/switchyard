@@ -4,9 +4,13 @@
 //! (mirrored by hand) the SwiftUI and Qt clients. See `docs/api.md`.
 //! Field names are snake_case on the wire; enums are snake_case strings.
 
+pub mod account;
 pub mod attach;
+pub mod branches;
+pub mod bundle;
 pub mod clock;
 pub mod copies;
+pub mod files_seen;
 pub mod insight;
 pub mod linkkey;
 pub mod model;
@@ -16,19 +20,27 @@ pub mod progress;
 pub mod pulls;
 pub mod ready;
 pub mod rpc;
+pub mod running;
 pub mod search;
 pub mod sweep;
 pub mod teach;
+pub mod toolbox;
 pub mod watch;
 
+pub use account::*;
 pub use attach::*;
+pub use branches::*;
+pub use bundle::*;
 pub use copies::*;
+pub use files_seen::*;
 pub use insight::*;
 pub use model::*;
 pub use progress::*;
 pub use pulls::*;
 pub use ready::*;
 pub use rpc::*;
+pub use running::*;
 pub use search::*;
 pub use teach::*;
+pub use toolbox::*;
 pub use watch::*;

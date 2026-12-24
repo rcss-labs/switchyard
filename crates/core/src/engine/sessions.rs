@@ -102,6 +102,9 @@ impl Engine {
             .or_else(|| source.as_ref().map(|s| s.title.clone()))
             .unwrap_or_else(|| "Untitled agent".into());
         let session = Session {
+            account: None,
+            files: None,
+            running: 0,
             id: id.clone(),
             name,
             source_item_id: req.source_item_id.clone(),

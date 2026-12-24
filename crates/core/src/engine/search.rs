@@ -313,6 +313,7 @@ impl Engine {
             )));
         }
         let request = CreateSession {
+            bundles: Default::default(),
             name: Some(about.title.chars().take(60).collect()),
             workspace: WorkspaceRequest::Folder { path: folder },
             source_item_id: None,
