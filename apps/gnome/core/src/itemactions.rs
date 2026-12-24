@@ -13,6 +13,8 @@ pub struct ItemActions {
     sending: BTreeMap<String, String>,
     drafting: BTreeSet<String>,
     problems: BTreeMap<String, String>,
+    /// The titles of the items written on: one may have left the list when it is asked about.
+    titles: BTreeMap<String, String>,
 }
 
 /// One `inbox.act` to make.
@@ -54,8 +56,21 @@ impl ItemActions {
         self.problems.remove(item);
     }
 
+    pub fn name_item(&mut self, item: &str, title: &str) {
+        self.titles.insert(item.into(), title.into());
+    }
+
+    /// The titles of the items with words that are not sent.
+    pub fn unsent(&self) -> Vec<&str> {
+        self.texts
+            .iter()
+            .filter(|(_, text)| !text.trim().is_empty())
+            .map(|(id, _)| self.titles.get(id).map_or(id.as_str(), String::as_str))
+            .collect()
+    }
+
     pub fn has_typed_text(&self) -> bool {
-        self.texts.values().any(|t| !t.trim().is_empty())
+        !self.unsent().is_empty()
     }
 
     pub fn can_send(&self, item: &str, action: &ItemAction) -> bool {

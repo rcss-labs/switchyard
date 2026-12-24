@@ -24,6 +24,13 @@ pub struct FakeTickets {
     pub create_failures: HashMap<String, String>,
     /// The same, but the agent is made all the same: the answer was lost.
     pub create_lost: HashMap<String, String>,
+    /// How long `sessions.create` takes.
+    pub create_delay: Duration,
+    /// The agent of one of these items is made, and fails while it is set up, as when its
+    /// worktree cannot be made.
+    pub setup_failures: HashMap<String, String>,
+    /// `templates.list` answers this error.
+    pub list_failure: Option<String>,
     made: u32,
     /// How long `inbox.people` takes for a query.
     pub people_delays: HashMap<String, Duration>,
@@ -33,6 +40,7 @@ impl FakeTickets {
     pub(super) fn delay(&self, method: &str, params: &Value) -> Option<Duration> {
         match method {
             method::INBOX_ACT => Some(self.act_delay),
+            method::SESSIONS_CREATE => Some(self.create_delay),
             method::INBOX_DRAFT_COMMENT => Some(self.draft_delay),
             method::INBOX_PEOPLE => params["query"]
                 .as_str()
@@ -160,6 +168,11 @@ fn templates(
             first_prompt: format!("Continue the work on {}.", session.name),
             remote_control: None,
         }));
+    }
+    if let Some(reason) = &data.tickets.list_failure {
+        if name == method::TEMPLATES_LIST {
+            return Err((-32000, reason.clone()));
+        }
     }
     let list = data.tickets.templates.get_or_insert_with(Vec::new);
     let answer = match name {

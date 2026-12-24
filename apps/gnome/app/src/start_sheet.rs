@@ -12,6 +12,7 @@ use std::rc::Rc;
 use switchyard_proto::*;
 
 const AGENTS: [AgentKind; 2] = [AgentKind::Claude, AgentKind::Codex];
+const FOLLOW: std::time::Duration = std::time::Duration::from_millis(300);
 const OTHER: &str = "Other folder\u{2026}";
 
 /// Told the id of every item whose agent was started.
@@ -143,7 +144,8 @@ pub fn open(
     list.set_selection_mode(gtk::SelectionMode::None);
     let mut lines = vec![];
     for line in &plan.lines {
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        // In a narrow window a line goes on below itself.
+        let row = wrap_box(8, 8);
         row.set_margin_top(8);
         row.set_margin_bottom(8);
         row.set_margin_start(10);
@@ -153,7 +155,7 @@ pub fn open(
         include.set_tooltip_text(Some("Start this one"));
         include.update_property(&[gtk::accessible::Property::Label("Start this one")]);
         let words = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        words.set_hexpand(true);
+        words.set_size_request(220, -1);
         let number = crate::item_view::item_number(&line.item).unwrap_or("");
         let what = label(format!("{number} {}", cut(&line.item.title, 300)).trim());
         what.set_ellipsize(gtk::pango::EllipsizeMode::End);
@@ -271,6 +273,19 @@ pub fn open(
     // The sheet lives as long as its dialog; what answers later finds nothing.
     let kept = RefCell::new(Some(sheet.clone()));
     dialog.connect_closed(move |_| drop(kept.take()));
+    // An agent can fail after its start was answered.
+    let weak = Rc::downgrade(&sheet);
+    gtk::glib::timeout_add_local(FOLLOW, move || {
+        let Some(sheet) = weak.upgrade() else {
+            return gtk::glib::ControlFlow::Break;
+        };
+        let sessions = sheet.sessions();
+        let changed = sheet.plan.borrow_mut().follow(&sessions);
+        if changed {
+            sheet.sync();
+        }
+        gtk::glib::ControlFlow::Continue
+    });
     sheet.sync();
     sheet.ask();
     dialog.present(Some(parent));
@@ -616,7 +631,7 @@ impl Sheet {
         self.start.set_label(&format!("Start {count} {agents}"));
         self.start.set_visible(!done);
         let missing = plan.missing();
-        self.start.set_sensitive(missing.is_none());
+        self.start.set_sensitive(missing.is_none() && count > 0);
         self.hint.set_text(missing.as_deref().unwrap_or(""));
         self.hint.set_visible(missing.is_some() && !done);
         self.cancel.set_label(match (done, plan.started_any()) {
