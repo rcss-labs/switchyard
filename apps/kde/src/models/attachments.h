@@ -62,7 +62,8 @@ class AttachmentsController : public QObject {
     Q_PROPERTY(bool supported READ supported NOTIFY changed)
     Q_PROPERTY(int revision READ revision NOTIFY changed) // for problem() and busy()
 public:
-    explicit AttachmentsController(RpcFunction rpc, QObject *parent = nullptr);
+    /// `asking` says whether the agent shows a dialog, into which nothing may be pasted.
+    AttachmentsController(RpcFunction rpc, std::function<bool(const QString &)> asking, QObject *parent = nullptr);
 
     bool supported() const { return m_supported; }
     void setSupported(bool on);
@@ -86,6 +87,7 @@ private:
     void bump();
 
     RpcFunction m_rpc;
+    std::function<bool(const QString &)> m_asking;
     AnswerTerminals *m_terminals = nullptr;
     bool m_supported = false;
     int m_revision = 0;

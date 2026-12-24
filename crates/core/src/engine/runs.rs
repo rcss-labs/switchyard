@@ -1178,6 +1178,8 @@ impl Engine {
     }
 
     fn terminals_register(&self, conn: &Conn, p: RegisterTerminal) -> ApiResult {
+        // An app registers again when its screen changes: it is told once.
+        let new = !self.runs().clients.iter().any(|c| c.conn.id == conn.id);
         let now_hosted: Vec<String> = {
             let mut inner = self.runs();
             inner
@@ -1212,6 +1214,9 @@ impl Engine {
             self.slot_changed(&id);
         }
         self.runs.kick();
+        if new {
+            self.tell_teach_counts(conn.id);
+        }
         empty()
     }
 

@@ -18,7 +18,6 @@ QString kindName(AgentAsk::Kind kind)
     return names.at(int(kind));
 }
 bool hasEnded(const Session &s) { return s.state == SessionState::Done || s.state == SessionState::Failed; }
-bool hasDialog(const std::optional<Session> &s) { return s && s->question && s->question->kind != QLatin1String("message"); }
 }
 
 QuestionsController::QuestionsController(RpcFunction rpc, SessionLookup session, QObject *parent)

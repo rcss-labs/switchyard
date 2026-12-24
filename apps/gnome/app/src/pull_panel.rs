@@ -57,6 +57,7 @@ enum Row {
 
 #[derive(PartialEq, Default)]
 struct Footer {
+    agent: String,
     pull: Option<FooterPull>,
     busy: bool,
 }
@@ -79,6 +80,17 @@ struct FooterPull {
     finished: bool,
 }
 
+impl FooterPull {
+    /// Whether the buttons of the other are the same ones: only what they say or allow differs.
+    fn same_buttons(&self, other: &FooterPull) -> bool {
+        self.url == other.url
+            && self.state == other.state
+            && self.methods == other.methods
+            && self.finished == other.finished
+            && (self.to_send > 0) == (other.to_send > 0)
+    }
+}
+
 pub struct PullPane {
     pub root: gtk::Box,
     ctx: Rc<Ctx>,
@@ -90,6 +102,8 @@ pub struct PullPane {
     address: gtk::Entry,
     actions: gtk::Box,
     footer: RefCell<Option<Footer>>,
+    /// The button that had the keyboard when a call made it insensitive.
+    held: RefCell<Option<gtk::Button>>,
     agent: RefCell<Option<String>>,
     panels: RefCell<Panels>,
     /// Counts the times the marks were cleared, so their rows are drawn again.
@@ -264,6 +278,7 @@ impl PullPane {
             address,
             actions,
             footer: RefCell::default(),
+            held: RefCell::default(),
             agent: RefCell::default(),
             panels: RefCell::default(),
             epoch: Cell::new(0),
@@ -455,7 +470,10 @@ impl PullPane {
         self.settle(&id, session.as_ref());
 
         let mut rows = vec![];
-        let mut footer = Footer::default();
+        let mut footer = Footer {
+            agent: id.clone(),
+            ..Footer::default()
+        };
         {
             let panels = self.panels.borrow();
             let get_note = panels.get_notes.get(&id);
@@ -581,13 +599,22 @@ impl PullPane {
         if self.footer.borrow().as_ref() == Some(&footer) {
             return;
         }
-        clear_box(&self.actions);
-        let busy = footer.busy;
-        if busy {
-            let spinner = gtk::Spinner::new();
-            spinner.start();
-            self.actions.append(&spinner);
+        // A button that is built again would lose the keyboard to the first of them.
+        let same = self.footer.borrow().as_ref().is_some_and(|old| {
+            old.agent == footer.agent
+                && matches!((&old.pull, &footer.pull), (Some(a), Some(b)) if a.same_buttons(b))
+        });
+        if same {
+            if let Some(pull) = &footer.pull {
+                self.update_actions(pull, footer.busy);
+            }
+            *self.footer.borrow_mut() = Some(footer);
+            return;
         }
+        clear_box(&self.actions);
+        let spinner = gtk::Spinner::new();
+        spinner.set_widget_name("sy-pull-busy");
+        self.actions.append(&spinner);
         match &footer.pull {
             None => self.follow.set_visible(true),
             Some(pull) => {
@@ -601,13 +628,21 @@ impl PullPane {
                 {
                     self.follow.set_visible(false);
                 }
-                self.draw_actions(id, pull, busy);
+                self.draw_actions(id, pull);
+            }
+        }
+        match &footer.pull {
+            Some(pull) => self.update_actions(pull, footer.busy),
+            None => {
+                spinner.set_visible(footer.busy);
+                spinner.set_spinning(footer.busy);
             }
         }
         *self.footer.borrow_mut() = Some(footer);
     }
 
-    fn draw_actions(self: &Rc<Self>, id: &str, pull: &FooterPull, busy: bool) {
+    /// The buttons of this pull request. What they say and allow is set by `update_actions`.
+    fn draw_actions(self: &Rc<Self>, id: &str, pull: &FooterPull) {
         let add = |button: &gtk::Button| self.actions.append(button);
         let url = pull.url.clone();
         let github = button("sy-pull-github", "Open in GitHub");
@@ -626,7 +661,6 @@ impl PullPane {
         add(&follow);
         let stop = button("sy-pull-stop", "Stop following");
         stop.add_css_class("flat");
-        stop.set_sensitive(!busy);
         let weak = Rc::downgrade(self);
         stop.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
@@ -637,13 +671,8 @@ impl PullPane {
 
         let open = matches!(pull.state, PullState::Open | PullState::Draft);
         if open && pull.to_send > 0 {
-            let words = match pull.chosen {
-                0 => "Send all to agent".to_string(),
-                n => format!("Send {n} to agent"),
-            };
-            let send = button("sy-pull-send-all", &words);
+            let send = button("sy-pull-send-all", "");
             send.add_css_class("suggested-action");
-            send.set_sensitive(!busy);
             let weak = Rc::downgrade(self);
             send.connect_clicked(move |_| {
                 if let Some(this) = weak.upgrade() {
@@ -655,7 +684,6 @@ impl PullPane {
         match pull.state {
             PullState::Draft => {
                 let ready = button("sy-pull-ready", "Ready for review");
-                ready.set_sensitive(!busy);
                 let (weak, url) = (Rc::downgrade(self), pull.url.clone());
                 ready.connect_clicked(move |_| {
                     if let Some(this) = weak.upgrade() {
@@ -669,15 +697,12 @@ impl PullPane {
                     self.actions.append(&self.method_choice(id, &pull.methods));
                 }
                 let merge = button("sy-pull-merge", "Merge...");
-                let allowed = pull.merge_state == Some(MergeState::Ready);
-                merge.set_sensitive(allowed && !busy);
-                merge.set_tooltip_text((!allowed).then_some("GitHub does not allow it yet."));
-                if allowed {
-                    merge.add_css_class("suggested-action");
-                }
-                let (weak, pull) = (Rc::downgrade(self), pull.clone());
+                let weak = Rc::downgrade(self);
                 merge.connect_clicked(move |_| {
-                    if let Some(this) = weak.upgrade() {
+                    let Some(this) = weak.upgrade() else { return };
+                    // As the footer says now, not as when the button was made.
+                    let shown = this.footer.borrow().as_ref().and_then(|f| f.pull.clone());
+                    if let Some(pull) = shown {
                         this.ask_to_merge(&pull);
                     }
                 });
@@ -698,6 +723,56 @@ impl PullPane {
                 add(&finish);
             }
             _ => {}
+        }
+    }
+
+    fn update_actions(&self, pull: &FooterPull, busy: bool) {
+        let focused = self.actions.root().and_then(|root| root.focus());
+        let mut child = self.actions.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            if let Some(spinner) = widget.downcast_ref::<gtk::Spinner>() {
+                spinner.set_visible(busy);
+                spinner.set_spinning(busy);
+                continue;
+            }
+            let Some(button) = widget.downcast_ref::<gtk::Button>() else {
+                continue;
+            };
+            if busy && focused.as_ref() == Some(button.upcast_ref()) {
+                self.held.replace(Some(button.clone()));
+            }
+            match button.widget_name().as_str() {
+                "sy-pull-stop" | "sy-pull-ready" => button.set_sensitive(!busy),
+                "sy-pull-send-all" => {
+                    button.set_label(&match pull.chosen {
+                        0 => "Send all to agent".to_string(),
+                        n => format!("Send {n} to agent"),
+                    });
+                    button.set_sensitive(!busy);
+                }
+                "sy-pull-merge" => {
+                    let allowed = pull.merge_state == Some(MergeState::Ready);
+                    button.set_sensitive(allowed && !busy);
+                    button.set_tooltip_text((!allowed).then_some("GitHub does not allow it yet."));
+                    if allowed {
+                        button.add_css_class("suggested-action");
+                    } else {
+                        button.remove_css_class("suggested-action");
+                    }
+                }
+                _ => {}
+            }
+        }
+        // GTK takes the keyboard from a button that cannot be pressed. It goes back to it, unless
+        // the owner took it elsewhere.
+        if !busy {
+            if let Some(button) = self.held.take() {
+                let free = button.root().is_some_and(|root| root.focus().is_none());
+                if free && button.is_mapped() && button.is_sensitive() {
+                    button.grab_focus();
+                }
+            }
         }
     }
 
@@ -852,6 +927,12 @@ impl PullPane {
     }
 
     /// The marked checks and comments, or all of them.
+    /// A call of this agent's panel is on its way.
+    #[cfg(test)]
+    pub(crate) fn is_busy(&self) -> bool {
+        self.footer.borrow().as_ref().is_some_and(|f| f.busy)
+    }
+
     fn send_marked(self: &Rc<Self>) {
         let Some(id) = self.id() else { return };
         let Some(pull) = self.ctx.controller.pull_view(&id).and_then(|v| v.pull) else {

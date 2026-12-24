@@ -359,7 +359,7 @@ void FakeDaemon::install()
     s.setHandler("sessions.create", [this](const QJsonObject &p) {
         creates << p;
         if (createFailures.contains(p.value("source_item_id").toString()))
-            return FakeReply::error(error_code::Conflict, "the branch is checked out somewhere else");
+            return FakeReply::error(error_code::Conflict, createRefusal);
         Session n;
         n.id = QStringLiteral("s%1").arg(m_nextId++);
         const auto ws = p.value("workspace").toObject();
