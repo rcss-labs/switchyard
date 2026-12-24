@@ -237,6 +237,13 @@ async fn free_removes_only_what_is_still_removable_and_the_branch_stays() {
     let after = free(&mut rig, ids).await;
     let job = &after["job"];
     assert_eq!(
+        (&job["results"][0]["state"], &job["results"][1]["state"]),
+        (&json!("removed"), &json!("kept")),
+        "{job}"
+    );
+    assert!(job["finished_at"].is_string(), "{job}");
+    assert!(after["removed"][0].get("not_known").is_none(), "{after}");
+    assert_eq!(
         (&job["total"], &job["done"]),
         (&json!(2), &json!(2)),
         "{job}"
@@ -321,6 +328,7 @@ async fn stop_ends_after_the_present_copy_and_one_job_runs_at_a_time() {
     let ids = json!([id(&list, &a), id(&list, &b)]);
     slow(&repo);
     let started = rig.ok("copies.free", json!({"ids": ids})).await;
+    assert!(started["job"].get("finished_at").is_none(), "{started}");
     assert_eq!(started["job"]["current"], id(&list, &a), "{started}");
     assert_eq!(rig.err("copies.free", json!({"ids": ids})).await.0, -32005);
     let stopping = rig.ok("copies.stop", json!({})).await;
@@ -392,6 +400,9 @@ async fn names_the_owner_adds_are_build_output() {
         -32602
     );
     let list = rig.ok("copies.build_names", set(json!([".cache"]))).await;
+    let mut names = serde_json::Map::new();
+    names.insert(repo.to_str().unwrap().into(), json!([".cache"]));
+    assert_eq!(list["build_names"], Value::Object(names), "{list}");
     assert_eq!(copy(&list, &done.path)["removable"], true, "{list}");
 }
 

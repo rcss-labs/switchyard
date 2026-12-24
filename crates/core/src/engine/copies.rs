@@ -86,6 +86,29 @@ struct Candidate {
     branch: Option<String>,
 }
 
+/// Why a copy was not freed; `settle` is a removal whose outcome is still to be found.
+struct Stayed {
+    reason: String,
+    settle: Option<(Gone, Vec<String>)>,
+    not_known: bool,
+}
+
+impl From<String> for Stayed {
+    fn from(reason: String) -> Self {
+        Stayed {
+            reason,
+            settle: None,
+            not_known: false,
+        }
+    }
+}
+
+impl From<&str> for Stayed {
+    fn from(reason: &str) -> Self {
+        reason.to_string().into()
+    }
+}
+
 struct Found {
     candidate: Candidate,
     copy: WorkCopy,
@@ -522,11 +545,14 @@ impl Engine {
                 .removed
                 .iter()
                 .filter(|g| g.ask.kind == CopyKind::Worktree)
-                .map(|g| g.copy.clone())
+                .map(|g| RemovedCopy {
+                    not_known: g.pending,
+                    ..g.copy.clone()
+                })
                 .collect(),
             job: self.copies.job.lock().unwrap().clone(),
             not_listed,
-            build_names: None,
+            build_names: Some(kept.build_names.clone()),
             copies: Some(copies),
         }
     }
@@ -546,6 +572,7 @@ impl Engine {
         let mut view = self.copies_view();
         if !with_list {
             view.copies = None;
+            view.build_names = None;
         }
         self.bus.publish(&Event::CopiesChanged(Box::new(view)));
     }
@@ -657,34 +684,54 @@ impl Engine {
             }
             self.with_job(|job| job.current = Some(id.clone()));
             self.tell_copies(false, false).await;
-            let outcome = self.free_one(&id).await;
+            let (outcome, settle) = match self.free_one(&id).await {
+                Ok(bytes) => (Ok(bytes), None),
+                Err(stayed) => {
+                    let state = match stayed.not_known {
+                        true => FreeState::NotKnown,
+                        false => FreeState::Kept,
+                    };
+                    (Err((state, stayed.reason)), stayed.settle)
+                }
+            };
             self.with_job(|job| {
                 job.done += 1;
                 job.freed_bytes += outcome.as_ref().copied().unwrap_or(0);
                 job.results.push(FreeResult {
                     id,
-                    state: match outcome.is_ok() {
-                        true => FreeState::Removed,
-                        false => FreeState::Kept,
+                    state: match &outcome {
+                        Ok(_) => FreeState::Removed,
+                        Err((state, _)) => *state,
                     },
                     removed: outcome.is_ok(),
-                    reason: outcome.err(),
+                    reason: outcome.err().map(|(_, reason)| reason),
                 });
             });
+            // After the result is there, so that what is found out can be written into it.
+            if let Some((gone, held)) = settle {
+                self.settle(gone, held);
+            }
         }
-        self.with_job(|job| job.current = None);
+        let now = self.now();
+        self.with_job(|job| {
+            job.current = None;
+            job.finished_at = Some(now);
+        });
         self.tell_copies(true, true).await;
     }
 
     /// Removes one copy if it still may go, and says how much that freed.
-    async fn free_one(&self, id: &str) -> Result<u64, String> {
+    async fn free_one(&self, id: &str) -> Result<u64, Stayed> {
         let listed = {
             let seen = self.copies.seen.lock().unwrap();
             seen.0.iter().find(|f| f.copy.id == id).cloned()
         };
         let listed = listed.ok_or("it is not there any more")?;
         if self.removal_of(id).is_some_and(|g| g.pending) {
-            return Err(NOT_KNOWN.into());
+            return Err(Stayed {
+                not_known: true,
+                ..NOT_KNOWN.into()
+            });
         }
         // Nothing brings these agents back while their folder goes.
         let mut busy: Vec<_> = listed
@@ -700,7 +747,7 @@ impl Engine {
             .await?
             .ok_or("it is not a copy of Switchyard's any more")?;
         if !now.copy.removable {
-            return Err(why(&now.copy));
+            return Err(why(&now.copy).into());
         }
         for user in now.users.iter().filter(|u| !listed.users.contains(u)) {
             busy.push(
@@ -741,16 +788,18 @@ impl Engine {
             Ok(Ok(_)) => self.removed(&gone),
             Ok(Err(kept)) => {
                 self.not_removed(id);
-                return Err(kept);
+                return Err(kept.into());
             }
             // It may still be going on: the agents stay held until that is known.
             Err(_) => {
                 for held in busy {
                     std::mem::forget(held);
                 }
-                let users = now.users.clone();
-                self.settle(gone, users);
-                return Err(NOT_KNOWN.into());
+                return Err(Stayed {
+                    settle: Some((gone, now.users.clone())),
+                    not_known: true,
+                    ..NOT_KNOWN.into()
+                });
             }
         }
         Ok(bytes.unwrap_or(0))
@@ -822,8 +871,14 @@ impl Engine {
                     Err(_) => None,
                 };
                 match there {
-                    Some(true) => engine.not_removed(&gone.copy.id),
-                    Some(false) => engine.removed(&gone),
+                    Some(true) => {
+                        engine.not_removed(&gone.copy.id);
+                        engine.found_out(&gone, false);
+                    }
+                    Some(false) => {
+                        engine.removed(&gone);
+                        engine.found_out(&gone, true);
+                    }
                     None => {
                         tokio::select! {
                             _ = tokio::time::sleep(LOOK_AGAIN) => continue,
@@ -837,6 +892,27 @@ impl Engine {
                 engine.resuming.lock().unwrap().remove(id);
             }
             engine.tell_copies(true, true).await;
+        });
+    }
+
+    /// The result of the job that did not know now says what happened.
+    fn found_out(&self, gone: &Gone, removed: bool) {
+        self.with_job(|job| {
+            let unknown = job
+                .results
+                .iter_mut()
+                .find(|r| r.id == gone.copy.id && r.state == FreeState::NotKnown);
+            if let Some(result) = unknown {
+                result.removed = removed;
+                result.state = match removed {
+                    true => FreeState::Removed,
+                    false => FreeState::Kept,
+                };
+                result.reason = (!removed).then(|| "it was not removed".to_string());
+                if removed {
+                    job.freed_bytes += gone.copy.bytes.unwrap_or(0);
+                }
+            }
         });
     }
 

@@ -1160,9 +1160,22 @@ async fn a_removal_that_outlasts_the_wait_is_not_told_as_kept() {
         .as_str()
         .unwrap_or_default();
     assert!(said.contains("not known yet"), "{after}");
+    assert_eq!(after["job"]["results"][0]["state"], "not_known", "{after}");
+    assert_eq!(after["removed"][0]["not_known"], true, "{after}");
     assert_eq!(after["removed"][0]["id"], copy["id"], "{after}");
     let s = rig
         .wait_for(&id_of(&s), "known", |s| s["copy_removed_at"].is_string())
         .await;
     assert!(!std::path::Path::new(s["path"].as_str().unwrap()).exists());
+    // What was not known is said once it is.
+    let mut list = Value::Null;
+    for _ in 0..200 {
+        list = rig.ok("copies.list", json!({})).await;
+        if list["job"]["results"][0]["state"] == "removed" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(list["job"]["results"][0]["removed"], true, "{list}");
+    assert!(list["removed"][0].get("not_known").is_none(), "{list}");
 }
