@@ -2,7 +2,7 @@
 
 Chosen by the owner on 2026-12-24 from the page "Switchyard: tools for engineers": numbers 63, 65, 67, 68, 47 and 52. For Mac, GNOME and KDE.
 
-Six instruments for the owner. **None of them checks, limits, approves or holds back anything an agent does**; they show, and a button does what it says on the owner's click. Each is one capability, so each can ship and be hidden on its own: `branches`, `files_seen`, `toolbox`, `ports`, `bundles`, `account`.
+Six instruments for the owner. **None of them checks, limits, approves or holds back anything an agent does**; they show, and a button does what it says on the owner's click. Each is one capability, so each can ship and be hidden on its own: `branches`, `files_seen`, `toolbox`, `running`, `bundles`, `account`.
 
 Facts are marked **(documented)** (man pages, `git-scm.com/docs`, `docs.aws.amazon.com`, `docs.docker.com`, `code.claude.com/docs`), **(seen here)** for the code of Switchyard 0.1.14 and for tests on this computer (macOS, arm64, not as root, in a throwaway folder), **(assumed)** for what must be tested first.
 
