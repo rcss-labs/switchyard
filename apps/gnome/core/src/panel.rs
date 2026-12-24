@@ -11,16 +11,22 @@ pub enum Panel {
     Info,
     Workers,
     PullRequest,
+    Files,
+    Environment,
+    Bundles,
 }
 
 impl Panel {
-    pub const ALL: [Panel; 6] = [
+    pub const ALL: [Panel; 9] = [
         Panel::Brief,
         Panel::Diff,
         Panel::Rules,
         Panel::Info,
         Panel::Workers,
         Panel::PullRequest,
+        Panel::Files,
+        Panel::Environment,
+        Panel::Bundles,
     ];
 
     pub fn name(self) -> &'static str {
@@ -31,6 +37,9 @@ impl Panel {
             Panel::Info => "info",
             Panel::Workers => "workers",
             Panel::PullRequest => "pull",
+            Panel::Files => "files",
+            Panel::Environment => "environment",
+            Panel::Bundles => "bundles",
         }
     }
 
@@ -42,6 +51,9 @@ impl Panel {
             Panel::Info => "Info",
             Panel::Workers => "Workers",
             Panel::PullRequest => "Pull request",
+            Panel::Files => "Files",
+            Panel::Environment => "Environment",
+            Panel::Bundles => "Bundles",
         }
     }
 
@@ -54,6 +66,9 @@ impl Panel {
             Panel::Info => "help-about-symbolic",
             Panel::Workers => "network-workgroup-symbolic",
             Panel::PullRequest => "network-transmit-receive-symbolic",
+            Panel::Files => "folder-open-symbolic",
+            Panel::Environment => "utilities-terminal-symbolic",
+            Panel::Bundles => "package-x-generic-symbolic",
         }
     }
 
@@ -67,7 +82,7 @@ impl Panel {
     pub fn width(self, area: i32) -> i32 {
         let wanted = match self {
             Panel::Diff | Panel::Workers => 720,
-            Panel::PullRequest => 560,
+            Panel::PullRequest | Panel::Files => 560,
             _ => 440,
         };
         wanted.min(area).max(0)
@@ -93,11 +108,31 @@ mod tests {
     fn every_panel_has_a_name_a_title_and_an_icon_and_the_terminal_is_not_one() {
         assert_eq!(
             Panel::ALL.map(Panel::name),
-            ["brief", "diff", "rules", "info", "workers", "pull"]
+            [
+                "brief",
+                "diff",
+                "rules",
+                "info",
+                "workers",
+                "pull",
+                "files",
+                "environment",
+                "bundles"
+            ]
         );
         assert_eq!(
             Panel::ALL.map(Panel::title),
-            ["Brief", "Diff", "Rules", "Info", "Workers", "Pull request"]
+            [
+                "Brief",
+                "Diff",
+                "Rules",
+                "Info",
+                "Workers",
+                "Pull request",
+                "Files",
+                "Environment",
+                "Bundles"
+            ]
         );
         for panel in Panel::ALL {
             assert!(panel.icon().ends_with("-symbolic"), "{panel:?}");

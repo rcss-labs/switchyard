@@ -349,6 +349,7 @@ impl Plan {
             };
             let request = CreateSession {
                 attachments: Vec::new(),
+                bundles: Vec::new(),
                 name: Some(name),
                 workspace: workspace(
                     template,

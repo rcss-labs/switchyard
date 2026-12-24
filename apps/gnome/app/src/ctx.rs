@@ -111,6 +111,7 @@ pub enum UiCommand {
     OpenGlobalFiles,
     OpenUsage,
     OpenMachine,
+    OpenBranches,
     OpenPlan,
     /// The agent with this subagent chosen in its panel.
     OpenWorker(String, String),
@@ -128,6 +129,8 @@ pub enum UiCommand {
     /// Ask, then take these finished agents off the list (files are never deleted).
     RemoveAgents(Vec<String>),
     SendToAgent(String),
+    /// "Tell the agent" on the card of a bundle: the agent, then the bundle.
+    TellBundle(String, String),
     FocusSearch,
     Refresh,
     /// Start the app again, after an update replaced its files.
