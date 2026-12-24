@@ -30,6 +30,12 @@ import FakeCoreKit
         #expect(branches.repos[1].fetchedLine(now: Date()) == "Remote: when it was last fetched is not known.")
     }
 
+    @Test func whileNothingWasReadYetItIsBeingLookedAt() throws {
+        func decoded(_ text: String) throws -> Branches { try CoreJSON.decoder.decode(Branches.self, from: Data(text.utf8)) }
+        #expect(try decoded(#"{"repos":[],"reading":true}"#).isLooking)
+        #expect(try !decoded(#"{"repos":[]}"#).isLooking)
+    }
+
     @Test func nothingIsAskedWithoutTheCapability() async throws {
         let (server, store) = try await insightStore([]); defer { server.stop(); store.stop() }
         #expect(!store.branches.supported)

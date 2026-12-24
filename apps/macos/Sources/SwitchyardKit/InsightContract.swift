@@ -13,12 +13,16 @@ extension KeyedDecodingContainer {
 public struct Branches: Decodable, Sendable, Equatable {
     public var repos: [RepoBranches]
     public var notListed: [String]
-    enum CodingKeys: String, CodingKey { case repos, notListed = "not_listed" }
+    enum CodingKeys: String, CodingKey { case repos, notListed = "not_listed", reading }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         repos = try c.decode([RepoBranches].self, forKey: .repos)
         notListed = try c.list(String.self, .notListed)
+        reading = try c.decodeIfPresent(Bool.self, forKey: .reading) ?? false
     }
+    /// Nothing was read yet since Core started: an empty list says nothing.
+    public var reading: Bool
+    public var isLooking: Bool { reading && repos.isEmpty }
 }
 
 public struct RepoBranches: Decodable, Sendable, Equatable, Identifiable {

@@ -190,7 +190,7 @@ extension LeftOut {
             var why: String?
             if store.questions.terminal?(id)?.canType != true { why = "This agent's terminal is not open here." }
             else { why = await store.paste(try await store.client.bundleTold(id, id: bundle), into: id) }
-            if let why { untold.insert(key); problems[bundle] = "The agent was not told. \(why)" }
+            if let why { untold.insert(key); problems[bundle] = why == AppStore.lineInTheWay ? why : "The agent was not told. \(why)" }
         } catch {
             untold.insert(key)
             problems[bundle] = "The agent was not told. \(error.localizedDescription)"

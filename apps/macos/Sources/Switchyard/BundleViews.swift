@@ -40,7 +40,7 @@ private struct BundleCard: View {
                     else { ProgressView().progressViewStyle(.linear) }
                 }
                 if let reason = bundle.reason { plain(reason) }
-                plain(bundle.path, mono: true)
+                if !bundle.path.isEmpty { plain(bundle.path, mono: true) }
                 if let times = bundle.timeWords { plain(times) }
                 if let stopped = bundle.stopped { plain(stopped, color: ItemTone.attention.ink) }
                 list("Folders", (bundle.folders ?? []).map { ($0.path, "\($0.files) files · \(CopyFigures.size($0.bytes))") })

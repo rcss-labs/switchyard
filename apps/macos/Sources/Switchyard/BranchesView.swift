@@ -19,14 +19,14 @@ struct BranchesView: View {
                         Text("This version of Switchyard Core does not tell the branches. Update Core to use this screen.").foregroundStyle(.secondary)
                     }
                     if let error = model.error { Text(verbatim: CopyText.visible(error)).foregroundStyle(ItemTone.bad.ink) }
-                    if let view = model.view {
+                    if let view = model.view, !view.isLooking {
                         if view.repos.isEmpty { Text("No agent has a folder with a branch.").foregroundStyle(.secondary) }
                         else { headings(model) }
                         ForEach(view.repos) { repo($0, now: time.date) }
                         ForEach(view.notListed, id: \.self) {
                             Text(verbatim: "Not listed: \(CopyText.visible($0)). It is not connected, or Switchyard there is too old.").font(.caption).foregroundStyle(.secondary)
                         }
-                    } else if model.supported && model.error == nil {
+                    } else if model.supported && (model.error == nil || model.view?.isLooking == true) {
                         HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking at the branches…").foregroundStyle(.secondary) }
                     }
                 }

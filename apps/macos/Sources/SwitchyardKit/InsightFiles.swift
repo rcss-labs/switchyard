@@ -89,19 +89,23 @@ extension SeenFiles {
         defer { telling.remove(id) }
         // A newline in a path would send what stands before it.
         if let why = await store.paste("Read \(CopyText.visible(path)) before you go on.", into: id) {
-            store.showToast("Nothing was typed. \(why)", isError: true)
+            store.showToast(why == AppStore.lineInTheWay ? why : "Nothing was typed. \(why)", isError: true)
         }
     }
 }
 
 extension AppStore {
     /// A paste without Return into an agent's terminal. nil when it was typed, else why not.
+    static let lineInTheWay = "There is a line in its terminal. Nothing was sent."
+
     func paste(_ text: String, into id: String) async -> String? {
         await paste([.paste(text)], into: id)
     }
 
     func paste(_ steps: [TerminalStep], into id: String) async -> String? {
         guard let terminal = questions.terminal?(id), terminal.canType else { return "This agent's terminal is not open here." }
+        // The owner's half-typed words would be sent with it, or run into it.
+        guard terminal.lineClear else { return Self.lineInTheWay }
         // Nothing is pasted into a dialog.
         if session(id)?.question?.kind.isDialog == true { return "Answer the agent's question first." }
         return await type(steps.filter { if case .paste = $0 { true } else { false } }, into: terminal, session: id)

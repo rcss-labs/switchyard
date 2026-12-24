@@ -246,6 +246,8 @@ public final class PlanModel {
 
     /// The screen is shown: "seen" moves when it is left.
     @ObservationIgnored private var visible = false
+    /// The last reading of the shown screen arrived: only then has the owner seen what "seen" would cover.
+    @ObservationIgnored private var shownWell = false
     /// Numbers the calls: an answer older than what is shown is left out.
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var taken = 0
@@ -254,6 +256,7 @@ public final class PlanModel {
         // Also before Core is known to have plans: the app can start on this screen.
         guard !visible else { return }
         visible = true
+        shownWell = false
         Task { await load() }
     }
 
@@ -326,7 +329,12 @@ public final class PlanModel {
     public func load() async {
         guard supported else { return }
         if visible {
-            try? await call { try await $0.plan() }
+            do {
+                try await call { try await $0.plan() }
+                shownWell = true
+            } catch {
+                shownWell = false
+            }
             return
         }
         // Only what waits is counted: Core answers from what it holds and starts no reading.
@@ -351,6 +359,7 @@ public final class PlanModel {
     }
 
     public func markSeen() async {
+        guard shownWell else { return }
         // One that fails is dropped: sent later, it would mark as seen what the owner never looked at.
         try? await call { try await $0.planSeen() }
     }
@@ -426,7 +435,8 @@ public final class PlanModel {
         asking.insert(session)
         defer { asking.remove(session) }
         guard let steps = await store.run({ try await store.client.planAsk(session) }) else { return }
-        if let why = await store.type(steps, into: terminal, session: session) { store.showToast("\(name): \(why)", isError: true) }
+        if !terminal.lineClear { store.showToast("\(name): \(AppStore.lineInTheWay)", isError: true) }
+        else if let why = await store.type(steps, into: terminal, session: session) { store.showToast("\(name): \(why)", isError: true) }
         else { store.showToast("\(name) was asked for its plan.", isError: false) }
     }
 }

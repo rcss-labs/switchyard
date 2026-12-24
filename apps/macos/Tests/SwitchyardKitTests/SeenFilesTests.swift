@@ -94,7 +94,9 @@ import FakeCoreKit
         await store.seen.tell("s1", toRead: "src/refund.rs")
         #expect(terminal.typed == [.paste("Read src/refund.rs before you go on.")])
         // A path with a newline would send itself.
+        // The owner sent that line.
         terminal.typed = []
+        terminal.lineClear = true
         await store.seen.tell("s1", toRead: "a\nrm -rf x")
         #expect(terminal.typed == [.paste("Read a\\nrm -rf x before you go on.")])
     }

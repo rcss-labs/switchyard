@@ -253,11 +253,13 @@ import FakeCoreKit
         let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
         store.wasInFront = { inFront }
         store.route = .plan
+        try await Task.sleep(for: .milliseconds(200))
         store.openFromNotice(kind: .agentFinished, sessionId: "s1")
         try await Task.sleep(for: .milliseconds(300))
         #expect(server.state.planSeenCount == moved)
         // The owner's own choice always counts.
         store.route = .plan
+        try await Task.sleep(for: .milliseconds(200))
         store.route = .inbox
         #expect(await waitUntil { server.state.planSeenCount == moved + 1 })
     }
@@ -272,6 +274,38 @@ import FakeCoreKit
         store.route = .plan
         try await Task.sleep(for: .milliseconds(300))
         #expect(server.state.planSeenCount == 0)
+        store.route = .inbox
+        #expect(await waitUntil { server.state.planSeenCount == 1 })
+    }
+
+    @Test func aHalfTypedLineIsNotSentAlong() async throws {
+        let (server, store, terminal) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.circlesEnabled = true
+        store.sessions = [Session(id: "s-upload", name: "Upload")]
+        terminal.lineClear = false
+        await store.plan.ask("s-upload")
+        #expect(terminal.typed.isEmpty)
+        #expect(store.toast?.message.hasSuffix("There is a line in its terminal. Nothing was sent.") == true)
+        store.tells.set("stop that", for: "bar")
+        await store.tells.send(to: "s-upload", key: "bar")
+        #expect(terminal.typed.isEmpty)
+        #expect(store.tells.problem("bar") == "There is a line in its terminal. Nothing was sent.")
+        #expect(await store.paste("Read a.rs before you go on.", into: "s-upload") == "There is a line in its terminal. Nothing was sent.")
+        #expect(terminal.typed.isEmpty)
+    }
+
+    @Test func nothingIsSeenOfAScreenThatCouldNotBeRead() async throws {
+        let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        server.override = { method, _ in method == "plan.get" ? .failure(RPCFailure(-32603, "disk full")) : nil }
+        store.route = .plan
+        try await Task.sleep(for: .milliseconds(300))
+        await store.plan.markSeen()
+        store.route = .inbox
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(server.state.planSeenCount == 0)
+        server.override = nil
+        store.route = .plan
+        try await Task.sleep(for: .milliseconds(300))
         store.route = .inbox
         #expect(await waitUntil { server.state.planSeenCount == 1 })
     }
