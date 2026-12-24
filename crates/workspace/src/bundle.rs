@@ -16,7 +16,7 @@ use std::ffi::CString;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use switchyard_proto::bundle::{Bundle, BundleState, LeftOut, LeftOutReason};
@@ -77,7 +77,9 @@ pub struct Reserved {
     name: String,
     /// `.switchyard` of the agent's folder.
     state: Dir,
-    bundles: PathBuf,
+    /// `.switchyard/bundles`, and the bundle's own folder, held open: all is done through them.
+    bundles: Dir,
+    root: Dir,
 }
 
 impl Reserved {
@@ -172,9 +174,14 @@ pub(crate) fn size(bytes: u64) -> String {
     format!("{bytes} bytes")
 }
 
-/// A name as a disk may compare it: without case, and in one Unicode form.
+/// A name as a disk may compare it: without case, and in one Unicode form. Upper case first:
+/// a long s is an s to a disk that folds case.
 fn folded(name: &str) -> String {
-    name.nfc().flat_map(char::to_lowercase).nfc().collect()
+    name.nfc()
+        .flat_map(char::to_uppercase)
+        .flat_map(char::to_lowercase)
+        .nfc()
+        .collect()
 }
 
 fn cut(text: &str, bytes: usize) -> &str {
@@ -233,7 +240,7 @@ fn parts(name: &str) -> Result<Vec<String>, LeftOutReason> {
         .map(|part| {
             let part = plain(part);
             // Git would run what a repository of the archive configures.
-            match part.eq_ignore_ascii_case(".git") {
+            match folded(&part) == ".git" {
                 true => ".git_".into(),
                 false => cut(&part, PART).to_string(),
             }
@@ -266,6 +273,15 @@ impl From<Stop> for Wrote {
     }
 }
 
+/// What a folder holds that matters to git.
+#[derive(Default)]
+struct Seen {
+    heads: Vec<usize>,
+    objects: bool,
+    refs: bool,
+    commondir: bool,
+}
+
 /// A file that was written, by its parts below the bundle's folder.
 pub(crate) struct Written {
     pub parts: Vec<String>,
@@ -286,13 +302,21 @@ struct Sink<'a> {
     /// The chosen name of each folder of the archive.
     folders: HashMap<(String, String), String>,
     taken: HashSet<(String, String)>,
+    /// By folder and the name a second one would get: the number the last one got.
+    numbers: HashMap<(String, String), u32>,
     files: Vec<Written>,
+    /// By folder.
+    seen: HashMap<String, Seen>,
+    /// The `HEAD` files that were renamed.
+    renamed: u64,
     /// Bytes written, also of files that were removed again.
     written: u64,
     said_at: u64,
     entries: u64,
     /// The entries that were read to their end.
     whole: u64,
+    /// What the summary says beside the figures.
+    notes: Vec<String>,
 }
 
 impl Sink<'_> {
@@ -341,6 +365,40 @@ impl Sink<'_> {
         Ok(())
     }
 
+    /// Makes "name", or the next of "name-2" and so on that is free in the folder `parent`.
+    fn make_free<T>(
+        &mut self,
+        parent: &str,
+        name: &str,
+        mut make: impl FnMut(&str) -> crate::Result<T>,
+    ) -> crate::Result<(String, T)> {
+        // Names that are cut for their number share one count: cut as for the longest number.
+        let family = (parent.to_string(), folded(&numbered(name, u32::MAX)));
+        let mut number = 1;
+        loop {
+            let candidate = numbered(name, number);
+            let key = (parent.to_string(), folded(&candidate));
+            if !self.taken.contains(&key) {
+                match make(&candidate) {
+                    Ok(made) => {
+                        self.taken.insert(key);
+                        if number > 1 {
+                            self.numbers.insert(family, number);
+                        }
+                        return Ok((candidate, made));
+                    }
+                    // The disk takes it for another one.
+                    Err(WorkspaceError::DestinationExists(_)) => {}
+                    Err(e) => return Err(e),
+                }
+            }
+            number = match number {
+                1 => self.numbers.get(&family).map_or(2, |last| last + 1),
+                n => n + 1,
+            };
+        }
+    }
+
     /// The folder for these parts, made as needed, and its chosen names.
     fn folder(&mut self, parts: &[String]) -> Result<(Dir, Vec<String>), Stop> {
         let failed = |e| Stop::Failed(text(e));
@@ -353,22 +411,11 @@ impl Sink<'_> {
                 Some(name) => name.clone(),
                 None => {
                     let here = dir.map_err(failed)?;
-                    let mut number = 0;
-                    let name = loop {
-                        number += 1;
-                        let name = numbered(part, number);
-                        if self.taken.contains(&(parent.clone(), folded(&name))) {
-                            continue;
-                        }
-                        match here.mkdir(&name) {
-                            Ok(()) => break name,
-                            // The disk takes it for another one.
-                            Err(WorkspaceError::DestinationExists(_)) => continue,
-                            Err(e) => return Err(failed(e)),
-                        }
-                    };
-                    self.taken.insert((parent, folded(&name)));
+                    let (name, ()) = self
+                        .make_free(&parent, part, |name| here.mkdir(name))
+                        .map_err(failed)?;
                     self.folders.insert(key, name.clone());
+                    self.look(&parent, &name, None)?;
                     dir = Ok(here);
                     name
                 }
@@ -405,27 +452,18 @@ impl Sink<'_> {
         from: &mut dyn Read,
     ) -> Result<usize, Wrote> {
         let parent = chosen.join("/");
-        let mut number = 0;
-        let (name, mut file) = loop {
-            number += 1;
-            let name = numbered(last, number);
-            if self.taken.contains(&(parent.clone(), folded(&name))) {
-                continue;
-            }
-            match dir.create_private(&name) {
-                Ok(file) => break (name, file),
-                Err(WorkspaceError::DestinationExists(_)) => continue,
-                Err(e) => return Err(Stop::Failed(text(e)).into()),
-            }
-        };
-        self.taken.insert((parent, folded(&name)));
-        chosen.push(name);
+        let (name, mut file) = self
+            .make_free(&parent, last, |name| dir.create_private(name))
+            .map_err(|e| Stop::Failed(text(e)))?;
+        chosen.push(name.clone());
         let at = self.files.len();
         self.files.push(Written {
             parts: chosen,
             bytes: 0,
         });
         self.bundle.files += 1;
+        // Before its bytes are there. The open file follows a new name.
+        self.look(&parent, &name, Some(at))?;
         let mut buffer = vec![0; CHUNK];
         loop {
             self.check()?;
@@ -470,6 +508,44 @@ impl Sink<'_> {
         self.bundle.bytes -= file.bytes;
     }
 
+    /// Git takes a folder with `HEAD` beside `objects` and `refs`, or beside `commondir`, for a
+    /// repository, and runs what its `config` says. The order in an archive is free, so each new
+    /// name is looked at as it is made, and a `HEAD` that is in such company is renamed at once.
+    /// Names are compared as a disk that folds case would. `file` is the place of a new file.
+    fn look(&mut self, parent: &str, name: &str, file: Option<usize>) -> Result<(), Stop> {
+        let name = folded(name);
+        let seen = self.seen.entry(parent.to_string()).or_default();
+        match name.as_str() {
+            "head" => seen.heads.extend(file),
+            "objects" => seen.objects = true,
+            "refs" => seen.refs = true,
+            "commondir" => seen.commondir = true,
+            _ => return Ok(()),
+        }
+        if !(seen.commondir || (seen.objects && seen.refs)) {
+            return Ok(());
+        }
+        for at in std::mem::take(&mut seen.heads) {
+            // One that was taken back leaves its place to the next file.
+            let Some((name, above)) = self.files.get(at).and_then(|f| f.parts.split_last()) else {
+                continue;
+            };
+            if folded(name) != "head" || above.join("/") != parent {
+                continue;
+            }
+            let (name, above) = (name.clone(), above.to_vec());
+            let dir = self.reopen(&above).map_err(|e| Stop::Failed(text(e)))?;
+            let (new, ()) = self
+                .make_free(parent, &format!("{name}_"), |new| dir.move_new(&name, new))
+                .map_err(|e| Stop::Failed(text(e)))?;
+            if let Some(last) = self.files[at].parts.last_mut() {
+                *last = new;
+            }
+            self.renamed += 1;
+        }
+        Ok(())
+    }
+
     /// One `.gz` inside is unpacked beside it; an archive inside stays as it is.
     fn inner(&mut self, at: usize) -> Result<(), Stop> {
         let file = &self.files[at];
@@ -486,7 +562,15 @@ impl Sink<'_> {
         if !lower.ends_with(".gz") || name.len() == 3 {
             return Ok(());
         }
-        let (above, name) = (&parts[..parts.len() - 1], &name[..name.len() - 3]);
+        // By the rule of every name: what is left may be `.git`, or `..`.
+        let (above, short) = (&parts[..parts.len() - 1], &name[..name.len() - 3]);
+        let name = match self::parts(short).as_deref() {
+            Ok([name]) => name.clone(),
+            _ => {
+                self.left_out(LeftOutReason::LeavesFolder, &path, 1);
+                return Ok(());
+            }
+        };
         let packed = self
             .reopen(above)
             .and_then(|d| d.open_regular_for_read(&parts[parts.len() - 1], u64::MAX))
@@ -496,7 +580,7 @@ impl Sink<'_> {
         };
         // Beside it: the folder it is in has its chosen name already.
         let dir = self.reopen(above).map_err(|e| Stop::Failed(text(e)))?;
-        match self.write_into(dir, above.to_vec(), name, &mut MultiGzDecoder::new(packed)) {
+        match self.write_into(dir, above.to_vec(), &name, &mut MultiGzDecoder::new(packed)) {
             Ok(_) => Ok(()),
             Err(Wrote::Stop(stop)) => Err(stop),
             Err(Wrote::Unreadable) => {
@@ -747,7 +831,90 @@ impl<R: Read> Read for Budget<'_, R> {
     }
 }
 
-fn unpack_tar(sink: &mut Sink, from: impl Read) -> Result<(), Stop> {
+/// What follows the end of a tar.
+enum Behind {
+    Nothing,
+    /// The first block of another one.
+    Tar(Vec<u8>),
+    Other,
+}
+
+fn behind(sink: &Sink, from: &mut impl Read) -> Result<Behind, Stop> {
+    let mut zeros = 0u64;
+    loop {
+        sink.check()?;
+        let mut block = Vec::new();
+        // What cannot be read behind the end is no part of the archive.
+        let read = from.by_ref().take(512).read_to_end(&mut block).is_ok();
+        if !read || block.is_empty() {
+            return Ok(Behind::Nothing);
+        }
+        if block.iter().any(|&b| b != 0) {
+            return Ok(match is_tar(&block) {
+                true => Behind::Tar(block),
+                false => Behind::Other,
+            });
+        }
+        zeros += block.len() as u64;
+        if zeros > sink.limits.total {
+            return Ok(Behind::Nothing);
+        }
+    }
+}
+
+/// Whether PAX stores this file in its sparse form, which is a map and the parts, and its name.
+fn sparse_name<R: Read>(entry: &mut tar::Entry<R>) -> Option<Option<String>> {
+    let mut sparse = false;
+    let mut name = None;
+    for extension in entry.pax_extensions().ok()??.flatten() {
+        if extension.key_bytes().starts_with(b"GNU.sparse.") {
+            sparse = true;
+            if extension.key_bytes() == b"GNU.sparse.name" {
+                name = Some(String::from_utf8_lossy(extension.value_bytes()).into_owned());
+            }
+        }
+    }
+    sparse.then_some(name)
+}
+
+fn unpack_tar(sink: &mut Sink, mut from: impl Read) -> Result<(), Stop> {
+    // Data of entries that were not wanted is decompressed too, so it counts.
+    let (mut declared, mut sparse) = (0u64, 0u64);
+    let mut head = Vec::new();
+    let done = loop {
+        let chained = io::Cursor::new(head).chain(&mut from);
+        if let Err(stop) = unpack_one_tar(sink, chained, &mut declared, &mut sparse) {
+            break Err(stop);
+        }
+        match behind(sink, &mut from) {
+            Ok(Behind::Tar(block)) => head = block,
+            Ok(Behind::Nothing) => break Ok(()),
+            Ok(Behind::Other) => {
+                sink.notes.push(
+                    "There is more behind the end of the archive that is no tar: it was not \
+                     read."
+                        .into(),
+                );
+                break Ok(());
+            }
+            Err(stop) => break Err(stop),
+        }
+    };
+    if sparse > 0 {
+        sink.notes.push(format!(
+            "{} sparse files were left out: Switchyard does not expand the sparse form of PAX.",
+            thousands(sparse)
+        ));
+    }
+    done
+}
+
+fn unpack_one_tar(
+    sink: &mut Sink,
+    from: impl Read,
+    declared: &mut u64,
+    sparse: &mut u64,
+) -> Result<(), Stop> {
     let budget = Rc::new(Cell::new(TAR_HEADERS));
     let cancel = sink.control.cancel;
     let mut archive = tar::Archive::new(Budget {
@@ -756,8 +923,6 @@ fn unpack_tar(sink: &mut Sink, from: impl Read) -> Result<(), Stop> {
         cancel,
     });
     let mut entries = archive.entries().map_err(|_| Stop::Damaged)?;
-    // Data of entries that were not wanted is decompressed too, so it counts.
-    let mut declared = 0u64;
     loop {
         let entry = entries.next();
         sink.check()?;
@@ -774,7 +939,11 @@ fn unpack_tar(sink: &mut Sink, from: impl Read) -> Result<(), Stop> {
             budget.set(physical.saturating_add(TAR_HEADERS));
             continue;
         }
-        let name = String::from_utf8_lossy(&entry.path_bytes()).into_owned();
+        let pax_sparse = sparse_name(&mut entry);
+        let name = match &pax_sparse {
+            Some(Some(name)) => name.clone(),
+            _ => String::from_utf8_lossy(&entry.path_bytes()).into_owned(),
+        };
         let over = |sink: &mut Sink, what: String| {
             sink.left_out(LeftOutReason::OverLimit, &name, 1);
             Stop::Limit(format!("{what}: the rest was not unpacked"))
@@ -793,6 +962,11 @@ fn unpack_tar(sink: &mut Sink, from: impl Read) -> Result<(), Stop> {
             }
             Ok(parts) if folder => drop(sink.folder(&parts)?),
             Ok(_) if !file => sink.left_out(LeftOutReason::NotAFile, &name, 1),
+            // Its bytes are not the file's.
+            Ok(_) if pax_sparse.is_some() => {
+                *sparse += 1;
+                sink.left_out(LeftOutReason::Unreadable, &name, 1)
+            }
             Ok(parts) => {
                 skipped = false;
                 let whole = entry.size();
@@ -811,8 +985,8 @@ fn unpack_tar(sink: &mut Sink, from: impl Read) -> Result<(), Stop> {
             }
         }
         if skipped {
-            declared = declared.saturating_add(physical);
-            if declared > sink.limits.total {
+            *declared = declared.saturating_add(physical);
+            if *declared > sink.limits.total {
                 return Err(over(sink, size(sink.limits.total)));
             }
         }
@@ -877,14 +1051,14 @@ fn folder_name(file_name: &str) -> String {
 /// The first of "name", "name-2" and so on that `make` can make.
 fn first_free<T>(
     name: &str,
-    there: &Path,
+    there: &Dir,
     mut make: impl FnMut(&str) -> crate::Result<T>,
 ) -> Result<(String, T), String> {
-    let taken: HashSet<String> = std::fs::read_dir(there)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|e| folded(&e.file_name().to_string_lossy()))
+    let taken: HashSet<String> = there
+        .names()
+        .map_err(text)?
+        .iter()
+        .map(|name| folded(&name.to_string_lossy()))
         .collect();
     let mut number = 0;
     loop {
@@ -932,16 +1106,17 @@ pub fn reserve(folder: &str, source: &Path, name: &str) -> Result<Reserved, Stri
     let state = made(&Dir::open(&folder).map_err(text)?, ".switchyard")?;
     let bundles = made(&state, BUNDLES)?;
     hidden(&bundles)?;
-    let there = folder.join(".switchyard").join(BUNDLES);
     let file_name = plain(name);
-    let (name, ()) = first_free(&folder_name(&file_name), &there, |n| bundles.mkdir(n))?;
+    let (name, ()) = first_free(&folder_name(&file_name), &bundles, |n| bundles.mkdir(n))?;
+    let root = bundles.subdir(&name).map_err(text)?;
     Ok(Reserved {
         archive,
         len,
         file_name,
         name,
         state,
-        bundles: there,
+        bundles,
+        root,
     })
 }
 
@@ -955,9 +1130,8 @@ fn give_as_is(
     let failed = Stop::Failed;
     let dir = made(&reserved.state, ATTACHMENTS).map_err(failed)?;
     hidden(&dir).map_err(failed)?;
-    let there = reserved.bundles.with_file_name(ATTACHMENTS);
     let (name, mut to) =
-        first_free(&reserved.file_name, &there, |n| dir.create_private(n)).map_err(failed)?;
+        first_free(&reserved.file_name, &dir, |n| dir.create_private(n)).map_err(failed)?;
     let mut from = Span::new(&reserved.archive, 0, reserved.len);
     let mut buffer = vec![0; CHUNK];
     let copied = loop {
@@ -1006,65 +1180,161 @@ pub fn remove(folder: &str, path: &str) -> Result<(), String> {
     if !ours || matches!(name, "" | "." | ".." | HIDE) || name.contains('/') {
         return Err("not a bundle".into());
     }
-    let Ok(folder) = std::fs::canonicalize(folder) else {
+    let Ok(canonical) = std::fs::canonicalize(folder) else {
         return Ok(());
     };
-    let state = Dir::open(&folder).and_then(|d| d.subdir(".switchyard"));
-    let Ok(state) = state else {
+    let state = Dir::open(&canonical).and_then(|d| d.subdir(".switchyard"));
+    let Ok(dir) = state.and_then(|s| s.subdir(kind)) else {
         return Ok(());
     };
-    let Ok(dir) = state.subdir(kind) else {
-        return Ok(());
-    };
-    let dir_path = folder.join(".switchyard").join(kind);
-    let gone = |e: io::Result<()>| match e {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_text(&e)),
-        _ => Ok(()),
-    };
-    match kind {
-        // Does not follow a link, neither here nor below.
-        BUNDLES if dir.subdir(name).is_ok() => gone(std::fs::remove_dir_all(dir_path.join(name)))?,
-        _ => gone(dir.unlink(name).map_err(|e| match e {
-            WorkspaceError::Io(e) => e,
-            e => io::Error::other(e.to_string()),
-        }))?,
+    match dir.subdir(name) {
+        Ok(bundle) if kind == BUNDLES => {
+            bundle.remove_contents().map_err(text)?;
+            dir.rmdir(name).map_err(text)?;
+        }
+        // A file, or a link that stands where the folder was.
+        _ => match dir.unlink(name) {
+            Err(WorkspaceError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {}
+            other => other.map_err(text)?,
+        },
     }
-    tidy(&folder.to_string_lossy());
+    tidy(folder);
     Ok(())
 }
 
 /// Removes the folders of bundles that hold nothing any more, so that nothing of Switchyard's is
 /// left behind in a folder of the owner.
 pub fn tidy(folder: &str) {
-    let Ok(folder) = std::fs::canonicalize(folder) else {
+    let opened = std::fs::canonicalize(folder)
+        .ok()
+        .and_then(|f| Dir::open(&f).ok());
+    let Some(folder) = opened else {
         return;
     };
-    let Ok(state) = Dir::open(&folder).and_then(|d| d.subdir(".switchyard")) else {
+    let Ok(state) = folder.subdir(".switchyard") else {
         return;
     };
-    let state_path = folder.join(".switchyard");
     for kind in [BUNDLES, ATTACHMENTS] {
         let Ok(dir) = state.subdir(kind) else {
             continue;
         };
-        let path = state_path.join(kind);
-        let only_hidden = std::fs::read_dir(&path)
-            .is_ok_and(|entries| entries.flatten().all(|e| e.file_name() == HIDE));
-        if only_hidden {
+        if dir
+            .names()
+            .is_ok_and(|names| names.iter().all(|n| n == HIDE))
+        {
             let _ = dir.unlink(HIDE);
             // Only when empty.
-            let _ = std::fs::remove_dir(path);
+            let _ = state.rmdir(kind);
         }
     }
-    let _ = std::fs::remove_dir(state_path);
+    let _ = folder.rmdir(".switchyard");
+}
+
+fn marker(id: &str) -> String {
+    format!(".unfinished-{id}")
+}
+
+impl Reserved {
+    /// Notes which folder belongs to an unpacking that has not ended, so that one that is cut
+    /// off can be taken away later. [`run`] removes the note.
+    pub fn mark(&self, id: &str) -> Result<(), String> {
+        let mut note = self.bundles.create_private(&marker(id)).map_err(text)?;
+        note.write_all(self.name.as_bytes())
+            .map_err(|e| io_text(&e))
+    }
+}
+
+/// The folder's name in the note of an unfinished unpacking.
+fn noted(bundles: &Dir, note: &str) -> Option<String> {
+    let mut file = bundles.open_regular_for_read(note, 4096).ok()??;
+    let mut name = String::new();
+    file.read_to_string(&mut name).ok()?;
+    Some(name)
+}
+
+/// Removes what an unpacking left that never ended.
+pub fn remove_unfinished(folder: &str, id: &str) -> Result<(), String> {
+    let opened = std::fs::canonicalize(folder)
+        .ok()
+        .and_then(|f| Dir::open(&f).ok());
+    let bundles = opened
+        .and_then(|f| f.subdir(".switchyard").ok())
+        .and_then(|s| s.subdir(BUNDLES).ok());
+    if let Some(bundles) = bundles {
+        if let Some(name) = noted(&bundles, &marker(id)) {
+            remove(folder, &format!(".switchyard/{BUNDLES}/{name}"))?;
+            let _ = bundles.unlink(&marker(id));
+        }
+    }
+    tidy(folder);
+    Ok(())
+}
+
+/// The folders of bundles that are there and complete, each with its files and their bytes.
+pub fn folders(folder: &str) -> Vec<(String, u64, u64)> {
+    let opened = std::fs::canonicalize(folder)
+        .ok()
+        .and_then(|f| Dir::open(&f).ok());
+    let Some(bundles) = opened
+        .and_then(|f| f.subdir(".switchyard").ok())
+        .and_then(|s| s.subdir(BUNDLES).ok())
+    else {
+        return Vec::new();
+    };
+    let Ok(names) = bundles.names() else {
+        return Vec::new();
+    };
+    let unfinished: HashSet<String> = names
+        .iter()
+        .filter(|n| n.to_string_lossy().starts_with(".unfinished-"))
+        .filter_map(|n| noted(&bundles, n.to_str()?))
+        .collect();
+    let mut found: Vec<(String, u64, u64)> = names
+        .iter()
+        .filter_map(|n| n.to_str())
+        .filter(|name| !unfinished.contains(*name))
+        .filter_map(|name| {
+            let bundle = bundles.subdir(name).ok()?;
+            let (mut files, mut bytes) = (0, 0);
+            count(&bundle, 0, &mut files, &mut bytes);
+            Some((name.to_string(), files, bytes))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn count(dir: &Dir, depth: usize, files: &mut u64, bytes: &mut u64) {
+    for name in dir.names().unwrap_or_default() {
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if depth == 0 && name == SUMMARY {
+            continue;
+        }
+        if let Ok(below) = dir.subdir(name) {
+            if depth <= DEPTH {
+                count(&below, depth + 1, files, bytes);
+            }
+        } else if let Ok(Some(file)) = dir.open_regular_for_read(name, u64::MAX) {
+            *files += 1;
+            *bytes += file.metadata().map_or(0, |m| m.len());
+        }
+    }
 }
 
 /// Unpacks a reserved archive and says what is in it. Cancelled or failed, it leaves nothing.
 pub fn run(reserved: Reserved, id: &str, limits: Limits, control: Control) -> Bundle {
     let fresh = reserved.bundle(id);
-    let root_path = reserved.bundles.join(&reserved.name);
-    let remove_folder = || drop(std::fs::remove_dir_all(&root_path));
-    let result = Dir::open(&root_path)
+    // What was written goes through the folder that was opened for it; the name goes only while
+    // an empty folder stands there.
+    let remove_folder = || {
+        let _ = reserved.root.remove_contents();
+        let _ = reserved.bundles.rmdir(&reserved.name);
+    };
+    let result = reserved
+        .root
+        .try_clone()
         .map_err(|e| Stop::Failed(text(e)))
         .and_then(|root| {
             let mut sink = Sink {
@@ -1074,11 +1344,15 @@ pub fn run(reserved: Reserved, id: &str, limits: Limits, control: Control) -> Bu
                 bundle: fresh.clone(),
                 folders: HashMap::new(),
                 taken: HashSet::from([(String::new(), folded(SUMMARY))]),
+                numbers: HashMap::new(),
                 files: Vec::new(),
+                seen: HashMap::new(),
+                renamed: 0,
                 written: 0,
                 said_at: 0,
                 entries: 0,
                 whole: 0,
+                notes: Vec::new(),
             };
             (control.report)(&sink.bundle);
             let unpacked = unpack(
@@ -1103,10 +1377,18 @@ pub fn run(reserved: Reserved, id: &str, limits: Limits, control: Control) -> Bu
                 }
                 Err(other) => return Err(other),
             }
+            if sink.renamed > 0 {
+                sink.notes.push(format!(
+                    "{} HEAD files were renamed to HEAD_: with them their folders would be git \
+                     repositories, which run what their configuration says.",
+                    thousands(sink.renamed)
+                ));
+            }
             let Sink {
                 root,
                 mut bundle,
                 files,
+                notes,
                 ..
             } = sink;
             bundle.done = None;
@@ -1114,6 +1396,7 @@ pub fn run(reserved: Reserved, id: &str, limits: Limits, control: Control) -> Bu
             bundle.state = BundleState::Counting;
             (control.report)(&bundle);
             summary::fill(&mut bundle, &root, &files, control.cancel);
+            bundle.notes.extend(notes);
             if control.cancel.load(Ordering::SeqCst) {
                 return Err(Stop::Cancelled);
             }
@@ -1149,6 +1432,7 @@ pub fn run(reserved: Reserved, id: &str, limits: Limits, control: Control) -> Bu
             }
         }
     };
+    let _ = reserved.bundles.unlink(&marker(id));
     (control.report)(&done);
     done
 }

@@ -225,3 +225,78 @@ async fn the_list_survives_a_restart() {
     let seen = files(&mut rig, &id, json!({})).await;
     assert_eq!(paths(&seen["read"]), ["readme.md", "src/pay.rs"], "{seen}");
 }
+
+#[tokio::test]
+async fn one_path_is_one_entry_however_it_is_written() {
+    let mut rig = rig().await;
+    let (id, folder) = agent(&mut rig, "claude").await;
+    let base = folder.display();
+    for path in [
+        format!("{base}/docs/other.md"),
+        format!("{base}/./docs/other.md"),
+        format!("{base}/src/../docs/other.md"),
+    ] {
+        used(&mut rig, &id, "Read", json!({"file_path": path}), json!({})).await;
+    }
+    let new = format!("{base}/new.rs");
+    let create = json!({"tool_response": {"type": "create"}});
+    used(&mut rig, &id, "Write", json!({"file_path": new}), create).await;
+    used(&mut rig, &id, "Edit", json!({"file_path": new}), json!({})).await;
+    let seen = files(&mut rig, &id, json!({})).await;
+    assert_eq!(paths(&seen["read"]), ["docs/other.md"], "{seen}");
+    assert_eq!(seen["read"][0]["times"], 3);
+    assert_eq!(paths(&seen["created"]), ["new.rs"]);
+    assert_eq!(seen["created"][0]["times"], 2);
+    assert_eq!(seen["changed"], json!([]));
+}
+
+#[tokio::test]
+async fn a_file_that_is_deleted_is_not_changed_without_reading() {
+    let mut rig = rig().await;
+    let (id, folder) = agent(&mut rig, "claude").await;
+    let file = folder.join("src/pay.rs");
+    used(&mut rig, &id, "Edit", json!({"file_path": file}), json!({})).await;
+    std::fs::remove_file(file).unwrap();
+    let seen = files(&mut rig, &id, json!({})).await;
+    assert_eq!(seen["unread_changed"], json!([]), "{seen}");
+}
+
+#[tokio::test]
+async fn never_opened_says_when_it_is_not_known() {
+    let mut rig = rig().await;
+    let folder = rig.root.join("home/plain");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.txt"), "x").unwrap();
+    let s = rig
+        .create(
+            json!({"kind": "folder", "path": folder}),
+            json!({"first_prompt": "x", "agent": "claude"}),
+        )
+        .await;
+    let id = id_of(&s);
+    let seen = files(&mut rig, &id, json!({"against": "all"})).await;
+    assert_eq!(seen["never_known"], false, "{seen}");
+    let (other, _) = agent(&mut rig, "claude").await;
+    let seen = files(&mut rig, &other, json!({"against": "all"})).await;
+    assert_eq!(seen["never_known"], Value::Null, "{seen}");
+}
+
+#[tokio::test]
+async fn a_broken_kept_list_is_said_once() {
+    let mut rig = rig().await;
+    let (id, folder) = agent(&mut rig, "claude").await;
+    read(&mut rig, &id, &folder.join("readme.md")).await;
+    rig.stop_core().await;
+    let kept = rig
+        .cfg
+        .data_dir
+        .join("sessions")
+        .join(&id)
+        .join("files.json");
+    std::fs::write(kept, "not json").unwrap();
+    rig.start_core().await;
+    let first = files(&mut rig, &id, json!({})).await;
+    assert!(first["notes"].to_string().contains("set aside"), "{first}");
+    let second = files(&mut rig, &id, json!({})).await;
+    assert_eq!(second["notes"], Value::Null, "{second}");
+}

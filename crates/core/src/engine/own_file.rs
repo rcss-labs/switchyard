@@ -13,20 +13,33 @@ fn beside(file: &Path, ending: &str) -> PathBuf {
 /// What the file says. One that cannot be understood is moved aside, so that the next write does
 /// not go over what it held.
 pub(super) fn read<T: Default + serde::de::DeserializeOwned>(file: &Path) -> T {
+    read_or_say(file).0
+}
+
+/// [`read`], and why a file that was there is not what it gives.
+pub(super) fn read_or_say<T: Default + serde::de::DeserializeOwned>(
+    file: &Path,
+) -> (T, Option<String>) {
     let problem = match std::fs::read(file) {
         Ok(text) => match serde_json::from_slice(&text) {
-            Ok(kept) => return kept,
+            Ok(kept) => return (kept, None),
             Err(e) => e.to_string(),
         },
-        Err(e) if e.kind() == ErrorKind::NotFound => return T::default(),
+        Err(e) if e.kind() == ErrorKind::NotFound => return (T::default(), None),
         Err(e) => e.to_string(),
     };
-    let aside = beside(file, ".broken");
+    // An earlier copy stays as it is.
+    let mut aside = beside(file, ".broken");
+    let mut n = 1;
+    while aside.exists() {
+        n += 1;
+        aside = beside(file, &format!(".broken.{n}"));
+    }
     tracing::warn!("{} is moved aside: {problem}", file.display());
     if let Err(e) = std::fs::rename(file, &aside) {
         tracing::warn!("{} is not moved: {e}", file.display());
     }
-    T::default()
+    (T::default(), Some(problem))
 }
 
 /// The whole file or none of it: a temporary name, then a rename.

@@ -57,6 +57,10 @@ pub struct CoreConfig {
     /// At most one `session_changed` for a change of progress in this time, for each session.
     pub progress_interval: Duration,
     pub usage_interval: Duration,
+    /// Between two tries to bring back a tunnel whose `ssh` ended.
+    pub tunnel_retry: Duration,
+    /// How long the local port of a tunnel may take to answer before that try is given up.
+    pub tunnel_wait: Duration,
     /// How often `machine.status` samples the computer; `None` turns sampling off (tests).
     pub machine_interval: Option<Duration>,
     pub docker: DockerConfig,
@@ -107,7 +111,7 @@ impl DockerConfig {
 
 impl CoreConfig {
     /// Everything from the environment: `SWITCHYARD_SOCKET`, `SWITCHYARD_DATA_DIR`,
-    /// `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX`, then `$HOME`.
+    /// `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX`, `SWITCHYARD_SSH`, then `$HOME`.
     pub fn from_env() -> Result<Self, String> {
         let home: PathBuf = std::env::var_os("HOME")
             .filter(|h| !h.is_empty())
@@ -141,7 +145,11 @@ impl CoreConfig {
             data_dir,
             socket_path,
             yard_binary: locate("yard").unwrap_or_else(|| PathBuf::from("yard")),
-            ssh_binary: locate("ssh").unwrap_or_else(|| PathBuf::from("/usr/bin/ssh")),
+            ssh_binary: std::env::var_os("SWITCHYARD_SSH")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .or_else(|| locate("ssh"))
+                .unwrap_or_else(|| PathBuf::from("/usr/bin/ssh")),
             claude_executable: std::env::var("SWITCHYARD_CLAUDE")
                 .ok()
                 .filter(|v| !v.is_empty()),
@@ -157,6 +165,8 @@ impl CoreConfig {
             copy_remove_limit: Duration::from_secs(1800),
             progress_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),
+            tunnel_retry: Duration::from_secs(5),
+            tunnel_wait: Duration::from_secs(20),
             machine_interval: Some(Duration::from_secs(10)),
             docker: DockerConfig::standard(),
             running_interval: Some(Duration::from_secs(60)),

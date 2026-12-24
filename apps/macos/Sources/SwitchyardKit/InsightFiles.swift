@@ -17,6 +17,8 @@ extension SeenFile {
 }
 
 extension SeenFiles {
+    public var neverIsKnown: Bool { neverKnown != false }
+
     /// Why there is no list of reads: not the same as "nothing was read".
     public var noReadList: String? {
         guard !readsKnown else { return nil }
@@ -35,6 +37,9 @@ extension SeenFiles {
     @ObservationIgnored private var again: Set<String> = []
     @ObservationIgnored private var telling: Set<String> = []
 
+    /// Core says each note once: it stays while the panel is open.
+    private var said: [String: [String]] = [:]
+    public func notes(_ id: String) -> [String] { said[id] ?? [] }
     public func shown(_ id: String) -> SeenFiles? { lists[id] }
     public func against(_ id: String) -> FilesAgainst { choices[id]?.against ?? .near }
     public func query(_ id: String) -> String { choices[id]?.query ?? "" }
@@ -55,6 +60,7 @@ extension SeenFiles {
     func leave() {
         for (id, choice) in choices where !choice.query.isEmpty { choices[id]?.query = ""; lists[id] = nil }
         if !errors.isEmpty { errors = [:] }
+        if !said.isEmpty { said = [:] }
     }
 
     /// One read at a time for an agent; what was asked for meanwhile is one more read after it.
@@ -67,6 +73,8 @@ extension SeenFiles {
             let choice = choices[id] ?? Choice()
             do {
                 let seen = try await store.client.seenFiles(id, against: choice.against, query: choice.query)
+                // Also from an answer that is read again: it will not be said a second time.
+                for note in seen.notes ?? [] where said[id]?.contains(note) != true { said[id, default: []].append(note) }
                 if choice == choices[id] ?? Choice() { lists[id] = seen; errors[id] = nil }
                 else { again.insert(id) }
             } catch {
@@ -81,19 +89,23 @@ extension SeenFiles {
         defer { telling.remove(id) }
         // A newline in a path would send what stands before it.
         if let why = await store.paste("Read \(CopyText.visible(path)) before you go on.", into: id) {
-            store.showToast("Nothing was typed. \(why)", isError: true)
+            store.showToast(why == AppStore.lineInTheWay ? why : "Nothing was typed. \(why)", isError: true)
         }
     }
 }
 
 extension AppStore {
     /// A paste without Return into an agent's terminal. nil when it was typed, else why not.
+    static let lineInTheWay = "There is a line in its terminal. Nothing was sent."
+
     func paste(_ text: String, into id: String) async -> String? {
         await paste([.paste(text)], into: id)
     }
 
     func paste(_ steps: [TerminalStep], into id: String) async -> String? {
         guard let terminal = questions.terminal?(id), terminal.canType else { return "This agent's terminal is not open here." }
+        // The owner's half-typed words would be sent with it, or run into it.
+        guard terminal.lineClear else { return Self.lineInTheWay }
         // Nothing is pasted into a dialog.
         if session(id)?.question?.kind.isDialog == true { return "Answer the agent's question first." }
         return await type(steps.filter { if case .paste = $0 { true } else { false } }, into: terminal, session: id)

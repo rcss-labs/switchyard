@@ -9,17 +9,18 @@
       "session_id": "s-retry",
       "name": "retry-api",
       "agent": "claude",
-      "project": "/Users/dev/code/api",
+      "project": "api",
       "pieces": [
         {"from": "2026-12-23T12:00:00Z", "to": "2026-12-23T13:14:00Z", "kind": "worked", "step": "Retry the upstream call"},
         {"from": "2026-12-23T13:14:00Z", "to": "2026-12-23T14:02:00Z", "kind": "waited", "reason": "terminal"},
         {"from": "2026-12-23T14:02:00Z", "to": "2026-12-23T15:00:00Z", "kind": "worked"},
         {"from": "2026-12-23T15:00:00Z", "to": "2026-12-23T15:30:00Z", "kind": "limit"},
         {"from": "2026-12-23T15:30:00Z", "to": "2026-12-23T16:00:00Z", "kind": "mixed"},
-        {"from": "2026-12-23T16:00:00Z", "to": "2026-12-23T19:00:00Z", "kind": "review"}
+        {"from": "2026-12-23T16:00:00Z", "to": "2026-12-23T19:00:00Z", "kind": "review"},
+        {"from": "2026-12-23T19:00:00Z", "to": "2026-12-23T19:40:00Z", "kind": "your_turn"}
       ],
       "marks": [
-        {"at": "2026-12-23T12:05:00Z", "end": "2026-12-23T12:20:00Z", "kind": "subagent", "text": "Find the callers"},
+        {"at": "2026-12-23T12:05:00Z", "end": "2026-12-23T12:20:00Z", "kind": "subagent", "text": "Find the callers", "count": 3},
         {"at": "2026-12-23T13:14:00Z", "end": "2026-12-23T14:02:00Z", "kind": "question", "text": "Allow terraform fmt?"},
         {"at": "2026-12-23T14:30:00Z", "kind": "circles", "text": "The same test failed 4 times"},
         {"at": "2026-12-23T14:55:00Z", "kind": "step", "text": "Retry the upstream call"},
@@ -29,7 +30,8 @@
         {"at": "2026-12-23T18:50:00Z", "kind": "tag", "text": "v2.3.0"}
       ],
       "worked_seconds": 7920,
-      "waited_seconds": 2880
+      "waited_seconds": 2880,
+      "your_turn_seconds": 2400
     },
     {
       "session_id": "s-gone",
@@ -41,7 +43,8 @@
       ],
       "marks": [],
       "worked_seconds": 0,
-      "waited_seconds": 0
+      "waited_seconds": 0,
+      "your_turn_seconds": 0
     }
   ],
   "at_once": [
@@ -50,7 +53,7 @@
     {"at": "2026-12-23T14:02:00Z", "working": 1, "waiting": 0},
     {"at": "2026-12-23T15:00:00Z", "working": 0, "waiting": 0}
   ],
-  "waited": {"seconds": 2880, "longest": {"session_id": "s-retry", "from": "2026-12-23T13:14:00Z", "seconds": 2880}},
+  "waited": {"seconds": 2880, "added_seconds": 2880, "longest": {"session_id": "s-retry", "from": "2026-12-23T13:14:00Z", "seconds": 2880, "reason": "terminal"}},
   "more_lanes": 3,
   "notes": ["1 piece was left out: the clock of this computer was set back."]
 }

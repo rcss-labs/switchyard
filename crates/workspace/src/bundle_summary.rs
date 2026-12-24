@@ -80,8 +80,11 @@ fn zoned(text: &[u8], at: usize, local: NaiveDateTime) -> DateTime<Utc> {
     Utc.from_utc_datetime(&(local - offset))
 }
 
+/// What is made of a clock and the offset written after it.
+type Zone = fn(&[u8], usize, NaiveDateTime) -> DateTime<Utc>;
+
 /// 2026-03-01T10:11:12.345+02:00, with a space in place of the T too.
-fn iso(line: &[u8]) -> Option<DateTime<Utc>> {
+fn iso(line: &[u8], zone_of: Zone) -> Option<DateTime<Utc>> {
     (0..line.len().min(200).saturating_sub(18)).find_map(|at| {
         let t = &line[at..];
         if !(t[4] == b'-' && t[7] == b'-' && matches!(t[10], b'T' | b' ')) {
@@ -95,7 +98,7 @@ fn iso(line: &[u8]) -> Option<DateTime<Utc>> {
             zone += 1;
             zone += t[zone..].iter().take_while(|c| c.is_ascii_digit()).count();
         }
-        Some(zoned(t, zone, local))
+        Some(zone_of(t, zone, local))
     })
 }
 
@@ -108,7 +111,7 @@ fn month(name: &[u8]) -> Option<u32> {
 }
 
 /// [24/Feb/2026:09:14:02 +0100] of web servers.
-fn common_log(line: &[u8]) -> Option<DateTime<Utc>> {
+fn common_log(line: &[u8], zone_of: Zone) -> Option<DateTime<Utc>> {
     (0..line.len().min(300).saturating_sub(21)).find_map(|at| {
         let t = &line[at..];
         if !(t[0] == b'[' && t[3] == b'/' && t[7] == b'/' && t[12] == b':') {
@@ -117,7 +120,7 @@ fn common_log(line: &[u8]) -> Option<DateTime<Utc>> {
         let year = digits(t, 8, 4)? as i32;
         let day = NaiveDate::from_ymd_opt(year, month(&t[4..7])?, digits(t, 1, 2)?)?;
         let local = clock(t, 13, day)?;
-        Some(zoned(t, 22, local))
+        Some(zone_of(t, 22, local))
     })
 }
 
@@ -169,14 +172,29 @@ fn epoch(line: &[u8]) -> Option<DateTime<Utc>> {
 fn time_of(line: &[u8], now: DateTime<Utc>) -> Option<DateTime<Utc>> {
     epoch(line)
         .or_else(|| syslog(line, now))
-        .or_else(|| common_log(line))
-        .or_else(|| iso(line))
+        .or_else(|| common_log(line, zoned))
+        .or_else(|| iso(line, zoned))
+}
+
+/// The time of a line as its clock says it, with no offset applied, and which kind it is.
+pub(crate) fn written_time(
+    line: &[u8],
+    now: DateTime<Utc>,
+) -> Option<(DateTime<Utc>, &'static str)> {
+    let written: Zone = |_, _, local| Utc.from_utc_datetime(&local);
+    epoch(line)
+        .map(|t| (t, "epoch"))
+        .or_else(|| syslog(line, now).map(|t| (t, "syslog")))
+        .or_else(|| common_log(line, written).map(|t| (t, "common_log")))
+        .or_else(|| iso(line, written).map(|t| (t, "iso")))
 }
 
 #[derive(Clone, Copy)]
-enum Level {
+pub(crate) enum Level {
     Error,
     Warning,
+    Info,
+    Debug,
     Other,
 }
 
@@ -186,6 +204,10 @@ fn level_word(word: &[u8]) -> Option<Level> {
         Some(Level::Error)
     } else if is("warn") || is("warning") {
         Some(Level::Warning)
+    } else if is("info") {
+        Some(Level::Info)
+    } else if is("debug") || is("trace") {
+        Some(Level::Debug)
     } else {
         None
     }
@@ -198,19 +220,25 @@ fn json_level(line: &[u8]) -> Option<Level> {
     }
     let value: serde_json::Value = serde_json::from_slice(line).ok()?;
     let field = value.get("level").or_else(|| value.get("severity"))?;
+    field_level(field)
+}
+
+/// What the value of such a field says.
+pub(crate) fn field_level(field: &serde_json::Value) -> Option<Level> {
     if let Some(number) = field.as_u64() {
         // As bunyan and pino write them.
         return Some(match number {
             50.. => Level::Error,
             40..=49 => Level::Warning,
-            _ => Level::Other,
+            30..=39 => Level::Info,
+            _ => Level::Debug,
         });
     }
     let word = field.as_str()?;
     Some(level_word(word.as_bytes()).unwrap_or(Level::Other))
 }
 
-fn level_of(line: &[u8]) -> Level {
+pub(crate) fn level_of(line: &[u8]) -> Level {
     if let Some(level) = json_level(line) {
         return level;
     }
@@ -218,7 +246,10 @@ fn level_of(line: &[u8]) -> Level {
     for word in line.split(|c| !(c.is_ascii_alphanumeric() || *c == b'_')) {
         match level_word(word) {
             Some(Level::Error) => return Level::Error,
-            Some(level) => found = level,
+            Some(Level::Warning) => found = Level::Warning,
+            Some(Level::Info) if !matches!(found, Level::Warning) => found = Level::Info,
+            Some(Level::Debug) if matches!(found, Level::Other) => found = Level::Debug,
+            Some(_) => {}
             None => {}
         }
     }
@@ -234,7 +265,7 @@ fn count(mut file: File, until: Instant, cancel: &AtomicBool) -> Option<(u32, u3
         match level_of(line) {
             Level::Error => errors = errors.saturating_add(1),
             Level::Warning => warnings = warnings.saturating_add(1),
-            Level::Other => {}
+            Level::Info | Level::Debug | Level::Other => {}
         }
         line.clear();
     };
@@ -415,6 +446,13 @@ pub(crate) fn markdown(bundle: &Bundle) -> String {
     out.push_str("\n## Largest files\n\n");
     for f in &bundle.largest {
         let _ = writeln!(out, "- {}: {}", code(&f.path), size(f.bytes));
+    }
+    let notes: Vec<&String> = bundle.notes.iter().filter(|n| *n != READABLE).collect();
+    if !notes.is_empty() {
+        out.push_str("\n## Notes\n\n");
+        for note in notes {
+            let _ = writeln!(out, "- {note}");
+        }
     }
     if !bundle.left_out.is_empty() {
         out.push_str("\n## Left out\n\n");

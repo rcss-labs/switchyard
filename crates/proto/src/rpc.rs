@@ -172,6 +172,8 @@ pub enum Event {
     },
     /// Clients that show the branches call `branches.list` again.
     BranchesChanged {},
+    /// A computer answered after `running.list` did; clients that show it list again.
+    RunningChanged {},
     /// The tools of an agent are read; clients that show them call `sessions.toolbox` again.
     ToolboxChanged {
         session_id: String,

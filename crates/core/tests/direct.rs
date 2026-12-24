@@ -49,7 +49,10 @@ async fn claim_returns_what_launch_agent_built_and_only_once() {
             "files_seen",
             "running",
             "plan",
-            "bundles"
+            "timeline",
+            "bundles",
+            "tunnels",
+            "logs"
         ])
     );
     let s = rig.scratch(json!({"first_prompt": "do it"})).await;

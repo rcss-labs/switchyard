@@ -24,6 +24,20 @@ func makeStore(server: FakeCoreServer, notifier: RecordingNotifier = RecordingNo
 }
 
 @MainActor @Suite(.serialized) struct StoreTests {
+    /// A newer Core may send what this app has never heard of.
+    @Test func anEventThatIsNotKnownBreaksNothing() async throws {
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server); store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded })
+        let asked = server.receivedMethods.filter { $0 == "projects.list" }.count
+        server.broadcast(line: #"{"jsonrpc":"2.0","method":"event","params":{"type":"something_new","data":{"x":1}}}"#)
+        server.broadcast(line: #"{"jsonrpc":"2.0","method":"event","params":{"type":"inbox_changed","data":"not an object"}}"#)
+        server.broadcast(.projectsChanged)
+        #expect(await waitUntil { server.receivedMethods.filter { $0 == "projects.list" }.count > asked })
+        #expect(store.connection == .connected)
+    }
+
     @Test func loadsEverythingOnConnect() async throws {
         let server = FakeCoreServer(socketPath: tempSocketPath())
         try server.start(); defer { server.stop() }

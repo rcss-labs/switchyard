@@ -112,6 +112,13 @@ public final class FakeCoreServer: @unchecked Sendable {
         guard let params = try? JSONValue(encoding: event),
               let data = try? CoreJSON.encoder.encode(JSONValue.object(["jsonrpc": "2.0", "method": "event", "params": params]))
         else { return }
+        send(data)
+    }
+
+    /// What a newer Core might send, as it stands.
+    public func broadcast(line: String) { send(Data(line.utf8)) }
+
+    private func send(_ data: Data) {
         let targets = lock.withLock { clients.values.filter(\.subscribed) }
         for c in targets { try? c.connection.send(data) }
     }

@@ -40,6 +40,9 @@ struct Made {
     /// Of a goal.
     #[serde(default)]
     group: String,
+    /// What that group was last called.
+    #[serde(default)]
+    group_title: String,
 }
 
 /// Puts `items` in the order the owner gave; what has none keeps its place at the end.
@@ -80,13 +83,27 @@ impl Owner {
                 goals: Vec::new(),
             });
         }
-        for made in &self.goals {
-            if let Some(group) = groups.iter_mut().find(|g| g.id == made.group) {
-                let id = made.id.clone();
-                let mut goal = goal(id, made.title.clone(), PlanSource::Owner, "");
-                goal.session_ids.clear();
-                group.goals.push(goal);
-            }
+        for made in &mut self.goals {
+            let at = match groups.iter().position(|g| g.id == made.group) {
+                Some(at) => {
+                    made.group_title = groups[at].title.clone();
+                    at
+                }
+                // Its group is gone: it stays, in one of its own with the old title.
+                None => {
+                    groups.push(PlanGroup {
+                        id: made.group.clone(),
+                        title: made.group_title.clone(),
+                        source: PlanSource::Owner,
+                        goals: Vec::new(),
+                    });
+                    groups.len() - 1
+                }
+            };
+            let id = made.id.clone();
+            let mut goal = goal(id, made.title.clone(), PlanSource::Owner, "");
+            goal.session_ids.clear();
+            groups[at].goals.push(goal);
         }
         self.removed(present, marks, now);
         self.gather(&mut groups);
@@ -286,18 +303,25 @@ impl Owner {
                 self.room()?;
                 let id = self.id(OWN_GROUP);
                 let group = String::new();
-                self.groups.push(Made { id, title, group });
+                self.groups.push(Made {
+                    id,
+                    title,
+                    group,
+                    group_title: String::new(),
+                });
             }
             PlanEdit::AddGoal { group: into, title } => {
                 let title = title_of(&title)?;
                 self.room()?;
-                group(&into).ok_or_else(|| not_found("group"))?;
+                let of = group(&into).ok_or_else(|| not_found("group"))?;
+                let group_title = of.title.clone();
                 let id = self.id(OWN_GOAL);
                 // A goal of the owner stays in a group of the owner or of a project.
                 self.goals.push(Made {
                     id,
                     title,
                     group: into,
+                    group_title,
                 });
             }
             PlanEdit::Rename { id, title } => {
@@ -356,7 +380,9 @@ impl Owner {
             }
             PlanEdit::Delete { id } => {
                 known(&id)?;
-                if !id.starts_with(OWN_GROUP) && !id.starts_with(OWN_GOAL) {
+                // A group that only still stands for the owner's goals in it.
+                let left = group(&id).is_some_and(|g| g.source == PlanSource::Owner);
+                if !left && !id.starts_with(OWN_GOAL) {
                     return Err(conflict(
                         "Only what you added can be deleted; hide it instead",
                     ));

@@ -40,7 +40,47 @@ public enum PlanSource: String, Codable, Sendable, Hashable {
 public struct PlanSaid: Codable, Sendable, Equatable, Hashable {
     public var state: PlanState
     public var at: Date
+    /// The word of a state that this app does not know.
+    public var stateWord: String?
     public init(_ state: PlanState, at: Date) { self.state = state; self.at = at }
+}
+
+/// A word of a newer Core, as it is shown: plain and no longer than a word.
+private func plainWord(_ word: String) -> String { CopyText.visible(String(word.prefix(40))) }
+
+extension PlanStep {
+    public var shownState: String { stateWord ?? state.rawValue }
+    public var shownSource: String? { sourceWord ?? source.word }
+
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        let stateText = try c.decode(String.self, forKey: .state), sourceText = try c.decode(String.self, forKey: .source)
+        self.init(try c.decode(String.self, forKey: .id), try c.decode(String.self, forKey: .title),
+                  PlanState(rawValue: stateText) ?? .todo, source: PlanStepSource(rawValue: sourceText) ?? .unknown,
+                  sessionId: try c.decodeIfPresent(String.self, forKey: .sessionId), worker: try c.decodeIfPresent(String.self, forKey: .worker),
+                  by: try c.decodeIfPresent(String.self, forKey: .by), since: try c.decodeIfPresent(Date.self, forKey: .since),
+                  waitingFor: try c.decodeIfPresent(String.self, forKey: .waitingFor), note: try c.decodeIfPresent(String.self, forKey: .note),
+                  said: try c.decodeIfPresent(PlanSaid.self, forKey: .said), stale: try c.decodeIfPresent(Bool.self, forKey: .stale),
+                  link: try c.decodeIfPresent(PlanLink.self, forKey: .link))
+        if PlanState(rawValue: stateText) == nil { stateWord = plainWord(stateText) }
+        if PlanStepSource(rawValue: sourceText) == nil { sourceWord = plainWord(sourceText) }
+    }
+}
+
+extension PlanSaid {
+    public var shownState: String { stateWord ?? state.rawValue }
+
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        let stateText = try c.decode(String.self, forKey: .state)
+        self.init(PlanState(rawValue: stateText) ?? .todo, at: try c.decode(Date.self, forKey: .at))
+        if PlanState(rawValue: stateText) == nil { stateWord = plainWord(stateText) }
+    }
+    enum CodingKeys: String, CodingKey { case state, at }
+}
+
+extension PlanWait {
+    public var unknownKind: String? { ["question", "step", "pull"].contains(kind) ? nil : plainWord(kind) }
 }
 
 public struct PlanLink: Codable, Sendable, Equatable, Hashable {
@@ -66,6 +106,9 @@ public struct PlanStep: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var said: PlanSaid?
     public var stale: Bool?
     public var link: PlanLink?
+    /// The words of a state or a source that this app does not know.
+    public var stateWord: String?
+    public var sourceWord: String?
 
     public init(_ id: String, _ title: String, _ state: PlanState, source: PlanStepSource = .stated, sessionId: String? = nil, worker: String? = nil,
                 by: String? = nil, since: Date? = nil, waitingFor: String? = nil, note: String? = nil, said: PlanSaid? = nil, stale: Bool? = nil,
@@ -200,7 +243,8 @@ public enum PlanEdit: Sendable, Equatable {
 }
 
 extension CoreClient {
-    public func plan() async throws -> Plan { try await call("plan.get") }
+    /// `look: false`: nothing is read for the answer. An older Core ignores it.
+    public func plan(look: Bool = true) async throws -> Plan { try await call("plan.get", params: .object(look ? [:] : ["look": .bool(false)])) }
     public func planSeen() async throws -> Plan { try await call("plan.seen") }
     public func planEdit(_ edit: PlanEdit) async throws -> Plan { try await call("plan.edit", params: .object(edit.params)) }
     /// The message that asks an agent for its plan, as what to type.

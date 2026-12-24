@@ -128,6 +128,7 @@ pub struct Engine {
     files_seen: files_seen::FilesSeen,
     running: running::RunningState,
     timeline: timeline_log::TimelineLog,
+    tunnels: tunnels::TunnelsState,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
@@ -187,6 +188,8 @@ pub struct Engine {
     attaching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The log bundles that are unpacked now.
     bundles: bundles::Bundles,
+    /// The big logs that are open.
+    logs: logs::State,
     /// What is known of the agents' pull requests.
     pulls: pulls::Pulls,
     /// The index of old conversations.
@@ -225,6 +228,7 @@ impl Engine {
         let plan = plan::Planner::load(&cfg.data_dir);
         let collisions = collisions::Collisions::load(&cfg.data_dir);
         let limits = limits::LimitsWatch::load(&cfg.data_dir);
+        let tunnels = tunnels::TunnelsState::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
@@ -243,6 +247,7 @@ impl Engine {
             timeline: timeline_log::TimelineLog::new(&cfg.data_dir),
             attaching: Mutex::default(),
             bundles: Default::default(),
+            logs: Default::default(),
             pulls,
             search,
             workers: Arc::default(),
@@ -279,6 +284,7 @@ impl Engine {
             circles: Default::default(),
             collisions,
             limits,
+            tunnels,
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -322,6 +328,7 @@ impl Engine {
         self.seed().map_err(store_err)?;
         self.suggest.clear_leftovers();
         self.drop_bundle_downloads();
+        logs::clear_cache(&self.cfg.data_dir);
         self.digests.clear_leftovers();
         self.checks.headless.clear_leftovers();
         self.teach.headless.clear_leftovers();
@@ -334,9 +341,11 @@ impl Engine {
                 }
             }
         }
+        self.tunnels_sweep().await;
         self.end_old_tmux().await;
         self.recover().await;
         self.recovered.send_replace(true);
+        self.follow_bundles();
         self.settle_removals();
         self.timeline.trim(self.now());
         let mut tasks = self.tasks.lock().unwrap();
@@ -449,6 +458,7 @@ impl Engine {
             let backend = LocalBackend::new(self.cfg.home.clone())
                 .with_data_dir(self.cfg.data_dir.clone())
                 .with_workers(self.workers.clone())
+                .with_logs(self.logs.reader.clone())
                 .with_programs(self.cfg.programs.clone())
                 .with_agent_socket(self.cfg.socket_path.clone())
                 .with_yard(self.cfg.yard_binary.clone());
@@ -493,7 +503,10 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_FILES_SEEN,
             switchyard_proto::CAPABILITY_RUNNING,
             switchyard_proto::CAPABILITY_PLAN,
+            switchyard_proto::CAPABILITY_TIMELINE,
             switchyard_proto::CAPABILITY_BUNDLES,
+            switchyard_proto::CAPABILITY_TUNNELS,
+            switchyard_proto::CAPABILITY_LOGS,
         ]
         .map(str::to_string)
         .to_vec()
@@ -518,8 +531,9 @@ impl Api for Engine {
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),
             Call::LimitsGet => self.limits_get().await,
-            Call::PlanGet => self.plan_get(),
+            Call::PlanGet(p) => self.plan_get(p),
             Call::PlanSeen => self.plan_seen(),
+            Call::TimelineGet(p) => self.timeline_get(p).await,
             Call::PlanAsk(p) => self.plan_ask(&p.session_id).await,
             Call::PlanEdit(p) => self.plan_edit(p),
             Call::PlanReport(p) => self.plan_report(p),
@@ -601,9 +615,16 @@ impl Api for Engine {
             Call::SessionsAttach(p) => self.sessions_attach(p).await,
             Call::BundlesAdd(p) => self.bundles_add(p).await,
             Call::BundlesFromTicket(p) => self.bundles_from_ticket(p).await,
-            Call::BundlesList(p) => self.bundles_list(&p),
+            Call::BundlesList(p) => self.bundles_list(&p).await,
             Call::BundlesCancel(p) | Call::BundlesRemove(p) => self.bundles_remove(&p).await,
             Call::BundlesTold(p) => self.bundles_told(&p),
+            Call::LogsOpen(p) => self.logs_open(p).await,
+            Call::LogsGet(p) => self.logs_get(p).await,
+            Call::LogsLines(p) => self.logs_lines(p).await,
+            Call::LogsFilter(p) => self.logs_filter(p).await,
+            Call::LogsAt(p) => self.logs_at(p).await,
+            Call::LogsGive(p) => self.logs_give(p).await,
+            Call::LogsClose(p) => self.logs_close(p).await,
             Call::InboxOpen(p) => self.inbox_open(&p.id).await,
             Call::InboxAct(p) => self.inbox_act(p).await,
             Call::InboxPeople(p) => self.inbox_people(p).await,
@@ -686,6 +707,11 @@ impl Api for Engine {
             Call::SearchStatus => self.search_status().await,
             Call::SearchRebuild => self.search_rebuild().await,
             Call::UpdatesInstall(p) => self.arc().install_update(&p.version, p.stop_agents),
+            // Tunnels.
+            Call::TunnelsList => self.tunnels_list(),
+            Call::TunnelsOpen(p) => self.tunnels_open(p),
+            Call::TunnelsClose(p) => self.tunnels_close(&p.id).await,
+            Call::TunnelsForget(p) => self.tunnels_forget(&p.id),
             Call::SystemPing | Call::EventsSubscribe => Err(internal("handled by the dispatcher")),
         }
     }
@@ -704,6 +730,7 @@ impl Api for Engine {
         self.checks.headless.stop();
         self.teach.headless.stop();
         self.search.stop();
+        self.tunnels_shutdown().await;
         self.stop_background();
         self.progress_flush();
         self.plan_flush();

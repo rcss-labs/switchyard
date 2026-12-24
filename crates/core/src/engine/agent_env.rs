@@ -17,6 +17,10 @@ struct Given {
     added: Env,
     /// All of it, known for an agent of this computer.
     whole: Option<Env>,
+    /// Not what the agent was started with, but what it would be started with now.
+    now: bool,
+    /// The variables of stored credentials, which a look does not read.
+    unread: Vec<String>,
 }
 
 /// An agent's environment, and which parts of it are Switchyard's.
@@ -26,12 +30,20 @@ pub(crate) struct Environment {
     pub sources: BTreeMap<String, String>,
     /// The AWS profiles it gets from Switchyard.
     pub roles: Vec<String>,
+    /// Core was restarted since the agent's start.
+    pub now: bool,
+    /// Variables that a start would set and that are not in `env`.
+    pub unread: Vec<String>,
 }
 
 impl AgentEnvs {
     /// An agent was offered its launch with this.
     pub(super) fn started(&self, session_id: &str, added: Env, whole: Option<Env>) {
-        let given = Given { added, whole };
+        let given = Given {
+            added,
+            whole,
+            ..Default::default()
+        };
         self.lock().insert(session_id.to_string(), given);
     }
 
@@ -57,7 +69,8 @@ impl Engine {
     }
 
     /// The environment of this agent: what it was started with, or, after a restart of Core,
-    /// what it would be started with now.
+    /// what it would be started with now, as far as that is known without reading a stored
+    /// credential or writing a file.
     pub(crate) async fn agent_environment(
         &self,
         session: &Session,
@@ -77,10 +90,25 @@ impl Engine {
                     false => ws.agent_socket().await.map_err(|e| e.0)?,
                 };
                 let private = self.private_dir(session, ws).await?;
-                let mut added = self.credentials_env(session, ws, &yard, &private).await;
+                let bindings = self.store.list_credentials().unwrap_or_default();
+                let mut added = super::creds::git_helper_env(&bindings, &yard);
+                if bindings.iter().any(|b| b.kind == CredentialKind::AwsRole) {
+                    added.insert("AWS_CONFIG_FILE".into(), format!("{private}/aws-config"));
+                }
+                let unread = bindings
+                    .iter()
+                    .filter(|b| b.kind != CredentialKind::AwsRole)
+                    .filter_map(|b| b.env_var.clone())
+                    .filter(|var| super::creds::valid_env_name(var))
+                    .collect();
                 added.insert("SWITCHYARD_SOCKET".into(), socket);
                 added.insert("SWITCHYARD_SESSION_ID".into(), session.id.clone());
-                let given = Given { added, whole: None };
+                let given = Given {
+                    added,
+                    whole: None,
+                    now: true,
+                    unread,
+                };
                 self.agent_envs
                     .lock()
                     .insert(session.id.clone(), given.clone());
@@ -91,6 +119,7 @@ impl Engine {
         let sources = given
             .added
             .keys()
+            .chain(&given.unread)
             .map(|name| {
                 let of = bindings
                     .iter()
@@ -123,6 +152,8 @@ impl Engine {
             },
             sources,
             roles,
+            now: given.now,
+            unread: given.unread,
         })
     }
 }

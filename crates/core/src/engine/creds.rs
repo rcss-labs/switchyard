@@ -17,6 +17,31 @@ fn git_host_of(binding: &CredentialBinding) -> Option<&str> {
     (binding.kind != CredentialKind::AwsRole && !host.is_empty()).then_some(host)
 }
 
+/// What makes git ask Switchyard for the hosts that a `git:<host>` credential answers for.
+pub(super) fn git_helper_env(
+    bindings: &[CredentialBinding],
+    yard: &str,
+) -> BTreeMap<String, String> {
+    let mut env = BTreeMap::new();
+    let hosts: Vec<&str> = bindings.iter().filter_map(git_host_of).collect();
+    if !hosts.is_empty() {
+        let quoted = format!("'{}'", yard.replace('\'', "'\\''"));
+        // Numbered after the owner's own ones where the agent starts.
+        env.insert("GIT_CONFIG_COUNT".into(), hosts.len().to_string());
+        for (at, host) in hosts.iter().enumerate() {
+            env.insert(
+                format!("GIT_CONFIG_KEY_{at}"),
+                format!("credential.https://{host}.helper"),
+            );
+            env.insert(
+                format!("GIT_CONFIG_VALUE_{at}"),
+                format!("!{quoted} creds git"),
+            );
+        }
+    }
+    env
+}
+
 pub(super) fn valid_env_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
@@ -113,22 +138,7 @@ impl Engine {
             }
         }
 
-        let hosts: Vec<&str> = bindings.iter().filter_map(git_host_of).collect();
-        if !hosts.is_empty() {
-            let quoted = format!("'{}'", yard.replace('\'', "'\\''"));
-            // Numbered after the owner's own ones where the agent starts.
-            env.insert("GIT_CONFIG_COUNT".into(), hosts.len().to_string());
-            for (at, host) in hosts.iter().enumerate() {
-                env.insert(
-                    format!("GIT_CONFIG_KEY_{at}"),
-                    format!("credential.https://{host}.helper"),
-                );
-                env.insert(
-                    format!("GIT_CONFIG_VALUE_{at}"),
-                    format!("!{quoted} creds git"),
-                );
-            }
-        }
+        env.extend(git_helper_env(&bindings, yard));
         env
     }
 

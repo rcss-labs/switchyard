@@ -61,6 +61,10 @@ jobs:
       - name: Test
         run: cargo test --workspace
 
+      # Left out of ci.yml, whose time is short: files of more than 4 GB.
+      - name: Big log files
+        run: cargo test -p switchyard-workspace --test logread -- --ignored
+
   kde-container:
     name: KDE app (container build and tests)
     runs-on: ubuntu-26.04

@@ -113,6 +113,8 @@ pub struct PullRead {
     pub review_marks: Vec<String>,
     /// The commit that the merge made; only of a merged one.
     pub merge_commit: Option<String>,
+    /// When it was opened.
+    pub opened_at: Option<DateTime<Utc>>,
 }
 
 /// A published release.
@@ -519,6 +521,7 @@ impl GithubPulls {
             .map(str::to_string);
         Ok(PullRead {
             merge_commit,
+            opened_at: time(&pull["created_at"]),
             node_id: raw(&pull["node_id"]),
             review_marks,
             pull: PullRequest {

@@ -251,6 +251,11 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// The names of the files that were copied for an agent.
+    pub(super) fn attached_names(&self, id: &str) -> Vec<String> {
+        self.copies(id).into_iter().map(|c| c.name).collect()
+    }
+
     fn keep_copies(&self, id: &str, copies: &[Copied]) {
         let file = self.attach_file(id);
         if copies.is_empty() {
@@ -451,6 +456,79 @@ impl Engine {
             Ok(()) => self.keep_copies(&session.id, &[]),
             Err(e) => tracing::warn!(session = %session.id, "attached files are left: {}", e.0),
         }
+    }
+
+    /// Gives the agent one file that Switchyard makes: `write` puts it among the attachments
+    /// under the free name it is told, and says how long it is and what more there is to say.
+    pub(super) async fn attach_made<T, F>(
+        &self,
+        id: &str,
+        wanted: &str,
+        write: impl FnOnce(Session, Workspace, String) -> F,
+    ) -> Result<(AttachedFile, T, Vec<Step>), RpcError>
+    where
+        F: std::future::Future<Output = Result<(u64, T), RpcError>>,
+    {
+        let session = self.session(id)?;
+        if super::is_over(session.state)
+            || session.state == SessionState::Preparing
+            || session.path.is_empty()
+        {
+            return Err(conflict("the agent takes no files in the current state"));
+        }
+        let lock = {
+            let mut locks = self.attaching.lock().unwrap();
+            locks.entry(id.to_string()).or_default().clone()
+        };
+        let _one = lock.lock().await;
+        self.takes_files(&session.host, Some(&session.path)).await?;
+        let ws = self.workspace(&session.host)?;
+        let taken: HashSet<String> = ws
+            .attachments(&session.path)
+            .await
+            .map_err(|e| conflict(e.0))?
+            .iter()
+            .map(|name| folded(name))
+            .collect();
+        let name = free_name(wanted, &taken);
+        let full = || conflict("the agent has 200 MB of files: that is the most");
+        let used: u64 = self.copies(id).iter().map(|c| c.bytes).sum();
+        if used >= AGENT_BYTES {
+            return Err(full());
+        }
+        let written = write(session.clone(), ws.clone(), name.clone()).await;
+        let made = vec![name.clone(), format!("{ATTACHMENT_PART}{name}")];
+        let (bytes, more) = match written {
+            Ok((bytes, _)) if used + bytes > AGENT_BYTES => {
+                let _ = ws.remove_attachments(&session.path, made).await;
+                return Err(full());
+            }
+            Ok(written) => written,
+            Err(e) => {
+                let _ = ws.remove_attachments(&session.path, made).await;
+                return Err(e);
+            }
+        };
+        let folder = session.path.trim_end_matches('/');
+        let copy = Copied {
+            path: format!("{folder}/.switchyard/attachments/{name}"),
+            bytes,
+            name,
+            kind: AttachmentKind::Text,
+            first: false,
+        };
+        let mut all = self.copies(id);
+        all.push(copy.clone());
+        self.keep_copies(id, &all);
+        self.limits_owner_wrote(id);
+        let paste = vec![Step::Paste(quoted(&copy.path))];
+        let file = AttachedFile {
+            name: copy.name,
+            path: copy.path,
+            bytes: copy.bytes,
+            kind: copy.kind,
+        };
+        Ok((file, more, paste))
     }
 
     pub(super) async fn sessions_attach(&self, p: AttachFiles) -> ApiResult {
