@@ -6,6 +6,7 @@ import org.kde.kirigami as Kirigami
 SettingsPane {
     id: pane
     title: "General"
+    saveName: "generalSave"
     function fill(settings) {
         poll.value = settings.poll_interval_seconds || 120
         agent.currentIndex = Math.max(0, ["claude", "codex"].indexOf(settings.default_agent || "claude"))
@@ -20,6 +21,8 @@ SettingsPane {
         limitNotices.checked = settings.limit_notices !== false
         continueAfterLimit.checked = settings.continue_after_limit === true
         suggestByLimits.checked = settings.suggest_agent_by_limits === true
+        insight.fill(settings)
+        planReports.checked = settings.plan_reports !== false
     }
     // A Core without remote_control is not given one: saving keeps every field Core sent.
     function collect() {
@@ -31,7 +34,9 @@ SettingsPane {
             app.teach.supported ? { teach_suggestions: teachSuggestions.checked } : {},
             app.circles.supported ? { notice_circles: noticeCircles.checked } : {},
             app.limits.supported ? { limit_notices: limitNotices.checked, continue_after_limit: continueAfterLimit.checked,
-                                     suggest_agent_by_limits: suggestByLimits.checked } : {})
+                                     suggest_agent_by_limits: suggestByLimits.checked } : {},
+            app.plan.supported ? { plan_reports: planReports.checked } : {},
+            insight.collect())
     }
     function load() { keepingEdits(fill, collect) }
     // Kept apart from load(): configChanged fires for unrelated loads and must not wipe a path being typed.
@@ -43,7 +48,7 @@ SettingsPane {
         programs = stored
     }
     // The first lookup can take seconds, so ask when the pane is shown, not at start-up.
-    onVisibleChanged: if (visible) { app.refreshPrograms(); app.search.loadStatus() }
+    onVisibleChanged: if (visible) { app.refreshPrograms(); app.search.loadStatus(); app.plan.readOnce() }
     Component.onCompleted: { load(); loadPrograms(); if (visible) app.refreshPrograms() }
     Connections { target: app; function onSettingsChanged() { pane.loadPrograms(); pane.load() } function onConfigChanged() { pane.load() } }
     onSaveRequested: saveSettings(Object.assign(collect(), { claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() }))
@@ -145,6 +150,22 @@ SettingsPane {
             text: "Sends the text of a ticket you open, with its comments, to Claude Code or Codex through your own login."
         }
         QQC2.CheckBox {
+            id: planReports
+            objectName: "planReportsBox"
+            visible: app.plan.supported
+            Kirigami.FormData.label: "Plan:"
+            text: "Let agents state their plan"
+        }
+        QQC2.Label {
+            objectName: "planTaughtText"
+            visible: planReports.visible && text !== ""
+            textFormat: Text.PlainText
+            Layout.maximumWidth: workspaces.noteWidth
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: app.plan.taughtText
+        }
+        QQC2.CheckBox {
             id: teachSuggestions
             objectName: "teachSuggestionsBox"
             visible: app.teach.supported
@@ -166,6 +187,10 @@ SettingsPane {
         QQC2.TextField { id: scratch; objectName: "scratchFolders"; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }
                 }
+            }
+            InsightSettings {
+                id: insight
+                Layout.fillWidth: true
             }
             Panel {
                 title: "Programs"

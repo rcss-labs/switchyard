@@ -241,6 +241,7 @@ pub struct FakeData {
     pub failing_after_first: Vec<String>,
     served_once: Vec<String>,
     next_id: u32,
+    pub insight: super::fake_insight::FakeInstruments,
 }
 
 impl Default for FakeData {
@@ -293,6 +294,7 @@ impl Default for FakeData {
             wanted_on_register: vec![],
             tickets: Default::default(),
             later: Default::default(),
+            insight: Default::default(),
             workers: BTreeMap::new(),
             tool_files: vec![],
             extension_warnings: Some(vec![]),
@@ -1095,6 +1097,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 can.push(CAPABILITY_COPIES);
             }
             can.extend(data.later.capabilities());
+            can.extend(data.insight.capabilities());
             if data.plan.is_some() {
                 can.push(switchyard_proto::CAPABILITY_PLAN);
             }
@@ -1274,9 +1277,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                     .remote_control
                     .unwrap_or(data.settings.remote_control);
             let session = Session {
-                account: None,
-                files: None,
-                running: 0,
                 progress: None,
                 circles: None,
                 circles_quiet: false,
@@ -1314,6 +1314,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 ended_at: None,
                 usage: TokenUsage::default(),
                 copy_removed_at: Default::default(),
+                files: None,
+                running: 0,
+                account: None,
             };
             data.sessions.push(session.clone());
             if let Some(message) = data.tickets.create_lost.remove(&asked) {
@@ -1591,6 +1594,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         n if n.starts_with("templates.") => super::fake_tickets::dispatch(data, n, params, events),
         n if n.starts_with("copies.") => super::fake_copies::dispatch(data, n, params, events),
+        BRANCHES_LIST | BRANCHES_FETCH | SESSIONS_FILES | SESSIONS_TOOLBOX
+        | AGENTS_REFRESH_PATH | SESSIONS_ACCOUNT | ACCOUNTS_PREVIEW | RUNNING_LIST
+        | RUNNING_STOP | BUNDLES_LIST | BUNDLES_ADD | BUNDLES_FROM_TICKET | BUNDLES_CANCEL
+        | BUNDLES_REMOVE | BUNDLES_TOLD => super::fake_insight::dispatch(data, name, params),
         INBOX_ACT | INBOX_PEOPLE | INBOX_DRAFT_COMMENT => {
             super::fake_tickets::dispatch(data, name, params, events)
         }

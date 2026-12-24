@@ -11,8 +11,8 @@ use switchyard_proto::logs::{LogsFilter, LogsOpen};
 use switchyard_proto::{error_code, method};
 
 impl Controller {
-    /// The window is closed or suspended, or it is back.
-    pub fn set_away(&self, away: bool) {
+    /// What `set_away` does for the tunnels and the logs.
+    pub(super) fn tools_away(&self, away: bool) {
         if self.inner.away.swap(away, Ordering::SeqCst) == away {
             return;
         }
@@ -173,6 +173,12 @@ impl Controller {
         self.update(|s| {
             s.log_filters.remove(id);
         });
+    }
+
+    /// Ends the search of a log, here and in Core.
+    pub fn clear_filter(&self, id: &str) {
+        self.unfilter_log(id);
+        self.request::<Value>(method::LOGS_FILTER, json!({"id": id}), |_| {});
     }
 
     pub fn close_log(&self, id: &str) {

@@ -143,3 +143,43 @@ fn an_older_core_has_no_tunnels() {
     assert_eq!(lists(&r), 0);
     assert!(!tunnels::supported(&r.controller.snapshot().capabilities));
 }
+
+#[test]
+fn an_open_row_says_why_and_a_try_without_a_number_says_whom_it_waits_for() {
+    let mut value: serde_json::Value = serde_json::from_str(FIXTURE).unwrap();
+    value["open"][0]["reason"] = "db.internal:5432 refused the connection at 14:02".into();
+    value["open"][2].as_object_mut().unwrap().remove("tries");
+    value["open"][2].as_object_mut().unwrap().remove("reason");
+    let t = tunnels::read(value).unwrap();
+    assert_eq!(
+        t.state_words(&t.open[0], now()),
+        "open since 09:40 \u{b7} db.internal:5432 refused the connection at 14:02"
+    );
+    let host = t.open[2].host.clone();
+    assert_eq!(
+        t.state_words(&t.open[2], now()),
+        format!("waits for the connection to {host}")
+    );
+}
+
+#[test]
+fn a_tunnel_is_found_by_host_and_target_and_its_address_opens_in_the_browser() {
+    let t = read();
+    let found = tunnels::find(&t, "build-box", None, 0);
+    assert!(found.is_none());
+    let db = tunnels::find(&t, "build-box", Some("db.internal"), 5432).unwrap();
+    assert_eq!(db.id, t.open[0].id);
+    // Asked for by name, any port is opened, but only when it is open.
+    assert_eq!(
+        tunnels::open_url(db).as_deref(),
+        Some("http://127.0.0.1:15432/")
+    );
+    assert_eq!(tunnels::open_url(&t.open[1]), None);
+}
+
+#[test]
+fn a_name_has_at_most_a_hundred_characters() {
+    let long = "a".repeat(101);
+    assert!(tunnels::check("build-box", "", "80", "", &long).is_err());
+    assert!(tunnels::check("build-box", "", "80", "", &"a".repeat(100)).is_ok());
+}

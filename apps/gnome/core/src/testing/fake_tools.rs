@@ -172,6 +172,12 @@ pub(super) fn answer(
         }
         method::LOGS_FILTER => {
             let id = text(params, "id").to_string();
+            // Nothing set: no filter, and the search ends.
+            if params.as_object().is_some_and(|p| p.len() == 1) {
+                tools.filters.remove(&id);
+                return Some(Ok(json!({"filter_id": "", "state": "ready", "matches": 0,
+                    "searched_bytes": 0})));
+            }
             let words = text(params, "words").to_lowercase();
             if text(params, "pattern").starts_with('*') {
                 return Some(no(error_code::INVALID_PARAMS, "regex parse error"));
@@ -277,7 +283,12 @@ fn tunnels(tools: &mut FakeTools, name: &str, params: &Value) {
             if params["name"].is_string() {
                 tunnel["name"] = params["name"].clone();
             }
-            lists["open"].as_array_mut().unwrap().push(tunnel);
+            let open = lists["open"].as_array_mut().unwrap();
+            // A target that is open already gives no new row.
+            let there = ["host", "target_host", "target_port"];
+            if !open.iter().any(|t| there.iter().all(|k| t[k] == tunnel[k])) {
+                open.push(tunnel);
+            }
         }
         method::TUNNELS_CLOSE => {
             let open = lists["open"].as_array_mut().unwrap();

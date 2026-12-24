@@ -52,6 +52,7 @@ pub struct LogReader {
     jump: gtk::Entry,
     follow: gtk::ToggleButton,
     matches: gtk::Label,
+    clear: gtk::Button,
     lines: gtk::Box,
     pool: RefCell<Vec<Rc<Row>>>,
     bar: gtk::Scrollbar,
@@ -174,6 +175,10 @@ impl LogReader {
         follow.set_widget_name("sy-log-follow");
         follow.set_tooltip_text(Some("Stay at the end while the file grows"));
         filters.append(&follow);
+        let clear = button("sy-log-clear", "Clear");
+        clear.set_tooltip_text(Some("End the search and show every line"));
+        clear.set_visible(false);
+        filters.append(&clear);
         body.append(&filters);
 
         let matches = gtk::Label::new(None);
@@ -255,6 +260,7 @@ impl LogReader {
             jump,
             follow,
             matches,
+            clear,
             lines,
             pool: RefCell::default(),
             bar,
@@ -306,6 +312,12 @@ impl LogReader {
                 .map(|(id, _)| id.clone());
             if let Some(id) = id {
                 view.show(&id);
+            }
+        });
+        let me = self.me.clone();
+        self.clear.connect_clicked(move |_| {
+            if let Some(view) = me.upgrade() {
+                view.clear_search();
             }
         });
         let me = self.me.clone();
@@ -634,6 +646,21 @@ impl LogReader {
         }
     }
 
+    /// Empties the filters and ends the search in Core.
+    fn clear_search(&self) {
+        self.syncing.set(true);
+        self.words.set_text("");
+        self.from.set_text("");
+        self.to.set_text("");
+        for toggle in &self.levels {
+            toggle.set_active(false);
+        }
+        self.syncing.set(false);
+        if let Some(id) = self.current.borrow().clone() {
+            self.ctx.controller.clear_filter(&id);
+        }
+    }
+
     pub fn close_current(&self) {
         let Some(id) = self.current.take() else {
             return;
@@ -752,6 +779,7 @@ impl LogReader {
                 LogFilterState::Ready if filter.matches == 0 => "Nothing matches.".into(),
                 LogFilterState::Ready => format!("{} matches", thousands(filter.matches)),
             });
+            self.clear.set_visible(matches.is_some());
             self.matches.set_visible(matches.is_some());
             self.matches.set_text(&matches.unwrap_or_default());
         }
@@ -1040,7 +1068,7 @@ impl LogReader {
             .map(|(_, (level, _))| level)
             .collect();
         if words.is_empty() && levels.is_empty() && from.is_none() && to.is_none() {
-            self.ctx.controller.unfilter_log(&id);
+            self.ctx.controller.clear_filter(&id);
             return;
         }
         let pattern = self.pattern.is_active() && !words.is_empty();

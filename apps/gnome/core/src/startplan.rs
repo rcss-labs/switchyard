@@ -348,8 +348,8 @@ impl Plan {
                 _ => format!("{} {}", item.external_id, item.title),
             };
             let request = CreateSession {
-                bundles: Default::default(),
                 attachments: Vec::new(),
+                bundles: Vec::new(),
                 name: Some(name),
                 workspace: workspace(
                     template,

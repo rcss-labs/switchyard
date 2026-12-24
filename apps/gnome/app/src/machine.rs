@@ -61,8 +61,9 @@ pub struct MachineView {
     stale: adw::Banner,
     /// Said only while an agent runs on another computer.
     others: gtk::Label,
-    /// The main column: other modules put their cards at its end.
+    /// The main column: other modules put their cards in it.
     main: gtk::Box,
+    running: Rc<crate::running_card::RunningCard>,
     status: adw::StatusPage,
     cards: Vec<Rc<Card>>,
     table: Table,
@@ -685,6 +686,8 @@ impl MachineView {
         others.add_css_class("caption");
         others.set_visible(false);
         main.append(&others);
+        let running = crate::running_card::RunningCard::new(ctx.clone());
+        main.append(&running.root);
 
         let side_title = gtk::Label::new(None);
         side_title.set_xalign(0.0);
@@ -798,6 +801,7 @@ impl MachineView {
             stale,
             others,
             main,
+            running,
             status,
             cards,
             table,
@@ -967,10 +971,12 @@ impl MachineView {
     }
 
     pub fn add_card(&self, card: &impl IsA<gtk::Widget>) {
-        self.main.append(card);
+        // At the top: only "Left running" comes above, while it has rows.
+        self.main.prepend(card);
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        self.running.refresh(state);
         self.set_stale(state.machine.stale_reason());
         let note = app_core::otherhosts::not_measured(state.agents.values());
         self.others.set_visible(note.is_some());

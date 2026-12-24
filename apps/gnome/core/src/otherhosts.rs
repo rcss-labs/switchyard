@@ -30,6 +30,11 @@ pub fn not_measured<'a>(sessions: impl IntoIterator<Item = &'a Session>) -> Opti
     other.then_some(NOT_MEASURED)
 }
 
+/// An agent of another computer than this one.
+pub fn elsewhere(host: &str) -> bool {
+    !host.is_empty() && host != LOCAL_HOST
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

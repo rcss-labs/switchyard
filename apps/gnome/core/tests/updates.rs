@@ -175,12 +175,11 @@ fn an_update_available_notice_reaches_the_listener() {
         question_id: None,
     });
     let notice = loop {
-        match changes
+        let change = changes
             .recv_timeout(Duration::from_secs(5))
-            .expect("a notice")
-        {
-            Change::Notice(n) => break n,
-            Change::State | Change::TerminalWanted(_) | Change::TerminalType(_) => {}
+            .expect("a notice");
+        if let Change::Notice(n) = change {
+            break n;
         }
     };
     assert_eq!(notice.kind, NoticeKind::UpdateAvailable);

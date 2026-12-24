@@ -9,13 +9,17 @@ use adw::prelude::*;
 use app_core::questions::TerminalStep;
 use app_core::tunnels::{self, Read};
 use chrono::Local;
-use gtk::{gio, pango};
+use gtk::{gio, glib, pango};
 use serde_json::json;
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::time::Duration;
 use switchyard_proto::method;
-use switchyard_proto::tunnels::{Tunnel, TunnelState};
+use switchyard_proto::tunnels::{Tunnel, TunnelOpen, TunnelState};
+
+/// The looks, a quarter of a second apart, for a tunnel asked for with "Open here".
+const WAITS: u32 = 160;
 
 struct TunnelRow {
     root: gtk::Box,
@@ -39,6 +43,9 @@ pub struct TunnelsCard {
     empty: gtk::Label,
     notes: gtk::Label,
     rows: RefCell<HashMap<String, Rc<TunnelRow>>>,
+    /// What would have gone to the browser.
+    #[cfg(test)]
+    pub(crate) browsed: RefCell<Vec<String>>,
     me: Weak<TunnelsCard>,
 }
 
@@ -97,6 +104,8 @@ impl TunnelsCard {
             empty,
             notes,
             rows: RefCell::default(),
+            #[cfg(test)]
+            browsed: RefCell::default(),
             me: me.clone(),
         });
         let me = card.me.clone();
@@ -282,6 +291,65 @@ impl TunnelsCard {
         }
         popover.set_child(Some(&list));
         popover
+    }
+
+    /// "Open here": a tunnel to that port, and the browser once it is open. A tunnel that is open
+    /// already gives no new row, so the row is found by its host and target.
+    pub fn open_here(&self, host: String, target: Option<String>, port: u16) {
+        let open = TunnelOpen {
+            host: host.clone(),
+            target_host: target.clone(),
+            target_port: port,
+            local_port: None,
+            name: None,
+        };
+        let params = serde_json::to_value(open).unwrap_or_default();
+        let controller = self.ctx.controller.clone();
+        let (ctx, me) = (self.ctx.clone(), self.me.clone());
+        crate::ctx::on_main(
+            move |done| controller.tunnels_call(method::TUNNELS_OPEN, params, done),
+            move |answer| match answer {
+                Ok(()) => {
+                    ctx.toast(&format!("Opening a tunnel to {host}\u{2026}"));
+                    if let Some(card) = me.upgrade() {
+                        card.browse_when_open(host, target, port, WAITS);
+                    }
+                }
+                Err(e) => ctx.toast(&e.user_message()),
+            },
+        );
+    }
+
+    fn browse_when_open(&self, host: String, target: Option<String>, port: u16, left: u32) {
+        let state = self.ctx.controller.snapshot();
+        let Some(read) = state.tunnels.as_deref() else {
+            return;
+        };
+        let Some(tunnel) = tunnels::find(read, &host, target.as_deref(), port) else {
+            return;
+        };
+        if let Some(url) = tunnels::open_url(tunnel) {
+            #[cfg(test)]
+            self.browsed.borrow_mut().push(url.clone());
+            #[cfg(not(test))]
+            {
+                crate::util::open_uri(&url);
+            }
+            return;
+        }
+        if matches!(tunnel.state, TunnelState::Lost | TunnelState::Closed) || left == 0 {
+            let now = Local::now().fixed_offset();
+            let said = read.state_words(tunnel, now);
+            self.ctx
+                .toast(&format!("{}: {said}", tunnels::name(tunnel)));
+            return;
+        }
+        let me = self.me.clone();
+        glib::timeout_add_local_once(Duration::from_millis(250), move || {
+            if let Some(card) = me.upgrade() {
+                card.browse_when_open(host, target, port, left - 1);
+            }
+        });
     }
 
     /// Into the agent's line, without Return: the owner sends it.

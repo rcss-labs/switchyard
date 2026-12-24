@@ -19,6 +19,9 @@ use switchyard_proto::timeline::{Lane, LaneMarkKind, PieceKind, Timeline};
 
 const NAME_WIDTH: i32 = 180;
 const SUMS_WIDTH: i32 = 170;
+/// Below this the names and the sums give up room to the lanes.
+const NARROW: i32 = 640;
+const NARROW_SIDE: i32 = 92;
 const LANE_HEIGHT: i32 = 34;
 /// The seconds between two readings while the screen is shown.
 const EVERY: u32 = 30;
@@ -56,6 +59,9 @@ pub struct TimelineView {
     rows_box: gtk::Box,
     rows: RefCell<HashMap<String, Rc<LaneRow>>>,
     spans: Vec<gtk::ToggleButton>,
+    /// The rows above the lanes, whose sides keep step with them.
+    heads: Vec<gtk::Box>,
+    narrow: Cell<bool>,
     only_waited: gtk::CheckButton,
     span: Cell<Span>,
     /// A span the owner dragged; it does not move with the time.
@@ -107,6 +113,18 @@ fn row_of(left: &gtk::Widget, middle: &gtk::Widget, right: &gtk::Widget) -> gtk:
     row
 }
 
+fn sides(row: &gtk::Box, narrow: bool) {
+    let widths = match narrow {
+        true => (NARROW_SIDE, NARROW_SIDE),
+        false => (NAME_WIDTH, SUMS_WIDTH),
+    };
+    for (side, width) in [(row.first_child(), widths.0), (row.last_child(), widths.1)] {
+        if let Some(side) = side.filter(|s| s.width_request() != width) {
+            side.set_size_request(width, -1);
+        }
+    }
+}
+
 impl TimelineView {
     pub fn new(ctx: Rc<Ctx>) -> Rc<TimelineView> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -150,21 +168,22 @@ impl TimelineView {
         )]);
         let legend = words(&["dim-label", "caption"]);
         legend.set_text("At once: working, waiting for you");
+        legend.set_width_chars(1);
+        legend.set_max_width_chars(1);
+        legend.set_hexpand(false);
         let empty_right = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        page.append(&row_of(
+        let at_once = row_of(
             legend.upcast_ref(),
             strip.upcast_ref(),
             empty_right.upcast_ref(),
-        ));
+        );
+        page.append(&at_once);
         let ruler = gtk::DrawingArea::new();
         ruler.set_content_height(18);
         let left = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let right = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        page.append(&row_of(
-            left.upcast_ref(),
-            ruler.upcast_ref(),
-            right.upcast_ref(),
-        ));
+        let scale = row_of(left.upcast_ref(), ruler.upcast_ref(), right.upcast_ref());
+        page.append(&scale);
 
         let rows_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let lanes = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -191,6 +210,8 @@ impl TimelineView {
             rows_box,
             rows: RefCell::default(),
             spans,
+            heads: vec![at_once, scale],
+            narrow: Cell::new(false),
             only_waited,
             span: Cell::new(Span::Day),
             dragged: Cell::new(None),
@@ -245,6 +266,15 @@ impl TimelineView {
             draw_strip(area, cr, &data, width as f64, height as f64);
         });
         let me = self.me.clone();
+        self.ruler.connect_resize(move |_, _, _| {
+            let me = me.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(view) = me.upgrade() {
+                    view.fit();
+                }
+            });
+        });
+        let me = self.me.clone();
         self.ruler.set_draw_func(move |area, cr, width, _| {
             let Some(data) = me.upgrade().and_then(|v| v.data.borrow().clone()) else {
                 return;
@@ -259,6 +289,19 @@ impl TimelineView {
             }
             None => glib::ControlFlow::Break,
         });
+    }
+
+    /// Narrow sides in a narrow window.
+    fn fit(&self) {
+        let width = self.root.width();
+        let narrow = width > 0 && width < NARROW;
+        self.narrow.set(narrow);
+        for row in &self.heads {
+            sides(row, narrow);
+        }
+        for row in self.rows.borrow().values() {
+            sides(&row.root, narrow);
+        }
     }
 
     fn mark_span(&self) {
@@ -378,15 +421,20 @@ impl TimelineView {
         canvas.set_has_tooltip(true);
         canvas.set_widget_name(&format!("sy-timeline-lane:{}", lane.session_id));
         let sums = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let waited = cut_label(&[]);
+        let waited = words(&[]);
         waited.set_widget_name("sy-timeline-waited");
         // "waited for you" first and strong, then "your turn", smaller.
-        let turn = cut_label(&["caption"]);
+        let turn = words(&["caption"]);
         turn.set_widget_name("sy-timeline-turn");
-        let worked = cut_label(&["dim-label", "caption"]);
+        let worked = words(&["dim-label", "caption"]);
         sums.append(&waited);
         sums.append(&turn);
         sums.append(&worked);
+        for label in [&waited, &turn, &worked] {
+            label.set_width_chars(1);
+            label.set_max_width_chars(1);
+            label.set_hexpand(true);
+        }
         let root = row_of(names.upcast_ref(), canvas.upcast_ref(), sums.upcast_ref());
         let row = Rc::new(LaneRow {
             root,
@@ -399,6 +447,7 @@ impl TimelineView {
             lane: Rc::new(RefCell::new(lane.clone())),
             cursor: Rc::default(),
         });
+        sides(&row.root, self.narrow.get());
         self.connect_row(&row);
         row
     }
@@ -837,7 +886,9 @@ fn draw_ruler(area: &gtk::DrawingArea, cr: &cairo::Context, data: &Timeline, wid
         };
         cr.set_font_size(11.0);
         let own = cr.text_extents(&words).map_or(40.0, |e| e.width());
-        let left = (width / f64::from(parts) * f64::from(i) - own / 2.0).clamp(0.0, width - own);
+        let left = (width / f64::from(parts) * f64::from(i) - own / 2.0)
+            .min(width - own)
+            .max(0.0);
         text(cr, &words, left, 2.0);
     }
 }

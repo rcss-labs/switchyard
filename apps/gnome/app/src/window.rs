@@ -71,6 +71,7 @@ pub struct MainWindow {
     usage: Rc<UsageView>,
     machine: Rc<MachineView>,
     search: Rc<SearchPage>,
+    branches: Rc<crate::branches_page::BranchesPage>,
     sidebar_page: adw::NavigationPage,
     agent: Rc<AgentView>,
     settings: Rc<SettingsView>,
@@ -98,6 +99,11 @@ pub struct MainWindow {
     terminals: Rc<Terminals>,
     /// Agents are being stopped for a quit: the question is answered, nothing else may start a quit.
     stopping: Cell<bool>,
+}
+
+/// Minimised, or otherwise nothing of it is drawn.
+fn away(state: gtk::gdk::ToplevelState) -> bool {
+    state.intersects(gtk::gdk::ToplevelState::MINIMIZED | gtk::gdk::ToplevelState::SUSPENDED)
 }
 
 impl MainWindow {
@@ -201,6 +207,8 @@ impl MainWindow {
         stack.add_named(&usage.root, Some("usage"));
         stack.add_named(&machine.root, Some("machine"));
         stack.add_named(&search.root, Some("search"));
+        let branches = crate::branches_page::BranchesPage::new(ctx.clone());
+        stack.add_named(&branches.root, Some("branches"));
 
         let window_title = adw::WindowTitle::new("Inbox", "");
         let title_stack = gtk::Stack::new();
@@ -320,6 +328,7 @@ impl MainWindow {
             usage,
             machine,
             search,
+            branches,
             sidebar_page,
             agent,
             settings,
@@ -343,19 +352,32 @@ impl MainWindow {
 
         *jumping.borrow_mut() = Rc::downgrade(&win);
 
-        // A window that is closed away or minimised reads nothing for what it shows; one that comes
-        // back does.
+        // Nothing is read for what the window shows while it is closed away or out of sight; one
+        // that comes back reads again.
         let weak = Rc::downgrade(&win);
-        let looked = move |window: &adw::ApplicationWindow| {
+        win.window.connect_visible_notify(move |window| {
             if let Some(win) = weak.upgrade() {
-                let away = !window.is_visible() || window.is_suspended();
-                win.ctx.controller.set_away(away);
+                win.ctx.controller.set_away(!window.is_visible());
                 win.ctx.command(UiCommand::Refresh);
             }
-        };
-        let on_change = looked.clone();
-        win.window.connect_visible_notify(on_change);
-        win.window.connect_suspended_notify(looked);
+        });
+        let weak = Rc::downgrade(&win);
+        win.window.connect_realize(move |window| {
+            let surface = window.surface();
+            let Some(surface) = surface.and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok())
+            else {
+                return;
+            };
+            let weak = weak.clone();
+            surface.connect_state_notify(move |surface| {
+                if let Some(win) = weak.upgrade() {
+                    let away = away(surface.state());
+                    win.ctx.controller.set_away(away);
+                    win.ctx.controller.plan_pause(away);
+                    win.ctx.command(UiCommand::Refresh);
+                }
+            });
+        });
 
         // Remember the window and sidebar size. Closing the window hides it (see `close_action`): the agents
         // run in the app's terminals, which keep running.
@@ -426,6 +448,9 @@ impl MainWindow {
                     Change::TerminalType(request) => {
                         crate::limit_typing::type_after(&win.answering, request)
                     }
+                    Change::TellBundle { session_id, id } => {
+                        crate::bundle_tell::tell(&win.ctx, &win.terminals, &session_id, &id)
+                    }
                 }
             }
         });
@@ -494,12 +519,21 @@ impl MainWindow {
             UiCommand::OpenPlan => self.select(Selection::Plan, None),
             UiCommand::OpenTimeline => self.select(Selection::Timeline, None),
             UiCommand::OpenLogs => self.select(Selection::Logs, None),
+            UiCommand::ReadLog(path, host) => {
+                self.select(Selection::Logs, None);
+                self.logs.open_path(&path, host);
+            }
+            UiCommand::OpenHere(host, target, port) => self.tunnels.open_here(host, target, port),
             UiCommand::OpenWorker(id, worker) => {
                 self.select(Selection::Agent(id), Some(Panel::Workers));
                 self.agent.show_worker(&worker);
             }
             UiCommand::OpenUsage => self.select(Selection::Usage, None),
             UiCommand::OpenMachine => self.select(Selection::Machine, None),
+            UiCommand::TellBundle(session, id) => {
+                crate::bundle_tell::tell(&self.ctx, &self.terminals, &session, &id)
+            }
+            UiCommand::OpenBranches => self.select(Selection::Branches, None),
             UiCommand::OpenSearch => {
                 self.select(Selection::Search, None);
                 self.search.focus_words();
@@ -570,6 +604,7 @@ impl MainWindow {
             Selection::Timeline => SavedSelection::Timeline,
             Selection::Logs => SavedSelection::Logs,
             Selection::Search => SavedSelection::Search,
+            Selection::Branches => SavedSelection::Branches,
             Selection::Settings(page) => SavedSelection::Settings {
                 page: page.name().to_string(),
             },
@@ -613,6 +648,7 @@ impl MainWindow {
             }
             JumpAction::Teach(project) => self.command(UiCommand::Teach(project)),
             JumpAction::Questions => self.command(UiCommand::OpenQuestions),
+            JumpAction::Branches => self.command(UiCommand::OpenBranches),
             JumpAction::RefreshInbox => self.inbox.check_sources(),
             JumpAction::SearchOldWork => {
                 // The list, not a conversation that was left open.
@@ -686,6 +722,7 @@ impl MainWindow {
             SavedSelection::Usage => Selection::Usage,
             SavedSelection::Machine => Selection::Machine,
             SavedSelection::Search => Selection::Search,
+            SavedSelection::Branches => Selection::Branches,
             SavedSelection::Settings { page } => {
                 Selection::Settings(SettingsPage::from_name(&page).unwrap_or(SettingsPage::General))
             }
@@ -774,6 +811,7 @@ impl MainWindow {
                 }
             }
             Some("usage") => self.select(Selection::Usage, None),
+            Some("branches") => self.select(Selection::Branches, None),
             Some("collisions") => self.handle(UiCommand::OpenCollisions),
             Some("limits") => {
                 self.select(Selection::Inbox, None);
@@ -1129,7 +1167,9 @@ impl MainWindow {
         // The plan is read only while it is what the owner sees.
         self.plan
             .set_shown(selection == Selection::Plan && self.window.is_visible());
-        let there = self.window.is_visible() && !self.window.is_suspended();
+        let surface = self.window.surface();
+        let surface = surface.and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok());
+        let there = self.window.is_visible() && !surface.is_some_and(|s| away(s.state()));
         self.timeline
             .set_shown(selection == Selection::Timeline && there);
         self.logs.set_shown(selection == Selection::Logs && there);
@@ -1187,6 +1227,10 @@ impl MainWindow {
                 self.show_page("machine", "Machine", "");
             }
             Selection::Search => self.show_page("search", "Search old work", ""),
+            Selection::Branches => {
+                self.branches.refresh(&state);
+                self.show_page("branches", "Branches", "");
+            }
             Selection::Settings(page) => {
                 self.settings.refresh(&state);
                 self.show_page("settings", "Settings", page.label());
@@ -1509,5 +1553,18 @@ fn scroll_to(root: &gtk::Widget, name: &str) {
 fn click(root: &gtk::Widget, name: &str) {
     if let Some(button) = find(root, name).and_downcast::<gtk::Button>() {
         button.emit_clicked();
+    }
+}
+
+#[cfg(test)]
+mod away_tests {
+    use super::away;
+    use gtk::gdk::ToplevelState;
+
+    #[test]
+    fn minimised_and_suspended_are_away() {
+        assert!(away(ToplevelState::MINIMIZED | ToplevelState::FOCUSED));
+        assert!(away(ToplevelState::SUSPENDED));
+        assert!(!away(ToplevelState::MAXIMIZED | ToplevelState::FOCUSED));
     }
 }

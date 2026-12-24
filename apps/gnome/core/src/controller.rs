@@ -31,6 +31,11 @@ pub enum Change {
     TerminalWanted(String),
     /// Core asks this app to type the line after a limit reset, and to say what it did.
     TerminalType(crate::limits::TypeRequest),
+    /// A bundle this app added to a running agent is ready: the agent is told (`bundles.told`).
+    TellBundle {
+        session_id: String,
+        id: String,
+    },
 }
 
 /// How `runs.stop_all` ended, from the app's side.
@@ -117,8 +122,8 @@ struct Inner {
     /// Numbers the searches of logs.
     filters_asked: AtomicU64,
     /// Numbers the questions for the plan, and the newest answered one.
-    /// A `plan.seen` that did not reach Core.
-    seen_owed: std::sync::atomic::AtomicBool,
+    /// The last reading for the screen was answered: it shows what there is.
+    plan_looked: std::sync::atomic::AtomicBool,
     plan_asked: AtomicU64,
     plan_taken: AtomicU64,
     /// The `terminal_type` requests that were taken up; a repeated one is ignored.
@@ -139,6 +144,7 @@ fn close(attempt: Arc<Attempt>) {
 }
 
 mod copies;
+mod insight;
 mod plan;
 mod tickets;
 mod tools;
@@ -188,7 +194,7 @@ impl Controller {
                 away: Default::default(),
                 tunnels_stale: Default::default(),
                 filters_asked: AtomicU64::new(0),
-                seen_owed: Default::default(),
+                plan_looked: Default::default(),
                 plan_asked: AtomicU64::new(0),
                 plan_taken: AtomicU64::new(0),
                 typed_ids: Mutex::default(),
@@ -356,6 +362,7 @@ impl Controller {
                 self.register_terminals();
                 self.load_all();
                 self.read_copies_again();
+                self.read_insight_again();
                 self.probe_answer_support();
                 self.probe_connect_support();
                 self.load_projects();
@@ -398,6 +405,18 @@ impl Controller {
                     }
                     return;
                 }
+                let reload_running = matches!(event, Event::RunningChanged {});
+                let reload_branches = matches!(event, Event::BranchesChanged {});
+                let tools_of = match &event {
+                    Event::ToolboxChanged { session_id } => Some(session_id.clone()),
+                    _ => None,
+                };
+                // Looked at after the event is applied.
+                let tell_of = match &event {
+                    Event::BundleChanged { session_id, .. } => Some(session_id.clone()),
+                    Event::SessionChanged(session) => Some(session.id.clone()),
+                    _ => None,
+                };
                 let reload_collisions = matches!(event, Event::CollisionsChanged {});
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 // A project that was opened is listed again.
@@ -425,6 +444,20 @@ impl Controller {
                 }
                 if reload_inbox {
                     self.load_inbox();
+                }
+                if let Some(session) = tell_of {
+                    self.tell_waiting(&session);
+                }
+                if reload_running {
+                    self.load_running();
+                }
+                if reload_branches {
+                    self.load_branches();
+                }
+                if tools_of.is_some()
+                    && self.inner.state.lock().unwrap().insight.toolbox.shown() == tools_of.as_ref()
+                {
+                    self.load_toolbox(false);
                 }
                 if reload_collisions {
                     self.load_collisions();

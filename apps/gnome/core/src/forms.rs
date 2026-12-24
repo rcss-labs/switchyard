@@ -77,8 +77,8 @@ impl NewAgentForm {
         };
         let first_prompt = non_empty(&self.first_prompt);
         Ok(CreateSession {
-            bundles: Default::default(),
             attachments: Vec::new(),
+            bundles: Vec::new(),
             name: Some(non_empty(&self.name).unwrap_or_else(|| "Untitled agent".into())),
             workspace,
             source_item_id: None,
@@ -154,8 +154,8 @@ impl SendToAgentForm {
         }
         let branch = self.branch.trim();
         Ok(CreateSession {
-            bundles: Default::default(),
             attachments: Vec::new(),
+            bundles: Vec::new(),
             name: Some(self.name.trim().to_string()).filter(|n| !n.is_empty()),
             workspace: WorkspaceRequest::Worktree {
                 repo_path: self.repo_path.trim().to_string(),

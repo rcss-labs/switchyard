@@ -279,6 +279,8 @@ button.sy-message {{ margin: 8px 0; padding: 4px 14px; }}
   box-shadow: -3px 0 12px rgba(0, 0, 0, {panel_shadow});
   outline: none;
 }}
+button.sy-row-servers {{ padding: 0 6px; min-height: 0; }}
+.sy-insight-card {{ padding: 10px 12px; }}
 .sy-side-panel-head {{ padding: 2px 6px 2px 16px; min-height: 36px; }}
 button.sy-worker {{
   padding: 0 9px;

@@ -17,6 +17,7 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     question->setTerminals(host);
     sy::AttachmentsController *attachments = controller->attachments();
     attachments->setTerminals(host);
+    controller->bundles()->setTerminals(host);
     host->asks = [question](const QString &id) { return question->dialogOpen(id); };
     host->takesFiles = [attachments](const QString &id) { return attachments->wants(id); };
     connect(host, &TerminalHost::filesGiven, attachments, &sy::AttachmentsController::give);

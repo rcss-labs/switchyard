@@ -737,6 +737,28 @@ impl SettingsView {
                 main.append(&watched);
                 row
             });
+        let tool_names = state.has(switchyard_proto::CAPABILITY_TOOLBOX).then(|| {
+            let row = entry_row("Also list these tools", &s.toolbox_names.join(", "));
+            row.set_widget_name("sy-setting-tools");
+            let tools = group("Environment of agents", "");
+            tools.add(&row);
+            main.append(&tools);
+            row
+        });
+        let accounts = state.has(switchyard_proto::CAPABILITY_ACCOUNT).then(|| {
+            let ask = switch_row(
+                "Ask AWS which account an agent has",
+                "Once when an agent starts, with its own credentials.",
+                s.ask_aws_identity,
+            );
+            ask.set_widget_name("sy-setting-ask-aws");
+            let marks = crate::account_marks::MarksEditor::new(&s.account_marks);
+            let accounts = group("Accounts", "");
+            accounts.add(&ask);
+            main.append(&accounts);
+            main.append(&marks.root);
+            (ask, marks)
+        });
         let limits = app_core::limits::supported(state).then(|| {
             let notices = switch_row("Notify about the limits of the plans", "", s.limit_notices);
             let keep_going = switch_row(
@@ -775,7 +797,23 @@ impl SettingsView {
                 suggest: suggest.clone(),
                 base: base.clone(),
             });
+        let said = self.ctx.clone();
         self.save_settings_bar(&column, base, move |s| {
+            if let Some(row) = &tool_names {
+                s.toolbox_names = row
+                    .text()
+                    .split([',', ' '])
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            if let Some((ask, marks)) = &accounts {
+                s.ask_aws_identity = ask.is_active();
+                s.account_marks = marks.marks();
+                if marks.incomplete() {
+                    said.toast("A name without its account number, context or login is not kept.");
+                }
+            }
             if let Some(row) = &circles {
                 s.notice_circles = row.is_active();
             }

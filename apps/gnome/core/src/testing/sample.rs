@@ -16,9 +16,6 @@ fn session(
     age_minutes: i64,
 ) -> Session {
     Session {
-        account: None,
-        files: None,
-        running: 0,
         progress: None,
         circles: None,
         circles_quiet: false,
@@ -67,6 +64,9 @@ fn session(
             unpriced_models: vec![],
         },
         copy_removed_at: Default::default(),
+        files: None,
+        running: 0,
+        account: None,
     }
 }
 

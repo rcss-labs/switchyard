@@ -229,3 +229,28 @@ fn an_open_log_is_known_by_its_events_and_read_again_after_a_reconnect() {
         r.core.methods_called().iter().any(|m| m == "logs.close")
     });
 }
+
+#[test]
+fn clearing_a_search_tells_core_to_end_it() {
+    let mut data = sample_data();
+    sample_tools(&mut data);
+    let r = rig(data);
+    start_and_load(&r);
+    let (tx, rx) = std::sync::mpsc::channel();
+    r.controller.open_log("/var/log/api.log", None, move |id| {
+        let _ = tx.send(id);
+    });
+    let id = rx
+        .recv_timeout(std::time::Duration::from_secs(10))
+        .unwrap()
+        .unwrap();
+    r.controller.clear_filter(&id);
+    wait_until("Core told", || {
+        r.core.methods_called().iter().any(|m| m == "logs.filter")
+    });
+    assert_eq!(
+        r.core.last_params("logs.filter"),
+        Some(serde_json::json!({"id": id}))
+    );
+    assert!(r.controller.snapshot().log_filters.is_empty());
+}

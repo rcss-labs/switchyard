@@ -110,6 +110,16 @@ fn the_log_reader() {
         .set_active(true);
     pump_until("the matches", || shows(&root, "100\u{2009}000 matches"));
     pump_until("the first match", || shows(&root, "request 100 failed"));
+    // "Clear" ends the search, and every line is there again.
+    click(&root, "sy-log-clear");
+    pump_until("every line", || !shows(&root, "matches"));
+    named(&root, "sy-log-level:error")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap()
+        .set_active(true);
+    pump_until("the matches again", || {
+        shows(&root, "100\u{2009}000 matches")
+    });
     // Everything that matches, without a selection.
     let give: gtk::Button = named(&root, "sy-log-give").downcast().unwrap();
     assert_eq!(give.label().as_deref(), Some("Give to an agent"));
@@ -219,6 +229,11 @@ fn the_tunnels() {
     card.refresh(&page.controller.snapshot());
     pump_until_idle();
     assert!(shows(&root, "127.0.0.1:15432"));
+    // "Open here": a tunnel to a port of a host, and the browser once it answers.
+    card.open_here("build-box".into(), Some("db.internal".into()), 5432);
+    pump_until("the browser", || !card.browsed.borrow().is_empty());
+    assert_eq!(card.browsed.borrow()[0], "http://127.0.0.1:15432/");
+
     let closes = all(&root, &|w| w.widget_name() == "sy-tunnel-close");
     assert!(!closes.is_empty());
     let count = closes.len();

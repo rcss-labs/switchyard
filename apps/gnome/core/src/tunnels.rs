@@ -53,16 +53,24 @@ impl Read {
             return word.clone();
         }
         let why = tunnel.reason.as_deref().map(|r| plain(r, 160));
+        if tunnel.state == TunnelState::Reconnecting && tunnel.tries.is_none() {
+            let host = plain(&tunnel.host, 60);
+            let said = format!("waits for the connection to {host}");
+            return match why {
+                Some(why) => format!("{said} \u{b7} {why}"),
+                None => said,
+            };
+        }
         let said = match tunnel.state {
             TunnelState::Connecting => "connecting".into(),
             TunnelState::Open => match tunnel.since {
                 Some(since) => format!("open since {}", when(since, now)),
                 None => "open".into(),
             },
-            TunnelState::Reconnecting => match tunnel.tries {
-                Some(try_) => format!("reconnecting, try {try_} of {TRIES}"),
-                None => "reconnecting".into(),
-            },
+            TunnelState::Reconnecting => {
+                let try_ = tunnel.tries.unwrap_or(1);
+                format!("reconnecting, try {try_} of {TRIES}")
+            }
             TunnelState::Lost => "lost".into(),
             TunnelState::Closed => "closed".into(),
         };
@@ -94,6 +102,25 @@ pub fn name(tunnel: &Tunnel) -> String {
         Some(name) => plain(name, 80),
         None => format!("{} through {}", target(tunnel), plain(&tunnel.host, 60)),
     }
+}
+
+/// The row for a target on a host: the open ones first. No target is the host itself.
+pub fn find<'a>(read: &'a Read, host: &str, target: Option<&str>, port: u16) -> Option<&'a Tunnel> {
+    let target = target.unwrap_or("127.0.0.1");
+    let mut rows = read.open.iter().chain(&read.earlier);
+    rows.find(|t| t.host == host && t.target_host == target && t.target_port == port)
+}
+
+/// The address a browser opens for a tunnel the owner asked to open, whatever its port.
+pub fn open_url(tunnel: &Tunnel) -> Option<String> {
+    let port = tunnel
+        .local_port
+        .filter(|_| tunnel.state == TunnelState::Open)?;
+    let scheme = match tunnel.target_port {
+        443 | 8443 => "https",
+        _ => "http",
+    };
+    Some(format!("{scheme}://127.0.0.1:{port}/"))
 }
 
 /// What "Open" opens in the browser.
@@ -141,6 +168,9 @@ pub fn check(
         true => None,
         false => Some(port(local).ok_or("The local port is a number from 1 to 65535.")?),
     };
+    if name.trim().chars().count() > 100 {
+        return Err("The name has at most 100 characters.".into());
+    }
     let some = |text: &str| (!text.is_empty()).then(|| text.to_string());
     Ok(TunnelOpen {
         host: host.into(),

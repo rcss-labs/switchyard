@@ -1,6 +1,7 @@
 //! "Start N agents": one line per picked ticket with what its agent gets, a template for all, and
 //! how each went. The rules are in `app_core::startplan`; what is shown is what is sent.
 
+use crate::account_marks::StartAccounts;
 use crate::attach_ui::FilesPart;
 use crate::ctx::{on_main, Ctx};
 use crate::util::*;
@@ -45,6 +46,8 @@ struct Sheet {
     hint: gtk::Label,
     /// The pictures and files every agent of these gets.
     files: Option<Rc<FilesPart>>,
+    /// The accounts the agents will have.
+    accounts: Option<Rc<StartAccounts>>,
     start: gtk::Button,
     cancel: gtk::Button,
     /// Set while code writes into the widgets: only the owner's own changes are choices.
@@ -230,6 +233,10 @@ pub fn open(
     if let Some(files) = &files {
         content.append(&files.root);
     }
+    let accounts = StartAccounts::new(ctx);
+    if let Some(accounts) = &accounts {
+        content.append(&accounts.root);
+    }
     let hint = dim_label("");
     hint.set_widget_name("sy-start-hint");
     hint.add_css_class("caption");
@@ -266,6 +273,7 @@ pub fn open(
         lines,
         hint,
         files,
+        accounts,
         start,
         cancel,
         filling: Cell::new(false),
@@ -511,6 +519,7 @@ impl Sheet {
         for mut work in work {
             if let Some(files) = &self.files {
                 work.request.attachments = files.take_paths();
+                work.request.bundles = files.bundle_paths();
             }
             // The files stay until every start that names them has its answer.
             let files = self.files.clone();
@@ -648,6 +657,18 @@ impl Sheet {
             widgets
                 .retry
                 .set_visible(matches!(line.state, LineState::Failed(_)));
+        }
+        if let Some(accounts) = &self.accounts {
+            let mut places: Vec<(String, String)> = vec![];
+            for (at, line) in plan.lines.iter().enumerate() {
+                let view = plan.view(at);
+                let repo = if worktree { view.repo } else { String::new() };
+                let place = (repo, view.host);
+                if !line.left_out && !places.contains(&place) {
+                    places.push(place);
+                }
+            }
+            accounts.set(places);
         }
         let count = plan.count();
         let done = plan.started_any()
