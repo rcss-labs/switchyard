@@ -215,6 +215,18 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=8 shot search-hebrew "$scheme" "search:multipart:read:claude:cc3" --search
     WAIT=8 shot search-long "$scheme" "search:needle:read:claude:dd4" --search
 
+    # An agent in circles, two agents on one file, and the limits of the plans.
+    WAIT=7 shot circles-and-collision "$scheme" "agent:ag-docdb" --watch
+    WAIT=8 shot circles-tell "$scheme" "agent:ag-docdb::tell" --watch
+    WAIT=8 shot circles-tries "$scheme" "agent:ag-docdb::tries" --watch
+    WAIT=8 shot collision-tell "$scheme" "agent:ag-docdb::second" --watch
+    WAIT=7 shot collision-list "$scheme" collisions --watch
+    WAIT=7 shot limit-stopped "$scheme" "agent:ag-flaky" --watch
+    WAIT=7 shot limits-popover "$scheme" limits --watch
+    WAIT=7 shot limits-usage "$scheme" usage --watch
+    WAIT=7 shot limits-new-agent "$scheme" new-agent:bottom --watch
+    WAIT=7 shot limits-settings "$scheme" "settings:general" --watch
+
     shot update-available "$scheme" inbox --update
     shot update-downloading "$scheme" inbox --update-downloading
     shot update-failed "$scheme" inbox --update-failed

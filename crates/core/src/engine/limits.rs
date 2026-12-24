@@ -1078,6 +1078,16 @@ impl Engine {
         }
     }
 
+    /// What the apps show depends on a setting that was just saved: told at once.
+    pub(super) fn publish_limits_now(&self) {
+        {
+            let mut passing = self.limits.passing.lock().unwrap();
+            passing.changed = true;
+            passing.published_at = None;
+        }
+        self.publish_limits();
+    }
+
     fn publish_limits(&self) {
         let now = self.now();
         {

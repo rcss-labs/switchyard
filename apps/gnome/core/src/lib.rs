@@ -4,7 +4,9 @@
 pub mod api_types;
 pub mod asknotice;
 pub mod attach;
+pub mod circles;
 pub mod client;
+pub mod collisions;
 pub mod connectors;
 pub mod containers;
 pub mod controller;
@@ -15,6 +17,7 @@ pub mod grouping;
 pub mod inputline;
 pub mod itemactions;
 pub mod jump;
+pub mod limits;
 pub mod machine;
 pub mod markdown;
 pub mod modelusage;
@@ -30,6 +33,7 @@ pub mod startplan;
 pub mod state;
 pub mod suggest;
 pub mod teach;
+pub mod tell;
 pub mod templates;
 pub mod terminalhost;
 /// Fake Core and sample data. Only for tests and screenshots; the shipped binary builds without it.
