@@ -46,6 +46,10 @@ pub(crate) struct FilesSeen(Mutex<HashMap<String, Held>>);
 struct Held {
     record: Record,
     written: Option<Instant>,
+    /// Something is not in the file yet.
+    dirty: bool,
+    /// A write of it is to come.
+    due: bool,
     /// Said with the next answer, once: the file that was kept could not be read.
     note: Option<String>,
 }
@@ -303,6 +307,8 @@ impl Engine {
             Held {
                 record,
                 written: None,
+                dirty: false,
+                due: false,
                 note,
             }
         });
@@ -351,21 +357,49 @@ impl Engine {
                     record.since.get_or_insert(now);
                 }
             }
-            let due = held.written.is_none_or(|at| at.elapsed() >= WRITE_EVERY);
-            if held.record.since.is_some() && (over || due) {
-                let file = self.files_file(&session.id);
-                let written = serde_json::to_vec(&held.record)
-                    .map_err(std::io::Error::from)
-                    .and_then(|text| {
-                        std::fs::create_dir_all(file.parent().unwrap_or(&self.cfg.data_dir))?;
-                        own_file::write(&file, &text)
-                    });
-                if let Err(e) = written {
-                    tracing::warn!("the files of {} are not kept: {e}", session.id);
-                }
-                held.written = Some(Instant::now());
+            held.dirty = held.record.since.is_some();
+            let now = held.written.is_none_or(|at| at.elapsed() >= WRITE_EVERY);
+            if held.dirty && (over || now) {
+                self.write_files(&session.id, held);
+            } else if held.dirty && !held.due {
+                // Also when no later hook comes.
+                held.due = true;
+                let (engine, id) = (self.arc(), session.id.clone());
+                tokio::spawn(async move {
+                    tokio::time::sleep(WRITE_EVERY).await;
+                    if let Some(held) = engine.files_seen.lock().get_mut(&id) {
+                        held.due = false;
+                        if held.dirty {
+                            engine.write_files(&id, held);
+                        }
+                    }
+                });
             }
         });
+    }
+
+    fn write_files(&self, id: &str, held: &mut Held) {
+        let file = self.files_file(id);
+        let written = serde_json::to_vec(&held.record)
+            .map_err(std::io::Error::from)
+            .and_then(|text| {
+                std::fs::create_dir_all(file.parent().unwrap_or(&self.cfg.data_dir))?;
+                own_file::write(&file, &text)
+            });
+        if let Err(e) = written {
+            tracing::warn!("the files of {id} are not kept: {e}");
+        }
+        held.written = Some(Instant::now());
+        held.dirty = false;
+    }
+
+    /// At Core's stop: what is not written yet is.
+    pub(super) fn files_flush(&self) {
+        for (id, held) in self.files_seen.lock().iter_mut() {
+            if held.dirty {
+                self.write_files(id, held);
+            }
+        }
     }
 
     pub(crate) async fn sessions_files(&self, p: SessionFiles) -> ApiResult {

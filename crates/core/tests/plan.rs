@@ -1095,3 +1095,62 @@ async fn ended_subagents_that_no_step_speaks_of_fold_and_name_the_failed_one() {
     }
     panic!("never folded");
 }
+
+#[tokio::test]
+async fn a_step_that_waits_for_the_owner_says_you_however_it_is_put() {
+    let theirs = [
+        "you",
+        " You ",
+        "owner",
+        "user",
+        "the user",
+        "The   User",
+        "me",
+        "human",
+        "the owner",
+        "your answer",
+        "Your approval",
+        "your review",
+        "your decision",
+        "the owner's go-ahead",
+        "the user\u{2019}s word",
+        "user approval",
+        "owner review",
+    ];
+    let others = [
+        "review",
+        "the other pull request",
+        "CI",
+        "users of the API",
+        "your other agent",
+    ];
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let all: Vec<&str> = theirs.iter().chain(&others).copied().collect();
+    let steps: Vec<Value> = all
+        .iter()
+        .enumerate()
+        .map(|(n, whom)| {
+            json!({"id": format!("w{n}"), "title": format!("Step {n}"), "state": "waiting",
+                "waiting_for": whom})
+        })
+        .collect();
+    let plan = json!({"groups": [{"id": "g", "title": "G", "goals": [
+        {"id": "o", "title": "O", "steps": steps}]}]});
+    report(&mut rig, &id, plan).await;
+    let plan = get(&mut rig).await;
+    let waits: Vec<&str> = plan["waits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|w| w["kind"] == "step")
+        .map(|w| w["step"].as_str().unwrap())
+        .collect();
+    for (n, whom) in all.iter().enumerate() {
+        let id = format!("w{n}");
+        let is_theirs = n < theirs.len();
+        assert_eq!(waits.contains(&id.as_str()), is_theirs, "{whom:?}");
+        let shown = step(&plan, &id)["waiting_for"].as_str().unwrap();
+        assert_eq!(shown == "you", is_theirs, "{whom:?} shown as {shown:?}");
+    }
+}

@@ -501,7 +501,7 @@ Session.running?   (rows with ports; left out when 0)
 - `running.list` answers within 3 seconds with what is known. A computer that has not answered is said in `notes`, with its rows as last read, and `running_changed {}` follows its answer.
 - Read every 10 seconds while a client asks. TCP only. Command lines are never sent.
 - `running.stop` looks the row up again (-32001 when it is not one now) and ends exactly it: that one process (not its parent or children), or that one container. `can_force`: it was asked to stop 5 seconds ago and is still there; `force: true` kills it.
-- No `session_name` with a `session_id`: the agent was removed.
+- No `session_name` with a `session_id`: the agent was removed. A mark of an agent that this Core never had (another Switchyard's) is not listed.
 - Errors: -32001 it already ended or is no row; -32005 the system refused the signal, or the process is another user's (the system's words); -32012 the host is not connected.
 - Core changes a container only for this method, on the owner's click.
 
@@ -645,6 +645,15 @@ yard plan show         what Switchyard holds for this agent, as JSON
 
 While `plan_reports` is on, an agent that is started or continued is told of the command: about 100 words with the full path of `yard` on its computer, the shape of the plan and when to send it, and nothing about how to work (`taught_text` is what an agent of Core's computer gets). Nothing is written into `~/.claude`, `~/.codex` or the repository.
 
+The text, with `yard` for the full path:
+
+```
+Switchyard, the app that runs you, has a screen that shows the plan of each agent. To state yours, send it as JSON on stdin to `yard plan set`: {"groups":[{"id":"","title":"","goals":[{"id":"","title":"","steps":[{"id":"","title":"","state":"todo"}]}]}]}
+state: todo, running, waiting, done, failed or skipped. A step may also have by (the subagent), waiting_for, note, pull (number), tag, release. Sending it again replaces it; `yard plan step ID STATE` changes one step. The screen is current when you call this as your plan is made and when a step changes. When a step waits for the user, set "waiting_for":"you".
+```
+
+A `waiting_for` that names the user in other words (`user`, `me`, `human`, `owner`, "your approval", "the owner's …" and the like) is shown as `you`, and the step is in `waits`.
+
 - Claude Code: `--append-system-prompt`.
 - Codex 0.163 or newer: `-c developer_instructions=…`. An older Codex, or a `config.toml` (the owner's, the system's or the repository's) that sets `developer_instructions` itself: the text ends the first message of a new agent instead, and a continued one gets nothing. A continued conversation keeps the instructions it was started with.
 - An agent of a host whose Runner is older gets nothing; its goals are derived. Core asks the Runner's version (`daemon_version`), not the link protocol.
@@ -679,7 +688,7 @@ Lane     {session_id, name?, agent?, project?, host?, removed?, pieces: [{from, 
 - `states_since` is when Core began to record; `details_since` when marks began; each absent without them. A time in `gaps` was not recorded (Core did not run).
 - `project` is the name of the repository.
 - `resolution_seconds` is what one pixel stands for (1/2000 of the span when absent). A shorter piece joins its longer neighbour, several make one `mixed`; `waited` and `failed` pieces stay, to be drawn at least one point wide. The marks of a lane that begin within one resolution are one, with `count` and the kind and text of the most important: `checks_failed`, then `question`, `merged`, `tag`, the others.
-- An answer stays near 1 MB: when it would be larger, the resolution is raised until it fits. Working time is never drawn as waiting for that: only waits closer than the resolution asked for become one (and, for a lane over its limit of pieces, waits further apart). Thousands of separate waits in one answer therefore make it larger. At most 2000 pieces and 500 marks a lane, and 200 lanes (`more_lanes` says how many are left out; the busiest are kept).
+- An answer stays near 1 MB: when it would be larger, the resolution is raised until it fits. Working time is never drawn as waiting for that: only waits closer than the resolution asked for become one, as long as one piece takes in less than a resolution of other time (and, for a lane over its limit of pieces, waits further apart). Thousands of separate waits in one answer therefore make it larger. At most 2000 pieces and 500 marks a lane, and 200 lanes (`more_lanes` says how many are left out; the busiest are kept).
 - Texts are plain, at most 120 characters. `name` of a removed agent may be absent: "Not available".
 - -32602 for a span over 31 days, or `from` after `to`.
 
@@ -732,19 +741,22 @@ LogFilter {filter_id, state, matches, matched_bytes, searched_bytes, buckets?}
 - `state` of a file: `reading`, `ready`, `failed` (`notes` says why). Of a filter: `searching`, `ready`, `too_many` (the first 1,000,000 matches are kept).
 - The events `log_changed` and `log_filter_changed` carry the whole object, at most twice a second for each, and always once at the end of a reading or a search. `logs.get` answers the same, for a client that reconnected; `filter` is absent without `filter_id`, or when another filter has replaced it. -32001 for a log that is closed.
 - Every `logs.open` gives an id of its own, also for a path that is open already, and `logs.close` ends only that one. An open log belongs to no app: after a reconnect the app goes on with its id.
-- `level`: `error`, `warning`, `info`, `debug`, `other` (the line names none). `levels` empty or absent is every level. `format.time`: `iso`, `syslog`, `common_log`, `epoch`; `format.level`: `word`, `field`.
+- `level`: `error`, `warning`, `info`, `debug`, `other` (the line names none). `levels` empty or absent is every level. `format.time`: `iso`, `syslog`, `common_log`, `epoch`, `apache`, `redis`, `day_month`, `klog`; `format.level`: `word`, `field`.
 - Lines and matches are numbered from 1. `from_line` of `logs.lines` is a line number, or with `filter_id` the number of a match; `first` is the number `lines[0]` answers, `total` how many there are. `n` is always the line number in the file.
 - `logs.lines`: at most 500 lines and 512 KB an answer.
-- `text` is plain: colour codes of terminals are taken out, other control characters shown as `\x1b`; of a JSON line it is the message, and `fields` holds the whole object. A line over 64 KB is cut: `cut` is then its whole length in bytes. `more`: the line has no time and belongs to the entry before it.
-- `buckets` has at most 600 slices.
-- `words` are found anywhere in a line, case ignored, each of them, in any order; `pattern` is a regular expression of the `regex` library, at most 1000 characters. A new filter ends the old search.
-- `logs.at` answers the first line (with `filter_id`: match) at or after `time`.
+- `text` is plain: colour codes of terminals are taken out, other control characters shown as `\x1b`; of a JSON line it is the message, and `fields` holds the whole object. A line over 64 KB is cut: `cut` is then its whole length in bytes. `more`: the line belongs to the entry before it. That is a line with neither a time nor a level of its own, and any line that begins with a blank, `at ` or `Caused by:`.
+- A level is read only where a level stands: a field of JSON or logfmt, or the word after the time and what usually stands between; a word in the message is none. A time is read only at the start of a line or from its time field. A day and month whose order is not certain, and a clock alone, are not recognised. A line with a level and no time is an entry of its own, filtered and counted at the time of the entry before it.
+- `notes` say when the log writes no year and today's date gave it, and when lines are left out of the chart.
+- `buckets` has at most 600 slices and covers the span of nearly all lines: a few with a time far from the others (by more than that span, and more than a day) are not in it, so that they do not widen every slice. `from` and `to` still count them.
+- `words` are found anywhere in a line, case ignored, each of them, in any order; `pattern` is a regular expression of the `regex` library, at most 1000 characters. A new filter ends the old search. `logs.filter` with no words, pattern, levels, `from` and `to` is no filter: it ends the running search and drops the view, and answers `ready` with 0 matches without walking the file; its `filter_id` names nothing.
+- `logs.at` answers the first line (with `filter_id`: match) in the order of the file that is at or after `time` and whose next time is too, so one odd time is not jumped to; the last time of a file needs no next one.
 - A filter looks at the first 4 MB of a line. It is filtered by the time and level of its entry, so a level keeps a stack trace with its error. `matches` counts all of them also when only the first 1,000,000 can be looked at.
 - A Runner that was started again has forgotten its logs: Core opens them again under the same id on the next call, with the filter.
-- `logs.give` writes lines `from_line` to `to_line` (both included; with `filter_id` they count matches), or without them everything the filter matches, into the agent's attachments. `type` is the paste of its path, without Return. Over 25 MB only the first 25 MB are written and `cut` is true. `matched_bytes` says beforehand how much a filter would write. The file is named after the log: `api-lines-100-250.log`, `api-filtered.log`, then `-2` and so on.
-- At most 4 logs are open; opening a fifth closes the one not looked at longest. A file that shrinks or is replaced is read anew, and `notes` says so: so is one that was emptied and filled again (logrotate's `copytruncate`), seen by its size, its first 4 KB and the last 4 KB that were read. One that is refilled between two looks with the very same bytes in both places cannot be told from a file that grew. `growing`: new lines were seen; Core looks every 2 seconds while the reader asks.
-- A `.gz` of one file is unpacked into Core's cache (at most 2 GB), and removed on close and at Core's start.
-- Errors: -32001 no such file or an unknown id; -32602 not a text file, a folder, or a pattern that does not compile or is too large (the library's message); -32005 the Runner is too old; -32012 not connected.
+- `logs.give` writes lines `from_line` to `to_line` (both included; with `filter_id` they count matches), or without them everything the filter matches, into the agent's attachments. `type` is the paste of its path, without Return. Over 25 MB only the first 25 MB are written and `cut` is true. A line over 64 KB that does not fit among others is given with its first 64 KB and ` [line cut here: it has N bytes]`, and the lines after it follow. `matched_bytes` says beforehand how much a filter would write. The file is named after the log: `api-lines-100-250.log`, `api-filtered.log`, then `-2` and so on.
+- At most 4 logs are open; opening a fifth closes the one not looked at longest. A file that shrinks or is replaced is read anew, and `notes` says so: so is one that was emptied and filled again (logrotate's `copytruncate`), seen by its size, its first 4 KB and the last 4 KB that were read. One that is refilled between two looks with the very same bytes in both places cannot be told from a file that grew. `growing`: new lines were seen; Core looks every 2 seconds while the reader asks. Of a file that was deleted what was read stays, and `notes` says it is no longer there.
+- A byte order mark is not part of the text. A UTF-16 file with one is turned into UTF-8 in the cache, and so shown and given as it was when it was opened; `bytes` counts the UTF-8.
+- A `.gz` of one file is unpacked into Core's cache (at most 2 GB), and removed on close and at Core's start. Of a damaged or cut one what could be unpacked is shown, and `notes` says so.
+- Errors: -32001 no such file or an unknown id; -32602 not a text file, a folder, or a pattern that does not compile or is too large (the library's message); -32005 the Runner is too old; -32012 not connected, or the host did not answer within 12 seconds. `logs.close` answers at once.
 
 ## Updates
 

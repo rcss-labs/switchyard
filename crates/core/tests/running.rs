@@ -402,3 +402,20 @@ async fn a_process_of_another_user_is_refused_in_the_systems_words() {
     assert_eq!(error.0, -32005, "{error:?}");
     assert!(error.1.contains("not permitted"), "{error:?}");
 }
+
+#[tokio::test]
+async fn a_mark_of_an_agent_this_core_never_had_is_not_listed() {
+    let mut rig = plain_rig().await;
+    let (id, folder) = agent(&mut rig).await;
+    rig.ok("sessions.finish", json!({"id": id})).await;
+    rig.ok("sessions.remove", json!({"ids": [id]})).await;
+    // Both are started after the removal, which ends what the agent left.
+    let elsewhere = rig.root.clone();
+    let removed = server(&rig, &elsewhere, Some(&id), &[]);
+    let strange = "0b9e6c1a-5f0e-4a43-9d55-2f1f0d0a7b11";
+    let never = server(&rig, &folder, Some(strange), &[]);
+    let list = rig.ok("running.list", json!({})).await;
+    let of_removed = row_of(&list, removed.port).unwrap_or_else(|| panic!("no row: {list}"));
+    assert_eq!(of_removed["session_id"], id.as_str());
+    assert!(row_of(&list, never.port).is_none(), "{list}");
+}
