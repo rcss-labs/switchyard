@@ -272,3 +272,36 @@ async fn lines_of_a_host_reach_an_agent_there_and_one_here() {
         .await;
     assert_eq!(answer["lines"][0]["n"], 1, "{answer}");
 }
+
+#[tokio::test]
+async fn a_silent_host_is_given_up_on_and_closing_waits_for_nobody() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    rig.add_host("box").await;
+    let host = host.unwrap();
+    let path = write(&host.home, "a.log", "one\ntwo\n");
+    let id = open(&mut rig, &path, Some("box")).await;
+    host.silent(true);
+    let ask = json!({"id": id, "from_line": 1, "count": 1});
+    let began = std::time::Instant::now();
+    let (code, message) = rig.err("logs.lines", ask).await;
+    assert_eq!(code, error_code::CONNECTOR_UNREACHABLE, "{message}");
+    assert!(
+        began.elapsed() < Duration::from_secs(20),
+        "{:?}",
+        began.elapsed()
+    );
+    let began = std::time::Instant::now();
+    rig.ok("logs.close", json!({"id": id})).await;
+    assert!(
+        began.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        began.elapsed()
+    );
+    host.silent(false);
+}

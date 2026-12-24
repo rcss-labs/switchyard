@@ -288,9 +288,7 @@ fn waits(seen: &[Observed], groups: &[PlanGroup], now: DateTime<Utc>) -> Vec<Pla
             let agent = step.session_id.as_deref().and_then(|id| by_id.get(id));
             let Some(agent) = agent else { continue };
             let since = step.since.unwrap_or(now);
-            let for_you = step.waiting_for.as_deref().is_some_and(|whom| {
-                whom.eq_ignore_ascii_case("you") || whom.eq_ignore_ascii_case("owner")
-            });
+            let for_you = step.waiting_for.as_deref() == Some("you");
             if step.source == StepSource::Stated && for_you {
                 let mut stated = wait(PlanWaitKind::Step, &agent.session, &step.title, since);
                 stated.text = step.note.clone();
@@ -604,6 +602,10 @@ impl Engine {
                 let known = !goals.insert(goal.id.clone());
                 moved |= !known;
                 for step in &mut goal.steps {
+                    // One word for the owner, which is what the apps look for.
+                    if step.waiting_for.as_deref().is_some_and(told::means_owner) {
+                        step.waiting_for = Some("you".into());
+                    }
                     let key = key(&goal.id, step);
                     let since = match marks.get(&key) {
                         Some(mark) if mark.state == step.state => mark.since,

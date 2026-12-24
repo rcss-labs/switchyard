@@ -89,7 +89,9 @@ struct Harness {
         window->show();
         controller.connectToCore(server.socketPath());
     }
-    bool waitConnected() { return QTest::qWaitFor([&] { return controller.connectionState() == "connected" && (controller.agentCount() > 0 || daemon.sessions.isEmpty()); }, 5000); }
+    // It returns as soon as it is connected. The limit is wide: eight of these processes run at once, and a first
+    // connection that takes half a second alone has then taken more than five.
+    bool waitConnected() { return QTest::qWaitFor([&] { return controller.connectionState() == "connected" && (controller.agentCount() > 0 || daemon.sessions.isEmpty()); }, 30000); }
     QQuickItem *mainView() { return window->quickWidget()->rootObject()->findChild<QQuickItem *>("mainView"); }
     void settle(int ms = 250) { QTest::qWait(ms); }
     /// The smallest window the app is made for, whatever SY_WINDOW_SIZE says.

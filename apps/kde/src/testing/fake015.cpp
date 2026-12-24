@@ -26,6 +26,9 @@ void FakeDaemon::seedInsight()
     capabilities << "branches" << "files_seen" << "toolbox" << "running" << "bundles" << "account";
     branches = fixture("branches").object();
     seenFiles = fixture("files_seen").object();
+    // The fixture shows a list that cannot be told and was set aside; the demo has one that can.
+    seenFiles.remove("never_known");
+    seenFiles.remove("notes");
     toolbox = fixture("toolbox").object();
     running = fixture("running").object();
     account = fixture("account").object();
