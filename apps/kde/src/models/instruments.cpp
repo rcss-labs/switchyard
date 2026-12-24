@@ -349,6 +349,7 @@ void RunningController::rebuild()
     }
     const QStringList skipped = names(m_data.value("not_listed"));
     m_view = {{"loaded", m_loaded}, {"error", m_error}, {"empty", m_loaded && out.isEmpty()},
+              {"notes", names(m_data.value("notes"))},
               {"notListed", skipped.isEmpty() ? QString() : "Update Switchyard on " + skipped.join(", ") + " to list what runs there."}};
     show(out);
     bump();
@@ -966,10 +967,19 @@ void BundlesController::tellAgent(const QString &agent, const QString &id)
         rebuild();
         return;
     }
-    m_rpc(QStringLiteral("bundles.told"), {{"session_id", agent}, {"id", id}}, [this, agent, terminal](const RpcResult &r) {
+    // Nothing goes into a line the owner has not sent.
+    const TerminalUse use = m_terminals->use(agent);
+    if (use.inputAt.isValid() && !use.lastWasReturn) {
+        m_problems.insert(agent, QuestionsController::lineStandsText());
+        rebuild();
+        return;
+    }
+    const quint64 seen = use.inputs;
+    m_rpc(QStringLiteral("bundles.told"), {{"session_id", agent}, {"id", id}}, [this, agent, terminal, seen](const RpcResult &r) {
         if (!r.ok) m_problems.insert(agent, shownText(r.errorMessage));
         else if (m_terminals->typable(agent) != terminal) m_problems.insert(agent, QStringLiteral("The terminal changed: nothing was pasted."));
         else if (m_asking(agent)) m_problems.insert(agent, QStringLiteral("The agent was not told: answer its question first."));
+        else if (m_terminals->use(agent).inputs != seen) m_problems.insert(agent, QuestionsController::lineStandsText());
         else {
             // Only pastes: nothing here presses a key.
             for (const auto &step : r.result.toObject().value("type").toArray()) {

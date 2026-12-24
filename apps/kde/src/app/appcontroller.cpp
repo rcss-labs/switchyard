@@ -725,6 +725,9 @@ void AppController::onEvent(const Event &event)
     case Event::Type::BranchesChanged:
         m_branches.reload();
         break;
+    case Event::Type::RunningChanged:
+        m_running.reload(); // nothing while the card is not looked at
+        break;
     case Event::Type::ToolboxChanged:
         m_toolbox.toolboxChanged(event.data.value("session_id").toString());
         break;

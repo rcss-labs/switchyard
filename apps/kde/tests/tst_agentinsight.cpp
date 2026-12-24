@@ -473,6 +473,47 @@ private slots:
         QTRY_VERIFY(c->view().value("empty").toBool());
     }
 
+    void tellingOfABundleLeavesAHalfTypedLineAlone()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        BundlesController *c = env.controller.bundles();
+        StubTerminals terminals;
+        c->setTerminals(&terminals);
+        c->showFor("s3", true);
+        QTRY_COMPARE(ids(c).size(), 4);
+        const QString refused = "There is a line in its terminal. Nothing was sent.";
+        terminals.used.inputAt = QDateTime::currentDateTimeUtc();
+        c->tell("b1");
+        QCOMPARE(text(c->view(), "problem"), refused);
+        QTest::qWait(100);
+        QCOMPARE(env.server.countOf("bundles.told"), 0);
+        terminals.used = {};
+        c->tell("b1");
+        terminals.used.inputs = 1; // the owner types while Core writes
+        QTRY_COMPARE(env.server.countOf("bundles.told"), 1);
+        QTRY_COMPARE(text(c->view(), "problem"), refused);
+        QVERIFY(terminals.typed.isEmpty());
+    }
+
+    void aHostThatAnsweredLaterIsReadWhileTheCardIsShown()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        env.daemon.running.insert("notes", QJsonArray{"build-box has not answered."});
+        RunningController *c = env.controller.running();
+        c->setShown(true);
+        QTRY_COMPARE(c->view().value("notes").toStringList(), QStringList{"build-box has not answered."});
+        env.daemon.running.remove("notes");
+        env.server.pushEvent({{"type", "running_changed"}, {"data", QJsonObject()}});
+        QTRY_VERIFY(c->view().value("notes").toStringList().isEmpty());
+        QCOMPARE(env.server.countOf("running.list"), 2);
+        c->setShown(false);
+        env.server.pushEvent({{"type", "running_changed"}, {"data", QJsonObject()}});
+        QTest::qWait(200);
+        QCOMPARE(env.server.countOf("running.list"), 2);
+    }
+
     void anArchiveDroppedOnAnAgentIsUnpackedAndNotAttached()
     {
         CoreEnv env([](FakeDaemon &d) { d.seedCare(); d.seedInsight(); });

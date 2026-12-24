@@ -552,6 +552,8 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
         e.data = data;
     } else if (type == QLatin1String("branches_changed")) {
         e.type = Type::BranchesChanged;
+    } else if (type == QLatin1String("running_changed")) {
+        e.type = Type::RunningChanged;
     } else if (type == QLatin1String("toolbox_changed")) {
         e.type = Type::ToolboxChanged;
         e.data = data;

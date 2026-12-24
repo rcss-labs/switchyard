@@ -69,6 +69,10 @@ Panel {
             }
         }
     }
+    Repeater {
+        model: card.view.notes || []
+        PlainLine { required property string modelData; Layout.fillWidth: true; font: Kirigami.Theme.smallFont; text: modelData }
+    }
     PlainLine { Layout.fillWidth: true; font: Kirigami.Theme.smallFont; text: card.view.notListed || "" }
     PlainLine { Layout.fillWidth: true; opacity: 0.7; font: Kirigami.Theme.smallFont; text: app.hostNames.length > 1 ? "Containers on hosts are not listed." : "" /* "local" is always first */ }
 }
