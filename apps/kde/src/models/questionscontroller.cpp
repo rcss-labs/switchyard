@@ -482,6 +482,7 @@ void QuestionsController::typeNext(std::shared_ptr<Typing> typing)
         if (!m_terminals || typing->terminal == 0 || !m_session(typing->id) || m_terminals->typable(typing->id) != typing->terminal)
             return typed(typing, elsewhere);
         const TerminalStep step = typing->steps.at(typing->next);
+        if (typing->held && typing->held()) return typed(typing, what + " was not sent.");
         // Enter in a dialog that opened meanwhile would accept it.
         const bool dialog = hasDialog(m_session(typing->id));
         switch (step.type) {
@@ -554,13 +555,15 @@ quint64 QuestionsController::reserve(const QString &id)
     return terminal;
 }
 
-void QuestionsController::typeSteps(const QString &id, quint64 terminal, const QList<TerminalStep> &steps, std::function<void(const QString &)> done)
+void QuestionsController::typeSteps(const QString &id, quint64 terminal, const QList<TerminalStep> &steps, std::function<void(const QString &)> done,
+                                    std::function<bool()> held)
 {
     auto typing = std::make_shared<Typing>();
     typing->id = id;
     typing->terminal = terminal;
     typing->steps = steps;
     typing->done = std::move(done);
+    typing->held = std::move(held);
     typeNext(typing);
 }
 

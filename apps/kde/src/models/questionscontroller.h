@@ -3,6 +3,7 @@
 #pragma once
 
 #include <QHash>
+#include <QDateTime>
 #include <QObject>
 #include <QSet>
 #include <QTimer>
@@ -20,6 +21,14 @@ namespace sy {
 inline bool hasDialog(const std::optional<Session> &s) { return s && s->question && s->question->kind != QLatin1String("message"); }
 
 /// The terminals of the agents here, as far as answering needs them.
+/// What happened in a terminal of this app: what stands in its prompt line cannot be read, only followed.
+struct TerminalUse {
+    QDateTime started;          ///< the program in it
+    QDateTime inputAt;          ///< the last input of a line: the owner's, or text the app put there for them
+    bool lastWasReturn = false; ///< that input was a Return: the line is empty
+    quint64 inputs = 0;         ///< counts what the owner did
+};
+
 class AnswerTerminals {
 public:
     virtual ~AnswerTerminals() = default;
@@ -30,6 +39,7 @@ public:
     virtual QStringList screen(const QString &agent) const = 0;
     /// Gives the terminal the keyboard and scrolls it to where `needle` begins; to the bottom when it is empty or not there.
     virtual void showAsked(const QString &agent, const QString &needle) = 0;
+    virtual TerminalUse use(const QString &) const { return {}; }
 };
 
 class QuestionsController : public QObject {
@@ -134,7 +144,11 @@ public:
     /// The terminal that would be typed into now; 0 when there is none or something is already on its way.
     quint64 reserve(const QString &id);
     /// Types Core's steps (none: nothing to type) and frees the agent; `done` gets a sentence when it was not typed.
-    void typeSteps(const QString &id, quint64 terminal, const QList<TerminalStep> &steps, std::function<void(const QString &)> done);
+    /// `held` is asked before each step, also after the wait before Return; true: type no more.
+    void typeSteps(const QString &id, quint64 terminal, const QList<TerminalStep> &steps, std::function<void(const QString &)> done,
+                   std::function<bool()> held = {});
+    TerminalUse terminalUse(const QString &id) const { return m_terminals ? m_terminals->use(id) : TerminalUse{}; }
+    quint64 terminalOf(const QString &id) const { return m_terminals ? m_terminals->typable(id) : 0; }
     /// Enter, `y` or a digit was pressed in this agent's terminal: Core cannot see that a permission or a plan was
     /// answered there.
     Q_INVOKABLE void ownerAnsweredInTerminal(const QString &id);
@@ -156,6 +170,7 @@ private:
     using Place = QPair<QString, QString>;
     struct Phase { QString name, sentence; };
     struct Typing {
+        std::function<bool()> held = {};
         QString id, key, questionId;
         QList<TerminalStep> steps;
         QJsonObject answer;
