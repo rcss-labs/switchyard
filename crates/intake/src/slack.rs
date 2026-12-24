@@ -23,6 +23,8 @@ use switchyard_proto::model::{
 const SERVICE: &str = "slack";
 pub const DEFAULT_API_BASE: &str = "https://slack.com/api";
 const MAX_PAGES: usize = 5;
+/// Pages of the first look, which is to know every message that is marked already.
+const FIRST_PAGES: usize = 200;
 /// Messages read before a marked one that is not inside a thread.
 const BEFORE: &str = "15";
 /// The most messages of a thread that are kept.
@@ -86,6 +88,31 @@ pub fn message_detail(
         fetched_at: Some(Utc::now()),
         ..Default::default()
     }
+}
+
+/// A message with the owner's trigger emoji, as Slack lists it.
+pub struct MarkedMessage {
+    channel: String,
+    ts: String,
+    message: Value,
+}
+
+impl MarkedMessage {
+    pub fn external_id(&self) -> String {
+        format!("{}:{}", self.channel, self.ts)
+    }
+
+    pub fn item_id(&self) -> String {
+        format!("slack:{}", self.external_id())
+    }
+}
+
+pub struct Marked {
+    /// Whose marks these are, and with which emoji.
+    pub of: String,
+    pub messages: Vec<MarkedMessage>,
+    /// Slack's list was read to its end.
+    pub whole: bool,
 }
 
 pub struct SlackSource {
@@ -338,7 +365,79 @@ impl SlackSource {
         })
     }
 
-    async fn marked_item(&self, channel: &str, message: &Value, ts: &str) -> SourceItem {
+    /// The messages that have the owner's trigger emoji now. The list is read to its end unless
+    /// `known`, the `of` of an earlier look, is still the same.
+    pub async fn marked(&self, known: Option<&str>) -> Result<Marked, IntakeError> {
+        *self.unnamed.lock().unwrap() = Unnamed::default();
+        let auth = self.call_get("auth.test", &[]).await?;
+        let user_id = auth["user_id"]
+            .as_str()
+            .ok_or_else(|| IntakeError::BadResponse {
+                service: SERVICE,
+                message: "auth.test returned no user_id".into(),
+            })?;
+        let team = auth["team_id"].as_str().unwrap_or("");
+        let mut marked = Marked {
+            of: format!("{team}:{user_id}:{}", self.trigger_emoji),
+            messages: Vec::new(),
+            whole: false,
+        };
+        let pages = match known == Some(marked.of.as_str()) {
+            true => MAX_PAGES,
+            false => FIRST_PAGES,
+        };
+        let mut seen = HashSet::new();
+        let mut cursor = String::new();
+        for _ in 0..pages {
+            // Not `count`: that is for page numbers, and a cursor may be refused with it.
+            let mut query = vec![("limit", "100"), ("full", "true")];
+            if !cursor.is_empty() {
+                query.push(("cursor", cursor.as_str()));
+            }
+            let result = self.call_get("reactions.list", &query).await?;
+            for entry in result["items"].as_array().into_iter().flatten() {
+                if entry["type"].as_str() != Some("message") {
+                    continue;
+                }
+                let message = &entry["message"];
+                let has_trigger = message["reactions"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|r| {
+                        r["name"].as_str() == Some(self.trigger_emoji.as_str())
+                            && r["users"].as_array().is_some_and(|users| {
+                                users.iter().any(|u| u.as_str() == Some(user_id))
+                            })
+                    });
+                let (Some(channel), Some(ts)) = (entry["channel"].as_str(), message["ts"].as_str())
+                else {
+                    continue;
+                };
+                if has_trigger && seen.insert(format!("{channel}:{ts}")) {
+                    marked.messages.push(MarkedMessage {
+                        channel: channel.to_string(),
+                        ts: ts.to_string(),
+                        message: message.clone(),
+                    });
+                }
+            }
+            cursor = next_cursor(&result);
+            if cursor.is_empty() {
+                marked.whole = true;
+                break;
+            }
+        }
+        Ok(marked)
+    }
+
+    /// The inbox item of a marked message, with its link and the names in it.
+    pub async fn item(&self, marked: &MarkedMessage) -> SourceItem {
+        let MarkedMessage {
+            channel,
+            ts,
+            message,
+        } = marked;
         let url = match message["permalink"].as_str() {
             Some(url) => url.to_string(),
             None => self
@@ -372,50 +471,9 @@ impl Source for SlackSource {
     }
 
     async fn poll(&self) -> Result<Vec<SourceItem>, IntakeError> {
-        *self.unnamed.lock().unwrap() = Unnamed::default();
-        let auth = self.call_get("auth.test", &[]).await?;
-        let user_id = auth["user_id"]
-            .as_str()
-            .ok_or_else(|| IntakeError::BadResponse {
-                service: SERVICE,
-                message: "auth.test returned no user_id".into(),
-            })?;
         let mut items = Vec::new();
-        let mut seen = HashSet::new();
-        let mut cursor = String::new();
-        for _ in 0..MAX_PAGES {
-            let mut query = vec![("count", "100"), ("full", "true")];
-            if !cursor.is_empty() {
-                query.push(("cursor", cursor.as_str()));
-            }
-            let result = self.call_get("reactions.list", &query).await?;
-            for entry in result["items"].as_array().into_iter().flatten() {
-                if entry["type"].as_str() != Some("message") {
-                    continue;
-                }
-                let message = &entry["message"];
-                let has_trigger = message["reactions"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .any(|r| {
-                        r["name"].as_str() == Some(self.trigger_emoji.as_str())
-                            && r["users"].as_array().is_some_and(|users| {
-                                users.iter().any(|u| u.as_str() == Some(user_id))
-                            })
-                    });
-                let (Some(channel), Some(ts)) = (entry["channel"].as_str(), message["ts"].as_str())
-                else {
-                    continue;
-                };
-                if has_trigger && seen.insert(format!("{channel}:{ts}")) {
-                    items.push(self.marked_item(channel, message, ts).await);
-                }
-            }
-            cursor = next_cursor(&result);
-            if cursor.is_empty() {
-                break;
-            }
+        for message in &self.marked(None).await?.messages {
+            items.push(self.item(message).await);
         }
         Ok(items)
     }
@@ -702,6 +760,54 @@ mod tests {
                 Some("Bearer xoxp-secret")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn marked_messages_on_later_pages_are_items_too() {
+        let (slack, _) = source(|request| {
+            (method(request) == "reactions.list").then(|| {
+                let cursor = param(request, "cursor");
+                // Slack's cursors go with `limit`; `count` belongs to its older page numbers.
+                let by_cursor =
+                    !param(request, "limit").is_empty() && param(request, "count").is_empty();
+                match cursor.as_str() {
+                    "" => json!({"ok": true,
+                        "items": [reacted("C1", message("1.1", "U2", "first"), "robot_face", "U1")],
+                        "response_metadata": {"next_cursor": "bmV4dA=="}}),
+                    "bmV4dA%3D%3D" if by_cursor => json!({"ok": true,
+                        "items": [reacted("C1", message("1.2", "U2", "second"), "robot_face", "U1")],
+                        "response_metadata": {"next_cursor": ""}}),
+                    _ => json!({"ok": false, "error": "invalid_cursor"}),
+                }
+            })
+        });
+        let items = slack.poll().await.unwrap();
+        let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(titles, ["first", "second"]);
+    }
+
+    #[tokio::test]
+    async fn the_first_look_reads_the_whole_list_and_later_ones_five_pages() {
+        let (slack, fake) = source(|request| {
+            (method(request) == "reactions.list").then(|| {
+                let page: u32 = param(request, "cursor").parse().unwrap_or(1);
+                let text = message(&format!("{page}.1"), "U2", "m");
+                let next = if page < 8 {
+                    (page + 1).to_string()
+                } else {
+                    String::new()
+                };
+                json!({"ok": true, "items": [reacted("C1", text, "robot_face", "U1")],
+                       "response_metadata": {"next_cursor": next}})
+            })
+        });
+        let first = slack.marked(None).await.unwrap();
+        assert_eq!((first.messages.len(), first.whole), (8, true));
+        let later = slack.marked(Some(&first.of)).await.unwrap();
+        assert_eq!((later.messages.len(), later.whole), (5, false));
+        let asked = fake.requests();
+        let asked = asked.iter().filter(|r| method(r) == "reactions.list");
+        assert_eq!(asked.count(), 13);
     }
 
     #[tokio::test]

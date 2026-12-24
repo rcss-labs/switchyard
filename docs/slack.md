@@ -6,7 +6,9 @@ Checked against docs.slack.dev (Dec 2026).
 
 Only the messages the owner marked with the trigger emoji (setting `slack_trigger_emoji`). Mentions and saved items are not fetched.
 
-`reactions.list` (user token, scope `reactions:read`, cursor paging, `full=true`) lists the owner's reactions. Intake keeps `message` items whose `reactions` hold the trigger emoji with the owner among `users`. The permalink is taken from the message, or asked with `chat.getPermalink`.
+`reactions.list` (user token, scope `reactions:read`, cursor paging with `limit` and not `count`, `full=true`) lists the owner's reactions. Intake keeps `message` items whose `reactions` hold the trigger emoji with the owner among `users`. The permalink is taken from the message, or asked with `chat.getPermalink`.
+
+Slack does not say when a reaction was added, only when the message was sent. So Core keeps the marked messages of the last poll in `slack-marks.json` in its data folder, and only what is not among them is new. The first poll, and the first one with another account or trigger emoji, brings in nothing. That first poll reads the whole list, later ones at most 5 pages (500 reactions of any kind); when there are more, no message is forgotten, so that an old one is not taken for new. Then a message that is marked again does not come back.
 
 ## The conversation around a marked message
 
