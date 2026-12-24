@@ -632,7 +632,8 @@ impl AppState {
             // The controller reads the plan again while it is on screen.
             Event::PlanChanged {} => None,
             // The instruments of an agent, which this branch does not show yet.
-            Event::BranchesChanged {}
+            Event::RunningChanged {}
+            | Event::BranchesChanged {}
             | Event::ToolboxChanged { .. }
             | Event::BundleChanged { .. } => None,
             // The controller lists the tunnels again.

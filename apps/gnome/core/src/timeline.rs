@@ -5,7 +5,7 @@ use crate::plan::{each, plain, replace_unknown};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use serde::Deserialize;
 use serde_json::Value;
-use switchyard_proto::timeline::{Lane, LaneMarkKind, Piece, PieceKind, Timeline};
+use switchyard_proto::timeline::{Lane, LaneMark, LaneMarkKind, Piece, PieceKind, Timeline};
 use switchyard_proto::{AgentKind, WaitingReason};
 
 pub fn supported(capabilities: &[String]) -> bool {
@@ -32,6 +32,12 @@ pub fn read(mut value: Value) -> Result<Timeline, String> {
         }
         if let Some(marks) = lane.get_mut("marks").and_then(Value::as_array_mut) {
             marks.retain(|m| LaneMarkKind::deserialize(&m["kind"]).is_ok());
+        }
+    }
+    // Only its name and its length are shown; the whole answer is not lost for its reason.
+    if let Some(reason) = value.pointer_mut("/waited/longest/reason") {
+        if WaitingReason::deserialize(&*reason).is_err() {
+            *reason = "question".into();
         }
     }
     serde_json::from_value(value).map_err(|e| format!("The timeline could not be read: {e}"))
@@ -109,6 +115,7 @@ pub fn kind_word(kind: PieceKind) -> &'static str {
     match kind {
         PieceKind::Worked => "Worked",
         PieceKind::Waited => "Waited for you",
+        PieceKind::YourTurn => "Finished, your turn",
         PieceKind::Review => "In review",
         PieceKind::Limit => "Stopped by a limit",
         PieceKind::Failed => "Failed",
@@ -154,6 +161,36 @@ pub fn piece_words(piece: &Piece, zone: FixedOffset) -> String {
         parts.push(format!("step: {}", plain(step, 120)));
     }
     parts.join(" \u{b7} ")
+}
+
+/// A mark in words; one that stands for several says how many.
+pub fn mark_words(mark: &LaneMark) -> String {
+    let what = match mark.kind {
+        LaneMarkKind::Subagent => "Subagent",
+        LaneMarkKind::Question => "Question",
+        LaneMarkKind::PullOpened => "Pull request opened",
+        LaneMarkKind::ChecksFailed => "Checks failed",
+        LaneMarkKind::Merged => "Merged",
+        LaneMarkKind::Tag => "Tag",
+        LaneMarkKind::Circles => "Going in circles",
+        LaneMarkKind::Step => "Step finished",
+    };
+    let count = match mark.count.filter(|n| *n > 1) {
+        Some(n) => format!(" ({n})"),
+        None => String::new(),
+    };
+    match mark.text.as_deref().filter(|t| !t.is_empty()) {
+        Some(text) => format!("{what}{count}: {}", plain(text, 120)),
+        None => format!("{what}{count}"),
+    }
+}
+
+/// The waits of all agents added up, when that is more than the time in which any waited. It is said
+/// only beside the sentence, in its tooltip.
+pub fn added_words(timeline: &Timeline) -> Option<String> {
+    let added = timeline.waited.added_seconds;
+    (added > timeline.waited.seconds)
+        .then(|| format!("Added up over the agents: {}.", duration(added)))
 }
 
 pub fn lane_name(lane: &Lane) -> String {

@@ -15,7 +15,7 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use switchyard_proto::logs::{LogFilterState, LogLevel, LogState, LogsFilter};
-use switchyard_proto::{method, Step, TerminalStatus};
+use switchyard_proto::{method, Step};
 
 /// The milliseconds between two looks at a log on screen.
 const POLL: u64 = 2000;
@@ -1183,25 +1183,19 @@ impl LogReader {
     }
 
     fn choose_agent(&self, over: &gtk::Button) {
-        let state = self.ctx.controller.snapshot();
         let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let popover = gtk::Popover::new();
-        let mut agents: Vec<_> = state
-            .agents
-            .values()
-            .filter(|s| s.terminal == TerminalStatus::Live)
-            .collect();
-        agents.sort_by_key(|s| app_core::viewmodel::agent_title(s, &state));
-        for session in &agents {
-            let label = gtk::Label::new(Some(&app_core::viewmodel::agent_title(session, &state)));
+        let agents = in_line::agents(&self.answering);
+        for (session, title) in &agents {
+            let label = gtk::Label::new(Some(title));
             label.set_xalign(0.0);
             label.set_ellipsize(pango::EllipsizeMode::End);
             label.set_max_width_chars(36);
             let pick = gtk::Button::new();
-            pick.set_widget_name(&format!("sy-log-to:{}", session.id));
+            pick.set_widget_name(&format!("sy-log-to:{session}"));
             pick.set_child(Some(&label));
             pick.add_css_class("flat");
-            let (me, id, popover) = (self.me.clone(), session.id.clone(), popover.downgrade());
+            let (me, id, popover) = (self.me.clone(), session.clone(), popover.downgrade());
             pick.connect_clicked(move |_| {
                 if let Some(popover) = popover.upgrade() {
                     popover.popdown();
@@ -1213,7 +1207,7 @@ impl LogReader {
             list.append(&pick);
         }
         if agents.is_empty() {
-            list.append(&dim_label("No agent is running."));
+            list.append(&dim_label("No agent's terminal is open here."));
         }
         let scroll = scrolled(&list);
         scroll.set_propagate_natural_height(true);

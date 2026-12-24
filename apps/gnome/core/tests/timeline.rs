@@ -3,6 +3,7 @@
 use app_core::timeline::{self, Span};
 use chrono::{DateTime, FixedOffset, Utc};
 use serde_json::{json, Value};
+use switchyard_proto::timeline::PieceKind;
 
 const FIXTURE: &str = include_str!("../../../../crates/core/tests/fixtures/timeline.json");
 
@@ -150,4 +151,40 @@ fn where_the_record_begins_is_said() {
         timeline::since_words(&all, zone()),
         Some("Recorded since 23 December.".into())
     );
+}
+
+#[test]
+fn a_finished_turn_is_not_a_wait_for_an_answer() {
+    let t = timeline::read(fixture()).unwrap();
+    let pieces = &t.lanes[0].pieces;
+    let turn = &pieces[pieces.len() - 1];
+    assert_eq!(turn.kind, PieceKind::YourTurn);
+    assert!(timeline::piece_words(turn, zone()).starts_with("Finished, your turn \u{b7} "));
+    assert_eq!(t.lanes[0].your_turn_seconds, 2400);
+}
+
+#[test]
+fn several_marks_in_one_say_how_many() {
+    let t = timeline::read(fixture()).unwrap();
+    assert_eq!(
+        timeline::mark_words(&t.lanes[0].marks[0]),
+        "Subagent (3): Find the callers"
+    );
+    assert_eq!(
+        timeline::mark_words(&t.lanes[0].marks[2]),
+        "Going in circles: The same test failed 4 times"
+    );
+}
+
+#[test]
+fn the_added_time_of_all_agents_is_said_beside_the_sentence_only() {
+    let mut value = fixture();
+    value["waited"]["added_seconds"] = 7200.into();
+    value["waited"]["longest"]["reason"] = "something_later".into();
+    let t = timeline::read(value).unwrap();
+    assert_eq!(
+        timeline::added_words(&t),
+        Some("Added up over the agents: 2 h.".into())
+    );
+    assert!(timeline::sentence(&t, zone()).starts_with("Agents waited for you 48 min "));
 }

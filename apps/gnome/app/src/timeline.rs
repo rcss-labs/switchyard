@@ -4,6 +4,7 @@
 
 use crate::ctx::{Ctx, UiCommand};
 use crate::graph::orange;
+use crate::theme::TEAL;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::timeline::{self, Span, SPANS};
@@ -35,6 +36,7 @@ struct LaneRow {
     name: gtk::Label,
     place: gtk::Label,
     waited: gtk::Label,
+    turn: gtk::Label,
     worked: gtk::Label,
     canvas: gtk::DrawingArea,
     lane: Rc<RefCell<Lane>>,
@@ -139,6 +141,7 @@ impl TimelineView {
         page.append(&sentence);
         let since = words(&["dim-label", "caption"]);
         page.append(&since);
+        page.append(&key());
 
         let strip = gtk::DrawingArea::new();
         strip.set_content_height(44);
@@ -312,6 +315,8 @@ impl TimelineView {
             return;
         };
         self.sentence.set_text(&timeline::sentence(&data, zone()));
+        self.sentence
+            .set_tooltip_text(timeline::added_words(&data).as_deref());
         let since = timeline::since_words(&data, zone());
         self.since.set_visible(since.is_some());
         self.since.set_text(&since.unwrap_or_default());
@@ -375,8 +380,12 @@ impl TimelineView {
         let sums = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let waited = cut_label(&[]);
         waited.set_widget_name("sy-timeline-waited");
+        // "waited for you" first and strong, then "your turn", smaller.
+        let turn = cut_label(&["caption"]);
+        turn.set_widget_name("sy-timeline-turn");
         let worked = cut_label(&["dim-label", "caption"]);
         sums.append(&waited);
+        sums.append(&turn);
         sums.append(&worked);
         let root = row_of(names.upcast_ref(), canvas.upcast_ref(), sums.upcast_ref());
         let row = Rc::new(LaneRow {
@@ -384,6 +393,7 @@ impl TimelineView {
             name,
             place,
             waited,
+            turn,
             worked,
             canvas,
             lane: Rc::new(RefCell::new(lane.clone())),
@@ -415,8 +425,13 @@ impl TimelineView {
         }
         row.place.set_text(&place.join(" \u{b7} "));
         row.root.set_opacity(if lane.removed { 0.6 } else { 1.0 });
+        row.turn.set_visible(lane.your_turn_seconds > 0);
+        row.turn.set_text(&format!(
+            "your turn {}",
+            timeline::duration(lane.your_turn_seconds)
+        ));
         row.waited.set_text(&format!(
-            "waited {}",
+            "waited for you {}",
             timeline::duration(lane.waited_seconds)
         ));
         if lane.waited_seconds > 0 {
@@ -478,14 +493,8 @@ impl TimelineView {
                     .map(|i| timeline::piece_words(&lane.pieces[i], zone()))
                     .into_iter()
                     .collect();
-                said.extend(lane.marks.iter().filter(|m| near(m.at)).map(|m| {
-                    let text = m.text.as_deref().unwrap_or_default();
-                    format!(
-                        "{}: {}",
-                        mark_word(m.kind),
-                        app_core::plan::plain(text, 120)
-                    )
-                }));
+                let marked = lane.marks.iter().filter(|m| near(m.at));
+                said.extend(marked.map(timeline::mark_words));
                 tip.set_text(Some(&said.join("\n")));
                 !said.is_empty()
             });
@@ -623,22 +632,58 @@ impl TimelineView {
     }
 }
 
-pub fn mark_word(kind: LaneMarkKind) -> &'static str {
-    match kind {
-        LaneMarkKind::Subagent => "Subagent",
-        LaneMarkKind::Question => "Question",
-        LaneMarkKind::PullOpened => "Pull request opened",
-        LaneMarkKind::ChecksFailed => "Checks failed",
-        LaneMarkKind::Merged => "Merged",
-        LaneMarkKind::Tag => "Tag",
-        LaneMarkKind::Circles => "Going in circles",
-        LaneMarkKind::Step => "Step finished",
-    }
-}
-
 fn ink(area: &gtk::DrawingArea, alpha: f64, cr: &cairo::Context) {
     let c = area.color();
     cr.set_source_rgba(c.red().into(), c.green().into(), c.blue().into(), alpha);
+}
+
+/// The teal of "finished, your turn", as everywhere.
+fn turn_colour(cr: &cairo::Context) {
+    let teal = gdk::RGBA::parse(TEAL).unwrap_or(gdk::RGBA::BLACK);
+    cr.set_source_rgb(teal.red().into(), teal.green().into(), teal.blue().into());
+}
+
+/// What each colour of a lane stands for.
+fn key() -> gtk::Box {
+    let key = wrap_box(12, 4);
+    for kind in [
+        PieceKind::Waited,
+        PieceKind::YourTurn,
+        PieceKind::Worked,
+        PieceKind::Review,
+        PieceKind::Limit,
+        PieceKind::Failed,
+    ] {
+        let item = gtk::Box::new(gtk::Orientation::Horizontal, 5);
+        let swatch = gtk::DrawingArea::new();
+        swatch.set_content_width(12);
+        swatch.set_content_height(if kind == PieceKind::Waited { 14 } else { 9 });
+        swatch.set_valign(gtk::Align::Center);
+        swatch.set_draw_func(move |area, cr, width, height| {
+            piece_colour(area, cr, kind);
+            cr.rectangle(0.0, 0.0, width.into(), height.into());
+            let _ = cr.fill();
+        });
+        item.append(&swatch);
+        let word = dim_label(timeline::kind_word(kind));
+        word.add_css_class("caption");
+        item.append(&word);
+        key.append(&item);
+    }
+    key
+}
+
+fn piece_colour(area: &gtk::DrawingArea, cr: &cairo::Context, kind: PieceKind) {
+    match kind {
+        PieceKind::Waited => waiting_colour(cr),
+        PieceKind::YourTurn => turn_colour(cr),
+        PieceKind::Worked => cr.set_source_rgba(0.33, 0.49, 0.72, 0.65),
+        PieceKind::Review => cr.set_source_rgba(0.15, 0.55, 0.30, 0.60),
+        PieceKind::Limit => cr.set_source_rgba(0.80, 0.66, 0.10, 0.75),
+        PieceKind::Failed => cr.set_source_rgba(0.80, 0.12, 0.16, 0.90),
+        PieceKind::Ended => ink(area, 0.35, cr),
+        PieceKind::Mixed => ink(area, 0.30, cr),
+    }
 }
 
 fn waiting_colour(cr: &cairo::Context) {
@@ -696,15 +741,7 @@ fn draw_lane(
             PieceKind::Ended => (body / 2.0 - 1.0, 2.0),
             _ => (5.0, body - 10.0),
         };
-        match piece.kind {
-            PieceKind::Waited => waiting_colour(cr),
-            PieceKind::Worked => cr.set_source_rgba(0.33, 0.49, 0.72, 0.65),
-            PieceKind::Review => cr.set_source_rgba(0.13, 0.62, 0.60, 0.55),
-            PieceKind::Limit => cr.set_source_rgba(0.80, 0.66, 0.10, 0.75),
-            PieceKind::Failed => cr.set_source_rgba(0.80, 0.12, 0.16, 0.90),
-            PieceKind::Ended => ink(area, 0.35, cr),
-            PieceKind::Mixed => ink(area, 0.30, cr),
-        }
+        piece_colour(area, cr, piece.kind);
         cr.rectangle(left, top, wide, high);
         let _ = cr.fill();
         if piece.kind == PieceKind::Waited && wide >= 46.0 {

@@ -40,10 +40,6 @@ fn a_row_says_where_it_leads_and_how_it_is() {
         "lost \u{b7} ssh: connect to host gpu-box port 22: Operation timed out"
     );
     assert_eq!(
-        tunnels::also_words(db),
-        Some("Your SSH configuration also forwards 5432 for this host.".into())
-    );
-    assert_eq!(
         tunnels::name(&t.open[1]),
         "127.0.0.1:3000 through build-box"
     );

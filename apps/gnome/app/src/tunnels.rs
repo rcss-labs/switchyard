@@ -22,7 +22,6 @@ struct TunnelRow {
     name: gtk::Label,
     route: gtk::Label,
     state: gtk::Label,
-    also: gtk::Label,
     /// The buttons that depend on whether it has an address and speaks HTTP.
     open: gtk::Button,
     copy: gtk::Button,
@@ -181,7 +180,6 @@ impl TunnelsCard {
         let route = line(&["sy-mono", "caption"]);
         let state = line(&["dim-label"]);
         state.set_widget_name("sy-tunnel-state");
-        let also = line(&["dim-label", "caption"]);
         let actions = wrap_box(6, 4);
         let open = small("Open", "sy-tunnel-open");
         let copy = small("Copy address", "sy-tunnel-copy");
@@ -239,14 +237,12 @@ impl TunnelsCard {
         root.append(&name);
         root.append(&route);
         root.append(&state);
-        root.append(&also);
         root.append(&actions);
         Rc::new(TunnelRow {
             root,
             name,
             route,
             state,
-            also,
             open,
             copy,
             tell,
@@ -258,21 +254,18 @@ impl TunnelsCard {
     fn agents(&self, tunnel: &Tunnel) -> gtk::Popover {
         let popover = gtk::Popover::new();
         let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
-        let state = self.ctx.controller.snapshot();
         let words = tunnels::telling(tunnel).unwrap_or_default();
-        let mut agents: Vec<_> = state.agents.values().filter(|s| !s.id.is_empty()).collect();
-        agents.retain(|s| s.terminal == switchyard_proto::TerminalStatus::Live);
-        agents.sort_by_key(|s| app_core::viewmodel::agent_title(s, &state));
-        for session in &agents {
-            let label = gtk::Label::new(Some(&app_core::viewmodel::agent_title(session, &state)));
+        let agents = in_line::agents(&self.answering);
+        for (session, title) in &agents {
+            let label = gtk::Label::new(Some(title));
             label.set_xalign(0.0);
             label.set_ellipsize(pango::EllipsizeMode::End);
             label.set_max_width_chars(36);
             let pick = gtk::Button::new();
-            pick.set_widget_name(&format!("sy-tunnel-to:{}", session.id));
+            pick.set_widget_name(&format!("sy-tunnel-to:{session}"));
             pick.set_child(Some(&label));
             pick.add_css_class("flat");
-            let (me, id, words) = (self.me.clone(), session.id.clone(), words.clone());
+            let (me, id, words) = (self.me.clone(), session.clone(), words.clone());
             let popover = popover.downgrade();
             pick.connect_clicked(move |_| {
                 if let Some(popover) = popover.upgrade() {
@@ -285,7 +278,7 @@ impl TunnelsCard {
             list.append(&pick);
         }
         if agents.is_empty() {
-            list.append(&dim_label("No agent is running."));
+            list.append(&dim_label("No agent's terminal is open here."));
         }
         popover.set_child(Some(&list));
         popover
@@ -407,9 +400,6 @@ fn update_row(row: &TunnelRow, read: &Read, tunnel: &Tunnel, earlier: bool) {
     } else {
         row.state.remove_css_class("error");
     }
-    let also = tunnels::also_words(tunnel);
-    row.also.set_visible(also.is_some());
-    row.also.set_text(&also.unwrap_or_default());
     row.open
         .set_visible(!earlier && tunnels::web_url(tunnel).is_some());
     let reachable = !earlier && tunnels::address(tunnel).is_some();

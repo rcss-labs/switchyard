@@ -33,12 +33,11 @@ fn click(root: &gtk::Widget, name: &str) {
 }
 
 fn shows(root: &gtk::Widget, text: &str) -> bool {
-    all(root, &|w| {
+    !all(root, &|w| {
         w.downcast_ref::<gtk::Label>()
             .is_some_and(|l| l.is_mapped() && l.text().contains(text))
     })
-    .len()
-        > 0
+    .is_empty()
 }
 
 pub(crate) fn the_timeline_the_log_reader_and_the_tunnels() {
@@ -164,8 +163,10 @@ fn the_timeline() {
         .any(|m| m == "timeline.get"));
     view.set_shown(true);
     pump_until("the sentence", || {
-        shows(&root, "Agents waited for you") && shows(&root, "waited ")
+        shows(&root, "Agents waited for you") && shows(&root, "waited for you ")
     });
+    assert!(shows(&root, "your turn 40 min"));
+    assert!(shows(&root, "Finished, your turn"));
     let lanes = all(&root, &|w| w.widget_name().starts_with("sy-timeline-lane:"));
     assert!(!lanes.is_empty());
     // The keyboard goes through a lane and opens a piece.
@@ -188,13 +189,10 @@ fn the_timeline() {
         );
     }
     let piece = view.piece_popover().expect("a piece over the lane");
-    assert!(
-        all(&piece, &|w| w
-            .downcast_ref::<gtk::Label>()
-            .is_some_and(|l| l.text().contains(" to ")))
-        .len()
-            >= 1
-    );
+    assert!(!all(&piece, &|w| w
+        .downcast_ref::<gtk::Label>()
+        .is_some_and(|l| l.text().contains(" to ")))
+    .is_empty());
     // Reading again keeps the rows that are there.
     named(&root, "sy-timeline-span:7 days")
         .downcast::<gtk::ToggleButton>()
@@ -210,7 +208,7 @@ fn the_timeline() {
 }
 
 fn the_tunnels() {
-    let page = Page::new(900, sample_tools);
+    let page = Page::new(900, working);
     let terminal = running_terminal(&page);
     let card = TunnelsCard::new(page.ctx.clone(), page.answering.clone());
     let window = window(&card.root, 500);
@@ -240,6 +238,22 @@ fn the_tunnels() {
         card.refresh(&page.controller.snapshot());
         all(&root, &|w| w.widget_name() == "sy-tunnel-close").len() == count - 1
     });
-    let _ = terminal;
+    // "Tell an agent" leaves a half-typed line alone.
+    let id = page.id.clone();
+    terminal.feed_child(b"half a");
+    pump_until("the line to be seen", || page.terminals.input_has_text(&id));
+    let tell: gtk::MenuButton = all(&root, &|w| {
+        w.widget_name() == "sy-tunnel-tell" && w.is_visible()
+    })[0]
+        .clone()
+        .downcast()
+        .unwrap();
+    tell.popup();
+    pump_until_idle();
+    let list = tell.popover().expect("the agents");
+    click(list.upcast_ref(), &format!("sy-tunnel-to:{id}"));
+    pump_until("why nothing was typed", || {
+        page.said().iter().any(|s| s.contains("input line"))
+    });
     window.close();
 }

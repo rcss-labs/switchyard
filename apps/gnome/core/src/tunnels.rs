@@ -116,17 +116,6 @@ pub fn telling(tunnel: &Tunnel) -> Option<String> {
     Some(format!("{} is reachable at {address}.", name(tunnel)))
 }
 
-pub fn also_words(tunnel: &Tunnel) -> Option<String> {
-    if tunnel.also_forwards.is_empty() {
-        return None;
-    }
-    let ports: Vec<String> = tunnel.also_forwards.iter().map(u16::to_string).collect();
-    Some(format!(
-        "Your SSH configuration also forwards {} for this host.",
-        ports.join(", ")
-    ))
-}
-
 /// The form of "New tunnel", checked as Core checks it.
 pub fn check(
     host: &str,

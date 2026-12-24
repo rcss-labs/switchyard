@@ -17,6 +17,20 @@ pub fn name_of(answering: &Answering, agent: &str) -> String {
         .map_or_else(|| "The agent".into(), |s| agent_title(s, &state))
 }
 
+/// The agents whose terminal is open in this app, by title: only into those can words be put.
+pub fn agents(answering: &Answering) -> Vec<(String, String)> {
+    let state = answering.controller().snapshot();
+    let terminals = answering.terminals();
+    let mut agents: Vec<(String, String)> = state
+        .agents
+        .values()
+        .filter(|s| terminals.typable(&s.id).is_some())
+        .map(|s| (s.id.clone(), agent_title(s, &state)))
+        .collect();
+    agents.sort_by(|a, b| a.1.cmp(&b.1));
+    agents
+}
+
 /// Why nothing may be typed into this agent's terminal now.
 pub fn blocked(answering: &Answering, agent: &str) -> Option<&'static str> {
     let terminals = answering.terminals();
