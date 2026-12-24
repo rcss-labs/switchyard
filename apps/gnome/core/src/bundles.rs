@@ -15,6 +15,16 @@ pub fn is_bundle(path: &str) -> bool {
     .any(|end| path.ends_with(end))
 }
 
+/// Whether a file goes as a bundle. A form may be filled before Core said what it can do: an
+/// archive is a bundle then too, never an attachment with its 25 MB limit.
+pub fn goes_as_bundle(capabilities: &[String], path: &str) -> bool {
+    let none = !capabilities.is_empty()
+        && !capabilities
+            .iter()
+            .any(|c| c == switchyard_proto::CAPABILITY_BUNDLES);
+    !none && is_bundle(path)
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct Card {
     pub id: String,

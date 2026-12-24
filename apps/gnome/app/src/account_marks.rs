@@ -12,27 +12,29 @@ use switchyard_proto::{
     method, Account, AccountMark, MarkKind, ProjectColor, Session, CAPABILITY_ACCOUNT, LOCAL_HOST,
 };
 
-/// A line that is hidden while there is nothing to say.
+/// The line has this height from the start: what arrives later never resizes the terminal below.
+const HEIGHT: i32 = 34;
+
+/// Hidden only for a Core without accounts.
 pub fn line() -> gtk::Button {
     let button = gtk::Button::new();
     button.set_widget_name("sy-account-marks");
     button.add_css_class("flat");
     button.set_focus_on_click(false);
-    button.set_tooltip_text(Some("The account this agent works in"));
-    button.set_halign(gtk::Align::Start);
+    button.set_size_request(-1, HEIGHT);
     button.set_margin_start(8);
+    button.set_margin_end(8);
     button.set_visible(false);
     button
 }
 
 pub fn update(button: &gtk::Button, state: &AppState, session: &Session) {
+    button.set_visible(state.has(CAPABILITY_ACCOUNT));
     let marks = session
         .account
         .as_ref()
-        .filter(|_| state.has(CAPABILITY_ACCOUNT))
         .map(|a| account::marks(a, state.settings.as_ref()))
         .unwrap_or_default();
-    button.set_visible(!marks.is_empty());
     let said = format!("{marks:?}");
     if button
         .child()
@@ -40,23 +42,40 @@ pub fn update(button: &gtk::Button, state: &AppState, session: &Session) {
     {
         return;
     }
-    let row = wrap_box(10, 2);
+    // One line, whatever the names: each is cut, and the tooltip has them all.
+    let row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     row.set_widget_name(&said);
-    clear_box(&row);
-    for mark in marks {
+    let full: Vec<&str> = marks.iter().map(|m| m.words.as_str()).collect();
+    let full = match full.is_empty() {
+        true => "Account not known".to_string(),
+        false => full.join(" \u{b7} "),
+    };
+    button.set_tooltip_text(Some(&full));
+    if marks.is_empty() {
+        row.append(&mark_words(&full, "dim-label"));
+    }
+    for mark in &marks {
         let one = gtk::Box::new(gtk::Orientation::Horizontal, 4);
         if let Some(colour) = mark.colour {
             let dot = swatch(&format!("sy-project-{}", color_name(colour)));
             dot.set_valign(gtk::Align::Center);
             one.append(&dot);
         }
-        let words = gtk::Label::new(Some(&mark.words));
-        words.add_css_class("caption");
-        words.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        one.append(&words);
+        one.append(&mark_words(&mark.words, ""));
         row.append(&one);
     }
     button.set_child(Some(&row));
+}
+
+fn mark_words(words: &str, css: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(words));
+    label.set_xalign(0.0);
+    label.add_css_class("caption");
+    if !css.is_empty() {
+        label.add_css_class(css);
+    }
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label
 }
 
 /// Asks what account an agent would have there, and writes it into `words`.
@@ -106,6 +125,7 @@ impl StartAccounts {
         }
         let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
         root.set_widget_name("sy-start-accounts");
+        root.set_visible(false);
         let lines = gtk::Box::new(gtk::Orientation::Vertical, 2);
         root.append(&lines);
         let this = Rc::new(StartAccounts {
@@ -137,6 +157,7 @@ impl StartAccounts {
         if old.iter().map(|p| &p.0).eq(places.iter()) {
             return;
         }
+        self.root.set_visible(!places.is_empty());
         clear_box(&self.lines);
         let several = places.len() > 1;
         let count = places.len();

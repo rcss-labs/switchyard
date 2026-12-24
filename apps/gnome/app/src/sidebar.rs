@@ -34,6 +34,11 @@ pub enum Selection {
     Settings(SettingsPage),
 }
 
+/// The least of the screens below the list that stays on show.
+const FOOTER_LEAST: i32 = 76;
+/// The height of the list in which four agents show, under the rows above them.
+const LIST_WANTED: i32 = 400;
+
 pub struct Sidebar {
     pub root: gtk::Box,
     pub search: gtk::SearchEntry,
@@ -167,7 +172,28 @@ impl Sidebar {
         shared_row.set_visible(false);
 
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        root.append(&footer);
+        // In a low window the screens below scroll, so that the agents keep their room.
+        let footer_scroll = gtk::ScrolledWindow::new();
+        footer_scroll.set_child(Some(&footer));
+        footer_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        footer_scroll.set_propagate_natural_height(true);
+        footer_scroll.set_min_content_height(FOOTER_LEAST);
+        root.append(&footer_scroll);
+        // The list's height is told by its adjustment; the two share what is there.
+        let (above, below) = (scroller.downgrade(), footer_scroll.downgrade());
+        scroller.vadjustment().connect_changed(move |_| {
+            let (above, below) = (above.clone(), below.clone());
+            glib::idle_add_local_once(move || {
+                let (Some(above), Some(below)) = (above.upgrade(), below.upgrade()) else {
+                    return;
+                };
+                let room = above.height() + below.height() - LIST_WANTED;
+                let room = room.max(FOOTER_LEAST);
+                if below.max_content_height() != room {
+                    below.set_max_content_height(room);
+                }
+            });
+        });
 
         let sidebar = Rc::new_cyclic(|me| Sidebar {
             root,

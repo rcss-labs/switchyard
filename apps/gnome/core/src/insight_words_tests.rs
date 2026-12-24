@@ -135,6 +135,10 @@ fn a_tool_that_differs_says_how() {
     enable_insight(&mut data);
     let toolbox = data.insight.toolbox.values().next().unwrap().clone();
     let rows = toolbox::tools(&toolbox);
+    let marked: Vec<bool> = rows.iter().map(|r| r.mark.is_some()).collect();
+    let mut first = marked.clone();
+    first.sort_by_key(|m| !m);
+    assert_eq!(marked, first, "what differs comes first");
     let of = |name: &str| rows.iter().find(|r| r.name == name).unwrap();
     assert_eq!(of("git").mark, None);
     assert_eq!(
@@ -225,6 +229,18 @@ fn what_runs_says_whose_it_is() {
     );
     assert!(rows[1].open.is_none() && rows[1].address.is_some());
     assert!(rows[1].force);
+    assert!(
+        rows[1].whose.contains("it ended on 23 December"),
+        "{}",
+        rows[1].whose
+    );
+    let mut list = data.insight.running.clone();
+    list.rows[1].session_name = Some("Old sweep".into());
+    let whose = running::rows(&list, now())[1].whose.clone();
+    assert!(
+        whose.contains("Old sweep") && whose.contains("ended on 23 December"),
+        "{whose}"
+    );
     assert_eq!(running::count(2).as_deref(), Some("2 servers"));
     assert_eq!(running::count(0), None);
 }
@@ -274,4 +290,39 @@ fn a_bundle_lists_what_was_left_out_and_why() {
         assert!(bundles::is_bundle(path), "{path}");
     }
     assert!(!bundles::is_bundle("notes.pdf"));
+}
+
+#[test]
+fn an_archive_is_a_bundle_unless_core_is_known_to_have_none() {
+    let caps = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+    assert!(
+        bundles::goes_as_bundle(&caps(&[]), "a.zip"),
+        "nothing said yet"
+    );
+    assert!(bundles::goes_as_bundle(&caps(&["bundles"]), "a.zip"));
+    assert!(!bundles::goes_as_bundle(&caps(&["attachments"]), "a.zip"));
+    assert!(!bundles::goes_as_bundle(&caps(&["bundles"]), "a.pdf"));
+}
+
+#[test]
+fn a_problem_line_goes_on_the_next_success_and_on_a_switch() {
+    let mut insight = crate::insight::Insight::default();
+    insight.show_bundles(Some("a".into()));
+    insight.set_bundle_problem("a", Some("too large".into()));
+    insight.show_bundles(Some("b".into()));
+    assert_eq!(insight.bundle_problem("a"), None, "on a switch");
+    insight.set_stop_note("r", Some("refused".into()));
+    insight
+        .fetch_problems
+        .insert(("/r".into(), None), "busy".into());
+    let (_, n) = {
+        insight.running.show(Some(()));
+        insight.running.begin().unwrap()
+    };
+    insight.running_read(n, Ok(Running::default()));
+    assert_eq!(insight.stop_note("r"), None);
+    insight.branches.show(Some(()));
+    let (_, n) = insight.branches.begin().unwrap();
+    insight.branches_read(n, Ok(Branches::default()));
+    assert!(insight.fetch_problems.is_empty());
 }

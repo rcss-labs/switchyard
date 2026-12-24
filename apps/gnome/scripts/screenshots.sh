@@ -276,5 +276,7 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=7 shot insight-running "$scheme" machine --insight
     WAIT=7 shot insight-new-agent "$scheme" "new-agent::$work/node-3.tar.gz" --insight --later
     WAIT=7 shot insight-settings "$scheme" "settings:general" --insight
+    WINDOW=1100x600 WAIT=7 shot insight-low-window "$scheme" "agent:ag-docdb" --insight
+    WAIT=8 shot insight-start-sheet "$scheme" "start:item-do-4710,item-gh-231,item-gh-240" --insight
 done
 echo "screenshots in $out"

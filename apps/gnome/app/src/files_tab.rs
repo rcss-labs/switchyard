@@ -129,6 +129,13 @@ impl FilesTab {
             move |controller, shown| {
                 if let Some(tab) = weak.upgrade() {
                     tab.shown.set(shown);
+                    // No filter without its words on screen: closing clears the search.
+                    if !shown {
+                        if let Some(key) = tab.key.borrow_mut().as_mut() {
+                            key.query.clear();
+                        }
+                        tab.search.set_text("");
+                    }
                     let key = tab.key.borrow().clone().filter(|_| shown);
                     controller.show_files(key);
                 }

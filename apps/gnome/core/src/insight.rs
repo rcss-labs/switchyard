@@ -101,6 +101,8 @@ pub struct Insight {
     bundle_problems: BTreeMap<String, String>,
     /// Bundles this app added to running agents, which are told when they are ready.
     to_tell: BTreeSet<(String, String)>,
+    /// What `bundle_changed` last said of each: it may be ahead of the answer of `bundles.add`.
+    heard: BTreeMap<(String, String), Bundle>,
 }
 
 impl Insight {
@@ -126,6 +128,44 @@ impl Insight {
         };
     }
 
+    /// `bundle_changed`, heard also of bundles nothing shows.
+    pub fn bundle_event(&mut self, session: &str, bundle: Bundle) {
+        let key = (session.to_string(), bundle.id.clone());
+        self.heard.insert(key, bundle.clone());
+        self.bundle_changed(session, bundle);
+    }
+
+    /// The bundle of an answer, or what was heard of it since.
+    pub fn newest(&self, session: &str, answer: Bundle) -> Bundle {
+        let key = (session.to_string(), answer.id.clone());
+        self.heard.get(&key).cloned().unwrap_or(answer)
+    }
+
+    /// The agent whose bundles are shown; a problem line of the one before goes.
+    pub fn show_bundles(&mut self, id: Option<String>) -> bool {
+        if let Some(before) = self.bundles.of().cloned() {
+            if id.as_ref().is_some_and(|id| *id != before) {
+                self.bundle_problems.remove(&before);
+            }
+        }
+        self.bundles.show(id)
+    }
+
+    /// A list that was read: what a failed "Stop" said has had its time.
+    pub fn running_read(&mut self, number: u64, result: Result<Running, RpcError>) {
+        if result.is_ok() {
+            self.stop_notes.clear();
+        }
+        self.running.take(number, &(), result);
+    }
+
+    pub fn branches_read(&mut self, number: u64, result: Result<Branches, RpcError>) {
+        if result.is_ok() {
+            self.fetch_problems.clear();
+        }
+        self.branches.take(number, &(), result);
+    }
+
     /// A bundle this app added to a running agent: it is told once it is ready.
     pub fn tell_later(&mut self, session: &str, id: &str) {
         self.to_tell.insert((session.into(), id.into()));
@@ -144,7 +184,7 @@ impl Insight {
         }
     }
 
-    /// `bundle_changed`, and the answer of `bundles.add`.
+    /// The list shown gets it: from an event, or from the answer of `bundles.add`.
     pub fn bundle_changed(&mut self, session: &str, bundle: Bundle) {
         if self.bundles.of().map(String::as_str) != Some(session) {
             return;

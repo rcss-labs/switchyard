@@ -51,7 +51,7 @@ fn mark(row: &ToolRow) -> Option<String> {
 }
 
 pub fn tools(toolbox: &Toolbox) -> Vec<Tool> {
-    toolbox
+    let mut tools: Vec<Tool> = toolbox
         .tools
         .iter()
         .map(|row| Tool {
@@ -60,7 +60,10 @@ pub fn tools(toolbox: &Toolbox) -> Vec<Tool> {
             terminal: found(row.terminal.as_ref()),
             mark: mark(row),
         })
-        .collect()
+        .collect();
+    // Those that differ are what the owner came for.
+    tools.sort_by_key(|tool| tool.mark.is_none());
+    tools
 }
 
 pub fn path_differs(toolbox: &Toolbox) -> bool {

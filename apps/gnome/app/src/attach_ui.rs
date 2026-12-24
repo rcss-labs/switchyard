@@ -377,9 +377,9 @@ impl FilesPart {
         self.skip.set(false);
         match given {
             Given::Files(paths) => {
-                let bundles = self.ctx.controller.snapshot().has(CAPABILITY_BUNDLES);
+                let capabilities = self.ctx.controller.snapshot().capabilities;
                 for path in paths {
-                    if bundles && is_bundle_path(&path) {
+                    if is_bundle_path(&capabilities, &path) {
                         let mut held = self.bundles.borrow_mut();
                         if !held.contains(&path) {
                             held.push(path);
@@ -575,18 +575,21 @@ fn paste_into(ctx: &Ctx, terminal: &vte::Terminal, take: Rc<dyn Fn(Given) -> boo
     }
 }
 
-fn is_bundle_path(path: &Path) -> bool {
-    path.file_name()
-        .is_some_and(|name| app_core::bundles::is_bundle(&name.to_string_lossy()))
+fn is_bundle_path(capabilities: &[String], path: &Path) -> bool {
+    path.file_name().is_some_and(|name| {
+        app_core::bundles::goes_as_bundle(capabilities, &name.to_string_lossy())
+    })
 }
 
 /// Has Core copy what was given and pastes the paths into the agent's terminal, without Return.
 pub fn give(ctx: &Rc<Ctx>, terminals: &Rc<Terminals>, id: &str, given: Given) {
     // Archives and logs go as log bundles: Core unpacks them, and they need no terminal yet.
     let given = match given {
-        Given::Files(paths) if ctx.controller.snapshot().has(CAPABILITY_BUNDLES) => {
-            let (bundles, rest): (Vec<PathBuf>, Vec<PathBuf>) =
-                paths.into_iter().partition(|p| is_bundle_path(p));
+        Given::Files(paths) => {
+            let capabilities = ctx.controller.snapshot().capabilities;
+            let (bundles, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths
+                .into_iter()
+                .partition(|p| is_bundle_path(&capabilities, p));
             for path in &bundles {
                 ctx.controller
                     .add_bundle(id, &path.to_string_lossy(), false);

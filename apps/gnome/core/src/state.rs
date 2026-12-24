@@ -606,7 +606,7 @@ impl AppState {
             // The controller reads what is shown again.
             Event::BranchesChanged {} | Event::ToolboxChanged { .. } => None,
             Event::BundleChanged { session_id, bundle } => {
-                self.insight.bundle_changed(&session_id, *bundle);
+                self.insight.bundle_event(&session_id, *bundle);
                 None
             }
             // The controller hands this to the window, which owns the terminals.

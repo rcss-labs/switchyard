@@ -228,3 +228,41 @@ fn an_older_core_is_asked_nothing() {
         "{asked:?}"
     );
 }
+
+#[test]
+fn a_bundle_that_is_ready_before_its_answer_is_told_all_the_same() {
+    let mut data = sample_data();
+    enable_insight(&mut data);
+    let id = data.sessions[0].id.clone();
+    data.method_delays
+        .insert("bundles.add".into(), Duration::from_millis(500));
+    let rig = rig(data);
+    start_and_load(&rig);
+    let told: Arc<Mutex<Vec<String>>> = Arc::default();
+    let heard = told.clone();
+    rig.controller.set_listener(Arc::new(move |change| {
+        if let Change::TellBundle { id, .. } = change {
+            heard.lock().unwrap().push(id);
+        }
+    }));
+    rig.controller.show_bundles(Some(id.clone()));
+    wait_until("the bundles", || {
+        rig.controller.snapshot().insight.bundles.value.is_some()
+    });
+    let held = rig.controller.snapshot().insight.bundles.value.unwrap();
+    let mut bundle = held[0].clone();
+    // The id the fake Core gives the next one.
+    bundle.id = format!("new-{}", held.len());
+    bundle.state = BundleState::Ready;
+    rig.controller.add_bundle(&id, "/tmp/node-3.tar.gz", false);
+    wait_until("it to be asked for", || calls(&rig, "bundles.add") == 1);
+    rig.core.push_event(&Event::BundleChanged {
+        session_id: id.clone(),
+        bundle: Box::new(bundle.clone()),
+    });
+    wait_until("to be told", || !told.lock().unwrap().is_empty());
+    pause();
+    assert_eq!(*told.lock().unwrap(), [bundle.id.clone()]);
+    let list = rig.controller.snapshot().insight.bundles.value.unwrap();
+    assert_eq!(list.last().unwrap().state, BundleState::Ready);
+}

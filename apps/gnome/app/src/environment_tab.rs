@@ -1,7 +1,7 @@
 //! The "Environment" panel: the account the agent works in, and what it sees of tools, `PATH` and
 //! variables. A variable's value is never sent to the app, so there is none to show or to copy.
 
-use crate::ctx::Ctx;
+use crate::ctx::{on_main, Ctx};
 use crate::insight_ui::{button, buttons, column, text, while_shown, Rows};
 use crate::util::{clamped, scrolled, swatch};
 use adw::prelude::*;
@@ -173,7 +173,18 @@ impl EnvironmentTab {
                 line.append(&buttons([button(
                     "Use my terminal's PATH from now",
                     "sy-use-path",
-                    move |_| ctx.controller.refresh_path(host.as_deref(), |_| {}),
+                    move |_| {
+                        let (controller, host) = (ctx.controller.clone(), host.clone());
+                        let ctx = ctx.clone();
+                        on_main(
+                            move |done| controller.refresh_path(host.as_deref(), done),
+                            move |result: app_core::RpcResult<()>| {
+                                if let Err(e) = result {
+                                    ctx.toast(&app_core::copies::visible(&e.user_message()));
+                                }
+                            },
+                        );
+                    },
                 )]));
                 line.append(&text(
                     "A running agent keeps the PATH it has.",

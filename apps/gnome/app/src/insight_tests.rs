@@ -6,12 +6,13 @@ use crate::runterm::tests::{pump_until, pump_until_idle};
 use adw::prelude::*;
 use app_core::panel::Panel;
 use app_core::testing::enable_insight;
-use switchyard_proto::{SessionState, SourceItem, SourceKind};
+use switchyard_proto::{Event, SessionState, SourceItem, SourceKind};
 use vte::prelude::*;
 
 pub fn the_instruments_on_agents() {
     an_older_core_shows_nothing_of_it();
     the_files_panel();
+    a_low_window_still_shows_four_agents();
     the_environment_panel_and_the_marks();
     a_dropped_archive_becomes_a_bundle();
     what_was_left_running();
@@ -125,6 +126,14 @@ fn the_files_panel() {
         .any(|view| crate::util::text_of(&view) == "Read src/refund.rs before you go on.")
     });
     assert_eq!(calls(&page, "sessions.tell"), 0, "the owner sends it");
+    // A change of the agent with nothing new in it asks for nothing.
+    let asked = calls(&page, "sessions.files");
+    let agent = page._core.data().sessions[0].clone();
+    page._core.push_event(&Event::SessionChanged(agent));
+    pump_until_idle();
+    until(&page, "the change", |_| true);
+    pump_until_idle();
+    assert_eq!(calls(&page, "sessions.files"), asked);
     let search = named(&page.root(), "sy-files-search")
         .downcast::<gtk::SearchEntry>()
         .unwrap();
@@ -134,10 +143,44 @@ fn the_files_panel() {
         sent.is_some_and(|p| p["query"] == "refund")
     });
     narrow("the files", &named(&page.root(), "sy-files"));
+    page.view
+        .select(&page.id, None, &page.controller.snapshot());
+    pump_until("the panel to close", || !search.is_mapped());
+    assert_eq!(search.text(), "", "closing clears the search");
+    open(&page, Panel::Files);
+    pump_until("to be asked without it", || {
+        let sent = page._core.last_params("sessions.files");
+        sent.is_some_and(|p| p.get("query").is_none())
+    });
     page.close();
 }
 
 fn the_environment_panel_and_the_marks() {
+    // Nothing is known yet: the line has its height all the same.
+    let bare = Page::new(360, |data| {
+        enable_insight(data);
+        data.sessions[0].account = None;
+    });
+    let line = named(&bare.root(), "sy-account-marks");
+    assert!(line.is_visible());
+    let empty = line.height();
+    assert!(empty > 0 && words(&line).contains("Account not known"));
+    let mut agent = bare._core.data().sessions[0].clone();
+    agent.account = bare._core.data().insight.account.values().next().cloned();
+    let github = agent.account.as_mut().unwrap().github.as_mut().unwrap();
+    github.login = "a-very-long-login-".repeat(8);
+    bare._core.push_event(&Event::SessionChanged(agent));
+    until(&bare, "the account", |root| {
+        words(root).contains("AWS production")
+    });
+    let line = named(&bare.root(), "sy-account-marks");
+    assert_eq!(line.height(), empty, "the terminal below keeps its size");
+    assert!(line
+        .tooltip_text()
+        .unwrap()
+        .contains(&"a-very-long-login-".repeat(8)));
+    narrow("a long account", &line);
+    bare.close();
     let page = with_it(1000);
     until(&page, "the marks", |root| {
         let marks = named(root, "sy-account-marks");
@@ -414,4 +457,26 @@ fn several_starts_show_the_account_and_take_bundles() {
     }
     sheet.force_close();
     screen.close();
+}
+
+/// With "Branches" among the screens below the list.
+fn a_low_window_still_shows_four_agents() {
+    let page = with_it(1000);
+    let sidebar = crate::sidebar::Sidebar::new(page.ctx.clone());
+    let window = alone(&page, &sidebar.root, 270);
+    window.set_default_size(270, 600);
+    let root: gtk::Widget = sidebar.root.clone().upcast();
+    pump_until("four agents", || {
+        sidebar.refresh(&page.controller.snapshot());
+        let rows = all(&root, &|w| w.widget_name().starts_with("agent:"));
+        let shown = rows.iter().filter(|row| {
+            let list = row.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
+            row.compute_bounds(&list).is_some_and(|b| {
+                b.height() > 0.0 && b.y() + b.height() <= list.height() as f32 + 1.0
+            })
+        });
+        shown.count() >= 4
+    });
+    window.destroy();
+    page.close();
 }

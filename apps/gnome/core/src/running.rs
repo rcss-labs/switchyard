@@ -30,7 +30,7 @@ fn port_words(port: &Port) -> String {
     }
 }
 
-fn whose(row: &RunningRow, now: DateTime<Utc>) -> String {
+fn whose(row: &RunningRow) -> String {
     let who = match (&row.session_id, &row.session_name) {
         (None, _) => return "no agent".into(),
         (Some(_), None) => "an agent that was removed".into(),
@@ -42,7 +42,10 @@ fn whose(row: &RunningRow, now: DateTime<Utc>) -> String {
         }
     };
     let who = match row.ended_at {
-        Some(at) => format!("{who} \u{b7} it ended {}", relative_time(at, now)),
+        Some(at) => {
+            let day = at.with_timezone(&chrono::Local).format("%-d %B");
+            format!("{who} \u{b7} it ended on {day}")
+        }
         None => who,
     };
     match row.by {
@@ -90,7 +93,7 @@ pub fn rows(running: &Running, now: DateTime<Utc>) -> Vec<Row> {
                 id: row.id.clone(),
                 title: title.join(" \u{b7} "),
                 facts: facts.join(" \u{b7} "),
-                whose: whose(row, now),
+                whose: whose(row),
                 session: row
                     .session_name
                     .is_some()

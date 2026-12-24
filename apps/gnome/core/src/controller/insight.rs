@@ -63,12 +63,16 @@ impl Controller {
     }
 
     pub fn load_branches(&self) {
-        self.read(
-            CAPABILITY_BRANCHES,
-            method::BRANCHES_LIST,
-            |i| &mut i.branches,
-            |_| json!({}),
-        );
+        if !self.offers(CAPABILITY_BRANCHES) {
+            return;
+        }
+        let Some(((), number)) = self.edit_insight(|i| i.branches.begin()) else {
+            return;
+        };
+        let this = self.clone();
+        self.call_insight::<Branches>(method::BRANCHES_LIST, json!({}), move |result| {
+            this.edit_insight(|i| i.branches_read(number, result));
+        });
     }
 
     pub fn fetch_branches(&self, repo: &str, host: Option<&str>) {
@@ -100,12 +104,16 @@ impl Controller {
     }
 
     pub fn load_running(&self) {
-        self.read(
-            CAPABILITY_RUNNING,
-            method::RUNNING_LIST,
-            |i| &mut i.running,
-            |_| json!({}),
-        );
+        if !self.offers(CAPABILITY_RUNNING) {
+            return;
+        }
+        let Some(((), number)) = self.edit_insight(|i| i.running.begin()) else {
+            return;
+        };
+        let this = self.clone();
+        self.call_insight::<Running>(method::RUNNING_LIST, json!({}), move |result| {
+            this.edit_insight(|i| i.running_read(number, result));
+        });
     }
 
     /// Ends exactly that row, on the owner's click.
@@ -216,7 +224,7 @@ impl Controller {
     }
 
     pub fn show_bundles(&self, id: Option<String>) {
-        if self.edit_insight(|i| i.bundles.show(id)) {
+        if self.edit_insight(|i| i.show_bundles(id)) {
             self.load_bundles();
         }
     }
@@ -239,7 +247,8 @@ impl Controller {
         let (this, session) = (self.clone(), session.to_string());
         self.call_insight::<Bundle>(method, params, move |result| {
             let tell = this.edit_insight(|i| match result {
-                Ok(bundle) => {
+                Ok(answer) => {
+                    let bundle = i.newest(&session, answer);
                     i.tell_later(&session, &bundle.id);
                     // It may be ready already.
                     let tell = i.take_tell(&session, &bundle).then(|| bundle.id.clone());
@@ -283,12 +292,17 @@ impl Controller {
         let Some((of, number)) = number.filter(|n| n.0 == session) else {
             return;
         };
-        let this = self.clone();
+        let (this, session) = (self.clone(), session.to_string());
         self.call_insight::<Vec<Bundle>>(
             method,
             json!({"session_id": session, "id": id}),
             move |result| {
-                this.edit_insight(|i| i.bundles.take(number, &of, result));
+                this.edit_insight(|i| {
+                    if result.is_ok() {
+                        i.set_bundle_problem(&session, None);
+                    }
+                    i.bundles.take(number, &of, result)
+                });
             },
         );
     }
