@@ -16,6 +16,10 @@ struct Screen {
 }
 
 fn screen(width: i32, edit: impl FnOnce(&mut FakeData)) -> Screen {
+    sized(width, 700, edit)
+}
+
+fn sized(width: i32, height: i32, edit: impl FnOnce(&mut FakeData)) -> Screen {
     let page = Page::new(1200, |data| {
         data.sessions[0].id = "s-upload".into();
         sample_plan(data, false);
@@ -23,12 +27,12 @@ fn screen(width: i32, edit: impl FnOnce(&mut FakeData)) -> Screen {
     });
     let plan = PlanView::new(page.ctx.clone(), page.answering.clone());
     let window = gtk::Window::new();
-    window.set_default_size(width, 700);
+    window.set_default_size(width, height);
     window.set_child(Some(&plan.root));
     window.present();
     plan.set_shown(true);
     let screen = Screen { page, plan, window };
-    screen.until("the plan", |s| !s.all("sy-plan-goal:o:1").is_empty());
+    screen.until("the plan", |s| s.says("Everything that is ordered"));
     screen
 }
 
@@ -124,6 +128,7 @@ fn every_state_and_source_is_shown_and_no_percentage() {
         let plan = data.plan.as_mut().unwrap();
         plan.groups[0].goals[0].steps[0].title = "<b>Design</b> **x** [y](https://z)\nnext".into();
     });
+    s.click(&format!("sy-plan-done:{UPLOAD}"));
     for words in [
         "Everything that is ordered",
         "Version 4.14",
@@ -164,6 +169,7 @@ fn every_state_and_source_is_shown_and_no_percentage() {
 
 fn what_is_unchanged_stays_where_it_is() {
     let s = screen(1100, |_| {});
+    s.click(&format!("sy-plan-done:{UPLOAD}"));
     let row = s.step(UPLOAD, "design");
     let other = s.step(UPLOAD, "docs");
     let button = named(&row, "sy-plan-open");
@@ -199,6 +205,7 @@ fn a_click_leads_to_what_it_stands_for() {
             session.pr_url = Some("https://github.com/acme/shop-api/pull/415".into());
         }
     });
+    s.click(&format!("sy-plan-done:{UPLOAD}"));
     let click = |goal: &str, step: &str| {
         named(&s.step(goal, step), "sy-plan-open")
             .downcast::<gtk::Button>()
@@ -269,6 +276,7 @@ fn the_owner_adds_a_goal_gives_it_an_agent_and_undoes_both() {
 
 fn the_owners_word_about_a_step_is_set_from_its_menu() {
     let s = screen(1100, |_| {});
+    s.click(&format!("sy-plan-done:{UPLOAD}"));
     let open = named(&s.step(UPLOAD, "design"), "sy-plan-open");
     let keys = open
         .observe_controllers()
@@ -513,7 +521,152 @@ fn the_sidebar_leads_there() {
     }
 }
 
+fn present_work_of_several_versions_is_on_the_first_screen() {
+    // What a window of 1360 by 1000 leaves beside the sidebar and under the header.
+    let s = sized(1080, 950, |data| sample_plan(data, true));
+    pump_until_idle();
+    let plan = s.page._core.data().plan.clone().unwrap();
+    let working = plan
+        .groups
+        .iter()
+        .flat_map(|g| &g.goals)
+        .filter(|g| !g.folded);
+    let mut seen = 0;
+    for goal in working {
+        for step in goal.steps.iter().filter(|step| {
+            use switchyard_proto::PlanState::*;
+            matches!(step.state, Running | Waiting | Failed) && !step.stale
+        }) {
+            let row = s.step(&goal.id, &step.id);
+            let at = row.compute_bounds(&s.plan.root).unwrap();
+            assert!(
+                at.y() + at.height() <= 950.0,
+                "{} {} at {}",
+                goal.id,
+                step.id,
+                at.y()
+            );
+            // One line a step.
+            assert!(at.height() <= 40.0, "{} is {} high", step.id, at.height());
+            seen += 1;
+        }
+    }
+    assert_eq!(seen, 6);
+    s.close();
+}
+
+fn done_steps_of_a_goal_in_work_are_one_row() {
+    let s = screen(1100, |_| {});
+    let fold = format!("sy-plan-done:{UPLOAD}");
+    assert!(s.says("3 done"));
+    assert!(s.all(&format!("sy-plan-step:{UPLOAD}:design")).is_empty());
+    s.click(&fold);
+    assert_eq!(s.all(&format!("sy-plan-step:{UPLOAD}:design")).len(), 1);
+    s.click(&fold);
+    assert!(s.all(&format!("sy-plan-step:{UPLOAD}:design")).is_empty());
+    // A count that leads to one opens them.
+    s.window.present();
+    s.click("sy-plan-count:done");
+    assert!(s.step(UPLOAD, "design").is_mapped());
+    s.close();
+}
+
+fn a_step_of_an_agent_that_is_gone_leads_nowhere() {
+    let s = screen(1100, |data| {
+        let steps = &mut data.plan.as_mut().unwrap().groups[0].goals[0].steps;
+        steps[5].session_id = Some("nobody".into());
+        steps[5].link = None;
+    });
+    let row = s.step(UPLOAD, "checks");
+    assert!(!named(&row, "sy-plan-action").is_visible());
+    named(&row, "sy-plan-open")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    pump_until_idle();
+    assert!(s.page.ctx.commanded.borrow().is_empty());
+    s.close();
+}
+
+fn working(data: &mut FakeData) {
+    data.sessions[0].state = SessionState::Running;
+    data.sessions[0].waiting_reason = None;
+    data.sessions[0].question = None;
+    let delay = std::time::Duration::from_millis(600);
+    data.method_delays.insert(method::PLAN_ASK.into(), delay);
+}
+
+fn asked_for(s: &Screen) -> usize {
+    let called = s.page._core.methods_called();
+    called.iter().filter(|m| *m == method::PLAN_ASK).count()
+}
+
+fn wait_a_second() {
+    let until = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+    pump_until("a while", || std::time::Instant::now() >= until);
+}
+
+fn asked_twice_for_a_plan_it_asks_once() {
+    let s = screen(1100, working);
+    let _terminal = crate::panel_tests::running_terminal(&s.page);
+    s.pick("a:s-upload", "Ask for its plan");
+    s.pick("a:s-upload", "Ask for its plan");
+    wait_a_second();
+    assert_eq!(asked_for(&s), 1);
+    // The typing has ended: it may be asked again.
+    s.pick("a:s-upload", "Ask for its plan");
+    pump_until("asked again", || asked_for(&s) == 2);
+    wait_a_second();
+    s.close();
+}
+
+fn nothing_is_typed_when_the_agent_has_come_to_ask() {
+    let s = screen(1100, working);
+    let terminal = crate::panel_tests::running_terminal(&s.page);
+    s.pick("a:s-upload", "Ask for its plan");
+    {
+        let mut data = s.page._core.data();
+        let session = data
+            .sessions
+            .iter_mut()
+            .find(|x| x.id == "s-upload")
+            .unwrap();
+        session.state = SessionState::WaitingOnMe;
+        session.waiting_reason = Some(switchyard_proto::WaitingReason::Terminal);
+        let session = session.clone();
+        s.page._core.push_event(&Event::SessionChanged(session));
+    }
+    wait_a_second();
+    assert!(!crate::answering::screen_of(&terminal)
+        .to_string()
+        .contains("yard"));
+    let why = app_core::pulls::ASKS_SOMETHING;
+    assert!(s.page.said().iter().any(|t| t.contains(why)));
+    s.close();
+}
+
+fn a_plan_that_cannot_be_read_is_said_on_the_page() {
+    let page = Page::new(1200, |data| {
+        sample_plan(data, false);
+        data.failing_methods.push(method::PLAN_GET.into());
+    });
+    let plan = PlanView::new(page.ctx.clone(), page.answering.clone());
+    let window = gtk::Window::new();
+    window.set_child(Some(&plan.root));
+    window.present();
+    plan.set_shown(true);
+    let screen = Screen { page, plan, window };
+    screen.until("why", |s| s.says("could not be read"));
+    screen.close();
+}
+
 pub(crate) fn the_plan_screen() {
+    present_work_of_several_versions_is_on_the_first_screen();
+    done_steps_of_a_goal_in_work_are_one_row();
+    a_step_of_an_agent_that_is_gone_leads_nowhere();
+    asked_twice_for_a_plan_it_asks_once();
+    nothing_is_typed_when_the_agent_has_come_to_ask();
+    a_plan_that_cannot_be_read_is_said_on_the_page();
     every_state_and_source_is_shown_and_no_percentage();
     what_is_unchanged_stays_where_it_is();
     a_click_leads_to_what_it_stands_for();

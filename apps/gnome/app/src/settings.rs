@@ -918,7 +918,7 @@ impl SettingsView {
             self.plan_row.replace(help.plan.clone());
             if help.plan.is_some() && state.plan.is_none() {
                 // Once: the text comes with the plan.
-                self.ctx.controller.load_plan();
+                self.ctx.controller.read_plan_quietly();
             }
             if let Some(group) = &help.group {
                 column.append(group);
