@@ -69,46 +69,109 @@ impl Found {
 struct Ignored<'a> {
     git: &'a Git,
     top: &'a Path,
-    asked: HashMap<String, bool>,
+    /// `None`: not ignored. `Some(true)`: ignored for its own name, or a cache that ignores
+    /// itself; `Some(false)`: ignored by a rule that does not name it.
+    asked: HashMap<String, Option<bool>>,
+    /// Whether a folder with a build name holds a repository.
+    repositories: HashMap<String, bool>,
 }
 
-impl Ignored<'_> {
-    fn says(&self, path: &str) -> Result<bool> {
-        // `./` so that no name is read as pathspec magic.
-        let path = format!("./{path}");
-        let args = ["check-ignore", "--quiet", "--", &path];
-        Ok(self.git.output(self.top, &args, &[1], QUICK)?.code == 0)
+/// Whether the last part of an ignore rule names what it matched: `out/`, `[Bb]uild`,
+/// `*.pyc`; not `private/*`, `*` or `tmp*`.
+fn names_it(rule: &str) -> bool {
+    let last = rule.trim_end().trim_end_matches('/').rsplit('/').next();
+    let last = last.unwrap_or_default();
+    let wild = |text: &str| text.contains(['*', '?']);
+    !wild(last) || last.strip_prefix("*.").is_some_and(|end| !wild(end))
+}
+
+impl<'a> Ignored<'a> {
+    fn new(git: &'a Git, top: &'a Path) -> Self {
+        Self {
+            git,
+            top,
+            asked: HashMap::new(),
+            repositories: HashMap::new(),
+        }
     }
 
-    /// Ignored itself, or a cache that ignores itself with a `.gitignore` of `*` inside.
-    fn folder_or_file(&mut self, path: &str) -> Result<bool> {
+    /// The rule that ignores this path; `None` when none does.
+    fn rule(&self, path: &str) -> Result<Option<String>> {
+        // `./` so that no name is read as pathspec magic.
+        let path = format!("./{path}");
+        let args = ["check-ignore", "--verbose", "--", &path];
+        let out = self.git.output(self.top, &args, &[1], QUICK)?;
+        if out.code != 0 {
+            return Ok(None);
+        }
+        // `<file>:<line>:<rule>\t<path>`
+        let line = String::from_utf8_lossy(&out.stdout);
+        let before = line.split('\t').next().unwrap_or_default();
+        let mut parts = before.split(':');
+        parts.find(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()));
+        let rule = parts.collect::<Vec<_>>().join(":");
+        Ok((!rule.starts_with('!')).then_some(rule))
+    }
+
+    fn folder_or_file(&mut self, path: &str) -> Result<Option<bool>> {
         if let Some(known) = self.asked.get(path) {
             return Ok(*known);
         }
-        let mut ignored = self.says(path)?;
-        if !ignored {
+        let mut answer = self.rule(path)?.map(|rule| names_it(&rule));
+        if answer != Some(true) {
             let own = format!("{path}/.gitignore");
-            ignored = std::fs::read_to_string(self.top.join(&own))
-                .is_ok_and(|text| text.lines().any(|l| l.trim() == "*"))
-                && self.says(&own)?;
+            let all = std::fs::read_to_string(self.top.join(&own))
+                .is_ok_and(|text| text.lines().any(|l| l.trim() == "*"));
+            if all && self.rule(&own)?.is_some() {
+                answer = Some(true);
+            }
         }
-        self.asked.insert(path.to_string(), ignored);
-        Ok(ignored)
+        self.asked.insert(path.to_string(), answer);
+        Ok(answer)
     }
 
-    /// Build output: something on its path has a build name and is itself ignored. A folder
-    /// that merely holds ignored files does not make them build output by its name.
+    /// Build output: the outermost ignored folder or file on its path has a build name and is
+    /// ignored for that name, and holds no repository of its own.
     fn build_output(&mut self, path: &str, extra: &[String]) -> Result<bool> {
         let path = path.trim_end_matches('/');
         let mut end = 0;
         for name in path.split('/') {
             end += name.len();
-            if is_build_name(name, extra) && self.folder_or_file(&path[..end])? {
-                return Ok(true);
+            if let Some(by_name) = self.folder_or_file(&path[..end])? {
+                return Ok(by_name
+                    && is_build_name(name, extra)
+                    && !self.holds_repository(&path[..end])?);
             }
             end += 1;
         }
         Ok(false)
+    }
+
+    /// Links are not followed.
+    fn holds_repository(&mut self, path: &str) -> Result<bool> {
+        if let Some(known) = self.repositories.get(path) {
+            return Ok(*known);
+        }
+        let start = self.top.join(path);
+        let mut folders = Vec::new();
+        if std::fs::symlink_metadata(&start)?.is_dir() {
+            folders.push(start);
+        }
+        let mut holds = false;
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder)? {
+                let entry = entry?;
+                holds |= entry.file_name() == ".git";
+                if entry.file_type()?.is_dir() {
+                    folders.push(entry.path());
+                }
+            }
+            if holds {
+                break;
+            }
+        }
+        self.repositories.insert(path.to_string(), holds);
+        Ok(holds)
     }
 }
 
@@ -141,17 +204,17 @@ impl Git {
         ];
         let mut folded = others.to_vec();
         folded.extend(["--directory", "--no-empty-directory"]);
-        let mut ignored = Ignored {
-            git: self,
-            top,
-            asked: HashMap::new(),
-        };
+        let mut ignored = Ignored::new(self, top);
         let mut found = Found::default();
         for entry in self.listing(top, &folded)? {
             if ignored.build_output(&entry, extra)? {
                 continue;
             }
-            if !entry.ends_with('/') {
+            let name = entry.trim_end_matches('/').rsplit('/').next();
+            // A folder that would be build output but for its repository is one thing.
+            let repository = name.is_some_and(|n| is_build_name(n, extra))
+                && ignored.folder_or_file(entry.trim_end_matches('/'))? == Some(true);
+            if !entry.ends_with('/') || repository {
                 found.add(&entry, 1);
                 continue;
             }

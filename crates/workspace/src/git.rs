@@ -656,6 +656,36 @@ mod tests {
     }
 
     #[test]
+    fn a_build_name_inside_an_ignored_folder_does_not_make_build_output() {
+        for rules in ["private/\n", "private/*\n", "*\n!.gitignore\n!a.txt\n"] {
+            let tmp = TempDir::new().unwrap();
+            let (repo, wt) = worktree_with(&tmp, rules);
+            put(&wt, "private/out/report.txt", "mine");
+            put(&wt, "private/build/keys.pem", "mine");
+            assert!(kept(&repo, &wt).contains("2 files git ignores"), "{rules}");
+        }
+        // Ignored for their own names, as templates write them.
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, "[Bb]uild/\n**/out\n*.py[cod]\n");
+        put(&wt, "build/x", "x");
+        put(&wt, "web/out/x", "x");
+        put(&wt, "pkg/m.pyc", "x");
+        git().remove_worktree(&repo, &wt, false).unwrap();
+    }
+
+    #[test]
+    fn a_folder_with_a_repository_of_its_own_is_not_build_output() {
+        for at in ["target", "target/clone"] {
+            let tmp = TempDir::new().unwrap();
+            let (repo, wt) = worktree_with(&tmp, "target/\n");
+            put(&wt, "target/debug/x", "built");
+            put(&wt, &format!("{at}/mine.rs"), "work");
+            run(&wt.join(at), &["init", "-q"]);
+            assert!(kept(&repo, &wt).contains("git ignores: target/"), "{at}");
+        }
+    }
+
+    #[test]
     fn a_change_that_git_status_hides_keeps_the_worktree() {
         let tmp = TempDir::new().unwrap();
         let (repo, wt) = worktree_with(&tmp, "");
