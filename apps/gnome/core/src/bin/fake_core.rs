@@ -138,6 +138,46 @@ fn main() {
             kind != "ready",
         ));
     }
+    // One agent goes in circles, two change one file, one stopped at a limit.
+    if flags.iter().any(|f| f == "--watch") {
+        let mut watch = app_core::testing::FakeWatch::sample("ag-docdb", "ag-certs");
+        watch.limits.suggested_agent = Some(switchyard_proto::AgentKind::Codex);
+        data.settings.suggest_agent_by_limits = true;
+        // The cards name the agents as the sidebar does.
+        for card in &mut watch.collisions {
+            for side in &mut card.sides {
+                if let Some(s) = data.sessions.iter().find(|s| s.id == side.session_id) {
+                    side.name = s.name.clone();
+                }
+            }
+        }
+        data.watch = Some(watch);
+        let now = chrono::Utc::now();
+        for s in data.sessions.iter_mut() {
+            match s.id.as_str() {
+                "ag-docdb" => {
+                    s.circles = Some(switchyard_proto::Circles {
+                        since: now - chrono::Duration::minutes(23),
+                        kind: switchyard_proto::CircleKind::SameError,
+                        tries: 6,
+                        calls: None,
+                        sample: Some("test upload::retry ... FAILED".into()),
+                        command: Some("cargo test upload".into()),
+                        changed_after_try: Some(4),
+                    });
+                }
+                "ag-flaky" => {
+                    s.limit_stop = Some(switchyard_proto::LimitStop {
+                        agent: switchyard_proto::AgentKind::Claude,
+                        window: Some(switchyard_proto::LimitWindowId::FiveHours),
+                        resets_at: Some(now + chrono::Duration::hours(2)),
+                        continued: 0,
+                    });
+                }
+                _ => {}
+            }
+        }
+    }
     // Invented conversations to search.
     if flags.iter().any(|f| f == "--search") {
         data.search = Some(app_core::testing::FakeSearch::sample());

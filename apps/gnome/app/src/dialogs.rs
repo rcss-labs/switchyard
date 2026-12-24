@@ -150,7 +150,12 @@ pub fn new_agent(
 ) -> adw::Dialog {
     let state = ctx.controller.snapshot();
     let settings = state.settings.clone().unwrap_or_default();
-    let defaults = NewAgentForm::new(&settings);
+    let mut defaults = NewAgentForm::new(&settings);
+    // The tool with more left, when the owner asked for that.
+    let suggested = app_core::limits::suggested(&state);
+    if let Some(agent) = suggested {
+        defaults.agent = agent;
+    }
     let hosts = host_names(&state);
 
     let content = pref_page_box();
@@ -225,6 +230,20 @@ pub fn new_agent(
     host.set_widget_name("sy-new-host");
     let hosts = Rc::new(RefCell::new(hosts));
     setup.add(&agent);
+    agent.set_widget_name("sy-new-agent-tool");
+    if let Some(more) = suggested {
+        // Said only while it is the one chosen.
+        let words = format!(
+            "{} has more left",
+            app_core::viewmodel::agent_kind_label(more)
+        );
+        let say = move |row: &adw::ComboRow| {
+            let chosen = AGENT_CHOICES.get(row.selected() as usize) == Some(&more);
+            row.set_subtitle(if chosen { &words } else { "" });
+        };
+        say(&agent);
+        agent.connect_selected_notify(say);
+    }
     setup.add(&host);
     let remote_control = remote_control_row(&state, &agent);
     if let Some(row) = &remote_control {
@@ -337,7 +356,7 @@ pub fn new_agent(
                     WorkspaceKind::Folder => folder.set_text(path),
                     _ => {}
                 }
-                let wanted = t.agent.unwrap_or(settings.default_agent);
+                let wanted = t.agent.or(suggested).unwrap_or(settings.default_agent);
                 let at = AGENT_CHOICES.iter().position(|a| *a == wanted);
                 agent.set_selected(at.unwrap_or(0) as u32);
                 set_hosts(

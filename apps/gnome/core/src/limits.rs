@@ -127,6 +127,7 @@ pub fn waiting_line(limits: &Limits, now: DateTime<Utc>, on: bool) -> String {
     let unknown = limits.waiting.len() - times.len();
     let mut parts = vec![];
     if let Some(first) = times.iter().min() {
+        let due = *first <= now;
         let at = clock(*first, now);
         parts.push(match (times.len(), on) {
             (1, true) => format!("1 agent goes on at {at}"),
@@ -134,6 +135,12 @@ pub fn waiting_line(limits: &Limits, now: DateTime<Utc>, on: bool) -> String {
             (n, true) => format!("{n} agents go on from {at}"),
             (n, false) => format!("{n} agents would go on from {at}"),
         });
+        // A time that has passed is not said.
+        if due {
+            let text = parts.pop().unwrap_or_default();
+            let text = text.replace(&format!("on at {at}"), "on now");
+            parts.push(text.replace(&format!("on from {at}"), "on now"));
+        }
     }
     if unknown > 0 {
         let agents = plural(unknown as u32, "agent");
@@ -313,6 +320,8 @@ pub struct PromptInput {
     /// Text that the app pasted and has not sent with a Return.
     pasted: bool,
     count: u64,
+    /// The last input ended with a backslash: a Return after it makes a new line.
+    backslash: bool,
 }
 
 impl PromptInput {
@@ -322,6 +331,7 @@ impl PromptInput {
             last: None,
             pasted: false,
             count: 0,
+            backslash: false,
         }
     }
 
@@ -331,11 +341,14 @@ impl PromptInput {
         self.count += 1;
     }
 
-    /// Bytes that go to the program and that the app did not type.
-    pub fn commit(&mut self, at: DateTime<Utc>, data: &str) {
+    /// Bytes that go to the program and that the app did not type. `dialog`: a question or a
+    /// dialog of the agent is open, so a Return answers that and sends no line.
+    pub fn commit(&mut self, at: DateTime<Utc>, data: &str, dialog: bool) {
         let Some(returned) = owner_commit(data) else {
             return;
         };
+        let returned = returned && !dialog && !(self.backslash && data == "\r");
+        self.backslash = data.ends_with('\\');
         self.last = Some((at, returned));
         self.count += 1;
         // Sent with the owner's own words.
@@ -551,16 +564,16 @@ mod tests {
             Err(NotTyped::Failed)
         );
         let mut line = PromptInput::new(start);
-        line.commit(at(10), "do it\r");
+        line.commit(at(10), "do it\r", false);
         assert_eq!(line.may_type(submitted, false, false), Ok(()));
         assert_eq!(line.may_type(None, false, false), Err(NotTyped::Failed));
         // Half a sentence typed after a queued message is older than `submitted_at` and still there.
-        line.commit(at(20), "and al");
+        line.commit(at(20), "and al", false);
         assert_eq!(
             line.may_type(submitted, false, false),
             Err(NotTyped::OwnerInput)
         );
-        line.commit(at(150), "\r");
+        line.commit(at(150), "\r", false);
         assert_eq!(
             line.may_type(submitted, false, false),
             Err(NotTyped::OwnerInput),
@@ -583,5 +596,32 @@ mod tests {
         assert_eq!(line.may_type(submitted, false, true), Ok(()));
         line.app_returned();
         assert_eq!(line.may_type(submitted, false, false), Ok(()));
+        // A Return at a question or a dialog answers it: the line was not sent.
+        let mut line = PromptInput::new(start);
+        line.commit(at(10), "\r", true);
+        assert_eq!(
+            line.may_type(submitted, false, false),
+            Err(NotTyped::OwnerInput)
+        );
+        // A backslash before it makes a new line, also when it came by itself.
+        let mut line = PromptInput::new(start);
+        line.commit(at(10), "\\", false);
+        line.commit(at(11), "\r", false);
+        assert_eq!(
+            line.may_type(submitted, false, false),
+            Err(NotTyped::OwnerInput)
+        );
+    }
+
+    #[test]
+    fn an_agent_whose_time_has_passed_goes_on_now() {
+        let limits = Limits {
+            waiting: vec![LimitWait {
+                session_id: "a".into(),
+                continues_at: Some(noon() - Duration::minutes(5)),
+            }],
+            ..Limits::default()
+        };
+        assert_eq!(waiting_line(&limits, noon(), true), "1 agent goes on now");
     }
 }

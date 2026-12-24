@@ -6,6 +6,11 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub const NOT_OPEN: &str = "This agent's terminal is not open in this app. Nothing was sent.";
 
+/// The agent that gets the words of a place.
+pub fn receiver(key: &str) -> Option<&str> {
+    key.rsplit_once(':').map(|(_, id)| id)
+}
+
 /// The place in the circles bar of an agent.
 pub fn circles_key(session: &str) -> String {
     format!("circles:{session}")
@@ -17,6 +22,7 @@ pub struct Tells {
     sent: HashSet<String>,
     problems: HashMap<String, String>,
     busy: HashSet<String>,
+    open: HashSet<String>,
 }
 
 impl Tells {
@@ -68,6 +74,7 @@ impl Tells {
     pub fn went(&mut self, key: &str, words: &str) {
         self.busy.remove(key);
         self.problems.remove(key);
+        self.open.remove(key);
         self.sent.insert(key.into());
         // What was typed on while they went is kept.
         if self.drafts.get(key).is_some_and(|d| d == words) {
@@ -94,11 +101,42 @@ impl Tells {
     }
 
     /// The place is gone: what belongs to it goes too.
+    /// The owner asked for the field of this place.
+    pub fn open(&mut self, key: &str) {
+        self.open.insert(key.into());
+        // An empty field again, also where words went before.
+        self.sent.remove(key);
+    }
+
+    pub fn is_open(&self, key: &str) -> bool {
+        self.open.contains(key)
+    }
+
     pub fn forget(&mut self, gone: impl Fn(&str) -> bool) {
         self.drafts.retain(|key, _| !gone(key));
         self.sent.retain(|key| !gone(key));
         self.problems.retain(|key, _| !gone(key));
         self.busy.retain(|key| !gone(key));
+        self.open.retain(|key| !gone(key));
+    }
+}
+
+#[cfg(test)]
+mod place_tests {
+    use super::*;
+
+    #[test]
+    fn a_place_names_its_agent_and_is_open_until_its_words_went() {
+        assert_eq!(receiver(&circles_key("ag-a")), Some("ag-a"));
+        assert_eq!(receiver("collision:c:1:ag-b"), Some("ag-b"));
+        let mut tells = Tells::default();
+        assert!(!tells.is_open("circles:a"));
+        tells.open("circles:a");
+        assert!(tells.is_open("circles:a"));
+        tells.set("circles:a", "x", "");
+        tells.begin("circles:a");
+        tells.went("circles:a", "x");
+        assert!(!tells.is_open("circles:a"));
     }
 }
 

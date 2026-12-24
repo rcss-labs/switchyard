@@ -1,6 +1,7 @@
 //! Left pane: New agent, search, Inbox, the agents grouped by state, then Hosts and Settings.
 
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
+use crate::limits_view::LimitsCard;
 use crate::theme::state_css;
 use crate::util::*;
 use adw::prelude::*;
@@ -12,6 +13,7 @@ use app_core::questions::screen::open_questions;
 use app_core::state::AppState;
 use app_core::viewmodel::agent_title;
 use app_core::viewmodel::*;
+use app_core::{circles, collisions, limits};
 use gtk::{gio, glib};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -35,6 +37,10 @@ pub struct Sidebar {
     pub search: gtk::SearchEntry,
     list: gtk::ListBox,
     footer: gtk::ListBox,
+    /// "Limits  Claude 78% · Codex 21%", with the card behind it.
+    limits_foot: gtk::MenuButton,
+    limits_words: gtk::Label,
+    limits: Rc<LimitsCard>,
     ctx: Rc<Ctx>,
     last_signature: Cell<u64>,
     selection: RefCell<Selection>,
@@ -124,6 +130,27 @@ impl Sidebar {
             "Settings",
             0,
         ));
+        let limits = LimitsCard::new(ctx.clone());
+        let limits_words = label("");
+        limits_words.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        limits_words.add_css_class("caption");
+        let limits_foot = gtk::MenuButton::new();
+        limits_foot.set_widget_name("sy-limits-foot");
+        limits_foot.set_child(Some(&limits_words));
+        limits_foot.add_css_class("flat");
+        limits_foot.set_direction(gtk::ArrowType::Up);
+        limits_foot.set_visible(false);
+        let behind = gtk::ScrolledWindow::new();
+        behind.set_child(Some(&limits.root));
+        behind.set_hscrollbar_policy(gtk::PolicyType::Never);
+        behind.set_propagate_natural_height(true);
+        behind.set_propagate_natural_width(true);
+        behind.set_max_content_height(480);
+        let popover = gtk::Popover::new();
+        popover.set_child(Some(&behind));
+        limits_foot.set_popover(Some(&popover));
+        root.append(&limits_foot);
+
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&footer);
 
@@ -132,6 +159,9 @@ impl Sidebar {
             search,
             list,
             footer,
+            limits_foot,
+            limits_words,
+            limits,
             ctx,
             last_signature: Cell::new(0),
             selection: RefCell::new(Selection::Inbox),
@@ -290,6 +320,7 @@ impl Sidebar {
     }
 
     pub fn refresh(&self, state: &AppState) {
+        self.refresh_limits(state);
         let search = self.search_text();
         let grouping = self.ctx.view.borrow().grouping();
         let groups = sections(state, &search, grouping);
@@ -309,6 +340,7 @@ impl Sidebar {
                             (state_css(agent), state_label(agent.state)),
                             state.project_colors.get(project_path(agent)),
                             (agent.pinned, project_path(agent), can_remove(state, agent)),
+                            (chips(state, agent), agent.circles_quiet),
                         )
                     })
                     .collect();
@@ -325,6 +357,10 @@ impl Sidebar {
             state.remove_supported,
             (state.projects_supported, &state.project_colors, grouping),
             app_core::search::supported(&state.capabilities),
+            collisions::loud(state)
+                .iter()
+                .map(|c| (&c.id, &c.path))
+                .collect::<Vec<_>>(),
         ));
         // A rebuild would close the menu under the owner's pointer: it waits until that is gone.
         if sig == self.last_signature.get() || self.menu_open.get() {
@@ -354,6 +390,23 @@ impl Sidebar {
                 0,
             ));
         }
+        let cards = collisions::loud(state);
+        if !cards.is_empty() {
+            let heading = label("Two agents, one file");
+            heading.add_css_class("sy-group-header");
+            self.list.append(&fixed_row(&heading));
+        }
+        for card in cards {
+            let button = gtk::Button::new();
+            button.set_widget_name("sy-side-collision");
+            let path = label(&app_core::pulls::cut(&card.path, 200));
+            path.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+            button.set_child(Some(&path));
+            button.add_css_class("flat");
+            let ctx = self.ctx.clone();
+            button.connect_clicked(move |_| ctx.command(UiCommand::OpenCollisions));
+            self.list.append(&fixed_row(&button));
+        }
         self.list.append(&agents_heading());
 
         if groups.is_empty() {
@@ -372,13 +425,36 @@ impl Sidebar {
             self.list.append(&header_row);
             for &agent in &section.agents {
                 let color = state.project_colors.get(project_path(agent)).copied();
-                let row = agent_row(agent, &agent_title(agent, state), color);
+                let row = agent_row(
+                    agent,
+                    &agent_title(agent, state),
+                    color,
+                    &chips(state, agent),
+                );
                 let menu = agent_menu(state, agent, color);
                 attach_menu(&self.ctx, &row, menu, self.menu_watch());
                 self.list.append(&row);
             }
         }
         self.apply_selection();
+    }
+
+    /// For screenshots.
+    pub fn open_limits(&self) {
+        self.limits_foot.popup();
+    }
+
+    fn refresh_limits(&self, state: &AppState) {
+        let told = state
+            .limits
+            .as_ref()
+            .filter(|l| limits::supported(state) && !l.tools.is_empty());
+        self.limits_foot.set_visible(told.is_some());
+        if let Some(told) = told {
+            let words = format!("Limits  {}", limits::summary(told, chrono::Utc::now()));
+            self.limits_words.set_text(&words);
+            self.limits.refresh(state);
+        }
     }
 
     fn header_row(&self, state: &AppState, search: &str, section: &Section) -> gtk::ListBoxRow {
@@ -479,6 +555,8 @@ struct Menu {
     remove: Option<(&'static str, Vec<String>)>,
     /// The agent a template can be made of.
     template: Option<String>,
+    /// The agent whose sign of going in circles was called fine.
+    watch: Option<String>,
 }
 
 impl Menu {
@@ -487,6 +565,7 @@ impl Menu {
             && self.colors.is_none()
             && self.remove.is_none()
             && self.template.is_none()
+            && self.watch.is_none()
     }
 }
 
@@ -500,6 +579,7 @@ fn agent_menu(state: &AppState, agent: &Session, color: Option<ProjectColor>) ->
             .then(|| (project_path(agent).to_string(), color)),
         remove: can_remove(state, agent).then(|| ("Remove from list", vec![agent.id.clone()])),
         template: crate::tickets::offered(state).then(|| agent.id.clone()),
+        watch: agent.circles_quiet.then(|| agent.id.clone()),
     }
 }
 
@@ -611,6 +691,17 @@ fn menu_popover(ctx: &Rc<Ctx>, menu: &Menu) -> gtk::Popover {
         });
         column.append(&button);
     }
+    if let Some(id) = &menu.watch {
+        let button = menu_button("sy-watch-circles", "Watch for circles again");
+        let (ctx, weak, id) = (ctx.clone(), popover.downgrade(), id.clone());
+        button.connect_clicked(move |_| {
+            if let Some(popover) = weak.upgrade() {
+                popover.popdown();
+            }
+            crate::watch::Watch::watch_again(&ctx, &id);
+        });
+        column.append(&button);
+    }
     if let Some((text, ids)) = &menu.remove {
         if column.first_child().is_some() {
             column.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
@@ -693,7 +784,24 @@ fn row_detail(agent: &Session) -> String {
     format!("{} · {what}", agent_kind_label(agent.agent))
 }
 
-fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::ListBoxRow {
+/// What is watched about the agent, under its row.
+fn chips(state: &AppState, agent: &Session) -> Vec<String> {
+    let mut chips = vec![];
+    if circles::shown(state, agent).is_some() {
+        chips.push("Seems to go in circles".to_string());
+    }
+    if let Some(stop) = &agent.limit_stop {
+        chips.push(limits::stop_line(stop, chrono::Utc::now()));
+    }
+    chips
+}
+
+fn agent_row(
+    agent: &Session,
+    name: &str,
+    color: Option<ProjectColor>,
+    chips: &[String],
+) -> gtk::ListBoxRow {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     line.set_margin_top(6);
     line.set_margin_bottom(6);
@@ -723,6 +831,13 @@ fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::L
     sub.add_css_class("sy-secondary");
     sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
     text.append(&sub);
+    for chip in chips {
+        let chip = label(chip);
+        chip.add_css_class("caption");
+        chip.add_css_class("warning");
+        chip.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        text.append(&chip);
+    }
     line.append(&text);
 
     let row = gtk::ListBoxRow::new();

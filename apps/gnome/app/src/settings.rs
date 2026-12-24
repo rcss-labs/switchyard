@@ -520,6 +520,43 @@ impl SettingsView {
         suggestion.add(&suggest_workspace);
         main.append(&suggestion);
 
+        // Only for a Core that has the settings.
+        let circles = state
+            .capabilities
+            .iter()
+            .any(|c| c == switchyard_proto::CAPABILITY_CIRCLES)
+            .then(|| {
+                let row = switch_row(
+                    "Notify when an agent seems to go in circles",
+                    "Off: the bar is shown all the same. Nothing ever stops an agent.",
+                    s.notice_circles,
+                );
+                let watched = group("Watched", "");
+                watched.add(&row);
+                main.append(&watched);
+                row
+            });
+        let limits = app_core::limits::supported(state).then(|| {
+            let notices = switch_row("Notify about the limits of the plans", "", s.limit_notices);
+            let keep_going = switch_row(
+                app_core::limits::CONTINUE_SWITCH,
+                "Types \u{201c}Continue where you stopped.\u{201d} Never into a terminal you typed \
+                 in since the agent's last message.",
+                s.continue_after_limit,
+            );
+            let suggest = switch_row(
+                app_core::limits::SUGGEST_SWITCH,
+                "",
+                s.suggest_agent_by_limits,
+            );
+            let rows = group("Limits of the plans", "");
+            rows.add(&notices);
+            rows.add(&keep_going);
+            rows.add(&suggest);
+            main.append(&rows);
+            (notices, keep_going, suggest)
+        });
+
         let folders = group("Folders", "");
         let scratch = entry_row("Scratch agents live in", &s.scratch_root);
         add_folder_button(&scratch, &self.root);
@@ -532,6 +569,14 @@ impl SettingsView {
 
         let base = Rc::new(RefCell::new(s.clone()));
         self.save_settings_bar(&column, base, move |s| {
+            if let Some(row) = &circles {
+                s.notice_circles = row.is_active();
+            }
+            if let Some((notices, keep_going, suggest)) = &limits {
+                s.limit_notices = notices.is_active();
+                s.continue_after_limit = keep_going.is_active();
+                s.suggest_agent_by_limits = suggest.is_active();
+            }
             s.default_agent = AGENTS[agent.selected() as usize % 2];
             s.poll_interval_seconds = poll.value() as u64;
             if let Some(row) = &remote_control {

@@ -15,6 +15,8 @@ pub struct FakeWatch {
     pub limits: Limits,
     /// What the next `sessions.tell` is refused with.
     pub tell_refused: Option<String>,
+    /// `sessions.circles_quiet` fails.
+    pub refuse_quiet: bool,
 }
 
 pub fn sample_collision(id: &str, path: &str, first: &str, second: &str) -> Collision {
@@ -146,6 +148,7 @@ impl FakeWatch {
                 suggested_agent: Some(AgentKind::Codex),
             },
             tell_refused: None,
+            refuse_quiet: false,
         }
     }
 
@@ -164,6 +167,9 @@ impl FakeWatch {
             },
             method::SESSIONS_CIRCLES => Ok(json!({"tries": self.tries})),
             method::SESSIONS_CIRCLES_QUIET => {
+                if self.refuse_quiet {
+                    return Err(gone());
+                }
                 let session = sessions
                     .iter_mut()
                     .find(|s| params["id"] == s.id.as_str())

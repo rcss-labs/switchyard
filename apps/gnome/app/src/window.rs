@@ -40,6 +40,8 @@ use std::time::Instant;
 use switchyard_proto::NoticeKind;
 
 pub struct MainWindow {
+    /// The list of the files that two agents change, while it was opened last.
+    all_files: RefCell<Option<Rc<crate::collision_views::AllFiles>>>,
     pub window: adw::ApplicationWindow,
     app: adw::Application,
     ctx: Rc<Ctx>,
@@ -303,6 +305,7 @@ impl MainWindow {
             notifications,
             icon_count: Cell::new(0),
             update_banner,
+            all_files: RefCell::default(),
             relaunching: Cell::new(false),
             restart_fallback_armed: Cell::new(false),
             hold: RefCell::new(None),
@@ -381,7 +384,9 @@ impl MainWindow {
                     Change::State => win.refresh(),
                     Change::Notice(notice) => win.on_notice(&notice),
                     Change::TerminalWanted(id) => win.terminals.wanted(&id),
-                    Change::TerminalType(_) => {}
+                    Change::TerminalType(request) => {
+                        crate::limit_typing::type_after(&win.answering, request)
+                    }
                 }
             }
         });
@@ -411,6 +416,10 @@ impl MainWindow {
     fn handle(self: &Rc<Self>, command: UiCommand) {
         match command {
             UiCommand::PullShown(id) => self.notifications.pull_opened(&id),
+            UiCommand::OpenCollisions => {
+                let all = crate::collision_views::AllFiles::open(self.ctx.clone(), &self.window);
+                *self.all_files.borrow_mut() = Some(all);
+            }
             UiCommand::OpenInbox => self.select(Selection::Inbox, None),
             UiCommand::OpenQuestions => self.select(Selection::Questions, None),
             UiCommand::AskAgent(id) => {
@@ -668,6 +677,7 @@ impl MainWindow {
                             "bottom" => agent.scroll_info_to_end(),
                             "ask" => agent.open_question(),
                             "log" => agent.open_first_log(),
+                            what @ ("tell" | "second" | "tries") => agent.watch_screen(what),
                             // Only against the fake Core: a command line must not answer a
                             // real agent.
                             "answer" => {
@@ -696,6 +706,14 @@ impl MainWindow {
                 }
             }
             Some("usage") => self.select(Selection::Usage, None),
+            Some("collisions") => self.handle(UiCommand::OpenCollisions),
+            Some("limits") => {
+                self.select(Selection::Inbox, None);
+                let sidebar = self.sidebar.clone();
+                glib::timeout_add_local_once(std::time::Duration::from_secs(2), move || {
+                    sidebar.open_limits()
+                });
+            }
             Some("machine") => {
                 // `machine:container:ID` opens with that container chosen.
                 if parts.next() == Some("container") {
@@ -768,6 +786,15 @@ impl MainWindow {
             Some("new-agent") => {
                 self.select(Selection::Inbox, None);
                 match parts.next() {
+                    // `new-agent:bottom`: scrolled down to the choice of the tool.
+                    Some("bottom") => {
+                        self.handle(UiCommand::NewAgent);
+                        let window = self.window.clone();
+                        glib::timeout_add_local_once(
+                            std::time::Duration::from_millis(1500),
+                            move || scroll_to(window.upcast_ref(), "sy-new-agent-tool"),
+                        );
+                    }
                     Some(id) => self.handle(UiCommand::NewAgentFromTemplate(id.to_string())),
                     None => self.handle(UiCommand::NewAgent),
                 }
@@ -922,6 +949,9 @@ impl MainWindow {
         self.jump.refresh();
         self.disconnected.refresh(&state);
         self.sidebar.refresh(&state);
+        if let Some(all) = self.all_files.borrow().as_ref() {
+            all.refresh(&state);
+        }
         self.update_tray(&state);
         self.update_banner.refresh(&state);
 
@@ -1289,6 +1319,24 @@ fn find(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
         child = widget.next_sibling();
     }
     None
+}
+
+/// For screenshots: the widget of that name is scrolled into view.
+fn scroll_to(root: &gtk::Widget, name: &str) {
+    let Some(widget) = find(root, name) else {
+        return;
+    };
+    let scroller = widget
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>();
+    if let Some(scroller) = scroller {
+        let adjustment = scroller.vadjustment();
+        let inside = scroller.child().and_then(|c| widget.compute_bounds(&c));
+        if let Some(bounds) = inside {
+            let bottom = f64::from(bounds.y() + bounds.height()) + adjustment.value();
+            adjustment.set_value(bottom - adjustment.page_size() + 40.0);
+        }
+    }
 }
 
 fn click(root: &gtk::Widget, name: &str) {
