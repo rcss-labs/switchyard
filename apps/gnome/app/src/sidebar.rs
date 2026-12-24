@@ -31,14 +31,22 @@ pub enum Selection {
     Machine,
     Plan,
     Search,
+    Branches,
     Settings(SettingsPage),
 }
+
+/// The least of the screens below the list that stays on show.
+const FOOTER_LEAST: i32 = 76;
+/// The height of the list in which four agents show with their headings, under the rows above them
+/// (Questions, Inbox, Search and one more).
+const LIST_WANTED: i32 = 460;
 
 pub struct Sidebar {
     pub root: gtk::Box,
     pub search: gtk::SearchEntry,
     list: gtk::ListBox,
     footer: gtk::ListBox,
+    branches_row: gtk::ListBoxRow,
     /// "Limits  Claude 78% · Codex 21%", with the card behind it.
     limits_foot: gtk::MenuButton,
     limits_words: gtk::Label,
@@ -66,6 +74,7 @@ fn row_name(selection: &Selection) -> String {
         Selection::Machine => "machine".into(),
         Selection::Plan => "plan".into(),
         Selection::Search => "search".into(),
+        Selection::Branches => "branches".into(),
         Selection::Settings(SettingsPage::Hosts) => "hosts".into(),
         Selection::Settings(_) => "settings".into(),
     }
@@ -124,6 +133,10 @@ impl Sidebar {
             0,
         ));
         footer.append(&nav_row("machine", "computer-symbolic", "Machine", 0));
+        let branches_row = nav_row("branches", "view-continuous-symbolic", "Branches", 0);
+        branches_row.set_visible(false);
+        footer.append(&branches_row);
+        let branches_row_kept = branches_row.clone();
         footer.append(&nav_row(
             "extensions",
             "application-x-addon-symbolic",
@@ -162,13 +175,35 @@ impl Sidebar {
         shared_row.set_visible(false);
 
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-        root.append(&footer);
+        // In a low window the screens below scroll, so that the agents keep their room.
+        let footer_scroll = gtk::ScrolledWindow::new();
+        footer_scroll.set_child(Some(&footer));
+        footer_scroll.set_hscrollbar_policy(gtk::PolicyType::Never);
+        footer_scroll.set_propagate_natural_height(true);
+        footer_scroll.set_min_content_height(FOOTER_LEAST);
+        root.append(&footer_scroll);
+        // The list's height is told by its adjustment; the two share what is there.
+        let (above, below) = (scroller.downgrade(), footer_scroll.downgrade());
+        scroller.vadjustment().connect_changed(move |_| {
+            let (above, below) = (above.clone(), below.clone());
+            glib::idle_add_local_once(move || {
+                let (Some(above), Some(below)) = (above.upgrade(), below.upgrade()) else {
+                    return;
+                };
+                let room = above.height() + below.height() - LIST_WANTED;
+                let room = room.max(FOOTER_LEAST);
+                if below.max_content_height() != room {
+                    below.set_max_content_height(room);
+                }
+            });
+        });
 
         let sidebar = Rc::new_cyclic(|me| Sidebar {
             root,
             search,
             list,
             footer,
+            branches_row: branches_row_kept,
             limits_foot,
             limits_words,
             limits,
@@ -277,6 +312,7 @@ impl Sidebar {
             "extensions" => UiCommand::OpenExtensions,
             "usage" => UiCommand::OpenUsage,
             "machine" => UiCommand::OpenMachine,
+            "branches" => UiCommand::OpenBranches,
             "plan" => UiCommand::OpenPlan,
             "search" => UiCommand::OpenSearch,
             "hosts" => UiCommand::OpenSettings(SettingsPage::Hosts),
@@ -345,6 +381,8 @@ impl Sidebar {
 
     pub fn refresh(&self, state: &AppState) {
         self.refresh_limits(state);
+        self.branches_row
+            .set_visible(state.has(switchyard_proto::CAPABILITY_BRANCHES));
         let search = self.search_text();
         let grouping = self.ctx.view.borrow().grouping();
         let groups = sections(state, &search, grouping);
@@ -363,7 +401,12 @@ impl Sidebar {
                             (&agent.id, agent_title(agent, state), row_detail(agent)),
                             (state_css(agent), state_label(agent.state)),
                             state.project_colors.get(project_path(agent)),
-                            (agent.pinned, project_path(agent), can_remove(state, agent)),
+                            (
+                                agent.pinned,
+                                project_path(agent),
+                                can_remove(state, agent),
+                                agent.running,
+                            ),
                         )
                     })
                     .collect();
@@ -447,7 +490,8 @@ impl Sidebar {
             self.list.append(&header_row);
             for &agent in &section.agents {
                 let color = state.project_colors.get(project_path(agent)).copied();
-                let row = agent_row(agent, &agent_title(agent, state), color);
+                let servers = servers_button(&self.ctx, agent.running);
+                let row = agent_row(agent, &agent_title(agent, state), color, servers);
                 set_progress(&row, agent);
                 let menu = agent_menu(state, agent, color);
                 attach_menu(&self.ctx, &row, menu, self.menu_watch());
@@ -480,6 +524,14 @@ impl Sidebar {
             else {
                 continue;
             };
+            let account = agent
+                .account
+                .as_ref()
+                .filter(|_| state.has(switchyard_proto::CAPABILITY_ACCOUNT))
+                .and_then(|a| app_core::account::line(a, state.settings.as_ref()));
+            if widget.tooltip_text().as_deref() != account.as_deref() {
+                widget.set_tooltip_text(account.as_deref());
+            }
             let holder = widget
                 .downcast_ref::<gtk::ListBoxRow>()
                 .and_then(|row| row.child())
@@ -965,7 +1017,26 @@ fn set_lines(holder: &gtk::Box, lines: &[String]) {
     }
 }
 
-fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::ListBoxRow {
+/// "2 servers" on a row leads to where they are listed.
+fn servers_button(ctx: &Rc<Ctx>, running: u32) -> Option<gtk::Button> {
+    let words = app_core::running::count(running)?;
+    let ctx = Rc::downgrade(ctx);
+    let button = crate::insight_ui::button(&words, "sy-row-servers", move |_| {
+        if let Some(ctx) = ctx.upgrade() {
+            ctx.command(UiCommand::OpenMachine);
+        }
+    });
+    button.add_css_class("caption");
+    button.add_css_class("sy-row-servers");
+    Some(button)
+}
+
+fn agent_row(
+    agent: &Session,
+    name: &str,
+    color: Option<ProjectColor>,
+    servers: Option<gtk::Button>,
+) -> gtk::ListBoxRow {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     line.set_margin_top(6);
     line.set_margin_bottom(6);
@@ -994,7 +1065,17 @@ fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::L
     sub.add_css_class("caption");
     sub.add_css_class("sy-secondary");
     sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    text.append(&sub);
+    match servers {
+        None => text.append(&sub),
+        Some(servers) => {
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            sub.set_hexpand(true);
+            sub.set_xalign(0.0);
+            line.append(&sub);
+            line.append(&servers);
+            text.append(&line);
+        }
+    }
     let marks = gtk::Box::new(gtk::Orientation::Vertical, 1);
     marks.set_widget_name("sy-marks");
     text.append(&marks);

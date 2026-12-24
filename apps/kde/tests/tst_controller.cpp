@@ -1748,8 +1748,13 @@ private slots:
         struct Terminals : AnswerTerminals {
             quint64 there = 1;
             QString typed;
+            sy::TerminalUse used;
+            sy::TerminalUse use(const QString &) const override { return used; }
             quint64 typable(const QString &) const override { return there; }
-            void type(const QString &, const QString &bytes) override { typed += bytes; }
+            void type(const QString &, const QString &bytes) override {
+                typed += bytes;
+                if (bytes.startsWith("\x1b[200~")) ++used.inputs; // as TerminalHost counts the app's own pastes
+            }
             QStringList screen(const QString &) const override { return {}; }
             void showAsked(const QString &, const QString &) override {}
         } terminals;
@@ -1764,6 +1769,21 @@ private slots:
         QTRY_COMPARE(pulls->card().value("checks").toList().size(), 3);
         pulls->toggleLog("c1");
         QTRY_VERIFY(pulls->card().value("checks").toList().first().toMap().value("log").toString().contains("unused variable"));
+        // The owner's half-typed line would go along with the Return: nothing is sent, nothing is asked of Core.
+        terminals.used.inputAt = QDateTime::currentDateTimeUtc();
+        pulls->sendMarked();
+        QCOMPARE(pulls->card().value("note").toString(), QString("There is a line in its terminal. Nothing was sent."));
+        QTest::qWait(100);
+        QCOMPARE(env.daemon.pullSends.size(), 0);
+        // Typed while Core writes the message: nothing is typed.
+        terminals.used = {};
+        pulls->sendMarked();
+        terminals.used.inputs = 1;
+        QTRY_VERIFY(!pulls->card().value("busy").toBool());
+        QCOMPARE(terminals.typed, QString());
+        QCOMPARE(pulls->card().value("note").toString(), QString("There is a line in its terminal. Nothing was sent."));
+        env.daemon.pullSends.clear();
+        terminals.used = {};
         pulls->sendMarked(); // nothing marked: all of it
         pulls->sendMarked(); // a double click
         QTRY_VERIFY(terminals.typed.endsWith('\r'));

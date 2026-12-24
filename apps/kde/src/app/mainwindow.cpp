@@ -226,6 +226,8 @@ void MainWindow::placeTerminal()
 
 void MainWindow::showAgent(const QString &id, const QString &tab)
 {
+    // From a notification or the tray, with the window not in front: the owner has not looked at the plan.
+    if (!isActiveWindow()) m_controller->plan()->keepUnseen();
     show();
     raise();
     activateWindow();
@@ -382,7 +384,11 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     }
     if (!connector.isEmpty()) {
         auto *open = n->addDefaultAction(QStringLiteral("Open settings"));
-        connect(open, &KNotificationAction::activated, this, [this, connector] { showMainWindow(); m_controller->showConnector(connector); });
+        connect(open, &KNotificationAction::activated, this, [this, connector] {
+            if (!isActiveWindow()) m_controller->plan()->keepUnseen(); // as in showAgent
+            showMainWindow();
+            m_controller->showConnector(connector);
+        });
     }
     if (kind == QLatin1String("update_available")) {
         auto *open = n->addDefaultAction(QStringLiteral("Open Switchyard"));

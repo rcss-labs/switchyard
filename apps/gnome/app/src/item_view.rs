@@ -381,7 +381,11 @@ impl ItemView {
             body.append(&markdown_view::view(markdown));
         }
         if !section.links.is_empty() {
-            body.append(&links(&section.links, item.source, jira_base));
+            let state = self.ctx.controller.snapshot();
+            let give = state
+                .has(switchyard_proto::CAPABILITY_BUNDLES)
+                .then_some((&self.ctx, item.id.as_str()));
+            body.append(&links(&section.links, item.source, jira_base, give));
         }
         if !section.comments.is_empty() {
             body.append(&comments(&section.comments));
@@ -501,7 +505,12 @@ fn changes(item: &SourceItem, reading: Option<&Reading>) -> Option<gtk::Box> {
 }
 
 /// Subtasks, linked issues, checks, attachments: one row each.
-fn links(links: &[ItemLink], source: SourceKind, jira_base: &str) -> gtk::ListBox {
+fn links(
+    links: &[ItemLink],
+    source: SourceKind,
+    jira_base: &str,
+    give: Option<(&Rc<Ctx>, &str)>,
+) -> gtk::ListBox {
     let list = gtk::ListBox::new();
     list.add_css_class("boxed-list");
     list.set_selection_mode(gtk::SelectionMode::None);
@@ -530,6 +539,14 @@ fn links(links: &[ItemLink], source: SourceKind, jira_base: &str) -> gtk::ListBo
         if let Some(chip_of) = &link.chip {
             line.append(&tone_chip(chip_of));
         }
+        if let Some((ctx, item)) = give.filter(|_| source == SourceKind::Jira) {
+            let attachment = link.attachment_id.as_deref();
+            if let Some(attachment) =
+                attachment.filter(|_| app_core::bundles::is_bundle(&link.title))
+            {
+                line.append(&give_bundle(ctx, item, attachment));
+            }
+        }
         let icon = gtk::Image::from_icon_name("adw-external-link-symbolic");
         icon.add_css_class("dim-label");
         // Kept without an address too, so that the chips of all rows stand in one line.
@@ -549,6 +566,61 @@ fn links(links: &[ItemLink], source: SourceKind, jira_base: &str) -> gtk::ListBo
         }
     });
     list
+}
+
+/// "Give its bundle": which agent gets an attachment of a ticket, the one working on it first.
+fn give_bundle(ctx: &Rc<Ctx>, item: &str, attachment: &str) -> gtk::MenuButton {
+    let button = gtk::MenuButton::new();
+    button.set_widget_name("sy-give-bundle");
+    button.set_label("Give its bundle");
+    button.add_css_class("flat");
+    button.set_valign(gtk::Align::Center);
+    let popover = gtk::Popover::new();
+    button.set_popover(Some(&popover));
+    let (ctx, item, attachment) = (Rc::downgrade(ctx), item.to_string(), attachment.to_string());
+    // The agents of the moment the owner asks, not of when the ticket was drawn.
+    popover.connect_show(move |popover| {
+        let Some(ctx) = ctx.upgrade() else { return };
+        let state = ctx.controller.snapshot();
+        let mut agents: Vec<&Session> = state
+            .agents
+            .values()
+            .filter(|s| !matches!(s.state, SessionState::Done | SessionState::Failed))
+            .collect();
+        agents.sort_by_key(|s| {
+            (
+                s.source_item_id.as_deref() != Some(item.as_str()),
+                app_core::viewmodel::agent_title(s, &state),
+            )
+        });
+        let list = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        if agents.is_empty() {
+            list.append(&label("No agent is at work."));
+        }
+        for agent in agents {
+            let name = app_core::viewmodel::agent_title(agent, &state);
+            let choose = gtk::Button::with_label(&app_core::pulls::cut(&name, 60));
+            choose.set_widget_name(&format!("sy-give-{}", agent.id));
+            choose.add_css_class("flat");
+            let (ctx, item, attachment) = (Rc::downgrade(&ctx), item.clone(), attachment.clone());
+            let (id, popover) = (agent.id.clone(), popover.downgrade());
+            choose.connect_clicked(move |_| {
+                if let Some(popover) = popover.upgrade() {
+                    popover.popdown();
+                }
+                if let Some(ctx) = ctx.upgrade() {
+                    ctx.controller.bundle_from_ticket(&id, &item, &attachment);
+                    ctx.command(UiCommand::OpenAgent(
+                        id.clone(),
+                        Some(app_core::panel::Panel::Bundles),
+                    ));
+                }
+            });
+            list.append(&choose);
+        }
+        popover.set_child(Some(&list));
+    });
+    button
 }
 
 fn comments(comments: &[ItemComment]) -> gtk::Box {

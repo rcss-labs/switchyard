@@ -359,7 +359,7 @@ QVariantList InboxReader::rows(const QJsonObject &detail, const QString &body)
             const QJsonObject link = links.at(i).toObject();
             const QString url = link.value("url").toString();
             out << QVariantMap{{"kind", "link"}, {"key", link.value("key").toString()}, {"title", link.value("title").toString()},
-                               {"chip", chipOf(link.value("chip"))}, {"url", url}, {"first", i == 0}, {"last", i + 1 == links.size()}};
+                               {"chip", chipOf(link.value("chip"))}, {"url", url}, {"attachmentId", link.value("attachment_id").toString()}, {"first", i == 0}, {"last", i + 1 == links.size()}};
         }
         const QJsonArray comments = section.value("comments").toArray();
         for (int i = 0; i < comments.size(); ++i) {

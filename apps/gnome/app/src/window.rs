@@ -65,6 +65,7 @@ pub struct MainWindow {
     usage: Rc<UsageView>,
     machine: Rc<MachineView>,
     search: Rc<SearchPage>,
+    branches: Rc<crate::branches_page::BranchesPage>,
     sidebar_page: adw::NavigationPage,
     agent: Rc<AgentView>,
     settings: Rc<SettingsView>,
@@ -92,6 +93,11 @@ pub struct MainWindow {
     terminals: Rc<Terminals>,
     /// Agents are being stopped for a quit: the question is answered, nothing else may start a quit.
     stopping: Cell<bool>,
+}
+
+/// Minimised, or otherwise nothing of it is drawn.
+fn away(state: gtk::gdk::ToplevelState) -> bool {
+    state.intersects(gtk::gdk::ToplevelState::MINIMIZED | gtk::gdk::ToplevelState::SUSPENDED)
 }
 
 impl MainWindow {
@@ -189,6 +195,8 @@ impl MainWindow {
         stack.add_named(&usage.root, Some("usage"));
         stack.add_named(&machine.root, Some("machine"));
         stack.add_named(&search.root, Some("search"));
+        let branches = crate::branches_page::BranchesPage::new(ctx.clone());
+        stack.add_named(&branches.root, Some("branches"));
 
         let window_title = adw::WindowTitle::new("Inbox", "");
         let title_stack = gtk::Stack::new();
@@ -305,6 +313,7 @@ impl MainWindow {
             usage,
             machine,
             search,
+            branches,
             sidebar_page,
             agent,
             settings,
@@ -328,19 +337,30 @@ impl MainWindow {
 
         *jumping.borrow_mut() = Rc::downgrade(&win);
 
+        // Nothing of the instruments is read while the window is out of sight.
+        let watched = win.ctx.controller.clone();
+        win.window
+            .connect_visible_notify(move |window| watched.set_away(!window.is_visible()));
+        let watched = win.ctx.controller.clone();
+        win.window.connect_realize(move |window| {
+            let surface = window.surface();
+            let Some(surface) = surface.and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok())
+            else {
+                return;
+            };
+            let watched = watched.clone();
+            surface.connect_state_notify(move |surface| {
+                let away = away(surface.state());
+                watched.set_away(away);
+                watched.plan_pause(away);
+            });
+        });
+
         // A window that is closed away shows no plan; one that comes back does.
         let weak = Rc::downgrade(&win);
         win.window.connect_visible_notify(move |_| {
             if let Some(win) = weak.upgrade() {
                 win.ctx.command(UiCommand::Refresh);
-            }
-        });
-
-        // A minimised window reads no plan.
-        let weak = Rc::downgrade(&win);
-        win.window.connect_suspended_notify(move |window| {
-            if let Some(win) = weak.upgrade() {
-                win.ctx.controller.plan_pause(window.is_suspended());
             }
         });
 
@@ -412,6 +432,9 @@ impl MainWindow {
                     Change::TerminalWanted(id) => win.terminals.wanted(&id),
                     Change::TerminalType(request) => {
                         crate::limit_typing::type_after(&win.answering, request)
+                    }
+                    Change::TellBundle { session_id, id } => {
+                        crate::bundle_tell::tell(&win.ctx, &win.terminals, &session_id, &id)
                     }
                 }
             }
@@ -485,6 +508,10 @@ impl MainWindow {
             }
             UiCommand::OpenUsage => self.select(Selection::Usage, None),
             UiCommand::OpenMachine => self.select(Selection::Machine, None),
+            UiCommand::TellBundle(session, id) => {
+                crate::bundle_tell::tell(&self.ctx, &self.terminals, &session, &id)
+            }
+            UiCommand::OpenBranches => self.select(Selection::Branches, None),
             UiCommand::OpenSearch => {
                 self.select(Selection::Search, None);
                 self.search.focus_words();
@@ -553,6 +580,7 @@ impl MainWindow {
             Selection::Machine => SavedSelection::Machine,
             Selection::Plan => SavedSelection::Plan,
             Selection::Search => SavedSelection::Search,
+            Selection::Branches => SavedSelection::Branches,
             Selection::Settings(page) => SavedSelection::Settings {
                 page: page.name().to_string(),
             },
@@ -596,6 +624,7 @@ impl MainWindow {
             }
             JumpAction::Teach(project) => self.command(UiCommand::Teach(project)),
             JumpAction::Questions => self.command(UiCommand::OpenQuestions),
+            JumpAction::Branches => self.command(UiCommand::OpenBranches),
             JumpAction::RefreshInbox => self.inbox.check_sources(),
             JumpAction::SearchOldWork => {
                 // The list, not a conversation that was left open.
@@ -665,6 +694,7 @@ impl MainWindow {
             SavedSelection::Usage => Selection::Usage,
             SavedSelection::Machine => Selection::Machine,
             SavedSelection::Search => Selection::Search,
+            SavedSelection::Branches => Selection::Branches,
             SavedSelection::Settings { page } => {
                 Selection::Settings(SettingsPage::from_name(&page).unwrap_or(SettingsPage::General))
             }
@@ -753,6 +783,7 @@ impl MainWindow {
                 }
             }
             Some("usage") => self.select(Selection::Usage, None),
+            Some("branches") => self.select(Selection::Branches, None),
             Some("collisions") => self.handle(UiCommand::OpenCollisions),
             Some("limits") => {
                 self.select(Selection::Inbox, None);
@@ -1142,6 +1173,10 @@ impl MainWindow {
                 self.show_page("machine", "Machine", "");
             }
             Selection::Search => self.show_page("search", "Search old work", ""),
+            Selection::Branches => {
+                self.branches.refresh(&state);
+                self.show_page("branches", "Branches", "");
+            }
             Selection::Settings(page) => {
                 self.settings.refresh(&state);
                 self.show_page("settings", "Settings", page.label());
@@ -1464,5 +1499,18 @@ fn scroll_to(root: &gtk::Widget, name: &str) {
 fn click(root: &gtk::Widget, name: &str) {
     if let Some(button) = find(root, name).and_downcast::<gtk::Button>() {
         button.emit_clicked();
+    }
+}
+
+#[cfg(test)]
+mod away_tests {
+    use super::away;
+    use gtk::gdk::ToplevelState;
+
+    #[test]
+    fn minimised_and_suspended_are_away() {
+        assert!(away(ToplevelState::MINIMIZED | ToplevelState::FOCUSED));
+        assert!(away(ToplevelState::SUSPENDED));
+        assert!(!away(ToplevelState::MAXIMIZED | ToplevelState::FOCUSED));
     }
 }

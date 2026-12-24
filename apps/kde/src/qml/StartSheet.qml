@@ -11,7 +11,13 @@ SyDialog {
     title: plan.done ? "Started" : plan.startCount === 1 ? "Start 1 agent" : "Start " + plan.startCount + " agents"
     preferredWidth: Kirigami.Units.gridUnit * 46
     function start(items) { plan.begin(items); template.currentIndex = 0; folder.text = ""; chips.files.clear(); open() }
-    Connections { target: chips.files; function onChanged() { sheet.plan.setAttachments(chips.files.paths) } }
+    Connections {
+        target: chips.files
+        function onChanged() {
+            sheet.plan.setAttachments(chips.files.paths)
+            sheet.plan.setBundles(chips.files.bundlePaths)
+        }
+    }
     Connections { target: sheet.plan; function onChanged() { if (sheet.plan.done) chips.files.clear() } }
     onClosed: plan.end()
     // Kirigami.Dialog binds the scrolled height to itself, so content that is filled after start stays at no height.
@@ -179,6 +185,15 @@ SyDialog {
                             Accessible.name: "Computer"
                             onActivated: sheet.plan.setHost(card.line.id, names[currentIndex])
                         }
+                    }
+                    WorksAs {
+                        visible: app.account.supported && card.line.included === true && card.line.status !== "started"
+                        Layout.fillWidth: true
+                        wanted: sheet.visible && visible
+                        repoPath: card.line.folder || ""
+                        host: card.line.host || "local"
+                        prefix: "lineMark_" + card.line.id + "_"
+                        askName: "lineAskAws_" + card.line.id
                     }
                     RowLayout {
                         visible: card.line.status === "failed"

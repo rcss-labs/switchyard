@@ -592,7 +592,7 @@ fn working(data: &mut FakeData) {
     data.sessions[0].state = SessionState::Running;
     data.sessions[0].waiting_reason = None;
     data.sessions[0].question = None;
-    let delay = std::time::Duration::from_millis(600);
+    let delay = std::time::Duration::from_millis(1200);
     data.method_delays.insert(method::PLAN_ASK.into(), delay);
 }
 
@@ -660,7 +660,34 @@ fn a_plan_that_cannot_be_read_is_said_on_the_page() {
     screen.close();
 }
 
+fn a_half_typed_line_is_not_sent_along() {
+    use vte::prelude::*;
+    let why = "There is a line in its terminal. Nothing was sent.";
+    for while_core_answers in [false, true] {
+        let s = screen(1100, working);
+        let terminal = crate::panel_tests::running_terminal(&s.page);
+        if !while_core_answers {
+            terminal.feed_child(b"half a thought");
+        }
+        pump_until_idle();
+        s.pick("a:s-upload", "Ask for its plan");
+        if while_core_answers {
+            terminal.feed_child(b"half a thought");
+        }
+        pump_until("why nothing was sent", || {
+            s.page.said().iter().any(|t| t.contains(why))
+        });
+        wait_a_second();
+        let shown = crate::answering::screen_of(&terminal).to_string();
+        assert!(shown.contains("half a thought"), "{shown}");
+        assert!(!shown.contains("yard"), "{shown}");
+        assert_eq!(asked_for(&s), usize::from(while_core_answers));
+        s.close();
+    }
+}
+
 pub(crate) fn the_plan_screen() {
+    a_half_typed_line_is_not_sent_along();
     present_work_of_several_versions_is_on_the_first_screen();
     done_steps_of_a_goal_in_work_are_one_row();
     a_step_of_an_agent_that_is_gone_leads_nowhere();
