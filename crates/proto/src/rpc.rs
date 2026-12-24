@@ -274,6 +274,8 @@ pub mod method {
     /// What `yard plan set` calls.
     pub const PLAN_REPORT: &str = "plan.report";
     pub const PLAN_STEP: &str = "plan.step";
+    /// The agent's own stated plan, for `yard plan show`.
+    pub const PLAN_SHOW: &str = "plan.show";
     /// The message that asks an agent for its plan.
     pub const PLAN_ASK: &str = "plan.ask";
     pub const PLAN_EDIT: &str = "plan.edit";

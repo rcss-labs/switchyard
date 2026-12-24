@@ -70,6 +70,8 @@ async fn claude_gets_its_session_reporting_hooks_status_line_and_nothing_else() 
             "t",
             "--settings",
             &settings_file,
+            "--append-system-prompt",
+            &taught(&launch).unwrap(),
             "--",
             "hello"
         ]
@@ -132,7 +134,13 @@ async fn codex_uses_the_owners_home_and_gets_reporting_hooks_on_the_command_line
             .any(|e| e.path().extension().is_some_and(|x| x == "toml")),
         "no profile of Switchyard's own"
     );
-    let argv = &launch.argv;
+    // The last option is the text about the plan screen; the hooks come first.
+    let mut argv = launch.argv.clone();
+    let told = argv.len() - 4;
+    assert_eq!(argv[told], "-c");
+    assert!(argv[told + 1].starts_with("developer_instructions="));
+    argv.drain(told..told + 2);
+    let argv = &argv;
     assert_eq!(argv[1], "-C");
     assert_eq!(argv[argv.len() - 2..], ["--", "hello"]);
     // The last option lets Codex keep a list of steps (`step_lists`).
@@ -628,4 +636,112 @@ fn rewrite_session(db: &Path, id: &str, change: impl FnOnce(&mut Value)) {
         rusqlite::params![v.to_string(), v["state"].as_str(), id],
     )
     .unwrap();
+}
+
+// ----- how an agent is told of the plan screen -----
+
+/// The text that says how to state a plan, where the launch carries it beside the first message.
+fn taught(launch: &Launch) -> Option<String> {
+    let after = |flag: &str| {
+        let at = launch.argv.iter().position(|a| a == flag)?;
+        launch.argv.get(at + 1).cloned()
+    };
+    let codex = || {
+        let mut args = launch.argv.iter();
+        args.find_map(|a| a.strip_prefix("developer_instructions="))
+            .map(str::to_string)
+    };
+    after("--append-system-prompt").or_else(codex)
+}
+
+fn first_message(launch: &Launch) -> &str {
+    let at = launch.argv.iter().position(|a| a == "--").unwrap();
+    &launch.argv[at + 1]
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn claude_gets_the_text_at_start_and_when_continued() {
+    let mut rig = rig().await;
+    let extra = json!({"agent": "claude", "first_prompt": "hello"});
+    let (id, yard, launch) = launched(&mut rig, extra).await;
+    let text = taught(&launch).expect("no text");
+    for said in ["/usr/bin/true plan set", "/usr/bin/true plan step"] {
+        assert!(text.contains(said), "{text}");
+    }
+    assert!(text.split_whitespace().count() <= 120, "{text}");
+    assert_eq!(first_message(&launch), "hello");
+    // Settings shows exactly this.
+    let plan = rig.ok("plan.get", json!({})).await;
+    assert_eq!(plan["taught_text"], text.as_str());
+
+    rig.event(&id, "SessionStart", json!({"session_id": id}))
+        .await;
+    yard.close_terminal();
+    yard.ended().await;
+    rig.wait_terminal(&id, "none").await;
+    let again = rig.yard(&id).await.launch();
+    assert!(again.argv.windows(2).any(|w| w == ["--resume", &id]));
+    assert_eq!(taught(&again), Some(text));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn codex_gets_it_only_when_its_version_takes_it() {
+    let mut rig = rig().await;
+    let extra = json!({"agent": "codex", "first_prompt": "hello"});
+    let (_, _yard, launch) = launched(&mut rig, extra.clone()).await;
+    let text = taught(&launch).expect("no text");
+    // A TOML string: Codex reads the value of `-c` as TOML.
+    assert!(text.starts_with('"') && text.contains("plan set"), "{text}");
+    assert_eq!(first_message(&launch), "hello");
+
+    // Where it cannot go beside the message, it ends the first one of a new agent: an older
+    // Codex, and an owner who has instructions of their own there, which stay theirs.
+    std::fs::write(rig.cfg.home.join(".fake-codex-version"), "0.150.0").unwrap();
+    let (_, _old, older) = launched(&mut rig, extra.clone()).await;
+    std::fs::remove_file(rig.cfg.home.join(".fake-codex-version")).unwrap();
+    std::fs::create_dir_all(rig.cfg.home.join(".codex")).unwrap();
+    let own = "developer_instructions = \"Speak plainly.\"\n";
+    std::fs::write(rig.cfg.home.join(".codex/config.toml"), own).unwrap();
+    let (_, _own, theirs) = launched(&mut rig, extra).await;
+    for launch in [older, theirs] {
+        assert_eq!(taught(&launch), None, "{:?}", launch.argv);
+        let message = first_message(&launch);
+        assert!(message.starts_with("hello\n\n"), "{message}");
+        assert!(message.contains("/usr/bin/true plan set"), "{message}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn off_adds_nothing() {
+    let mut rig = rig().await;
+    let mut settings = rig.ok("settings.get", Value::Null).await;
+    settings["plan_reports"] = json!(false);
+    rig.ok("settings.save", json!({"settings": settings})).await;
+    std::fs::write(rig.cfg.home.join(".fake-codex-version"), "0.150.0").unwrap();
+    for agent in ["claude", "codex"] {
+        let extra = json!({"agent": agent, "first_prompt": "hello"});
+        let (_, _yard, launch) = launched(&mut rig, extra).await;
+        assert_eq!(taught(&launch), None, "{:?}", launch.argv);
+        assert_eq!(first_message(&launch), "hello");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_written_into_the_tools_homes() {
+    let mut rig = rig().await;
+    for agent in ["claude", "codex"] {
+        launched(&mut rig, json!({"agent": agent, "first_prompt": "hello"})).await;
+    }
+    let mut folders = vec![rig.cfg.home.join(".claude"), rig.cfg.home.join(".codex")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                // Only the conversations that the fake programs leave behind.
+                assert!(path.extension().is_some_and(|e| e == "jsonl"), "{path:?}");
+            }
+        }
+    }
 }
