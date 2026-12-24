@@ -22,7 +22,8 @@ QString defaultBranch(const QString &source, const QString &externalId, const QS
 
 class StartPlan : public QObject {
     Q_OBJECT
-    /// {id, ticket, title, agentName, included, looking, repo, agent, host, branch, status, error}; status is
+    /// {id, ticket, title, agentName, included, looking, repo, folder, agent, host, branch, status, error}; `folder` is
+    /// where the agent will work, for the account line. Status is
     /// "waiting", "starting", "started" or "failed".
     Q_PROPERTY(QVariantList lines READ lines NOTIFY changed)
     /// The blanks that no ticket fills, typed once for all lines.
@@ -52,6 +53,8 @@ public:
     Q_INVOKABLE void setFolder(const QString &path);
     /// Files that go to every agent started here.
     Q_INVOKABLE void setAttachments(const QStringList &paths) { m_attachments = paths; }
+    /// Archives Core unpacks for every agent started here.
+    Q_INVOKABLE void setBundles(const QStringList &paths) { m_bundles = paths; }
     int startCount() const { return view().startCount; }
     bool canStart() const { return view().canStart; }
     bool done() const { return view().done; }
@@ -120,7 +123,7 @@ private:
     TemplatesController *m_templates;
     QList<Line> m_lines;
     QString m_template, m_folder;
-    QStringList m_attachments;
+    QStringList m_attachments, m_bundles;
     QVariantMap m_values;
     QHash<QString, QString> m_repos, m_suggested, m_agents, m_hosts, m_branches;
     QStringList m_toAsk;

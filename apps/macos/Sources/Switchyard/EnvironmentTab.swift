@@ -6,6 +6,8 @@ import SwitchyardKit
 struct EnvironmentTab: View {
     @Environment(AppStore.self) private var store
     let session: Session
+    /// A window that cannot be seen keeps its views: they do not go on reading.
+    @State private var windowVisible = false
 
     var body: some View {
         ScrollView {
@@ -15,9 +17,13 @@ struct EnvironmentTab: View {
             }
             .padding(14).frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task(id: "\(session.id) \(store.connection == .connected) \(store.toolbox.supported)") { await store.toolbox.load(session.id) }
+        .background(WindowVisibility { windowVisible = $0 })
+        .task(id: "\(windowVisible) \(session.id) \(store.connection == .connected) \(store.toolbox.supported)") {
+            if windowVisible { await store.toolbox.load(session.id) }
+        }
         // A switched context is seen while the panel is open.
-        .task(id: "\(session.id) \(store.connection == .connected) \(store.accounts.supported)") {
+        .task(id: "\(windowVisible) \(session.id) \(store.connection == .connected) \(store.accounts.supported)") {
+            guard windowVisible else { return }
             while !Task.isCancelled {
                 await store.accounts.read(session.id)
                 try? await Task.sleep(for: .seconds(60))
@@ -136,7 +142,7 @@ private struct AccountCard: View {
                 Text("Works as").font(.headline)
                 Spacer()
                 if let aws = model.account(of: session)?.aws {
-                    Button(aws.state == "not_asked" ? "Ask AWS" : "Look again") { Task { await model.read(session.id, askAws: true) } }
+                    Button(model.isAsking(session.id) ? "Asking AWS…" : aws.state == "not_asked" ? "Ask AWS" : "Look again") { Task { await model.read(session.id, askAws: true) } }
                         .controlSize(.small).disabled(model.isAsking(session.id))
                         .help("Asks AWS once which account this agent has")
                 }
@@ -147,6 +153,7 @@ private struct AccountCard: View {
                 Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 12, verticalSpacing: 4) {
                     if let aws = account.aws {
                         row("AWS account", aws.account ?? "not known")
+                        if let asked = aws.askedWords(now: Date()) { row("AWS answered", asked) }
                         if let v = aws.principal { row("AWS role or user", v) }
                         row("AWS region", aws.region ?? "not known")
                         if let v = aws.profile { row("AWS profile", v) }

@@ -26,7 +26,9 @@ struct FilesTab: View {
     }
 
     @ViewBuilder private func lists(_ seen: SeenFiles) -> some View {
+        let model = store.seen
         if let since = seen.since { Text("Counted since \(since.formatted(date: .abbreviated, time: .shortened))").font(.caption).foregroundStyle(.secondary) }
+        ForEach(model.notes(session.id), id: \.self) { Text(verbatim: CopyText.visible($0)).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         heading("Read", seen.readsKnown ? seen.read.count : nil)
         if let why = seen.noReadList { Text(why).font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true) }
         else { files(seen.read, "read", more: seen.more?.read, empty: "No read is known.", claude: seen.tool == .claude) }
@@ -43,16 +45,19 @@ struct FilesTab: View {
     }
 
     @ViewBuilder private func never(_ seen: SeenFiles) -> some View {
-        heading("Never opened", seen.neverTotal)
+        heading("Never opened", seen.neverIsKnown ? seen.neverTotal : nil)
         Picker("Compared with", selection: Binding(get: { store.seen.against(session.id) }, set: { store.seen.setAgainst($0, for: session.id) })) {
             Text("Files next to those it worked on").tag(FilesAgainst.near)
             Text("Files you gave it").tag(FilesAgainst.given)
             Text("The whole repository").tag(FilesAgainst.all)
         }
         .controlSize(.small).fixedSize()
-        ForEach(keys(seen.never, "never"), id: \.id) { PathLine(session: session, path: $0.path, detail: "", tell: true) }
-        if seen.never.isEmpty { quiet("None.") }
-        if seen.neverTotal > seen.never.count && !seen.never.isEmpty { quiet("\(seen.neverTotal - seen.never.count) more are not listed. Search for a path.") }
+        if !seen.neverIsKnown { quiet("not known") }
+        else {
+            ForEach(keys(seen.never, "never"), id: \.id) { PathLine(session: session, path: $0.path, detail: "", tell: true) }
+            if seen.never.isEmpty { quiet("None.") }
+            if seen.neverTotal > seen.never.count && !seen.never.isEmpty { quiet("\(seen.neverTotal - seen.never.count) more are not listed. Search for a path.") }
+        }
         if seen.tool == .claude { shellNote }
     }
 

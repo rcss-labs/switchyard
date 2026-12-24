@@ -22,6 +22,9 @@ public struct ViewState: Codable, Equatable, Sendable {
     public var toolsSection: String?
     public var recentAgents: [String]?
     public var agentGrouping: String?
+    /// Bundles added to a running agent that it was not told of yet, and those that could not be told.
+    public var bundlesToTell: [String]?
+    public var bundlesUntold: [String]?
     public init() {}
 }
 

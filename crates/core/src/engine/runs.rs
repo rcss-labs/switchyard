@@ -736,6 +736,13 @@ impl Engine {
         if stale.is_none() && self.runs().slot(id).offer.is_some() {
             return Ok(()); // made while we waited
         }
+        // Unpacking takes longer than a claim may: it goes on by itself.
+        if stale.is_none() && self.unpacks_on_retry(&session, false) {
+            self.retry_in_background(id, false)?;
+            return Err(conflict(
+                "the agent is getting its log bundle; it starts when that is done",
+            ));
+        }
         let result = match stale {
             // Not resumed: an agent that has not started yet, with its first prompt.
             Some(options) if options.resume.is_none() => {

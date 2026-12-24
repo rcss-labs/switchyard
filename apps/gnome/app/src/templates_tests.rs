@@ -249,7 +249,7 @@ fn a_ticket_fills_its_blanks_and_names_the_branch() {
 fn one_start_at_a_time() {
     for to_agent in [false, true] {
         let screen = Screen::new(Default::default(), |data| {
-            data.tickets.create_delay = std::time::Duration::from_millis(500);
+            data.tickets.create_delay = std::time::Duration::from_secs(2);
         });
         screen.until("the templates", |s| {
             s.controller.snapshot().templates.loaded().is_some()

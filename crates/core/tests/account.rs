@@ -202,3 +202,72 @@ async fn the_preview_asks_nothing_of_aws_by_itself() {
     let seen = rig.ok("accounts.preview", json!({"ask_aws": true})).await;
     assert_eq!(seen["aws"]["account"], "123456789012");
 }
+
+#[tokio::test]
+async fn an_answer_of_aws_keeps_its_own_time() {
+    let mut rig = computer("export AWS_PROFILE=ops", PROGRAMS).await;
+    put(&rig, "context", "staging");
+    let id = agent(&mut rig).await;
+    let at_start = known(&mut rig, &id).await;
+    let asked_at = at_start["aws"]["asked_at"].clone();
+    assert!(asked_at.is_string(), "{at_start}");
+    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    let again = account(&mut rig, &id, json!({"refresh": true})).await;
+    assert_eq!(again["aws"]["asked_at"], asked_at, "{again}");
+    assert_ne!(again["read_at"], at_start["read_at"]);
+    let asked = account(&mut rig, &id, json!({"ask_aws": true})).await;
+    assert_ne!(asked["aws"]["asked_at"], asked_at, "{asked}");
+}
+
+const HANGS: &str = "sleep 30";
+
+#[tokio::test]
+async fn the_whole_answer_ends_within_twelve_seconds() {
+    let mut rig = computer(
+        "export AWS_PROFILE=ops",
+        &[
+            ("aws", HANGS),
+            ("kubectl", HANGS),
+            ("gh", HANGS),
+            ("docker", HANGS),
+            (
+                "git",
+                "[ \"$1\" = config ] && sleep 30; exec /usr/bin/git \"$@\"",
+            ),
+        ],
+    )
+    .await;
+    rig.ok(
+        "settings.save",
+        json!({"settings": {"ask_aws_identity": false}}),
+    )
+    .await;
+    let id = agent(&mut rig).await;
+    // The tools are being asked at the same time, and hang too.
+    rig.ok("sessions.toolbox", json!({"id": id})).await;
+    let started = std::time::Instant::now();
+    let seen = account(&mut rig, &id, json!({"ask_aws": true})).await;
+    assert!(started.elapsed().as_secs() < 12, "{:?}", started.elapsed());
+    assert_eq!(seen["aws"]["state"], "no_answer", "{seen}");
+}
+
+#[tokio::test]
+async fn a_broken_kept_account_is_said_once() {
+    let mut rig = computer("export AWS_PROFILE=ops", PROGRAMS).await;
+    put(&rig, "context", "staging");
+    let id = agent(&mut rig).await;
+    known(&mut rig, &id).await;
+    rig.stop_core().await;
+    let file = rig
+        .cfg
+        .data_dir
+        .join("sessions")
+        .join(&id)
+        .join("account.json");
+    std::fs::write(file, "not json").unwrap();
+    rig.start_core().await;
+    let first = account(&mut rig, &id, json!({})).await;
+    assert!(first["notes"].to_string().contains("set aside"), "{first}");
+    let second = account(&mut rig, &id, json!({})).await;
+    assert!(!second.to_string().contains("set aside"), "{second}");
+}

@@ -9,6 +9,7 @@ use super::*;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use std::io::Read;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 use switchyard_intake::jira::JiraSource;
@@ -18,6 +19,7 @@ use switchyard_proto::{
     NoticeKind, SourceItem, SourceKind, Step, LOCAL_HOST,
 };
 use switchyard_runner::ops::NEEDS_UPDATE;
+use switchyard_runner::ATTACHMENT_PART;
 use switchyard_workspace::bundle::{ARCHIVE_BYTES, SUMMARY};
 use tokio::sync::watch;
 
@@ -34,6 +36,19 @@ struct Record {
     /// The file of `CreateSession.bundles` it was made from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     at_start: Option<String>,
+    /// The owner removed it: it stays noted, so that a retry does not unpack it again.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    removed: bool,
+}
+
+impl Record {
+    fn new(bundle: Bundle, at_start: Option<&str>) -> Record {
+        Record {
+            bundle,
+            at_start: at_start.map(str::to_string),
+            removed: false,
+        }
+    }
 }
 
 /// An unpacking that is followed.
@@ -96,10 +111,29 @@ fn empty(id: &str, name: &str) -> Bundle {
 fn failed(mut bundle: Bundle, reason: String) -> Bundle {
     bundle.state = BundleState::Failed;
     bundle.reason = Some(reason);
+    // Nothing is there, and the name may be another's by now.
+    bundle.path = String::new();
     bundle.done = None;
     bundle.total = None;
     bundle.files = 0;
     bundle.bytes = 0;
+    bundle
+}
+
+/// Where a list that could not be read is moved to.
+fn broken(list: &Path) -> PathBuf {
+    let mut name = list.as_os_str().to_owned();
+    name.push(".broken");
+    name.into()
+}
+
+/// A bundle of a list that is made anew.
+fn rebuilt(name: &str, path: String) -> Bundle {
+    let mut bundle = empty(&uuid::Uuid::new_v4().to_string(), name);
+    bundle.path = path;
+    bundle.state = BundleState::Ready;
+    bundle.notes =
+        vec!["The list of bundles was damaged and was made anew from the folders.".into()];
     bundle
 }
 
@@ -187,15 +221,137 @@ impl Engine {
         self.cfg.data_dir.join("bundles").join("incoming")
     }
 
+    /// Noted while a retry unpacks, so that a restart does not take it for a first preparation.
+    pub(super) fn retry_note(&self, session_id: &str) -> PathBuf {
+        self.bundle_file(session_id).with_extension("retry")
+    }
+
+    /// Whether a retry of this agent has archives to unpack before the agent can start.
+    pub(super) fn unpacks_on_retry(&self, session: &Session, start_over: bool) -> bool {
+        if session.agent_started && !start_over {
+            return false;
+        }
+        let records = self.records(&session.id);
+        let paths = self.load_request(&session.id).map(|r| r.bundles);
+        paths.unwrap_or_default().iter().any(|path| {
+            !records.iter().any(|r| {
+                r.at_start.as_deref() == Some(path.as_str())
+                    && (r.removed
+                        || matches!(r.bundle.state, BundleState::Ready | BundleState::GivenAsIs))
+            })
+        })
+    }
+
     pub(super) fn drop_bundle_downloads(&self) {
         let _ = std::fs::remove_dir_all(self.incoming_dir());
     }
 
+    /// A list that cannot be read is moved aside, and made anew by `heal_bundles`.
     fn records(&self, session_id: &str) -> Vec<Record> {
-        std::fs::read(self.bundle_file(session_id))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        let file = self.bundle_file(session_id);
+        let damaged = std::fs::read(&file)
+            .is_ok_and(|bytes| serde_json::from_slice::<Vec<Record>>(&bytes).is_err());
+        if damaged {
+            // Noted on the disk, before the list is moved: a restart must not forget it.
+            if let Err(e) = super::own_file::write(&self.lost_note(session_id), b"") {
+                tracing::warn!(session = %session_id, "the damage is not noted: {e}");
+            }
+        }
+        super::own_file::read(&file)
+    }
+
+    fn lost_note(&self, session_id: &str) -> PathBuf {
+        self.bundle_file(session_id).with_extension("lost")
+    }
+
+    /// Whether the list was damaged and is not made anew yet.
+    fn is_lost(&self, session_id: &str) -> bool {
+        let file = self.bundle_file(session_id);
+        self.lost_note(session_id).exists() || (!file.exists() && broken(&file).exists())
+    }
+
+    /// The bundles that the apps see.
+    fn listed_bundles(&self, session_id: &str) -> Vec<Bundle> {
+        let records = self.records(session_id).into_iter();
+        records.filter(|r| !r.removed).map(|r| r.bundle).collect()
+    }
+
+    /// Makes a damaged list anew from the folders that are there.
+    async fn heal_bundles(&self, session: &Session) {
+        self.records(&session.id);
+        if !self.is_lost(&session.id) || session.path.is_empty() {
+            return;
+        }
+        let Ok(ws) = self.workspace(&session.host) else {
+            return;
+        };
+        // A host that is away is asked again the next time.
+        let (Ok(folders), Ok(attached)) = (
+            ws.bundle_folders(&session.path).await,
+            ws.attachments(&session.path).await,
+        ) else {
+            return;
+        };
+        let mut found: Vec<Bundle> = folders
+            .into_iter()
+            .map(|(name, files, bytes)| {
+                let mut bundle = rebuilt(&name, format!(".switchyard/bundles/{name}"));
+                bundle.files = u32::try_from(files).unwrap_or(u32::MAX);
+                bundle.bytes = bytes;
+                bundle
+            })
+            .collect();
+        // An archive that was given as it is lies with the attachments, which are all noted.
+        let copies = self.attached_names(&session.id);
+        for name in attached {
+            if copies.contains(&name) || name == ".gitignore" || name.starts_with(ATTACHMENT_PART) {
+                continue;
+            }
+            let mut bundle = rebuilt(&name, format!(".switchyard/attachments/{name}"));
+            bundle.state = BundleState::GivenAsIs;
+            bundle.reason = Some("It was given to the agent as it is.".into());
+            bundle.files = 1;
+            bundle.notes.push("Its size is not known.".into());
+            found.push(bundle);
+        }
+        self.change_records(&session.id, |records| {
+            for bundle in found {
+                if !records.iter().any(|r| r.bundle.path == bundle.path) {
+                    records.push(Record::new(bundle, None));
+                }
+            }
+        });
+        let _ = std::fs::remove_file(self.lost_note(&session.id));
+    }
+
+    /// Follows the unpackings that have not ended and are not followed, as after a start.
+    fn follow_again(&self, session: &Session) {
+        for record in self.records(&session.id) {
+            let id = &record.bundle.id;
+            if has_ended(record.bundle.state)
+                || session.path.is_empty()
+                || self.bundles.jobs.lock().unwrap().contains_key(id)
+            {
+                continue;
+            }
+            let Ok(ws) = self.workspace(&session.host) else {
+                continue;
+            };
+            let job = self.job_of(id);
+            let (engine, session) = (self.arc(), session.clone());
+            tokio::spawn(async move {
+                engine
+                    .follow_bundle(&session, &ws, &job, record.bundle)
+                    .await
+            });
+        }
+    }
+
+    /// At the start of Core: what a restart cut off is found, cleaned and said.
+    pub(super) fn follow_bundles(&self) {
+        for session in self.store.list_sessions().unwrap_or_default() {
+            self.follow_again(&session);
+        }
     }
 
     /// Changes the list of an agent; the lock keeps two changes apart.
@@ -204,14 +360,18 @@ impl Engine {
         let mut records = self.records(session_id);
         let result = change(&mut records);
         let file = self.bundle_file(session_id);
-        if records.is_empty() {
+        // An empty list beside a damaged one says that it was made anew.
+        if records.is_empty() && !broken(&file).exists() {
             let _ = std::fs::remove_file(file);
             return result;
         }
         let written = file
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&file, serde_json::to_vec(&records).unwrap_or_default()));
+            .and_then(|()| {
+                let text = serde_json::to_vec(&records).unwrap_or_default();
+                super::own_file::write(&file, &text)
+            });
         if let Err(e) = written {
             tracing::warn!(session = %session_id, "the bundles are not noted: {e}");
         }
@@ -227,21 +387,26 @@ impl Engine {
 
     fn add_record(&self, session_id: &str, bundle: &Bundle, at_start: Option<&str>) {
         self.change_records(session_id, |records| {
-            records.push(Record {
-                bundle: bundle.clone(),
-                at_start: at_start.map(str::to_string),
-            })
+            records.push(Record::new(bundle.clone(), at_start))
         });
         self.tell_bundle(session_id, bundle);
     }
 
     /// Keeps what is new of a bundle that is still there, and tells the apps.
     fn update_bundle(&self, session_id: &str, job: &Job, bundle: Bundle) {
+        // One that is followed and not listed was lost with a damaged list.
+        let wanted = !job.cancelled() && self.session(session_id).is_ok();
         let changed = self.change_records(session_id, |records| {
             let found = records.iter_mut().find(|r| r.bundle.id == bundle.id);
             match found {
                 Some(record) if record.bundle != bundle => {
                     record.bundle = bundle.clone();
+                    true
+                }
+                None if wanted => {
+                    // The list made anew may have its folder under another id already.
+                    records.retain(|r| bundle.path.is_empty() || r.bundle.path != bundle.path);
+                    records.push(Record::new(bundle.clone(), None));
                     true
                 }
                 _ => false,
@@ -276,10 +441,16 @@ impl Engine {
             match ws.bundle(&session.path, &known.id).await {
                 Ok(Some(now)) => known = now,
                 Ok(None) => {
-                    // Its computer was started again while it unpacked.
-                    let path = (!known.path.is_empty()).then(|| known.path.clone());
-                    let _ = ws.remove_bundle(&session.path, &known.id, path).await;
+                    // Its computer was started again while it unpacked. No path is given: only
+                    // what is noted as unfinished goes.
+                    let _ = ws.remove_bundle(&session.path, &known.id, None).await;
                     known = failed(known, "the unpacking was interrupted".into());
+                    self.notice(
+                        NoticeKind::AgentFailed,
+                        session,
+                        "log bundle not unpacked",
+                        &format!("{}: the unpacking was interrupted", known.name),
+                    );
                 }
                 Err(e) if e.0 == NEEDS_UPDATE => known = failed(known, e.0),
                 // The host is away for now.
@@ -306,7 +477,12 @@ impl Engine {
                 let dir = self.incoming_dir().join(&bundle.id);
                 std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
                 let file = dir.join("download");
-                let mut to = std::fs::File::create(&file).map_err(|e| e.to_string())?;
+                let mut to = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .mode(0o600)
+                    .open(&file)
+                    .map_err(|e| e.to_string())?;
                 let max = if local { ARCHIVE_BYTES } else { LINK_BYTES };
                 let mut cancel = job.cancel.subscribe();
                 let got = tokio::select! {
@@ -404,9 +580,16 @@ impl Engine {
         let job = self.job_of(&id);
         if session.host == LOCAL_HOST || on_host {
             // The Runner checks and begins while the call runs, so that a refusal is its answer.
+            // Noted before it begins: a start of Core finds what was cut off here.
+            self.change_records(&session.id, |records| {
+                records.push(Record::new(empty(&id, &name), at_start))
+            });
             let begun = ws
                 .unpack_bundle(&session.path, &id, Some(path.into()), &name)
                 .await;
+            if !matches!(begun, Ok(Ok(_))) {
+                self.change_records(&session.id, |records| records.retain(|r| r.bundle.id != id));
+            }
             let bundle = match begun {
                 Ok(Ok(bundle)) => bundle,
                 Ok(Err(reason)) => {
@@ -424,7 +607,12 @@ impl Engine {
                     });
                 }
             };
-            self.add_record(&session.id, &bundle, at_start);
+            self.change_records(&session.id, |records| {
+                if let Some(record) = records.iter_mut().find(|r| r.bundle.id == id) {
+                    record.bundle = bundle.clone();
+                }
+            });
+            self.tell_bundle(&session.id, &bundle);
             let (engine, session, followed) = (self.arc(), session.clone(), job.clone());
             let known = bundle.clone();
             tokio::spawn(
@@ -471,9 +659,23 @@ impl Engine {
             match fed {
                 Ok(Some(begun)) => engine.follow_bundle(&session, &ws, &job, begun).await,
                 Ok(None) => {}
-                Err(reason) => engine.update_bundle(&session.id, &job, failed(bundle, reason)),
+                Err(reason) => {
+                    let id = bundle.id.clone();
+                    engine.update_bundle(&session.id, &job, failed(bundle, reason));
+                    engine.drop_parts(&session, &ws, &id).await;
+                }
             }
         });
+    }
+
+    /// Removes what a failed upload left on the agent's computer, once that can be reached.
+    async fn drop_parts(&self, session: &Session, ws: &Workspace, id: &str) {
+        while self.session(&session.id).is_ok() {
+            match ws.remove_bundle(&session.path, id, None).await {
+                Err(e) if e.0 != NEEDS_UPDATE => tokio::time::sleep(Duration::from_secs(5)).await,
+                _ => return,
+            }
+        }
     }
 
     /// The agent, when it can be given a bundle.
@@ -553,23 +755,11 @@ impl Engine {
         to_value(&bundle)
     }
 
-    pub(super) fn bundles_list(&self, p: &BundlesOf) -> ApiResult {
+    pub(super) async fn bundles_list(&self, p: &BundlesOf) -> ApiResult {
         let session = self.session(&p.session_id)?;
-        let records = self.records(&p.session_id);
-        // An unpacking that goes on is followed again after a start of Core.
-        for record in records.iter().filter(|r| !has_ended(r.bundle.state)) {
-            let id = &record.bundle.id;
-            if session.path.is_empty() || self.bundles.jobs.lock().unwrap().contains_key(id) {
-                continue;
-            }
-            let Ok(ws) = self.workspace(&session.host) else {
-                continue;
-            };
-            let job = self.job_of(id);
-            let (engine, session, known) = (self.arc(), session.clone(), record.bundle.clone());
-            tokio::spawn(async move { engine.follow_bundle(&session, &ws, &job, known).await });
-        }
-        to_value(&records.into_iter().map(|r| r.bundle).collect::<Vec<_>>())
+        self.heal_bundles(&session).await;
+        self.follow_again(&session);
+        to_value(&self.listed_bundles(&p.session_id))
     }
 
     /// Stops the unpacking, removes what it wrote and forgets the bundle.
@@ -625,7 +815,7 @@ impl Engine {
         let bundle = self
             .records(&p.session_id)
             .into_iter()
-            .find(|r| r.bundle.id == p.id)
+            .find(|r| r.bundle.id == p.id && !r.removed)
             .ok_or_else(|| not_found("bundle"))?
             .bundle;
         Ok((session, bundle))
@@ -635,9 +825,24 @@ impl Engine {
     pub(super) async fn bundles_remove(&self, p: &BundleRef) -> ApiResult {
         let (session, bundle) = self.bundle_of(p)?;
         let ws = self.workspace(&session.host)?;
+        let at_start = self
+            .records(&session.id)
+            .into_iter()
+            .find(|r| r.bundle.id == bundle.id)
+            .and_then(|r| r.at_start);
+        // Noted first: what waits for it at the start must not see it gone and not removed.
+        if let Some(at_start) = &at_start {
+            let mut note = empty(&uuid::Uuid::new_v4().to_string(), &bundle.name);
+            note.state = BundleState::Cancelled;
+            self.change_records(&session.id, |records| {
+                records.push(Record {
+                    removed: true,
+                    ..Record::new(note, Some(at_start))
+                })
+            });
+        }
         self.drop_bundle(&session, &ws, &bundle).await?;
-        let left = self.records(&p.session_id);
-        to_value(&left.into_iter().map(|r| r.bundle).collect::<Vec<_>>())
+        to_value(&self.listed_bundles(&p.session_id))
     }
 
     pub(super) fn bundles_told(&self, p: &BundleRef) -> ApiResult {
@@ -655,7 +860,13 @@ impl Engine {
     /// the agent starts without it.
     pub(super) async fn first_bundles(&self, session: &Session, paths: &[String]) -> FirstBundles {
         let mut lines = Vec::new();
+        self.heal_bundles(session).await;
         for path in paths {
+            let records = self.records(&session.id);
+            let removed = |r: &Record| r.removed && r.at_start.as_deref() == Some(path.as_str());
+            if records.iter().any(removed) {
+                continue;
+            }
             let kept = self.records(&session.id).into_iter().find(|r| {
                 r.at_start.as_deref() == Some(path.as_str())
                     && matches!(r.bundle.state, BundleState::Ready | BundleState::GivenAsIs)
@@ -685,10 +896,15 @@ impl Engine {
 
     /// Unpacks and waits for the end.
     async fn unpack_for_start(&self, session: &Session, path: &str) -> Option<Bundle> {
-        // What an earlier attempt left of it.
-        self.change_records(&session.id, |records| {
-            records.retain(|r| r.at_start.as_deref() != Some(path))
-        });
+        // What an earlier attempt left of it, in its list and in the folder.
+        let stale = self.records(&session.id).into_iter();
+        if let Ok(ws) = self.workspace(&session.host) {
+            for record in stale.filter(|r| r.at_start.as_deref() == Some(path)) {
+                if let Err(e) = self.drop_bundle(session, &ws, &record.bundle).await {
+                    tracing::warn!(session = %session.id, "a bundle is left: {}", e.message);
+                }
+            }
+        }
         match self.start_bundle(session, path, false, Some(path)).await {
             Ok((bundle, job)) => {
                 if has_ended(bundle.state) {
@@ -715,7 +931,8 @@ impl Engine {
 
     /// Removes the bundles of this agent from its folder.
     pub(super) async fn take_back_bundles(&self, session: &Session, ws: &Workspace) {
-        for record in self.records(&session.id) {
+        self.heal_bundles(session).await;
+        for record in self.records(&session.id).into_iter().filter(|r| !r.removed) {
             if let Err(e) = self.drop_bundle(session, ws, &record.bundle).await {
                 tracing::warn!(session = %session.id, "a bundle is left: {}", e.message);
             }
@@ -730,5 +947,8 @@ impl Engine {
             }
         }
         let _ = std::fs::remove_file(self.bundle_file(&session.id));
+        let _ = std::fs::remove_file(self.retry_note(&session.id));
+        let _ = std::fs::remove_file(self.lost_note(&session.id));
+        let _ = std::fs::remove_file(broken(&self.bundle_file(&session.id)));
     }
 }

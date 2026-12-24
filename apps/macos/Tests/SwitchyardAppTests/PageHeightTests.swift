@@ -328,3 +328,27 @@ extension PageHeightTests {
         }
     }
 }
+
+extension PageHeightTests {
+    /// A window that cannot be seen keeps its views: they stop asking.
+    @Test func nothingIsReadForAWindowThatCannotBeSeen() async throws {
+        try await withModel(prepare: { $0.enableInstruments() }) { model in
+            let store = model.store
+            for _ in 0..<100 where !store.branches.supported || store.sessions.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+            var windows: [NSWindow] = []
+            @MainActor func never(_ view: some View) {
+                // Never ordered in: nobody can see it.
+                let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: .borderless, backing: .buffered, defer: true)
+                window.isReleasedWhenClosed = false
+                window.contentView = NSHostingView(rootView: view.environment(store).environment(model))
+                window.contentView?.layoutSubtreeIfNeeded()
+                windows.append(window)
+            }
+            never(BranchesView())
+            never(EnvironmentTab(session: try #require(store.sessions.first)))
+            try await Task.sleep(for: .milliseconds(600))
+            #expect(store.branches.view == nil)
+            #expect(store.toolbox.of(store.sessions[0].id) == nil)
+        }
+    }
+}

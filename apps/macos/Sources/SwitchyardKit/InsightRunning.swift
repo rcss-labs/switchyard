@@ -37,12 +37,14 @@ extension RunningRow {
         }
     }
 
-    public var address: RunningAddress? {
-        guard let port = ports.first else { return nil }
-        if let host { return RunningAddress(open: nil, copy: "\(CopyText.visible(host)):\(port.port)") }
-        let local = Self.isEveryAddress(port.address) || port.address == "::1" || port.address.hasPrefix("127.")
-        let name = local ? "localhost" : Self.bracketed(port.address)
-        return RunningAddress(open: URL(string: "http://\(name):\(port.port)"), copy: "\(name):\(port.port)")
+    /// One for each port, at the address it really listens on.
+    public var addresses: [RunningAddress] {
+        ports.map { port in
+            if let host { return RunningAddress(open: nil, copy: "\(CopyText.visible(host)):\(port.port)") }
+            let local = Self.isEveryAddress(port.address) || port.address == "::1" || port.address == "127.0.0.1"
+            let name = local ? "localhost" : Self.bracketed(port.address)
+            return RunningAddress(open: URL(string: "http://\(name):\(port.port)"), copy: "\(name):\(port.port)")
+        }
     }
 }
 
@@ -50,6 +52,7 @@ extension RunningRow {
     @ObservationIgnored weak var store: AppStore?
     public internal(set) var supported = false
     public private(set) var view: Running?
+    @ObservationIgnored private var watching = false
     public private(set) var error: String?
     /// Rows that Core said had ended already, until a list no longer has them.
     public private(set) var ended: Set<String> = []
@@ -59,6 +62,18 @@ extension RunningRow {
     @ObservationIgnored private var taken = 0
     /// After a stop, the list is read again when "Stop by force" can be offered.
     @ObservationIgnored var forceAfter: Duration = .milliseconds(5500)
+
+    /// The rows as they stand while the pointer is over the card.
+    private var held: [RunningRow]?
+    public var shownRows: [RunningRow] { held ?? view?.rows ?? [] }
+    /// Ended, or no longer listed while its place is still held.
+    public func isOver(_ id: String) -> Bool { ended.contains(id) || view?.rows.contains { $0.id == id } != true }
+    /// No row moves under the pointer: new ones come at the end, and the order is settled when it has left.
+    public func hold(_ on: Bool) { held = on ? held ?? view?.rows : nil }
+
+    /// The card is shown: only then is it read again for an event.
+    public func watch(_ on: Bool) { watching = on }
+    func changed() { if watching { Task { await load() } } }
 
     public func load() async {
         guard supported, let store else { return }
@@ -74,11 +89,16 @@ extension RunningRow {
         view = new
         error = nil
         let there = Set(new.rows.map(\.id))
+        if let rows = held {
+            let known = Set(rows.map(\.id))
+            held = rows.map { row in new.rows.first { $0.id == row.id } ?? row } + new.rows.filter { !known.contains($0.id) }
+        }
         ended.formIntersection(there)
         problems = problems.filter { there.contains($0.key) }
     }
 
-    func forgetProblems() { if !problems.isEmpty { problems = [:] }; error = nil }
+    /// Why "Stop" did not work stays until its row goes or it is pressed again.
+    func forgetError() { error = nil }
 
     /// Ends that row and nothing else, at once.
     public func stop(_ row: RunningRow, force: Bool = false) async {

@@ -102,6 +102,14 @@ public:
     QVariantMap controlsOf(const QString &id) const;
     /// Whether this app runs a terminal of the agent that takes input.
     bool canType(const QString &id) const { return m_terminals && m_terminals->typable(id) != 0; }
+    /// Words stand in the prompt line: a message with a Return would send them too.
+    bool lineStands(const QString &id) const;
+    quint64 inputsOf(const QString &id) const { return m_terminals ? m_terminals->use(id).inputs : 0; }
+    static QString lineStandsText() { return QStringLiteral("There is a line in its terminal. Nothing was sent."); }
+    /// typeSteps for a message that ends with Return. `seen` is inputsOf() at the click: whatever the owner did since
+    /// stops it, and `done` says so.
+    void typeMessage(const QString &id, quint64 terminal, const QList<TerminalStep> &steps, quint64 seen,
+                     std::function<void(const QString &)> done);
     Q_INVOKABLE QString draftTextFor(const QString &id) const;
     Q_INVOKABLE QString draftOwnFor(const QString &id, int question) const;
     Q_INVOKABLE bool pickedFor(const QString &id, int question, const QString &label) const;

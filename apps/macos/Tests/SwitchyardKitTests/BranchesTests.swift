@@ -30,6 +30,12 @@ import FakeCoreKit
         #expect(branches.repos[1].fetchedLine(now: Date()) == "Remote: when it was last fetched is not known.")
     }
 
+    @Test func whileNothingWasReadYetItIsBeingLookedAt() throws {
+        func decoded(_ text: String) throws -> Branches { try CoreJSON.decoder.decode(Branches.self, from: Data(text.utf8)) }
+        #expect(try decoded(#"{"repos":[],"reading":true}"#).isLooking)
+        #expect(try !decoded(#"{"repos":[]}"#).isLooking)
+    }
+
     @Test func nothingIsAskedWithoutTheCapability() async throws {
         let (server, store) = try await insightStore([]); defer { server.stop(); store.stop() }
         #expect(!store.branches.supported)
@@ -74,6 +80,28 @@ import FakeCoreKit
         #expect(await waitUntil { store.branches.view?.repos.first?.rows.first?.sessionId == "new" })
         await slow.value
         #expect(store.branches.view?.repos.first?.rows.first?.sessionId == "new")
+    }
+
+    /// It stands until the row goes or the button is pressed again.
+    @Test func whyFetchDidNotWorkStaysOverASwitch() async throws {
+        let (server, store) = try await insightStore { $0.state.editInstruments { $0.branches = self.rows("") } }
+        defer { server.stop(); store.stop() }
+        store.route = .branches
+        await store.branches.load()
+        let repo = try #require(store.branches.view?.repos.first)
+        server.override = { method, _ in method == "branches.fetch" ? .failure(RPCFailure(-32005, "no remote")) : nil }
+        await store.branches.fetch(repo)
+        store.route = .inbox
+        store.route = .branches
+        await store.branches.load()
+        #expect(store.branches.problems[repo.id] == "no remote")
+        server.override = nil
+        await store.branches.fetch(repo)
+        #expect(store.branches.problems.isEmpty)
+    }
+
+    @Test func aPullRequestNumberHasNoSeparator() {
+        #expect(BranchPull(number: 1412, state: "open", url: "https://example.com").words == "#1412 open")
     }
 
     @Test func fetchIsSentOnceAndARefusalIsSaidOnItsRepository() async throws {

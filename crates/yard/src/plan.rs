@@ -6,14 +6,17 @@ use crate::client::{self, CallError};
 use crate::commands::{Failure, EXIT_USAGE};
 use clap::Subcommand;
 use serde_json::{json, Value};
-use std::io::{Read, Write};
+use std::io::{IsTerminal, Read, Write};
 use std::path::Path;
 use std::time::Duration;
 use switchyard_proto::{error_code, method, PlanState};
 
 /// An agent does not wait long for this.
 const TIMEOUT: Duration = Duration::from_secs(10);
-const INPUT: usize = 256 * 1024;
+/// What is read of stdin; Core takes a plan of 1 MB, and this leaves room for its indents.
+const INPUT: usize = 2 * 1024 * 1024;
+/// How long `set` waits for the whole plan on stdin.
+const INPUT_WAIT: Duration = Duration::from_secs(10);
 
 #[derive(Subcommand)]
 pub enum PlanCommand {
@@ -56,14 +59,33 @@ fn usage(message: impl Into<String>) -> Failure {
     }
 }
 
-fn given() -> Result<Value, Failure> {
-    let mut input = Vec::new();
-    std::io::stdin()
-        .take(INPUT as u64 + 1)
-        .read_to_end(&mut input)
+/// The plan on `input`, read in a thread of its own: one that never ends is not waited for.
+fn given(
+    input: impl Read + Send + 'static,
+    terminal: bool,
+    wait: Duration,
+) -> Result<Value, Failure> {
+    const HOW: &str = "send it as JSON on stdin, for example `yard plan set < plan.json`";
+    if terminal {
+        return Err(usage(format!("no plan given: {HOW}")));
+    }
+    let (read, wait_for) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let taken = input.take(INPUT as u64 + 1).read_to_end(&mut text);
+        let _ = read.send(taken.map(|_| text));
+    });
+    let input = wait_for
+        .recv_timeout(wait)
+        .map_err(|_| {
+            let seconds = wait.as_secs();
+            usage(format!(
+                "plan not taken: stdin did not end within {seconds} seconds; {HOW}"
+            ))
+        })?
         .map_err(|e| Failure::new(format!("the plan is not read: {e}")))?;
     if input.len() > INPUT {
-        return Err(usage("plan not taken: at most 256 KB"));
+        return Err(usage("plan not taken: at most 2 MB on stdin"));
     }
     serde_json::from_slice(&input).map_err(|e| usage(format!("plan not taken: not JSON: {e}")))
 }
@@ -103,10 +125,17 @@ pub fn run(
 ) -> Result<(), Failure> {
     match command {
         PlanCommand::Set { session: flag } => {
-            let params = json!({"session_id": session(flag)?, "plan": given()?});
+            let session = session(flag)?;
+            let stdin = std::io::stdin();
+            let terminal = stdin.is_terminal();
+            let plan = given(stdin, terminal, INPUT_WAIT)?;
+            let params = json!({"session_id": session, "plan": plan});
             if let Some(answer) = ask(socket, method::PLAN_REPORT, params, out)? {
                 let steps = answer["steps"].as_u64().unwrap_or_default();
-                let _ = writeln!(out, "Plan taken: {steps} steps");
+                let _ = match steps {
+                    0 => writeln!(out, "No steps: the plan is taken back"),
+                    _ => writeln!(out, "Plan taken: {steps} steps"),
+                };
             }
         }
         PlanCommand::Step {
@@ -140,4 +169,32 @@ pub fn run(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Gives nothing and does not end while its sender lives.
+    struct Open(std::sync::mpsc::Receiver<()>);
+
+    impl Read for Open {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            let _ = self.0.recv();
+            Ok(0)
+        }
+    }
+
+    #[test]
+    fn a_plan_that_does_not_come_is_not_waited_for() {
+        let (held, open) = std::sync::mpsc::channel();
+        let failed = given(Open(open), false, Duration::from_millis(10)).unwrap_err();
+        assert_eq!(failed.code, EXIT_USAGE);
+        assert!(failed.message.contains("did not end"), "{}", failed.message);
+        drop(held);
+
+        let failed = given(std::io::empty(), true, INPUT_WAIT).unwrap_err();
+        assert_eq!(failed.code, EXIT_USAGE);
+        assert!(failed.message.contains("on stdin"), "{}", failed.message);
+    }
 }

@@ -25,12 +25,21 @@ class AttachmentSet : public QObject {
     Q_PROPERTY(QVariantList files READ files NOTIFY changed)
     /// What is sent: the files without a problem.
     Q_PROPERTY(QStringList paths READ paths NOTIFY changed)
+    /// The archives among them, when Core unpacks bundles: they go as `bundles`, outside the limits of attachments.
+    Q_PROPERTY(QStringList bundlePaths READ bundlePaths NOTIFY changed)
 public:
     using QObject::QObject;
     ~AttachmentSet() override;
 
     QVariantList files() const;
     QStringList paths() const;
+    QStringList bundlePaths() const;
+    void setBundlesAllowed(bool on)
+    {
+        if (m_bundlesAllowed == on) return;
+        m_bundlesAllowed = on;
+        emit changed();
+    }
 
     Q_INVOKABLE void add(const QStringList &paths);
     /// Dropped or chosen; only files on this computer count.
@@ -55,6 +64,7 @@ private:
     /// Per file, why it cannot go; empty for one that can.
     QStringList problems() const;
     QList<File> m_files;
+    bool m_bundlesAllowed = false;
 };
 
 class AttachmentsController : public QObject {
@@ -67,11 +77,25 @@ public:
 
     bool supported() const { return m_supported; }
     void setSupported(bool on);
+    /// Core unpacks bundles: an archive that is dropped goes there and not as an attachment.
+    void setBundles(bool on, std::function<void(const QString &agent, const QString &path)> give)
+    {
+        m_bundling = on;
+        m_bundle = std::move(give);
+        emit bundlingChanged();
+    }
     int revision() const { return m_revision; }
     void setTerminals(AnswerTerminals *terminals) { m_terminals = terminals; }
 
     /// A form's own set of files.
-    Q_INVOKABLE sy::AttachmentSet *createSet() const { return new AttachmentSet; }
+    Q_INVOKABLE sy::AttachmentSet *createSet() const
+    {
+        auto *set = new AttachmentSet;
+        set->setBundlesAllowed(m_bundling);
+        // A sheet makes its set when the app starts, before Core has said what it can do.
+        connect(this, &AttachmentsController::bundlingChanged, set, [this, set] { set->setBundlesAllowed(m_bundling); });
+        return set;
+    }
     /// A drop or paste on this agent's terminal is ours when it carries files.
     bool wants(const QString &agent) const;
     void give(const QString &agent, const QMimeData *data);
@@ -82,6 +106,7 @@ public:
 
 signals:
     void changed();
+    void bundlingChanged();
 
 private:
     void bump();
@@ -89,7 +114,8 @@ private:
     RpcFunction m_rpc;
     std::function<bool(const QString &)> m_asking;
     AnswerTerminals *m_terminals = nullptr;
-    bool m_supported = false;
+    bool m_supported = false, m_bundling = false;
+    std::function<void(const QString &, const QString &)> m_bundle;
     int m_revision = 0;
     QHash<QString, QString> m_problems;
     QHash<QString, int> m_busy;

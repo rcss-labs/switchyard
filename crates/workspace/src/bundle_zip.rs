@@ -130,6 +130,27 @@ impl Zip {
     }
 }
 
+/// The second half of code page 437, which names have that are not said to be UTF-8.
+const CP437: &str = "ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜ¢£¥₧ƒáíóúñÑªº¿⌐¬½¼¡«»░▒▓│┤╡╢╖╕╣║╗╝╜╛┐└┴┬├─┼╞╟╚╔╩╦╠═╬╧╨╤╥╙╘╒╓╫╪┘┌█▄▌▐▀αßΓπΣσµτΦΘΩδ∞φε∩≡±≥≤⌠⌡÷≈°∙·√ⁿ²■\u{a0}";
+
+/// Much writes UTF-8 and does not say so, so what reads as UTF-8 is taken for it.
+fn name_of(bytes: &[u8], utf8: bool) -> String {
+    match std::str::from_utf8(bytes) {
+        Ok(name) => name.into(),
+        Err(_) if utf8 => String::from_utf8_lossy(bytes).into_owned(),
+        Err(_) => {
+            let high: Vec<char> = CP437.chars().collect();
+            bytes
+                .iter()
+                .map(|&b| match b {
+                    0..=0x7f => char::from(b),
+                    _ => high[usize::from(b - 0x80)],
+                })
+                .collect()
+        }
+    }
+}
+
 pub(crate) struct Entries<'a> {
     list: io::BufReader<Span<'a>>,
     left: u64,
@@ -183,7 +204,7 @@ impl Entries<'_> {
         }
         let unix = u16_at(&fixed, 4) >> 8 == 3;
         Ok(Entry {
-            name: String::from_utf8_lossy(name).into_owned(),
+            name: name_of(name, u16_at(&fixed, 8) & 0x800 != 0),
             method: u16_at(&fixed, 10),
             encrypted: u16_at(&fixed, 8) & 1 != 0,
             mode: if unix { u32_at(&fixed, 38) >> 16 } else { 0 },
