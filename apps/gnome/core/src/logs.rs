@@ -1,0 +1,365 @@
+//! The reader for big logs: what it holds, what it asks for and what it says. It never holds more
+//! than one answer of lines, those around the screen. Times are the clock as the log wrote it and
+//! are formatted in UTC, never in the local zone. No GTK.
+
+use crate::plan::{each, plain, replace_unknown};
+use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
+use serde_json::Value;
+use switchyard_proto::logs::{
+    LogBuckets, LogFile, LogFilter, LogFilterState, LogLevel, LogLine, LogLines, LogState,
+};
+
+/// The most lines one answer has.
+const MOST_LINES: u64 = 500;
+/// The most of a line that a row draws.
+const ROW_CHARS: usize = 2000;
+/// The most that is given to an agent.
+pub const GIVE_BYTES: u64 = 25_000_000;
+/// The most that is copied.
+pub const COPY_BYTES: usize = 1_000_000;
+
+pub fn supported(capabilities: &[String]) -> bool {
+    let wanted = switchyard_proto::CAPABILITY_LOGS;
+    capabilities.iter().any(|c| c == wanted)
+}
+
+fn unreadable(e: serde_json::Error) -> String {
+    format!("The log could not be read: {e}")
+}
+
+pub fn read_file(mut value: Value) -> Result<LogFile, String> {
+    replace_unknown::<LogState>(&mut value, "state", "ready");
+    serde_json::from_value(value).map_err(unreadable)
+}
+
+pub fn read_filter(mut value: Value) -> Result<LogFilter, String> {
+    replace_unknown::<LogFilterState>(&mut value, "state", "ready");
+    serde_json::from_value(value).map_err(unreadable)
+}
+
+pub fn read_lines(mut value: Value) -> Result<LogLines, String> {
+    for line in each(&mut value, "lines") {
+        replace_unknown::<LogLevel>(line, "level", "other");
+    }
+    serde_json::from_value(value).map_err(unreadable)
+}
+
+pub fn clock(at: DateTime<Utc>) -> String {
+    at.format("%Y-%m-%d %H:%M:%S").to_string()
+}
+
+/// The clock of a row: the year is said above the lines.
+pub fn short_clock(at: DateTime<Utc>) -> String {
+    at.format("%m-%d %H:%M:%S").to_string()
+}
+
+pub fn level_word(level: LogLevel) -> &'static str {
+    match level {
+        LogLevel::Error => "error",
+        LogLevel::Warning => "warning",
+        LogLevel::Info => "info",
+        LogLevel::Debug => "debug",
+        LogLevel::Other => "other",
+    }
+}
+
+/// "48 KB", "9.4 GB".
+pub fn size(bytes: u64) -> String {
+    let (of, unit) = match bytes {
+        0..=999 => return format!("{bytes} B"),
+        1_000..=999_999 => (1e3, "KB"),
+        1_000_000..=999_999_999 => (1e6, "MB"),
+        _ => (1e9, "GB"),
+    };
+    let n = bytes as f64 / of;
+    match n < 10.0 {
+        true => format!("{n:.1} {unit}"),
+        false => format!("{n:.0} {unit}"),
+    }
+}
+
+/// While the file is read.
+pub fn progress(file: &LogFile) -> Option<String> {
+    (file.state == LogState::Reading).then(|| {
+        let all = size(file.bytes);
+        let read = size(file.read_bytes);
+        let read = match read.split_once(' ') {
+            Some((n, unit)) if all.ends_with(unit) => n.to_string(),
+            _ => read,
+        };
+        format!("read {read} of {all}")
+    })
+}
+
+pub fn give_words(bytes: Option<u64>) -> String {
+    match bytes.filter(|b| *b > GIVE_BYTES) {
+        Some(bytes) => format!("Give the first 25 MB of {}", size(bytes)),
+        None => "Give to an agent".into(),
+    }
+}
+
+/// One row: the text as it is, cut for the screen.
+pub fn row_text(line: &LogLine) -> String {
+    let flat: String = line
+        .text
+        .chars()
+        .take(ROW_CHARS)
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    match line.cut {
+        Some(all) => format!("{flat} \u{2026} (cut, {} in all)", size(all).replace(".3 MB", ".2 MB")),
+        None if line.text.chars().nth(ROW_CHARS).is_some() => format!("{flat} \u{2026}"),
+        None => flat,
+    }
+}
+
+/// The line as it is shown on its own, with all fields of a JSON line.
+pub fn whole_text(line: &LogLine) -> String {
+    let mut text = line.text.clone();
+    if let Some(fields) = &line.fields {
+        let mut keys: Vec<&String> = fields.keys().collect();
+        keys.sort_unstable();
+        let lines: Vec<String> = keys
+            .iter()
+            .map(|key| {
+                let value = &fields[*key];
+                let value = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+                format!("{}: {}", plain(key, 80), plain(&value, 4000))
+            })
+            .collect();
+        text = format!("{text}\n\n{}", lines.join("\n"));
+    }
+    text
+}
+
+/// A time the owner typed, on the clock of the log. What it leaves out is taken from `base`.
+pub fn parse_time(text: &str, base: Option<DateTime<Utc>>) -> Option<DateTime<Utc>> {
+    let text = text.trim();
+    let base = base.unwrap_or_default().date_naive();
+    let time = |t: &str| {
+        NaiveTime::parse_from_str(t, "%H:%M:%S")
+            .or_else(|_| NaiveTime::parse_from_str(t, "%H:%M"))
+            .ok()
+    };
+    let at: NaiveDateTime = match text.split_once([' ', 'T']) {
+        Some((day, rest)) => {
+            let day = NaiveDate::parse_from_str(day, "%Y-%m-%d")
+                .or_else(|_| {
+                    NaiveDate::parse_from_str(&format!("{}-{day}", base.year()), "%Y-%m-%d")
+                })
+                .ok()?;
+            day.and_time(time(rest)?)
+        }
+        None => base.and_time(time(text)?),
+    };
+    Some(at.and_utc())
+}
+
+/// The times between two places of the histogram, as parts of its width.
+pub fn bucket_span(buckets: &LogBuckets, a: f64, b: f64) -> (DateTime<Utc>, DateTime<Utc>) {
+    let n = buckets.counts.len().max(1);
+    let at = |part: f64| ((part.clamp(0.0, 1.0) * n as f64) as usize).min(n - 1);
+    let (first, last) = (at(a.min(b)), at(a.max(b)));
+    let slice = |i: usize| {
+        buckets.start + chrono::Duration::seconds((buckets.seconds * i as u64) as i64)
+    };
+    (slice(first), slice(last + 1))
+}
+
+/// The place in one open log: what is on screen, what is held and what is selected. Lines, or with
+/// a filter matches, are numbered from 1.
+pub struct Reader {
+    file: LogFile,
+    filter: Option<LogFilter>,
+    top: u64,
+    rows: u64,
+    held: Vec<LogLine>,
+    first: u64,
+    /// The question that is on its way.
+    asked: Option<u64>,
+    /// Goes up when what the places stand for changes; an older answer is dropped.
+    generation: u64,
+    follow: bool,
+    cursor: Option<u64>,
+    anchor: u64,
+}
+
+impl Reader {
+    pub fn new(file: LogFile) -> Reader {
+        Reader {
+            file,
+            filter: None,
+            top: 1,
+            rows: 1,
+            held: vec![],
+            first: 1,
+            asked: None,
+            generation: 0,
+            follow: false,
+            cursor: None,
+            anchor: 1,
+        }
+    }
+
+    pub fn file(&self) -> &LogFile {
+        &self.file
+    }
+
+    pub fn filter(&self) -> Option<&LogFilter> {
+        self.filter.as_ref()
+    }
+
+    /// The lines, or the matches.
+    pub fn total(&self) -> u64 {
+        self.filter.as_ref().map_or(self.file.lines, |f| f.matches)
+    }
+
+    pub fn top(&self) -> u64 {
+        self.top
+    }
+
+    pub fn rows(&self) -> u64 {
+        self.rows
+    }
+
+    /// How many lines are held.
+    pub fn held(&self) -> usize {
+        self.held.len()
+    }
+
+    fn last_top(&self) -> u64 {
+        self.total().saturating_sub(self.rows) + 1
+    }
+
+    pub fn set_rows(&mut self, rows: u32) {
+        self.rows = u64::from(rows.clamp(1, 160));
+        if self.follow {
+            self.top = self.last_top();
+        }
+    }
+
+    pub fn scroll_to(&mut self, top: u64) {
+        self.top = top.clamp(1, self.last_top());
+    }
+
+    pub fn follow(&mut self, follow: bool) {
+        self.follow = follow;
+        if follow {
+            self.top = self.last_top();
+        }
+    }
+
+    pub fn following(&self) -> bool {
+        self.follow
+    }
+
+    fn forget(&mut self) {
+        self.generation += 1;
+        self.held.clear();
+        self.first = 1;
+        self.asked = None;
+    }
+
+    /// What Core says the file is now.
+    pub fn update(&mut self, file: LogFile) {
+        let replaced = file.lines < self.file.lines || file.id != self.file.id;
+        self.file = file;
+        if replaced && self.filter.is_none() {
+            self.forget();
+            self.top = 1;
+            self.cursor = None;
+        }
+        if self.follow {
+            self.top = self.last_top();
+        }
+    }
+
+    pub fn set_filter(&mut self, filter: Option<LogFilter>) {
+        let same = match (&self.filter, &filter) {
+            (Some(a), Some(b)) => a.filter_id == b.filter_id,
+            (None, None) => true,
+            _ => false,
+        };
+        self.filter = filter;
+        if !same {
+            self.forget();
+            self.top = 1;
+            self.cursor = None;
+            self.follow = false;
+        } else if self.follow {
+            self.top = self.last_top();
+        }
+    }
+
+    /// The line at a place, when it is held.
+    pub fn line(&self, place: u64) -> Option<&LogLine> {
+        let at = place.checked_sub(self.first)?;
+        self.held.get(at as usize)
+    }
+
+    /// What to ask for, `(from_line, count, generation)`: nothing while the screen is held or a
+    /// question is on its way.
+    pub fn want(&mut self) -> Option<(u64, u32, u64)> {
+        if self.asked.is_some() || self.total() == 0 {
+            return None;
+        }
+        let end = (self.top + self.rows).min(self.total() + 1);
+        if self.first <= self.top && self.first + self.held.len() as u64 >= end {
+            return None;
+        }
+        let from = self.top.saturating_sub(self.rows).max(1);
+        let count = (self.rows * 3).min(MOST_LINES) as u32;
+        self.asked = Some(self.generation);
+        Some((from, count, self.generation))
+    }
+
+    /// An answer; false when it is of what is no longer shown.
+    pub fn take(&mut self, generation: u64, lines: LogLines) -> bool {
+        if generation != self.generation {
+            return false;
+        }
+        self.asked = None;
+        self.first = lines.first;
+        self.held = lines.lines;
+        true
+    }
+
+    /// A question that was not answered; it may be asked again.
+    pub fn failed(&mut self, generation: u64) {
+        if generation == self.generation {
+            self.asked = None;
+        }
+    }
+
+    pub fn select(&mut self, place: u64, extend: bool) {
+        if !extend || self.cursor.is_none() {
+            self.anchor = place;
+        }
+        self.cursor = Some(place);
+    }
+
+    /// The keyboard: moves the cursor, and the view with it.
+    pub fn step(&mut self, by: i64, extend: bool) {
+        if self.total() == 0 {
+            return;
+        }
+        let from = self.cursor.unwrap_or(self.top);
+        let to = from.saturating_add_signed(by).clamp(1, self.total());
+        self.select(to, extend);
+        if to < self.top {
+            self.scroll_to(to);
+        } else if to >= self.top + self.rows {
+            self.scroll_to(to + 1 - self.rows);
+        }
+        self.follow = false;
+    }
+
+    pub fn cursor(&self) -> Option<u64> {
+        self.cursor
+    }
+
+    pub fn selection(&self) -> Option<(u64, u64)> {
+        let cursor = self.cursor?;
+        Some((cursor.min(self.anchor), cursor.max(self.anchor)))
+    }
+}

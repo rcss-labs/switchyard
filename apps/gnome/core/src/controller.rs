@@ -110,6 +110,12 @@ struct Inner {
     /// The window is minimised.
     plan_paused: std::sync::atomic::AtomicBool,
     plan_mark: Mutex<plan::Mark>,
+    /// The window is closed or suspended.
+    away: std::sync::atomic::AtomicBool,
+    /// The tunnels changed while it was.
+    tunnels_stale: std::sync::atomic::AtomicBool,
+    /// Numbers the searches of logs.
+    filters_asked: AtomicU64,
     /// Numbers the questions for the plan, and the newest answered one.
     /// A `plan.seen` that did not reach Core.
     seen_owed: std::sync::atomic::AtomicBool,
@@ -134,6 +140,7 @@ fn close(attempt: Arc<Attempt>) {
 
 mod copies;
 mod plan;
+mod tools;
 mod tickets;
 
 /// A running `connectors.connect`. An older Core has nothing to cancel.
@@ -178,6 +185,9 @@ impl Controller {
                 plan_shown: Default::default(),
                 plan_paused: Default::default(),
                 plan_mark: Default::default(),
+                away: Default::default(),
+                tunnels_stale: Default::default(),
+                filters_asked: AtomicU64::new(0),
                 seen_owed: Default::default(),
                 plan_asked: AtomicU64::new(0),
                 plan_taken: AtomicU64::new(0),
@@ -392,6 +402,7 @@ impl Controller {
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 // A project that was opened is listed again.
                 let reload_plan = matches!(event, Event::PlanChanged {});
+                let reload_tunnels = matches!(event, Event::TunnelsChanged {});
                 let reload_teach = match &event {
                     Event::TeachChanged { project, .. } => {
                         Some(project.clone()).filter(|p| self.snapshot().teach.contains_key(p))
@@ -420,6 +431,9 @@ impl Controller {
                 }
                 if reload_plan {
                     self.plan_changed();
+                }
+                if reload_tunnels {
+                    self.load_tunnels();
                 }
                 if let Some(project) = reload_teach {
                     self.load_teach(&project, false);
@@ -1383,6 +1397,7 @@ impl Controller {
         self.probe_remove_support();
         self.load_watch();
         self.plan_after_connect();
+        self.tools_after_connect();
     }
 
     /// The cards of two agents and the limits, from a Core that has them.

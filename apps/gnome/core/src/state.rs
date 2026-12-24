@@ -137,6 +137,12 @@ pub struct AppState {
     pub plan: Option<std::sync::Arc<crate::plan::Read>>,
     /// Why the plan could not be read; its screen says it.
     pub plan_error: Option<String>,
+    pub tunnels: Option<std::sync::Arc<crate::tunnels::Read>>,
+    /// The logs this app has open, and the search of each.
+    pub logs: BTreeMap<String, std::sync::Arc<switchyard_proto::logs::LogFile>>,
+    pub log_filters: BTreeMap<String, std::sync::Arc<switchyard_proto::logs::LogFilter>>,
+    /// Logs that Core no longer holds: their reader opens them again.
+    pub logs_gone: std::collections::BTreeSet<String>,
     pub disk: crate::copies::Disk,
     pub agents: BTreeMap<String, Session>,
     pub inbox: Vec<SourceItem>,
@@ -254,6 +260,10 @@ impl Default for AppState {
             capabilities: vec![],
             plan: None,
             plan_error: None,
+            tunnels: None,
+            logs: BTreeMap::new(),
+            log_filters: BTreeMap::new(),
+            logs_gone: Default::default(),
             agents: BTreeMap::new(),
             inbox: vec![],
             readings: BTreeMap::new(),
@@ -581,6 +591,21 @@ impl AppState {
         }
     }
 
+    /// What an event or an answer says about a log that is open here.
+    pub(crate) fn take_log(&mut self, file: switchyard_proto::logs::LogFile) {
+        if let Some(kept) = self.logs.get_mut(&file.id) {
+            *kept = std::sync::Arc::new(file);
+        }
+    }
+
+    /// Only of the search that is the present one.
+    pub(crate) fn take_log_filter(&mut self, id: &str, filter: switchyard_proto::logs::LogFilter) {
+        let kept = self.log_filters.get_mut(id);
+        if let Some(kept) = kept.filter(|k| k.filter_id == filter.filter_id) {
+            *kept = std::sync::Arc::new(filter);
+        }
+    }
+
     pub fn apply_event(&mut self, event: Event) -> Option<Notice> {
         match event {
             Event::SessionChanged(session) => {
@@ -606,6 +631,20 @@ impl AppState {
             Event::ProjectsChanged {} | Event::CollisionsChanged {} => None,
             // The controller reads the plan again while it is on screen.
             Event::PlanChanged {} => None,
+            // The instruments of an agent, which this branch does not show yet.
+            Event::BranchesChanged {}
+            | Event::ToolboxChanged { .. }
+            | Event::BundleChanged { .. } => None,
+            // The controller lists the tunnels again.
+            Event::TunnelsChanged {} => None,
+            Event::LogChanged { file } => {
+                self.take_log(*file);
+                None
+            }
+            Event::LogFilterChanged { id, filter } => {
+                self.take_log_filter(&id, *filter);
+                None
+            }
             // The controller hands this to the window, which owns the terminals.
             Event::TerminalType { .. } => None,
             Event::LimitsChanged(limits) => {

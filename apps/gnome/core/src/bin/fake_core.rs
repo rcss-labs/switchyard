@@ -189,6 +189,10 @@ fn main() {
     if flags.iter().any(|f| f == "--plan-versions") {
         app_core::testing::sample_plan(&mut data, true);
     }
+    // Timeline, tunnels and the log reader.
+    if flags.iter().any(|f| f == "--tools") {
+        app_core::testing::sample_tools(&mut data);
+    }
     // Invented conversations to search.
     if flags.iter().any(|f| f == "--search") {
         data.search = Some(app_core::testing::FakeSearch::sample());
