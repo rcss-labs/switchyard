@@ -12,6 +12,7 @@ Rectangle {
     signal usageRequested()
     signal machineRequested()
     signal searchRequested()
+    signal planRequested()
     signal teachRequested(string project)
     signal agentRequested(string id)
     signal settingsRequested(string name)
@@ -84,6 +85,22 @@ Rectangle {
             contentItem: RowLayout {
                 Kirigami.Icon { source: "search"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Search old work"; Layout.fillWidth: true; elide: Text.ElideRight }
+            }
+        }
+        QQC2.ItemDelegate {
+            id: planRow
+            objectName: "planRow"
+            visible: app.plan.supported
+            /// What waits for the owner: the questions as they are, and the rest as last read.
+            readonly property int waits: app.questions.count + app.plan.otherWaits
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "plan" && app.selectedAgentId === ""
+            onClicked: sidebar.planRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "view-task"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Plan"; Layout.fillWidth: true }
+                Badge { objectName: "planWaits"; visible: planRow.waits > 0; text: planRow.waits }
             }
         }
 

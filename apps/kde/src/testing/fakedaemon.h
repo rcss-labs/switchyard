@@ -159,6 +159,7 @@ public:
     QList<QJsonObject> planAsks, planEdits;
     std::optional<QPair<int, QString>> planAskFailure, planEditFailure;
     bool planDeferred = false;
+    int planSeenFailures = 0;
     bool quietFails = false; // sessions.circles_quiet, collisions.quiet
     QJsonArray collisions; // collisions.list
     bool collisionsDeferred = false;

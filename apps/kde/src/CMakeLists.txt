@@ -116,7 +116,7 @@ qt_add_qml_module(switchyard_ui
         qml/InboxRow.qml
         qml/ItemActionButton.qml
         qml/ItemComment.qml
-        qml/PullTab.qml qml/ProgressBar.qml qml/ProgressList.qml qml/ReadyCard.qml qml/AttachmentChips.qml qml/TeachPage.qml qml/TellField.qml qml/CirclesBar.qml qml/AgentNotices.qml qml/CircleTries.qml qml/CollisionCard.qml qml/CollisionsPanel.qml qml/CollisionDiff.qml qml/LimitSwitch.qml qml/LimitsCard.qml
+        qml/PullTab.qml qml/ProgressBar.qml qml/ProgressList.qml qml/ReadyCard.qml qml/AttachmentChips.qml qml/TeachPage.qml qml/TellField.qml qml/CirclesBar.qml qml/AgentNotices.qml qml/CircleTries.qml qml/CollisionCard.qml qml/CollisionsPanel.qml qml/CollisionDiff.qml qml/LimitSwitch.qml qml/LimitsCard.qml qml/PlanPage.qml qml/PlanGoal.qml
         qml/CopiesPane.qml qml/CopiesConfirmDialog.qml qml/CopyRemovedBar.qml
         qml/ContinueButtons.qml
         qml/SearchIndexDialog.qml

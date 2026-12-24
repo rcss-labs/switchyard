@@ -40,6 +40,8 @@ private slots:
         QCOMPARE(e.plan->counts().value("done").toInt(), 8);
         QCOMPARE(e.plan->counts().value("todo").toInt(), 1);
         QCOMPARE(e.plan->summary(), QString("3 groups \u00b7 5 goals \u00b7 16 steps"));
+        QCOMPARE(e.plan->counts().value("running").toInt(), 3);
+        QCOMPARE(e.plan->staleLine(), QString("1 said running, its agent stopped"));
         QVERIFY(e.text("design").startsWith("done "));
         QCOMPARE(e.text("tests"), QString("running \u00b7 test writer \u00b7 42 min"));
         QVERIFY(e.text("review").startsWith("waits for you \u00b7 since "));
@@ -106,6 +108,131 @@ private slots:
         QVERIFY(!e.keys().contains("s:a:s-upload/work"));
     }
 
+    // 50 goals with 2000 steps: one changed step is one changed line. A step id that comes twice does no harm.
+    void manyStepsStayInPlaceAndAnIdTwiceDoesNoHarm()
+    {
+        Env e;
+        const auto plan = [](int goals, int steps, const QString &title, bool twice) {
+            QJsonArray all;
+            for (int g = 0; g < goals; ++g) {
+                QJsonArray list;
+                for (int i = 0; i < steps; ++i)
+                    list << QJsonObject{{"id", QString::number(twice && i == 1 ? 0 : i)}, {"title", g == 30 && i == 7 ? title : "step"}, {"state", "todo"}, {"source", "stated"}};
+                all << QJsonObject{{"id", "g" + QString::number(g)}, {"title", "goal"}, {"steps", list}, {"total", steps}};
+            }
+            return QJsonObject{{"groups", QJsonArray{QJsonObject{{"id", "big"}, {"title", "Big"}, {"goals", all}}}}};
+        };
+        e.env.daemon.plan = plan(50, 40, "before", false);
+        e.env.daemon.planChanged();
+        QTRY_COMPARE(e.plan->rows()->rowCount(), 1 + 50 * 41);
+        QSignalSpy inserted(e.plan->rows(), &QAbstractItemModel::rowsInserted), removed(e.plan->rows(), &QAbstractItemModel::rowsRemoved),
+            changed(e.plan->rows(), &QAbstractItemModel::dataChanged);
+        e.env.daemon.plan = plan(50, 40, "after", false);
+        e.env.daemon.planChanged();
+        QTRY_COMPARE(e.row("s:g30/7").value("title").toString(), QString("after"));
+        QCOMPARE(changed.count(), 1);
+        QCOMPARE(inserted.count() + removed.count(), 0);
+        e.env.daemon.plan = plan(1, 3, "x", true);
+        e.env.daemon.planChanged();
+        QTRY_COMPARE(e.plan->rows()->rowCount(), 5);
+        e.env.daemon.plan = plan(1, 1, "x", false);
+        e.env.daemon.planChanged();
+        QTRY_COMPARE(e.plan->rows()->rowCount(), 3);
+        QCOMPARE(e.keys(), (QStringList{"g:big", "o:g0", "s:g0/0"}));
+    }
+
+    void whoAndSinceWhenAreTheirOwnParts()
+    {
+        Env e;
+        const QVariantMap running = e.row("s:s:s-release:upload/tests");
+        QCOMPARE(running.value("head").toString(), QString("running"));
+        QCOMPARE(running.value("who").toString(), QString("test writer"));
+        QCOMPARE(running.value("tail").toString(), QString("42 min"));
+        QVERIFY(e.row("s:s:s-release:upload/review").value("tail").toString().startsWith("since "));
+        e.plan->setClock([] { return QDateTime::fromString("2026-12-24T09:12:20Z", Qt::ISODate); });
+        e.plan->refreshTimes();
+        QCOMPARE(e.row("s:s:s-release:upload/tests").value("tail").toString(), QString("just now"));
+        QJsonObject plan = e.env.daemon.plan;
+        QString json = QString::fromUtf8(QJsonDocument(plan).toJson(QJsonDocument::Compact));
+        json.replace("\"state\":\"running\",\"title\":\"Read the expiry dates\"", "\"state\":\"waiting\",\"waiting_for\":\"the CA\",\"title\":\"Read the expiry dates\"");
+        e.env.daemon.plan = QJsonDocument::fromJson(json.toUtf8()).object();
+        e.env.daemon.planChanged();
+        QTRY_VERIFY(e.row("s:a:s-certs/list-1").value("text").toString().startsWith("said waiting for the CA"));
+    }
+
+    void aCountGoesToTheNextStepOfItsStateAndAClosedGoalSaysWhatIsWrong()
+    {
+        Env e;
+        e.plan->toggle("s:s-release:upload");
+        QCOMPARE(e.row("o:s:s-release:upload").value("alerts").toString(), QString("1 failed \u00b7 1 waits for you"));
+        const int first = e.plan->next("running");
+        QCOMPARE(first, e.plan->rows()->rowOf("s:s:s-release:upload/tests")); // its goal is opened
+        QCOMPARE(e.plan->marked(), QString("s:s:s-release:upload/tests"));
+        QCOMPARE(e.row("o:s:s-release:upload").value("alerts").toString(), QString());
+        const int second = e.plan->next("running");
+        QVERIFY(second > first);
+        e.plan->next("running");
+        QCOMPARE(e.plan->next("running"), first); // round
+        QTRY_COMPARE(e.plan->marked(), QString()); // for a moment
+    }
+
+    void whatLeadsNowhereSaysSo()
+    {
+        Env e;
+        QCOMPARE(e.plan->waits().at(0).toMap().value("action").toString(), QString()); // its agent is not here
+        QCOMPARE(e.plan->waits().at(0).toMap().value("why").toString(), QString("its agent is gone"));
+        QCOMPARE(e.plan->waits().at(1).toMap().value("action").toString(), QString("Show"));
+        QCOMPARE(e.plan->waits().at(2).toMap().value("action").toString(), QString("Open"));
+        QVERIFY(e.plan->changes().at(0).toMap().value("leads").toBool());
+        QVERIFY(e.plan->reveal("o:2", "nothing") >= 0); // a hidden goal is shown
+        QVERIFY(e.plan->showHidden());
+    }
+
+    void aPullRequestOpensItsPanelOnlyWhenTheAgentHoldsThatOne()
+    {
+        Env e;
+        const auto take = [&](const QString &pr) {
+            Session s = e.env.daemon.sessions["s3"];
+            s.prUrl = pr;
+            e.env.daemon.pushSession(s);
+            QTRY_COMPARE(e.env.controller.session("s3")->prUrl, pr);
+        };
+        QString json = QString::fromUtf8(QJsonDocument(e.env.daemon.plan).toJson());
+        e.env.daemon.plan = QJsonDocument::fromJson(json.replace("\"s-release\"", "\"s3\"").toUtf8()).object();
+        e.env.daemon.planChanged();
+        QTRY_VERIFY(e.plan->waits().at(2).toMap().value("session") == "s3");
+        QSignalSpy agent(e.plan, &PlanController::agentRequested), link(e.plan, &PlanController::linkRequested);
+        take("https://github.com/acme/shop-api/pull/4150");
+        e.plan->open("s:s-release:upload", "pr");
+        e.plan->open("s:s-release:upload", "checks");
+        e.plan->openPull("s3", "https://github.com/acme/shop-api/pull/415");
+        QCOMPARE(agent.size(), 0);
+        QCOMPARE(link.size(), 3);
+        take("https://github.com/acme/shop-api/pull/415");
+        e.plan->open("s:s-release:upload", "pr");
+        e.plan->open("s:s-release:upload", "checks");
+        QCOMPARE(agent.size(), 2);
+        QCOMPARE(link.size(), 3);
+    }
+
+    void aSeenThatFailedIsSentAgain()
+    {
+        Env e;
+        e.plan->setRetry(50);
+        e.env.daemon.planSeenFailures = 1;
+        e.env.controller.setSection("usage");
+        QTRY_COMPARE(e.env.server.countOf("plan.seen"), 2);
+    }
+
+    void aPageChangeThatIsNotTheOwnersIsNotSeen()
+    {
+        Env e;
+        e.plan->keepUnseen();
+        e.env.controller.selectAgent("s3");
+        e.env.controller.setSection("usage");
+        QCOMPARE(e.env.server.countOf("plan.seen"), 0);
+    }
+
     void thePlanIsReadOnlyWhileShownAndSeenWhenItIsLeft()
     {
         Env e("plan", false);
@@ -145,8 +272,9 @@ private slots:
         Env e;
         QSignalSpy agent(e.plan, &PlanController::agentRequested), worker(e.plan, &PlanController::workerRequested),
             link(e.plan, &PlanController::linkRequested);
-        e.plan->open("s:s-release:upload", "tests"); // done by a subagent: the workers panel, at it
-        QCOMPARE(worker.size(), 0 + (e.env.controller.session("s-release") ? 1 : 0));
+        // The fixture's agent is not here: nothing to open.
+        e.plan->open("s:s-release:upload", "tests");
+        QCOMPARE(worker.size(), 0);
         e.plan->open("a:s-certs", "rel");
         QCOMPARE(link.size(), 1);
         QCOMPARE(link[0][0].toString(), QString("https://github.com/acme/shop-api/releases/tag/v4.13.0"));
@@ -155,7 +283,18 @@ private slots:
         QCOMPARE(agent.size(), 0);
         e.plan->open("s:s-release:upload", "pr");
         QCOMPARE(link.size(), 2);
-        QCOMPARE(e.plan->reveal("s:s-release:upload", "tag") >= 0, true);
+        QVERIFY(e.plan->reveal("s:s-release:upload", "tag") >= 0);
+        QCOMPARE(e.plan->reveal("s:s-release:upload", "nothing") >= 0, true); // its goal
+        QCOMPARE(e.plan->reveal("gone", "tag"), -1);
+        // With the agent here: its subagent in the workers panel, its pull request in that panel.
+        QString json = QString::fromUtf8(QJsonDocument(e.env.daemon.plan).toJson());
+        e.env.daemon.plan = QJsonDocument::fromJson(json.replace("\"s-release\"", "\"s3\"").toUtf8()).object();
+        e.env.daemon.planChanged();
+        QTRY_VERIFY(e.row("s:s:s-release:upload/pr").value("openable").toBool() && e.plan->waits().at(1).toMap().value("session") == "s3");
+        e.plan->open("s:s-release:upload", "tests");
+        QCOMPARE(worker.size(), 1);
+        QCOMPARE(worker[0][0].toString(), QString("s3"));
+        QCOMPARE(worker[0][1].toString(), QString("a-12"));
     }
 
     void askingForThePlanTypesItOnceAndSaysWhyNot()

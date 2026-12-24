@@ -226,6 +226,8 @@ void MainWindow::placeTerminal()
 
 void MainWindow::showAgent(const QString &id, const QString &tab)
 {
+    // From a notification or the tray, with the window not in front: the owner has not looked at the plan.
+    if (!isActiveWindow()) m_controller->plan()->keepUnseen();
     show();
     raise();
     activateWindow();

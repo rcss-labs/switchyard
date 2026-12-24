@@ -184,6 +184,7 @@ AppController::AppController(QObject *parent)
         m_collisions.setSupported(m_client.hasCapability(QStringLiteral("collisions")));
         m_limits.setSupported(m_client.hasCapability(QStringLiteral("limits")));
         m_plan.setSupported(m_client.hasCapability(QStringLiteral("plan")));
+        if (!m_plan.supported() && m_section == QLatin1String("plan")) setSection(QStringLiteral("inbox")); // an older Core has no such screen
         m_ticketCheck.setSupported(m_client.hasCapability(QStringLiteral("ticket_check")));
         m_teach.setSupported(m_client.hasCapability(QStringLiteral("teach")));
         m_copies.setSupported(m_client.hasCapability(QStringLiteral("copies")));
@@ -198,6 +199,10 @@ AppController::AppController(QObject *parent)
     connect(this, &AppController::selectedAgentChanged, this, planShown);
     connect(this, &AppController::viewChanged, this, planShown);
     connect(&m_plan, &PlanController::agentRequested, this, &AppController::openAgent);
+    connect(&m_agents, &QAbstractItemModel::modelReset, &m_plan, &PlanController::agentsChanged);
+    connect(&m_agents, &QAbstractItemModel::dataChanged, &m_plan, &PlanController::agentsChanged);
+    connect(&m_agents, &QAbstractItemModel::rowsInserted, &m_plan, &PlanController::agentsChanged);
+    connect(&m_agents, &QAbstractItemModel::rowsRemoved, &m_plan, &PlanController::agentsChanged);
     connect(&m_plan, &PlanController::answerRequested, this, [this](const QString &id) {
         openAgent(id, QStringLiteral("terminal"));
         if (!m_questions.open()) m_questions.toggle();
@@ -593,6 +598,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     create->id = typed;
     create->shortcut = QStringLiteral("Ctrl+N");
     action("questions", "Questions");
+    if (m_plan.supported()) action("plan", "Plan");
     if (m_teach.supported()) {
         // The projects of this computer: the repos and the folders agents came from.
         QSet<QString> projects;

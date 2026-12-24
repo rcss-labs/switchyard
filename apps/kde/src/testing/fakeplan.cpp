@@ -23,6 +23,10 @@ void FakeDaemon::installPlan()
         return FakeReply::ok(plan);
     });
     m_server.setHandler("plan.seen", [this](const QJsonObject &) {
+        if (planSeenFailures > 0) {
+            --planSeenFailures;
+            return FakeReply::error(-32004, "not now");
+        }
         plan.insert("seen_at", QDateTime::currentDateTimeUtc().toString(Qt::ISODate));
         plan.insert("changes", QJsonArray{});
         return FakeReply::ok(plan);
