@@ -1417,7 +1417,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "switchyard-core"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1451,7 +1451,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-extensions"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "libc",
  "serde",
@@ -1463,7 +1463,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-intake"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "async-trait",
  "base64",
@@ -1483,7 +1483,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-proto"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "chrono",
  "libc",
@@ -1495,7 +1495,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-runner"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1518,7 +1518,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-search"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -1532,7 +1532,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-secrets"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "chrono",
  "serde",
@@ -1546,7 +1546,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-store"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "chrono",
  "rusqlite",
@@ -1561,7 +1561,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-update"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "base64",
  "chrono",
@@ -1575,7 +1575,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-usage"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "chrono",
  "serde",
@@ -1586,7 +1586,7 @@ dependencies = [
 
 [[package]]
 name = "switchyard-workspace"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "chrono",
  "libc",
@@ -2247,7 +2247,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "yard"
-version = "0.1.16"
+version = "0.1.17"
 dependencies = [
  "anyhow",
  "async-trait",
