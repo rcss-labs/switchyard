@@ -149,6 +149,8 @@ QStringList buildNamesOf(const QJsonObject &c)
     return out;
 }
 
+QString nothingCanGo() { return QStringLiteral("Nothing of that can be freed now. The list shows why."); }
+
 QList<QJsonObject> results(const std::optional<QJsonObject> &job)
 {
     QList<QJsonObject> out;
@@ -158,12 +160,42 @@ QList<QJsonObject> results(const std::optional<QJsonObject> &job)
 }
 }
 
+void CopyIds::set(const QStringList &ids)
+{
+    const QSet<QString> wanted(ids.begin(), ids.end());
+    for (int i = int(m_ids.size()) - 1; i >= 0; --i) {
+        if (wanted.contains(m_ids.at(i))) continue;
+        beginRemoveRows({}, i, i);
+        m_ids.removeAt(i);
+        endRemoveRows();
+    }
+    for (int i = 0; i < ids.size(); ++i) {
+        if (i < m_ids.size() && m_ids.at(i) == ids.at(i)) continue;
+        if (const int from = int(m_ids.indexOf(ids.at(i), i + 1)); from >= 0) {
+            beginMoveRows({}, from, from, {}, i);
+            m_ids.move(from, i);
+            endMoveRows();
+        } else {
+            beginInsertRows({}, i, i);
+            m_ids.insert(i, ids.at(i));
+            endInsertRows();
+        }
+    }
+}
+
+QString CopiesController::shown(const QString &text) const { return visible(text); }
+
 CopiesController::CopiesController(RpcFunction rpc, AgentLookup session, QObject *parent)
     : QObject(parent), m_rpc(std::move(rpc)), m_session(std::move(session)) {}
 
 void CopiesController::bump()
 {
     ++m_revision;
+    QStringList listed, gone;
+    for (const QJsonObject &c : rows()) listed << str(c, "id");
+    for (const auto &entry : std::as_const(m_removed)) gone << str(entry.toObject(), "id");
+    m_rowIds.set(listed);
+    m_removedIds.set(gone);
     emit changed();
 }
 
@@ -171,7 +203,8 @@ void CopiesController::setSupported(bool on)
 {
     m_supported = on;
     bump();
-    if (on && m_shown) load();
+    if (on && (m_shown || m_reread)) load();
+    m_reread = m_reread && !on;
 }
 
 void CopiesController::setShown(bool shown)
@@ -412,7 +445,11 @@ void CopiesController::askFree(const QString &id)
 {
     if (busy() || !m_supported) return;
     const QList<QJsonObject> chosen = removable(id);
-    if (chosen.isEmpty()) return;
+    if (chosen.isEmpty()) { // it stopped being removable while its menu was open
+        m_notice = nothingCanGo();
+        bump();
+        return;
+    }
     m_notice.clear();
     m_confirm = Confirm{chosen, {}, id};
     bump();
@@ -470,7 +507,7 @@ void CopiesController::showNewList()
     const QList<QJsonObject> chosen = removable(m_confirm->only);
     if (chosen.isEmpty()) {
         m_confirm.reset();
-        m_notice = QStringLiteral("Nothing of that can be freed now. The list shows why.");
+        m_notice = nothingCanGo();
     } else {
         m_confirm->rows = chosen;
     }
@@ -513,6 +550,7 @@ void CopiesController::lost(const QSet<QString> &ids)
     for (const QJsonObject &r : results(m_job)) open.remove(str(r, "id"));
     m_unknown.unite(open);
     m_requested.clear();
+    m_reread = m_reread || !m_unknown.isEmpty();
     if (m_job) m_job->remove("current");
     m_lostAt = m_asked;
     if (!m_unknown.isEmpty())
@@ -566,7 +604,10 @@ void CopiesController::restore(const QString &id)
         m_restoring.remove(id);
         if (r.ok) apply(r.result.toObject(), number);
         else if (!r.sent) m_problems.insert(id, r.errorMessage);
-        else m_problems.insert(id, QStringLiteral("It is not known whether it was brought back. The list is read again."));
+        else {
+            m_reread = true;
+            m_problems.insert(id, QStringLiteral("It is not known whether it was brought back. The list is read again."));
+        }
         bump();
     });
 }

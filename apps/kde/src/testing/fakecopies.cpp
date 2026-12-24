@@ -126,6 +126,7 @@ void FakeDaemon::installCopies()
     m_server.setHandler("copies.restore", [this](const QJsonObject &p) {
         copyRestores << p;
         if (restoreFailure) return FakeReply::error(restoreFailure->first, restoreFailure->second);
+        if (restoreDeferred) return FakeReply::defer();
         removedCopies.removeIf([&](const QJsonObject &c) { return c.value("id") == p.value("id"); });
         return FakeReply::ok(copiesAnswer());
     });

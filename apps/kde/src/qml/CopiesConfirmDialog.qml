@@ -78,9 +78,10 @@ SyDialog {
                 text: dialog.c.button || "Free"
                 enabled: !!dialog.c.canFree && app.connectionState === "connected"
                 onClicked: app.copies.confirm()
-                // Folders are deleted by a click or by Space on this button, never by Return.
+                // Folders are deleted by a click or by Space on this button, never by Return or another key.
                 Keys.onReturnPressed: {}
                 Keys.onEnterPressed: {}
+                Keys.onSelectPressed: {}
             }
         }
     }

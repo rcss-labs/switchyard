@@ -321,6 +321,41 @@ private slots:
         QCOMPARE(env.daemon.copyRestores[0].value("id").toString(), QString("z"));
     }
 
+    void aLostBringBackFromAnAgentsPageReadsTheListOnceCoreIsBack()
+    {
+        CoreEnv env([](FakeDaemon &d) {
+            d.seedCopies();
+            d.removedCopies[0].insert("session_id", "s1");
+            d.sessions["s1"].copyRemovedAt = QDateTime::currentDateTimeUtc().addDays(-1);
+            d.restoreDeferred = true;
+        });
+        QVERIFY(env.connected());
+        CopiesController *c = env.controller.copies(); // the card was never opened
+        c->restoreFor("s1");
+        QTRY_COMPARE(env.daemon.copyRestores.size(), 1);
+        env.server.dropClients();
+        QTRY_VERIFY(text(c->bar("s1"), "problem").contains("read again"));
+        QTRY_COMPARE(env.server.countOf("copies.list"), 2);
+        env.server.dropClients(); // nothing is open any more: a later reconnect reads nothing
+        QTRY_VERIFY(env.controller.connectionState() != "connected");
+        QTRY_COMPARE(env.controller.connectionState(), QString("connected"));
+        QTest::qWait(150);
+        QCOMPARE(env.server.countOf("copies.list"), 2);
+    }
+
+    void freeingACopyThatCanNoLongerGoSaysSo()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        CopiesController *c = opened(env);
+        env.daemon.copies[0].insert("removable", false); // changed while its menu was open
+        env.daemon.pushCopies();
+        QTRY_VERIFY(!row(c, "a").value("removable").toBool());
+        c->askFree("a");
+        QVERIFY(c->confirmation().isEmpty());
+        QCOMPARE(text(view(c), "notice"), QString("Nothing of that can be freed now. The list shows why."));
+    }
+
     void aBuildNameIsAddedToTheOnesTheProjectHas()
     {
         CoreEnv env([](FakeDaemon &d) {

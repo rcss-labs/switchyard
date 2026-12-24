@@ -3,6 +3,7 @@
 // ticked are asked for, and Core checks each again when its turn comes.
 #pragma once
 
+#include <QAbstractListModel>
 #include <QDateTime>
 #include <QHash>
 #include <QJsonArray>
@@ -16,6 +17,20 @@
 
 namespace sy {
 
+/// Ids in the order of their rows, changed step by step, so that a list keeps the rows that stay.
+class CopyIds : public QAbstractListModel {
+    Q_OBJECT
+public:
+    using QAbstractListModel::QAbstractListModel;
+    int rowCount(const QModelIndex &parent = {}) const override { return parent.isValid() ? 0 : int(m_ids.size()); }
+    QVariant data(const QModelIndex &index, int) const override { return m_ids.value(index.row()); }
+    QHash<int, QByteArray> roleNames() const override { return {{Qt::UserRole, "copyId"}}; }
+    void set(const QStringList &ids);
+
+private:
+    QStringList m_ids;
+};
+
 class CopiesController : public QObject {
     Q_OBJECT
     Q_PROPERTY(bool supported READ supported NOTIFY changed)
@@ -24,6 +39,9 @@ class CopiesController : public QObject {
     /// button, busy, sending}. A row is {id, label, path, summary, names, size, measured, removable, state, stateText,
     /// sessionId, project, buildNames, canFree}.
     Q_PROPERTY(QVariantMap view READ view NOTIFY changed)
+    /// The ids of `view.rows` and `view.removed`, for the lists of the card.
+    Q_PROPERTY(QAbstractItemModel *rowIds READ rowIds CONSTANT)
+    Q_PROPERTY(QAbstractItemModel *removedIds READ removedIds CONSTANT)
     /// Empty while nothing is asked: {title, warning, single, rows, finishing, changed, button, canFree}. A row is
     /// {id, label, path, size, scratch, finishesAgent, ticked}.
     Q_PROPERTY(QVariantMap confirmation READ confirmation NOTIFY changed)
@@ -33,6 +51,10 @@ public:
     bool supported() const { return m_supported; }
     void setSupported(bool on);
     int revision() const { return m_revision; }
+    QAbstractItemModel *rowIds() { return &m_rowIds; }
+    QAbstractItemModel *removedIds() { return &m_removedIds; }
+    /// A name from outside as it reads: line breaks and turned text are spelled out.
+    Q_INVOKABLE QString shown(const QString &text) const;
     QVariantMap view() const;
     QVariantMap confirmation() const;
 
@@ -84,6 +106,8 @@ private:
 
     RpcFunction m_rpc;
     AgentLookup m_session;
+    CopyIds m_rowIds, m_removedIds;
+    bool m_reread = false; ///< an answer was lost: the list is read after the reconnect, also with the card unseen
     bool m_supported = false, m_shown = false, m_loaded = false, m_measuring = false, m_sending = false;
     int m_revision = 0, m_loads = 0;
     /// Numbers the calls and the events: an answer older than what is shown is left out.
