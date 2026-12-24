@@ -153,11 +153,6 @@ impl Pulls {
         f(followed.entry(id.to_string()).or_default())
     }
 
-    /// The commit that the merge of the agent's pull request made.
-    pub(super) fn merged_commit(&self, id: &str) -> Option<String> {
-        self.with(id, |f| f.read.as_ref()?.merge_commit.clone())
-    }
-
     pub(super) fn view(&self, id: &str) -> PullView {
         self.with(id, |f| PullView {
             session_id: id.to_string(),
@@ -171,6 +166,17 @@ impl Engine {
     /// The pull request of an agent as it was last read.
     pub(super) fn pull_known(&self, id: &str) -> Option<switchyard_proto::PullRequest> {
         self.pulls.view(id).pull
+    }
+
+    /// The pull request of an agent as it was last read, and the commit its merge made.
+    pub(super) fn pull_read(
+        &self,
+        id: &str,
+    ) -> Option<(switchyard_proto::PullRequest, Option<String>)> {
+        self.pulls.with(id, |f| {
+            let read = f.read.as_ref()?;
+            Some((read.pull.clone(), read.merge_commit.clone()))
+        })
     }
 }
 

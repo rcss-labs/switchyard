@@ -567,7 +567,7 @@ Neither CLI keeps a conversation (`--no-session-persistence`, `--ephemeral`).
 Capability `plan`: every agent's goals and steps on one screen. It only shows; nothing here holds back or checks what an agent does.
 
 ```
-plan.get    {} -> Plan
+plan.get    {look?: bool} -> Plan             look: true when left out
 plan.seen   {} -> Plan                        "Mark as seen", and when the screen is left
 plan.report {session_id, plan} -> {steps}     what `yard plan set` calls
 plan.step   {session_id, id, state, note?, waiting_for?} -> {}
@@ -586,12 +586,20 @@ PlanWait   {kind, session_id, title, text?, since, question_id?, url?, goal?, st
 
 - `state`: `todo`, `running`, `waiting`, `done`, `failed`, `skipped`. `source` of a step: `stated`, `list`, `worker`, `session`, `pull`, `check`, `tag`, `release`, `owner`; of a group or goal: `stated`, `project`, `owner`. `link.kind`: `pull`, `check`, `tag`, `release`. `PlanWait.kind`: `question`, `step` (with `goal` and `step`), `pull`.
 - Group and goal ids are Core's and opaque. A step id is unique within its goal: address a step by both.
-- `said` is the agent's word when what is observed differs. `stale`: stated as running or waiting, and its agent does not work. `folded`: all done for a day. `stated_at`: when its agent last stated the goal.
+- `said` is the agent's word when what is observed differs. `stale`: only the agent's word says so and the agent says otherwise: stated as running and it does not work, or stated as waiting and it has ended. One that waits and has not ended is waiting. `folded`: all done for a day. `stated_at`: when its agent last stated the goal.
 - `counts`: every step of a goal that is not hidden is in exactly one count, so they add up to the number of steps. A `stale` step is in `stale` (left out when 0), not in `running` or `waiting`.
-- `changes`: what changed since `seen_at`, newest first, at most 200. Each step at most once: `from` is its state at `seen_at` (absent for a new step), `to` its state now, `at` its latest change. A step that went and came back to the same state is not listed. (Core's log on disk keeps every turn.)
+- `changes`: what changed since `seen_at`, newest first, at most 200. Each step at most once: `from` is its state at `seen_at` (absent for a new step), `to` its state now, `at` its latest change. A step that went and came back to the same state is not listed, nor is one whose step is gone. (Core's log on disk keeps every turn.)
 - Always there: of a `PlanWait` `kind`, `session_id`, `title`, `since`; of kind `question` also `question_id`, of `step` also `goal` and `step`, of `pull` also `url`. Of a `PlanStep.link` `kind` and `text`, and `url` of a `pull`, `check` or `release` link (a `tag` link has none). Open a pull request by that `url`: an agent can have several over time, and its panel shows only the present one.
+- What was observed stays. Core keeps each pull request of an agent by its address, with its merge commit and the tags and releases found for it, also over restarts: a step seen as merged, tagged or released stays done when the agent goes on. A stated `tag` or `release` is measured against the merge of its own pull request: the one a step of the same goal names, else the agent's pull requests in the order of the goals; an agent without any has it done when the tag or release is there.
+- Ids of what Core sees: `pull:N`, `checks:N`, `merge:N`, `tag:NAME`, `release:NAME`, `w:ID`, `w:ended`. A pull request the agent has left behind is one `pull:N` step, titled for example "Pull request #7: merged, v4.13.0".
+- An agent that stated a plan keeps what is seen and that no step of it speaks of (pull requests, checks, merge, tag, release, subagents at work): a last goal `a:SESSION` (source `project`), titled "Seen by Switchyard", in the group of its present work.
+- An owner's goal is always shown: when its group is gone, in a group of its own (source `owner`) with the old title; `delete` works for both.
+- A `pull` wait's `since` is when it became ready to merge. A read of GitHub that finds nothing new sends no `plan_changed`.
+- `notes` also says, until `plan.seen`, that the plan kept before could not be read (it is set aside as `plan.json.broken`, later ones as `.broken.2` and so on).
 - `taught_text`: what agents are told while the setting `plan_reports` ("Let agents state their plan", on unless switched off) is on; Settings shows it.
 - `plan_changed {}` follows a change, at most once in 2 seconds; then call `plan.get`. While the screen is visible, also call it every 10 seconds: that keeps Core reading the subagents of all agents.
+- While the screen is closed, an app that shows the number of `waits` on its mark calls `plan.get {look: false}`, when it connects and on `plan_changed`, at most once a minute: Core answers from what it holds and starts no reading of subagents, tags, releases or pull requests.
+- An app shows a `state`, `source` or wait `kind` that it does not know by its plain word, and never fails the whole plan over one.
 - `plan.edit` ops: `add_group {title}`, `add_goal {group, title}`, `rename {id, title}`, `move {id, group?, before?}`, `assign {session_id, goal}`, `unassign {session_id}`, `hide {id}`, `show {id}`, `set_step {goal, step, state}` (`state: null` takes it back), `delete {id}`.
 - Errors: -32001 an unknown session, goal or step; -32602 a plan that does not fit, `data` `{path, reason}`; -32005 an edit of what the owner did not make.
 - Without the capability an app shows no Plan entry.
@@ -613,7 +621,9 @@ yard plan show         what Switchyard holds for this agent, as JSON
 ```
 
 - `by` names the subagent that does it. `pull` (number or address), `tag` and `release` tie a step to what Core observes.
-- At most 256 KB, 20 groups, 200 goals, 2000 steps, 200 characters a title, 500 a note. Over a limit, an unknown state or no JSON: nothing is taken, the reason and the place are printed, and `yard` ends with 2. Step ids are the agent's own, unique in its plan; a step that keeps its id keeps its history. A subagent states its parent's plan.
+- A plan without steps means no plan: the stated one is dropped and the derived goal is back. That is how an agent takes its plan back; `yard` says so.
+- `yard plan set` ends with 2 when stdin is a terminal, or does not end within 10 seconds.
+- At most 1 MB, 20 groups, 200 goals, 2000 steps, 200 characters a title, 500 a note. Over a limit, an unknown state or no JSON: nothing is taken, the reason and the place are printed, and `yard` ends with 2. Step ids are the agent's own, unique in its plan; a step that keeps its id keeps its history. A subagent states its parent's plan.
 - Against a Core without the capability, `yard plan` says so and ends with 0.
 
 ### How an agent hears of it
@@ -622,8 +632,8 @@ While `plan_reports` is on, an agent that is started or continued is told of the
 
 - Claude Code: `--append-system-prompt`.
 - Codex 0.163 or newer: `-c developer_instructions=…`. An older Codex, or a `config.toml` (the owner's, the system's or the repository's) that sets `developer_instructions` itself: the text ends the first message of a new agent instead, and a continued one gets nothing. A continued conversation keeps the instructions it was started with.
-- An agent of a host whose Runner is older gets nothing; its goals are derived.
-- `plan.ask` types the same text into a running agent.
+- An agent of a host whose Runner is older gets nothing; its goals are derived. Core asks the Runner's version (`daemon_version`), not the link protocol.
+- `plan.ask` types the same text into a running agent; for an older Runner it is refused with "update Switchyard on HOST".
 
 Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary home against a stand-in API: the text reaches the model at start and on `resume`. Whether a real model then calls the command was not tried.
 

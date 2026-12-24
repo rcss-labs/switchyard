@@ -1179,3 +1179,30 @@ async fn a_removal_that_outlasts_the_wait_is_not_told_as_kept() {
     assert_eq!(list["job"]["results"][0]["removed"], true, "{list}");
     assert!(list["removed"][0].get("not_known").is_none(), "{list}");
 }
+
+#[tokio::test]
+async fn agents_of_an_older_runner_are_not_told_the_plan_command() {
+    let (mut rig, mut host) = remote().await;
+    host.stop_runner().await;
+    rig.wait_host_down("box").await;
+    // It speaks the same protocol, and is from before the plan screen.
+    host.version = Some("0.1.1".into());
+    host.start_runner();
+    let shown = rig.wait_host("box", "connected").await;
+    assert_eq!(shown["daemon_version"], "0.1.1");
+    let run = running(&mut rig, &host).await;
+    let argv = run.launch["argv"].to_string();
+    assert!(!argv.contains("plan set"), "{argv}");
+    let (code, message) = rig.err("plan.ask", json!({"session_id": run.id})).await;
+    assert_eq!(code, -32005, "{message}");
+    assert!(message.contains("update Switchyard on box"), "{message}");
+}
+
+#[tokio::test]
+async fn agents_of_a_present_runner_are_told_the_plan_command() {
+    let (mut rig, host) = remote().await;
+    let run = running(&mut rig, &host).await;
+    let argv = run.launch["argv"].to_string();
+    assert!(argv.contains("plan set"), "{argv}");
+    rig.ok("plan.ask", json!({"session_id": run.id})).await;
+}

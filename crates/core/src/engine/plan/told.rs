@@ -29,7 +29,30 @@ fn quoted(path: &str) -> String {
     }
 }
 
+/// The version that brought `yard plan`.
+const BROUGHT_IN: (u32, u32, u32) = (0, 1, 18);
+
+fn version(text: &str) -> Option<(u32, u32, u32)> {
+    let mut parts = text.split(['.', '-']).map(|p| p.parse().ok());
+    Some((parts.next()??, parts.next()??, parts.next()??))
+}
+
 impl Engine {
+    /// Whether the Runner of a computer is new enough to take a plan. An older one can speak the
+    /// same link protocol, so its version is asked.
+    pub(in crate::engine) fn runner_keeps_plans(&self, host: &str) -> bool {
+        if host == LOCAL_HOST {
+            return true;
+        }
+        let hosts = self.links().map(|l| l.hosts()).unwrap_or_default();
+        let theirs = hosts.into_iter().find(|h| h.name == host);
+        let Some(theirs) = theirs.and_then(|h| h.daemon_version) else {
+            return false;
+        };
+        let own = version(env!("CARGO_PKG_VERSION")).unwrap_or(BROUGHT_IN);
+        version(&theirs).is_some_and(|theirs| theirs >= own.min(BROUGHT_IN))
+    }
+
     pub(in crate::engine) async fn plan_ask(&self, id: &str) -> ApiResult {
         let session = self.session(id)?;
         let live = matches!(
@@ -47,10 +70,11 @@ impl Engine {
         }
         let yard = match session.host == LOCAL_HOST {
             true => self.cfg.yard_binary.to_string_lossy().into_owned(),
-            false if self.host_needs_update(&session.host) => {
-                return Err(conflict(
-                    "that computer's Switchyard does not keep plans yet",
-                ))
+            false if !self.runner_keeps_plans(&session.host) => {
+                return Err(conflict(format!(
+                    "to ask this agent for its plan, update Switchyard on {}",
+                    session.host
+                )))
             }
             false => {
                 let ws = self.workspace(&session.host)?;

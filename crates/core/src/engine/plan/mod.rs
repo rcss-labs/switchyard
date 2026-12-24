@@ -15,7 +15,8 @@ pub(super) use told::plan_text;
 
 use super::*;
 use chrono::{DateTime, Utc};
-use derived::Observed;
+use derived::{Observed, Tied};
+use observed::Records;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
@@ -25,8 +26,41 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use switchyard_proto::{
     Event, Plan, PlanChange, PlanCounts, PlanGoal, PlanGroup, PlanSaid, PlanSource, PlanState,
-    PlanStep, PlanWait, PlanWaitKind, StatedPlan, StepSource, TerminalStatus, Worker, LOCAL_HOST,
+    PlanStep, PlanWait, PlanWaitKind, StatedPlan, StepSource, TerminalStatus, Worker, WorkerState,
+    LOCAL_HOST,
 };
+
+/// What is seen of the agents, and whether something new of it is kept.
+type Observing = (Vec<Observed>, bool);
+
+/// Drops what no agent's work and no stated step speaks of any more.
+fn forget(
+    pulls: &mut BTreeMap<String, after::Record>,
+    repos: &mut BTreeMap<String, after::Repo>,
+    had: &BTreeMap<String, Vec<String>>,
+    stated: &BTreeMap<String, Stated>,
+    seen: &[Observed],
+) {
+    let had: HashSet<&String> = had.values().flatten().collect();
+    let named: Vec<_> = stated
+        .values()
+        .flat_map(|s| observed::stated_pulls(&s.plan))
+        .collect();
+    pulls.retain(|url, record| {
+        had.contains(url)
+            || named.iter().any(|pull| match pull {
+                switchyard_proto::PullRef::Number(n) => *n == record.pull.number,
+                switchyard_proto::PullRef::Url(u) => {
+                    u.trim_end_matches('/').eq_ignore_ascii_case(url)
+                }
+            })
+    });
+    let folders: HashSet<String> = seen
+        .iter()
+        .filter_map(|a| after::repo_key(&a.session))
+        .collect();
+    repos.retain(|key, _| folders.contains(key));
+}
 
 /// The step that the ended subagents fold into.
 const ENDED: &str = "w:ended";
@@ -47,9 +81,11 @@ pub(super) struct Planner {
     /// What was last read of who works inside each agent.
     workers: Mutex<HashMap<String, Vec<Worker>>>,
     reading: AtomicBool,
-    /// When each agent's tags and releases were last asked about.
-    asked: Mutex<HashMap<String, after::Asked>>,
+    /// When tags, releases and pull requests were last asked about.
+    asked: Mutex<after::Asked>,
     told: Mutex<changes::Told>,
+    /// That what was kept could not be read; said until the owner has looked.
+    broken: Mutex<Option<String>>,
 }
 
 /// `plan.json`.
@@ -58,8 +94,14 @@ pub(super) struct Planner {
 struct Kept {
     /// By session.
     stated: BTreeMap<String, Stated>,
-    /// By session: the tags and releases of its work.
-    after: BTreeMap<String, after::After>,
+    /// By address: what was observed of each pull request.
+    pulls: BTreeMap<String, after::Record>,
+    /// By session: the addresses of the pull requests it had, in that order.
+    had: BTreeMap<String, Vec<String>>,
+    /// By session: those inside it that have ended, which a new start of Core has not read yet.
+    workers: BTreeMap<String, Vec<Worker>>,
+    /// By computer and folder: the tags and releases that were found.
+    repos: BTreeMap<String, after::Repo>,
     /// The state each step was last seen in, and since when.
     marks: BTreeMap<String, Mark>,
     /// The goals that were seen: a step that is new in one of them is news.
@@ -89,9 +131,16 @@ struct Mark {
 
 impl Planner {
     pub(super) fn load(data_dir: &std::path::Path) -> Self {
-        let mut kept: Kept = super::own_file::read(&data_dir.join("plan.json"));
+        let file = data_dir.join("plan.json");
+        let there = file.exists();
+        let mut kept: Kept = super::own_file::read(&file);
+        // One that could not be read has been moved aside.
+        let broken = (there && !file.exists()).then(|| {
+            "The plan kept before could not be read. It is set aside beside plan.json.".into()
+        });
         kept.log = changes::read(data_dir);
         Self {
+            broken: Mutex::new(broken),
             kept: Mutex::new(kept),
             touched: AtomicBool::new(true),
             ..Self::default()
@@ -256,14 +305,14 @@ fn waits(seen: &[Observed], groups: &[PlanGroup], now: DateTime<Utc>) -> Vec<Pla
                 continue;
             };
             let Some(pull) = &agent.pull else { continue };
-            let ready = pull.state == switchyard_proto::PullState::Open
-                && pull.merge_state == Some(switchyard_proto::MergeState::Ready);
+            let ready = pull.ready_since;
+            let pull = &pull.pull;
             let told = waits
                 .iter()
                 .any(|w| w.url.as_deref() == Some(pull.url.as_str()));
-            if ready && !told {
+            if let Some(since) = ready.filter(|_| !told) {
                 let title = text::cut(&pull.title, stated::TITLE);
-                let mut merge = wait(PlanWaitKind::Pull, &agent.session, &title, pull.fetched_at);
+                let mut merge = wait(PlanWaitKind::Pull, &agent.session, &title, since);
                 merge.text = Some("Ready to merge".into());
                 merge.url = Some(pull.url.clone());
                 waits.push(merge);
@@ -274,11 +323,22 @@ fn waits(seen: &[Observed], groups: &[PlanGroup], now: DateTime<Utc>) -> Vec<Pla
     waits
 }
 
-/// The groups that one agent stated.
-fn stated_groups(agent: &Observed, stated: &Stated, all: &[Observed]) -> Vec<PlanGroup> {
+/// The groups that one agent stated, and in the one of its present work what Core sees of the
+/// agent beside them.
+fn stated_groups(agent: &Observed, stated: &Stated, records: &Records) -> Vec<PlanGroup> {
     let session = &agent.session;
     let id = &session.id;
-    stated
+    let measures = observed::measures(&stated.plan, agent, records);
+    let mut tied = Tied::default();
+    for given in stated.plan.groups.iter().flat_map(|g| &g.goals) {
+        for step in &given.steps {
+            let named = step.pull.as_ref().and_then(|p| records.named(p, agent));
+            tied.pulls.extend(named.map(|r| r.pull.url.clone()));
+            tied.tags.extend(step.tag.clone());
+            tied.releases.extend(step.release.clone());
+        }
+    }
+    let mut groups: Vec<PlanGroup> = stated
         .plan
         .groups
         .iter()
@@ -296,6 +356,7 @@ fn stated_groups(agent: &Observed, stated: &Stated, all: &[Observed]) -> Vec<Pla
                     let key = format!("s:{id}:{}", g.id);
                     let mut goal = goal(key, g.title.clone(), PlanSource::Stated, id);
                     goal.stated_at = Some(stated.at);
+                    let against = measures.get(g.id.as_str()).copied();
                     goal.steps = g
                         .steps
                         .iter()
@@ -307,7 +368,9 @@ fn stated_groups(agent: &Observed, stated: &Stated, all: &[Observed]) -> Vec<Pla
                             step.by = s.by.clone();
                             step.waiting_for = s.waiting_for.clone();
                             step.note = s.note.clone();
-                            observed::observe(&mut step, s, stated.said.get(&s.id), agent, all);
+                            let said = stated.said.get(&s.id);
+                            observed::observe(&mut step, s, said, agent, records, against);
+                            tied.workers.extend(step.worker.clone());
                             step
                         })
                         .collect();
@@ -315,7 +378,21 @@ fn stated_groups(agent: &Observed, stated: &Stated, all: &[Observed]) -> Vec<Pla
                 })
                 .collect(),
         })
-        .collect()
+        .collect();
+    let steps = derived::untied(agent, &tied);
+    let at_work = |g: &PlanGroup| {
+        let over = |s: &PlanStep| matches!(s.state, PlanState::Done | PlanState::Skipped);
+        g.goals.iter().flat_map(|g| &g.steps).any(|s| !over(s))
+    };
+    let present = groups.iter().position(at_work);
+    let present = present.or(groups.len().checked_sub(1));
+    if let Some(group) = present.filter(|_| !steps.is_empty()) {
+        let title = "Seen by Switchyard".into();
+        let mut goal = goal(format!("a:{id}"), title, PlanSource::Project, id);
+        goal.steps = steps;
+        groups[group].goals.push(goal);
+    }
+    groups
 }
 
 fn refused(path: String, reason: String) -> RpcError {
@@ -334,40 +411,86 @@ impl Engine {
         self.cfg.data_dir.join("plan.json")
     }
 
-    /// What is known of every agent, the oldest first.
-    fn plan_observed(&self) -> Result<Vec<Observed>, RpcError> {
+    /// What is known of every agent, the oldest first, with what is kept of its work.
+    fn plan_observed(&self, kept: &mut Kept, now: DateTime<Utc>) -> Result<Observing, RpcError> {
         let mut sessions = self.store.list_sessions().map_err(store_err)?;
         sessions.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
-        Ok(sessions
+        let mut new = false;
+        let seen = sessions
             .into_iter()
             .map(|session| {
                 let session = self.shown(session);
                 let progress = self.progress_known(&session.id);
-                let workers = self.plan.workers.lock().unwrap();
+                let present = session
+                    .pr_url
+                    .as_deref()
+                    .and_then(switchyard_intake::pulls::PullRef::from_url)
+                    .map(|p| p.url());
+                if let Some((pull, commit)) = self.pull_read(&session.id) {
+                    if Some(&pull.url) == present.as_ref() {
+                        new |= after::Record::note(&mut kept.pulls, pull, commit, now);
+                    }
+                }
+                let had = kept.had.entry(session.id.clone()).or_default();
+                if let Some(url) = present.as_ref().filter(|u| kept.pulls.contains_key(*u)) {
+                    if !had.contains(url) {
+                        had.push(url.clone());
+                        new = true;
+                    }
+                }
+                let repo = after::repo_key(&session).and_then(|key| kept.repos.get(&key));
+                let record = |url: &String| kept.pulls.get(url).cloned();
+                let read = self.plan.workers.lock().unwrap().get(&session.id).cloned();
+                if let Some(read) = &read {
+                    let over =
+                        |w: &&Worker| matches!(w.state, WorkerState::Done | WorkerState::Failed);
+                    let over: Vec<Worker> = read.iter().filter(over).cloned().collect();
+                    if kept
+                        .workers
+                        .get(&session.id)
+                        .map_or(!over.is_empty(), |k| *k != over)
+                    {
+                        kept.workers.insert(session.id.clone(), over);
+                        new = true;
+                    }
+                }
                 Observed {
                     lists: progress.lists,
                     activity: progress.activity,
-                    workers: workers.get(&session.id).cloned().unwrap_or_default(),
-                    pull: self.pull_known(&session.id),
-                    after: None,
+                    workers: read
+                        .or_else(|| kept.workers.get(&session.id).cloned())
+                        .unwrap_or_default(),
+                    pull: present.as_ref().and_then(record),
+                    earlier: had
+                        .iter()
+                        .filter(|url| Some(*url) != present.as_ref())
+                        .filter_map(record)
+                        .collect(),
+                    repo: repo.cloned().unwrap_or_default(),
                     session,
                 }
             })
-            .collect())
+            .collect();
+        Ok((seen, new))
+    }
+
+    /// The agents as the plan sees them now.
+    fn plan_composed(&self) -> Result<Vec<Observed>, RpcError> {
+        let now = self.now();
+        let mut kept = self.plan.kept.lock().unwrap();
+        Ok(self.plan_observed(&mut kept, now)?.0)
     }
 
     /// The plan as it stands, compared with how it stood.
     fn plan_refresh(&self) -> Result<Plan, RpcError> {
         let _one = self.plan.refreshing.lock().unwrap();
-        let mut seen = self.plan_observed()?;
         let now = self.now();
         let mut kept = self.plan.kept.lock().unwrap();
-        for agent in &mut seen {
-            agent.after = kept.after.get(&agent.session.id).cloned();
-        }
+        let (seen, new) = self.plan_observed(&mut kept, now)?;
+        let records = Records::new(&kept.pulls, &kept.repos, &seen);
         let mut groups: Vec<PlanGroup> = seen
             .iter()
-            .filter_map(|a| Some(stated_groups(a, kept.stated.get(&a.session.id)?, &seen)))
+            .filter_map(|a| Some(stated_groups(a, kept.stated.get(&a.session.id)?, &records)))
             .flatten()
             .collect();
         groups.extend(derived_groups(
@@ -377,7 +500,10 @@ impl Engine {
 
         let Kept {
             stated,
-            after,
+            had,
+            pulls,
+            repos,
+            workers,
             marks,
             goals,
             composed,
@@ -386,11 +512,13 @@ impl Engine {
             ..
         } = &mut *kept;
         let there: HashSet<&str> = seen.iter().map(|a| a.session.id.as_str()).collect();
-        let held = (stated.len(), after.len(), owner.clone());
+        let held = (stated.len(), had.len(), owner.clone());
         stated.retain(|session, _| there.contains(session.as_str()));
-        after.retain(|session, _| there.contains(session.as_str()));
+        had.retain(|session, urls| there.contains(session.as_str()) && !urls.is_empty());
+        workers.retain(|session, _| there.contains(session.as_str()));
+        forget(pulls, repos, had, stated, &seen);
         let mut groups = owner.arrange(groups, &there, marks, now);
-        let mut moved = !*composed || held != (stated.len(), after.len(), owner.clone());
+        let mut moved = new || !*composed || held != (stated.len(), had.len(), owner.clone());
         let mut present = HashSet::new();
         for group in &mut groups {
             for goal in &mut group.goals {
@@ -453,16 +581,19 @@ impl Engine {
         }
         moved |= (marks.len(), goals.len()) != before;
         let seen_at = kept.seen_at;
-        let changes = changes::since(&kept.log, seen_at, now);
+        let changes = changes::since(&kept.log, seen_at, now, |change| {
+            let goals = groups.iter().flat_map(|g| &g.goals);
+            let mut goals = goals.filter(|g| g.id == change.goal);
+            goals.any(|g| g.steps.iter().any(|s| s.id == change.step))
+        });
+        let mut notes: Vec<String> = seen.iter().filter_map(|a| a.repo.problem.clone()).collect();
+        notes.sort();
+        notes.dedup();
+        notes.extend(self.plan.broken.lock().unwrap().clone());
         drop(kept);
         if moved {
             self.plan_keep();
         }
-        let mut notes: Vec<String> = seen
-            .iter()
-            .filter_map(|a| a.after.as_ref()?.problem.clone())
-            .collect();
-        notes.dedup();
         let plan = Plan {
             counts: counts(&groups),
             waits: waits(&seen, &groups, now),
@@ -532,8 +663,10 @@ impl Engine {
         }
     }
 
-    pub(super) fn plan_get(&self) -> ApiResult {
-        self.plan_look();
+    pub(super) fn plan_get(&self, p: switchyard_proto::PlanGet) -> ApiResult {
+        if p.look != Some(false) {
+            self.plan_look();
+        }
         to_value(&self.plan_refresh()?)
     }
 
@@ -550,6 +683,7 @@ impl Engine {
         let count = steps.len() as u32;
         {
             let mut kept = self.plan.kept.lock().unwrap();
+            // A plan without steps is no plan: it takes the earlier one back.
             let before = kept.stated.remove(&p.session_id);
             let said = steps
                 .iter()
@@ -568,7 +702,9 @@ impl Engine {
                 at: now,
                 said,
             };
-            kept.stated.insert(p.session_id, stated);
+            if count > 0 {
+                kept.stated.insert(p.session_id, stated);
+            }
         }
         self.plan_keep();
         self.plan_refresh()?;
@@ -631,10 +767,11 @@ impl Engine {
         }
         let engine = self.arc();
         tokio::task::spawn_blocking(move || loop {
-            engine.plan_write();
+            let written = engine.plan_write();
             engine.plan.writing.store(false, Ordering::SeqCst);
-            // What changed while it was written.
-            if !engine.plan.unwritten.load(Ordering::SeqCst)
+            // What changed while it was written. A write that failed waits for the next turn.
+            if !written
+                || !engine.plan.unwritten.load(Ordering::SeqCst)
                 || engine.plan.writing.swap(true, Ordering::SeqCst)
             {
                 return;
@@ -642,10 +779,11 @@ impl Engine {
         });
     }
 
-    fn plan_write(&self) {
+    /// False when it could not be written; then it is still to write.
+    fn plan_write(&self) -> bool {
         let _one = self.plan.disk.lock().unwrap();
         if !self.plan.unwritten.swap(false, Ordering::SeqCst) {
-            return;
+            return true;
         }
         let kept = self.plan.kept.lock().unwrap().clone();
         let log = self.cfg.data_dir.join(changes::FILE);
@@ -653,8 +791,17 @@ impl Engine {
             .and_then(|text| super::own_file::write(&log, &text))
             .and_then(|()| serde_json::to_vec(&kept).map_err(std::io::Error::from))
             .and_then(|text| super::own_file::write(&self.plan_file(), &text));
-        if let Err(e) = written {
+        if let Err(e) = &written {
             tracing::warn!("the plan is not kept: {e}");
+            self.plan.unwritten.store(true, Ordering::SeqCst);
+        }
+        written.is_ok()
+    }
+
+    /// Writes what an earlier try could not.
+    fn plan_keep_again(&self) {
+        if self.plan.unwritten.load(Ordering::SeqCst) {
+            self.plan_keep();
         }
     }
 

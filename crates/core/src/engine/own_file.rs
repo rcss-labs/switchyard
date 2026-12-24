@@ -21,7 +21,13 @@ pub(super) fn read<T: Default + serde::de::DeserializeOwned>(file: &Path) -> T {
         Err(e) if e.kind() == ErrorKind::NotFound => return T::default(),
         Err(e) => e.to_string(),
     };
-    let aside = beside(file, ".broken");
+    // An earlier copy stays as it is.
+    let mut aside = beside(file, ".broken");
+    let mut n = 1;
+    while aside.exists() {
+        n += 1;
+        aside = beside(file, &format!(".broken.{n}"));
+    }
     tracing::warn!("{} is moved aside: {problem}", file.display());
     if let Err(e) = std::fs::rename(file, &aside) {
         tracing::warn!("{} is not moved: {e}", file.display());

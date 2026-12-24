@@ -515,7 +515,7 @@ impl Api for Engine {
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),
             Call::LimitsGet => self.limits_get().await,
-            Call::PlanGet => self.plan_get(),
+            Call::PlanGet(p) => self.plan_get(p),
             Call::PlanSeen => self.plan_seen(),
             Call::PlanAsk(p) => self.plan_ask(&p.session_id).await,
             Call::PlanEdit(p) => self.plan_edit(p),
