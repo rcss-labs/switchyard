@@ -166,9 +166,13 @@ fn shown_window(minutes: u32, figure: &Figure, now: DateTime<Utc>) -> LimitWindo
     if rise >= 1.0 && figure.used < 100.0 {
         let seconds = (figure.as_of - *at).num_seconds() as f64 * (100.0 - figure.used) / rise;
         let full = figure.as_of + TimeDelta::seconds(seconds as i64);
-        if full > now && figure.resets_at.is_none_or(|resets| full < resets) {
-            window.full_at = Some(full);
-            window.outlook = LimitOutlook::FullBeforeReset;
+        if figure.resets_at.is_none_or(|resets| full < resets) {
+            // One that has passed is not named, and nothing else is said in its place.
+            window.outlook = LimitOutlook::Unknown;
+            if full > now {
+                window.full_at = Some(full);
+                window.outlook = LimitOutlook::FullBeforeReset;
+            }
         }
     }
     window
@@ -183,6 +187,9 @@ struct Stop {
     /// Something of the owner was put into the prompt line.
     #[serde(default)]
     owner_wrote: bool,
+    /// The agent's program was started again since: it may still be loading, or ask something.
+    #[serde(default)]
+    relaunched: bool,
     /// Claude Code said that it will not go on by itself.
     own_refused: bool,
     /// When the agent last took a message.
@@ -218,6 +225,8 @@ struct Passing {
     codex_read_at: Option<DateTime<Utc>>,
     published_at: Option<DateTime<Utc>>,
     changed: bool,
+    /// The first `full_at` that was told: once it passes, the apps are told again.
+    full_at: Option<DateTime<Utc>>,
     /// What is in the file.
     saved: Vec<u8>,
     typed_at: Option<DateTime<Utc>>,
@@ -477,6 +486,18 @@ impl Engine {
         });
     }
 
+    /// A run of the agent began.
+    pub(super) fn limits_relaunched(&self, id: &str) {
+        if !self.limits.state.lock().unwrap().stops.contains_key(id) {
+            return;
+        }
+        self.limits.change(|state| {
+            if let Some(stop) = state.stops.get_mut(id) {
+                stop.relaunched = true;
+            }
+        });
+    }
+
     fn end_limit_stop(&self, id: &str) {
         if !self.limits.state.lock().unwrap().stops.contains_key(id) {
             return;
@@ -508,6 +529,7 @@ impl Engine {
                 at,
                 done: false,
                 owner_wrote: false,
+                relaunched: false,
                 own_refused: false,
                 submitted_at,
             };
@@ -686,7 +708,10 @@ impl Engine {
                     .stop
                     .resets_at
                     .filter(|_| {
-                        !stop.done && !stop.owner_wrote && stop.stop.continued < MOST_IN_A_ROW
+                        !stop.done
+                            && !stop.owner_wrote
+                            && !stop.relaunched
+                            && stop.stop.continued < MOST_IN_A_ROW
                     })
                     .map(|at| passed.get(id).copied().unwrap_or(at) + delay(stop)),
             })
@@ -835,6 +860,22 @@ impl Engine {
                 .collect()
         };
         due.sort();
+        // Nothing is typed into a program that was started again, whatever it does now.
+        let again: Vec<String> = {
+            let state = self.limits.state.lock().unwrap();
+            let relaunched = |id: &&String| state.stops.get(*id).is_some_and(|s| s.relaunched);
+            due.iter()
+                .map(|(_, id)| id)
+                .filter(relaunched)
+                .cloned()
+                .collect()
+        };
+        for id in &again {
+            if let Ok(session) = self.session(id) {
+                self.leave_to_owner(id, &session.name);
+            }
+        }
+        due.retain(|(_, id)| !again.contains(id));
         // Those that still wait at their prompt, in a terminal of an app.
         let next = due.iter().find_map(|(_, id)| {
             let session = self.session(id).ok()?;
@@ -1041,6 +1082,10 @@ impl Engine {
         let now = self.now();
         {
             let mut passing = self.limits.passing.lock().unwrap();
+            if passing.full_at.is_some_and(|at| at <= now) {
+                passing.full_at = None;
+                passing.changed = true;
+            }
             let rested = passing
                 .published_at
                 .is_none_or(|at| now - at >= BETWEEN_EVENTS);
@@ -1052,6 +1097,8 @@ impl Engine {
         }
         let mut limits = self.limits_now();
         limits.suggested_agent = self.suggested_agent(&limits);
+        let windows = limits.tools.iter().flat_map(|t| &t.windows);
+        self.limits.passing.lock().unwrap().full_at = windows.filter_map(|w| w.full_at).min();
         self.bus.publish(&Event::LimitsChanged(limits));
     }
 }

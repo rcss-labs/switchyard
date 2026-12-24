@@ -43,6 +43,23 @@ async fn moves_on(rig: &mut Rig, id: &str) {
         .await;
 }
 
+/// Makes the same failing call until its try, as `sessions.circles` shows it, says `wanted` of
+/// the folder: the looks run beside the hooks, and this is where their result shows.
+async fn fail_until(rig: &mut Rig, id: &str, tool: &str, wanted: impl Fn(&Value) -> bool) {
+    for _ in 0..400 {
+        let payload = json!({"tool_name": tool, "tool_input": {"command": "make   test\necho"},
+            "error": "Exit code 2\nboom\n\n"});
+        rig.event(id, "PostToolUseFailure", payload).await;
+        let tries = rig.ok("sessions.circles", json!({"id": id})).await;
+        let last = tries["tries"].as_array().and_then(|t| t.last()).cloned();
+        if last.is_some_and(|t| wanted(&t["changed_before"])) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the folder was never looked at");
+}
+
 async fn listener(rig: &Rig) -> Client {
     let mut client = Client::connect(&rig.cfg.socket_path).await;
     client.call(1, "events.subscribe", Value::Null).await;
@@ -241,6 +258,8 @@ async fn the_calls_that_keep_the_step_list_do_not_count() {
 async fn four_different_addresses_are_not_the_same_call() {
     let mut rig = rig().await;
     let id = agent(&mut rig).await;
+    // Once the folder is known, a call that writes nothing is judged before its hook returns.
+    fail_until(&mut rig, &id, "Read", |changed| !changed.is_null()).await;
     for page in ["a", "b", "c", "d"] {
         later(&rig, 4);
         let payload = json!({"tool_name": "WebFetch",
@@ -248,8 +267,6 @@ async fn four_different_addresses_are_not_the_same_call() {
             "error": "Request failed with status code 404"});
         rig.event(&id, "PostToolUseFailure", payload).await;
     }
-    // Judged beside the hook: there is only time to wait for.
-    tokio::time::sleep(Duration::from_millis(700)).await;
     assert!(rig.session(&id).await.get("circles").is_none());
     // The words that an agent says about a command are not a part of it.
     for said in ["Run it", "Try again", "Once more", "Last try"] {
@@ -272,20 +289,14 @@ async fn tries_are_counted_since_the_folder_last_changed() {
     let s = rig.scratch(json!({"agent": "claude"})).await;
     let (id, folder) = (id_of(&s), s["path"].as_str().unwrap().to_string());
     rig.event(&id, "UserPromptSubmit", json!({})).await;
-    for _ in 0..3 {
-        later(&rig, 4);
-        fails(&mut rig, &id, "boom").await;
-    }
-    // The looks at the folder run beside the hooks: they are taken before the file is there.
-    tokio::time::sleep(Duration::from_millis(700)).await;
+    // The first look is taken before the file is there.
+    fail_until(&mut rig, &id, "Bash", |changed| !changed.is_null()).await;
     std::fs::write(std::path::Path::new(&folder).join("new.rs"), "x").unwrap();
     later(&rig, 2);
     let edit = json!({"tool_name": "Edit", "tool_input": {}});
     rig.event(&id, "PostToolUse", edit).await;
-    // The look runs beside the hook.
-    tokio::time::sleep(Duration::from_millis(700)).await;
-    later(&rig, 4);
-    fails(&mut rig, &id, "boom").await;
+    // This try is the first since the change.
+    fail_until(&mut rig, &id, "Bash", |changed| *changed == json!(true)).await;
     assert!(rig.session(&id).await.get("circles").is_none());
     for _ in 0..3 {
         later(&rig, 4);
