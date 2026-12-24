@@ -291,7 +291,7 @@ fn a_lost_connection_says_it_is_not_known() {
         says(&s.root(), "Not known whether it was removed")
     });
     assert!(!says(&screen.root(), "Kept: 1"));
-    assert!(!has(&screen.root(), "sy-copy-free-a"));
+    assert!(!named(&screen.root(), "sy-copy-free-a").get_visible());
     screen.window.close();
 }
 
@@ -376,21 +376,83 @@ fn an_agents_page_says_its_copy_was_removed() {
         let fake = data.copies.as_mut().unwrap();
         fake.copies.removed[0].session_id = Some(id);
     });
-    pump_until("the removed copies", || {
+    // Nothing is read for a page that does not show the copies.
+    pump_until("the page", || {
         page.view.refresh(&page.controller.snapshot());
-        !page.controller.snapshot().disk.removed.is_empty()
+        named(&page.root(), "sy-copy-bar").get_visible()
     });
+    assert!(page.controller.snapshot().disk.list.is_none());
     let root = page.root();
     assert!(named(&root, "sy-copy-bar").get_visible());
     assert!(says(&root, "Its copy was removed on "));
     page.click("sy-copy-bar-back");
     pump_until("it to be asked back", || {
-        page.controller.snapshot().disk.removed.is_empty()
+        let methods = page._core.methods_called();
+        methods.iter().any(|m| m == "copies.restore")
     });
     page.close();
 }
 
+fn lists(screen: &Screen) -> usize {
+    let methods = screen.core.methods_called();
+    methods.iter().filter(|m| *m == "copies.list").count()
+}
+
+fn the_list_is_read_each_time_the_page_comes() {
+    let screen = Screen::new(|_| {});
+    assert_eq!(lists(&screen), 1);
+    screen.window.set_content(gtk::Widget::NONE);
+    pump_until_idle();
+    screen.window.set_content(Some(&screen.page.root));
+    screen.until("read anew", |s| lists(s) == 2);
+    screen.window.close();
+}
+
+fn the_page_fits_a_narrow_window() {
+    let screen = Screen::new(|_| {});
+    let (min, ..) = screen.page.root.measure(gtk::Orientation::Horizontal, -1);
+    assert!(min <= 360, "needs {min} pixels");
+    screen.window.close();
+}
+
+fn a_change_draws_only_what_differs_and_keeps_the_menu_open() {
+    let screen = Screen::new(|_| {});
+    let row = named(&screen.root(), "sy-disk-row-a");
+    let menu: gtk::MenuButton = named(&screen.root(), "sy-disk-menu-a").downcast().unwrap();
+    menu.popup();
+    pump_until_idle();
+    let open = || menu.popover().is_some_and(|p| p.is_visible());
+    assert!(open());
+    // A size arrives, and another copy is being removed.
+    screen.end_job(|c| c.copies.as_mut().unwrap()[1].bytes = Some(99_000_000_000));
+    screen.until("the size", |s| says(&s.root(), "99 GB"));
+    screen.end_job(|c| {
+        c.copies.as_mut().unwrap()[0].bytes = Some(77_000_000_000);
+        c.job = Some(FreeJob {
+            total: 1,
+            done: 0,
+            freed_bytes: 0,
+            current: Some("b".into()),
+            stopping: false,
+            finished_at: None,
+            results: vec![],
+        });
+    });
+    screen.until("the job", |s| says(&s.root(), "Removing\u{2026}"));
+    assert_eq!(named(&screen.root(), "sy-disk-row-a"), row, "the same row");
+    assert!(says(&row, "77 GB"));
+    assert!(open(), "the menu stays");
+    assert!(
+        !named(menu.popover().unwrap().upcast_ref(), "sy-copy-free-a").get_visible(),
+        "nothing is freed while a job runs"
+    );
+    screen.window.close();
+}
+
 pub(crate) fn freeing_the_disk() {
+    the_list_is_read_each_time_the_page_comes();
+    the_page_fits_a_narrow_window();
+    a_change_draws_only_what_differs_and_keeps_the_menu_open();
     the_list_offers_only_what_can_go();
     the_confirmation_shows_every_path_and_sends_what_stayed_ticked();
     a_list_that_changed_is_shown_again();

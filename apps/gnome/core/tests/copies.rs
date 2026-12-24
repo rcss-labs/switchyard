@@ -337,6 +337,7 @@ fn started() -> Rig {
     enable_copies(&mut data);
     let rig = rig(data);
     start_and_load(&rig);
+    rig.controller.show_disk(true);
     wait_until("the list of copies", || disk_of(&rig).list.is_some());
     rig
 }
@@ -408,4 +409,93 @@ fn an_older_core_is_not_asked() {
     start_and_load(&rig);
     assert!(!disk_of(&rig).supported);
     assert!(!rig.core.methods_called().iter().any(|m| m == "copies.list"));
+}
+
+fn lists(rig: &Rig) -> usize {
+    let methods = rig.core.methods_called();
+    methods.iter().filter(|m| *m == "copies.list").count()
+}
+
+fn pause() {
+    std::thread::sleep(std::time::Duration::from_millis(400));
+}
+
+fn reconnect(rig: &Rig) {
+    let pings = |rig: &Rig| {
+        let methods = rig.core.methods_called();
+        methods.iter().filter(|m| *m == "system.ping").count()
+    };
+    let before = pings(rig);
+    rig.core.kick_clients();
+    wait_until("a new connection", || pings(rig) > before);
+    pause();
+}
+
+#[test]
+fn the_list_is_read_when_the_page_is_shown_and_not_on_connect() {
+    let mut data = sample_data();
+    enable_copies(&mut data);
+    let rig = rig(data);
+    start_and_load(&rig);
+    pause();
+    assert_eq!(lists(&rig), 0, "Core would measure every copy");
+    rig.controller.show_disk(true);
+    wait_until("the list", || disk_of(&rig).list.is_some());
+    assert_eq!(lists(&rig), 1);
+    reconnect(&rig);
+    wait_until("read again while shown", || lists(&rig) == 2);
+    rig.controller.show_disk(false);
+    reconnect(&rig);
+    assert_eq!(lists(&rig), 2, "nobody looks");
+    // A job another app started, ending with something kept.
+    let job = running("a", 1, vec![]);
+    rig.core.data().copies.as_mut().unwrap().copies.job = Some(job);
+    rig.core.say_copies(false);
+    let mut over = running("a", 1, vec![result("a", FreeState::Kept, None)]);
+    over.current = None;
+    rig.core.data().copies.as_mut().unwrap().copies.job = Some(over);
+    rig.core.say_copies(false);
+    pause();
+    assert_eq!(lists(&rig), 2);
+    rig.controller.show_disk(true);
+    wait_until("hours later it is read anew", || lists(&rig) == 3);
+}
+
+#[test]
+fn a_lost_bring_back_of_an_agents_page_is_read_after_the_reconnect() {
+    let mut data = sample_data();
+    enable_copies(&mut data);
+    data.silent.push("copies.restore".into());
+    let last = data.sessions.last().unwrap().id.clone();
+    let rig = rig(data);
+    start_and_load(&rig);
+    rig.controller.restore_copy_of(&last);
+    wait_until("it to be asked back", || {
+        rig.core
+            .methods_called()
+            .iter()
+            .any(|m| m == "copies.restore")
+    });
+    let before = lists(&rig);
+    reconnect(&rig);
+    wait_until("the list to be read", || lists(&rig) == before + 1);
+    reconnect(&rig);
+    assert_eq!(lists(&rig), before + 1, "once");
+}
+
+#[test]
+fn a_failed_read_reaches_the_agents_page_as_plain_text() {
+    let mut disk = disk(vec![]);
+    let number = disk.begin_load();
+    let error = RpcError::Rpc {
+        code: -32005,
+        message: "a\n\u{202e}b".into(),
+    };
+    disk.loaded(number, Err(error));
+    let session = sample_data().sessions.remove(0);
+    assert_eq!(disk.restore_of(&session), None);
+    assert_eq!(
+        disk.problem_of(&session),
+        Some("Already decided: a\\n\\u{202e}b")
+    );
 }

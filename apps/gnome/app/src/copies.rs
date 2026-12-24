@@ -14,7 +14,7 @@ use app_core::viewmodel::relative_time;
 use chrono::{DateTime, Duration, Local, Utc};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 use switchyard_proto::*;
 
@@ -25,12 +25,32 @@ pub struct DiskPage {
     pub root: gtk::Box,
     ctx: Rc<Ctx>,
     column: gtk::Box,
+    copies: gtk::Box,
+    /// The card of the copies: what is above the rows, the rows, what is below them.
+    head: gtk::Box,
+    list: gtk::Box,
+    tail: gtk::Box,
+    removed: gtk::Box,
+    /// The rows on screen by copy id: they stay, and only what differs is drawn again.
+    rows: RefCell<BTreeMap<String, Row>>,
     /// What the page was built from.
     built: Cell<u64>,
     all: Cell<bool>,
     /// The rows whose names are shown.
     named: RefCell<BTreeSet<String>>,
     asking: RefCell<Option<Rc<Asking>>>,
+}
+
+struct Row {
+    /// The separator and the line.
+    root: gtk::Box,
+    words: gtk::Box,
+    size: gtk::Label,
+    end: gtk::Box,
+    words_built: u64,
+    menu_built: u64,
+    /// "Free this copy\u{2026}" of the menu.
+    free: Option<gtk::Button>,
 }
 
 fn named<W: IsA<gtk::Widget>>(name: &str, widget: W) -> W {
@@ -90,6 +110,15 @@ impl DiskPage {
         column.set_margin_bottom(18);
         column.set_margin_start(12);
         column.set_margin_end(12);
+        let copies = card();
+        let title = text("Old copies of the code");
+        title.add_css_class("heading");
+        copies.append(&title);
+        let (head, list, tail) = (stack(10), stack(10), stack(10));
+        copies.append(&head);
+        copies.append(&list);
+        copies.append(&tail);
+        let removed = stack(0);
         let scroller = scrolled(&clamped(&column, 860));
         scroller.set_vexpand(true);
         root.append(&scroller);
@@ -97,15 +126,26 @@ impl DiskPage {
             root,
             ctx,
             column,
+            copies,
+            head,
+            list,
+            tail,
+            removed,
+            rows: RefCell::default(),
             built: Cell::new(0),
             all: Cell::new(false),
             named: RefCell::default(),
             asking: RefCell::new(None),
         });
+        // The list is read for who looks at it.
+        let ctx = page.ctx.clone();
+        page.root
+            .connect_map(move |_| ctx.controller.show_disk(true));
         // Another page was chosen: nothing stays asked behind the owner's back.
         let weak = Rc::downgrade(&page);
         page.root.connect_unmap(move |_| {
             if let Some(page) = weak.upgrade() {
+                page.ctx.controller.show_disk(false);
                 page.ctx.controller.edit_disk(Disk::cancel);
                 page.close_dialog();
             }
@@ -159,32 +199,38 @@ impl DiskPage {
     }
 
     fn build(self: &Rc<Self>, state: &AppState, now: DateTime<Utc>) {
-        clear_box(&self.column);
-        let heading = label("Disk");
-        heading.add_css_class("title-2");
-        self.column.append(&heading);
-        self.column.append(&self.copies_card(state, now));
-        if !state.disk.removed.is_empty() {
-            self.column.append(&self.removed_card(state));
+        // Only now: a page that was never drawn says nothing.
+        if self.copies.parent().is_none() {
+            let heading = label("Disk");
+            heading.add_css_class("title-2");
+            self.column.append(&heading);
+            self.column.append(&self.copies);
+            self.column.append(&self.removed);
         }
+        self.build_head(state, now);
+        self.build_rows(state, now);
+        self.build_tail(state);
+        clear_box(&self.removed);
+        if !state.disk.removed.is_empty() {
+            self.removed.append(&self.removed_card(state));
+        }
+        self.removed.set_visible(!state.disk.removed.is_empty());
     }
 
-    fn copies_card(self: &Rc<Self>, state: &AppState, now: DateTime<Utc>) -> gtk::Box {
+    fn build_head(self: &Rc<Self>, state: &AppState, now: DateTime<Utc>) {
         let disk = &state.disk;
-        let card = card();
-        let title = label("Old copies of the code");
-        title.add_css_class("heading");
-        card.append(&title);
+        let above = &self.head;
+        clear_box(above);
         let rows = disk.rows();
         if !rows.is_empty() {
             let head = wrap_box(12, 6);
-            let sum = named("sy-disk-total", label(&total(&rows)));
+            let sum = named("sy-disk-total", text(&total(&rows)));
             sum.add_css_class("title-4");
             head.append(&sum);
             match disk.freeable().len() {
                 0 => {}
-                1 => head.append(&dim_label("1 is merged and has no changes")),
-                n => head.append(&dim_label(&format!("{n} are merged and have no changes"))),
+                1 => head.append(&quiet("1 is merged and has no changes")),
+                n => head.append(&quiet(&format!("{n} are merged and have no changes"))),
             }
             if disk.measuring {
                 let spinner = gtk::Spinner::new();
@@ -202,10 +248,10 @@ impl DiskPage {
                 again.connect_clicked(move |_| ctx.controller.load_copies(true));
                 head.append(&again);
             }
-            card.append(&head);
+            above.append(&head);
         }
         if let Some(notice) = &disk.notice {
-            card.append(&named("sy-disk-notice", text(notice)));
+            above.append(&named("sy-disk-notice", text(notice)));
         }
         if let Some(error) = &disk.error {
             let row = line();
@@ -217,7 +263,7 @@ impl DiskPage {
             let ctx = self.ctx.clone();
             retry.connect_clicked(move |_| ctx.controller.load_copies(false));
             row.append(&retry);
-            card.append(&row);
+            above.append(&row);
         }
         if let Some(result) = disk.result_text() {
             let row = line();
@@ -232,23 +278,50 @@ impl DiskPage {
                 }
             });
             row.append(&ok);
-            card.append(&row);
+            above.append(&row);
         }
         for host in &disk.not_listed {
-            card.append(&quiet(&format!("Not listed: {}", visible(host))));
+            above.append(&quiet(&format!("Not listed: {}", visible(host))));
         }
         if disk.list.is_none() {
             if disk.error.is_none() {
-                card.append(&quiet("Looking at the copies\u{2026}"));
+                above.append(&quiet("Looking at the copies\u{2026}"));
             }
         } else if rows.is_empty() {
-            card.append(&quiet("There is no old copy of the code."));
+            above.append(&quiet("There is no old copy of the code."));
         }
-        let shown = disk.shown_rows(self.all.get());
+        above.set_visible(above.first_child().is_some());
+    }
+
+    fn build_rows(self: &Rc<Self>, state: &AppState, now: DateTime<Utc>) {
+        let shown = state.disk.shown_rows(self.all.get());
+        let mut rows = self.rows.borrow_mut();
+        rows.retain(|id, row| {
+            let stays = shown.iter().any(|c| c.id == *id);
+            if !stays {
+                self.list.remove(&row.root);
+            }
+            stays
+        });
+        let mut before: Option<gtk::Box> = None;
         for copy in &shown {
-            card.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            card.append(&self.row(state, copy, now));
+            let row = rows.entry(copy.id.clone()).or_insert_with(|| {
+                let row = Row::new(&copy.id);
+                self.list.append(&row.root);
+                row
+            });
+            self.update_row(row, state, copy, now);
+            self.list.reorder_child_after(&row.root, before.as_ref());
+            before = Some(row.root.clone());
         }
+        self.list.set_visible(!shown.is_empty());
+    }
+
+    fn build_tail(self: &Rc<Self>, state: &AppState) {
+        let disk = &state.disk;
+        clear_box(&self.tail);
+        let rows = disk.rows();
+        let shown = disk.shown_rows(self.all.get());
         if rows.len() > shown.len() {
             let more = button(
                 "sy-disk-more",
@@ -265,13 +338,14 @@ impl DiskPage {
                     page.redraw();
                 }
             });
-            card.append(&more);
+            self.tail.append(&more);
         }
         if !rows.is_empty() {
-            card.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-            card.append(&self.foot(state));
+            self.tail
+                .append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+            self.tail.append(&self.foot(state));
         }
-        card
+        self.tail.set_visible(!rows.is_empty());
     }
 
     fn foot(self: &Rc<Self>, state: &AppState) -> gtk::Box {
@@ -320,104 +394,138 @@ impl DiskPage {
         foot
     }
 
-    fn row(self: &Rc<Self>, state: &AppState, copy: &WorkCopy, now: DateTime<Utc>) -> gtk::Box {
+    fn update_row(
+        self: &Rc<Self>,
+        row: &mut Row,
+        state: &AppState,
+        copy: &WorkCopy,
+        now: DateTime<Utc>,
+    ) {
         let disk = &state.disk;
-        let row = named(&format!("sy-disk-row-{}", copy.id), line());
-        let words = stack(2);
-        words.set_hexpand(true);
         let agent = copy
             .session_id
             .as_ref()
             .filter(|id| state.agents.contains_key(*id))
             .cloned();
-        let title = text(&label_of(copy));
-        match &agent {
-            // By id: the rows may move under the pointer.
-            Some(id) => {
-                let open = gtk::Button::new();
-                open.add_css_class("flat");
-                open.add_css_class("sy-flush");
-                open.set_halign(gtk::Align::Start);
-                open.set_tooltip_text(Some("Open the agent"));
-                open.set_child(Some(&title));
-                let (ctx, id) = (self.ctx.clone(), id.clone());
-                open.connect_clicked(move |_| ctx.command(UiCommand::OpenAgent(id.clone(), None)));
-                words.append(&open);
-            }
-            None => words.append(&title),
-        }
-        let summary = quiet(&summary(copy, now));
-        summary.set_lines(2);
-        summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        words.append(&summary);
+        row.size.set_text(&size_text(copy));
         let names: Vec<String> = copy
             .only_here
             .iter()
             .flat_map(|r| r.names.iter().map(|n| visible(n)))
             .collect();
-        if !names.is_empty()
+        let named_here = !names.is_empty()
             && copy
                 .only_here
                 .iter()
-                .any(|r| r.kind != ReasonKind::InProgress)
-        {
-            let open = self.named.borrow().contains(&copy.id);
-            let show = button(
-                &format!("sy-disk-names-{}", copy.id),
-                if open { "Hide names" } else { "Show names" },
-            );
-            show.add_css_class("flat");
-            show.add_css_class("sy-flush");
-            show.add_css_class("accent");
-            show.set_halign(gtk::Align::Start);
-            let (weak, id) = (Rc::downgrade(self), copy.id.clone());
-            show.connect_clicked(move |_| {
-                if let Some(page) = weak.upgrade() {
-                    let had = page.named.borrow_mut().remove(&id);
-                    if !had {
-                        page.named.borrow_mut().insert(id.clone());
-                    }
-                    page.redraw();
-                }
-            });
-            words.append(&show);
-            if open {
-                let list = text(&names.join("\n"));
-                list.add_css_class("monospace");
-                list.set_selectable(true);
-                words.append(&list);
-            }
-        }
+                .any(|r| r.kind != ReasonKind::InProgress);
+        let open = self.named.borrow().contains(&copy.id);
         let state_words = disk.row_state(&copy.id).map(|s| match s {
             RowState::Removing => "Removing\u{2026}".to_string(),
             RowState::Waiting => "Waiting its turn".into(),
             RowState::Unknown => "Not known whether it was removed".into(),
             RowState::Kept(reason) => format!("Kept: {reason}"),
         });
-        if let Some(words_of) = state_words {
-            let line = named(&format!("sy-disk-state-{}", copy.id), text(&words_of));
-            line.add_css_class("warning");
-            words.append(&line);
+        let title = label_of(copy);
+        let summary = summary(copy, now);
+        let sig = signature(&(
+            &title,
+            &agent,
+            &summary,
+            &names,
+            named_here,
+            open,
+            &state_words,
+            copy.removable,
+        ))
+        .max(1);
+        if row.words_built != sig {
+            row.words_built = sig;
+            clear_box(&row.words);
+            let words = &row.words;
+            let title = text(&title);
+            match &agent {
+                // By id: the rows may move under the pointer.
+                Some(id) => {
+                    let go = gtk::Button::new();
+                    go.add_css_class("flat");
+                    go.add_css_class("sy-flush");
+                    go.set_halign(gtk::Align::Start);
+                    go.set_tooltip_text(Some("Open the agent"));
+                    go.set_child(Some(&title));
+                    let (ctx, id) = (self.ctx.clone(), id.clone());
+                    go.connect_clicked(move |_| {
+                        ctx.command(UiCommand::OpenAgent(id.clone(), None))
+                    });
+                    words.append(&go);
+                }
+                None => words.append(&title),
+            }
+            if !copy.removable {
+                title.add_css_class("dim-label");
+            }
+            let summary = quiet(&summary);
+            summary.set_lines(2);
+            summary.set_ellipsize(gtk::pango::EllipsizeMode::End);
+            words.append(&summary);
+            if named_here {
+                let show = button(
+                    &format!("sy-disk-names-{}", copy.id),
+                    if open { "Hide names" } else { "Show names" },
+                );
+                show.add_css_class("flat");
+                show.add_css_class("sy-flush");
+                show.add_css_class("accent");
+                show.set_halign(gtk::Align::Start);
+                let (weak, id) = (Rc::downgrade(self), copy.id.clone());
+                show.connect_clicked(move |_| {
+                    if let Some(page) = weak.upgrade() {
+                        let had = page.named.borrow_mut().remove(&id);
+                        if !had {
+                            page.named.borrow_mut().insert(id.clone());
+                        }
+                        page.redraw();
+                    }
+                });
+                words.append(&show);
+                if open {
+                    let list = text(&names.join("\n"));
+                    list.add_css_class("monospace");
+                    list.set_selectable(true);
+                    words.append(&list);
+                }
+            }
+            if let Some(words_of) = state_words {
+                let line = named(&format!("sy-disk-state-{}", copy.id), text(&words_of));
+                line.add_css_class("warning");
+                words.append(&line);
+            }
         }
-        if !copy.removable {
-            title.add_css_class("dim-label");
+        // The menu is drawn again only when its items differ, so that an open one stays.
+        let ignored: Vec<&String> = copy
+            .only_here
+            .iter()
+            .filter(|r| r.kind == ReasonKind::Ignored)
+            .flat_map(|r| &r.names)
+            .collect();
+        let sig = signature(&(&agent, &copy.project, &copy.path, &ignored, copy.removable)).max(1);
+        if row.menu_built != sig {
+            row.menu_built = sig;
+            clear_box(&row.end);
+            let (menu, free) = self.menu(copy, agent);
+            row.end.append(&menu);
+            row.free = free;
         }
-        row.append(&words);
-        let size = label(&size_text(copy));
-        size.add_css_class("numeric");
-        size.set_valign(gtk::Align::Center);
-        row.append(&size);
-        row.append(&self.menu(state, copy, agent));
-        row
+        if let Some(free) = &row.free {
+            let can = disk.freeable().iter().any(|c| c.id == copy.id);
+            free.set_visible(can && !disk.busy() && connected(state));
+        }
     }
 
     fn menu(
         self: &Rc<Self>,
-        state: &AppState,
         copy: &WorkCopy,
         agent: Option<String>,
-    ) -> gtk::MenuButton {
-        let disk = &state.disk;
+    ) -> (gtk::MenuButton, Option<gtk::Button>) {
         let menu = named(&format!("sy-disk-menu-{}", copy.id), gtk::MenuButton::new());
         menu.set_icon_name("view-more-symbolic");
         menu.set_tooltip_text(Some("More"));
@@ -441,9 +549,11 @@ impl DiskPage {
                 act();
             });
             items.append(&item);
+            item
         };
-        if disk.freeable().iter().any(|c| c.id == copy.id) && !disk.busy() && connected(state) {
-            let (weak, id) = (Rc::downgrade(self), copy.id.clone());
+        let (weak, id) = (Rc::downgrade(self), copy.id.clone());
+        // Shown only while it can be freed right now: see `update_row`.
+        let free = copy.removable.then(|| {
             item(
                 &format!("sy-copy-free-{}", copy.id),
                 "Free this copy\u{2026}",
@@ -452,8 +562,8 @@ impl DiskPage {
                         page.edit(|d| d.ask_free(Some(&id)));
                     }
                 }),
-            );
-        }
+            )
+        });
         if let Some(id) = agent {
             let ctx = self.ctx.clone();
             item(
@@ -498,7 +608,7 @@ impl DiskPage {
         );
         popover.set_child(Some(&items));
         menu.set_popover(Some(&popover));
-        menu
+        (menu, free)
     }
 
     /// Files of this name stop keeping copies, so the owner says so once more.
@@ -593,6 +703,33 @@ impl DiskPage {
             asking
         });
         asking.update(self, state, confirmation);
+    }
+}
+
+impl Row {
+    fn new(id: &str) -> Row {
+        let root = stack(10);
+        root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+        let across = named(&format!("sy-disk-row-{id}"), line());
+        let words = stack(2);
+        words.set_hexpand(true);
+        across.append(&words);
+        let size = label("");
+        size.add_css_class("numeric");
+        size.set_valign(gtk::Align::Center);
+        across.append(&size);
+        let end = line();
+        across.append(&end);
+        root.append(&across);
+        Row {
+            root,
+            words,
+            size,
+            end,
+            words_built: 0,
+            menu_built: 0,
+            free: None,
+        }
     }
 }
 

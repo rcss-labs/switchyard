@@ -50,6 +50,11 @@ pub enum RowState {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Disk {
     pub supported: bool,
+    /// The Disk page is on screen: only then is the list read by itself, as reading it makes
+    /// Core check and measure every copy.
+    pub shown: bool,
+    /// A call was lost, so the list is read after the reconnect also without the page.
+    pub read_owed: bool,
     /// None until the first list arrived.
     pub list: Option<Vec<WorkCopy>>,
     pub removed: Vec<RemovedCopy>,
@@ -90,6 +95,8 @@ impl Default for Disk {
     fn default() -> Disk {
         Disk {
             supported: false,
+            shown: false,
+            read_owed: false,
             list: None,
             removed: vec![],
             job: None,
@@ -601,7 +608,8 @@ impl Disk {
         let problem = match self.removed_copy(session) {
             None => self
                 .error
-                .clone()
+                .as_deref()
+                .map(visible)
                 .unwrap_or_else(|| "Switchyard cannot bring this copy back any more.".into()),
             Some(entry) if entry.not_known => "It is not known yet whether it was removed.".into(),
             Some(entry) => return Some(entry.id.clone()),

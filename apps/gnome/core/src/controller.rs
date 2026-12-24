@@ -309,7 +309,7 @@ impl Controller {
                 });
                 self.register_terminals();
                 self.load_all();
-                self.load_copies(false);
+                self.read_copies_again();
                 self.probe_answer_support();
                 self.probe_connect_support();
                 self.load_projects();

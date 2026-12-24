@@ -36,12 +36,37 @@ impl Controller {
                 });
                 let lost = matches!(answer, Err(RpcError::Disconnected));
                 let mut again = false;
-                this.edit_disk(|d| again = take(d, answer));
-                // Without a connection it is read when there is one.
+                this.edit_disk(|d| {
+                    again = take(d, answer);
+                    d.read_owed |= again && lost;
+                });
                 if again && !lost {
                     this.load_copies(false);
                 }
             });
+    }
+
+    /// The Disk page came on screen or left it. Each time it comes, the list is read anew.
+    pub fn show_disk(&self, shown: bool) {
+        let came = self.begin(|d| {
+            let came = shown && !d.shown;
+            d.shown = shown;
+            came.then_some(())
+        });
+        if came.is_some() {
+            self.load_copies(false);
+        }
+    }
+
+    /// A new connection: what nobody looks at is not read.
+    pub(super) fn read_copies_again(&self) {
+        let wanted = self.begin(|d| {
+            let owed = std::mem::take(&mut d.read_owed);
+            (owed || d.shown).then_some(())
+        });
+        if wanted.is_some() {
+            self.load_copies(false);
+        }
     }
 
     pub fn load_copies(&self, measure: bool) {
@@ -60,7 +85,7 @@ impl Controller {
 
     pub(super) fn copies_changed(&self, copies: Copies) {
         let mut again = false;
-        self.edit_disk(|d| again = d.take(copies));
+        self.edit_disk(|d| again = d.take(copies) && d.shown);
         if again {
             self.load_copies(false);
         }
