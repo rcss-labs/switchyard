@@ -18,7 +18,6 @@ ColumnLayout {
     objectName: "attachmentChips"
     visible: app.attachments.supported
     spacing: Kirigami.Units.smallSpacing
-    activeFocusOnTab: true
     Keys.onPressed: (event) => paste(event)
 
     Flow {

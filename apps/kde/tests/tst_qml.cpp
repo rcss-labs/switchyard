@@ -5172,6 +5172,67 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    static QQuickItem *openSheetFor(Harness &s, const QString &item)
+    {
+        s.daemon.seedCare();
+        s.daemon.seedInboxSamples();
+        if (!s.waitConnected() || !QTest::qWaitFor([&] { return s.controller.inbox()->rowCount() > 3; }, 5000)) return nullptr;
+        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, QVariant(s.controller.inboxItem(item))));
+        if (!QTest::qWaitFor([&] { return shown(s, "attachButton"); }, 5000)) return nullptr;
+        s.settle(600);
+        return s.itemNamed("attachmentChips");
+    }
+
+    void theFilesAreaIsNoTabStop()
+    {
+        Harness s;
+        QQuickItem *chips = openSheetFor(s, "i2");
+        QVERIFY(chips);
+        QVERIFY(!chips->activeFocusOnTab()); // it would show nothing
+    }
+
+    void theSheetAcceptsADropOnlyWhenItAddsAFile()
+    {
+        Harness s;
+        QQuickItem *chips = openSheetFor(s, "i2");
+        QVERIFY(chips);
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir("logs"));
+        QFile log(dir.filePath("phone.log"));
+        QVERIFY(log.open(QIODevice::WriteOnly));
+        log.write("one\n");
+        log.close();
+        auto drop = [&](const QString &path) {
+            QMimeData data;
+            data.setUrls({QUrl::fromLocalFile(path)});
+            const QPoint at = chips->mapToScene(QPointF(chips->width() / 2, chips->height() / 2)).toPoint();
+            QDragEnterEvent enter(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(s.window->quickWidget(), &enter);
+            QDragMoveEvent move(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(s.window->quickWidget(), &move);
+            QDropEvent dropped(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            dropped.setAccepted(false);
+            QApplication::sendEvent(s.window->quickWidget(), &dropped);
+            return dropped.isAccepted();
+        };
+        QVERIFY(!drop(dir.filePath("logs")));
+        QVERIFY(!shown(s, "chip_0"));
+        QVERIFY(drop(log.fileName()));
+        QTRY_VERIFY(shown(s, "chip_0"));
+        QVERIFY(!drop(log.fileName())); // already there
+    }
+
+    void aRefusalThatNamesAFileIsShownAsText()
+    {
+        Harness s;
+        s.daemon.createFailures << "i2";
+        s.daemon.createRefusal = "<b>.png: too large";
+        QVERIFY(openSheetFor(s, "i2"));
+        click(s, "sheetButtonsAccept");
+        QTRY_VERIFY(s.itemNamed("sheetError") && s.itemNamed("sheetError")->property("text").toString().contains(".png"));
+        QCOMPARE(s.itemNamed("sheetError")->property("text").toString(), AppController::plainText("<b>.png: too large"));
+    }
+
     void filesOfStartSeveralGoToEveryAgent()
     {
         Harness s;
