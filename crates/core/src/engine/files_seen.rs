@@ -1,0 +1,428 @@
+//! Which files an agent read and changed (`sessions.files`), from the tool calls that its hooks
+//! report. Paths only: nothing of what a file holds or of what was written is kept.
+
+use super::own_file;
+use super::*;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::{BTreeSet, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use switchyard_proto::{
+    Against, AgentKind, HookEvent, SeenCounts, SeenFile, SeenFiles, SeenMore, SessionFiles,
+    LOCAL_HOST,
+};
+
+/// Paths kept for one agent.
+const KEPT: usize = 5000;
+/// Of each list, how many are sent.
+const SENT: usize = 500;
+/// The file is written whole, so not at every tool call: at most this often, and when a turn
+/// ends.
+const WRITE_EVERY: Duration = Duration::from_secs(2);
+
+#[derive(Default)]
+pub(crate) struct FilesSeen(Mutex<HashMap<String, Held>>);
+
+#[derive(Default)]
+struct Held {
+    record: Record,
+    written: Option<Instant>,
+}
+
+/// `files.json` of a session.
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Record {
+    since: Option<DateTime<Utc>>,
+    read: Vec<SeenFile>,
+    changed: Vec<SeenFile>,
+    created: Vec<SeenFile>,
+    unread_changed: Vec<String>,
+    /// Files that the first message names; absent until there was one.
+    given: Option<Vec<String>>,
+    /// How many of each list were dropped for the limit.
+    dropped: SeenMore,
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Read { partial: bool },
+    Changed,
+    Created,
+}
+
+impl FilesSeen {
+    pub(super) fn forget(&self, session_id: &str) {
+        self.lock().remove(session_id);
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Held>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Record {
+    fn has_read(&self, path: &str) -> bool {
+        self.read.iter().any(|f| f.path == path)
+    }
+
+    fn note(&mut self, kind: Kind, path: String, worker: Option<&str>, now: DateTime<Utc>) {
+        self.since.get_or_insert(now);
+        if matches!(kind, Kind::Changed)
+            && !self.has_read(&path)
+            && !self.created.iter().any(|f| f.path == path)
+            && !self.unread_changed.contains(&path)
+        {
+            self.unread_changed.push(path.clone());
+        }
+        let (list, partial) = match kind {
+            Kind::Read { partial } => (&mut self.read, partial),
+            Kind::Changed => (&mut self.changed, false),
+            Kind::Created => (&mut self.created, false),
+        };
+        let at = match list.iter().position(|f| f.path == path) {
+            Some(at) => at,
+            None => {
+                list.push(SeenFile {
+                    path,
+                    partial,
+                    first_at: Some(now),
+                    ..Default::default()
+                });
+                list.len() - 1
+            }
+        };
+        let file = &mut list[at];
+        file.times = file.times.saturating_add(1);
+        // Read whole once: it is no longer only a part that was seen.
+        file.partial &= partial;
+        file.last_at = Some(now);
+        if let Some(worker) = worker {
+            if file.workers.len() < 10 && !file.workers.iter().any(|w| w == worker) {
+                file.workers.push(worker.to_string());
+            }
+        }
+        self.keep_to_the_limit();
+    }
+
+    /// The oldest reads go first.
+    fn keep_to_the_limit(&mut self) {
+        let over = (self.read.len() + self.changed.len() + self.created.len()).saturating_sub(KEPT);
+        let lists = [
+            (&mut self.read, &mut self.dropped.read),
+            (&mut self.changed, &mut self.dropped.changed),
+            (&mut self.created, &mut self.dropped.created),
+        ];
+        let mut over = over;
+        for (list, dropped) in lists {
+            let take = over.min(list.len());
+            list.drain(..take);
+            *dropped += take as u32;
+            over -= take;
+        }
+    }
+
+    fn counts(&self) -> Option<SeenCounts> {
+        let changed: HashSet<&str> = self
+            .changed
+            .iter()
+            .chain(&self.created)
+            .map(|f| f.path.as_str())
+            .collect();
+        self.since.is_some().then_some(SeenCounts {
+            read: self.read.len() as u32,
+            changed: changed.len() as u32,
+        })
+    }
+}
+
+/// A path as it is shown: relative to the agent's folder when it is inside, and without control
+/// characters.
+fn shown_path(path: &str, folders: &[PathBuf]) -> Option<String> {
+    let inside = folders
+        .iter()
+        .find_map(|folder| Path::new(path).strip_prefix(folder).ok());
+    let path = match inside {
+        Some(rest) => rest.to_string_lossy().into_owned(),
+        None => path.to_string(),
+    };
+    let plain: String = path
+        .chars()
+        .take(1000)
+        .map(|c| match c.is_control() {
+            true => c.escape_default().to_string(),
+            false => c.to_string(),
+        })
+        .collect();
+    (!plain.is_empty()).then_some(plain)
+}
+
+fn folders(session: &Session) -> Vec<PathBuf> {
+    let mut folders = vec![PathBuf::from(&session.path)];
+    if session.host == LOCAL_HOST {
+        folders.extend(std::fs::canonicalize(&session.path).ok());
+    }
+    folders
+}
+
+/// The files of this folder that the message names. Only these are kept, nothing else of it.
+fn named_in(message: &str, session: &Session) -> Vec<String> {
+    let folder = Path::new(&session.path);
+    let mut named = Vec::new();
+    for word in message.split_whitespace() {
+        let word = word
+            .trim_start_matches(['"', '\'', '`', '(', '[', '<', '@'])
+            .trim_end_matches(['"', '\'', '`', ')', ']', '>', '.', ',', ':', ';', '?', '!']);
+        if word.is_empty() || word.len() > 300 || word.contains("://") {
+            continue;
+        }
+        if folder.join(word).is_file() {
+            if let Some(path) = shown_path(word, &folders(session)) {
+                if !named.contains(&path) && named.len() < 100 {
+                    named.push(path);
+                }
+            }
+        }
+    }
+    named
+}
+
+/// What one tool call did to files.
+fn touched(payload: &Value) -> Vec<(Kind, String)> {
+    let input = &payload["tool_input"];
+    let file = || {
+        input["file_path"]
+            .as_str()
+            .or_else(|| input["notebook_path"].as_str())
+            .map(str::to_string)
+    };
+    let one = |kind| file().map(|path| (kind, path)).into_iter().collect();
+    match payload["tool_name"].as_str().unwrap_or_default() {
+        "Read" => one(Kind::Read {
+            partial: !input["offset"].is_null() || !input["limit"].is_null(),
+        }),
+        "Edit" | "MultiEdit" | "NotebookEdit" => one(Kind::Changed),
+        "Write" if payload["tool_response"]["type"] == "create" => one(Kind::Created),
+        "Write" => one(Kind::Changed),
+        // Codex: the patch names its files.
+        "apply_patch" => input["command"]
+            .as_str()
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let heads = [
+                    ("*** Add File: ", Kind::Created),
+                    ("*** Update File: ", Kind::Changed),
+                    ("*** Delete File: ", Kind::Changed),
+                ];
+                heads.iter().find_map(|(head, kind)| {
+                    Some((*kind, line.strip_prefix(head)?.trim().to_string()))
+                })
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// The last `SENT` that the query finds, and how many are not sent.
+fn sent(list: Vec<SeenFile>, query: &str, dropped: u32) -> (Vec<SeenFile>, u32) {
+    let mut list: Vec<SeenFile> = list
+        .into_iter()
+        .filter(|f| f.path.to_lowercase().contains(query))
+        .collect();
+    let over = list.len().saturating_sub(SENT);
+    list.drain(..over);
+    (list, over as u32 + dropped)
+}
+
+impl Engine {
+    fn files_file(&self, id: &str) -> PathBuf {
+        self.cfg
+            .data_dir
+            .join("sessions")
+            .join(id)
+            .join("files.json")
+    }
+
+    fn with_files<T>(&self, id: &str, run: impl FnOnce(&mut Held) -> T) -> T {
+        let mut all = self.files_seen.lock();
+        let held = all.entry(id.to_string()).or_insert_with(|| Held {
+            record: own_file::read(&self.files_file(id)),
+            written: None,
+        });
+        run(held)
+    }
+
+    /// `Session.files`.
+    pub(crate) fn files_counted(&self, id: &str) -> Option<SeenCounts> {
+        self.with_files(id, |held| held.record.counts())
+    }
+
+    pub(super) fn note_files(&self, session: &Session, event: &HookEvent) {
+        let message = (event.event == "UserPromptSubmit"
+            && super::questions::agent_of(&event.payload).is_none())
+        .then(|| event.payload["prompt"].as_str())
+        .flatten();
+        let done = match event.event.as_str() {
+            "PostToolUse" => touched(&event.payload),
+            _ => Vec::new(),
+        };
+        let over = matches!(
+            event.event.as_str(),
+            "Stop" | "StopFailure" | "Interrupt" | "SessionEnd"
+        );
+        if done.is_empty() && message.is_none() && !over {
+            return;
+        }
+        let folders = folders(session);
+        let worker = event.payload["agent_type"]
+            .as_str()
+            .or_else(|| event.payload["agent_id"].as_str());
+        let now = self.now();
+        self.with_files(&session.id, |held| {
+            let record = &mut held.record;
+            for (kind, path) in done {
+                if let Some(path) = shown_path(&path, &folders) {
+                    record.note(kind, path, worker, now);
+                }
+            }
+            if let Some(message) = message {
+                if record.given.is_none() {
+                    record.given = Some(match session.host == LOCAL_HOST {
+                        true => named_in(message, session),
+                        false => Vec::new(),
+                    });
+                    record.since.get_or_insert(now);
+                }
+            }
+            let due = held.written.is_none_or(|at| at.elapsed() >= WRITE_EVERY);
+            if held.record.since.is_some() && (over || due) {
+                let file = self.files_file(&session.id);
+                let written = serde_json::to_vec(&held.record)
+                    .map_err(std::io::Error::from)
+                    .and_then(|text| {
+                        std::fs::create_dir_all(file.parent().unwrap_or(&self.cfg.data_dir))?;
+                        own_file::write(&file, &text)
+                    });
+                if let Err(e) = written {
+                    tracing::warn!("the files of {} are not kept: {e}", session.id);
+                }
+                held.written = Some(Instant::now());
+            }
+        });
+    }
+
+    pub(crate) async fn sessions_files(&self, p: SessionFiles) -> ApiResult {
+        let session = self.session(&p.id)?;
+        let mut record = self.with_files(&p.id, |held| held.record.clone());
+        let ws = self.workspace(&session.host)?;
+        let has_folder = !session.path.is_empty();
+
+        // What git sees changed and no tool call names.
+        let base = session.base_branch.as_deref().unwrap_or("HEAD");
+        let changes = match has_folder {
+            true => ws.changed_lines(&session.path, base).await.ok().flatten(),
+            false => None,
+        };
+        let named: HashSet<&str> = record
+            .changed
+            .iter()
+            .chain(&record.created)
+            .map(|f| f.path.as_str())
+            .collect();
+        let by_command: BTreeSet<String> = changes
+            .into_iter()
+            .flat_map(|c| c.files)
+            .filter(|f| !f.path.starts_with(".switchyard/") && !named.contains(f.path.as_str()))
+            .filter_map(|f| shown_path(&f.path, &[]))
+            .collect();
+        record
+            .changed
+            .extend(by_command.into_iter().map(|path| SeenFile {
+                path,
+                by_command: true,
+                ..Default::default()
+            }));
+
+        let seen: HashSet<&str> = record
+            .read
+            .iter()
+            .chain(&record.changed)
+            .chain(&record.created)
+            .map(|f| f.path.as_str())
+            .collect();
+        let compared: Vec<String> = match (p.against, has_folder) {
+            (_, false) => Vec::new(),
+            (Against::All, true) => ws
+                .tracked_files(&session.path, Vec::new())
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default(),
+            (Against::Near, true) => {
+                let near: BTreeSet<String> = seen
+                    .iter()
+                    .filter(|path| !path.starts_with('/'))
+                    .map(|path| match path.rsplit_once('/') {
+                        Some((folder, _)) => folder.to_string(),
+                        None => String::new(),
+                    })
+                    .collect();
+                match near.is_empty() {
+                    true => Vec::new(),
+                    false => ws
+                        .tracked_files(&session.path, near.into_iter().collect())
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default(),
+                }
+            }
+            (Against::Given, true) => {
+                let mut given = record.given.clone().unwrap_or_default();
+                let attached = ws.attachments(&session.path).await.unwrap_or_default();
+                given.extend(
+                    attached
+                        .into_iter()
+                        .map(|name| format!(".switchyard/attachments/{name}")),
+                );
+                given
+            }
+        };
+        let query = p.query.unwrap_or_default().to_lowercase();
+        let never: BTreeSet<String> = compared
+            .iter()
+            .filter(|path| !seen.contains(path.as_str()))
+            .filter(|path| path.to_lowercase().contains(&query))
+            .filter_map(|path| shown_path(path, &[]))
+            .collect();
+        let never_total = never.len() as u32;
+
+        let reads_known = session.agent == AgentKind::Claude;
+        let (read, more_read) = sent(record.read, &query, record.dropped.read);
+        let (changed, more_changed) = sent(record.changed, &query, record.dropped.changed);
+        let (created, more_created) = sent(record.created, &query, record.dropped.created);
+        let more = SeenMore {
+            read: more_read,
+            changed: more_changed,
+            created: more_created,
+            never: never_total.saturating_sub(SENT as u32),
+        };
+        let mut unread_changed = record.unread_changed;
+        unread_changed.retain(|p| reads_known && p.to_lowercase().contains(&query));
+        unread_changed.truncate(SENT);
+        to_value(&SeenFiles {
+            tool: session.agent,
+            reads_known,
+            since: record.since,
+            read,
+            changed,
+            created,
+            unread_changed,
+            never: never.into_iter().take(SENT).collect(),
+            never_total,
+            more: (more != SeenMore::default()).then_some(more),
+        })
+    }
+}

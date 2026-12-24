@@ -43,6 +43,11 @@ async fn claim_returns_what_launch_agent_built_and_only_once() {
             "teach",
             "attachments",
             "copies",
+            "account",
+            "toolbox",
+            "branches",
+            "files_seen",
+            "running",
             "plan",
             "bundles"
         ])

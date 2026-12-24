@@ -1,9 +1,12 @@
 //! The orchestration engine: implements the [`Api`] over the store, workspace operations,
 //! secrets broker and intake. Split by concern; this file holds shared state and helpers.
 
+mod account;
 mod actions;
 mod admin;
+mod agent_env;
 mod attach;
+mod branches;
 mod bundles;
 mod circles;
 mod collisions;
@@ -12,6 +15,7 @@ mod copies;
 mod creds;
 mod digest;
 mod ext;
+mod files_seen;
 mod hooks;
 mod inbox;
 mod limits;
@@ -28,6 +32,7 @@ mod pulls;
 mod questions;
 mod ready;
 mod remove;
+mod running;
 pub(crate) mod runs;
 mod search;
 mod sessions;
@@ -37,7 +42,9 @@ mod teach;
 mod teach_files;
 mod tell;
 mod templates;
+mod timeline_log;
 mod tool_files;
+mod toolbox;
 pub mod updates;
 mod usage;
 mod usage_history;
@@ -110,6 +117,14 @@ fn is_over(state: SessionState) -> bool {
 type WorktreeLocks = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
 
 pub struct Engine {
+    /// What each agent was given (agent_env.rs).
+    agent_envs: agent_env::AgentEnvs,
+    accounts: account::Accounts,
+    toolboxes: toolbox::Toolboxes,
+    branches: branches::BranchesState,
+    files_seen: files_seen::FilesSeen,
+    running: running::RunningState,
+    timeline: timeline_log::TimelineLog,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
@@ -216,6 +231,13 @@ impl Engine {
             checks,
             teach,
             copies,
+            agent_envs: Default::default(),
+            accounts: Default::default(),
+            toolboxes: Default::default(),
+            branches: Default::default(),
+            files_seen: Default::default(),
+            running: Default::default(),
+            timeline: timeline_log::TimelineLog::new(&cfg.data_dir),
             attaching: Mutex::default(),
             bundles: Default::default(),
             pulls,
@@ -313,12 +335,14 @@ impl Engine {
         self.recover().await;
         self.recovered.send_replace(true);
         self.settle_removals();
+        self.timeline.trim(self.now());
         let mut tasks = self.tasks.lock().unwrap();
         tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
         tasks.push(tokio::spawn(machine::machine_loop(self.clone())));
         tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
+        tasks.push(tokio::spawn(running::running_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
@@ -366,6 +390,7 @@ impl Engine {
     /// not announced yet. Gives the session as it was told.
     pub(crate) fn emit_session(&self, session: &Session) -> Session {
         let shown = self.shown(session.clone());
+        self.timeline.observe(&shown, self.now());
         self.plan.touch();
         self.bus.publish(&Event::SessionChanged(shown.clone()));
         if shown.state == SessionState::WaitingOnMe {
@@ -459,6 +484,11 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_TEACH,
             switchyard_proto::CAPABILITY_ATTACHMENTS,
             switchyard_proto::CAPABILITY_COPIES,
+            switchyard_proto::CAPABILITY_ACCOUNT,
+            switchyard_proto::CAPABILITY_TOOLBOX,
+            switchyard_proto::CAPABILITY_BRANCHES,
+            switchyard_proto::CAPABILITY_FILES_SEEN,
+            switchyard_proto::CAPABILITY_RUNNING,
             switchyard_proto::CAPABILITY_PLAN,
             switchyard_proto::CAPABILITY_BUNDLES,
         ]
@@ -501,6 +531,15 @@ impl Api for Engine {
             Call::SessionsCircles(p) => self.sessions_circles(&p.id),
             Call::SessionsCirclesQuiet(p) => self.sessions_circles_quiet(&p.id, p.quiet),
             Call::SessionsProgress(p) => self.sessions_progress(&p.id),
+            Call::SessionsAccount(p) => self.sessions_account(p).await,
+            Call::AccountsPreview(p) => self.accounts_preview(p).await,
+            Call::SessionsToolbox(p) => self.sessions_toolbox(p),
+            Call::AgentsRefreshPath(p) => self.agents_refresh_path(p).await,
+            Call::BranchesList => self.branches_list().await,
+            Call::SessionsFiles(p) => self.sessions_files(p).await,
+            Call::RunningList => self.running_list().await,
+            Call::RunningStop(p) => self.running_stop(p).await,
+            Call::BranchesFetch(p) => self.branches_fetch(p).await,
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),
             Call::CopiesList(p) => self.copies_list(p.measure).await,

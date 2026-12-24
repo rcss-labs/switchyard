@@ -132,6 +132,12 @@ impl Engine {
     /// Core's own files and memory of the session. Only what Core made for it: never its
     /// workspace.
     async fn forget_session(&self, session: &Session, ws: Option<&Workspace>) {
+        self.agent_envs.forget(&session.id);
+        self.accounts.forget(&session.id);
+        self.toolboxes.forget(&session.id);
+        self.files_seen.forget(&session.id);
+        self.running.forget(&session.id);
+        self.timeline.forget(&session.id);
         let id = session.id.as_str();
         self.last_events.lock().unwrap().remove(id);
         self.resume_log.lock().unwrap().remove(id);

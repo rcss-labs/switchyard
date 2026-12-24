@@ -17,12 +17,14 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile, WorkerDetail, Workers};
 use switchyard_usage::DayTable;
+use switchyard_workspace::branch_facts::BranchFacts;
 use switchyard_workspace::copies::{
     folder_size, with_low_disk_priority, CopyAsk, CopyFacts, FolderSize, Removed,
 };
 use switchyard_workspace::git::Changes;
 use switchyard_workspace::git::{self, Git};
 use switchyard_workspace::rules;
+use switchyard_workspace::running::{Found, StopError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError(pub String);
@@ -277,6 +279,35 @@ pub enum Op {
     /// The names in `.switchyard/attachments/` of a folder.
     Attachments {
         folder: String,
+    },
+    /// Where the branch of a folder stands.
+    BranchFacts {
+        path: String,
+        with_base: bool,
+    },
+    /// The files git tracks in a folder; `under`: of these folders alone, not of those below.
+    TrackedFiles {
+        path: String,
+        under: Vec<String>,
+    },
+    /// The owner's button in "Branches".
+    Fetch {
+        repo: String,
+    },
+    /// Processes of agents, by their mark or their folder (`running.list`).
+    Running {
+        /// Session id and its folder.
+        folders: Vec<(String, String)>,
+    },
+    /// The owner's "Stop" on one process.
+    StopRunning {
+        pid: u32,
+        start: u64,
+        force: bool,
+    },
+    /// What an agent gets: questions run in its folder (`ask.rs`).
+    Ask {
+        ask: Box<crate::ask::Ask>,
     },
     /// One part of a copy there.
     PutAttachment {
@@ -809,6 +840,26 @@ impl LocalBackend {
             }
             Op::IsDir { path } => json!(Path::new(&path).is_dir()),
             Op::Attachments { folder } => json!(crate::attachments::list(&folder)?),
+            Op::BranchFacts { path, with_base } => {
+                json!(self.git().branch_facts(&p(&path), with_base))
+            }
+            Op::TrackedFiles { path, under } => {
+                json!(self.git().tracked_files(&p(&path), &under))
+            }
+            Op::Fetch { repo } => match self.git().fetch(&p(&repo)) {
+                Ok(()) => Value::Null,
+                Err(why) => json!(why),
+            },
+            Op::Running { folders } => {
+                let folders: Vec<_> = folders.into_iter().map(|(s, f)| (s, p(&f))).collect();
+                json!(switchyard_workspace::running::running(&folders))
+            }
+            Op::StopRunning { pid, start, force } => {
+                json!(switchyard_workspace::running::stop(pid, start, force).err())
+            }
+            Op::Ask { ask } => {
+                crate::ask::answer(&ask, &self.programs).map_err(|e| OpError(e.to_string()))?
+            }
             Op::PutAttachment {
                 folder,
                 name,
@@ -1239,6 +1290,56 @@ impl Workspace {
         match self.typed(op).await {
             Err(e) if e.0 == NEEDS_UPDATE => Ok(WorkerDetail::default()),
             found => found,
+        }
+    }
+    /// `None`: not a folder of a git work tree. A Runner too old to look is an error.
+    pub async fn branch_facts(&self, path: &str, with_base: bool) -> OpResult<Option<BranchFacts>> {
+        self.typed(Op::BranchFacts {
+            path: path.into(),
+            with_base,
+        })
+        .await
+    }
+    /// `None`: a Runner too old to look.
+    pub async fn running(&self, folders: Vec<(String, String)>) -> OpResult<Option<Vec<Found>>> {
+        match self.typed(Op::Running { folders }).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(None),
+            found => found.map(Some),
+        }
+    }
+    /// What kept the process from being signalled, if anything.
+    pub async fn stop_running(
+        &self,
+        pid: u32,
+        start: u64,
+        force: bool,
+    ) -> OpResult<Option<StopError>> {
+        self.typed(Op::StopRunning { pid, start, force }).await
+    }
+    /// `None`: not a folder of git, or too many files to list, or a Runner too old to say.
+    pub async fn tracked_files(
+        &self,
+        path: &str,
+        under: Vec<String>,
+    ) -> OpResult<Option<Vec<String>>> {
+        let op = Op::TrackedFiles {
+            path: path.into(),
+            under,
+        };
+        match self.typed(op).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(None),
+            found => found,
+        }
+    }
+    /// What git said when it did not work.
+    pub async fn fetch(&self, repo: &str) -> OpResult<Option<String>> {
+        self.typed(Op::Fetch { repo: repo.into() }).await
+    }
+    /// `None`: the Runner there is too old to be asked.
+    pub async fn ask(&self, ask: crate::ask::Ask) -> OpResult<Option<Value>> {
+        match self.typed(Op::Ask { ask: Box::new(ask) }).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(None),
+            answered => answered.map(Some),
         }
     }
     pub async fn forget_session(&self, session_id: &str) -> OpResult<()> {

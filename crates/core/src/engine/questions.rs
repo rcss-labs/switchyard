@@ -429,6 +429,9 @@ impl Engine {
         self.show_limit_stop_on(&mut session);
         session.progress = self.progress_shown(&session);
         session.copy_removed_at = self.copies.removed_at(&session.id);
+        session.account = self.account_shown(&session.id);
+        session.files = self.files_counted(&session.id);
+        session.running = self.running.count(&session.id);
         session
     }
 

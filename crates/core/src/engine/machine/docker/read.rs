@@ -46,6 +46,9 @@ pub struct ListHealth {
 #[derive(Deserialize, Default)]
 #[serde(rename_all = "PascalCase", default)]
 pub struct PortItem {
+    /// The address of this computer it is published on.
+    #[serde(rename = "IP")]
+    pub ip: Option<String>,
     pub private_port: u32,
     pub public_port: Option<u32>,
     #[serde(rename = "Type")]

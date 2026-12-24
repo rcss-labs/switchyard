@@ -29,6 +29,13 @@ impl Engine {
             self.progress_event(&session, &event);
             return empty();
         }
+        // These only mark the time of a subagent.
+        if matches!(event.event.as_str(), "SubagentStart" | "SubagentStop") {
+            let name = event.payload["agent_type"].as_str().unwrap_or("subagent");
+            let end = event.event == "SubagentStop";
+            self.timeline.subagent(&session.id, name, end, self.now());
+            return empty();
+        }
         // A CLI that started and was given nothing to do has no conversation to lose yet.
         if !matches!(event.event.as_str(), "SessionStart" | "SessionEnd") {
             self.mark_started(&mut session);
@@ -53,6 +60,7 @@ impl Engine {
         }
         let asked = self.apply_event(&session, &event);
         self.watch_circles(&session, &event);
+        self.note_files(&session, &event);
         self.watch_limits(&session, &event);
         let wrote = event.payload["tool_name"]
             .as_str()
