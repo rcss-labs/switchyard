@@ -119,9 +119,8 @@ pub enum Event {
     /// At most every 30 seconds.
     LimitsChanged(crate::watch::Limits),
     /// The client with this `client_id` is asked to type `steps` into the terminal of this agent,
-    /// and answers with `terminals.typed`. It does not type when the session shows no
-    /// `limit_stop` any more, or when the owner pressed a key or pasted in that terminal since
-    /// `submitted_at`.
+    /// and answers with `terminals.typed`. It types only when nothing can stand in the prompt
+    /// line (docs/api.md, "Limits").
     TerminalType {
         /// Named in the answer.
         type_id: String,

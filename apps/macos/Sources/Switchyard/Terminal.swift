@@ -45,9 +45,11 @@ final class AgentTerminal: AnswerTerminal {
     /// An answer of the orange bar can be typed into it.
     var activeScreen: String { view.activeScreen }
     var canType: Bool { !exited && failure == nil && view.canType }
-    func press(_ key: TerminalKey) { view.press(key) }
+    func press(_ key: TerminalKey, intoDialog: Bool = true) { view.press(key, intoDialog: intoDialog) }
     func paste(_ text: String) { view.pasteAnswer(text) }
     var inputAt: Date? { view.inputAt }
+    var lineClear: Bool { view.lineClear }
+    var startedAt: Date? { view.startedAt }
 
     /// Types text into the program.
     func send(_ text: String) { view.type(text) }

@@ -123,7 +123,7 @@ public final class AppStore {
     public private(set) var connection: ConnectionState = .connecting
     public private(set) var hasLoaded = false
     private var extensionsLoad: Task<Void, Never>?
-    public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue); withdrawAnswered() } }
+    public internal(set) var sessions: [Session] = [] { didSet { refreshMachineNames(); noteQuestionChanges(since: oldValue); noteCircleChanges(since: oldValue); withdrawAnswered() } }
     public internal(set) var inbox: [SourceItem] = [] {
         didSet {
             refreshMachineNames()
@@ -1424,6 +1424,11 @@ public final class AppStore {
             settingsError = nil
             return true
         }
+        return await send(changes)
+    }
+
+    /// `settings.save` with these keys.
+    func send(_ changes: [String: JSONValue]) async -> Bool {
         var refusal: String?
         let saved = await run {
             do {

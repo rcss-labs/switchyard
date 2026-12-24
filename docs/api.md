@@ -366,7 +366,7 @@ TeachEntry {id, said, conversations, line, state, files?: string[], branch?, pul
 ```
 
 - `project` is the path, as in `projects.list`. `state` of the view: `idle`, `looking`, `failed`. Of an entry: `open`, `adding`, `branch` ("On branch …: merge it"), `pull_request`, `merged`, `already_there`, `refused` (show only under "Show refused"; `undo: true` is "Propose again").
-- `teach.list` looks by itself when the last look is more than a day old; `teach.look` is "Look again". `teach_changed {project, open}` follows every change.
+- `teach.list` looks by itself when the last look is more than a day old; `teach.look` is "Look again". `teach_changed {project, open}` follows every change. The connection that registers with `terminals.register` for the first time, having subscribed, also gets `teach_changed` for every project Core has looked at, so that the counts are there without opening a panel; nothing is looked at for this.
 - `teach.add` makes one commit on the branch `switchyard/agents-know` from the base branch, in a worktree of Core's own; the owner's checkout, index and branch are not touched. With GitHub and an `origin` the branch is pushed and a pull request opened. In a folder that is not a git repository the files are written directly.
 - A relative `core.hooksPath` whose folder git does not track is not in Core's own worktree: those hooks do not run for this commit.
 - When the pushed branch is gone from `origin` (its pull request was merged or closed), the next line starts from the base branch again.
@@ -499,13 +499,15 @@ terminals.typed {type_id, typed, reason?} -> {}
 - `source`: `status_line`, `log`, `none`. `id`: `five_hours`, `week`, `other` (then `minutes` says it). `outlook`: `full_before_reset`, `enough`, `unknown`. No figure is ever estimated.
 - A window without `used_percent` whose `resets_at` is past: new since then.
 - Event `limits_changed` (`Limits`), at most every 30 seconds.
-- **Typing after a reset.** `terminal_type` goes to the app whose `terminals.register` had this `client_id`. The app types the steps and answers `terminals.typed {type_id, typed: true}`, or types nothing and answers `typed: false` with a `reason`:
-  - `owner_input`: the owner pressed a key or pasted in that terminal since `submitted_at` (RFC 3339, when the agent last took a message; absent: since the terminal started). Text may then stand in the prompt line, and the steps would send it along.
+- **Typing after a reset.** `terminal_type` goes to the app whose `terminals.register` had this `client_id`. The app types the steps and answers `terminals.typed {type_id, typed: true}`, or types nothing and answers `typed: false` with a `reason`. It types only when all of this holds, because anything that stands in the prompt line would be sent along:
+  - else `owner_input`: the last input of the owner in that terminal was a Return, with nothing after it, or there was none since the program in it started; and there was none after `submitted_at` (RFC 3339, when the agent last took a message). A half sentence typed after a queued message, or left when a message came by remote control, is older than `submitted_at` and still stands there.
+  - else `failed`: no question or dialog of the agent is open, and the program in the terminal started before `submitted_at` (without `submitted_at` that cannot be told: not typed).
   - `no_mark`: the session shows no `limit_stop` any more.
-  - `no_terminal`: the app has no terminal of this agent. `failed`: it could not type.
+  - `no_terminal`: the app has no terminal of this agent. `failed` also: it could not type.
   Core counts the agent as continued, and says `limit_continued`, only after `typed: true`. With `owner_input`, `no_terminal`, `failed`, or no answer within 30 seconds, nothing is tried again and the notice `limit_waits` says "The limit is over. NAME waits for you." (`session_id` set). An answer that comes too late or names no question is -32001. An app that does not know the event types nothing.
 - The mark of a stop ends with the next message, tool call or end of a turn of the agent. The line is due 1 minute (Claude Code: 3, unless it said it will not go on) after Core first saw the reset as past. After a restart of Core, or when the agent's computer was away, Core first looks whether the agent's log was written since the stop; if it was, the mark ends.
-- A percentage outside 0 to 100, or a reset further away than the window is long, is not taken. `as_of` moves only with a new figure; `full_at` is never in the past.
+- An agent whose program was started again after the stop gets no `terminal_type`: the tool may still be loading or ask something. It gets `limit_waits` when the line would have been due; the mark stays until it works again.
+- A percentage outside 0 to 100, or a reset further away than the window is long, is not taken. `as_of` moves only with a new figure; `full_at` is never in the past (once it has passed without a new figure, the outlook is `unknown`).
 - `continued`: how often in a row Switchyard continued the agent without a message of the owner; after 3 it types no more.
 - Notices `limit_near`, `limit_reached`, once for a window and its reset (setting `limit_notices`), `limit_continued` and `limit_waits`.
 - Settings `continue_after_limit` and `suggest_agent_by_limits`, both off at first.

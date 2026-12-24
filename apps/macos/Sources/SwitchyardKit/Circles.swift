@@ -101,11 +101,15 @@ public final class TellModel {
         problems[key] = nil
     }
     public func problem(_ key: String) -> String? { problems[key] }
+    /// Words were typed there and have not gone.
+    public func hasDraft(_ key: String) -> Bool { drafts[key].map { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } ?? false }
     public func isSending(_ key: String) -> Bool { busy.contains(key) }
     /// The words went, and nothing new was typed since.
     public func wasSent(_ key: String) -> Bool { sentWords[key] != nil && drafts[key] == nil }
     /// The place is gone: what belongs to it goes too.
     public func forget(_ key: String) { drafts[key] = nil; sentWords[key] = nil; problems[key] = nil }
+    /// What the words were about is over: "Sent" goes, what was not sent stays.
+    func over(_ key: String) { sentWords[key] = nil }
     var hasTyped: Bool { drafts.values.contains { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty } }
 
     /// The one click that sends words to a working agent: typed into its terminal, as an answer is.
@@ -136,6 +140,16 @@ public final class TellModel {
 }
 
 extension AppStore {
+    func noteCircleChanges(since old: [Session]) {
+        let now = Dictionary(sessions.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        for session in old {
+            let key = "circles:\(session.id)"
+            // Without its page nothing shows the words any more, and every quit would ask about them.
+            if now[session.id] == nil { tells.forget(key) }
+            else if session.circles != nil, now[session.id]?.circles == nil { tells.over(key) }
+        }
+    }
+
     /// What the bar and the row of this agent show; nil when there is nothing to say.
     public func shownCircles(_ session: Session) -> Circles? {
         circlesSupported && !session.circlesQuiet && session.state != .done && session.state != .failed ? session.circles : nil

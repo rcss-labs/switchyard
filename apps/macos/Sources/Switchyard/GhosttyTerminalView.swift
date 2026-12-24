@@ -54,6 +54,8 @@ final class GhosttyTerminalView: NSView {
     func start(_ program: TerminalProgram) -> Bool {
         close()
         inputAt = nil
+        lineClear = true
+        startedAt = nil
         guard let app = GhosttyRuntime.shared.app else { return false }
         var config = ghostty_surface_config_new()
         config.userdata = Unmanaged.passUnretained(self).toOpaque()
@@ -78,6 +80,7 @@ final class GhosttyTerminalView: NSView {
             return ghostty_surface_new(app, &config)
         }
         guard let surface else { return false }
+        startedAt = Date()
         look = nil
         updateLook()
         ghostty_surface_set_focus(surface, window?.firstResponder === self)
@@ -178,6 +181,9 @@ final class GhosttyTerminalView: NSView {
     /// When something last went into the program's prompt line: a key or a paste of the owner, or a paste of the
     /// app. nil: nothing since the program started. What a limit reset types would send such words along.
     private(set) var inputAt: Date?
+    /// Nothing stands in the prompt line: the last that went there was a Return, or nothing did.
+    private(set) var lineClear = true
+    private(set) var startedAt: Date?
     /// There are lines above the screen; Ghostty says so.
     var hasHistory = false
 
@@ -185,8 +191,11 @@ final class GhosttyTerminalView: NSView {
     var canType: Bool { surface != nil && !hasExited }
 
     /// Types one key of an answer, as pressing and releasing it does.
-    func press(_ key: TerminalKey) {
+    func press(_ key: TerminalKey, intoDialog: Bool = true) {
         guard let surface else { return }
+        // Outside a dialog Return sends what stands in the line, and `y` stays there.
+        if !intoDialog, key == .enter { lineClear = true }
+        if !intoDialog, key == .y { wentIntoLine() }
         var input = ghostty_input_key_s()
         input.keycode = UInt32(key == .y ? kVK_ANSI_Y : key == .escape ? kVK_Escape : kVK_Return)
         input.unshifted_codepoint = key == .y ? 0x79 : key == .escape ? 0x1B : 0x0D
@@ -201,8 +210,13 @@ final class GhosttyTerminalView: NSView {
     /// Pastes, bracketed when the program asks for that: a line break in the text then does not send it.
     func pasteAnswer(_ text: String) {
         guard let surface else { return }
-        inputAt = Date()
+        wentIntoLine()
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
+    }
+
+    private func wentIntoLine() {
+        inputAt = Date()
+        lineClear = false
     }
 
     func scrollToBottom() { scroll(toRow: Int(UInt32.max)) }
@@ -227,7 +241,7 @@ final class GhosttyTerminalView: NSView {
 
     /// Sends text as if it was typed, not pasted.
     func type(_ text: String) {
-        inputAt = Date()
+        wentIntoLine()
         sendKey(GHOSTTY_ACTION_PRESS, text: text)
     }
 
@@ -387,7 +401,7 @@ final class GhosttyTerminalView: NSView {
         }
         // With nothing to scroll back to, the program may get arrow keys instead (the alternate screen), and
         // those bring old messages back into the prompt line. A program that takes the mouse gets the wheel itself.
-        if !hasHistory, !ghostty_surface_mouse_captured(surface), event.scrollingDeltaY != 0 { inputAt = Date() }
+        if !hasHistory, !ghostty_surface_mouse_captured(surface), event.scrollingDeltaY != 0 { wentIntoLine() }
         ghostty_surface_mouse_scroll(surface, event.scrollingDeltaX * factor, event.scrollingDeltaY * factor, (precise ? 1 : 0) | (momentum << 1))
     }
 
@@ -414,7 +428,7 @@ final class GhosttyTerminalView: NSView {
         // Files and pictures are copied to the agent; a paste of text stays the terminal's own.
         if takeFiles(from: GhosttyRuntime.shared.pasteboard) { return }
         guard let surface, let text = GhosttyRuntime.shared.pasteboard.string(forType: .string) else { return }
-        inputAt = Date()
+        wentIntoLine()
         text.withCString { ghostty_surface_text(surface, $0, UInt(text.utf8.count)) }
     }
 
@@ -444,6 +458,9 @@ final class GhosttyTerminalView: NSView {
         guard let surface else { return interpretKeyEvents([event]) }
         // Any key counts, also one that leaves nothing behind: in doubt, nothing is typed after a limit reset.
         inputAt = Date()
+        // Shift or Option with Return is a new line, and what was typed stays.
+        lineClear = !hasMarkedText() && [kVK_Return, kVK_ANSI_KeypadEnter].contains(Int(event.keyCode))
+            && event.modifierFlags.isDisjoint(with: [.shift, .control, .option, .command])
         // While an input method composes, Return is its own.
         if !hasMarkedText(), Self.answersADialog(event) { onAnswerKey?() }
 

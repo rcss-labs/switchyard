@@ -112,6 +112,9 @@ extension AppStore {
             }
         }
         questions.answering[id] = ask.questionId
+        let clicked = session(id)?.question.flatMap { question in
+            question.id == ask.questionId ? question.dialog.map { (text: $0, command: question.dialogCommand) } : nil
+        }
         let steps: [TerminalStep]
         do {
             steps = try await client.answerQuestion(id, questionId: ask.questionId, answer: answer)
@@ -140,7 +143,7 @@ extension AppStore {
             report(sentence, session: id, asked: ask.key, unsent: answer)
             return .failed(sentence)
         }
-        let problem = await type(steps, into: terminal, session: id)
+        let problem = await type(steps, into: terminal, session: id, dialog: clicked)
         if let problem {
             questions.ended(id, ask.key, .ready)
             report(problem, session: id, asked: ask.key, unsent: answer)
@@ -189,8 +192,10 @@ extension AppStore {
         }
     }
 
-    /// nil when every step was typed, otherwise the sentence that says why not.
-    func type(_ steps: [TerminalStep], into terminal: (any AnswerTerminal)?, session id: String) async -> String? {
+    /// nil when every step was typed, otherwise the sentence that says why not. `dialog`: the text of the one that
+    /// the keys answer.
+    func type(_ steps: [TerminalStep], into terminal: (any AnswerTerminal)?, session id: String,
+              dialog answered: (text: String, command: String?)? = nil) async -> String? {
         let what = steps.contains { if case .paste = $0 { true } else { false } } ? "The text" : "The answer"
         /// The session and its terminal are still those of the click.
         func stillThere() -> Bool {
@@ -209,7 +214,9 @@ extension AppStore {
                     guard stillThere() else { return "\(what) was not sent. This agent's terminal is not the one it was." }
                     if session(id)?.question?.kind.isDialog == true { return "\(what) was not sent: the agent asks something else now." }
                 }
-                terminal.press(key)
+                let gone = key == .y && answered.map { !DialogText.isOn(terminal.activeScreen, text: $0.text, command: $0.command) } == true
+                // A Return after the words sends the line; a lone one answers a dialog.
+                terminal.press(key, intoDialog: !(gone || (key == .enter && pasted)))
             case .paste(let text):
                 if dialog { return "\(what) was not sent: the agent asks something else now." }
                 terminal.paste(text)

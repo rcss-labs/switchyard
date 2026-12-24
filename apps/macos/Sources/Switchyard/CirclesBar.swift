@@ -10,6 +10,8 @@ struct TellField: View {
     let key: String
     var prefill = ""
     var placeholder = "What should the agent do?"
+    /// Named next to Send where it is not plain who reads the words.
+    var receiver: String?
 
     var body: some View {
         let tells = store.tells
@@ -25,9 +27,15 @@ struct TellField: View {
                         if words.isEmpty { Text(placeholder).foregroundStyle(.tertiary).padding(.horizontal, 9).padding(.vertical, 4).allowsHitTesting(false) }
                     }
                     .accessibilityLabel("Words for the agent")
-                Button(tells.isSending(key) ? "Sending…" : "Send") { Task { await tells.send(to: session.id, key: key, prefill: prefill) } }
-                    .buttonStyle(SignalButtonStyle())
-                    .disabled(tells.isSending(key) || words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.connection != .connected)
+                VStack(alignment: .trailing, spacing: 3) {
+                    if let receiver {
+                        Text(verbatim: "to \(receiver)").font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                            .frame(maxWidth: 130, alignment: .trailing).help(receiver)
+                    }
+                    Button(tells.isSending(key) ? "Sending…" : "Send") { Task { await tells.send(to: session.id, key: key, prefill: prefill) } }
+                        .buttonStyle(SignalButtonStyle())
+                        .disabled(tells.isSending(key) || words.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || store.connection != .connected)
+                }
             }
             if let problem = tells.problem(key) {
                 Label { Text(verbatim: problem) } icon: { Image(systemName: "exclamationmark.circle") }
@@ -48,33 +56,46 @@ struct CirclesBar: View {
     private var key: String { "circles:\(session.id)" }
 
     var body: some View {
-        if let circles = store.shownCircles(session) {
+        let circles = store.shownCircles(session)
+        // Words that have not gone keep their field when the sign ends.
+        let unsent = store.tells.hasDraft(key)
+        if circles != nil || unsent {
             // Every text is limited in lines and none fixes its height: at the narrowest width the column asks for,
             // that would push the window's content out under the toolbar.
             VStack(alignment: .leading, spacing: 6) {
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(ItemTone.attention.ink)
-                    TimelineView(.everyMinute) { time in
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(circles.headline(now: time.date)).font(.callout.weight(.semibold)).lineLimit(2)
-                            Text(circles.sentence(now: time.date)).font(.callout).lineLimit(3)
+                if let circles {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Image(systemName: "arrow.triangle.2.circlepath").foregroundStyle(ItemTone.attention.ink)
+                        TimelineView(.everyMinute) { time in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(circles.headline(now: time.date)).font(.callout.weight(.semibold)).lineLimit(2)
+                                Text(circles.sentence(now: time.date)).font(.callout).lineLimit(3)
+                            }
                         }
+                        .help("A sign, not a verdict: a test run often on purpose, a long build, reading without edits or work outside this folder look the same.")
                     }
-                    .help("A sign, not a verdict: a test run often on purpose, a long build, reading without edits or work outside this folder look the same.")
-                }
-                if let sample = circles.sample {
-                    Text(verbatim: sample).font(.caption.monospaced()).lineLimit(2).textSelection(.enabled)
-                        .padding(.horizontal, 8).padding(.vertical, 4)
-                        .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
+                    if let sample = circles.sample {
+                        Text(verbatim: sample).font(.caption.monospaced()).lineLimit(2).textSelection(.enabled)
+                            .padding(.horizontal, 8).padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
+                    }
+                } else {
+                    Text("Your words for this agent were not sent").font(.callout.weight(.semibold)).lineLimit(2)
                 }
                 HStack(spacing: 8) {
-                    if !(telling || store.tells.text(key) != "") { Button("Tell it something") { telling = true }.buttonStyle(QuietButtonStyle()) }
-                    if circles.kind == .sameError { Button("Show the tries") { showTries = true }.buttonStyle(QuietButtonStyle()) }
-                    Button("It is fine") { Task { await store.setCirclesQuiet(session.id, true) } }.buttonStyle(QuietButtonStyle())
-                        .help("No bar and no notice for this agent. Its menu has \"Watch for circles again\".")
+                    if let circles {
+                        if !(telling || unsent) { Button("Tell it something") { telling = true }.buttonStyle(QuietButtonStyle()) }
+                        if circles.kind == .sameError { Button("Show the tries") { showTries = true }.buttonStyle(QuietButtonStyle()) }
+                        Button("It is fine") { Task { await store.setCirclesQuiet(session.id, true) } }.buttonStyle(QuietButtonStyle())
+                            .help("No bar and no notice for this agent. Its menu has \"Watch for circles again\".")
+                    }
+                    if unsent {
+                        Button("Discard words") { store.tells.forget(key); telling = false }.buttonStyle(QuietButtonStyle())
+                            .disabled(store.tells.isSending(key))
+                    }
                 }
                 .lineLimit(1)
-                if telling || store.tells.text(key) != "" || store.tells.wasSent(key) { TellField(session: session, key: key) }
+                if telling || unsent || store.tells.wasSent(key) { TellField(session: session, key: key) }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)

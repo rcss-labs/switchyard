@@ -45,7 +45,7 @@ public struct LimitWindow: Codable, Sendable, Equatable, Hashable {
     private func isPast(_ now: Date) -> Bool { resetsAt.map { $0 <= now } ?? false }
 
     /// The figure to show; nil when none is known, or its time has passed.
-    public func used(now: Date) -> Double? { isPast(now) ? nil : usedPercent }
+    public func used(now: Date) -> Double? { isPast(now) ? nil : usedPercent.map { min($0, 100) } }
 
     public func line(now: Date) -> String {
         let reset = resetsAt.map { LimitClock.text($0, now: now) }
@@ -55,7 +55,7 @@ public struct LimitWindow: Codable, Sendable, Equatable, Hashable {
         if usedPercent == nil { return reset.map { "new at \($0)" } ?? "not told" }
         switch outlook {
         case .fullBeforeReset:
-            if let fullAt { return "at this speed full at \(LimitClock.text(fullAt, now: now))" + again }
+            if let fullAt, fullAt > now { return "at this speed full at \(LimitClock.text(fullAt, now: now))" + again }
         case .enough: return reset.map { "enough until \($0)" } ?? "enough"
         case .unknown: break
         }
@@ -214,9 +214,12 @@ extension AppStore {
 
     /// A switch of the Limits card: saved at once, only what changed.
     public func setLimitSwitch(_ path: WritableKeyPath<CoreSettings, Bool?>, _ on: Bool) async {
-        var new = settings
-        new[keyPath: path] = on
-        _ = await saveSettings(new)
+        // Only this key: the other switch may be on its way, and `settings` does not say so yet.
+        var other = CoreSettings()
+        other[keyPath: path] = !on
+        var this = other
+        this[keyPath: path] = on
+        _ = await send(this.changes(from: other))
     }
     /// `terminal_type`: typed only by the app it was meant for, and never into a prompt line that may hold
     /// the owner's words. Core is told what happened; it tells the owner when nothing was typed.
@@ -234,7 +237,9 @@ extension AppStore {
         let id = request.sessionId
         guard session(id)?.limitStop != nil else { return .noMark }
         guard let terminal = questions.terminal?(id), terminal.canType else { return .noTerminal }
-        if let input = terminal.inputAt, request.submittedAt.map({ input >= $0 }) ?? true { return .ownerInput }
+        // Not only what came after the last message: a half sentence can be older than it.
+        guard terminal.lineClear else { return .ownerInput }
+        if let input = terminal.inputAt, let submitted = request.submittedAt, input >= submitted { return .ownerInput }
         guard !isRestarting, typingAfterLimit.insert(id).inserted else { return .failed }
         defer { typingAfterLimit.remove(id) }
         // As it was before the first step, and then after each of the app's own.
@@ -245,8 +250,12 @@ extension AppStore {
             guard let now = questions.terminal?(id), now === terminal, terminal.canType else { return .noTerminal }
             guard terminal.inputAt == mark else { return .ownerInput }
             guard session(id)?.limitStop != nil else { return .noMark }
+            // Enter would accept a dialog.
+            guard session(id)?.question?.kind.isDialog != true else { return .failed }
+            // A program started since may still be loading, or ask something.
+            guard let started = terminal.startedAt, let submitted = request.submittedAt, started < submitted else { return .failed }
             switch step {
-            case .key(let key): terminal.press(key)
+            case .key(let key): terminal.press(key, intoDialog: !pasted)
             case .paste(let text):
                 terminal.paste(text)
                 mark = terminal.inputAt

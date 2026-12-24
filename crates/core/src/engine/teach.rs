@@ -469,13 +469,32 @@ impl Engine {
         }
     }
 
-    fn tell_teach(&self, project: &str) {
+    fn teach_counted(&self, project: &str) -> Event {
         let entries = self.teach.kept(project).entries;
         let open = entries.iter().filter(|e| e.state == TeachEntryState::Open);
-        self.bus.publish(&Event::TeachChanged {
+        Event::TeachChanged {
             project: project.to_string(),
             open: open.count() as u32,
-        });
+        }
+    }
+
+    fn tell_teach(&self, project: &str) {
+        self.bus.publish(&self.teach_counted(project));
+    }
+
+    /// How much waits in every project, for an app that has just registered. Nothing is looked at.
+    pub(super) fn tell_teach_counts(&self, conn_id: u64) {
+        let projects: Vec<String> = self
+            .teach
+            .projects
+            .lock()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect();
+        for project in projects {
+            self.bus.publish_to(conn_id, &self.teach_counted(&project));
+        }
     }
 
     /// Starts a look unless one runs; what is returned ends with it.

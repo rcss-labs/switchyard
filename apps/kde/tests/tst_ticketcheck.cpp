@@ -85,6 +85,33 @@ private slots:
         QCOMPARE(env.daemon.acts.size(), 1);
     }
 
+    void aChangedQuestionThatWasNotPostedIsNamedAtQuit()
+    {
+        CoreEnv env([](FakeDaemon &d) {
+            d.seedCare();
+            d.checks["i1"] = checked("i1", "ready", {"Which region?"});
+            d.checks["i2"] = checked("i2", "ready", {"x"}, "");
+        });
+        QVERIFY(env.connected());
+        TicketCheckController *t = env.controller.ticketCheck();
+        const auto named = [&] { return env.controller.unsavedWork().contains("question for a ticket"); };
+        open(env, "i1");
+        QTRY_COMPARE(t->card().value("text").toString(), QString("Which region?"));
+        QVERIFY(!named()); // the proposed one is Core's own
+        t->setText("i1", "Which region and account?");
+        QVERIFY(named());
+        t->setText("i1", "Which region?");
+        QVERIFY(!named());
+        t->setText("i1", "Which region and account?");
+        t->ask();
+        QTRY_VERIFY(!t->card().value("askedAt").toString().isEmpty());
+        QVERIFY(!named());
+        open(env, "i2"); // may not be posted at all
+        QTRY_COMPARE(t->card().value("item").toString(), QString("i2"));
+        t->setText("i2", "Something else");
+        QVERIFY(!named());
+    }
+
     void withoutRightToWriteTheReasonIsSaidAndNothingSent()
     {
         CoreEnv env([](FakeDaemon &d) { d.seedCare(); d.checks["i1"] = checked("i1", "ready", {"x"}, ""); });

@@ -74,12 +74,29 @@ AppController::AppController(QObject *parent)
                   },
                   [this] { return !m_settings.received.value("step_lists").toBool(true); }}),
       m_teach([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
-      m_attachments([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_attachments([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                    [this](const QString &id) { return sy::hasDialog(session(id)); }),
+      m_circles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                [this](const QString &id) { return m_agents.find(id); }),
+      m_tell([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_questions),
+      m_collisions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                   [this](const QString &id) { return m_agents.find(id); }),
+      m_limits([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+               {[this](const QString &id) { return m_agents.find(id); }, [this] { return m_settings.received; },
+                [this](const QJsonObject &settings) { applySettings(settings); }, [this] { return m_clientId; }},
+               &m_questions),
       m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
               [this](const QString &id) { return m_agents.find(id); }, &m_questions),
       m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
 {
+    // What was typed for a sign that is over stays; only the note that something was sent goes with it.
+    connect(&m_circles, &CirclesController::ended, this, [this](const QString &id) {
+        const QString key = "circles:" + id;
+        m_tell.tidy(key);
+    });
+    connect(&m_collisions, &CollisionsController::gone, this, [this](const QString &id) { m_tell.tidy("collision:" + id + ':'); });
     connect(this, &AppController::countsChanged, &m_progress, &ProgressController::refresh);
+    connect(this, &AppController::settingsChanged, &m_limits, &LimitsController::settingsChanged);
     connect(this, &AppController::settingsChanged, &m_progress, &ProgressController::refresh);
     connect(this, &AppController::settingsChanged, this, [this] { m_ticketCheck.settingChanged(m_settings.received.value("ticket_check").toBool(true)); });
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
@@ -156,6 +173,9 @@ AppController::AppController(QObject *parent)
         m_pulls.setSupported(m_client.hasCapability(QStringLiteral("pulls")));
         m_search.setSupported(m_client.hasCapability(QStringLiteral("search")));
         m_progress.setSupported(m_client.hasCapability(QStringLiteral("progress")));
+        m_circles.setSupported(m_client.hasCapability(QStringLiteral("circles")));
+        m_collisions.setSupported(m_client.hasCapability(QStringLiteral("collisions")));
+        m_limits.setSupported(m_client.hasCapability(QStringLiteral("limits")));
         m_ticketCheck.setSupported(m_client.hasCapability(QStringLiteral("ticket_check")));
         m_teach.setSupported(m_client.hasCapability(QStringLiteral("teach")));
         m_attachments.setSupported(m_client.hasCapability(QStringLiteral("attachments")));
@@ -226,6 +246,7 @@ void AppController::refreshAll()
         QList<Session> list;
         for (const auto &x : v.toArray()) if (const auto s = Session::fromJson(x.toObject())) list << *s;
         m_agents.setAll(list);
+        m_collisions.sessionsRead();
         if (!m_selected.isEmpty() && !m_agents.find(m_selected)) { m_selected.clear(); Q_EMIT selectedAgentChanged(); }
         emitCounts();
         Q_EMIT selectedAgentChanged();
@@ -610,6 +631,9 @@ void AppController::onEvent(const Event &event)
         const bool onlyProgress = before && before->progress != event.session.progress && withoutProgress(*before) == withoutProgress(event.session);
         m_agents.upsert(event.session);
         m_progress.took(event.session);
+        m_circles.took(event.session);
+        m_collisions.took(event.session);
+        m_limits.sessionChanged(event.session);
         if (onlyProgress) {
             m_progress.refresh();
             break;
@@ -619,6 +643,8 @@ void AppController::onEvent(const Event &event)
         break;
     }
     case Event::Type::SessionRemoved:
+        m_circles.removed(event.id);
+        m_tell.forgetReceiver(event.id);
         dropAgent(event.id);
         break;
     case Event::Type::InboxChanged:
@@ -626,6 +652,15 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::TicketCheckChanged:
         m_ticketCheck.take(event.data);
+        break;
+    case Event::Type::LimitsChanged:
+        m_limits.took(event.data);
+        break;
+    case Event::Type::TerminalType:
+        m_limits.typeRequested(event.data);
+        break;
+    case Event::Type::CollisionsChanged:
+        m_collisions.refresh();
         break;
     case Event::Type::TeachChanged:
         m_teach.projectChanged(event.data.value("project").toString(), event.data.value("open").toInt());
@@ -684,7 +719,7 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
     };
     if (method == QLatin1String(method::ProjectsSetColor)) {
         applyProjects(result);
-    } else if (method == QLatin1String(method::SessionsPin)) {
+    } else if (method == QLatin1String(method::SessionsPin) || method == QLatin1String(method::SessionsCirclesQuiet)) {
         upsertSession(result.toObject());
     } else if (method == QLatin1String("search.continue")) {
         upsertSession(result.toObject());
@@ -1311,6 +1346,9 @@ QString AppController::unsavedWork() const
     QStringList what;
     if (m_templates.hasUnsaved()) what << QStringLiteral("A template is not saved.");
     if (m_itemActions.hasDrafts()) what << QStringLiteral("A comment you typed was not sent.");
+    if (m_ticketCheck.hasUnsaved()) what << QStringLiteral("A question for a ticket you changed was not posted.");
+    if (m_teach.hasUnsaved()) what << QStringLiteral("A line for agents you changed was not added.");
+    if (m_tell.hasTyped()) what << QStringLiteral("Words for an agent are not sent.");
     return what.join(' ');
 }
 

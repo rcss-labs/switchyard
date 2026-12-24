@@ -69,6 +69,39 @@ private slots:
         QCOMPARE(env.server.countOf("teach.list"), 2); // only the shown project is read again
     }
 
+    void aLateErrorStaysWithItsProject()
+    {
+        CoreEnv env([](FakeDaemon &d) { d.seedCare(); d.teachDeferred = true; });
+        QVERIFY(env.connected());
+        TeachController *t = env.controller.teach();
+        t->open(kRepo);
+        QTRY_COMPARE(env.server.countOf("teach.list"), 1);
+        t->open("/home/sam/other");
+        QTRY_COMPARE(env.server.countOf("teach.list"), 2);
+        QVERIFY(env.server.release("teach.list", FakeReply::error(error_code::Internal, "infra could not be read")));
+        QTest::qWait(100);
+        QCOMPARE(t->view().value("project").toString(), QString("/home/sam/other"));
+        QCOMPARE(t->view().value("problem").toString(), QString());
+    }
+
+    void aChangedLineThatWasNotAddedIsNamedAtQuit()
+    {
+        CoreEnv env([](FakeDaemon &d) { d.seedCare(); d.teachViews[kRepo] = view(QJsonArray{entry("e1"), entry("e2", "refused")}); });
+        QVERIFY(env.connected());
+        TeachController *t = env.controller.teach();
+        t->open(kRepo);
+        QTRY_COMPARE(entries(t).size(), 1);
+        const auto named = [&] { return env.controller.unsavedWork().contains("line for agents"); };
+        t->setLine(kRepo, "e2", "Cannot be added: refused.");
+        t->setLine(kRepo, "e1", "Use pnpm for every package command."); // as proposed
+        QVERIFY(!named());
+        t->setLine(kRepo, "e1", "Use pnpm.");
+        QVERIFY(named());
+        t->add("e1");
+        QTRY_COMPARE(entries(t)[0].toMap().value("state").toString(), QString("pull_request"));
+        QVERIFY(!named());
+    }
+
     void theJumpFieldOffersTheProjectsOfThisComputerWithTheCapabilityOnly()
     {
         auto offered = [](AppController &c) {

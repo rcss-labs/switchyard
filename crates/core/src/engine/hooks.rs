@@ -233,6 +233,7 @@ impl Engine {
     pub fn note_run_started(&self, session_id: &str) {
         self.end_questions(session_id);
         self.forget_circles(session_id);
+        self.limits_relaunched(session_id);
         let mut watch = self.direct_watch.lock().unwrap();
         watch.since.insert(session_id.to_string(), Instant::now());
         watch.spoke.remove(session_id);

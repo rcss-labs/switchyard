@@ -72,6 +72,8 @@ Kirigami.Page {
                 Layout.bottomMargin: Kirigami.Units.largeSpacing
                 spacing: Kirigami.Units.largeSpacing
 
+                LimitsCard { visible: app.limits.supported; Layout.fillWidth: true }
+
                 // Plain messages instead of figures.
                 Kirigami.PlaceholderMessage {
                     objectName: "usageMessage"

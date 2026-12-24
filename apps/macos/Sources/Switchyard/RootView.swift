@@ -415,7 +415,9 @@ private struct AgentRow: View {
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             RowProgress(session: session)
             if let stop = session.limitStop {
-                Text(stop.line(now: Date())).font(.caption2.weight(.semibold)).foregroundStyle(ItemTone.attention.ink).lineLimit(2)
+                TimelineView(.everyMinute) { time in
+                    Text(stop.line(now: time.date)).font(.caption2.weight(.semibold)).foregroundStyle(ItemTone.attention.ink).lineLimit(2)
+                }
             }
             if store.shownCircles(session) != nil {
                 Label("Seems to go in circles", systemImage: "arrow.triangle.2.circlepath")

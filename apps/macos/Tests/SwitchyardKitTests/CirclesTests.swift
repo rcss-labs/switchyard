@@ -75,6 +75,28 @@ import FakeCoreKit
         #expect(store.tells.problem("circles:s3") != nil)
     }
 
+    @Test func whenTheSignEndsWordsStayAndSentIsForgotten() async throws {
+        let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        await store.tells.send(to: "s3", key: "circles:s3")
+        store.tells.set("Look at the port.", for: "circles:s3")
+        await store.tells.send(to: "s3", key: "circles:s3")
+        #expect(store.tells.wasSent("circles:s3"))
+        var over = try #require(store.session("s3"))
+        over.circles = nil
+        server.broadcast(.sessionChanged(over))
+        #expect(await waitUntil { store.session("s3")?.circles == nil })
+        #expect(!store.tells.wasSent("circles:s3"))
+        store.tells.set("And the log.", for: "circles:s3")
+        #expect(store.tells.hasDraft("circles:s3"))
+        store.tells.forget("circles:s3")
+        #expect(store.unsavedWork.isEmpty)
+        // The agent's page is gone: nothing is left to ask about at quit.
+        store.tells.set("Too late.", for: "circles:s3")
+        server.broadcast(.sessionRemoved(id: "s3"))
+        #expect(await waitUntil { store.session("s3") == nil })
+        #expect(store.unsavedWork.isEmpty)
+    }
+
     @Test func anOlderCoreShowsNoBar() async throws {
         let (server, store, _) = try await loaded(false); defer { server.stop(); store.stop() }
         #expect(!store.circlesSupported)

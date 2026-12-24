@@ -45,6 +45,7 @@ public:
     // Answering from the orange bar (sy::AnswerTerminals).
     quint64 typable(const QString &agentId) const override;
     void type(const QString &agentId, const QString &bytes) override { sendInput(agentId, bytes); }
+    sy::TerminalUse use(const QString &agentId) const override { return m_terminals.value(agentId).use; }
     void showAsked(const QString &agentId, const QString &needle) override;
     /// What the terminal holds, scrollback first, one entry a row; empty when it cannot be read.
     QStringList rows(const QString &agentId) const;
@@ -68,7 +69,9 @@ Q_SIGNALS:
 
 private:
     struct Terminal { QWidget *page = nullptr; QPointer<KParts::ReadOnlyPart> part; // Konsole deletes the part itself when its program exits
-                     int pid = 0; bool exited = false; QStringList argv; QPixmap lastScreen; quint64 serial = 0; };
+                     int pid = 0; bool exited = false; QStringList argv; QPixmap lastScreen; quint64 serial = 0; sy::TerminalUse use = {}; };
+    /// Notes what the owner puts into a terminal of this app.
+    void noteInput(QObject *watched, QEvent *event);
     void pollProcesses();
     void rememberScreen();
     void showLastScreen(const QString &agentId);

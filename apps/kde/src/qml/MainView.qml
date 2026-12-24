@@ -32,6 +32,9 @@ Item {
     Shortcut { sequence: "Ctrl+N"; onActivated: view.newAgent(null) }
     Shortcut { sequence: "Ctrl+F"; onActivated: sidebar.focusSearch() }
 
+    CollisionsPanel {}
+    CollisionDiff {}
+
     UpdateBanner {
         id: updateBanner
         anchors { top: parent.top; left: parent.left; right: parent.right }

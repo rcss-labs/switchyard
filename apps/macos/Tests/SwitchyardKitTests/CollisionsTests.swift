@@ -51,6 +51,26 @@ import FakeCoreKit
         #expect(await waitUntil { store.collisions.cards.isEmpty })
     }
 
+    /// Core may come to name the other agent as the second one.
+    @Test func editedWordsStayWithTheAgentTheyWereWrittenFor() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        #expect(await waitUntil { store.collisions.cards.count == 2 })
+        let was = card()
+        store.tells.set("For Split payments only.", for: was.tellKey)
+        var turned = was; turned.second = "s5"
+        server.state.collisionCards = [turned]
+        server.broadcast(.collisionsChanged)
+        #expect(await waitUntil { store.collisions.cards.first?.second == "s5" })
+        let now = try #require(store.collisions.cards.first)
+        #expect(store.tells.text(now.tellKey, prefill: now.wordsForTheSecond) == now.wordsForTheSecond)
+        #expect(store.tells.text(now.tellKey(to: "s3")) == "For Split payments only.")
+        // The card goes, and every word of it with it.
+        server.state.collisionCards = []
+        server.broadcast(.collisionsChanged)
+        #expect(await waitUntil { store.collisions.cards.isEmpty })
+        #expect(store.unsavedWork.isEmpty)
+    }
+
     @Test func aListAskedForEarlierDoesNotUndoItIsFine() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
         #expect(await waitUntil { store.collisions.cards.count == 2 })
