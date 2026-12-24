@@ -44,6 +44,9 @@ pub struct Card {
 #[derive(Debug, Default)]
 pub struct Asks {
     texts: BTreeMap<String, String>,
+    /// What "Ask in the ticket" sent: the card says that, not what Core proposed.
+    sent: BTreeMap<String, String>,
+    titles: BTreeMap<String, String>,
     sending: BTreeSet<String>,
     errors: BTreeMap<String, String>,
     looked: BTreeMap<String, String>,
@@ -83,7 +86,12 @@ impl Asks {
             .question
             .as_ref()
             .filter(|_| !check.missing.is_empty())
-            .map(|question| self.texts.get(id).unwrap_or(question).clone());
+            .map(|question| {
+                let sent = check.asked_at.and_then(|_| self.sent.get(id));
+                sent.or_else(|| self.texts.get(id))
+                    .unwrap_or(question)
+                    .clone()
+            });
         Some(Card {
             headline,
             working: check.state == ReadyState::Working,
@@ -120,6 +128,7 @@ impl Asks {
         let id = check.item_id.clone();
         self.sending.insert(id.clone());
         self.errors.remove(&id);
+        self.sent.insert(id.clone(), card.text.clone()?);
         Some(InboxAct {
             id,
             action: check.ask.as_ref()?.action.clone()?,
@@ -147,25 +156,45 @@ impl Asks {
         }
     }
 
-    /// A question was changed and can still be sent: it counts when the app quits.
-    pub fn has_typed_text(&self, state: &AppState) -> bool {
-        // With the card off, or its item gone, there is nothing to send it from.
+    /// A question was changed and can still be sent, or is on its way: its ticket does not leave
+    /// the list under the owner's hands, also when Core lists it no more.
+    pub fn holds(&self, id: &str, state: &AppState) -> bool {
+        // With the card off there is nothing to send it from.
         let offered = state.has(CAPABILITY_TICKET_CHECK)
             && state.settings.as_ref().is_some_and(|s| s.ticket_check);
-        let listed = |id: &str| state.inbox.iter().any(|i| i.id == id && !i.dismissed);
-        let checks = &state.ticket_checks;
-        self.texts.iter().any(|(id, text)| {
-            offered
-                && listed(id)
-                && !text.trim().is_empty()
-                && !self.sending.contains(id)
-                && checks.get(id).is_none_or(|check| {
-                    check.asked_at.is_none()
-                        && !check.missing.is_empty()
-                        && check.ask.as_ref().is_some_and(|a| a.action.is_some())
-                        && check.question.as_deref() != Some(text.as_str())
-                })
-        })
+        offered
+            && self.texts.get(id).is_some_and(|text| {
+                !text.trim().is_empty()
+                    && state.ticket_checks.get(id).is_none_or(|check| {
+                        check.asked_at.is_none()
+                            && !check.missing.is_empty()
+                            && check.ask.as_ref().is_some_and(|a| a.action.is_some())
+                            && check.question.as_deref() != Some(text.as_str())
+                    })
+            })
+    }
+
+    pub fn name_item(&mut self, id: &str, title: &str) {
+        self.titles.insert(id.into(), title.into());
+    }
+
+    /// The titles of the tickets with a question that is not sent: it counts when the app quits.
+    pub fn unsent(&self, state: &AppState) -> Vec<&str> {
+        self.texts
+            .keys()
+            .filter(|id| !self.sending.contains(*id) && self.holds(id, state))
+            .map(|id| self.titles.get(id).unwrap_or(id).as_str())
+            .collect()
+    }
+
+    pub fn has_typed_text(&self, state: &AppState) -> bool {
+        !self.unsent(state).is_empty()
+    }
+
+    /// "Discard my text".
+    pub fn discard(&mut self, id: &str) {
+        self.texts.remove(id);
+        self.errors.remove(id);
     }
 }
 

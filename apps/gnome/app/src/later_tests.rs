@@ -15,6 +15,8 @@ use vte::prelude::*;
 
 const JIRA: &str = "item-do-4710";
 const OTHER: &str = "item-gh-240";
+/// Below `JIRA` in the list.
+const NEXT: &str = "item-gh-218";
 
 fn texts(root: &impl IsA<gtk::Widget>) -> Vec<String> {
     all(root.upcast_ref(), &|w| {
@@ -155,7 +157,7 @@ fn a_question_to_a_ticket_stays_with_it_and_is_sent_once() {
     pump_until_idle();
     assert!(crate::leaving::unsaved(&screen.ctx)
         .iter()
-        .any(|s| s.contains("question for a ticket")));
+        .any(|s| s.contains("question for")));
     screen.open(OTHER);
     screen.settle();
     assert!(
@@ -176,6 +178,130 @@ fn a_question_to_a_ticket_stays_with_it_and_is_sent_once() {
     assert!(!ask.is_sensitive());
     assert!(crate::leaving::unsaved(&screen.ctx).is_empty());
     screen.close();
+}
+
+/// The keyboard is in `name` or on a part of it.
+fn keyboard_on(root: &impl IsA<gtk::Widget>, name: &str) -> bool {
+    let widget = named(root.upcast_ref(), name);
+    let focus = root.upcast_ref().root().and_then(|r| r.focus());
+    focus.is_some_and(|f| f == widget || f.is_ancestor(&widget))
+}
+
+fn leaves(screen: &Screen, id: &str) {
+    screen.core.data().inbox.retain(|i| i.id != id);
+    screen.controller.load_inbox();
+    screen.until("the item to leave Core's list", |s| {
+        !s.controller.snapshot().inbox.iter().any(|i| i.id == id)
+    });
+}
+
+fn a_half_written_question_keeps_its_ticket_on_screen() {
+    for typed in [true, false] {
+        let screen = Screen::new(Default::default(), |data| {
+            data.later.on = true;
+            data.later.checks.insert(JIRA.into(), check(JIRA));
+            data.later.checks.insert(NEXT.into(), check(NEXT));
+        });
+        // The neighbour was read already, so its card is there at once.
+        screen.open(NEXT);
+        screen.settle();
+        screen.open(JIRA);
+        screen.until("the card", |s| there(&s.root(), "sy-ready-text"));
+        let text: gtk::TextView = named(&screen.root(), "sy-ready-text").downcast().unwrap();
+        text.grab_focus();
+        if typed {
+            text.buffer().set_text("Which region, please?");
+        }
+        pump_until_idle();
+        assert!(keyboard_on(&screen.root(), "sy-ready-text"));
+        leaves(&screen, JIRA);
+        if !typed {
+            assert_ne!(screen.view.selected_id().as_deref(), Some(JIRA));
+            assert!(!keyboard_on(&screen.root(), "sy-ready-text"));
+            screen.close();
+            continue;
+        }
+        assert_eq!(screen.view.selected_id().as_deref(), Some(JIRA));
+        assert_eq!(crate::util::text_of(&text), "Which region, please?");
+        assert!(there(&screen.root(), "sy-act-gone"));
+        assert!(says(&screen.root(), "No longer in the Inbox"));
+        let lost = crate::leaving::unsaved(&screen.ctx);
+        assert!(
+            lost.iter()
+                .any(|s| s.contains("question for") && s.contains("NAT gateway")),
+            "names the ticket: {lost:?}"
+        );
+        screen.button("sy-act-discard").emit_clicked();
+        screen.until("the item to go", |s| {
+            s.view.selected_id().as_deref() != Some(JIRA)
+        });
+        assert!(crate::leaving::unsaved(&screen.ctx).is_empty());
+        screen.close();
+    }
+}
+
+fn a_redraw_of_what_agents_should_know_keeps_the_keyboard() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, controller, ctx, _) = rig_with_agent(dir.path(), |data| {
+        data.later.on = true;
+        data.later.teach.insert("/p".into(), view());
+    });
+    let window = gtk::Window::new();
+    window.set_default_size(900, 800);
+    window.present();
+    let teach = TeachDialog::open(&ctx, &window, "/p");
+    let shows = |what: &str, done: &dyn Fn(&adw::Dialog) -> bool| {
+        pump_until(what, || {
+            teach.sync(&controller.snapshot());
+            done(&teach.dialog)
+        });
+        pump_until_idle();
+    };
+    // Another entry arrives: all of it is drawn again.
+    let redraw = |said: &str| {
+        let mut changed = view();
+        let mut more = changed.entries[0].clone();
+        more.id = "e2".into();
+        more.said = said.into();
+        changed.entries.push(more);
+        core.data().later.teach.insert("/p".into(), changed);
+        controller.load_teach("/p", false);
+        shows("the other entry", &|d| says(d, said));
+    };
+    shows("the entry", &|d| there(d, "sy-teach-entry-e1"));
+    named(teach.dialog.upcast_ref(), "sy-teach-no-e1").grab_focus();
+    pump_until_idle();
+    assert!(keyboard_on(&teach.dialog, "sy-teach-no-e1"));
+    redraw("first");
+    assert!(
+        keyboard_on(&teach.dialog, "sy-teach-no-e1"),
+        "on the button"
+    );
+
+    let edit = button(&teach.dialog, "sy-teach-edit-e1");
+    edit.grab_focus();
+    edit.emit_clicked();
+    pump_until_idle();
+    assert!(
+        keyboard_on(&teach.dialog, "sy-teach-line-e1"),
+        "Edit puts it into the field"
+    );
+    let field = || {
+        named(teach.dialog.upcast_ref(), "sy-teach-line-e1")
+            .downcast::<gtk::Entry>()
+            .unwrap()
+    };
+    field().set_position(3);
+    redraw("second");
+    assert!(
+        keyboard_on(&teach.dialog, "sy-teach-line-e1"),
+        "in the field"
+    );
+    assert_eq!(field().position(), 3, "where it was");
+    assert_eq!(field().selection_bounds(), None, "typing replaces nothing");
+    teach.dialog.force_close();
+    window.destroy();
+    controller.stop();
 }
 
 fn view() -> TeachView {
@@ -447,6 +573,8 @@ fn several_starts_keep_the_files_until_started_and_can_leave_them_out() {
 pub(crate) fn progress_tickets_lessons_and_files() {
     several_starts_keep_the_files_until_started_and_can_leave_them_out();
     the_row_and_info_say_how_far_an_agent_is();
+    a_half_written_question_keeps_its_ticket_on_screen();
+    a_redraw_of_what_agents_should_know_keeps_the_keyboard();
     a_question_to_a_ticket_stays_with_it_and_is_sent_once();
     what_agents_should_know_is_changed_added_and_refused();
     files_go_with_a_new_agent_and_an_old_runner_is_asked_about();

@@ -882,6 +882,8 @@ impl Controller {
         self.inner
             .client
             .call_typed(method, params, move |result: RpcResult<TeachView>| {
+                // An Add or a No that took long, answered after a newer list: read once more.
+                let mut overtaken = false;
                 this.update(|s| match &result {
                     Ok(view) => {
                         let calls = s.teach_calls.entry(key.clone()).or_default();
@@ -895,6 +897,8 @@ impl Controller {
                             s.teach_open.insert(key.clone(), open as u32);
                             s.teach.insert(key.clone(), view.clone());
                             s.teach_problems.remove(&key);
+                        } else {
+                            overtaken = !listing;
                         }
                     }
                     Err(e) if listing => {
@@ -902,6 +906,9 @@ impl Controller {
                     }
                     Err(_) => {}
                 });
+                if overtaken {
+                    this.load_teach(&key, false);
+                }
                 done(result.map(|_| ()));
             });
     }

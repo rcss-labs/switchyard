@@ -170,8 +170,22 @@ impl ReadyCard {
         }
     }
 
+    /// The field lets go of the keyboard.
+    pub fn keyboard_away(&self) {
+        if self.text.is_focus() {
+            if let Some(root) = self.text.root() {
+                root.set_focus(None::<&gtk::Widget>);
+            }
+        }
+    }
+
     /// Shows the check of the item on screen, or nothing.
-    pub fn show(&self, item: &str, state: &AppState) {
+    pub fn show(&self, item: &SourceItem, state: &AppState) {
+        self.ctx.asks.borrow_mut().name_item(&item.id, &item.title);
+        self.show_check(&item.id, state);
+    }
+
+    fn show_check(&self, item: &str, state: &AppState) {
         let check = state.ticket_checks.get(item).filter(|_| enabled(state));
         *self.check.borrow_mut() = check.cloned();
         self.fill(check);
@@ -265,7 +279,7 @@ impl ReadyCard {
                 // The card may show another ticket by now.
                 let shown = card.check.borrow().as_ref().map(|c| c.item_id.clone());
                 if let Some(shown) = shown {
-                    card.show(&shown, &card.ctx.controller.snapshot());
+                    card.show_check(&shown, &card.ctx.controller.snapshot());
                 }
             },
         );

@@ -157,6 +157,35 @@ fn lists_are_asked_again_on_change_and_never_reach_another_agent() {
 }
 
 #[test]
+fn an_agent_that_ended_on_screen_keeps_no_step_marked_as_running() {
+    let mut shown = Steps::default();
+    let mut a = session(SessionState::Running, Some(working(None, true)));
+    let ticket = shown.watch(Some(&a)).unwrap();
+    shown.answered(ticket, Some(read(&[("main", None, steps(1, 1))])));
+    let running = |shown: &Steps| {
+        let steps = shown.lists(2).remove(0).steps;
+        steps.iter().any(|s| s.state == StepState::InProgress)
+    };
+    let mut doing = steps(1, 1);
+    doing[1].state = StepState::InProgress;
+    shown.answered(ticket + 1, Some(read(&[("main", None, doing)])));
+    assert!(running(&shown));
+    // Core takes the progress away when the run ends.
+    a.state = SessionState::Done;
+    a.progress = None;
+    shown.watch(Some(&a));
+    assert_eq!(shown.lists(2)[0].steps.len(), 2, "the list stays");
+    assert!(!running(&shown));
+    // Also while the session still has it.
+    a.progress = Some(working(None, true));
+    shown.watch(Some(&a));
+    assert!(!running(&shown));
+    a.state = SessionState::Running;
+    shown.watch(Some(&a));
+    assert!(running(&shown), "it goes on");
+}
+
+#[test]
 fn the_hint_stands_only_with_the_setting_off_and_no_list() {
     let mut state = AppState {
         capabilities: vec!["progress".into()],

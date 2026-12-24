@@ -493,7 +493,7 @@ impl InboxView {
                     let unseen = items.iter().find(|i| !i.seen);
                     unseen.or(items.first()).map(|i| i.id.clone())
                 });
-                self.detail.changing().keyboard_away();
+                self.detail.keyboard_away();
                 self.by_itself.set(picked.is_some());
                 picked
             })
@@ -561,7 +561,10 @@ impl InboxView {
     fn keep_written_on(&self, state: &AppState, filter: &InboxFilter, items: &mut Vec<SourceItem>) {
         let mut kept = self.kept.borrow_mut();
         let actions = self.ctx.actions.borrow();
-        let holds = |id: &str| !actions.text(id).trim().is_empty() || actions.is_drafting(id);
+        let asks = self.ctx.asks.borrow();
+        let holds = |id: &str| {
+            !actions.text(id).trim().is_empty() || actions.is_drafting(id) || asks.holds(id, state)
+        };
         if let Some(drawn) = self.detail.changing().drawn_item() {
             if holds(&drawn.id) && !kept.iter().any(|k| k.id == drawn.id) {
                 kept.push(drawn);
