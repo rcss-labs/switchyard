@@ -458,6 +458,7 @@ plan.get    {} -> Plan
 plan.seen   {} -> Plan                        "Mark as seen", and when the screen is left
 plan.report {session_id, plan} -> {steps}     what `yard plan set` calls
 plan.step   {session_id, id, state, note?, waiting_for?} -> {}
+plan.show   {session_id} -> {plan?}           the agent's own stated plan, for `yard plan show`
 plan.ask    {session_id} -> {type: Step[]}    the message that asks an agent for its plan; type it
 plan.edit   {op, ...} -> Plan                 the owner's additions
 
@@ -465,7 +466,7 @@ Plan       {groups: PlanGroup[], counts, seen_at?, changes: PlanChange[], waits:
 PlanGroup  {id, title, source, goals: PlanGoal[]}
 PlanGoal   {id, title, source, session_ids: string[], done, total, steps: PlanStep[], stated_at?, hidden?, folded?}
 PlanStep   {id, title, state, source, session_id?, worker?, by?, since?, waiting_for?, note?, said?: {state, at}, stale?, link?: {kind, text, url?}}
-PlanCounts {done, running, waiting, failed, todo, skipped}
+PlanCounts {done, running, waiting, failed, todo, skipped, stale?}
 PlanChange {at, group, goal, step, title, from?, to}
 PlanWait   {kind, session_id, title, text?, since, question_id?, url?, goal?, step?}
 ```
@@ -473,7 +474,9 @@ PlanWait   {kind, session_id, title, text?, since, question_id?, url?, goal?, st
 - `state`: `todo`, `running`, `waiting`, `done`, `failed`, `skipped`. `source` of a step: `stated`, `list`, `worker`, `session`, `pull`, `check`, `tag`, `release`, `owner`; of a group or goal: `stated`, `project`, `owner`. `link.kind`: `pull`, `check`, `tag`, `release`. `PlanWait.kind`: `question`, `step` (with `goal` and `step`), `pull`.
 - Group and goal ids are Core's and opaque. A step id is unique within its goal: address a step by both.
 - `said` is the agent's word when what is observed differs. `stale`: stated as running or waiting, and its agent does not work. `folded`: all done for a day. `stated_at`: when its agent last stated the goal.
-- `changes`: what changed since `seen_at`, newest first, at most 200. `from` is absent for a new step.
+- `counts`: every step of a goal that is not hidden is in exactly one count, so they add up to the number of steps. A `stale` step is in `stale` (left out when 0), not in `running` or `waiting`.
+- `changes`: what changed since `seen_at`, newest first, at most 200. Each step at most once: `from` is its state at `seen_at` (absent for a new step), `to` its state now, `at` its latest change. A step that went and came back to the same state is not listed. (Core's log on disk keeps every turn.)
+- Always there: of a `PlanWait` `kind`, `session_id`, `title`, `since`; of kind `question` also `question_id`, of `step` also `goal` and `step`, of `pull` also `url`. Of a `PlanStep.link` `kind` and `text`, and `url` of a `pull`, `check` or `release` link (a `tag` link has none). Open a pull request by that `url`: an agent can have several over time, and its panel shows only the present one.
 - `taught_text`: what agents are told while the setting `plan_reports` ("Let agents state their plan", on unless switched off) is on; Settings shows it.
 - `plan_changed {}` follows a change, at most once in 2 seconds; then call `plan.get`. While the screen is visible, also call it every 10 seconds: that keeps Core reading the subagents of all agents.
 - `plan.edit` ops: `add_group {title}`, `add_goal {group, title}`, `rename {id, title}`, `move {id, group?, before?}`, `assign {session_id, goal}`, `unassign {session_id}`, `hide {id}`, `show {id}`, `set_step {goal, step, state}` (`state: null` takes it back), `delete {id}`.
@@ -499,6 +502,17 @@ yard plan show         what Switchyard holds for this agent, as JSON
 - `by` names the subagent that does it. `pull` (number or address), `tag` and `release` tie a step to what Core observes.
 - At most 256 KB, 20 groups, 200 goals, 2000 steps, 200 characters a title, 500 a note. Over a limit, an unknown state or no JSON: nothing is taken, the reason and the place are printed, and `yard` ends with 2. Step ids are the agent's own, unique in its plan; a step that keeps its id keeps its history. A subagent states its parent's plan.
 - Against a Core without the capability, `yard plan` says so and ends with 0.
+
+### How an agent hears of it
+
+While `plan_reports` is on, an agent that is started or continued is told of the command: about 100 words with the full path of `yard` on its computer, the shape of the plan and when to send it, and nothing about how to work (`taught_text` is what an agent of Core's computer gets). Nothing is written into `~/.claude`, `~/.codex` or the repository.
+
+- Claude Code: `--append-system-prompt`.
+- Codex 0.163 or newer: `-c developer_instructions=…`. An older Codex, or a `config.toml` (the owner's, the system's or the repository's) that sets `developer_instructions` itself: the text ends the first message of a new agent instead, and a continued one gets nothing. A continued conversation keeps the instructions it was started with.
+- An agent of a host whose Runner is older gets nothing; its goals are derived.
+- `plan.ask` types the same text into a running agent.
+
+Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary home against a stand-in API: the text reaches the model at start and on `resume`. Whether a real model then calls the command was not tried.
 
 ## Updates
 

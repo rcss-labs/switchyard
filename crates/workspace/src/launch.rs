@@ -21,6 +21,9 @@ pub struct LaunchSpec {
     pub remote_control: bool,
     /// Ask the tool to keep a list of steps: Claude Code by its environment, Codex by `-c`.
     pub step_lists: bool,
+    /// What the agent is told beside the owner's words: Claude by `--append-system-prompt`, Codex
+    /// by `-c developer_instructions`. The caller leaves it out where the tool would not take it.
+    pub instructions: Option<String>,
     /// Codex only: pictures that go with the first message (`--image`).
     pub images: Vec<String>,
     pub first_prompt: Option<String>,
@@ -45,6 +48,7 @@ impl LaunchSpec {
             name: "Untitled agent".into(),
             remote_control: false,
             step_lists: false,
+            instructions: None,
             images: Vec::new(),
             first_prompt: None,
             yard: "yard".into(),
@@ -109,6 +113,9 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
             if let Some(path) = &spec.claude_settings_path {
                 argv.extend(["--settings".into(), path.to_string_lossy().into_owned()]);
             }
+            if let Some(text) = &spec.instructions {
+                argv.extend(["--append-system-prompt".into(), text.clone()]);
+            }
         }
         AgentKind::Codex => {
             argv.push(spec.executable.clone().unwrap_or_else(|| "codex".into()));
@@ -116,6 +123,10 @@ pub fn build(spec: &LaunchSpec) -> Result<Launch> {
             argv.extend(crate::reporting::codex_args(&spec.yard, &spec.session_id));
             if spec.step_lists {
                 argv.extend(["-c".into(), "tools.update_plan.enabled=true".into()]);
+            }
+            if let Some(text) = &spec.instructions {
+                let value = crate::reporting::toml_string(text);
+                argv.extend(["-c".into(), format!("developer_instructions={value}")]);
             }
             // Joined with `=`: the option takes several values.
             argv.extend(spec.images.iter().map(|i| format!("--image={i}")));
