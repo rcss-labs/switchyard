@@ -67,6 +67,7 @@ pub struct AgentView {
     banner: gtk::Box,
     /// One quiet line when other agents already work in this agent's folder. Nothing is blocked.
     folder_note: gtk::Label,
+    copy_removed: crate::copies::RemovedBar,
     panels: Rc<PanelHost>,
     workers: Rc<WorkersPane>,
     pull: Rc<PullPane>,
@@ -117,6 +118,8 @@ impl AgentView {
         folder_note.set_margin_top(4);
         folder_note.set_margin_bottom(4);
         root.append(&folder_note);
+        let copy_removed = crate::copies::RemovedBar::new(ctx.clone());
+        root.append(&copy_removed.root);
         root.append(&banner);
         let question = QuestionView::new(answering.clone());
         root.append(&question.bar);
@@ -192,6 +195,7 @@ impl AgentView {
             terminals,
             banner,
             folder_note,
+            copy_removed,
             panels,
             workers,
             pull,
@@ -322,6 +326,7 @@ impl AgentView {
         self.terminals.prune(&live);
         self.refresh_header(state, &session);
         self.refresh_folder_note(&session);
+        self.copy_removed.update(state, &session);
         self.watch.refresh(state);
         self.refresh_banner(&session);
         self.question.refresh();

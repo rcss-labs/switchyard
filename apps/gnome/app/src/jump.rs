@@ -171,7 +171,8 @@ impl Jump {
     fn fill(&self, keep: Option<String>) {
         let state = self.ctx.controller.snapshot();
         let recent = self.ctx.view.borrow().recent_agents.clone();
-        let settings: Vec<(&str, &str)> = SettingsPage::ALL
+        let offered = SettingsPage::offered(&state);
+        let settings: Vec<(&str, &str)> = offered
             .iter()
             .map(|page| (page.name(), page.title()))
             .collect();

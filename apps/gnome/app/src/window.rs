@@ -785,6 +785,13 @@ impl MainWindow {
                     .unwrap_or(SettingsPage::General);
                 self.handle(UiCommand::OpenSettings(page));
             }
+            // `disk[:WHAT]`: the page, or a step of freeing on it.
+            Some("disk") => {
+                let what = parts.next().unwrap_or_default().to_string();
+                self.handle(UiCommand::OpenSettings(SettingsPage::Disk));
+                let win = self.clone();
+                later(1500, move || win.disk_screen(&what));
+            }
             // `change:ITEM:comment|status`, `pick:ITEM,…` and `start:ITEM,…[:go]`.
             Some(what @ ("change" | "pick" | "start")) => {
                 self.select(Selection::Inbox, None);
@@ -912,6 +919,47 @@ impl MainWindow {
                     });
                 });
             }
+            _ => {}
+        }
+    }
+
+    fn disk_screen(self: &Rc<Self>, what: &str) {
+        let controller = &self.ctx.controller;
+        // Only against the fake Core: a command line must not delete folders.
+        if !controller.snapshot().demo_core() {
+            return;
+        }
+        let free = || {
+            controller.edit_disk(|d| d.ask_free(None));
+            controller.free_copies();
+        };
+        match what {
+            "all" => self.settings.disk().show_everything(),
+            "confirm" => controller.edit_disk(|d| d.ask_free(None)),
+            "one" => controller.edit_disk(|d| d.ask_free(Some("a"))),
+            "out" => controller.edit_disk(|d| {
+                d.ask_free(None);
+                d.toggle("e");
+            }),
+            "changed" => {
+                controller.edit_disk(|d| d.ask_free(None));
+                controller.load_copies(true);
+            }
+            "removing" => free(),
+            "result" => {
+                free();
+                let controller = controller.clone();
+                later(1000, move || controller.stop_freeing());
+            }
+            "unknown" => {
+                free();
+                let controller = controller.clone();
+                later(1000, move || controller.edit_disk(|d| d.connection_lost()));
+            }
+            "build" => self
+                .settings
+                .disk()
+                .ask_build_output(".idea/", "/home/dev/IdeaProjects/shop-api"),
             _ => {}
         }
     }

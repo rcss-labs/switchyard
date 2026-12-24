@@ -22,11 +22,12 @@ pub enum SettingsPage {
     Hosts,
     FinishDefaults,
     Templates,
+    Disk,
     Obsidian,
 }
 
 impl SettingsPage {
-    pub const ALL: [SettingsPage; 8] = [
+    pub const ALL: [SettingsPage; 9] = [
         SettingsPage::General,
         SettingsPage::Sources,
         SettingsPage::Agents,
@@ -34,6 +35,7 @@ impl SettingsPage {
         SettingsPage::Hosts,
         SettingsPage::FinishDefaults,
         SettingsPage::Templates,
+        SettingsPage::Disk,
         SettingsPage::Obsidian,
     ];
     /// As the jump field lists it.
@@ -46,6 +48,7 @@ impl SettingsPage {
             SettingsPage::Hosts => "Hosts",
             SettingsPage::FinishDefaults => "Finish defaults",
             SettingsPage::Templates => "Templates",
+            SettingsPage::Disk => "Free disk space",
             SettingsPage::Obsidian => "Obsidian export",
         }
     }
@@ -58,6 +61,7 @@ impl SettingsPage {
             SettingsPage::Hosts => "hosts",
             SettingsPage::FinishDefaults => "finish",
             SettingsPage::Templates => "templates",
+            SettingsPage::Disk => "disk",
             SettingsPage::Obsidian => "obsidian",
         }
     }
@@ -70,8 +74,15 @@ impl SettingsPage {
             SettingsPage::Hosts => "Hosts",
             SettingsPage::FinishDefaults => "Finish defaults",
             SettingsPage::Templates => "Templates",
+            SettingsPage::Disk => "Disk",
             SettingsPage::Obsidian => "Obsidian export",
         }
+    }
+    /// The pages this Core has something for.
+    pub fn offered(state: &app_core::state::AppState) -> Vec<SettingsPage> {
+        let all = SettingsPage::ALL.into_iter();
+        all.filter(|p| *p != SettingsPage::Disk || state.disk.supported)
+            .collect()
     }
     pub fn from_name(name: &str) -> Option<SettingsPage> {
         SettingsPage::ALL.into_iter().find(|p| p.name() == name)

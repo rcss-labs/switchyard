@@ -10,6 +10,7 @@ pub mod collisions;
 pub mod connectors;
 pub mod containers;
 pub mod controller;
+pub mod copies;
 pub mod error;
 pub mod extensions;
 pub mod forms;

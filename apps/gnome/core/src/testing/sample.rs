@@ -63,6 +63,7 @@ fn session(
             estimated_cost_usd: 2.37,
             unpriced_models: vec![],
         },
+        copy_removed_at: Default::default(),
     }
 }
 
