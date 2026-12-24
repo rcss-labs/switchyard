@@ -3,9 +3,12 @@
 //! The transport (line framing, bidirectional JSON-RPC peer, secure sockets, SSH argv,
 //! reconnecting link supervisor) lives here so Core can reuse it. See `docs/remote.md`.
 
+mod attachments;
+pub use attachments::PART as ATTACHMENT_PART;
 pub mod bridge;
 pub mod caller;
 pub mod check;
+pub mod codex_config;
 pub mod link;
 pub use switchyard_proto::linkkey;
 pub mod ops;

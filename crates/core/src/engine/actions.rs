@@ -157,6 +157,9 @@ impl Engine {
         let item = self.item(&p.id)?;
         let value = p.value.filter(|v| !v.trim().is_empty()).unwrap_or_default();
         let _acting = self.acting(&item.id)?;
+        if p.asks {
+            self.may_ask(&item, &p.action)?;
+        }
         if item.source == SourceKind::Slack && p.action == "done" {
             let done = self
                 .store
@@ -204,6 +207,12 @@ impl Engine {
             return Err(answer);
         }
         let read = self.reread(&item, until).await;
+        if p.asks {
+            let now = read
+                .as_ref()
+                .map_or(item.updated_at, |read| read.updated_at);
+            self.note_asked(&item.id, now, read.is_ok());
+        }
         // Other apps show the item too.
         self.publish_unseen();
         match read {

@@ -51,6 +51,8 @@ pub enum JumpAction {
     Finish(String),
     /// The name of a settings page.
     Settings(String),
+    /// "What agents should know" of the project at this path.
+    Teach(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -191,6 +193,15 @@ pub fn results(
             JumpGroup::Do,
             format!("New agent: {}", template.name),
             JumpAction::NewFromTemplate(template.id.clone()),
+        ));
+    }
+    for path in crate::teach::projects(state) {
+        let title = crate::grouping::project_title(state, &path);
+        candidates.push(entry(
+            &format!("teach-{path}"),
+            JumpGroup::Do,
+            format!("What agents should know: {title}"),
+            JumpAction::Teach(path),
         ));
     }
     candidates.extend(settings.iter().map(|(name, title)| {

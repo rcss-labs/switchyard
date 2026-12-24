@@ -6,6 +6,8 @@ public struct FakeAct: Sendable, Equatable {
     public var id: String
     public var action: String
     public var value: String?
+    public var asks = false
+    public init(id: String, action: String, value: String?, asks: Bool = false) { self.id = id; self.action = action; self.value = value; self.asks = asks }
 }
 
 extension FakeCoreState {
@@ -27,7 +29,9 @@ extension FakeCoreState {
             let value = params["value"]?.stringValue
             guard let offered = item.detail?.actions.first(where: { $0.id == action }) else { throw RPCFailure(-32602, "\(action) does not fit this item") }
             if let reason = offered.blocked { throw RPCFailure(CoreError.refusedCode, reason, data: ["reason": .string(reason)]) }
-            lock.withLock { actRequests.append(FakeAct(id: id, action: action, value: value)) }
+            var asks = false
+            if case .bool(true)? = params["asks"] { asks = true }
+            lock.withLock { actRequests.append(FakeAct(id: id, action: action, value: value, asks: asks)) }
             var changed = try mutateItem(id) { Self.apply(offered, value: value, to: &$0) }
             var answer = try JSONValue(encoding: changed)
             if let problem = lock.withLock({ actDetailError }), case .object(var o) = answer {

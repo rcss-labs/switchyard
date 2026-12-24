@@ -317,6 +317,34 @@ impl GithubPulls {
         self.write(MERGE, variables).await
     }
 
+    /// Opens a pull request of `head` into `base` and gives its address. Sent once.
+    pub async fn create(
+        &self,
+        repo: &str,
+        head: &str,
+        base: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<String, IntakeError> {
+        if !is_repo(repo) {
+            return Err(IntakeError::Invalid("not a repository".into()));
+        }
+        let ask = serde_json::json!({"title": title, "head": head, "base": base, "body": body});
+        let url = format!("{API}/repos/{repo}/pulls");
+        let request = self.authed(HttpRequest::post_json(url, &ask));
+        let once = RetryPolicy {
+            max_retries: 0,
+            ..RetryPolicy::default()
+        };
+        let made: Value = send_checked(self.client.as_ref(), SERVICE, request, &once)
+            .await?
+            .parse_json(SERVICE)?;
+        made["html_url"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| IntakeError::Invalid("GitHub gave no address".into()))
+    }
+
     /// The pull request of `branch` of `repo`: there, or in the repository it is a fork of. An
     /// open one, else one made after `since`. A default branch has none.
     pub async fn find(

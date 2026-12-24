@@ -230,7 +230,7 @@ fn over(state: Option<PullState>) -> bool {
 }
 
 impl Engine {
-    async fn github_pulls(&self) -> Result<GithubPulls, String> {
+    pub(super) async fn github_pulls(&self) -> Result<GithubPulls, String> {
         let secret = self.source_token(SourceKind::Github).await?;
         Ok(GithubPulls::new(
             self.http.clone(),

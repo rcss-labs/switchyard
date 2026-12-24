@@ -33,6 +33,8 @@ pub(super) struct Digests {
     pub(super) people: Arc<SlackPeople>,
     headless: Headless,
     queue: Mutex<Queue>,
+    /// Summaries and ticket checks that run at the same time.
+    pub(super) permits: Arc<tokio::sync::Semaphore>,
 }
 
 #[derive(Default)]
@@ -49,6 +51,7 @@ impl Digests {
             people: Arc::default(),
             headless: Headless::new(dir),
             queue: Mutex::default(),
+            permits: Arc::new(tokio::sync::Semaphore::new(AT_ONCE)),
         }
     }
 
@@ -227,7 +230,10 @@ impl Engine {
             tokio::spawn(async move {
                 while let Some((item, asked)) = engine.next_to_summarize() {
                     // One that cannot be saved stays taken: it would be made over and over.
-                    if engine.summarize(&item, asked).await {
+                    let permit = engine.digests.permits.clone().acquire_owned().await;
+                    let saved = engine.summarize(&item, asked).await;
+                    drop(permit);
+                    if saved {
                         let mut queue = engine.digests.queue.lock().unwrap();
                         queue.running.remove(&item.id);
                     }
@@ -356,7 +362,7 @@ impl Engine {
     }
 
     /// The owner's default agent, or the other one when that is not installed.
-    fn summary_launch(&self) -> Result<(AgentKind, Launch), String> {
+    pub(super) fn summary_launch(&self) -> Result<(AgentKind, Launch), String> {
         let first = self.settings().default_agent;
         let other = match first {
             AgentKind::Claude => AgentKind::Codex,

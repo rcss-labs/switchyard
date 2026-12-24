@@ -256,6 +256,8 @@ struct SaveTemplateSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State var template: AgentTemplate
     @State private var saving = false
+    /// As it was proposed: what the owner changed of it is what would be lost.
+    @State private var proposed: AgentTemplate?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -277,7 +279,8 @@ struct SaveTemplateSheet: View {
             .padding(12)
         }
         .frame(width: 620, height: 580)
-        .onAppear { store.templates.dismissProblem() }
+        .countsAsUnsaved(proposed.map { $0 != template } == true ? "A template is not saved." : nil)
+        .onAppear { proposed = template; store.templates.dismissProblem() }
     }
 }
 

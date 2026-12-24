@@ -28,10 +28,45 @@ Item {
     TerminalSlot {
         id: slot
         anchors.fill: parent
-        anchors.topMargin: endedBar.visible ? endedBar.height : 0 // the last screen is shown below the note
+        // The last screen is shown below the note, and the note about files above both.
+        anchors.topMargin: (endedBar.visible ? endedBar.height : 0) + (filesBar.visible ? filesBar.height : 0)
         active: Brand.overlayCount === 0
         coveredWidth: tab.covered
         coveredHeight: Math.max(0, tab.coveredTop - anchors.topMargin)
+    }
+
+    // Files dropped or pasted on the terminal: while they are copied, and why nothing was pasted.
+    Rectangle {
+        id: filesBar
+        objectName: "filesBar"
+        readonly property bool busy: app.attachments.revision >= 0 && app.attachments.busy(tab.agent.id || "")
+        readonly property string problem: app.attachments.revision >= 0 ? app.attachments.problem(tab.agent.id || "") : ""
+        visible: busy || problem !== ""
+        anchors { left: parent.left; right: parent.right; top: parent.top }
+        height: visible ? Math.max(Kirigami.Units.gridUnit * 2.4, filesText.implicitHeight + Kirigami.Units.largeSpacing) : 0
+        color: Kirigami.Theme.neutralBackgroundColor
+        RowLayout {
+            anchors.fill: parent
+            anchors.margins: Kirigami.Units.smallSpacing
+            anchors.rightMargin: Kirigami.Units.smallSpacing + tab.inset
+            QQC2.BusyIndicator { visible: filesBar.busy; running: visible; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+            QQC2.Label {
+                id: filesText
+                objectName: "filesText"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                text: filesBar.problem !== "" ? filesBar.problem : "Copying the files\u2026"
+            }
+            QQC2.ToolButton {
+                objectName: "filesDismiss"
+                visible: filesBar.problem !== ""
+                icon.name: "dialog-close"
+                display: QQC2.AbstractButton.IconOnly
+                text: "Close"
+                onClicked: app.attachments.dismiss(tab.agent.id)
+            }
+        }
     }
 
     // A thin row, not an overlay on the terminal, when the program in the terminal has ended.
@@ -39,7 +74,7 @@ Item {
         id: endedBar
         objectName: "endedBar"
         visible: terminals.exited
-        anchors { left: parent.left; right: parent.right; top: parent.top }
+        anchors { left: parent.left; right: parent.right; top: filesBar.visible ? filesBar.bottom : parent.top }
         height: Kirigami.Units.gridUnit * 2.4
         color: Kirigami.Theme.neutralBackgroundColor
         RowLayout {

@@ -31,6 +31,7 @@ struct RootView: View {
         .overlay { JumpOverlay() }
         .background(WindowFrameAutosave())
         .sheet(isPresented: $store.showNewAgent) { NewAgentSheet() }
+        .sheet(item: Binding(get: { store.teach.shown.map(ShownProject.init) }, set: { store.teach.shown = $0?.id })) { TeachSheet(project: $0.id) }
         .sheet(item: Binding(get: { store.templates.proposal }, set: { store.templates.proposal = $0 })) { SaveTemplateSheet(template: $0) }
         .overlay(alignment: .bottomTrailing) { ToastView() }
         .confirmation(isPresented: Binding(get: { store.toolFiles.confirmingLeave }, set: { _ in }),
@@ -103,6 +104,10 @@ struct ToastView: View {
                 Image(systemName: toast.isError ? "exclamationmark.octagon.fill" : "checkmark.circle.fill")
                     .foregroundStyle(toast.isError ? .red : .green)
                 Text(toast.message).textSelection(.enabled).lineLimit(4)
+                if let copy = toast.copy {
+                    Button("Copy path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(copy, forType: .string) }
+                        .controlSize(.small).fixedSize()
+                }
                 Button { store.toast = nil } label: { Image(systemName: "xmark") }.buttonStyle(.plain)
             }
             .padding(10)
@@ -115,6 +120,8 @@ struct ToastView: View {
         }
     }
 }
+
+private struct ShownProject: Identifiable { let id: String }
 
 struct DetailView: View {
     @Environment(AppStore.self) private var store
@@ -266,6 +273,10 @@ struct SidebarView: View {
                     GroupHeader(section: section)
                     ForEach(section.agents) { AgentRow(session: $0).tag(Route.agent($0.id)) }
                 }
+                if store.saysStepListsAreOff {
+                    Text("No agent keeps a step list. Turn it on in Settings.").font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true).selectionDisabled()
+                }
                 if !store.sessions.isEmpty && sections.isEmpty {
                     Text("No agents match the search.").font(.callout).foregroundStyle(.secondary)
                 }
@@ -354,6 +365,11 @@ private struct GroupHeader: View {
                 .foregroundStyle(waiting ? (onlyFinished ? Brand.tealText : Brand.orangeText) : .secondary)
                 .lineLimit(1).truncationMode(.middle)
             Spacer()
+            // What waits to be told to the agents of this project.
+            if case .project(let path) = section.kind, store.teach.count(path) > 0 {
+                Button { Task { await store.teach.open(path) } } label: { Label("\(store.teach.count(path))", systemImage: "lightbulb").font(.caption2) }
+                    .buttonStyle(.plain).foregroundStyle(.secondary).help("What agents should know")
+            }
             CountBadge(count: section.agents.count, highlighted: waiting, tint: onlyFinished ? Brand.teal : Brand.signalOrange)
         }
         .padding(.top, 6)
@@ -365,6 +381,7 @@ private struct GroupHeader: View {
                 Button("Remove all finished") { store.requestRemoval(of: store.finishedAgentIDs) }
             }
             if case .project(let path) = section.kind, store.projectsSupported == true { ProjectColorMenu(path: path) }
+            if case .project(let path) = section.kind, store.teachProjects.contains(path) { TeachMenuButton(project: path) }
         }
     }
 
@@ -380,6 +397,8 @@ private struct AgentRow: View {
             HStack(spacing: 6) {
                 Text(store.title(for: session)).fontWeight(.medium).lineLimit(1)
                 if session.workspaceKind == .scratch { Image(systemName: "pencil.and.scribble").font(.caption2).foregroundStyle(.secondary) }
+                Spacer(minLength: 0)
+                WorkingTime(session: session)
             }
             HStack(spacing: 4) {
                 Circle().fill(session.dotColor).frame(width: 6, height: 6).accessibilityHidden(true)
@@ -388,6 +407,7 @@ private struct AgentRow: View {
                 Text(verbatim: session.state == .waitingOnMe ? AgentAsk.words(for: session) : session.state.label)
             }
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            RowProgress(session: session)
         }
         .padding(.vertical, 1)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -398,6 +418,7 @@ private struct AgentRow: View {
                 Button(session.pinned ? "Unpin" : "Pin") { Task { await store.setPinned(session.id, !session.pinned) } }
                 Menu("Project Colour") { ProjectColorMenu(path: session.projectPath) }
             }
+            if let path = session.repoPath, store.teachProjects.contains(path) { TeachMenuButton(project: path) }
             if store.templates.supported == true {
                 Button("Save as template…") { Task { store.templates.proposal = await store.templates.fromSession(session.id) } }
             }

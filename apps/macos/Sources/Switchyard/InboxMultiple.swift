@@ -122,6 +122,7 @@ struct StartAgentsSheet: View {
             }
             .padding(.horizontal, 10)
             .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.035)))
+            if store.attachmentsSupported && !plan.done { AttachmentsField(files: plan.files, caption: "Files here go to every agent.") }
             HStack {
                 Text("Each agent gets its ticket as a brief and, in a repository, a worktree of its own.")
                     .font(.caption).foregroundStyle(.secondary)
@@ -139,6 +140,8 @@ struct StartAgentsSheet: View {
         }
         .padding(18)
         .frame(width: 940)
+        .countsAsUnsaved(plan.hasTyped ? "The agents you set up are not started." : nil)
+        .takesFiles(store.attachmentsSupported && !plan.done ? plan.files : nil)
         .task { await plan.suggest() }
         .onDisappear { plan.close() }
         .onChange(of: store.sessions.map(\.id)) { plan.settle() }
@@ -204,6 +207,9 @@ struct StartAgentsSheet: View {
                 Image(systemName: "exclamationmark.triangle.fill")
                 Text(reason).lineLimit(2).help(reason).textSelection(.enabled)
                 Button("Try again") { Task { await plan.retry(line.id) } }.buttonStyle(.link).fixedSize()
+                if plan.asksToStartWithoutFiles(line.id) {
+                    Button("Start without the files") { Task { await plan.startWithoutFiles(line.id) } }.buttonStyle(.link).fixedSize()
+                }
             }
             .font(.caption).foregroundStyle(ItemTone.bad.ink)
         case .waiting:

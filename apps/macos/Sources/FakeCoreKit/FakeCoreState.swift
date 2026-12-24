@@ -59,6 +59,21 @@ public final class FakeCoreState: @unchecked Sendable {
     public var workersEnabled = true
     /// `pulls.*`, offered when its `enabled` is set.
     public let pulls = FakePulls()
+    /// `sessions.progress`, offered when set.
+    public var progressEnabled = false
+    public var lists: [String: SessionProgress] = [:]
+    /// `inbox.ready`, offered when set; `checks` is what it answers.
+    public var readyEnabled = false
+    public var checks: [String: TicketCheck] = [:]
+    /// `teach.*`, offered when set.
+    public var teachEnabled = false
+    public var teach: [String: TeachList] = [:]
+    /// The line of every `teach.add`.
+    public private(set) var teachAdds: [String] = []
+    /// `sessions.attach` and `attachments` of `sessions.create`, offered when set.
+    public var attachmentsEnabled = false
+    /// The files of every `sessions.create`.
+    public private(set) var createdAttachments: [[String]] = []
     /// `search.*`, offered when its `enabled` is set.
     public let search = FakeSearch()
     /// false: pins and project colours answer "method not found", as an older Core does.
@@ -327,6 +342,10 @@ public final class FakeCoreState: @unchecked Sendable {
             var capabilities: [JSONValue] = lock.withLock { directTerminalEnabled } ? [.string(Capabilities.directTerminal)] : []
             if pulls.enabled { capabilities.append(.string(Capabilities.pulls)) }
             if search.enabled { capabilities.append(.string(Capabilities.search)) }
+            if attachmentsEnabled { capabilities.append(.string(Capabilities.attachments)) }
+            if teachEnabled { capabilities.append(.string(Capabilities.teach)) }
+            if readyEnabled { capabilities.append(.string(Capabilities.ticketCheck)) }
+            if progressEnabled { capabilities.append(.string(Capabilities.progress)) }
             return capabilities.isEmpty ? ["version": "0.1.0-fake"] : ["version": "0.1.0-fake", "capabilities": .array(capabilities)]
         case "terminals.register":
             guard lock.withLock({ directTerminalEnabled }) else { throw RPCFailure(-32601, "method not found: terminals.register") }
@@ -361,9 +380,50 @@ public final class FakeCoreState: @unchecked Sendable {
                 emit?(.projectsChanged)
             }
             return try enc(lock.withLock { projectColors.map { Project(path: $0.key, color: $0.value) } })
+        case "teach.list", "teach.look", "teach.add", "teach.refuse":
+            guard teachEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
+            let project = try str("project")
+            var view = lock.withLock { teach[project] ?? TeachList(project: project) }
+            if method == "teach.look" { view.state = .looking; return try enc(view) }
+            if method != "teach.list" {
+                let id = try str("id")
+                guard let i = view.entries.firstIndex(where: { $0.id == id }) else { throw RPCFailure(CoreError.notFoundCode, "no such entry") }
+                if method == "teach.add" {
+                    view.entries[i].line = params["line"]?.stringValue ?? view.entries[i].line
+                    view.entries[i].state = .branch
+                    view.entries[i].branch = "switchyard/agents-know"
+                    let line = view.entries[i].line
+                    lock.withLock { teachAdds.append(line) }
+                } else {
+                    view.entries[i].state = params["undo"] == .bool(true) ? .open : .refused
+                }
+                lock.withLock { teach[project] = view }
+                emit?(.teachChanged(project: project, open: view.entries.filter { $0.state == .open }.count))
+            }
+            return try enc(view)
+        case "inbox.ready":
+            guard readyEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
+            let id = try str("id")
+            return try enc(lock.withLock { checks[id] ?? TicketCheck(itemId: id, state: .working) })
+        case "sessions.progress":
+            guard progressEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
+            let id = try str("id")
+            return try enc(lock.withLock { lists[id] ?? SessionProgress() })
         case "sessions.list": return try enc(lock.withLock { sessions })
         case "sessions.get": return try enc(try find(try str("id")))
-        case "sessions.create": return try create(try dec("workspace", WorkspaceRequest.self), params: params)
+        case "sessions.create":
+            var files: [String] = []
+            if case .array(let list)? = params["attachments"] { files = list.compactMap(\.stringValue) }
+            lock.withLock { createdAttachments.append(files) }
+            return try create(try dec("workspace", WorkspaceRequest.self), params: params)
+        case "sessions.attach":
+            guard attachmentsEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
+            guard case .array(let list)? = params["paths"] else { throw RPCFailure(-32602, "missing paths") }
+            let names = list.compactMap(\.stringValue).map { ($0 as NSString).lastPathComponent }
+            return .object([
+                "files": .array(names.map { .object(["name": .string($0), "path": .string("/agent/\($0)"), "bytes": 8, "kind": "text"]) }),
+                "type": .array([.object(["paste": .string(names.map { "'/agent/\($0)'" }.joined(separator: " "))])]),
+            ])
         case "sessions.retry":
             lock.withLock { lastRetryParams = { if case .object(let o) = params { return o }; return [:] }() }
             return try enc(try mutate(try str("id")) { $0.failureReason = nil; $0.state = .running })

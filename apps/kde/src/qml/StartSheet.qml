@@ -10,7 +10,9 @@ SyDialog {
     readonly property var plan: app.startPlan
     title: plan.done ? "Started" : plan.startCount === 1 ? "Start 1 agent" : "Start " + plan.startCount + " agents"
     preferredWidth: Kirigami.Units.gridUnit * 46
-    function start(items) { plan.begin(items); template.currentIndex = 0; folder.text = ""; open() }
+    function start(items) { plan.begin(items); template.currentIndex = 0; folder.text = ""; chips.files.clear(); open() }
+    Connections { target: chips.files; function onChanged() { sheet.plan.setAttachments(chips.files.paths) } }
+    Connections { target: sheet.plan; function onChanged() { if (sheet.plan.done) chips.files.clear() } }
     onClosed: plan.end()
     // Kirigami.Dialog binds the scrolled height to itself, so content that is filled after start stays at no height.
     preferredHeight: body.implicitHeight + (header ? header.height : 0) + (footer ? footer.height : 0) + topPadding + bottomPadding
@@ -47,6 +49,7 @@ SyDialog {
                 placeholderText: "/path/to/folder"
                 Accessible.name: "Folder"
                 onTextChanged: sheet.plan.setFolder(text)
+                Keys.onPressed: (event) => chips.paste(event)
             }
         }
         Repeater {
@@ -62,8 +65,21 @@ SyDialog {
                     Accessible.name: blank.modelData
                     // A field made again shows what will be sent.
                     Component.onCompleted: text = sheet.plan.value(blank.modelData)
+                    Keys.onPressed: (event) => chips.paste(event)
                     onTextChanged: sheet.plan.setValue(blank.modelData, text)
                 }
+            }
+        }
+        AttachmentChips {
+            id: chips
+            Layout.fillWidth: true
+            visible: app.attachments.supported && !sheet.plan.done
+            DropArea {
+                parent: sheet.contentItem
+                anchors.fill: parent
+                enabled: chips.visible
+                keys: ["text/uri-list"]
+                onDropped: (drop) => { if (chips.files.addUrls(drop.urls)) drop.accept() }
             }
         }
         Repeater {

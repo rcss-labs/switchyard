@@ -150,7 +150,12 @@ const TERMINAL_VARS: &[&str] = &[
 pub fn terminal_env() -> Vec<(String, String)> {
     std::env::vars_os()
         .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
-        .filter(|(k, _)| TERMINAL_VARS.contains(&k.as_str()) || k.starts_with("LC_"))
+        .filter(|(k, _)| {
+            TERMINAL_VARS.contains(&k.as_str())
+                || k.starts_with("LC_")
+                // Not about the terminal, but the owner's word on it goes over Switchyard's.
+                || k == switchyard_proto::CLAUDE_STEP_LISTS_VARIABLE
+        })
         .collect()
 }
 
@@ -838,5 +843,19 @@ pub fn run(
                 None => return Ok(129),
             },
         };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn this_terminals_word_on_step_lists_goes_over_the_launch() {
+        let name = switchyard_proto::CLAUDE_STEP_LISTS_VARIABLE;
+        std::env::set_var(name, "0");
+        let of_this_terminal = terminal_env();
+        std::env::remove_var(name);
+        assert!(of_this_terminal.contains(&(name.to_string(), "0".to_string())));
     }
 }

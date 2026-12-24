@@ -550,6 +550,9 @@ pub struct Session {
     pub ended_at: Option<DateTime<Utc>>,
     #[serde(default)]
     pub usage: TokenUsage,
+    /// How far the agent is. Core keeps it apart from the stored session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<crate::progress::Progress>,
 }
 
 /// A question this build cannot read, such as one of a kind a newer Core has, is left out alone:
@@ -894,6 +897,14 @@ pub struct Settings {
     /// New Claude Code agents can be followed and steered from claude.ai and the Claude app. While
     /// it is on, Anthropic also stores the conversation.
     pub remote_control: bool,
+    /// Agents that Switchyard starts or continues keep a list of their steps, unless the owner's
+    /// own setting of the tool says otherwise.
+    pub step_lists: bool,
+    /// An opened ticket is checked for what an agent would miss (`inbox.ready`). Off: nothing is
+    /// sent anywhere.
+    pub ticket_check: bool,
+    /// Look by itself, once a week, for what agents should know (`teach.*`).
+    pub teach_suggestions: bool,
 }
 
 impl Default for Settings {
@@ -915,6 +926,9 @@ impl Default for Settings {
             codex_path: String::new(),
             suggest_workspace: true,
             remote_control: true,
+            step_lists: true,
+            ticket_check: true,
+            teach_suggestions: true,
         }
     }
 }

@@ -13,6 +13,7 @@ name = "switchyard-runner"
 path = "src/main.rs"
 
 [dependencies]
+base64 = "0.23.1"
 switchyard-proto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -27,6 +28,7 @@ async-trait = "0.1"
 yard = { path = "../yard" }
 chrono.workspace = true
 libc = "0.2"
+toml = { version = "1.2.3", default-features = false, features = ["parse", "serde"] }
 
 [dev-dependencies]
 tempfile.workspace = true

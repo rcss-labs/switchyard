@@ -69,7 +69,28 @@ SyDialog {
         if (sheet.sourced) request.sourceItemId = sheet.sourceItem.id
         if (sheet.templateKey !== "") request.firstPrompt = sheet.use.message
         else if (!sheet.sourced) request.firstPrompt = prompt.text
+        if (app.attachments.supported && chips.files && chips.files.paths.length > 0) request.attachments = chips.files.paths
         return request
+    }
+    /// The computer of the agent cannot take files yet: the owner is asked whether to start without them.
+    property bool offerWithout: false
+    function send(withFiles) {
+        const request = sheet.request()
+        if (!withFiles) delete request.attachments
+        app.suggest.ownerChose() // the request is what is on screen; a late answer must not change it
+        sheet.busy = true
+        sheet.offerWithout = false
+        app.createAgent(request, function(ok, r, m) {
+            sheet.busy = false
+            if (!ok) {
+                error.text = app.plainText(m)
+                sheet.offerWithout = !!request.attachments && m.indexOf("Update Switchyard on") >= 0
+                return
+            }
+            chips.files.clear()
+            sheet.close()
+            sheet.created(r.id)
+        })
     }
     /// The form as a template to look at and save.
     function asTemplate() {
@@ -125,7 +146,8 @@ SyDialog {
     onAboutToShow: {
         app.suggest.reset()
         templateKey = ""; blankValues = ({})
-        busy = false; error.text = ""
+        busy = false; error.text = ""; offerWithout = false
+        if (chips.files) chips.files.clear()
         name.text = sourced ? sourceItem.title : ""
         branch.text = ""
         base.text = ""
@@ -173,6 +195,7 @@ SyDialog {
                         Layout.fillWidth: true
                         placeholderText: app.plainText("{" + blank.modelData + "}")
                         Accessible.name: blank.modelData
+                        Keys.onPressed: (event) => chips.paste(event)
                         Component.onCompleted: text = sheet.blankValues[blank.modelData] || ""
                         onTextChanged: {
                             const next = Object.assign({}, sheet.blankValues)
@@ -229,6 +252,19 @@ SyDialog {
                 rows: 5
                 placeholderText: "Leave it empty to start at a blank terminal."
             }
+            AttachmentChips {
+                id: chips
+                Kirigami.FormData.label: "Files:"
+                Layout.fillWidth: true
+                DropArea { // over the whole sheet: inside the form, the layout would size it
+                    parent: sheet.contentItem
+                    anchors.fill: parent
+                    enabled: chips.visible
+                    keys: ["text/uri-list"]
+                    onDropped: (drop) => { if (chips.files.addUrls(drop.urls)) drop.accept() }
+                }
+            }
+            Connections { target: prompt.area.Keys; function onPressed(event) { chips.paste(event) } }
             QQC2.TextField {
                 id: name
                 Kirigami.FormData.label: "Name:"
@@ -361,7 +397,8 @@ SyDialog {
             flat: true
             onClicked: sheet.saveAsTemplate(sheet.asTemplate())
         }
-        Kirigami.InlineMessage { id: error; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
+        Kirigami.InlineMessage { id: error; objectName: "sheetError"; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
+        QQC2.Button { objectName: "startWithoutFiles"; visible: sheet.offerWithout && error.text !== ""; enabled: !sheet.busy; text: "Start without the files"; onClicked: sheet.send(false) }
     }
 
     // Always in view: the form scrolls, the buttons do not.
@@ -373,17 +410,7 @@ SyDialog {
                        && (workspace.current !== "folder" || folder.text.trim() !== "")
                        && (sheet.templateKey === "" || sheet.use.complete === true)
         onRejected: sheet.close()
-        onAccepted: {
-            const request = sheet.request()
-            app.suggest.ownerChose() // the request is what is on screen; a late answer must not change it
-            sheet.busy = true
-            app.createAgent(request, function(ok, r, m) {
-                sheet.busy = false
-                if (!ok) { error.text = m; return }
-                sheet.close()
-                sheet.created(r.id)
-            })
-        }
+        onAccepted: sheet.send(true)
     }
 
     FolderDialog { id: folderDialog; onAccepted: folder.text = selectedFolder.toString().replace("file://", "") }

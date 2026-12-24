@@ -298,6 +298,7 @@ void FakeDaemon::install()
 {
     auto &s = m_server;
     installFollow();
+    installCare();
     s.setHandler("system.ping", [this](const QJsonObject &) {
         QJsonObject out{{"version", "0.1.0-fake"}};
         if (!capabilities.isEmpty()) out.insert("capabilities", QJsonArray::fromStringList(capabilities));
@@ -358,7 +359,7 @@ void FakeDaemon::install()
     s.setHandler("sessions.create", [this](const QJsonObject &p) {
         creates << p;
         if (createFailures.contains(p.value("source_item_id").toString()))
-            return FakeReply::error(error_code::Conflict, "the branch is checked out somewhere else");
+            return FakeReply::error(error_code::Conflict, createRefusal);
         Session n;
         n.id = QStringLiteral("s%1").arg(m_nextId++);
         const auto ws = p.value("workspace").toObject();
@@ -627,6 +628,11 @@ void FakeDaemon::install()
         if (!inbox.contains(id)) return notFound("inbox item");
         if (actDeferred) return FakeReply::defer();
         if (actFailure) return FakeReply::error(actFailure->first, actFailure->second);
+        if (p.value("asks").toBool()) {
+            if (checks.value(id).contains("asked_at")) return FakeReply::error(error_code::Conflict, "Already asked.");
+            checks[id].insert("asked_at", "2026-12-23T09:00:00Z");
+            m_server.pushEvent({{"type", "ticket_check_changed"}, {"data", checks.value(id)}});
+        }
         if (p.value("action") == "status") {
             for (const auto &a : inbox[id].detail.value("actions").toArray())
                 for (const auto &o : a.toObject().value("options").toArray())

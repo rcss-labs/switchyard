@@ -22,6 +22,7 @@ Item {
     function openInbox() { leave(function() { app.selectAgent(""); app.section = "inbox" }) }
     function openSkills() { leave(function() { app.selectAgent(""); app.section = "skills" }) }
     function openUsage() { leave(function() { app.selectAgent(""); app.section = "usage" }) }
+    function openTeach(project) { leave(function() { app.selectAgent(""); app.section = "teach"; app.teach.open(project) }) }
     function openSearch() { leave(function() { app.selectAgent(""); app.section = "search" }) }
     function openMachine() { leave(function() { app.selectAgent(""); app.section = "machine" }) }
     function openAgentPage(id) { leave(function() { app.selectAgent(id) }) }
@@ -50,6 +51,7 @@ Item {
             onInboxRequested: view.openInbox()
             onQuestionsRequested: view.openQuestions()
             onSkillsRequested: view.openSkills()
+            onTeachRequested: (project) => view.openTeach(project)
             onUsageRequested: view.openUsage()
             onMachineRequested: view.openMachine()
             onSearchRequested: view.openSearch()
@@ -106,6 +108,10 @@ Item {
                 anchors.fill: parent
                 visible: view.connected && !view.agentSelected && view.section === "usage"
             }
+            TeachPage {
+                anchors.fill: parent
+                visible: view.connected && !view.agentSelected && view.section === "teach"
+            }
             MachinePage {
                 anchors.fill: parent
                 visible: view.connected && !view.agentSelected && view.section === "machine"
@@ -147,6 +153,7 @@ Item {
         else if (entry.kind === "yes") app.answerYes(entry.id)
         else if (entry.kind === "questions") openQuestions()
         else if (entry.kind === "search") openSearch()
+        else if (entry.kind === "teach") openTeach(entry.id)
         else if (entry.kind === "refresh") app.refreshInbox()
         else if (entry.kind === "update") app.checkForUpdates()
         else if (entry.kind === "settings") openSettings(entry.id)

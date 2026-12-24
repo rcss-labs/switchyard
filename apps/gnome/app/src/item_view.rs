@@ -3,9 +3,10 @@
 use crate::ctx::{Ctx, UiCommand};
 use crate::item_actions::ActionsUi;
 use crate::markdown_view;
+use crate::ready_card::ReadyCard;
 use crate::util::*;
 use adw::prelude::*;
-use app_core::state::Reading;
+use app_core::state::{AppState, Reading};
 use app_core::viewmodel::*;
 use chrono::{DateTime, Utc};
 use gtk::{glib, pango};
@@ -21,6 +22,8 @@ pub struct ItemView {
     page: gtk::Box,
     rest: gtk::Box,
     changing: Rc<ActionsUi>,
+    /// "Ready for an agent?"; never rebuilt, for the same reason.
+    ready: Rc<ReadyCard>,
     /// Turns while the item is read; apart from the page, which it must not rebuild.
     spinner: gtk::Spinner,
     ctx: Rc<Ctx>,
@@ -97,6 +100,8 @@ impl ItemView {
         let changing = ActionsUi::new(ctx.clone());
         let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
         column.append(&page);
+        let ready = ReadyCard::new(ctx.clone());
+        column.append(&ready.root);
         column.append(&changing.writing);
         column.append(&rest);
         let clamp = adw::Clamp::new();
@@ -119,6 +124,7 @@ impl ItemView {
             page,
             rest,
             changing,
+            ready,
             spinner,
             ctx,
             shown: RefCell::new(None),
@@ -133,6 +139,20 @@ impl ItemView {
     /// What is typed or on its way changed, or the connection did.
     pub fn sync_actions(&self) {
         self.changing.sync();
+    }
+
+    /// What is typed next is not meant for another item.
+    pub fn keyboard_away(&self) {
+        self.changing.keyboard_away();
+        self.ready.keyboard_away();
+    }
+
+    /// The check of the item on screen; `read`: the item is read, so its check may be asked for.
+    pub fn sync_ready(&self, item: &SourceItem, state: &AppState, read: bool) {
+        if read {
+            self.ready.look(item, state);
+        }
+        self.ready.show(item, state);
     }
 
     pub fn set_reading(&self, reading: bool) {

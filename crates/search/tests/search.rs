@@ -458,3 +458,39 @@ fn two_that_fill_one_index_at_once_keep_each_message_once() {
         assert_eq!(times(&home, "walrus"), 3000);
     }
 }
+
+#[test]
+fn what_the_owner_said_is_given_for_the_folders_asked_about() {
+    let home = two();
+    append(
+        &home.claude(A),
+        &[
+            owner("never commit to main here", "2026-12-03T10:00:00Z"),
+            owner("ok then", "2026-12-04T10:00:00Z"),
+        ],
+    );
+    home.update();
+    let since = "2026-12-01T00:00:00Z".parse().unwrap();
+    let said = |folders: &[&str]| {
+        let folders: Vec<String> = folders.iter().map(|f| f.to_string()).collect();
+        let found = home.index.owner_messages(&folders, since).unwrap();
+        found
+            .into_iter()
+            .map(|m| (m.agent, m.text))
+            .collect::<Vec<_>>()
+    };
+    // Newest first; the first message of a conversation is its task, not a correction.
+    assert_eq!(
+        said(&["/work/shop", "/work/billing"]),
+        [
+            (AgentKind::Claude, "ok then".to_string()),
+            (AgentKind::Claude, "never commit to main here".to_string()),
+        ]
+    );
+    assert!(said(&["/work/billing"]).is_empty());
+    // A folder below one that was asked about belongs to it.
+    assert_eq!(said(&["/work"]).len(), 2);
+    let later = "2026-12-03T12:00:00Z".parse().unwrap();
+    let folders = ["/work/shop".to_string()];
+    assert_eq!(home.index.owner_messages(&folders, later).unwrap().len(), 1);
+}

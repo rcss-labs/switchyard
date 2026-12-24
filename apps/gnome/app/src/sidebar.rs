@@ -12,6 +12,8 @@ use app_core::questions::screen::open_questions;
 use app_core::state::AppState;
 use app_core::viewmodel::agent_title;
 use app_core::viewmodel::*;
+use app_core::{progress, teach};
+use chrono::Utc;
 use gtk::{gio, glib};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -137,6 +139,16 @@ impl Sidebar {
             selection: RefCell::new(Selection::Inbox),
             menu_open: Cell::new(false),
             me: me.clone(),
+        });
+
+        // How long an agent works on a message is shown, and time passes with nothing else.
+        let weak = Rc::downgrade(&sidebar);
+        glib::timeout_add_seconds_local(30, move || match weak.upgrade() {
+            Some(s) => {
+                s.ctx.command(UiCommand::Refresh);
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
         });
 
         let grouping = gio::SimpleAction::new_stateful(
@@ -325,9 +337,15 @@ impl Sidebar {
             state.remove_supported,
             (state.projects_supported, &state.project_colors, grouping),
             app_core::search::supported(&state.capabilities),
+            (
+                progress::off_hint(state),
+                teach::projects(state),
+                &state.teach_open,
+            ),
         ));
         // A rebuild would close the menu under the owner's pointer: it waits until that is gone.
         if sig == self.last_signature.get() || self.menu_open.get() {
+            self.sync_progress(state);
             return;
         }
         self.last_signature.set(sig);
@@ -373,12 +391,39 @@ impl Sidebar {
             for &agent in &section.agents {
                 let color = state.project_colors.get(project_path(agent)).copied();
                 let row = agent_row(agent, &agent_title(agent, state), color);
+                set_progress(&row, agent);
                 let menu = agent_menu(state, agent, color);
                 attach_menu(&self.ctx, &row, menu, self.menu_watch());
                 self.list.append(&row);
             }
         }
+        if progress::off_hint(state) {
+            let hint = dim_label("No agent keeps a step list. Turn it on in Settings.");
+            hint.set_widget_name("sy-steps-off");
+            hint.add_css_class("caption");
+            hint.set_wrap(true);
+            hint.set_margin_start(12);
+            hint.set_margin_end(12);
+            hint.set_margin_top(8);
+            self.list.append(&fixed_row(&hint));
+        }
         self.apply_selection();
+    }
+
+    /// How far the agents are changes with every action of theirs: the rows stay, so that the
+    /// list does not jump and a click in progress is not lost.
+    fn sync_progress(&self, state: &AppState) {
+        let mut child = self.list.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            let name = widget.widget_name();
+            let agent = name
+                .strip_prefix("agent:")
+                .and_then(|id| state.agents.get(id));
+            if let (Some(agent), Ok(row)) = (agent, widget.downcast::<gtk::ListBoxRow>()) {
+                set_progress(&row, agent);
+            }
+        }
     }
 
     fn header_row(&self, state: &AppState, search: &str, section: &Section) -> gtk::ListBoxRow {
@@ -407,6 +452,23 @@ impl Sidebar {
         title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         header.append(&title);
         header.append(&label(&format!("({})", section.agents.len())));
+        if let SectionKind::Project(path) = &section.kind {
+            if teach::projects(state).contains(path) {
+                menu.teach = Some(path.clone());
+                let open = state.teach_open.get(path).copied().unwrap_or(0);
+                if open > 0 {
+                    let count = gtk::Button::with_label(&open.to_string());
+                    count.set_widget_name("sy-teach-count");
+                    count.add_css_class("flat");
+                    count.set_tooltip_text(Some("What agents should know"));
+                    count.set_halign(gtk::Align::End);
+                    count.set_hexpand(true);
+                    let (ctx, path) = (self.ctx.clone(), path.clone());
+                    count.connect_clicked(move |_| ctx.command(UiCommand::Teach(path.clone())));
+                    header.append(&count);
+                }
+            }
+        }
         if section.kind == SectionKind::State(Group::Done) && state.remove_supported != Some(false)
         {
             menu.remove = Some(("Remove all finished", finished_agent_ids(state, search)));
@@ -479,6 +541,8 @@ struct Menu {
     remove: Option<(&'static str, Vec<String>)>,
     /// The agent a template can be made of.
     template: Option<String>,
+    /// The project whose "What agents should know" is opened.
+    teach: Option<String>,
 }
 
 impl Menu {
@@ -487,6 +551,7 @@ impl Menu {
             && self.colors.is_none()
             && self.remove.is_none()
             && self.template.is_none()
+            && self.teach.is_none()
     }
 }
 
@@ -500,6 +565,8 @@ fn agent_menu(state: &AppState, agent: &Session, color: Option<ProjectColor>) ->
             .then(|| (project_path(agent).to_string(), color)),
         remove: can_remove(state, agent).then(|| ("Remove from list", vec![agent.id.clone()])),
         template: crate::tickets::offered(state).then(|| agent.id.clone()),
+        teach: Some(project_path(agent).to_string())
+            .filter(|path| teach::projects(state).contains(path)),
     }
 }
 
@@ -608,6 +675,17 @@ fn menu_popover(ctx: &Rc<Ctx>, menu: &Menu) -> gtk::Popover {
                 popover.popdown();
             }
             ctx.command(UiCommand::SaveAsTemplate(id.clone()));
+        });
+        column.append(&button);
+    }
+    if let Some(path) = &menu.teach {
+        let button = menu_button("sy-teach", "What agents should know");
+        let (ctx, weak, path) = (ctx.clone(), popover.downgrade(), path.clone());
+        button.connect_clicked(move |_| {
+            if let Some(popover) = weak.upgrade() {
+                popover.popdown();
+            }
+            ctx.command(UiCommand::Teach(path.clone()));
         });
         column.append(&button);
     }
@@ -723,6 +801,7 @@ fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::L
     sub.add_css_class("sy-secondary");
     sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
     text.append(&sub);
+    add_progress_places(&text);
     line.append(&text);
 
     let row = gtk::ListBoxRow::new();
@@ -735,6 +814,67 @@ fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::L
         state_label(agent.state)
     ))]);
     row
+}
+
+/// The places below the two lines of a row for how long it works, what it does now and how far it
+/// is. Hidden until there is something to say.
+fn add_progress_places(text: &gtk::Box) {
+    let small = |name: &str| {
+        let l = dim_label("");
+        l.set_widget_name(name);
+        l.add_css_class("caption");
+        l
+    };
+    let line = small("sy-progress-line");
+    line.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    line.set_visible(false);
+    text.append(&line);
+    let count = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    count.append(&small("sy-progress-count"));
+    let bar = gtk::ProgressBar::new();
+    bar.set_hexpand(true);
+    bar.set_valign(gtk::Align::Center);
+    count.append(&bar);
+    count.set_visible(false);
+    text.append(&count);
+}
+
+/// Writes what is known of the agent's progress into its row.
+fn set_progress(row: &gtk::ListBoxRow, agent: &Session) {
+    let Some(text) = row.child().and_then(|line| line.last_child()) else {
+        return;
+    };
+    let Some(count) = text.last_child() else {
+        return;
+    };
+    let Some(line) = count.prev_sibling().and_downcast::<gtk::Label>() else {
+        return;
+    };
+    let words = progress::row(agent);
+    let now: Vec<String> = words
+        .iter()
+        .flat_map(|words| {
+            let how_long = words
+                .since
+                .map(|since| progress::elapsed(since, Utc::now()));
+            [how_long, words.line.clone()]
+        })
+        .flatten()
+        .map(|words| words.replace(char::is_control, " "))
+        .collect();
+    line.set_label(&now.join(" \u{b7} "));
+    line.set_visible(!now.is_empty());
+    let done_of = words.and_then(|words| words.bar);
+    count.set_visible(done_of.is_some());
+    let Some((done, total)) = done_of else {
+        return;
+    };
+    if let Some(label) = count.first_child().and_downcast::<gtk::Label>() {
+        label.set_label(&format!("{done} of {total}"));
+    }
+    if let Some(bar) = count.last_child().and_downcast::<gtk::ProgressBar>() {
+        bar.set_fraction(f64::from(done.min(total)) / f64::from(total));
+    }
 }
 
 #[cfg(test)]

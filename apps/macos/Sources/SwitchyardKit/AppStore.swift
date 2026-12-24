@@ -105,6 +105,8 @@ public struct Toast: Identifiable, Equatable, Sendable {
     public let id = UUID()
     public var message: String
     public var isError: Bool
+    /// Offered as "Copy path".
+    public var copy: String? = nil
 }
 
 /// Lets whoever answers first win a race.
@@ -216,6 +218,19 @@ public final class AppStore {
     public let search = SearchModel()
     public let itemActions = ItemActions()
     public let templates = TemplatesModel()
+    /// Core has `progress`.
+    public internal(set) var progressSupported = false
+    public let ticketChecks = TicketChecks()
+    public let teach = TeachModel()
+    public internal(set) var attachmentsSupported = false
+    /// The agents to which files are being copied.
+    public internal(set) var attaching: Set<String> = []
+    @ObservationIgnored var attachingNow: Set<String> = []
+    /// Where the copies are of the files whose path could not be pasted.
+    @ObservationIgnored var copiedNotPasted: [String: String] = [:]
+    /// Read one by one, never observed as a whole: see `AgentProgress`.
+    @ObservationIgnored private var progressByAgent: [String: AgentProgress] = [:]
+    private(set) var agentsWithList: Set<String> = []
     /// The template the New agent sheet opens with, from Cmd-K.
     public var newAgentTemplate: String?
     /// The question notifications that are out, by agent.
@@ -333,6 +348,10 @@ public final class AppStore {
         directTerminal = caps.contains(Capabilities.directTerminal)
         pulls.supported = caps.contains(Capabilities.pulls)
         search.supported = caps.contains(Capabilities.search)
+        progressSupported = caps.contains(Capabilities.progress)
+        ticketChecks.supported = caps.contains(Capabilities.ticketCheck)
+        teach.supported = caps.contains(Capabilities.teach)
+        attachmentsSupported = caps.contains(Capabilities.attachments)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -464,6 +483,8 @@ public final class AppStore {
         if let saved = viewState?.load() { apply(saved) }
         itemActions.store = self
         templates.store = self
+        ticketChecks.store = self
+        teach.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -578,6 +599,11 @@ public final class AppStore {
     }
 
     public func session(_ id: String) -> Session? { sessions.first { $0.id == id } }
+    /// What is typed or attached in an open sheet, one sentence by sheet.
+    @ObservationIgnored private var sheetWork: [UUID: String] = [:]
+    /// nil: nothing of this sheet would be lost.
+    public func keepTyped(_ sentence: String?, of sheet: UUID) { sheetWork[sheet] = sentence }
+
     /// What quitting would lose, one sentence each.
     public var unsavedWork: [String] {
         var out: [String] = []
@@ -586,6 +612,9 @@ public final class AppStore {
             out.append(row.template.name.isEmpty ? "A new template is not saved." : "The template “\(row.template.name)” is not saved.")
         }
         if itemActions.hasTypedText { out.append("A comment you typed is not sent.") }
+        if ticketChecks.typed.contains(where: { sourceItem($0) != nil }) { out.append("A question for a ticket is not sent.") }
+        if teach.hasTypedLines { out.append("A line for your agents is not added.") }
+        out += Set(sheetWork.values).sorted()
         return out
     }
 
@@ -654,7 +683,7 @@ public final class AppStore {
         async let r = try? client.listRepos()
         async let st = try? client.getSettings()
         let (sv, iv, hv, cv, rv, stv) = await (s, i, h, c, r, st)
-        if let sv { sessions = sv }
+        if let sv { sessions = sv; sv.forEach { noteProgress($0) } }
         if let iv { inbox = iv }
         if let hv { hosts = hv }
         if let cv { credentials = cv }
@@ -662,6 +691,8 @@ public final class AppStore {
         if let stv { settings = stv }
         await reloadProjects()
         await templates.reload()
+        ticketChecks.reset()
+        teach.reload()
         await reloadConnectors()
         await reloadUpdates()
         await probeRemoveSupport()
@@ -950,6 +981,8 @@ public final class AppStore {
             withdrawPullNotices(view.sessionId)
         case .searchIndexChanged(let status): searchIndexChanged(status)
         case .templatesChanged: Task { await templates.reload() }
+        case .ticketCheckChanged(let check): ticketChecks.take(check)
+        case .teachChanged(let project, let open): teach.changed(project, open: open)
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
         case .hostChanged(let h):
             if let i = hosts.firstIndex(where: { $0.name == h.name }) { hosts[i] = h } else { hosts.append(h) }
@@ -975,7 +1008,24 @@ public final class AppStore {
         inboxChecked.remove(item)
     }
 
-    private func upsert(_ s: Session) {
+    public func progress(of id: String) -> AgentProgress {
+        if let known = progressByAgent[id] { return known }
+        let new = AgentProgress(session(id)?.progress)
+        progressByAgent[id] = new
+        return new
+    }
+
+    private func noteProgress(_ s: Session) {
+        let box = progress(of: s.id)
+        if box.now != s.progress { box.now = s.progress }
+        let has = s.progress?.hasList == true
+        if has != agentsWithList.contains(s.id) {
+            if has { agentsWithList.insert(s.id) } else { agentsWithList.remove(s.id) }
+        }
+    }
+
+    func upsert(_ s: Session) {
+        noteProgress(s)
         if let i = sessions.firstIndex(where: { $0.id == s.id }) {
             // Every hook event of a working agent moves its last activity. Nothing shown depends on it, and a
             // change of `sessions` redraws the readers of every agent, so it goes to a side table.
@@ -1029,6 +1079,7 @@ public final class AppStore {
     /// Typed, on its way, or being drafted: the app does not take the selection away from it.
     private func hasUnsent(_ id: String) -> Bool {
         !itemActions.text(id).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || itemActions.sending[id] != nil || itemActions.drafting.contains(id)
+            || ticketChecks.typed.contains(id) || ticketChecks.isSending(id)
     }
 
     private func holdIfTyping(_ before: [SourceItem]) {
@@ -1113,12 +1164,12 @@ public final class AppStore {
 
     // MARK: Errors
 
-    public func showToast(_ message: String, isError: Bool) {
-        let t = Toast(message: message, isError: isError)
+    public func showToast(_ message: String, isError: Bool, copy: String? = nil) {
+        let t = Toast(message: message, isError: isError, copy: copy)
         toast = t
         toastTask?.cancel()
         toastTask = Task { [weak self] in
-            try? await Task.sleep(for: .seconds(5))
+            try? await Task.sleep(for: .seconds(copy == nil ? 5 : 20))
             if self?.toast?.id == t.id { self?.toast = nil }
         }
     }

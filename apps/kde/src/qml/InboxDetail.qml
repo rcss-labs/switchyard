@@ -189,6 +189,13 @@ ColumnLayout {
                         }
                     }
                 }
+                Item { visible: ready.visible; width: 1; height: detail.step * 3 }
+                ReadyCard {
+                    id: ready
+                    width: parent.width
+                    item: detail.item
+                    onStartAnyway: { const item = detail.item; detail.choose(); detail.send(item) }
+                }
                 Flow {
                     width: parent.width
                     topPadding: detail.step * 4

@@ -116,6 +116,7 @@ pub fn config(root: &Path) -> CoreConfig {
         agent_socket_dir: root.join("agents"),
         secret_timeout: Duration::from_millis(800),
         connector_check_timeout: Duration::from_secs(5),
+        progress_interval: Duration::from_secs(2),
         monitor_interval: Duration::from_millis(150),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,

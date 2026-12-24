@@ -129,9 +129,27 @@ public:
     QJsonObject lastCreate; // the params of the last sessions.create
     QList<QJsonObject> creates;
     QSet<QString> createFailures; // source item ids whose sessions.create is refused
+    QString createRefusal = QStringLiteral("the branch is checked out somewhere else"); // what it says then
     bool createSilent = false;    // the agent is made and no answer comes
     QString actDetailError;       // the change is made, and the item cannot be read after it
     QString draftFailure, peopleFailure;
+    // 0.1.12 (fake012.cpp). `seedCare` adds its capabilities; without it nothing of 0.1.12 is offered.
+    void installCare();
+    void seedCare();
+    QMap<QString, QJsonObject> progressLists; // session id -> SessionProgress
+    bool progressDeferred = false;
+    QMap<QString, QJsonObject> checks; // item id -> TicketCheck
+    bool readyDeferred = false;
+    QMap<QString, QJsonObject> teachViews; // project -> TeachView
+    std::optional<QPair<int, QString>> teachFailure;
+    bool teachDeferred = false;
+    QList<QJsonObject> teachCalls;         // params of teach.add
+    QList<QJsonObject> attachCalls;        // params of sessions.attach
+    std::optional<QPair<int, QString>> attachFailure;
+    bool attachDeferred = false;
+    QJsonObject attached(const QStringList &paths) const; // the answer of sessions.attach
+    /// Sets the session's progress and pushes session_changed.
+    void report(const QString &session, const sy::RunProgress &progress);
 
     // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core
     // (tests clear it for that),

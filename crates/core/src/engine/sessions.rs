@@ -22,13 +22,15 @@ struct Created {
     launched: bool,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(crate) struct LaunchOptions {
     /// Resume this conversation instead of starting a new one.
     pub resume: Option<String>,
     pub first_prompt: Option<String>,
     /// The `CODEX_HOME` an earlier version made for the session, when the conversation is there.
     pub codex_home: Option<String>,
+    /// Pictures that Codex gets with the first message.
+    pub images: Vec<String>,
 }
 
 /// Where the agent's brief lives: inside the workspace, readable by the agent.
@@ -90,6 +92,8 @@ impl Engine {
             WorkspaceRequest::Folder { path } => self.other_agents_in(&host, path).await,
             _ => Vec::new(),
         };
+        // Read before the call is answered: the app may remove what it wrote for this.
+        let picked = self.pick_for_new(&host, &req.attachments).await?;
         let id = uuid::Uuid::new_v4().to_string();
         let name = req
             .name
@@ -136,8 +140,10 @@ impl Engine {
             earlier_conversations: Vec::new(),
             created_at: self.now(),
             ended_at: None,
+            progress: None,
             usage: Default::default(),
         };
+        self.stage_attachments(&id, picked)?;
         self.save_new_session(&session)?;
         if let Some(item) = &source {
             let _ = self.store.set_source_item_session(&item.id, Some(&id));
@@ -284,17 +290,21 @@ impl Engine {
             .agent_started
             .then(|| session.conversation_id.clone())
             .flatten();
-        let idle = resume.is_some() && req.first_prompt.is_none();
-        let options = LaunchOptions {
+        let files = self.first_attachments(&session, &ws).await?;
+        let mut options = LaunchOptions {
             first_prompt: match resume {
                 Some(_) => req.first_prompt.clone(),
                 None => compose_prompt(source.as_ref(), req.first_prompt.as_deref()),
             },
             resume,
             codex_home: None,
+            images: Vec::new(),
         };
+        files.add_to(&mut options);
+        let idle = options.resume.is_some() && options.first_prompt.is_none();
         created.launched = true;
         self.launch_agent(&session, &ws, &options).await?;
+        self.drop_staged(id);
         if idle {
             self.last_events.lock().unwrap().remove(id);
         }
@@ -367,6 +377,7 @@ impl Engine {
         let mut spec = LaunchSpec::new(session.agent, &session.path, &session.id);
         spec.name = session.name.clone();
         spec.first_prompt = options.first_prompt.clone();
+        spec.images = options.images.clone();
         spec.resume = options.resume.clone();
         spec.yard = yard.clone();
         spec.executable = match session.agent {
@@ -407,6 +418,15 @@ impl Engine {
         if let Some(why) = remote_control_gap {
             self.notice(NoticeKind::AgentFailed, session, "no Remote Control", why);
         }
+        spec.step_lists = self.settings().step_lists
+            && !(session.agent == AgentKind::Codex
+                && ws
+                    .codex_names_plan_tool(
+                        &session.path,
+                        options.codex_home.clone(),
+                        spec.executable.clone(),
+                    )
+                    .await);
         let private = self.private_dir(session, ws).await?;
         if session.agent == AgentKind::Claude {
             let path = format!("{private}/claude-settings.json");
@@ -456,6 +476,7 @@ impl Engine {
         if created.launched && self.stop_agent(&session).await.is_err() {
             return; // it still works in that folder
         }
+        self.take_back_attachments(&session, &ws).await;
         if let Some((repo, path)) = &created.worktree {
             let _ = ws.remove_worktree(repo, path, true).await;
         }
@@ -801,6 +822,7 @@ impl Engine {
                 resume: None,
                 first_prompt: prompt,
                 codex_home: None,
+                images: Vec::new(),
             },
         )
         .await
@@ -864,6 +886,10 @@ impl Engine {
                 }
                 Err(e) => warnings.push(format!("export failed: {e}")),
             }
+        }
+        // What goes with a worktree or a scratch folder needs no removal of its own.
+        if session.workspace_kind == WorkspaceKind::Folder {
+            self.take_back_attachments(&session, &ws).await;
         }
         if steps.remove_worktree && has_branch {
             if let Some(repo) = &session.repo_path {
@@ -1092,11 +1118,12 @@ impl Engine {
             }
             (None, _) => None,
         };
-        let options = match conversation {
+        let mut options = match conversation {
             Some(conv) if !start_over => LaunchOptions {
                 resume: Some(conv),
                 first_prompt: prompt,
                 codex_home,
+                images: Vec::new(),
             },
             _ => {
                 if !start_over && session.agent_started {
@@ -1119,6 +1146,7 @@ impl Engine {
                         req.as_ref().and_then(|r| r.first_prompt.as_deref()),
                     ),
                     codex_home: None,
+                    images: Vec::new(),
                 }
             }
         };
@@ -1134,9 +1162,17 @@ impl Engine {
             });
         }
         let session = self.session(id).map_err(|e| Keep(e.message))?;
+        if options.resume.is_none() {
+            let files = self.first_attachments(&session, &ws).await.map_err(Keep)?;
+            files.add_to(&mut options);
+        }
+        let fresh = options.resume.is_none();
         self.launch_agent(&session, &ws, &options)
             .await
             .map_err(Keep)?;
+        if fresh {
+            self.drop_staged(id);
+        }
         // A resumed conversation with no new prompt is waiting for the owner, not working.
         let idle_after_resume = options.resume.is_some() && options.first_prompt.is_none();
         if idle_after_resume {

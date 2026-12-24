@@ -185,6 +185,7 @@ struct InfoTab: View {
     var body: some View {
         TabScroll {
             VStack(alignment: .leading, spacing: 20) {
+                StepsCard(session: session)
                 details
                 lfsNote
                 pullSection
