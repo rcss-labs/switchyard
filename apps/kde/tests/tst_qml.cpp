@@ -859,7 +859,7 @@ private slots:
         s.shot("41-update-whats-new");
         QMetaObject::invokeMethod(actionNamed(s, "whatsNewDialog"), "close");
         s.settle(400);
-        QVERIFY(!s.itemNamed("whatsNewText")->isVisible());
+        QTRY_VERIFY(!s.itemNamed("whatsNewText")->isVisible());
 
         s.daemon.update.phase = UpdatePhase::Downloading;
         s.daemon.update.progress = 42;
@@ -5610,6 +5610,45 @@ private slots:
         QCOMPARE(::textOf(s, "filesSearch"), QString());
     }
 
+    void aBranchIsOneLineWithColumnsAndItsWarningsApart()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "branchesRow"));
+        click(s, "branchesRow");
+        QTRY_VERIFY(shown(s, "branchesList"));
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+        s.settle(300);
+        QList<QQuickItem *> lines;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->objectName().startsWith("branchLine_") && item->isVisible()) lines << item;
+        QVERIFY(lines.size() >= 2);
+        const qreal one = lines.first()->height();
+        QList<int> columns;
+        for (auto *line : lines) {
+            QCOMPARE(line->height(), one);
+            QList<int> at;
+            for (auto *cell : line->childItems())
+                if (cell->objectName().startsWith("cell")) at << qRound(cell->x());
+            QVERIFY(at.size() >= 5);
+            if (columns.isEmpty()) columns = at;
+            else QCOMPARE(at, columns);
+        }
+        s.shot("branches-lines");
+    }
+
+    void theCountOfServersLeadsToLeftRunning()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "runningCount_s1"));
+        click(s, "runningCount_s1");
+        QTRY_VERIFY(shown(s, "leftRunning"));
+        QCOMPARE(s.controller.selectedAgentId(), QString());
+    }
+
     void theRowsTooltipShowsMarkupAsWords()
     {
         Harness s;
@@ -5972,7 +6011,7 @@ private slots:
         QTRY_VERIFY(shown(s, "runningCount_s1"));
         s.settle(400);
         click(s, "branchesRow");
-        QTRY_VERIFY(shown(s, "branchFacts_row:|/home/sam/code/shop|s1"));
+        QTRY_VERIFY(shown(s, "branchLine_row:|/home/sam/code/shop|s1"));
         s.settle(400);
         s.shot("branches");
         s.controller.setSection("machine");

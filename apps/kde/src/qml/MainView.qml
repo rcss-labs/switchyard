@@ -59,6 +59,7 @@ Item {
             onTeachRequested: (project) => view.openTeach(project)
             onUsageRequested: view.openUsage()
             onMachineRequested: view.openMachine()
+            onLeftRunningRequested: { view.openMachine(); machine.toTop() }
             onSearchRequested: view.openSearch()
             onAgentRequested: (id) => view.openAgentPage(id)
             onSettingsRequested: (name) => view.openSettings(name)
@@ -123,6 +124,7 @@ Item {
                 visible: view.connected && !view.agentSelected && view.section === "teach"
             }
             MachinePage {
+                id: machine
                 anchors.fill: parent
                 visible: view.connected && !view.agentSelected && view.section === "machine"
             }

@@ -19,5 +19,5 @@ Flow {
     Timer { id: wait; interval: 300; onTriggered: app.account.previewFor(line.repoPath, line.host) }
     PlainLine { visible: !line.preview.loaded; opacity: 0.7; text: "Not known yet" }
     AccountMarks { width: parent.width; account: line.preview.account || ({}); prefix: line.prefix }
-    QQC2.Button { objectName: line.askName; visible: line.preview.askable === true; text: "Ask AWS"; flat: true; onClicked: app.account.previewFor(line.repoPath, line.host, true) }
+    QQC2.Button { objectName: line.askName; visible: line.preview.askable === true; enabled: line.preview.asking !== true; text: line.preview.asking === true ? "Asking AWS\u2026" : "Ask AWS"; flat: true; onClicked: app.account.previewFor(line.repoPath, line.host, true) }
 }

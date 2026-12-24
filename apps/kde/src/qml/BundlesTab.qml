@@ -84,6 +84,7 @@ ColumnLayout {
                 PlainLine { Layout.fillWidth: true; color: Kirigami.Theme.neutralTextColor; text: delegate.row.stopped || "" }
                 Lines { title: "Left out"; texts: delegate.row.leftOut || [] }
                 Lines { title: "Errors and warnings"; texts: delegate.row.errors || [] }
+                PlainLine { Layout.fillWidth: true; text: delegate.row.noErrors || "" }
                 PlainLine { Layout.fillWidth: true; opacity: 0.7; font: Kirigami.Theme.smallFont; text: delegate.row.counted || "" }
                 Lines { title: "Folders"; texts: delegate.row.folders || [] }
                 Lines { title: "Largest files"; texts: delegate.row.largest || [] }
@@ -93,6 +94,7 @@ ColumnLayout {
                 }
                 RowLayout {
                     QQC2.Button { objectName: "bundleTell_" + delegate.copyId; visible: delegate.row.canTell === true; text: "Tell the agent"; onClicked: app.bundles.tell(delegate.copyId) }
+                    QQC2.Button { objectName: "bundleCopy_" + delegate.copyId; visible: delegate.row.canTell === true; text: "Copy path"; icon.name: "edit-copy"; onClicked: app.bundles.copyPath(delegate.copyId) }
                     QQC2.Button { objectName: "bundleCancel_" + delegate.copyId; visible: delegate.row.canCancel === true; text: "Cancel"; onClicked: app.bundles.cancel(delegate.copyId) }
                     QQC2.Button { objectName: "bundleRemove_" + delegate.copyId; visible: delegate.row.canRemove === true; text: "Remove"; icon.name: "edit-delete"; onClicked: app.bundles.remove(delegate.copyId) }
                 }

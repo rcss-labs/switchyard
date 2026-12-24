@@ -52,13 +52,23 @@ Panel {
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.smallSpacing
                 visible: !delegate.row.ended
-                QQC2.Button { objectName: "runningOpen_" + delegate.copyId; visible: !!delegate.row.url; text: "Open"; icon.name: "internet-services"; onClicked: app.openLink(delegate.row.url) }
+                Repeater {
+                    model: delegate.row.urls || []
+                    QQC2.Button {
+                        required property var modelData
+                        required property int index
+                        objectName: "runningOpen_" + delegate.copyId + (index ? "_" + modelData.port : "")
+                        text: (delegate.row.urls || []).length > 1 ? "Open :" + modelData.port : "Open"
+                        icon.name: "internet-services"
+                        onClicked: app.openLink(modelData.url)
+                    }
+                }
                 QQC2.Button { objectName: "runningCopy_" + delegate.copyId; visible: !!delegate.row.address; text: "Copy address"; icon.name: "edit-copy"; onClicked: app.running.copyAddress(delegate.copyId) }
-                QQC2.Button { objectName: "runningStop_" + delegate.copyId; enabled: !delegate.row.stopping; text: delegate.row.stopping ? "Stopping\u2026" : "Stop"; icon.name: "process-stop"; onClicked: app.running.stop(delegate.copyId) }
-                QQC2.Button { objectName: "runningForce_" + delegate.copyId; visible: delegate.row.canForce === true; enabled: !delegate.row.stopping; text: "Stop by force"; onClicked: app.running.stop(delegate.copyId, true) }
+                QQC2.Button { objectName: "runningStop_" + delegate.copyId; text: delegate.row.stopping ? "Stopping\u2026" : "Stop"; icon.name: "process-stop"; onClicked: app.running.stop(delegate.copyId) }
+                QQC2.Button { objectName: "runningForce_" + delegate.copyId; visible: delegate.row.canForce === true; text: "Stop by force"; onClicked: app.running.stop(delegate.copyId, true) }
             }
         }
     }
     PlainLine { Layout.fillWidth: true; font: Kirigami.Theme.smallFont; text: card.view.notListed || "" }
-    PlainLine { Layout.fillWidth: true; opacity: 0.7; font: Kirigami.Theme.smallFont; text: app.hostCount > 0 ? "Containers on hosts are not listed." : "" }
+    PlainLine { Layout.fillWidth: true; opacity: 0.7; font: Kirigami.Theme.smallFont; text: app.hostNames.length > 1 ? "Containers on hosts are not listed." : "" /* "local" is always first */ }
 }

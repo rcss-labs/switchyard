@@ -90,11 +90,49 @@ Kirigami.Page {
                         Layout.fillWidth: true
                         Layout.leftMargin: Kirigami.Units.largeSpacing
                         spacing: 0
-                        RowLayout {
+                        // One line a branch, in columns of fixed widths; what warns is below it.
+                        Item {
+                            id: line
+                            objectName: delegate.repo ? "" : "branchLine_" + delegate.copyId
                             Layout.fillWidth: true
-                            PlainLine { Layout.fillWidth: true; font.bold: true; text: (delegate.row.agent || "") + (delegate.row.state ? " \u00b7 " + delegate.row.state : "") }
+                            implicitHeight: Math.round(Kirigami.Units.gridUnit * 1.8)
+                            readonly property real buttons: Kirigami.Units.gridUnit * 7
+                            readonly property real free: Math.max(0, width - buttons)
+                            component Cell: QQC2.Label {
+                                property real from: 0
+                                property real share: 0
+                                x: Math.round(line.free * from)
+                                width: Math.round(line.free * share) - Kirigami.Units.smallSpacing
+                                height: parent.height
+                                verticalAlignment: Text.AlignVCenter
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                maximumLineCount: 1
+                                HoverHandler { id: over }
+                                QQC2.ToolTip.text: app.plainText(text)
+                                QQC2.ToolTip.visible: over.hovered && truncated
+                            }
+                            Cell { objectName: "cellAgent"; share: 0.2; font.bold: true; text: (delegate.row.agent || "") + (delegate.row.state ? " \u00b7 " + delegate.row.state : "") }
+                            Cell { objectName: "cellBranch"; from: 0.2; share: 0.19; font.family: "monospace"; text: delegate.row.branch || "" }
+                            Cell { objectName: "cellBase"; from: 0.39; share: 0.15; text: delegate.row.base || "" }
+                            Cell { objectName: "cellRemote"; from: 0.54; share: 0.13; text: delegate.row.remote || "" }
+                            Cell { objectName: "cellChanges"; from: 0.67; share: 0.15; text: delegate.row.changes || "" }
+                            Cell { objectName: "cellCommit"; from: 0.82; share: 0.18; opacity: 0.7; text: delegate.row.commit || "" }
                             QQC2.ToolButton {
+                                objectName: "branchPull_" + delegate.copyId
+                                x: line.free
+                                anchors.verticalCenter: parent.verticalCenter
+                                width: Math.min(implicitWidth, line.buttons - copy.width)
+                                height: parent.height
+                                visible: !!delegate.row.pull
+                                text: delegate.row.pull || ""
+                                onClicked: app.openAgent(delegate.row.sessionId, "pull")
+                            }
+                            QQC2.ToolButton {
+                                id: copy
                                 objectName: "copyBranch_" + delegate.copyId
+                                anchors.right: parent.right
+                                height: parent.height
                                 visible: !!delegate.row.branchName
                                 icon.name: "edit-copy"
                                 text: "Copy branch name"
@@ -104,27 +142,14 @@ Kirigami.Page {
                                 QQC2.ToolTip.text: text
                                 QQC2.ToolTip.visible: hovered
                             }
-                            QQC2.ToolButton {
-                                objectName: "branchPull_" + delegate.copyId
-                                visible: !!delegate.row.pull
-                                icon.name: "vcs-merge-request"
-                                text: delegate.row.pull || ""
-                                onClicked: app.openAgent(delegate.row.sessionId, "pull")
-                            }
                         }
-                        PlainLine { Layout.fillWidth: true; font.family: "monospace"; text: delegate.row.branch || "" }
                         PlainLine {
-                            objectName: "branchFacts_" + delegate.copyId
+                            objectName: "branchWarnings_" + delegate.copyId
                             Layout.fillWidth: true
-                            text: [delegate.row.base ? "against the base: " + delegate.row.base : "", delegate.row.remote ? "remote: " + delegate.row.remote : "",
-                                   delegate.row.changes || ""].filter(t => t !== "").join(" \u00b7 ")
+                            color: Kirigami.Theme.neutralTextColor
+                            font: Kirigami.Theme.smallFont
+                            text: delegate.repo ? "" : [delegate.row.inProgress || ""].concat(delegate.row.notes || []).filter(t => t !== "").join(" \u00b7 ")
                         }
-                        PlainLine { Layout.fillWidth: true; color: Kirigami.Theme.neutralTextColor; text: delegate.row.inProgress || "" }
-                        Repeater {
-                            model: delegate.row.notes || []
-                            PlainLine { required property string modelData; Layout.fillWidth: true; color: Kirigami.Theme.neutralTextColor; text: modelData }
-                        }
-                        PlainLine { Layout.fillWidth: true; opacity: 0.7; font: Kirigami.Theme.smallFont; text: delegate.row.commit || "" }
                     }
                 }
             }

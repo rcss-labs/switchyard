@@ -1,5 +1,6 @@
 // The instruments on agents (spec 0.1.15): read only while looked at, "not known" where Core left a figure out,
 // names of variables only, Stop on one row, and a bundle told to its agent without Return.
+#include <QClipboard>
 #include <QJsonDocument>
 #include <QMimeData>
 
@@ -94,9 +95,9 @@ private slots:
         QTRY_COMPARE(ids(c).size(), 3);
         const QString node = "local:4021:1735030000", python = "build-box:881:1735020000";
         QVERIFY(all(c->item(node)).contains("2 processes below it will go on"));
-        QCOMPARE(text(c->item(node), "url"), QString("http://localhost:5173"));
+        QCOMPARE(text(c->item(node).value("urls").toList().value(0).toMap(), "url"), QString("http://127.0.0.1:5173"));
         // A host's server cannot be opened from here; it listens on every address.
-        QCOMPARE(text(c->item(python), "url"), QString());
+        QVERIFY(c->item(python).value("urls").toList().isEmpty()); // a host's port is not reached from here
         QVERIFY(all(c->item(python)).contains("reachable from the network"));
         QVERIFY(all(c->item(python)).contains("memory not known"));
         QVERIFY(c->item(python).value("canForce").toBool());
@@ -373,6 +374,85 @@ private slots:
         c->setHeld(false);
         QCOMPARE(ids(c).first(), QString("fresh"));
         QVERIFY(!ids(c).contains(before.first()));
+    }
+
+    void aBundleCardSaysWhatWasNotFoundOrNotCounted()
+    {
+        CoreEnv env([](FakeDaemon &d) {
+            d.seedInsight();
+            d.bundles = {QJsonObject{{"id", "none"}, {"name", "none"}, {"path", "p/none"}, {"state", "ready"}, {"files", 3}, {"bytes", 3},
+                                     {"notes", QJsonArray{"No times were recognised in the files."}}},
+                         QJsonObject{{"id", "uncounted"}, {"name", "u"}, {"path", "p/u"}, {"state", "ready"}, {"files", 3}, {"bytes", 3},
+                                     {"counted", QJsonObject{{"done", 0}, {"total", 3}}}}};
+        });
+        QVERIFY(env.connected());
+        BundlesController *c = env.controller.bundles();
+        c->showFor("s3", true);
+        QTRY_COMPARE(ids(c).size(), 2);
+        QCOMPARE(text(c->item("none"), "span"), QString("Times in the logs were not recognised."));
+        QCOMPARE(text(c->item("none"), "noErrors"), QString("No error lines."));
+        QVERIFY(c->item("none").value("notes").toStringList().isEmpty()); // not said twice
+        QCOMPARE(text(c->item("uncounted"), "noErrors"), QString("Error lines were not counted."));
+        c->copyPath("none");
+        QCOMPARE(QGuiApplication::clipboard()->text(), QString("p/none"));
+    }
+
+    void aFetchRunsOnceAndSaysWhyItFailedUntilPressedAgain()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        BranchesController *c = env.controller.branches();
+        c->setShown(true);
+        QTRY_VERIFY(!ids(c).isEmpty());
+        const QString repo = ids(c).first();
+        int asked = 0;
+        env.server.setHandler("branches.fetch", [&](const QJsonObject &) { ++asked; return FakeReply::defer(); });
+        c->fetch(repo);
+        c->fetch(repo);
+        QVERIFY(c->item(repo).value("fetching").toBool());
+        QTRY_COMPARE(asked, 1);
+        env.server.release("branches.fetch", FakeReply::error(-32005, "the host is not connected"));
+        QTRY_COMPARE(text(c->item(repo), "error"), QString("the host is not connected"));
+        c->reload();
+        QTest::qWait(200);
+        QCOMPARE(text(c->item(repo), "error"), QString("the host is not connected"));
+        c->fetch(repo);
+        QCOMPARE(text(c->item(repo), "error"), QString());
+    }
+
+    void theMinuteTickReadsAnewAndAskingAwsIsSaid()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        AccountController *c = env.controller.account();
+        c->showFor("s1", true);
+        QTRY_COMPARE(env.daemon.accountAsks.size(), 1);
+        QTRY_VERIFY(c->view().value("loaded").toBool());
+        c->tick();
+        QTRY_COMPARE(env.daemon.accountAsks.size(), 2);
+        QVERIFY(env.daemon.accountAsks.last().value("refresh").toBool());
+        c->lookAgain();
+        QVERIFY(c->view().value("askingAws").toBool());
+        c->tick(); // it would throw the answer of AWS away
+        QTRY_VERIFY(!c->view().value("askingAws").toBool());
+        QCOMPARE(env.daemon.accountAsks.size(), 3);
+    }
+
+    void eachPortOpensAtItsOwnAddress()
+    {
+        CoreEnv env([](FakeDaemon &d) {
+            d.seedInsight();
+            auto port = [](int n, const char *a) { return QJsonObject{{"port", n}, {"address", a}}; };
+            d.running = QJsonObject{{"rows", QJsonArray{QJsonObject{{"id", "p"}, {"kind", "process"}, {"name", "node"}, {"by", "mark"},
+                {"ports", QJsonArray{port(5173, "127.0.0.1"), port(8000, "0.0.0.0"), port(9000, "::1"), port(3000, "192.168.1.5")}}}}}};
+        });
+        QVERIFY(env.connected());
+        RunningController *c = env.controller.running();
+        c->setShown(true);
+        QTRY_COMPARE(ids(c).size(), 1);
+        QStringList urls;
+        for (const QVariant &u : c->item("p").value("urls").toList()) urls << u.toMap().value("url").toString();
+        QCOMPARE(urls, (QStringList{"http://127.0.0.1:5173", "http://localhost:8000", "http://[::1]:9000", "http://192.168.1.5:3000"}));
     }
 
     void anArchiveDroppedOnAnAgentIsUnpackedAndNotAttached()

@@ -90,6 +90,8 @@ private:
     bool m_shown = false, m_loaded = false;
     int m_asked = 0, m_taken = 0;
     QString m_sort, m_error;
+    QSet<QString> m_fetching;                 // repo rows whose `branches.fetch` is out
+    QHash<QString, QString> m_fetchProblems; // until Fetch is pressed again
     QJsonObject m_data;
 };
 
@@ -178,6 +180,8 @@ public:
     QVariantMap view() const;
     Q_INVOKABLE void showFor(const QString &agent, bool shown);
     Q_INVOKABLE void lookAgain() { ask(true, true); }
+    /// Every minute while the account is on show.
+    void tick();
     /// What a new agent would work as: {loaded, account, askable}. An empty computer or repository is fine.
     Q_INVOKABLE QVariantMap previewOf(const QString &repo, const QString &host) const;
     Q_INVOKABLE void previewFor(const QString &repo, const QString &host, bool askAws = false);
@@ -189,7 +193,8 @@ private:
     void ask(bool refresh, bool askAws);
 
     QTimer m_timer;
-    bool m_shown = false;
+    bool m_shown = false, m_askingAws = false;
+    QSet<QString> m_previewAskingAws;
     int m_asked = 0;
     QString m_agent, m_error;
     QJsonObject m_data;
@@ -214,6 +219,7 @@ public:
     Q_INVOKABLE void remove(const QString &id) { change("bundles.remove", id); }
     /// Types what Core says of the bundle into the agent's terminal, without Return.
     Q_INVOKABLE void tell(const QString &id);
+    Q_INVOKABLE void copyPath(const QString &id) const;
     void reload() override;
     void bundleChanged(const QJsonObject &data);
 

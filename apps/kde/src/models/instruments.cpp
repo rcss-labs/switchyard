@@ -6,6 +6,8 @@
 #include <QRegularExpression>
 #include <algorithm>
 
+#include "client/markdown.h"              // isSafeLink
+
 #include "models/listmodels.h"          // stateLabel
 #include "models/question.h"            // pasteInput
 #include "models/questionscontroller.h" // AnswerTerminals
@@ -132,7 +134,8 @@ void BranchesController::rebuild()
                            {"repo", str(repo, "repo")}, {"base", plain(repo, "base")},
                            {"fetched", !hasBase ? QString() : repo.contains("fetched_at") ? "Remote as of the last fetch, " + ago(time(repo, "fetched_at")) + "."
                                                                                           : QStringLiteral("When the last fetch was is not known.")},
-                           {"fetching", repo.value("fetching").toBool()}, {"error", plain(repo, "error")}, {"canFetch", hasBase}};
+                           {"fetching", repo.value("fetching").toBool() || m_fetching.contains("repo:" + key)},
+                           {"error", m_fetchProblems.value("repo:" + key, plain(repo, "error"))}, {"canFetch", hasBase}};
         QList<std::pair<QJsonObject, QVariantMap>> rows;
         for (const auto &entry : repo.value("rows").toArray()) {
             const QJsonObject row = entry.toObject();
@@ -190,14 +193,19 @@ void BranchesController::rebuild()
 void BranchesController::fetch(const QString &id)
 {
     const QVariantMap repo = item(id);
-    if (repo.value("kind") != "repo") return;
+    if (repo.value("kind") != "repo" || repo.value("fetching").toBool()) return;
+    m_fetchProblems.remove(id);
+    m_fetching.insert(id);
+    rebuild();
     QJsonObject params{{"repo", repo.value("repo").toString()}};
     const QString host = id.mid(5).section(QLatin1Char('|'), 0, 0);
     if (!host.isEmpty()) params.insert("host", host);
     const int number = ++m_asked;
-    m_rpc(QStringLiteral("branches.fetch"), params, [this, number](const RpcResult &r) {
-        if (!r.ok) m_error = r.errorMessage, rebuild();
+    m_rpc(QStringLiteral("branches.fetch"), params, [this, id, number](const RpcResult &r) {
+        m_fetching.remove(id);
+        if (!r.ok) m_fetchProblems.insert(id, shownText(r.errorMessage)), rebuild();
         else if (number >= m_taken) m_taken = number, take(r.result.toObject());
+        else rebuild();
     });
 }
 
@@ -304,6 +312,16 @@ void RunningController::rebuild()
             else if (address == "0.0.0.0" || address == "::") where << QStringLiteral("all addresses, port %1: reachable from the network").arg(number);
             else where << QStringLiteral("%1:%2: reachable from the network").arg(address).arg(number);
         }
+        QVariantList urls;
+        if (host.isEmpty())
+            for (const auto &v : row.value("ports").toArray()) {
+                const int number = v.toObject().value("port").toInt();
+                QString at = str(v.toObject(), "address");
+                if (at.isEmpty() || at == "0.0.0.0" || at == "::" || at == "*") at = QStringLiteral("localhost");
+                else if (at.contains(':')) at = '[' + at + ']';
+                const QString url = QStringLiteral("http://%1:%2").arg(at).arg(number);
+                if (number && sy::isSafeLink(url)) urls << QVariantMap{{"port", number}, {"url", url}};
+            }
         const QString agent = plain(row, "session_name");
         const bool byFolder = str(row, "by") == "folder";
         QString owner;
@@ -323,7 +341,7 @@ void RunningController::rebuild()
             {"image", plain(row.value("container").toObject(), "image")}, {"container", str(row, "kind") == "container"},
             {"owner", owner}, {"byFolder", byFolder}, {"sessionId", str(row, "session_id")},
             {"below", below == 0 ? QString() : below == 1 ? QStringLiteral("1 process below it will go on") : QStringLiteral("%1 processes below it will go on").arg(below)},
-            {"url", host.isEmpty() && port ? QStringLiteral("http://localhost:%1").arg(port) : QString()},
+            {"urls", urls},
             {"address", !port ? QString() : (host.isEmpty() ? QStringLiteral("localhost") : host) + QLatin1Char(':') + QString::number(port)},
             {"canForce", row.value("can_force").toBool() && !m_ended.contains(id) && !gone.contains(id)}, {"stopping", m_stopping.contains(id)},
             {"ended", m_ended.contains(id) || gone.contains(id)},
@@ -618,7 +636,7 @@ AccountController::AccountController(RpcFunction rpc, AgentLookup session, QObje
     : Instrument(std::move(rpc), std::move(session), parent)
 {
     m_timer.setInterval(60000); // a context switched in a terminal is seen
-    connect(&m_timer, &QTimer::timeout, this, &AccountController::reload);
+    connect(&m_timer, &QTimer::timeout, this, &AccountController::tick);
 }
 
 void AccountController::showFor(const QString &agent, bool shown)
@@ -628,12 +646,18 @@ void AccountController::showFor(const QString &agent, bool shown)
         m_agent = agent;
         m_data = {};
         m_error.clear();
+        m_askingAws = false;
         ++m_asked;
         bump();
     }
     m_shown = shown;
     shown ? m_timer.start() : m_timer.stop();
     reload();
+}
+
+void AccountController::tick()
+{
+    if (!m_askingAws) ask(true, false); // a newer question would throw the answer of AWS away
 }
 
 void AccountController::ask(bool refresh, bool askAws)
@@ -643,8 +667,11 @@ void AccountController::ask(bool refresh, bool askAws)
     if (refresh) params.insert("refresh", true);
     if (askAws) params.insert("ask_aws", true);
     const int number = ++m_asked;
+    m_askingAws = askAws;
+    if (askAws) bump();
     m_rpc(QStringLiteral("sessions.account"), params, [this, number](const RpcResult &r) {
         if (number != m_asked) return;
+        m_askingAws = false;
         if (r.ok) m_data = r.result.toObject(), m_error.clear();
         else m_error = shownText(r.errorMessage);
         bump();
@@ -664,8 +691,11 @@ void AccountController::previewFor(const QString &repo, const QString &host, boo
     if (!host.isEmpty() && host != "local") params.insert("host", host);
     if (askAws) params.insert("ask_aws", true);
     const int number = ++m_previewAsked[key];
+    if (askAws) m_previewAskingAws.insert(key), bump();
+    else m_previewAskingAws.remove(key);
     m_rpc(QStringLiteral("accounts.preview"), params, [this, key, number](const RpcResult &r) {
         if (number != m_previewAsked.value(key)) return;
+        m_previewAskingAws.remove(key);
         if (r.ok) m_previews.insert(key, r.result.toObject());
         else m_previews.remove(key);
         bump();
@@ -675,14 +705,15 @@ void AccountController::previewFor(const QString &repo, const QString &host, boo
 QVariantMap AccountController::view() const
 {
     return {{"loaded", !m_data.isEmpty()}, {"error", m_error}, {"lines", accountLines(m_data)},
-            {"account", m_data.toVariantMap()}, {"notes", names(m_data.value("notes"))}};
+            {"account", m_data.toVariantMap()}, {"notes", names(m_data.value("notes"))}, {"askingAws", m_askingAws}};
 }
 
 QVariantMap AccountController::previewOf(const QString &repo, const QString &host) const
 {
     const QJsonObject preview = m_previews.value(previewKey(repo, host));
     return {{"loaded", !preview.isEmpty()}, {"account", preview.toVariantMap()},
-            {"askable", preview.value("aws").toObject().value("state").toString() == "not_asked"}};
+            {"askable", preview.value("aws").toObject().value("state").toString() == "not_asked"},
+            {"asking", m_previewAskingAws.contains(previewKey(repo, host))}};
 }
 
 QVariantList AccountController::marks(const QVariantMap &account, const QVariantList &marks) const
@@ -753,16 +784,22 @@ QVariantMap bundleRow(const QJsonObject &b)
         leftOut << number(l.value("count").toInt()) + " left out, " + leftOutReason(str(l, "reason")) + (which.isEmpty() ? QString() : ": " + which.join(", "));
     }
     const QJsonObject counted = b.value("counted").toObject();
+    QStringList notes = names(b.value("notes"));
+    if (!b.contains("from")) notes.removeAll(QStringLiteral("No times were recognised in the files.")); // the span line says it
     return {{"id", str(b, "id")}, {"name", plain(b, "name")}, {"path", plain(b, "path")}, {"state", state},
             {"stateText", states.value(state, shownText(state))}, {"reason", plain(b, "reason")}, {"progress", progress},
             {"fraction", has(b, "done") && b.value("total").toInt() > 0 ? b.value("done").toDouble() / b.value("total").toDouble() : -1.0},
             {"summary", working(b) ? QString() : files(b.value("files").toInt()) + " \u00b7 " + size(b.value("bytes"))},
             {"span", b.contains("from") && b.contains("to") ? "Logs from " + when(time(b, "from")) + " to " + when(time(b, "to"))
-                     : state == "ready" ? "The time span of the logs is " + kNotKnown : QString()},
+                     : state == "ready" ? QStringLiteral("Times in the logs were not recognised.") : QString()},
+            // Core sends `counted` only when not every file was: nothing found and not looked are two things.
+            {"noErrors", state != "ready" || !errors.isEmpty() ? QString()
+                         : counted.isEmpty() || counted.value("done") == counted.value("total") ? QStringLiteral("No error lines.")
+                         : counted.value("done").toInt() == 0 ? QStringLiteral("Error lines were not counted.") : QString()},
             {"folders", folders}, {"errors", errors}, {"largest", largest}, {"leftOut", leftOut}, {"stopped", plain(b, "stopped")},
             {"counted", counted.isEmpty() || counted.value("done") == counted.value("total") ? QString()
                         : "Errors counted in " + number(counted.value("done").toInt()) + " of " + number(counted.value("total").toInt()) + " files"},
-            {"notes", names(b.value("notes"))}, {"canCancel", working(b)}, {"canRemove", !working(b)}, {"canTell", finished(b)}};
+            {"notes", notes}, {"canCancel", working(b)}, {"canRemove", !working(b)}, {"canTell", finished(b)}};
 }
 }
 
@@ -915,6 +952,8 @@ void BundlesController::change(const char *method, const QString &id)
         rebuild();
     });
 }
+
+void BundlesController::copyPath(const QString &id) const { toClipboard(item(id).value("path").toString()); }
 
 void BundlesController::tell(const QString &id) { tellAgent(m_agent, id); }
 

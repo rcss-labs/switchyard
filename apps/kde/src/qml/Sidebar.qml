@@ -16,6 +16,7 @@ Rectangle {
     signal skillsRequested()
     signal usageRequested()
     signal machineRequested()
+    signal leftRunningRequested()
     signal searchRequested()
     signal teachRequested(string project)
     signal agentRequested(string id)
@@ -374,6 +375,8 @@ Rectangle {
                             text: row.running === 1 ? "1 server" : row.running + " servers"
                             font: Kirigami.Theme.smallFont
                             opacity: 0.7
+                            // Its own click: it leads to Left running, not to the agent.
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: sidebar.leftRunningRequested() }
                         }
                         AccountMarks { Layout.fillWidth: true; account: row.account; namedOnly: true; prefix: "rowMark_" + row.agentId + "_" }
                         // One that waits shows its question in the line above instead.

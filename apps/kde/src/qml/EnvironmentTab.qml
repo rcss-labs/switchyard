@@ -41,7 +41,13 @@ QQC2.ScrollView {
                 visible: app.account.supported
                 Layout.fillWidth: true
                 title: "Account"
-                trailing: QQC2.Button { objectName: "accountAgain"; text: "Look again"; icon.name: "view-refresh"; onClicked: app.account.lookAgain() }
+                trailing: QQC2.Button {
+                    objectName: "accountAgain"
+                    enabled: tab.account.askingAws !== true
+                    text: tab.account.askingAws === true ? "Asking AWS\u2026" : "Look again"
+                    icon.name: "view-refresh"
+                    onClicked: app.account.lookAgain()
+                }
                 AccountMarks { Layout.fillWidth: true; account: tab.account.account || ({}); prefix: "cardMark_" }
                 Repeater {
                     model: tab.account.lines || []

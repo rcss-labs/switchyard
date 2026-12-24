@@ -39,6 +39,9 @@ Kirigami.Page {
     Component.onCompleted: machine.active = shown
     Component.onDestruction: machine.active = false
 
+    /// Left running is the first card.
+    function toTop() { scroll.contentItem.contentY = 0 }
+
     header: QQC2.ToolBar {
         position: QQC2.ToolBar.Header
         contentItem: RowLayout {
