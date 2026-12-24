@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use switchyard_proto::{
-    Copies, CopiesState, CopyKind, FreeJob, FreeResult, MergedState, PullState, Reason, ReasonKind,
-    RemovedCopy, TerminalStatus, WorkCopy,
+    Copies, CopiesState, CopyKind, FreeJob, FreeResult, FreeState, MergedState, PullState, Reason,
+    ReasonKind, RemovedCopy, TerminalStatus, WorkCopy,
 };
 use switchyard_proto::{WorkspaceKind, LOCAL_HOST};
 use switchyard_workspace::copies::{reason_words, CopyAgent, CopyAsk};
@@ -526,6 +526,7 @@ impl Engine {
                 .collect(),
             job: self.copies.job.lock().unwrap().clone(),
             not_listed,
+            build_names: None,
             copies: Some(copies),
         }
     }
@@ -662,6 +663,10 @@ impl Engine {
                 job.freed_bytes += outcome.as_ref().copied().unwrap_or(0);
                 job.results.push(FreeResult {
                     id,
+                    state: match outcome.is_ok() {
+                        true => FreeState::Removed,
+                        false => FreeState::Kept,
+                    },
                     removed: outcome.is_ok(),
                     reason: outcome.err(),
                 });
@@ -722,6 +727,7 @@ impl Engine {
                 bytes,
                 removed_at: self.now(),
                 session_id: now.copy.session_id.clone(),
+                not_known: false,
             },
             ask: now.ask.clone(),
             pending: true,

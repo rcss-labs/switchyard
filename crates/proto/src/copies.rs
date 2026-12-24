@@ -3,6 +3,7 @@
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -104,11 +105,26 @@ pub struct RemovedCopy {
     pub removed_at: DateTime<Utc>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    /// The removal was asked for and it is not known yet what became of it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_known: bool,
+}
+
+/// What became of a copy that was to be freed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FreeState {
+    Removed,
+    Kept,
+    /// The computer did not answer; Core asks again until it knows.
+    NotKnown,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FreeResult {
     pub id: String,
+    pub state: FreeState,
+    /// `state` is `removed`.
     pub removed: bool,
     /// Why it was kept, or what went wrong.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -126,6 +142,9 @@ pub struct FreeJob {
     pub freed_bytes: u64,
     pub results: Vec<FreeResult>,
     pub stopping: bool,
+    /// When the job ended; left out while it runs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<DateTime<Utc>>,
 }
 
 /// Result of `copies.*`, and the data of `copies_changed`.
@@ -147,6 +166,10 @@ pub struct Copies {
     /// Hosts whose copies could not be listed, each with why.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_listed: Vec<String>,
+    /// What the owner added as build output, by project (`copies.build_names`). There
+    /// whenever `copies` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build_names: Option<BTreeMap<String, Vec<String>>>,
 }
 
 /// `copies.list`.
