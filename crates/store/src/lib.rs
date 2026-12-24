@@ -10,7 +10,9 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 use rusqlite::types::Value as SqlValue;
-use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
+use rusqlite::{
+    params, Connection, OpenFlags, OptionalExtension, Transaction, TransactionBehavior,
+};
 use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -50,6 +52,9 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 
 pub struct Store {
     conn: Mutex<Connection>,
+    /// A second, read-only connection for long reads: in WAL they do not hold up writers.
+    /// None for a store in memory.
+    reader: Option<Mutex<Connection>>,
 }
 
 /// Serde name of a unit-variant enum, for text columns.
@@ -193,7 +198,11 @@ impl Store {
         // SQLite creates -wal/-shm with the main file's mode; make sure they exist now and are private.
         conn.execute_batch("CREATE TABLE IF NOT EXISTS _touch (x); DROP TABLE _touch;")?;
         restrict_side_files(path)?;
-        Self::init(conn)
+        let mut store = Self::init(conn)?;
+        let reader = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        reader.busy_timeout(std::time::Duration::from_secs(5))?;
+        store.reader = Some(Mutex::new(reader));
+        Ok(store)
     }
 
     pub fn open_in_memory() -> Result<Self> {
@@ -206,6 +215,7 @@ impl Store {
         schema::migrate(&mut conn)?;
         let store = Self {
             conn: Mutex::new(conn),
+            reader: None,
         };
         store.adopt_existing_sessions(Utc::now())?;
         Ok(store)
@@ -214,6 +224,12 @@ impl Store {
     fn conn(&self) -> MutexGuard<'_, Connection> {
         // A panic while holding the lock leaves at worst a rolled-back transaction.
         self.conn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// For a long read: the writers' lock stays free where there is a reader.
+    fn reading(&self) -> MutexGuard<'_, Connection> {
+        let conn = self.reader.as_ref().unwrap_or(&self.conn);
+        conn.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Current schema version (`PRAGMA user_version`).

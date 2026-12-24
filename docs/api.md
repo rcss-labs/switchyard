@@ -642,7 +642,8 @@ Lane     {session_id, name?, agent?, project?, host?, removed?, pieces: [{from, 
 - `kind` of a piece: `worked`, `waited`, `review` (done or waiting with an open pull request), `limit`, `failed`, `ended`, `mixed`. `reason` is a `WaitingReason` (`question`, `terminal`, `interrupted`); `step` is the step of the plan in progress, when known. `kind` of a mark: `subagent`, `question`, `pull_opened`, `checks_failed`, `merged`, `tag`, `circles`, `step`.
 - `states_since` is when Core began to record; absent before anything is recorded. `details_since` is when marks began; absent without them. A time in `gaps` was not recorded (Core did not run).
 - `at_once[i]` holds from its `at` to the next one's.
-- `resolution_seconds` is what one pixel stands for; shorter pieces are joined into `mixed`, so an answer has at most 2000 pieces and 500 marks a lane, and at most 200 lanes (`more_lanes` says how many are left out; the busiest are kept). `worked_seconds` and `waited_seconds` are counted before joining.
+- `resolution_seconds` is what one pixel stands for; shorter pieces are joined into `mixed`, so an answer has at most 2000 pieces and 500 marks a lane, and at most 200 lanes (`more_lanes` says how many are left out; the busiest are kept). `worked_seconds` and `waited_seconds` are counted before joining. Without it, it is 1/2000 of the span; a client sends its own, or a month of 200 busy agents can be tens of megabytes.
+- A mark has no `end` when Core did not see it: it did not run, or nothing says that it still goes on. The sums are those of `usage.history`; a removed agent counts up to its last record.
 - Texts are plain, at most 120 characters. `name` of a removed agent may be absent: "Not available".
 - -32602 for a span over 31 days, or `from` after `to`.
 

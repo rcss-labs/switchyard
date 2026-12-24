@@ -59,9 +59,9 @@ impl Store {
         to: DateTime<Utc>,
         now: DateTime<Utc>,
     ) -> Result<Recorded> {
-        // Read under the lock, worked out after it: writers wait for it.
+        // One snapshot, on the reader: nothing that records waits for this.
         let (rows, last, known, gaps, since) = {
-            let mut conn = self.conn();
+            let mut conn = self.reading();
             let tx = conn.transaction()?;
             let read = |sql: &str, at: &str| -> Result<Vec<Row>> {
                 let mut stmt = tx.prepare(sql)?;
