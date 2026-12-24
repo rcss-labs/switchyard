@@ -466,6 +466,8 @@ fn a_low_window_still_shows_four_agents() {
     let window = alone(&page, &sidebar.root, 270);
     window.set_default_size(270, 600);
     let root: gtk::Widget = sidebar.root.clone().upcast();
+    // Rows are as high as the app draws them.
+    crate::theme::install();
     pump_until("four agents", || {
         sidebar.refresh(&page.controller.snapshot());
         let rows = all(&root, &|w| w.widget_name().starts_with("agent:"));

@@ -36,8 +36,9 @@ pub enum Selection {
 
 /// The least of the screens below the list that stays on show.
 const FOOTER_LEAST: i32 = 76;
-/// The height of the list in which four agents show, under the rows above them.
-const LIST_WANTED: i32 = 400;
+/// The height of the list in which four agents show with their headings, under the rows above them
+/// (Questions, Inbox, Search and one more).
+const LIST_WANTED: i32 = 460;
 
 pub struct Sidebar {
     pub root: gtk::Box,
