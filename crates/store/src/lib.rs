@@ -22,6 +22,8 @@ mod history;
 mod schema;
 mod timeline;
 
+pub use timeline::{Recorded, RecordedLane, StateSpan};
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error("database error: {0}")]
@@ -475,6 +477,7 @@ impl Store {
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(session) = get_doc::<Session>(&tx, "sessions", "id", id)? {
             history::remember_session(&tx, &session)?;
+            history::record_removal(&tx, &session, Utc::now())?;
         }
         delete_doc(&tx, "sessions", "id", id)?;
         tx.commit()?;

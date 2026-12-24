@@ -4,13 +4,13 @@
 use super::*;
 use std::collections::{BTreeMap, HashMap};
 
-fn parse_time(text: &str) -> Option<DateTime<Utc>> {
+pub(crate) fn parse_time(text: &str) -> Option<DateTime<Utc>> {
     DateTime::parse_from_rfc3339(text)
         .ok()
         .map(|t| t.with_timezone(&Utc))
 }
 
-fn parse_wire<T: DeserializeOwned>(text: &str) -> Option<T> {
+pub(crate) fn parse_wire<T: DeserializeOwned>(text: &str) -> Option<T> {
     serde_json::from_value(serde_json::Value::String(text.to_string())).ok()
 }
 
@@ -45,6 +45,21 @@ pub(crate) fn record_state(
         tx.execute(
             "INSERT INTO session_states (session_id, at, state) VALUES (?1, ?2, ?3)",
             params![session.id, timestamp(at), state],
+        )?;
+    }
+    Ok(())
+}
+
+/// An agent that is removed while at work stops there: it neither works nor waits any more.
+pub(crate) fn record_removal(
+    tx: &Transaction<'_>,
+    session: &Session,
+    at: DateTime<Utc>,
+) -> Result<()> {
+    if is_open(session.state) {
+        tx.execute(
+            "INSERT INTO session_states (session_id, at, state) VALUES (?1, ?2, ?3)",
+            params![session.id, timestamp(at), enum_text(&SessionState::Done)],
         )?;
     }
     Ok(())
@@ -122,37 +137,94 @@ fn adopt_orphan_usage(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-/// Worked and waited milliseconds inside `[from, to]`, leaving out `gaps`.
-/// `changes` are the session's state changes, oldest first; the last one lasts until `now`.
-fn times_ms(
-    changes: &[(DateTime<Utc>, SessionState)],
-    gaps: &[(DateTime<Utc>, DateTime<Utc>)],
-    from: DateTime<Utc>,
-    to: DateTime<Utc>,
-    now: DateTime<Utc>,
-) -> (i64, i64) {
-    let (mut worked, mut waited) = (0, 0);
-    for (i, (start, state)) in changes.iter().enumerate() {
-        let end = changes.get(i + 1).map_or(now, |next| next.0);
-        let (start, end) = ((*start).max(from), end.min(to));
-        if end <= start {
-            continue;
-        }
-        let silent: i64 = gaps
-            .iter()
-            .map(|(g_start, g_end)| {
-                let (a, b) = ((*g_start).max(start), (*g_end).min(end));
-                (b - a).num_milliseconds().max(0)
-            })
-            .sum();
-        let counted = (end - start).num_milliseconds() - silent;
-        match state {
-            SessionState::Preparing | SessionState::Running => worked += counted,
-            SessionState::WaitingOnMe => waited += counted,
-            _ => {}
+type Gap = (DateTime<Utc>, DateTime<Utc>);
+
+/// The times Core did not run, oldest first, none overlapping another.
+pub(crate) fn read_gaps(conn: &Connection) -> Result<Vec<Gap>> {
+    let mut stmt = conn.prepare("SELECT start, end FROM recording_gaps")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    let mut list = Vec::new();
+    for row in rows {
+        let (a, b) = row?;
+        if let (Some(a), Some(b)) = (parse_time(&a), parse_time(&b)) {
+            list.push((a, b));
         }
     }
-    (worked, waited)
+    Ok(merged(list))
+}
+
+fn merged(mut gaps: Vec<Gap>) -> Vec<Gap> {
+    gaps.sort();
+    let mut merged: Vec<Gap> = Vec::new();
+    for (a, b) in gaps {
+        match merged.last_mut() {
+            Some(last) if a <= last.1 => last.1 = last.1.max(b),
+            _ => merged.push((a, b)),
+        }
+    }
+    merged
+}
+
+/// What one session did inside `[from, to]`, leaving out the gaps: what both the usage history
+/// and the timeline count.
+pub(crate) struct Spans {
+    pub spans: Vec<(DateTime<Utc>, DateTime<Utc>, SessionState)>,
+    pub left_out: u32,
+}
+
+impl Spans {
+    /// `changes` are the session's state changes in the order they were recorded; the last one
+    /// lasts until `end`. `gaps` are merged.
+    pub fn new(
+        changes: &[(DateTime<Utc>, SessionState)],
+        gaps: &[Gap],
+        from: DateTime<Utc>,
+        to: DateTime<Utc>,
+        end: DateTime<Utc>,
+    ) -> Self {
+        let mut spans = Vec::new();
+        let mut left_out = 0;
+        // No time is counted twice, also after the clock was set back.
+        let mut covered = from;
+        for (i, (start, state)) in changes.iter().enumerate() {
+            let next = changes.get(i + 1).map_or(end, |next| next.0);
+            if next < *start {
+                left_out += u32::from(changes.get(i + 1).is_some());
+                continue;
+            }
+            let mut start = (*start).max(covered);
+            let end = next.min(to);
+            covered = covered.max(end);
+            let first = gaps.partition_point(|gap| gap.1 <= start);
+            for (gap_start, gap_end) in &gaps[first..] {
+                if *gap_start >= end {
+                    break;
+                }
+                if start < *gap_start {
+                    spans.push((start, *gap_start, *state));
+                }
+                start = start.max(*gap_end);
+            }
+            if start < end {
+                spans.push((start, end, *state));
+            }
+        }
+        Self { spans, left_out }
+    }
+
+    /// Worked and waited milliseconds.
+    pub fn times_ms(&self) -> (i64, i64) {
+        let (mut worked, mut waited) = (0, 0);
+        for (start, end, state) in &self.spans {
+            let counted = (*end - *start).num_milliseconds();
+            match state {
+                SessionState::Preparing | SessionState::Running => worked += counted,
+                SessionState::WaitingOnMe => waited += counted,
+                _ => {}
+            }
+        }
+        (worked, waited)
+    }
 }
 
 impl Store {
@@ -262,19 +334,7 @@ impl Store {
             }
             map
         };
-        let gaps: Vec<(DateTime<Utc>, DateTime<Utc>)> = {
-            let mut stmt = conn.prepare("SELECT start, end FROM recording_gaps")?;
-            let rows =
-                stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
-            let mut list = Vec::new();
-            for row in rows {
-                let (a, b) = row?;
-                if let (Some(a), Some(b)) = (parse_time(&a), parse_time(&b)) {
-                    list.push((a, b));
-                }
-            }
-            list
-        };
+        let gaps = read_gaps(&conn)?;
         let mut stmt = conn.prepare(
             "SELECT session_id, name, agent, repo, created_at, ended_at, pull_request
              FROM session_history ORDER BY created_at, session_id",
@@ -319,7 +379,7 @@ impl Store {
                 continue;
             }
             let mut changes_stmt = conn.prepare(
-                "SELECT at, state FROM session_states WHERE session_id = ?1 ORDER BY at, rowid",
+                "SELECT at, state FROM session_states WHERE session_id = ?1 ORDER BY rowid",
             )?;
             let changes: Vec<(DateTime<Utc>, SessionState)> = changes_stmt
                 .query_map([&id], |r| {
@@ -331,7 +391,15 @@ impl Store {
             let (worked_seconds, waited_seconds) = if changes.is_empty() {
                 (None, None)
             } else {
-                let (worked, waited) = times_ms(&changes, &gaps, period_start, period_end, now);
+                // What became of one that is gone is not known after its last record.
+                let end = match state {
+                    Some(_) => now,
+                    None => ended_at
+                        .max(last_change.get(&id).copied())
+                        .unwrap_or(period_start),
+                };
+                let spans = Spans::new(&changes, &gaps, period_start, period_end, end);
+                let (worked, waited) = spans.times_ms();
                 (Some((worked / 1000) as u64), Some((waited / 1000) as u64))
             };
             sessions.push(UsageSession {
@@ -450,7 +518,7 @@ mod tests {
     fn time_in_a_gap_is_not_counted() {
         let changes = [(at(8, 0), SessionState::Running)];
         let gaps = [(at(9, 0), at(10, 0))];
-        let (worked, waited) = times_ms(&changes, &gaps, at(0, 0), at(12, 0), at(12, 0));
-        assert_eq!((worked, waited), (3 * 3600 * 1000, 0));
+        let spans = Spans::new(&changes, &gaps, at(0, 0), at(12, 0), at(12, 0));
+        assert_eq!(spans.times_ms(), (3 * 3600 * 1000, 0));
     }
 }

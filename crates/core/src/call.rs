@@ -460,6 +460,7 @@ calls! {
         SearchConversation(SearchConversation) = "search.conversation",
         SearchContinue(SearchContinue) = "search.continue",
         PlanReport(switchyard_proto::PlanReport) = "plan.report",
+        TimelineGet(switchyard_proto::TimelineGet) = "timeline.get",
         PlanStep(switchyard_proto::PlanStepSet) = "plan.step",
         PlanShow(switchyard_proto::PlanShow) = "plan.show",
         PlanAsk(switchyard_proto::PlanAsk) = "plan.ask",
@@ -773,6 +774,10 @@ mod tests {
             ),
             ("sessions.tell", json!({"id": "s", "text": "t"})),
             ("sessions.circles", id.clone()),
+            (
+                "timeline.get",
+                json!({"from": "2026-12-23T08:00:00Z", "to": "2026-12-24T08:00:00Z"}),
+            ),
             ("limits.get", Value::Null),
             (
                 "hook.status_line",
@@ -943,6 +948,7 @@ mod tests {
             LIMITS_GET,
             PLAN_GET,
             PLAN_SEEN,
+            TIMELINE_GET,
             PLAN_REPORT,
             PLAN_STEP,
             PLAN_SHOW,

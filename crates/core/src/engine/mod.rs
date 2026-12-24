@@ -493,6 +493,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_FILES_SEEN,
             switchyard_proto::CAPABILITY_RUNNING,
             switchyard_proto::CAPABILITY_PLAN,
+            switchyard_proto::CAPABILITY_TIMELINE,
             switchyard_proto::CAPABILITY_BUNDLES,
         ]
         .map(str::to_string)
@@ -520,6 +521,7 @@ impl Api for Engine {
             Call::LimitsGet => self.limits_get().await,
             Call::PlanGet => self.plan_get(),
             Call::PlanSeen => self.plan_seen(),
+            Call::TimelineGet(p) => self.timeline_get(p).await,
             Call::PlanAsk(p) => self.plan_ask(&p.session_id).await,
             Call::PlanEdit(p) => self.plan_edit(p),
             Call::PlanReport(p) => self.plan_report(p),

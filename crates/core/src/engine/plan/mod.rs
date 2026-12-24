@@ -615,6 +615,20 @@ impl Engine {
         empty()
     }
 
+    /// For the timeline: what changed in the plan, oldest first, and the steps that run now, by
+    /// session and step id.
+    pub(super) fn plan_history(&self) -> (Vec<PlanChange>, HashSet<(String, String)>) {
+        let kept = self.plan.kept.lock().unwrap();
+        let running = kept
+            .marks
+            .iter()
+            .filter(|(_, mark)| mark.state == PlanState::Running)
+            .filter_map(|(key, _)| key.split_once('\n'))
+            .map(|(session, step)| (session.to_string(), step.to_string()))
+            .collect();
+        (kept.log.iter().cloned().collect(), running)
+    }
+
     /// What Core holds of one agent's plan, for `yard plan show`.
     pub(super) fn plan_show(&self, session: &str) -> ApiResult {
         self.session(session)?;
