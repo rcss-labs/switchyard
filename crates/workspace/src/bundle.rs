@@ -1221,6 +1221,99 @@ pub fn tidy(folder: &str) {
     let _ = folder.rmdir(".switchyard");
 }
 
+fn marker(id: &str) -> String {
+    format!(".unfinished-{id}")
+}
+
+impl Reserved {
+    /// Notes which folder belongs to an unpacking that has not ended, so that one that is cut
+    /// off can be taken away later. [`run`] removes the note.
+    pub fn mark(&self, id: &str) -> Result<(), String> {
+        let mut note = self.bundles.create_private(&marker(id)).map_err(text)?;
+        note.write_all(self.name.as_bytes())
+            .map_err(|e| io_text(&e))
+    }
+}
+
+/// The folder's name in the note of an unfinished unpacking.
+fn noted(bundles: &Dir, note: &str) -> Option<String> {
+    let mut file = bundles.open_regular_for_read(note, 4096).ok()??;
+    let mut name = String::new();
+    file.read_to_string(&mut name).ok()?;
+    Some(name)
+}
+
+/// Removes what an unpacking left that never ended.
+pub fn remove_unfinished(folder: &str, id: &str) -> Result<(), String> {
+    let opened = std::fs::canonicalize(folder)
+        .ok()
+        .and_then(|f| Dir::open(&f).ok());
+    let bundles = opened
+        .and_then(|f| f.subdir(".switchyard").ok())
+        .and_then(|s| s.subdir(BUNDLES).ok());
+    if let Some(bundles) = bundles {
+        if let Some(name) = noted(&bundles, &marker(id)) {
+            remove(folder, &format!(".switchyard/{BUNDLES}/{name}"))?;
+            let _ = bundles.unlink(&marker(id));
+        }
+    }
+    tidy(folder);
+    Ok(())
+}
+
+/// The folders of bundles that are there and complete, each with its files and their bytes.
+pub fn folders(folder: &str) -> Vec<(String, u64, u64)> {
+    let opened = std::fs::canonicalize(folder)
+        .ok()
+        .and_then(|f| Dir::open(&f).ok());
+    let Some(bundles) = opened
+        .and_then(|f| f.subdir(".switchyard").ok())
+        .and_then(|s| s.subdir(BUNDLES).ok())
+    else {
+        return Vec::new();
+    };
+    let Ok(names) = bundles.names() else {
+        return Vec::new();
+    };
+    let unfinished: HashSet<String> = names
+        .iter()
+        .filter(|n| n.to_string_lossy().starts_with(".unfinished-"))
+        .filter_map(|n| noted(&bundles, n.to_str()?))
+        .collect();
+    let mut found: Vec<(String, u64, u64)> = names
+        .iter()
+        .filter_map(|n| n.to_str())
+        .filter(|name| !unfinished.contains(*name))
+        .filter_map(|name| {
+            let bundle = bundles.subdir(name).ok()?;
+            let (mut files, mut bytes) = (0, 0);
+            count(&bundle, 0, &mut files, &mut bytes);
+            Some((name.to_string(), files, bytes))
+        })
+        .collect();
+    found.sort();
+    found
+}
+
+fn count(dir: &Dir, depth: usize, files: &mut u64, bytes: &mut u64) {
+    for name in dir.names().unwrap_or_default() {
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if depth == 0 && name == SUMMARY {
+            continue;
+        }
+        if let Ok(below) = dir.subdir(name) {
+            if depth <= DEPTH {
+                count(&below, depth + 1, files, bytes);
+            }
+        } else if let Ok(Some(file)) = dir.open_regular_for_read(name, u64::MAX) {
+            *files += 1;
+            *bytes += file.metadata().map_or(0, |m| m.len());
+        }
+    }
+}
+
 /// Unpacks a reserved archive and says what is in it. Cancelled or failed, it leaves nothing.
 pub fn run(reserved: Reserved, id: &str, limits: Limits, control: Control) -> Bundle {
     let fresh = reserved.bundle(id);
@@ -1323,6 +1416,7 @@ pub fn run(reserved: Reserved, id: &str, limits: Limits, control: Control) -> Bu
             }
         }
     };
+    let _ = reserved.bundles.unlink(&marker(id));
     (control.report)(&done);
     done
 }
