@@ -121,20 +121,38 @@ struct AgentTimelineView: View {
         .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, _ in model.pointerLeft() }
     }
 
+    /// One row, or two in a narrow window: no name is cut.
     private var legend: some View {
-        HStack(spacing: 14) {
-            ForEach([PieceKind.waited, .yourTurn, .worked, .review, .limit, .failed, .ended], id: \.self) { kind in
-                HStack(spacing: 5) {
-                    RoundedRectangle(cornerRadius: 2).fill(color(kind)).frame(width: 12, height: 9)
-                    Text(kind.word)
-                }
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 14) {
+                swatches([.waited, .yourTurn, .worked, .review, .limit, .failed, .ended])
+                notRecordedSwatch
             }
-            HStack(spacing: 5) {
-                Canvas { context, size in hatch(context, CGRect(origin: .zero, size: size)) }.frame(width: 12, height: 9)
-                Text("not recorded")
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 14) { swatches([.waited, .yourTurn, .worked, .review]) }
+                HStack(spacing: 14) {
+                    swatches([.limit, .failed, .ended])
+                    notRecordedSwatch
+                }
             }
         }
         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    }
+
+    private func swatches(_ kinds: [PieceKind]) -> some View {
+        ForEach(kinds, id: \.self) { kind in
+            HStack(spacing: 5) {
+                RoundedRectangle(cornerRadius: 2).fill(color(kind)).frame(width: 12, height: 9)
+                Text(kind.word)
+            }
+        }
+    }
+
+    private var notRecordedSwatch: some View {
+        HStack(spacing: 5) {
+            Canvas { context, size in hatch(context, CGRect(origin: .zero, size: size)) }.frame(width: 12, height: 9)
+            Text("not recorded")
+        }
     }
 
     private func strip(_ model: TimelineModel, _ data: Timeline) -> some View {

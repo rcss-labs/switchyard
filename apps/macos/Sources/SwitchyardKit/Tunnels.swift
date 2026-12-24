@@ -23,7 +23,6 @@ public struct Tunnel: Codable, Sendable, Equatable, Identifiable {
     public var since: Date?
     public var tries: Int?
     public var reason: String?
-    public var alsoForwards: [Int]?
 
     public init(id: String, name: String? = nil, host: String, targetHost: String, targetPort: Int, localPort: Int? = nil, state: TunnelState) {
         self.id = id; self.name = name; self.host = host; self.targetHost = targetHost
@@ -31,7 +30,7 @@ public struct Tunnel: Codable, Sendable, Equatable, Identifiable {
     }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, host, targetHost = "target_host", targetPort = "target_port", localPort = "local_port", state, since, tries, reason, alsoForwards = "also_forwards"
+        case id, name, host, targetHost = "target_host", targetPort = "target_port", localPort = "local_port", state, since, tries, reason
     }
 
     public var title: String { name.flatMap { $0.isEmpty ? nil : CopyText.visible($0) } ?? "\(CopyText.visible(targetHost)):\(targetPort)" }
@@ -53,16 +52,20 @@ public struct Tunnel: Codable, Sendable, Equatable, Identifiable {
         switch state {
         case .connecting: "connecting"
         case .open: "open"
-        case .reconnecting: tries.map { "reconnecting, try \($0)" } ?? "reconnecting"
+        // Without a count the host's link is down: nothing is tried until it is back.
+        case .reconnecting: tries.map { "reconnecting, try \($0)" } ?? "waits for the connection to \(CopyText.visible(host))"
         case .lost: "lost"
         case .closed: "closed"
         case .unknown: "in a state this app does not know"
         }
     }
 
-    public var alsoWords: String? {
-        guard let alsoForwards, !alsoForwards.isEmpty else { return nil }
-        return "Your SSH configuration also forwards \(alsoForwards.map(String.init).joined(separator: ", ")) for this host."
+    public var facts: String {
+        var parts = [stateWords]
+        if state == .open, let since { parts.append("since \(since.formatted(date: .abbreviated, time: .shortened))") }
+        // On an open tunnel: the last connection the far end did not take.
+        if let reason { parts.append(CopyText.visible(reason)) }
+        return parts.joined(separator: " · ")
     }
 
     /// The words that tell an agent where it is.
@@ -105,7 +108,8 @@ extension RunningRow {
         let address = port.address
         // A server that listens on one address only is reached there.
         let target = ["0.0.0.0", "::", "*"].contains(address) || address.hasPrefix("127.") ? "127.0.0.1" : address
-        return TunnelRequest(host: host, targetHost: target, targetPort: Int(port.port), name: name)
+        // Core takes a name of 100 characters.
+        return TunnelRequest(host: host, targetHost: target, targetPort: Int(port.port), name: String(String.UnicodeScalarView(name.unicodeScalars.prefix(100))))
     }
 }
 
@@ -188,10 +192,10 @@ public final class TunnelsModel {
         var id = view?.open.first { match($0) && $0.state != .lost }?.id
         if let id, let url = view?.open.first(where: { $0.id == id })?.webPage { return openPage(url) }
         if id == nil {
-            let before = Set(view?.open.map(\.id) ?? [])
             do {
                 let answer = try await call { try await $0.openTunnel(request) }
-                id = answer?.open.last { match($0) && !before.contains($0.id) }?.id
+                // A target that has a row already gets no new one.
+                id = answer?.open.last { match($0) && $0.state != .lost }?.id
             } catch {
                 store?.showToast(error.localizedDescription, isError: true)
                 return

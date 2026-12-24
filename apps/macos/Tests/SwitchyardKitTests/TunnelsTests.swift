@@ -23,9 +23,17 @@ import FakeCoreKit
         #expect(open[0].route == "127.0.0.1:15432 -> db.internal:5432 through build-box")
         // A database: nothing for a browser.
         #expect(open[0].webPage == nil)
-        #expect(open[0].alsoWords == "Your SSH configuration also forwards 5432 for this host.")
         #expect(open[0].told == "orders db is reachable at 127.0.0.1:15432.")
         #expect(open[2].stateWords == "reconnecting, try 2")
+        // The host's link is down: nothing is tried or counted.
+        var waiting = open[2]
+        waiting.tries = nil
+        #expect(waiting.stateWords == "waits for the connection to gpu-box")
+        // An open tunnel says the last connection the far end did not take.
+        var refused = open[0]
+        refused.reason = "db.internal:5432 refused the connection at 14:02"
+        #expect(refused.facts.hasPrefix("open · since "))
+        #expect(refused.facts.hasSuffix(" · db.internal:5432 refused the connection at 14:02"))
         var web = open[2]
         #expect(web.webPage == nil)
         web.state = .open
@@ -96,5 +104,12 @@ import FakeCoreKit
         await store.tunnels.tell(agent.id, about: fixture.open[0])
         #expect(terminal.typed.isEmpty)
         #expect(store.toast?.message.hasSuffix("There is a line in its terminal. Nothing was sent.") == true)
+    }
+
+    @Test func aLongProcessNameIsCutToWhatCoreTakes() throws {
+        let long = String(repeating: "n", count: 140)
+        let json = #"{"id":"r","host":"box","kind":"process","name":"\#(long)","by":"tree","chain":[],"ports":[{"address":"0.0.0.0","port":5173,"open_to_network":false}]}"#
+        let row = try CoreJSON.decoder.decode(RunningRow.self, from: Data(json.utf8))
+        #expect(row.tunnel(to: row.ports[0])?.name == String(repeating: "n", count: 100))
     }
 }

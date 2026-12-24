@@ -60,8 +60,11 @@ public final class FakeReach: @unchecked Sendable {
         case "timeline.get":
             return try JSONValue(encoding: timeline ?? Self.fixture("timeline.json"))
         case "tunnels.open":
-            made += 1
             let port = number("target_port") ?? 0
+            let target = params["target_host"]?.stringValue ?? "127.0.0.1"
+            // A target that has a row gets no second one, unless another local port is asked for.
+            if number("local_port") == nil, tunnels.open.contains(where: { $0.host == text("host") && $0.targetHost == target && $0.targetPort == port && $0.state != .lost }) { break }
+            made += 1
             tunnels.open.append(Tunnel(id: "t\(made)", name: params["name"]?.stringValue, host: text("host"),
                                        targetHost: params["target_host"]?.stringValue ?? "127.0.0.1", targetPort: port,
                                        localPort: number("local_port") ?? port, state: .connecting))

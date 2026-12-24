@@ -54,9 +54,8 @@ private struct TunnelLine: View {
                 Text(verbatim: tunnel.title).fontWeight(.semibold).lineLimit(1).help(tunnel.title)
                 Text(verbatim: tunnel.route).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled)
                     .lineLimit(1).truncationMode(.middle).help(tunnel.route)
-                Text(verbatim: facts).font(.caption).foregroundStyle(tunnel.state == .lost ? ItemTone.bad.ink : Color.secondary)
+                Text(verbatim: tunnel.facts).font(.caption).foregroundStyle(tunnel.state == .lost ? ItemTone.bad.ink : Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let also = tunnel.alsoWords { Text(verbatim: also).font(.caption).foregroundStyle(ItemTone.attention.ink) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             Group {
@@ -75,13 +74,6 @@ private struct TunnelLine: View {
             .controlSize(.small).fixedSize()
         }
         .padding(.vertical, 5)
-    }
-
-    private var facts: String {
-        var parts = [tunnel.stateWords]
-        if tunnel.state == .open, let since = tunnel.since { parts.append("since \(since.formatted(date: .abbreviated, time: .shortened))") }
-        if tunnel.state != .open, let reason = tunnel.reason { parts.append(CopyText.visible(reason)) }
-        return parts.joined(separator: " · ")
     }
 }
 
