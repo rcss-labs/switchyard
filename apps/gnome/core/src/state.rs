@@ -133,6 +133,7 @@ pub struct AppState {
     pub connection: Connection,
     /// What Core said it can do in `system.ping`; empty for an older Core.
     pub capabilities: Vec<String>,
+    pub disk: crate::copies::Disk,
     pub agents: BTreeMap<String, Session>,
     pub inbox: Vec<SourceItem>,
     /// What `inbox.open` answered about the items the owner looked at.
@@ -226,6 +227,7 @@ impl Default for AppState {
     fn default() -> Self {
         AppState {
             connection: Connection::Connecting,
+            disk: Default::default(),
             capabilities: vec![],
             agents: BTreeMap::new(),
             inbox: vec![],
@@ -558,6 +560,14 @@ impl AppState {
             Event::InboxChanged { .. }
             | Event::ExtensionsChanged {}
             | Event::TemplatesChanged {} => None,
+            // 0.1.12 and 0.1.13: their GNOME sides are joined later.
+            Event::CollisionsChanged {}
+            | Event::LimitsChanged(_)
+            | Event::TerminalType { .. }
+            | Event::TeachChanged { .. }
+            | Event::TicketCheckChanged(_) => None,
+            // Taken by `copies::State`, not yet here.
+            Event::CopiesChanged(_) => None,
             // The controller lists them again.
             Event::ProjectsChanged {} => None,
             Event::UpdateChanged(status) => {

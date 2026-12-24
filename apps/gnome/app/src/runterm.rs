@@ -301,6 +301,7 @@ echo THE-LAST-LINE
         crate::item_actions_tests::changing_items();
         crate::templates_tests::templates();
         crate::start_tests::starting_several();
+        crate::copies_tests::freeing_the_disk();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

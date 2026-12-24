@@ -58,6 +58,12 @@ fn session(
             estimated_cost_usd: 2.37,
             unpriced_models: vec![],
         },
+        progress: Default::default(),
+        circles: Default::default(),
+        circles_quiet: Default::default(),
+        collisions: Default::default(),
+        limit_stop: Default::default(),
+        copy_removed_at: Default::default(),
     }
 }
 

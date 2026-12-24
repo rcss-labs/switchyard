@@ -115,6 +115,7 @@ fn close(attempt: Arc<Attempt>) {
     std::thread::spawn(move || attempt.client.stop());
 }
 
+mod copies;
 mod tickets;
 
 /// A running `connectors.connect`. An older Core has nothing to cancel.
@@ -297,6 +298,7 @@ impl Controller {
             } => {
                 self.update(|s| {
                     s.connection = Connection::Connected { version };
+                    s.disk.supported = capabilities.iter().any(|c| c == CAPABILITY_COPIES);
                     s.capabilities = capabilities;
                     s.update_ui.restarting_since = None;
                     // Another Core may be there now, and what was read may be out of date.
@@ -307,6 +309,7 @@ impl Controller {
                 });
                 self.register_terminals();
                 self.load_all();
+                self.load_copies(false);
                 self.probe_answer_support();
                 self.probe_connect_support();
                 self.load_projects();
@@ -314,12 +317,17 @@ impl Controller {
             ClientEvent::Disconnected { error } => {
                 self.update(|s| {
                     s.connection_lost(Instant::now());
+                    s.disk.connection_lost();
                     s.connection = Connection::Disconnected { error };
                 });
             }
             ClientEvent::Event(event) => {
                 if let Event::TerminalWanted { session_id } = &event {
                     self.emit(Change::TerminalWanted(session_id.clone()));
+                    return;
+                }
+                if let Event::CopiesChanged(copies) = event {
+                    self.copies_changed(*copies);
                     return;
                 }
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });

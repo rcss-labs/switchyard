@@ -215,6 +215,20 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=8 shot search-hebrew "$scheme" "search:multipart:read:claude:cc3" --search
     WAIT=8 shot search-long "$scheme" "search:needle:read:claude:dd4" --search
 
+    # Freeing the disk from old copies.
+    WAIT=7 shot disk "$scheme" disk --copies
+    WINDOW=640x900 WAIT=7 shot disk-narrow "$scheme" disk --copies
+    WAIT=7 shot disk-all "$scheme" disk:all --copies
+    WAIT=7 shot disk-confirmation "$scheme" disk:confirm --copies
+    WAIT=7 shot disk-confirmation-one-taken-out "$scheme" disk:out --copies
+    WAIT=7 shot disk-confirmation-one-copy "$scheme" disk:one --copies
+    WAIT=7 shot disk-confirmation-list-changed "$scheme" disk:changed --copies
+    WAIT=7 shot disk-removing "$scheme" disk:removing --copies
+    WAIT=8 shot disk-result "$scheme" disk:result --copies
+    WAIT=8 shot disk-outcome-not-known "$scheme" disk:unknown --copies
+    WAIT=7 shot disk-build-output "$scheme" disk:build --copies
+    shot disk-agent-removed "$scheme" "agent:ag-done" --copies
+    WAIT=7 shot disk-jump "$scheme" "jump:free disk" --copies
     shot update-available "$scheme" inbox --update
     shot update-downloading "$scheme" inbox --update-downloading
     shot update-failed "$scheme" inbox --update-failed
