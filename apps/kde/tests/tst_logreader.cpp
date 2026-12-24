@@ -72,7 +72,6 @@ private slots:
         e.env.daemon.logLinesDeferred = false;
         e.log->open("/b.log");
         QTRY_COMPARE(e.log->lines()->rowCount(), 5);
-        QTRY_COMPARE(e.env.server.countOf("logs.close"), 1);
         const QString before = e.row(0).value("text").toString();
         e.env.server.release("logs.lines", FakeReply::ok(QJsonObject{{"first", 1}, {"lines", QJsonArray{QJsonObject{{"n", 1}, {"text", "of a"}}}}}));
         QTest::qWait(100);
@@ -171,6 +170,187 @@ private slots:
         QCOMPARE(e.last("logs.filter").keys(), QStringList{"id"});
         QVERIFY(!e.log->filtered());
         QCOMPARE(e.log->total(), 10000000.0);
+    }
+
+    void aReplacedFileDropsWhatWasReadAndSelected()
+    {
+        Env e;
+        e.env.daemon.logFile.remove("notes"); // not replaced yet
+        e.open();
+        e.log->scrollTo(1000);
+        QTRY_COMPARE(e.row(0).value("number").toString(), QString("1,000"));
+        e.log->select(1002, false);
+        const int asked = e.env.server.countOf("logs.lines");
+        QJsonObject file = e.env.daemon.logFile;
+        file.insert("id", "L1");
+        file.insert("lines", 10000500);
+        file.insert("notes", QJsonArray{"The file was replaced and was read anew."});
+        e.env.daemon.logChanged(file);
+        QTRY_VERIFY(e.env.server.countOf("logs.lines") > asked);
+        QCOMPARE(e.log->selectedFrom(), 0.0);
+        QTRY_COMPARE(e.log->first(), 1000.0);
+        // Read again from its start, or smaller: the same.
+        for (const auto &[key, value] : {std::pair{"state", QJsonValue("reading")}, std::pair{"bytes", QJsonValue(10)}}) {
+            file.insert("state", "ready");
+            e.env.daemon.logChanged(file);
+            QTest::qWait(50);
+            e.log->select(1002, false);
+            file.insert(key, value);
+            e.env.daemon.logChanged(file);
+            QTRY_COMPARE(e.log->selectedFrom(), 0.0);
+        }
+    }
+
+    void takingTheFilterAwayGoesToTheSelectedOrTopMatch()
+    {
+        Env e;
+        e.open();
+        e.log->filter("", false, {"error"});
+        QTRY_COMPARE(e.log->total(), 1240.0);
+        e.log->scrollTo(700);
+        QTRY_COMPARE(e.row(0).value("number").toString(), QString("4,900"));
+        e.log->filter("", false, {});
+        QTRY_VERIFY(!e.log->filtered());
+        QVERIFY(e.log->first() <= 4900 && e.log->first() + 20 > 4900);
+        QCOMPARE(e.log->selectedFrom(), 4900.0);
+        e.log->filter("", false, {"error"});
+        QTRY_COMPARE(e.log->total(), 1240.0);
+        QTRY_COMPARE(e.row(0).value("number").toString(), QString("7"));
+        e.log->select(3, false);
+        e.log->clearFilter();
+        QCOMPARE(e.log->selectedFrom(), 21.0);
+    }
+
+    void goToTakesALineNumberAndADateWithoutThisComputersZone()
+    {
+        qputenv("TZ", "Europe/Berlin");
+        Env e;
+        e.open();
+        QVERIFY(e.log->goToTime("5,000,000"));
+        QTRY_COMPARE(e.log->first(), 5000000.0);
+        QCOMPARE(e.env.server.countOf("logs.at"), 0);
+        for (const auto &[typed, sent] : {std::pair{"2026-03-29 02:30", "2026-03-29T02:30:00Z"}, std::pair{"2026-12-23T14:02", "2026-12-23T14:02:00Z"},
+                                          std::pair{"2026-12-23T14:02:10Z", "2026-12-23T14:02:10Z"}}) {
+            const int asked = e.env.server.countOf("logs.at");
+            QVERIFY2(e.log->goToTime(typed), typed);
+            QTRY_COMPARE(e.env.server.countOf("logs.at"), asked + 1);
+            QCOMPARE(e.last("logs.at").value("time").toString(), QString(sent));
+        }
+        // With a filter on, a line number is a line of the file: the filter goes.
+        e.log->filter("timeout", false, {});
+        QTRY_VERIFY(e.log->filtered());
+        QVERIFY(e.log->goToTime("123"));
+        QVERIFY(!e.log->filtered());
+        QVERIFY(e.log->first() <= 123 && e.log->first() + 20 > 123);
+        qunsetenv("TZ");
+    }
+
+    void smallStepsOfATouchpadAddUp()
+    {
+        Env e;
+        e.open();
+        for (int i = 0; i < 40; ++i) e.log->scrollBy(0.375);
+        QCOMPARE(e.log->first(), 16.0);
+        for (int i = 0; i < 40; ++i) e.log->scrollBy(-0.375);
+        QCOMPARE(e.log->first(), 1.0);
+    }
+
+    void followJumpsOnlyForNewLinesSeenFromTheEnd()
+    {
+        Env e;
+        e.log->setEvery(20);
+        e.open();
+        e.log->setFollow(true);
+        QTRY_COMPARE(e.log->first(), 9999981.0);
+        e.log->scrollBy(-100);
+        QJsonObject file = e.env.daemon.logsOpen.value("L1");
+        e.env.daemon.logChanged(file); // nothing new
+        file.insert("lines", 10000100); // new lines, but the owner is higher up
+        e.env.daemon.logsOpen.insert("L1", file);
+        e.env.daemon.logChanged(file);
+        QTRY_COMPARE(e.log->total(), 10000100.0);
+        QCOMPARE(e.log->first(), 9999881.0);
+        QVERIFY(e.log->goToTime("14:02"));
+        QTRY_VERIFY(!e.log->follow());
+        const int asked = e.env.server.countOf("logs.get");
+        QTest::qWait(100);
+        QVERIFY(e.env.server.countOf("logs.get") <= asked + 1);
+    }
+
+    void aProblemGoesAfterAGoodReading()
+    {
+        Env e;
+        e.open();
+        e.env.server.setHandler("logs.lines", [](const QJsonObject &) { return FakeReply::error(-32000, "the disk is busy"); });
+        e.log->scrollTo(3000);
+        QTRY_COMPARE(e.log->problem(), QString("the disk is busy"));
+        e.env.server.setHandler("logs.lines", [&e](const QJsonObject &p) { return FakeReply::ok(e.env.daemon.logLines(p)); });
+        e.log->scrollTo(4000);
+        QTRY_COMPARE(e.log->problem(), QString());
+    }
+
+    void copyTakesAllTheSelectedLinesUpToOneMegabyte()
+    {
+        Env e;
+        e.open();
+        e.log->select(100, false);
+        e.log->select(2099, true);
+        QSignalSpy copied(e.log, &LogReaderController::copyRequested);
+        e.log->copySelected();
+        QTRY_COMPARE(copied.size(), 1);
+        QCOMPARE(copied.at(0).at(0).toString().count('\n') + 1, 2000);
+        e.log->select(1, false);
+        e.log->select(200000, true);
+        e.log->copySelected();
+        QTRY_COMPARE_WITH_TIMEOUT(copied.size(), 2, 20000);
+        const QString text = copied.at(1).at(0).toString();
+        QVERIFY(text.toUtf8().size() <= 1024 * 1024 && text.toUtf8().size() > 1000000);
+        QVERIFY(e.log->said().startsWith("Copied the first "));
+    }
+
+    void severalLogsAreOpenAtOnceAndCoreKeepsFour()
+    {
+        Env e;
+        e.open();
+        e.log->scrollTo(500);
+        QTRY_COMPARE(e.row(0).value("number").toString(), QString("500"));
+        e.log->filter("timeout", false, {});
+        QTRY_VERIFY(e.log->filtered());
+        e.log->open("/var/log/other.log");
+        QTRY_COMPARE(e.log->file().value("name").toString(), QString("other.log"));
+        QVERIFY(!e.log->filtered());
+        QCOMPARE(e.log->tabs().size(), 2);
+        QCOMPARE(e.env.server.countOf("logs.close"), 0);
+        e.log->showTab(0);
+        QCOMPARE(e.log->file().value("name").toString(), QString("api.log"));
+        QVERIFY(e.log->filtered());
+        QCOMPARE(e.log->words(), QString("timeout"));
+        QTRY_VERIFY(e.log->lines()->rowCount() > 0);
+        e.log->open("/var/log/other.log"); // there already: shown, not opened twice
+        QCOMPARE(e.env.server.countOf("logs.open"), 2);
+        for (const char *path : {"/c.log", "/d.log", "/e.log"}) {
+            e.log->open(path);
+            QTRY_COMPARE(e.log->file().value("path").toString(), QString(path));
+        }
+        QCOMPARE(e.log->tabs().size(), 4);
+        QCOMPARE(e.env.server.countOf("logs.close"), 1);
+        QCOMPARE(e.last("logs.close").value("id").toString(), QString("L1")); // looked at longest ago
+        e.log->close();
+        QCOMPARE(e.log->tabs().size(), 3);
+        QVERIFY(!e.log->file().isEmpty());
+    }
+
+    void turnedTextIsSpelledOut()
+    {
+        Env e;
+        e.env.server.setHandler("logs.lines", [](const QJsonObject &) {
+            return FakeReply::ok(QJsonObject{{"first", 1}, {"lines", QJsonArray{QJsonObject{{"n", 1}, {"text", QString::fromUtf8("  a\u202Eb")}}}}});
+        });
+        e.log->setVisibleLines(20);
+        e.log->open(QString::fromUtf8("/var/log/x\u202Ey.log"));
+        QTRY_COMPARE(e.log->lines()->rowCount(), 1);
+        QCOMPARE(e.row(0).value("text").toString(), QString("  a\\u{202e}b"));
+        QCOMPARE(e.log->file().value("name").toString(), QString("x\\u{202e}y.log"));
     }
 
     void afterAReconnectTheAppGoesOnWithItsId()

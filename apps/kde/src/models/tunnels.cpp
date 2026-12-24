@@ -135,7 +135,9 @@ void TunnelsController::settle()
     const QString state = byId(id).value("state").toString();
     if (state == "open") {
         m_wantPort = 0;
-        openWeb(id);
+        const QJsonObject t = byId(id);
+        if (web(t.value("target_port").toInt())) openWeb(id);
+        else say("Reachable here at " + addressOf(t) + '.'); // a database has no page
     } else if (state == "lost") {
         m_wantPort = 0;
         m_problem = line(byId(id).value("reason"));

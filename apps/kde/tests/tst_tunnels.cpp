@@ -95,6 +95,22 @@ private slots:
         QCOMPARE(link.size(), 1);
     }
 
+    // A database has no page to open: the address is said.
+    void openHereOnAPortWithoutAPageSaysTheAddress()
+    {
+        Env e;
+        QJsonArray open = e.env.daemon.tunnels.value("open").toArray();
+        QJsonObject first = open.at(0).toObject();
+        first.insert("state", "open");
+        open.replace(0, first);
+        e.env.daemon.tunnels.insert("open", open);
+        e.show();
+        QSignalSpy link(e.tunnels, &TunnelsController::linkRequested);
+        e.tunnels->openHere(first.value("host").toString(), first.value("target_host").toString(), first.value("target_port").toInt());
+        QTRY_COMPARE(e.tunnels->said(), QString("Reachable here at 127.0.0.1:15432."));
+        QCOMPARE(link.size(), 0);
+    }
+
     void itIsReadOnlyWhileShownAndAfterAChange()
     {
         Env e;
@@ -127,6 +143,8 @@ private slots:
         e.env.daemon.tunnelFailure = {-32005, QStringLiteral("local port 8080 is taken")};
         e.tunnels->reopen("t4");
         QTRY_COMPARE(e.tunnels->problem(), QString("local port 8080 is taken"));
+        QCOMPARE(e.env.server.countOf("tunnels.close"), 1); // only the one asked for above: "Open again" closes nothing
+        QVERIFY(e.tunnels->rows()->rowOf("t4") >= 0);
     }
 
     void theAgentIsToldWithoutReturnAndTheAddressCopied()

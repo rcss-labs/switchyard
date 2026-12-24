@@ -38,12 +38,12 @@ private slots:
         QVERIFY(e.line->sentence().contains("(retry-api, "));
         // Its turn is apart from a question, and no part of the headline.
         QCOMPARE(e.lane("s-retry").value("yours").toString(), QString("your turn 40 min"));
-        const auto pieces = e.lane("s-retry").value("pieces").toList();
+        const auto pieces = e.line->piecesOf("s-retry");
         QCOMPARE(pieces.last().toMap().value("kind").toString(), QString("your_turn"));
         QVERIFY(pieces.last().toMap().value("tip").toString().contains("your turn: it finished"));
         QCOMPARE(e.lane("s-retry").value("under").toString(), QString("api"));
         bool several = false;
-        for (const QVariant &m : e.lane("s-retry").value("marks").toList())
+        for (const QVariant &m : e.line->marksOf("s-retry"))
             several = several || m.toMap().value("tip").toString().contains("Find the callers (3 in all)");
         QVERIFY(several);
         QVERIFY(e.lane("s-gone").value("removed").toBool());
@@ -78,8 +78,8 @@ private slots:
         lanes.replace(0, lane);
         e.env.daemon.timeline.insert("lanes", lanes);
         e.show();
-        QCOMPARE(e.lane("s-retry").value("pieces").toList().size(), 1); // the one that ends before it begins is left out
-        QVERIFY(e.lane("s-retry").value("pieces").toList().first().toMap().value("tip").toString().contains("dreaming"));
+        QCOMPARE(e.line->piecesOf("s-retry").size(), 1); // the one that ends before it begins is left out
+        QVERIFY(e.line->piecesOf("s-retry").first().toMap().value("tip").toString().contains("dreaming"));
     }
 
     void itIsReadOnlyOnScreenAndNothingMovesUnderThePointer()
@@ -101,6 +101,77 @@ private slots:
         QCOMPARE(e.line->lanes()->rowCount(), 2);
         e.line->hold(false);
         QCOMPARE(e.line->lanes()->rowCount(), 0);
+    }
+
+    // Pieces are kept in absolute time: a later reading of the same states changes no lane.
+    void unchangedLanesAreNotRebuilt()
+    {
+        Env e;
+        e.line->setEvery(1000000);
+        QDateTime now = QDateTime::fromString("2026-12-24T08:00:00Z", Qt::ISODate);
+        e.line->setClock([&now] { return now; });
+        e.show();
+        QSignalSpy redrawn(e.line->lanes(), &QAbstractItemModel::dataChanged);
+        QSignalSpy axis(e.line, &TimelineController::changed);
+        now = now.addSecs(30);
+        QJsonObject later = e.env.daemon.timeline;
+        later.insert("from", "2026-12-23T08:00:30Z");
+        later.insert("to", "2026-12-24T08:00:30Z");
+        e.env.daemon.timeline = later;
+        e.line->setSupported(true);
+        QTRY_VERIFY(axis.size() >= 2);
+        QCOMPARE(redrawn.size(), 0);
+    }
+
+    void aRestingPointerHoldsOnlyAFewSeconds()
+    {
+        Env e;
+        e.line->setEvery(20);
+        e.line->setHold(100);
+        e.show();
+        e.line->hold(true);
+        e.env.daemon.timeline.insert("lanes", QJsonArray{});
+        QTest::qWait(50);
+        QCOMPARE(e.line->lanes()->rowCount(), 2);
+        QTRY_COMPARE(e.line->lanes()->rowCount(), 0); // the pointer did not leave
+    }
+
+    void aSlowAnswerIsShownWhenNothingNewerCame()
+    {
+        Env e;
+        e.line->setEvery(30);
+        e.env.daemon.timelineDeferred = true;
+        e.env.controller.selectAgent("");
+        e.env.controller.setSection("timeline");
+        QTRY_VERIFY(e.env.server.countOf("timeline.get") >= 3); // newer ones are on their way
+        e.env.server.release("timeline.get", FakeReply::ok(e.env.daemon.timeline));
+        QTRY_COMPARE(e.line->lanes()->rowCount(), 2);
+    }
+
+    void turnedTextIsSpelledOut()
+    {
+        Env e;
+        QJsonArray lanes = e.env.daemon.timeline.value("lanes").toArray();
+        QJsonObject lane = lanes.at(0).toObject();
+        lane.insert("name", QString::fromUtf8("a\u202Eb"));
+        lanes.replace(0, lane);
+        e.env.daemon.timeline.insert("lanes", lanes);
+        e.show();
+        QCOMPARE(e.lane("s-retry").value("name").toString(), QString("a\\u{202e}b"));
+        QVERIFY(!e.line->sentence().contains(QChar(0x202E)));
+    }
+
+    void thePlaceUnderThePointerIsFoundFromItsTime()
+    {
+        Env e;
+        e.show();
+        const auto pieces = e.line->piecesOf("s-retry");
+        const QVariantMap last = pieces.last().toMap();
+        const double mid = last.value("x").toDouble() + last.value("width").toDouble() / 2;
+        const QVariantMap hit = e.line->at("s-retry", mid, 0.4, 0.001);
+        QCOMPARE(hit.value("index"), last.value("index"));
+        QCOMPARE(hit.value("tip"), last.value("tip"));
+        QVERIFY(e.line->at("s-retry", -1, 0.4, 0.001).value("tip").toString().isEmpty());
     }
 
     void anAnswerForAnotherSpanIsDropped()

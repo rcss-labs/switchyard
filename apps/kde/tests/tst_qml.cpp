@@ -6306,7 +6306,6 @@ void theTimelineShowsWhoWaited()
     s.settle(400);
     QVERIFY(::textOf(s, "timelineSentence").startsWith("Agents waited for you"));
     auto *lane = s.itemNamed("lane_s-retry");
-    QVERIFY(within(lane, "piece_waited") && within(lane, "gap") && within(lane, "mark_subagent"));
     // The axis, the ticks and the lanes are one column: a time is at one place in all three.
     auto *strip = s.itemNamed("timelineStrip");
     auto *scale = s.itemNamed("timelineScale");
@@ -6325,20 +6324,24 @@ void theTimelineShowsWhoWaited()
     for (int i = 1; i < ticks.size(); ++i) QVERIFY(ticks[i] - ticks[i - 1] > 40);
     QVERIFY(ticks.first() >= sceneRect(strip).left() - 1 && ticks.last() < sceneRect(strip).right());
     // Only a question is orange and taller; a finished turn has the sidebar's teal, and work does not.
-    auto *waited = within(lane, "piece_waited");
-    auto *yours = within(lane, "piece_your_turn");
-    auto *worked = within(lane, "piece_worked");
-    QVERIFY(waited && yours && worked);
-    QVERIFY(waited->height() > yours->height());
-    QCOMPARE(yours->height(), worked->height());
-    QCOMPARE(yours->property("color").value<QColor>(), QColor("#14B8A6"));
-    const QColor work = worked->property("color").value<QColor>();
-    QVERIFY(qAbs(work.hslHue() - QColor("#14B8A6").hslHue()) > 50);
+    const auto rect = [bar](const char *kind) {
+        QRectF out;
+        QMetaObject::invokeMethod(bar, "rectOf", Q_RETURN_ARG(QRectF, out), Q_ARG(QString, QString(kind)));
+        return out;
+    };
+    const QRectF waited = rect("waited"), yours = rect("your_turn");
+    QVERIFY(!waited.isEmpty() && !yours.isEmpty() && !rect("worked").isEmpty() && !rect("gap").isEmpty() && !rect("mark_subagent").isEmpty());
+    QVERIFY(waited.height() > yours.height());
+    QCOMPARE(yours.height(), rect("worked").height());
+    const QVariantMap colors = bar->property("colors").toMap();
+    QCOMPARE(colors.value("your_turn").value<QColor>(), QColor("#14B8A6"));
+    QVERIFY(qAbs(colors.value("worked").value<QColor>().hslHue() - QColor("#14B8A6").hslHue()) > 50);
     QVERIFY(within(lane, "laneYours"));
     s.shot("timeline");
-    auto *piece = within(lane, "piece_waited");
-    QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, sceneRect(piece).center());
+    // A click finds the piece under it.
+    QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, bar->mapToScene(waited.center()).toPoint());
     QTRY_VERIFY(!s.controller.timeline()->picked().isEmpty());
+    QVERIFY(s.controller.timeline()->picked().value("text").toString().contains("waited for you"));
     s.shot("timeline-piece");
     s.smallestWindow();
     s.shot("timeline-small");
@@ -6429,6 +6432,10 @@ void leftRunningAndTunnelsStandFirstAndHostServersAndTextFilesOpen()
     s.scrollTo(here);
     click(s, here.toUtf8().constData());
     QTRY_COMPARE(s.server.countOf("tunnels.open"), 1);
+    // In its new place the card goes on reading.
+    const int read = s.server.countOf("tunnels.list");
+    s.daemon.tunnelsChanged();
+    QTRY_VERIFY(s.server.countOf("tunnels.list") > read);
     // With nothing left running the tunnels come first.
     s.daemon.running.insert("rows", QJsonArray{});
     s.controller.running()->setShown(false);
@@ -6446,6 +6453,129 @@ void leftRunningAndTunnelsStandFirstAndHostServersAndTextFilesOpen()
     QTRY_VERIFY(shown(s, "logClear"));
     click(s, "logClear");
     QTRY_VERIFY(!s.controller.logReader()->filtered());
+}
+
+// At the smallest window the sums and the checkbox are inside the screen.
+void theTimelineFitsTheSmallestWindow()
+{
+    Harness s(true, false);
+    s.daemon.seedTimeline();
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.timeline()->setClock([] { return QDateTime::fromString("2026-12-24T08:00:00Z", Qt::ISODate); });
+    s.controller.selectAgent("");
+    s.controller.setSection("timeline");
+    QTRY_VERIFY(shown(s, "lane_s-retry"));
+    s.window->resize(800, 560);
+    s.settle(500);
+    s.shot("timeline-800");
+    const int edge = sceneRect(s.itemNamed("timelinePage")).right();
+    QVERIFY(sceneRect(s.itemNamed("onlyWaited")).right() <= edge);
+    auto *waited = within(s.itemNamed("lane_s-retry"), "laneWaited");
+    QVERIFY(waited && sceneRect(waited).right() <= edge);
+}
+
+// A long line is read whole: a click unfolds it, wrapped. Two logs are two tabs.
+void aLongLogLineUnfoldsAndLogsAreTabs()
+{
+    Harness s(true, false);
+    s.daemon.seedLogs();
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.server.setHandler("logs.lines", [](const QJsonObject &) {
+        return FakeReply::ok(QJsonObject{{"first", 1}, {"lines", QJsonArray{QJsonObject{
+            {"n", 1}, {"text", QString("pool exhausted ").repeated(60) + "THE-CAUSE"}}}}});
+    });
+    s.controller.selectAgent("");
+    s.controller.setSection("logs");
+    QTRY_VERIFY(shown(s, "logPath"));
+    s.controller.logReader()->open("/var/log/app/api.log");
+    QTRY_VERIFY(shown(s, "logLine"));
+    s.settle(300);
+    auto *line = s.itemNamed("logLine");
+    const qreal folded = line->height();
+    const QPoint at = line->mapToScene(QPointF(300, folded / 2)).toPoint();
+    QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, at);
+    QTRY_VERIFY(line->height() > folded * 2);
+    auto *text = within(line, "logText");
+    QVERIFY(text && sceneRect(text).right() <= sceneRect(s.itemNamed("logView")).right());
+    QVERIFY(text->property("text").toString().endsWith("THE-CAUSE"));
+    s.shot("log-unfolded");
+    QTest::qWait(600); // not a double click
+    QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, at);
+    QTRY_COMPARE(line->height(), folded);
+    QVERIFY(!shown(s, "logTab_1"));
+    s.controller.logReader()->open("/var/log/other.log");
+    QTRY_VERIFY(shown(s, "logTab_1"));
+    s.shot("log-tabs");
+    click(s, "logTab_0");
+    QTRY_COMPARE(s.controller.logReader()->file().value("name").toString(), QString("api.log"));
+}
+
+// A tunnel goes through a host, so this computer is not offered; and what it reaches is never cut off.
+void aNewTunnelOffersHostsOnlyAndItsTargetIsNeverCutOff()
+{
+    Harness s(true, false);
+    s.daemon.seedTunnels();
+    QJsonArray open = s.daemon.tunnels.value("open").toArray();
+    QJsonObject first = open.at(0).toObject();
+    first.insert("target_host", "orders-database.internal.eu-central-1.production.example.com");
+    open.replace(0, first);
+    s.daemon.tunnels.insert("open", open);
+    for (const QString &name : s.daemon.hosts.keys())
+        if (name != "local") s.daemon.hosts.remove(name);
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.openMachine();
+    QTRY_VERIFY(shown(s, "tunnel_t1"));
+    s.window->resize(800, 560);
+    s.settle(500);
+    auto *route = within(s.itemNamed("tunnel_t1"), "tunnelRoute");
+    QVERIFY(route && !route->property("truncated").toBool());
+    QVERIFY(route->property("contentWidth").toReal() <= route->width() + 1);
+    QVERIFY(sceneRect(route).right() <= sceneRect(s.itemNamed("tunnelsCard")).right());
+    s.scrollTo("tunnelNew");
+    click(s, "tunnelNew");
+    QTRY_VERIFY(shown(s, "tunnelNoHost"));
+    QCOMPARE(s.itemNamed("tunnelHost")->property("count").toInt(), 0);
+    QVERIFY(!s.itemNamed("tunnelOpenNew")->isEnabled());
+    s.shot("tunnels-no-host");
+}
+
+// One tooltip for all lanes: it names the piece under the pointer, also after scrolling.
+void theTimelineNamesThePieceUnderThePointer()
+{
+    Harness s(true, false);
+    s.daemon.seedTimeline();
+    const QJsonObject lane = s.daemon.timeline.value("lanes").toArray().at(0).toObject();
+    QJsonArray lanes;
+    for (int i = 0; i < 30; ++i) {
+        QJsonObject one = lane;
+        one.insert("session_id", QString("a%1").arg(i, 2, 10, QChar('0')));
+        lanes << one;
+    }
+    s.daemon.timeline.insert("lanes", lanes);
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.timeline()->setClock([] { return QDateTime::fromString("2026-12-24T08:00:00Z", Qt::ISODate); });
+    s.controller.selectAgent("");
+    s.controller.setSection("timeline");
+    QTRY_VERIFY(shown(s, "lane_a00"));
+    s.settle(300);
+    auto *list = s.itemNamed("timelineList");
+    list->setProperty("contentY", list->property("contentHeight").toDouble() - list->height());
+    QTRY_VERIFY(shown(s, "lane_a29"));
+    s.settle(300);
+    auto *bar = within(s.itemNamed("lane_a29"), "laneBar");
+    QRectF waited;
+    QMetaObject::invokeMethod(bar, "rectOf", Q_RETURN_ARG(QRectF, waited), Q_ARG(QString, QString("waited")));
+    const QPoint at = bar->mapToScene(waited.center()).toPoint();
+    QTest::mouseMove(s.window->quickWidget(), at - QPoint(2, 0));
+    QTest::mouseMove(s.window->quickWidget(), at);
+    QTRY_VERIFY(list->property("hoverText").toString().contains("waited for you"));
+    s.shot("timeline-hover");
+    QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, at);
+    QTRY_COMPARE(s.controller.timeline()->picked().value("session").toString(), QString("a29"));
 }
 };
 

@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import Switchyard.Native
 
 /// Timeline: what every agent did, and above all when it waited for the owner and how long (docs/api.md, "Timeline").
 Kirigami.Page {
@@ -11,7 +12,15 @@ Kirigami.Page {
     readonly property var timeline: app.timeline
     readonly property bool dark: Kirigami.Theme.backgroundColor.hslLightness < 0.5
     readonly property real nameWidth: Math.min(Kirigami.Units.gridUnit * 12, width * 0.24)
-    readonly property real sumWidth: Math.min(Kirigami.Units.gridUnit * 11, width * 0.22)
+    // The sums are never cut: the names and the axis give way.
+    readonly property real sumWidth: Math.min(Kirigami.Units.gridUnit * 14, Math.max(Math.ceil(widest.advanceWidth) + Kirigami.Units.smallSpacing, width * 0.22))
+    readonly property real barSpace: scrolls.width
+    FontMetrics { id: bold; font.bold: true }
+    TextMetrics { id: widest; font: bold.font; text: "waited for you 23 h 59 min" }
+    readonly property var axis: timeline.axis
+    readonly property var colors: ({waited: ink("waited"), your_turn: ink("your_turn"), worked: ink("worked"), review: ink("review"), limit: ink("limit"),
+                                    failed: ink("failed"), ended: ink("ended"), other: ink("other"), mark: Qt.alpha(Kirigami.Theme.textColor, 0.65),
+                                    bad: ink("failed"), hatch: Qt.alpha(Kirigami.Theme.textColor, 0.35)})
     // The three rows have the same columns, so what is left for the time axis is the strip's width.
     readonly property real axisWidth: Math.max(50, strip.width)
     onAxisWidthChanged: timeline.setWidth(Math.round(axisWidth))
@@ -34,22 +43,6 @@ Kirigami.Page {
         id: tip
         contentItem: QQC2.Label { textFormat: Text.PlainText; text: tip.text; wrapMode: Text.Wrap }
     }
-    component Hatch: Item {
-        id: hatch
-        clip: true
-        Repeater {
-            model: Math.min(400, Math.ceil((hatch.width + hatch.height) / 7))
-            Rectangle {
-                required property int index
-                x: index * 7 - hatch.height / 2; y: hatch.height / 2 - height / 2
-                width: 1; height: hatch.height * 1.5; rotation: 45
-                color: Qt.alpha(Kirigami.Theme.textColor, 0.35)
-            }
-        }
-        HoverHandler { id: over }
-        Tip { visible: over.hovered; text: "Not recorded: Core did not run" }
-    }
-
     header: QQC2.ToolBar {
         position: QQC2.ToolBar.Header
         contentItem: RowLayout {
@@ -67,7 +60,6 @@ Kirigami.Page {
                 }
             }
             Item { Layout.fillWidth: true }
-            QQC2.CheckBox { objectName: "onlyWaited"; text: "Only agents that waited for you"; checked: page.timeline.onlyWaited; onToggled: page.timeline.onlyWaited = checked }
         }
     }
 
@@ -94,6 +86,7 @@ Kirigami.Page {
                     QQC2.Label { text: legend.modelData[1]; opacity: 0.7; font: legend.modelData[0] === "your_turn" ? Kirigami.Theme.smallFont : Kirigami.Theme.defaultFont }
                 }
             }
+            QQC2.CheckBox { objectName: "onlyWaited"; text: "Only agents that waited for you"; checked: page.timeline.onlyWaited; onToggled: page.timeline.onlyWaited = checked }
         }
 
         // Above the lanes: how many worked and how many waited at each moment. A drag over it keeps that span.
@@ -105,16 +98,12 @@ Kirigami.Page {
                 objectName: "timelineStrip"
                 Layout.fillWidth: true
                 Layout.preferredHeight: Kirigami.Units.gridUnit * 2.5
-                Repeater {
-                    model: page.timeline.axis.atOnce || []
-                    Item {
-                        id: moment
-                        required property var modelData
-                        readonly property real unit: strip.height / page.timeline.axis.most
-                        x: modelData.x * strip.width; width: modelData.width * strip.width; height: strip.height
-                        Rectangle { width: parent.width; anchors.bottom: parent.bottom; height: moment.modelData.waiting * moment.unit; color: page.ink("waited") }
-                        Rectangle { width: parent.width; y: strip.height - (moment.modelData.waiting + moment.modelData.working) * moment.unit; height: moment.modelData.working * moment.unit; color: page.ink("worked") }
-                    }
+                LaneStrip {
+                    objectName: "atOnceStrip"
+                    anchors.fill: parent
+                    atOnce: page.axis.atOnce || []
+                    most: page.axis.most || 1
+                    colors: page.colors
                 }
                 Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Kirigami.Theme.highlightColor, 0.3) }
                 MouseArea {
@@ -125,7 +114,7 @@ Kirigami.Page {
                     onReleased: (mouse) => { if (Math.abs(mouse.x - from) > 5) page.timeline.zoom(from / width, mouse.x / width) }
                 }
             }
-            Item { Layout.preferredWidth: page.sumWidth; Layout.minimumWidth: page.sumWidth; Layout.maximumWidth: page.sumWidth }
+            Item { Layout.preferredWidth: page.sumWidth + page.barSpace; Layout.minimumWidth: page.sumWidth + page.barSpace; Layout.maximumWidth: page.sumWidth + page.barSpace }
         }
         RowLayout {
             spacing: Kirigami.Units.largeSpacing
@@ -145,7 +134,7 @@ Kirigami.Page {
                     }
                 }
             }
-            Item { Layout.preferredWidth: page.sumWidth; Layout.minimumWidth: page.sumWidth; Layout.maximumWidth: page.sumWidth }
+            Item { Layout.preferredWidth: page.sumWidth + page.barSpace; Layout.minimumWidth: page.sumWidth + page.barSpace; Layout.maximumWidth: page.sumWidth + page.barSpace }
         }
         Kirigami.Separator { Layout.fillWidth: true }
 
@@ -157,15 +146,50 @@ Kirigami.Page {
             clip: true
             model: page.timeline.lanes
             boundsBehavior: Flickable.StopAtBounds
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
-            // Nothing moves under the pointer: what arrives meanwhile is shown when it leaves.
-            HoverHandler { onHoveredChanged: page.timeline.hold(hovered) }
+            readonly property alias hoverText: tip.text
+            QQC2.ScrollBar.vertical: QQC2.ScrollBar { id: scrolls }
+            // Nothing moves under a pointer that moves: what arrives meanwhile is shown when it leaves or rests.
+            // One handler and one tooltip for all lanes; the piece is found from where the pointer is.
+            HoverHandler {
+                id: over
+                onPointChanged: if (hovered) { page.timeline.hold(true); list.tell() }
+                onHoveredChanged: { page.timeline.hold(hovered); list.tell() }
+            }
+            TapHandler {
+                onTapped: (point) => {
+                    const hit = list.under(list.mapFromItem(parent, point.position.x, point.position.y))
+                    if (hit && hit.index >= 0) page.timeline.pick(hit.session, hit.index)
+                }
+            }
+            function under(at) {
+                const lane = list.itemAtIndex(list.indexAt(at.x, list.contentY + at.y))
+                if (!lane) return null
+                const p = lane.bar.mapFromItem(list, at.x, at.y)
+                if (p.x < 0 || p.x > lane.bar.width) return null
+                const hit = page.timeline.at(lane.key, p.x / lane.bar.width, p.y / lane.bar.height, 1 / lane.bar.width)
+                return { session: lane.key, index: hit.index, tip: hit.tip }
+            }
+            function pointer() { return list.mapFromItem(over.parent, over.point.position.x, over.point.position.y) }
+            function tell() {
+                const hit = over.hovered ? under(pointer()) : null
+                tip.text = hit ? hit.tip : ""
+            }
+            onContentYChanged: tell()
+            Tip {
+                id: tip
+                parent: list
+                visible: text !== ""
+                readonly property point at: text !== "" ? list.pointer() : Qt.point(0, 0)
+                x: Math.min(list.width - width, Math.max(0, at.x - width / 2))
+                y: at.y + Kirigami.Units.gridUnit * 1.5
+            }
             delegate: Item {
                 id: lane
                 required property var row
                 required property string key
                 objectName: "lane_" + key
-                width: list.width
+                property alias bar: laneStrip
+                width: list.width - page.barSpace
                 height: Kirigami.Units.gridUnit * 3.4
                 RowLayout {
                     anchors.fill: parent
@@ -179,51 +203,18 @@ Kirigami.Page {
                         QQC2.Label { objectName: "laneName"; Layout.fillWidth: true; textFormat: Text.PlainText; elide: Text.ElideRight; font.bold: true; text: lane.row.name }
                         QQC2.Label { Layout.fillWidth: true; textFormat: Text.PlainText; elide: Text.ElideRight; opacity: 0.7; font: Kirigami.Theme.smallFont; text: lane.row.under }
                     }
-                    Item {
-                        id: bar
+                    LaneStrip {
+                        id: laneStrip
                         objectName: "laneBar"
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         opacity: lane.row.removed ? 0.55 : 1
-                        Repeater {
-                            model: lane.row.pieces
-                            Rectangle {
-                                id: piece
-                                required property var modelData
-                                objectName: "piece_" + modelData.kind
-                                // What asks something of the owner stands above the rest, however short it was.
-                                readonly property bool asks: modelData.kind === "waited"
-                                x: modelData.x * bar.width; width: Math.max(1, modelData.width * bar.width)
-                                y: bar.height * (asks ? 0.14 : 0.24); height: bar.height * (asks ? 0.56 : 0.36)
-                                z: asks ? 1 : 0
-                                color: page.ink(modelData.kind)
-                                HoverHandler { id: pieceOver }
-                                Tip { visible: pieceOver.hovered; text: piece.modelData.tip }
-                                TapHandler { onTapped: page.timeline.pick(lane.key, piece.modelData.index) }
-                            }
-                        }
-                        Repeater {
-                            model: page.timeline.axis.gaps || []
-                            Hatch { required property var modelData; objectName: "gap"; x: modelData.x * bar.width; width: modelData.width * bar.width; y: bar.height * 0.24; height: bar.height * 0.36 }
-                        }
-                        Repeater {
-                            model: lane.row.marks
-                            Rectangle {
-                                id: mark
-                                required property var modelData
-                                readonly property bool sub: modelData.kind === "subagent"
-                                objectName: "mark_" + modelData.kind
-                                x: modelData.x * bar.width - (sub ? 0 : width / 2)
-                                width: sub ? Math.max(3, modelData.width * bar.width) : Kirigami.Units.gridUnit * 0.4
-                                y: bar.height * (sub ? 0.76 : 0.02)
-                                z: 2
-                                height: sub ? 3 : width
-                                rotation: sub ? 0 : 45
-                                color: modelData.kind === "checks_failed" || modelData.kind === "circles" ? page.ink("failed") : Qt.alpha(Kirigami.Theme.textColor, 0.65)
-                                HoverHandler { id: markOver; margin: 3 }
-                                Tip { visible: markOver.hovered; text: mark.modelData.tip }
-                            }
-                        }
+                        pieces: lane.row.pieces
+                        marks: lane.row.marks
+                        from: page.axis.from || 0
+                        to: page.axis.to || 0
+                        gaps: page.axis.gaps || []
+                        colors: page.colors
                     }
                     ColumnLayout {
                         Layout.preferredWidth: page.sumWidth

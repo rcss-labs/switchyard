@@ -12,6 +12,8 @@ Panel {
     trailing: QQC2.Button { objectName: "tunnelNew"; text: card.adding ? "Cancel" : "New tunnel\u2026"; onClicked: card.adding = !card.adding }
     readonly property var tunnels: app.tunnels
     property bool adding: false
+    // A tunnel goes through a host: this computer is none.
+    readonly property var hosts: app.hostNames.filter((h) => h !== "local")
     component Plain: QQC2.Label { textFormat: Text.PlainText; wrapMode: Text.Wrap }
 
     Repeater {
@@ -23,7 +25,7 @@ Panel {
         columns: 2
         Layout.fillWidth: true
         Plain { text: "Host" }
-        QQC2.ComboBox { id: host; objectName: "tunnelHost"; Layout.fillWidth: true; model: app.hostNames }
+        QQC2.ComboBox { id: host; objectName: "tunnelHost"; Layout.fillWidth: true; model: card.hosts }
         Plain { text: "Target there" }
         QQC2.TextField { id: target; objectName: "tunnelTarget"; Layout.fillWidth: true; placeholderText: "127.0.0.1" }
         Plain { text: "Its port" }
@@ -32,8 +34,11 @@ Panel {
         QQC2.TextField { id: local; objectName: "tunnelLocal"; Layout.fillWidth: true; placeholderText: "the same when free" }
         Plain { text: "Name" }
         QQC2.TextField { id: name; objectName: "tunnelName"; Layout.fillWidth: true; maximumLength: 100 }
+        Item { implicitWidth: 1; visible: none.visible }
+        Plain { id: none; objectName: "tunnelNoHost"; visible: card.hosts.length === 0; Layout.fillWidth: true; opacity: 0.8; text: "Add one on the Hosts screen." }
         Item { implicitWidth: 1 }
         QQC2.Button {
+            enabled: card.hosts.length > 0
             objectName: "tunnelOpenNew"
             text: "Open tunnel"
             onClicked: if (card.tunnels.openTunnel(host.currentText, target.text, port.text, local.text, name.text)) card.adding = false

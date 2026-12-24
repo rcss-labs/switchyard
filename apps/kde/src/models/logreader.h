@@ -34,6 +34,11 @@ class LogReaderController : public QObject {
     /// The selected lines by their place in the view; 0 when none.
     Q_PROPERTY(double selectedFrom READ selectedFrom NOTIFY selectionChanged)
     Q_PROPERTY(double selectedTo READ selectedTo NOTIFY selectionChanged)
+    /// The logs that are open, [{name, current}], and what the filter controls of the shown one say.
+    Q_PROPERTY(QVariantList tabs READ tabs NOTIFY changed)
+    Q_PROPERTY(QString words READ words NOTIFY controlsChanged)
+    Q_PROPERTY(bool pattern READ pattern NOTIFY controlsChanged)
+    Q_PROPERTY(QStringList levels READ levels NOTIFY controlsChanged)
 public:
     LogReaderController(RpcFunction rpc, QuestionsController *terminals, QObject *parent = nullptr);
 
@@ -58,15 +63,21 @@ public:
     QString said() const { return m_said; }
     double selectedFrom() const { return double(std::min(m_anchor, m_point)); }
     double selectedTo() const { return double(std::max(m_anchor, m_point)); }
+    QVariantList tabs() const;
+    QString words() const { return m_words; }
+    bool pattern() const { return m_pattern; }
+    QStringList levels() const { return m_levels; }
 
     /// How often a followed file is asked about.
     void setEvery(int ms) { m_poll.setInterval(ms); }
 
     Q_INVOKABLE void open(const QString &path, const QString &host = {});
-    Q_INVOKABLE void close();
+    Q_INVOKABLE void close(); ///< the shown one
+    Q_INVOKABLE void showTab(int index);
     Q_INVOKABLE void setVisibleLines(int count);
     Q_INVOKABLE void scrollTo(double first);
-    Q_INVOKABLE void scrollBy(double lines) { scrollTo(double(m_first) + lines); }
+    /// By parts of a line too, as a touchpad sends them: the rest is kept.
+    Q_INVOKABLE void scrollBy(double lines);
     /// Words or a pattern, the levels that are on (none is all), and the time span of the histogram.
     Q_INVOKABLE void filter(const QString &text, bool pattern, const QStringList &levels);
     Q_INVOKABLE void clearSpan();
@@ -74,7 +85,7 @@ public:
     Q_INVOKABLE void clearFilter();
     Q_INVOKABLE void keepSpan(int fromBar, int toBar);
     Q_INVOKABLE void goToBar(int bar);
-    /// "14:02", "14:02:10" (of the first day) or "2026-12-23 14:02". False when it is none.
+    /// A line number, "14:02", "14:02:10" (of the first day) or "2026-12-23 14:02". False when it is none.
     Q_INVOKABLE bool goToTime(const QString &time);
     Q_INVOKABLE void select(double at, bool extend);
     Q_INVOKABLE void give(const QString &session, bool everything);
@@ -84,6 +95,7 @@ signals:
     void changed();
     void moved();
     void selectionChanged();
+    void controlsChanged();
     void copyRequested(const QString &text);
 
 private:
@@ -100,6 +112,32 @@ private:
     QJsonObject buckets() const;
     void say(const QString &what);
     void dropCache();
+    void move(double first);
+    /// Takes what Core says of the file; a file that was read anew leaves nothing of the old one.
+    void took(const QJsonObject &file);
+    void bringBack();
+    /// The line of the file at a place of the view; 0 when it is not held.
+    qint64 lineAt(qint64 place) const;
+    void copyFrom(qint64 next, qint64 to, const QStringList &had, qint64 bytes, qint64 wanted);
+
+    /// One open log, while another is shown.
+    struct Tab {
+        QJsonObject file, filter, wanted;
+        QString words;
+        bool pattern = false, follow = false;
+        QStringList levels;
+        QDateTime spanFrom, spanTo;
+        qint64 first = 1, anchor = 0, point = 0;
+        int looked = 0;
+    };
+    void stash();
+    void restore(const Tab &tab);
+    void reset();
+    void announce();
+    QList<Tab> m_tabs;
+    int m_current = -1, m_looks = 0, m_reading = 0;
+    qint64 m_place = 0; ///< where to go back to while a replaced file is read
+    double m_rest = 0;
 
     RpcFunction m_rpc;
     QuestionsController *m_terminals;

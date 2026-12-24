@@ -2,6 +2,8 @@
 // screen. Names and texts are agents' texts: plain, never markup.
 #pragma once
 
+#include <QHash>
+#include <QJsonArray>
 #include <QJsonObject>
 #include <QTimer>
 #include <QVariantMap>
@@ -9,6 +11,20 @@
 #include "models/plan.h" // PlanRows: rows by key, only what differs changes
 
 namespace sy {
+
+/// A piece or a mark of a lane, in seconds since 1970: it stays where it is while the span moves on.
+struct LanePiece {
+    double from = 0, to = 0;
+    QString kind;
+    int index = 0; ///< in Core's answer
+    bool operator==(const LanePiece &) const = default;
+};
+struct LaneMark {
+    double at = 0, end = 0; ///< end 0 when it is a moment
+    QString kind;
+    int index = 0;
+    bool operator==(const LaneMark &) const = default;
+};
 
 class TimelineController : public QObject {
     Q_OBJECT
@@ -53,12 +69,18 @@ public:
     /// A span dragged over the axis, as two places from 0 to 1.
     Q_INVOKABLE void zoom(double from, double to);
     Q_INVOKABLE void pick(const QString &session, int piece);
+    /// What is at a place of a lane: x and y from 0 to 1, `pixel` the width of one pixel. {tip, index}; index is
+    /// -1 where there is no piece.
+    Q_INVOKABLE QVariantMap at(const QString &session, double x, double y, double pixel) const;
+    QVariantList piecesOf(const QString &session) const; ///< [{index, kind, x, width, tip}]
+    QVariantList marksOf(const QString &session) const;  ///< [{kind, x, width, tip}]
     Q_INVOKABLE void unpick();
     Q_INVOKABLE void open(const QString &session);
     /// The pointer is over the lanes: what arrives waits, so nothing moves under it.
     Q_INVOKABLE void hold(bool on);
     void setClock(std::function<QDateTime()> clock) { m_now = std::move(clock); }
     void setEvery(int ms) { m_poll.setInterval(ms); }
+    void setHold(int ms) { m_release.setInterval(ms); }
 
 signals:
     void changed();
@@ -68,6 +90,18 @@ signals:
 private:
     void read();
     void rebuild();
+    void take(const QJsonObject &answer);
+    qint64 spanSeconds() const;
+    QString pieceTip(const QJsonObject &piece) const;
+    QString markTip(const QJsonObject &mark) const;
+    /// A lane's pieces and marks, kept while Core says the same.
+    struct Drawn {
+        QJsonArray pieces, marks;
+        QVariant piecesValue, marksValue;
+        double first = 0;
+    };
+    QHash<QString, Drawn> m_drawn;
+    QHash<QString, QJsonObject> m_lane; ///< Core's answer by agent
 
     RpcFunction m_rpc;
     PlanController::SessionLookup m_session;
@@ -75,12 +109,15 @@ private:
     bool m_supported = false, m_shown = false, m_onlyWaited = false, m_held = false;
     QString m_span = "24h", m_problem, m_sentence;
     QDateTime m_from, m_to; ///< of a dragged span
-    int m_width = 800, m_asked = 0;
+    int m_width = 800, m_asked = 0, m_taken = 0, m_first = 0; ///< m_first: the first reading of this span
     QJsonObject m_answer;
     std::optional<QJsonObject> m_later; ///< arrived while the pointer was over the lanes
     QVariantMap m_axis, m_picked;
     PlanRows m_lanes;
-    QTimer m_poll;
+    QTimer m_poll, m_release; ///< m_release: a resting pointer holds the picture only so long
 };
 
 } // namespace sy
+
+Q_DECLARE_METATYPE(sy::LanePiece)
+Q_DECLARE_METATYPE(sy::LaneMark)
