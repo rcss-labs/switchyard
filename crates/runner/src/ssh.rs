@@ -81,15 +81,22 @@ pub fn ssh_argv(target: &str, options: &SshOptions) -> Result<Vec<String>, SshTa
     Ok(argv)
 }
 
-/// Full argv of the `ssh` of a tunnel: `(local port, target host, target port)`, or `None` to
-/// ask with `-G` what the owner's configuration would do with the same options.
-///
-/// `ClearAllForwardings=yes` would take away the `-L` too, so it is set the other way, also over
-/// the owner's own line.
+/// `127.0.0.1:LOCAL:HOST:PORT`, an address with colons in brackets.
+fn forward_spec((local, host, port): (u16, &str, u16)) -> String {
+    let host = match host.contains(':') {
+        true => format!("[{host}]"),
+        false => host.to_string(),
+    };
+    format!("127.0.0.1:{local}:{host}:{port}")
+}
+
+/// Full argv of the `ssh` of a tunnel: a master of its own on `socket` that forwards nothing.
+/// What the owner's configuration forwards for the host (to their own terminal) is cleared;
+/// the tunnel's one port is added afterwards with [`forward_argv`].
 pub fn tunnel_argv(
     target: &str,
     options: &SshOptions,
-    forward: Option<(u16, &str, u16)>,
+    socket: &str,
 ) -> Result<Vec<String>, SshTargetError> {
     validate_target(target)?;
     let mut argv = vec![options.program.clone(), "-T".to_string()];
@@ -101,33 +108,36 @@ pub fn tunnel_argv(
         "ServerAliveCountMax=3",
         "ForwardAgent=no",
         "ForwardX11=no",
-        "ClearAllForwardings=no",
-        // Not even when the owner's line says so: a forward of theirs that is held, by their own
-        // terminal say, must not end the tunnel. Core reads what `ssh` says about its own port.
-        "ExitOnForwardFailure=no",
+        "ClearAllForwardings=yes",
         "GatewayPorts=no",
-        "ControlPath=none",
+        // Core reads why it failed and what a connection was refused with.
+        "LogLevel=INFO",
         // One that went into the background would be another process than the one Core ends.
+        "ControlPersist=no",
         "IgnoreUnknown=ForkAfterAuthentication",
         "ForkAfterAuthentication=no",
     ] {
         argv.push("-o".into());
         argv.push(option.into());
     }
-    match forward {
-        Some((local, host, port)) => {
-            let host = match host.contains(':') {
-                true => format!("[{host}]"),
-                false => host.to_string(),
-            };
-            argv.extend(["-N".into(), "-L".into()]);
-            argv.push(format!("127.0.0.1:{local}:{host}:{port}"));
-        }
-        None => argv.push("-G".into()),
-    }
+    argv.extend(["-N", "-M", "-S"].map(String::from));
+    argv.push(socket.replace('%', "%%"));
     argv.push("--".into());
     argv.push(target.into());
     Ok(argv)
+}
+
+/// Full argv of the client that asks the master on `socket` for the tunnel's forward. It reads
+/// no configuration, and the host name it must be given is not used.
+pub fn forward_argv(options: &SshOptions, socket: &str, forward: (u16, &str, u16)) -> Vec<String> {
+    let socket = socket.replace('%', "%%");
+    let spec = forward_spec(forward);
+    let program = options.program.as_str();
+    [
+        program, "-F", "none", "-S", &socket, "-O", "forward", "-L", &spec, "x",
+    ]
+    .map(String::from)
+    .to_vec()
 }
 
 pub struct Transport {
@@ -256,27 +266,36 @@ mod tests {
     }
 
     #[test]
-    fn a_tunnel_has_the_options_of_the_link_but_keeps_its_forward() {
+    fn a_tunnel_is_a_master_without_forwards_and_one_forward_added_to_it() {
         let options = SshOptions::default();
-        let argv = tunnel_argv("sam@build-box", &options, Some((15432, "db", 5432))).unwrap();
+        let argv = tunnel_argv("sam@build-box", &options, "/d/s").unwrap();
         let link = ssh_argv("sam@build-box", &options).unwrap();
         for option in link.iter().filter(|a| a.contains('=')) {
-            if option != "ClearAllForwardings=yes" {
-                assert!(argv.contains(option), "{option}");
-            }
+            assert!(argv.contains(option), "{option}");
         }
-        assert!(!argv.contains(&"ClearAllForwardings=yes".to_string()));
+        assert!(argv.contains(&"ControlPersist=no".to_string()));
+        assert!(!argv.contains(&"-L".to_string()));
         assert_eq!(
-            argv[argv.len() - 4..],
-            ["-L", "127.0.0.1:15432:db:5432", "--", "sam@build-box"]
+            argv[argv.len() - 6..],
+            ["-N", "-M", "-S", "/d/s", "--", "sam@build-box"]
         );
-        // A forward of the owner's that is held must not end the tunnel.
-        assert!(argv.contains(&"ExitOnForwardFailure=no".to_string()));
-        // What `ssh -G` is asked: the same options, and no forward of our own.
-        let asked = tunnel_argv("sam@build-box", &options, None).unwrap();
-        assert_eq!(asked[asked.len() - 3..], ["-G", "--", "sam@build-box"]);
-        assert!(!asked.contains(&"-L".to_string()));
-        assert!(tunnel_argv("-oProxyCommand=evil", &options, None).is_err());
+        assert!(tunnel_argv("-oProxyCommand=evil", &options, "/d/s").is_err());
+        let argv = forward_argv(&options, "/d/s", (15432, "fe80::1", 5432));
+        assert_eq!(
+            argv,
+            [
+                "ssh",
+                "-F",
+                "none",
+                "-S",
+                "/d/s",
+                "-O",
+                "forward",
+                "-L",
+                "127.0.0.1:15432:[fe80::1]:5432",
+                "x"
+            ]
+        );
     }
 
     #[test]
