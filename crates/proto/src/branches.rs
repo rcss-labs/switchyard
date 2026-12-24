@@ -9,6 +9,9 @@ pub struct Branches {
     pub repos: Vec<RepoBranches>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_listed: Vec<String>,
+    /// Nothing was read since Core started: empty lists say nothing yet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reading: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

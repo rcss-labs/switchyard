@@ -32,6 +32,8 @@ pub(crate) struct BranchesState {
 struct Kept {
     view: Branches,
     read: Option<Instant>,
+    /// The first read did not work: it is over all the same.
+    failed: bool,
     fetching: HashSet<Key>,
     /// What git said at the last fetch that did not work.
     errors: BTreeMap<Key, String>,
@@ -57,6 +59,7 @@ impl BranchesState {
     fn view(&self) -> Branches {
         let kept = self.lock();
         let mut view = kept.view.clone();
+        view.reading = kept.read.is_none() && !kept.failed;
         for repo in &mut view.repos {
             let host = repo.host.clone().unwrap_or_else(|| LOCAL_HOST.into());
             let key = (host, repo.repo.clone());
@@ -106,10 +109,23 @@ impl Engine {
 
     async fn read_old_branches(&self) -> Result<(), RpcError> {
         let _reading = self.branches.reading.lock().await;
-        match self.branches_are_old() {
-            true => self.read_branches().await,
-            false => Ok(()),
+        if !self.branches_are_old() {
+            return Ok(());
         }
+        let read = self.read_branches().await;
+        if read.is_err() {
+            let first = {
+                let mut kept = self.branches.lock();
+                let first = kept.read.is_none() && !kept.failed;
+                kept.failed = true;
+                first
+            };
+            // Who was told that it is being read is told that it no longer is.
+            if first {
+                self.bus.publish(&Event::BranchesChanged {});
+            }
+        }
+        read
     }
 
     pub(crate) async fn branches_fetch(&self, p: BranchesFetch) -> ApiResult {
@@ -277,7 +293,11 @@ impl Engine {
         }
         let mut repos: Vec<RepoBranches> = repos.into_values().collect();
         repos.sort_by_key(|r| (r.name.to_lowercase(), r.host.clone()));
-        let view = Branches { repos, not_listed };
+        let view = Branches {
+            repos,
+            not_listed,
+            reading: false,
+        };
         let changed = {
             let mut kept = self.branches.lock();
             // The first read too: who asked was answered before it.

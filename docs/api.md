@@ -438,12 +438,14 @@ Six capabilities: `branches`, `files_seen`, `toolbox`, `running`, `bundles`, `ac
 ```
 branches.list {} -> Branches
 branches.fetch {repo, host?} -> Branches            (at once; the result as an event)
-Branches  {repos: [{repo, host?, name, base?, fetched_at?, fetching?, error?, rows: BranchRow[]}], not_listed?: string[]}
+Branches  {repos: [{repo, host?, name, base?, fetched_at?, fetching?, error?, rows: BranchRow[]}], not_listed?: string[],
+           reading?: bool}
 BranchRow {session_id, branch?, head?, ahead?, behind?, unpushed?, has_remote, changed?, untracked?,
            in_progress?, last_commit?: {subject, at}, same_branch_as?: string[], merged_by?, pull?: {number, state, url}}
 ```
 
 - `branches.list` answers at once with what is kept (empty at the first call) and reads in the background when that is 25 seconds old; `branches_changed {}` follows the first read and every change, at most once in 2 seconds. Nothing is read while nobody looks. A read ends within 10 seconds.
+- `reading: true`: nothing was read since Core started, so empty lists say nothing yet. It is left out from the end of the first read on, also when that found nothing or failed; `branches_changed` follows that read in every case.
 - `base` is absent for a scratch folder: only branch and changes are told. A worktree that does not answer or is gone has only `session_id` and `has_remote`.
 - `has_remote: false`: no branch of this name on the remote (an upstream of another name, such as `origin/main`, does not count). No `branch`: a detached head, at `head`; during a rebase it is the branch being rebased. `merged_by`: the agent whose pull request already merged this branch.
 - `fetched_at` is the last fetch; Core never fetches by itself. `not_listed`: hosts whose Runner is too old or not connected.
