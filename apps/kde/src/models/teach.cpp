@@ -45,7 +45,7 @@ void TeachController::open(const QString &project)
 {
     if (!m_supported || project.isEmpty()) return;
     m_project = project;
-    m_listError.clear();
+    m_listErrors.remove(project);
     bump();
     request(QStringLiteral("teach.list"), project, {});
 }
@@ -78,6 +78,17 @@ void TeachController::add(const QString &id)
     request(QStringLiteral("teach.add"), m_project, params, id);
 }
 
+bool TeachController::hasUnsaved() const
+{
+    for (auto view = m_views.constBegin(); view != m_views.constEnd(); ++view)
+        for (const auto &value : view->value("entries").toArray()) {
+            const QJsonObject entry = value.toObject();
+            const auto typed = m_lines.constFind(key(view.key(), entry.value("id").toString()));
+            if (entry.value("state").toString() == "open" && typed != m_lines.constEnd() && *typed != entry.value("line").toString()) return true;
+        }
+    return false;
+}
+
 void TeachController::refuse(const QString &id, bool undo)
 {
     if (!m_supported || m_busy.contains(key(m_project, id))) return;
@@ -99,12 +110,12 @@ void TeachController::request(const QString &method, const QString &project, QJs
     m_rpc(method, params, [this, project, k, asked](const RpcResult &r) {
         m_busy.remove(k);
         if (!r.ok) {
-            if (k.isEmpty()) m_listError = r.errorMessage;
+            if (k.isEmpty()) m_listErrors.insert(project, r.errorMessage);
             else m_errors.insert(k, r.errorMessage);
             bump();
             return;
         }
-        m_listError.clear();
+        m_listErrors.remove(project);
         if (asked > m_taken.value(project)) {
             m_taken.insert(project, asked);
             take(project, r.result.toObject());
@@ -150,7 +161,7 @@ QVariantMap TeachController::view() const
     return {{"project", m_project}, {"name", m_project.section('/', -1)}, {"loaded", m_views.contains(m_project)},
             {"state", view.value("state").toString()},
             {"looked", looked.isValid() ? QLocale(QLocale::English).toString(looked.toLocalTime(), QStringLiteral("d MMM, HH:mm")) : QString()},
-            {"days", view.value("days").toInt(30)}, {"problem", m_listError.isEmpty() ? problem : m_listError},
+            {"days", view.value("days").toInt(30)}, {"problem", m_listErrors.value(m_project, problem)},
             {"notes", view.value("notes").toVariant().toStringList()}, {"entries", shown}, {"refused", refused}};
 }
 
