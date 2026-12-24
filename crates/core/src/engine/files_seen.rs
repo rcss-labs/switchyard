@@ -422,6 +422,8 @@ impl Engine {
             unread_changed,
             never: never.into_iter().take(SENT).collect(),
             never_total,
+            never_known: true,
+            notes: Vec::new(),
             more: (more != SeenMore::default()).then_some(more),
         })
     }

@@ -258,6 +258,7 @@ fn aws(env: &Env, cwd: &Path, sts: bool, roles: &[String]) -> Option<AwsAccount>
         region: None,
         profile: None,
         source: None,
+        asked_at: None,
     };
     let list = match run(&env, cwd, "aws", &["configure", "list"], LIMIT) {
         Outcome::NoTool => {

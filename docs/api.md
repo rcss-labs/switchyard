@@ -454,11 +454,13 @@ BranchRow {session_id, branch?, head?, ahead?, behind?, unpushed?, has_remote, c
 ```
 sessions.files {id, against?: "near" | "given" | "all", query?} -> SeenFiles
 SeenFiles {tool, reads_known, since?, read: SeenFile[], changed: SeenFile[], created: SeenFile[],
-           unread_changed: string[], never: string[], never_total, more?: {read?, changed?, created?, never?}}
+           unread_changed: string[], never: string[], never_total, never_known?, notes?: string[],
+           more?: {read?, changed?, created?, never?}}
 SeenFile  {path, times, partial?, first_at?, last_at?, workers?: string[], by_command?}
 Session.files?  {read, changed}
 ```
 
+- `never_known: false`: which files were never opened cannot be told (no git folder, too many files, a host that does not answer). `notes`: sentences for the owner, each sent once.
 - `reads_known: false` (Codex): `read` is empty because it cannot be told, not because nothing was read.
 - Paths are relative to the agent's folder; an absolute path is outside it. `by_command`: git sees a change that no tool call names; it has no times.
 - `since`: the list counts from here. `more`: how many entries are not sent. At most 500 of each list.
@@ -532,7 +534,7 @@ Bundle {id, name, path, state, reason?, done?, total?, files, bytes, from?, to?,
 Session.account?  Account
 sessions.account {id, refresh?: bool, ask_aws?: bool} -> Account
 accounts.preview {repo?, host?, ask_aws?: bool} -> Account
-Account {read_at, aws?: {state, account?, principal?, region?, profile?, source?}, kube?: {context, cluster?, namespace?},
+Account {read_at, aws?: {state, account?, principal?, region?, profile?, source?, asked_at?}, kube?: {context, cluster?, namespace?},
          github?: {login, host, source?}, git?: {name?, email?}, docker_context?, computer, notes?: string[]}
 settings: ask_aws_identity: bool (true), account_marks: [{kind, value, name, colour}]
 ```
