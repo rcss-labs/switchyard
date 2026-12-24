@@ -75,6 +75,7 @@ fn mark(
         end,
         kind,
         text,
+        count: None,
     }
 }
 
@@ -457,10 +458,12 @@ fn waited(lanes: &[RecordedLane]) -> Waited {
     }
     Waited {
         seconds: lanes.iter().map(|l| l.waited_seconds).sum(),
+        added_seconds: lanes.iter().map(|l| l.waited_seconds).sum(),
         longest: longest.map(|(length, session, from)| LongestWait {
             session_id: session.to_string(),
             from,
             seconds: length.num_seconds() as u64,
+            reason: WaitingReason::Question,
         }),
     }
 }
@@ -552,6 +555,7 @@ fn build(input: Input) -> Timeline {
             marks,
             worked_seconds: recorded.worked_seconds,
             waited_seconds: recorded.waited_seconds,
+            your_turn_seconds: 0,
         };
         lanes.push((lane, began));
     }

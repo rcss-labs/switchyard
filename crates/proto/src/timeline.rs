@@ -38,7 +38,7 @@ pub struct TimeSpan {
     pub to: DateTime<Utc>,
 }
 
-/// How many agents worked and waited from `at` to the next entry.
+/// How many agents worked and waited for an answer from `at` to the next entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AtOnce {
     pub at: DateTime<Utc>,
@@ -46,9 +46,13 @@ pub struct AtOnce {
     pub waiting: u32,
 }
 
+/// The `waited` pieces of all agents: the time something was asked of the owner.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Waited {
+    /// The time in which at least one agent waited; never more than the span.
     pub seconds: u64,
+    /// Added up over the agents.
+    pub added_seconds: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub longest: Option<LongestWait>,
 }
@@ -58,6 +62,7 @@ pub struct LongestWait {
     pub session_id: String,
     pub from: DateTime<Utc>,
     pub seconds: u64,
+    pub reason: WaitingReason,
 }
 
 /// One agent.
@@ -78,13 +83,17 @@ pub struct Lane {
     pub marks: Vec<LaneMark>,
     pub worked_seconds: u64,
     pub waited_seconds: u64,
+    pub your_turn_seconds: u64,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PieceKind {
     Worked,
+    /// A question, a terminal question or an interrupted run is open.
     Waited,
+    /// Finished, the owner's turn: nothing is asked and no pull request is open.
+    YourTurn,
     Review,
     Limit,
     Failed,
@@ -125,4 +134,7 @@ pub struct LaneMark {
     pub kind: LaneMarkKind,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
+    /// How many marks this one stands for, when more than one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub count: Option<u32>,
 }

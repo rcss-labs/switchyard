@@ -654,21 +654,32 @@ Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary ho
 
 ## Timeline
 
-Capability `timeline`. What every agent did, from the states Core recorded. No event: a client asks again every 30 seconds while the screen is visible.
+Capability `timeline`. What every agent did, from the states Core recorded and the lines of `<data>/timeline.jsonl`. No event: a client asks again every 30 seconds while the screen is visible.
 
 ```
 timeline.get {from, to, resolution_seconds?} -> Timeline
 Timeline {from, to, states_since?, details_since?, gaps: [{from, to}], lanes: Lane[], at_once: [{at, working, waiting}],
-          waited: {seconds, longest?: {session_id, from, seconds}}, more_lanes?, notes?: string[]}
+          waited: {seconds, added_seconds, longest?: {session_id, from, seconds, reason}}, more_lanes?, notes?: string[]}
 Lane     {session_id, name?, agent?, project?, host?, removed?, pieces: [{from, to, kind, reason?, step?}],
-          marks: [{at, end?, kind, text?}], worked_seconds, waited_seconds}
+          marks: [{at, end?, kind, text?, count?}], worked_seconds, waited_seconds, your_turn_seconds}
 ```
 
-- `kind` of a piece: `worked`, `waited`, `review` (done or waiting with an open pull request), `limit`, `failed`, `ended`, `mixed`. `reason` is a `WaitingReason` (`question`, `terminal`, `interrupted`); `step` is the step of the plan in progress, when known. `kind` of a mark: `subagent`, `question`, `pull_opened`, `checks_failed`, `merged`, `tag`, `circles`, `step`.
-- `states_since` is when Core began to record; absent before anything is recorded. `details_since` is when marks began; absent without them. A time in `gaps` was not recorded (Core did not run).
-- `at_once[i]` holds from its `at` to the next one's.
-- `resolution_seconds` is what one pixel stands for; shorter pieces are joined into `mixed`, so an answer has at most 2000 pieces and 500 marks a lane, and at most 200 lanes (`more_lanes` says how many are left out; the busiest are kept). `worked_seconds` and `waited_seconds` are counted before joining. Without it, it is 1/2000 of the span; a client sends its own, or a month of 200 busy agents can be tens of megabytes.
-- A mark has no `end` when Core did not see it: it did not run, or nothing says that it still goes on. The sums are those of `usage.history`; a removed agent counts up to its last record.
+`kind` of a piece:
+
+- `waited`: something is asked of the owner: a question, a terminal question or an interrupted run is open, whatever a pull request does. Always with `reason` (`question`, `terminal`, `interrupted`). An app's badge counts only these.
+- `your_turn`: the agent finished and it is the owner's turn: waiting, with nothing asked and no open pull request.
+- `review`: done or the owner's turn, with an open pull request.
+- `limit`: stopped by a usage limit while working or in the owner's turn. An open question wins.
+- `worked`, `failed`, `ended`, and `mixed` (several short pieces drawn as one).
+
+- `step` is the step of the plan in progress, when known. Where no lines were kept, a waiting agent is `your_turn` and `notes` says "Before DATE Switchyard did not record whether an agent asked or had finished."
+- `kind` of a mark: `subagent`, `question`, `pull_opened`, `checks_failed`, `merged`, `tag`, `circles`, `step`. A pull request's marks read "#41 opened", "#41 checks failed", "#41 merged"; a tag Core saw, not dated by the plan, reads "v2.3.0 seen". A mark has no `end` when Core did not see it.
+- `worked_seconds`, `waited_seconds` and `your_turn_seconds` are the lengths of the pieces of kind `worked`, `waited` and `your_turn`, before pieces are joined. So they differ from `usage.history`, whose `worked` also holds time at a limit, and whose `waited` holds every waiting state: asked, the owner's turn, review and limit.
+- `waited.seconds` is the time in which at least one agent was `waited`, `added_seconds` the sum of all agents' `waited_seconds`, `longest` the longest single wait. `at_once[i]` counts the agents `worked` and `waited`, and holds from its `at` to the next one's.
+- `states_since` is when Core began to record; `details_since` when marks began; each absent without them. A time in `gaps` was not recorded (Core did not run).
+- `project` is the name of the repository.
+- `resolution_seconds` is what one pixel stands for (1/2000 of the span when absent). A shorter piece joins its longer neighbour, several make one `mixed`; `waited` and `failed` pieces stay, to be drawn at least one point wide. The marks of a lane that begin within one resolution are one, with `count` and the kind and text of the most important: `checks_failed`, then `question`, `merged`, `tag`, the others.
+- An answer stays near 1 MB: when it would be larger, the resolution is raised until it fits, and waits closer to each other than that become one piece. At most 2000 pieces and 500 marks a lane, and 200 lanes (`more_lanes` says how many are left out; the busiest are kept).
 - Texts are plain, at most 120 characters. `name` of a removed agent may be absent: "Not available".
 - -32602 for a span over 31 days, or `from` after `to`.
 
@@ -954,6 +965,10 @@ The settings `claude_path` and `codex_path` (strings, default empty: automatic) 
 - `worked_seconds` (preparing, running) and `waited_seconds` (waiting on me) count only time inside the period. They are null when no state change was recorded for the session. `times_since` is when recording began: figures do not cover earlier time.
 - `pull_request` is true when Switchyard recorded a pull request for the session; a pull request the agent opened without Switchyard is not known and shows as false.
 - `repo` is the last path component of the repository, null for scratch folders.
+
+### A removed agent (changed in 0.1.19)
+
+The time of a removed agent counts up to the last that Core recorded of it, not up to the end of the span: what it did after that is not known.
 
 ## Machine
 
