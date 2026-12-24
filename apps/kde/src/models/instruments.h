@@ -168,15 +168,14 @@ private:
 class AccountController : public Instrument {
     Q_OBJECT
     Q_PROPERTY(QVariantMap view READ view NOTIFY changed)
-    Q_PROPERTY(QVariantMap preview READ preview NOTIFY changed)
 public:
     AccountController(RpcFunction rpc, AgentLookup session, QObject *parent = nullptr);
     /// {loaded, error, lines: [{label, text}], account, notes}
     QVariantMap view() const;
-    QVariantMap preview() const;
     Q_INVOKABLE void showFor(const QString &agent, bool shown);
     Q_INVOKABLE void lookAgain() { ask(true, true); }
-    /// The line of the new agent's sheet; an empty computer or repository is fine.
+    /// What a new agent would work as: {loaded, account, askable}. An empty computer or repository is fine.
+    Q_INVOKABLE QVariantMap previewOf(const QString &repo, const QString &host) const;
     Q_INVOKABLE void previewFor(const QString &repo, const QString &host, bool askAws = false);
     /// The short marks of an account: [{key, text, name, colour}]; `marks` are the owner's names and colours.
     Q_INVOKABLE QVariantList marks(const QVariantMap &account, const QVariantList &marks) const;
@@ -187,9 +186,12 @@ private:
 
     QTimer m_timer;
     bool m_shown = false;
-    int m_asked = 0, m_previewAsked = 0;
-    QString m_agent, m_error, m_previewRepo, m_previewHost;
-    QJsonObject m_data, m_preview;
+    int m_asked = 0;
+    QString m_agent, m_error;
+    QJsonObject m_data;
+    /// By repository and computer: several lines of one sheet ask at once.
+    QHash<QString, QJsonObject> m_previews;
+    QHash<QString, int> m_previewAsked;
 };
 
 /// The log bundles of the agent on screen (`bundles.*`, the event `bundle_changed`).

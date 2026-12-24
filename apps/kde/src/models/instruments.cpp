@@ -610,20 +610,23 @@ void AccountController::ask(bool refresh, bool askAws)
     });
 }
 
+namespace {
+QString previewKey(const QString &repo, const QString &host) { return (host == "local" ? QString() : host) + QLatin1Char('\n') + repo; }
+}
+
 void AccountController::previewFor(const QString &repo, const QString &host, bool askAws)
 {
     if (!m_supported) return;
-    if (repo != m_previewRepo || host != m_previewHost) m_preview = {}, bump();
-    m_previewRepo = repo;
-    m_previewHost = host;
+    const QString key = previewKey(repo, host);
     QJsonObject params;
     if (!repo.isEmpty()) params.insert("repo", repo);
     if (!host.isEmpty() && host != "local") params.insert("host", host);
     if (askAws) params.insert("ask_aws", true);
-    const int number = ++m_previewAsked;
-    m_rpc(QStringLiteral("accounts.preview"), params, [this, number](const RpcResult &r) {
-        if (number != m_previewAsked) return;
-        m_preview = r.ok ? r.result.toObject() : QJsonObject();
+    const int number = ++m_previewAsked[key];
+    m_rpc(QStringLiteral("accounts.preview"), params, [this, key, number](const RpcResult &r) {
+        if (number != m_previewAsked.value(key)) return;
+        if (r.ok) m_previews.insert(key, r.result.toObject());
+        else m_previews.remove(key);
         bump();
     });
 }
@@ -634,10 +637,11 @@ QVariantMap AccountController::view() const
             {"account", m_data.toVariantMap()}, {"notes", names(m_data.value("notes"))}};
 }
 
-QVariantMap AccountController::preview() const
+QVariantMap AccountController::previewOf(const QString &repo, const QString &host) const
 {
-    return {{"loaded", !m_preview.isEmpty()}, {"account", m_preview.toVariantMap()},
-            {"askable", m_preview.value("aws").toObject().value("state").toString() == "not_asked"}};
+    const QJsonObject preview = m_previews.value(previewKey(repo, host));
+    return {{"loaded", !preview.isEmpty()}, {"account", preview.toVariantMap()},
+            {"askable", preview.value("aws").toObject().value("state").toString() == "not_asked"}};
 }
 
 QVariantList AccountController::marks(const QVariantMap &account, const QVariantList &marks) const

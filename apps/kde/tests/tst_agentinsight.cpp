@@ -1,6 +1,7 @@
 // The instruments on agents (spec 0.1.15): read only while looked at, "not known" where Core left a figure out,
 // names of variables only, Stop on one row, and a bundle told to its agent without Return.
 #include <QJsonDocument>
+#include <QMimeData>
 
 #include "coreenv.h"
 #include "models/attachments.h"
@@ -203,8 +204,29 @@ private slots:
         QTRY_COMPARE(terminals.typed.size(), 1);
         QCOMPARE(terminals.typed[0].first, QString("s3"));
         QVERIFY(terminals.typed[0].second.endsWith("\x1b[201~")); // no Return after it
+        c->tell("b1"); // the card's own button
+        QTRY_COMPARE(terminals.typed.size(), 2);
         c->remove("new");
         QTRY_VERIFY(!ids(c).contains("new"));
+    }
+
+    void anArchiveDroppedOnAnAgentIsUnpackedAndNotAttached()
+    {
+        CoreEnv env([](FakeDaemon &d) { d.seedCare(); d.seedInsight(); });
+        QVERIFY(env.connected());
+        AttachmentsController *a = env.controller.attachments();
+        StubTerminals terminals;
+        a->setTerminals(&terminals);
+        QMimeData data;
+        QTemporaryDir dir;
+        QFile archive(dir.filePath("support.tar.gz"));
+        QVERIFY(archive.open(QIODevice::WriteOnly) && archive.write("x") == 1);
+        archive.close();
+        data.setUrls({QUrl::fromLocalFile(archive.fileName())});
+        a->give("s3", &data);
+        QTRY_COMPARE(env.daemon.bundleAdds.size(), 1);
+        QCOMPARE(env.daemon.bundleAdds[0].value("path").toString(), archive.fileName());
+        QCOMPARE(env.daemon.attachCalls.size(), 0);
     }
 
     void archivesGoAsBundlesAndNotAgainstTheLimitOfAttachments()
@@ -220,8 +242,8 @@ private slots:
         };
         const QString archive = file("dump.zip", 30 * 1024 * 1024), picture = file("a.png", 10);
         CoreEnv env(seed);
+        std::unique_ptr<AttachmentSet> set(env.controller.attachments()->createSet()); // made before the connection
         QVERIFY(env.connected());
-        std::unique_ptr<AttachmentSet> set(env.controller.attachments()->createSet());
         set->add({archive, picture});
         QCOMPARE(set->bundlePaths(), QStringList{archive});
         QCOMPARE(set->paths(), QStringList{picture});

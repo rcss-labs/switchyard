@@ -416,7 +416,8 @@ Item {
             // A ticket's file can be unpacked for an agent.
             QQC2.ToolButton {
                 id: give
-                objectName: "giveBundle"
+                // Every row has one, shown only for a file: the name tells them apart.
+                objectName: block.row.attachmentId ? "giveBundle_" + block.row.attachmentId : ""
                 visible: app.bundles.supported && !!block.row.attachmentId
                 anchors { right: chipItem.visible ? chipItem.left : parent.right; rightMargin: block.step * 2; verticalCenter: parent.verticalCenter }
                 text: "Give its bundle"

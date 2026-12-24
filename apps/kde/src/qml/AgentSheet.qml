@@ -369,22 +369,15 @@ SyDialog {
             }
             QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: sheet.hostChoices.map(h => app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h) }
 
-            Flow {
-                id: worksAs
+            WorksAs {
                 objectName: "worksAs"
                 visible: app.account.supported
                 Kirigami.FormData.label: "Works as:"
                 Layout.fillWidth: true
                 Layout.preferredWidth: Kirigami.Units.gridUnit * 20
-                spacing: Kirigami.Units.smallSpacing
-                readonly property var preview: app.account.revision >= 0 ? app.account.preview : ({})
-                readonly property string repoPath: workspace.current === "worktree" ? repo.editText.trim() : workspace.current === "folder" ? folder.text.trim() : ""
-                readonly property string asked: sheet.visible && app.account.supported ? repoPath + "\n" + sheet.chosenHost : ""
-                onAskedChanged: if (asked !== "") previewWait.restart()
-                Timer { id: previewWait; interval: 300; onTriggered: app.account.previewFor(worksAs.repoPath, sheet.chosenHost) }
-                PlainLine { visible: !worksAs.preview.loaded; opacity: 0.7; text: "Not known yet" }
-                AccountMarks { width: parent.width; account: worksAs.preview.account || ({}); prefix: "sheetMark_" }
-                QQC2.Button { objectName: "sheetAskAws"; visible: worksAs.preview.askable === true; text: "Ask AWS"; flat: true; onClicked: app.account.previewFor(worksAs.repoPath, sheet.chosenHost, true) }
+                wanted: sheet.visible
+                repoPath: workspace.current === "worktree" ? repo.editText.trim() : workspace.current === "folder" ? folder.text.trim() : ""
+                host: sheet.chosenHost
             }
 
             ColumnLayout {

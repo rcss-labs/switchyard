@@ -5473,6 +5473,121 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    static QString zipAndPicture(QTemporaryDir &dir, QObject *files)
+    {
+        QStringList paths;
+        for (const char *name : {"dump.zip", "shot.png"}) {
+            QFile f(dir.filePath(name));
+            if (!f.open(QIODevice::WriteOnly) || f.write("x") != 1) qFatal("no file");
+            paths << f.fileName();
+        }
+        QMetaObject::invokeMethod(files, "add", Q_ARG(QStringList, paths));
+        return paths.first();
+    }
+    static QStringList strings(const QJsonValue &list)
+    {
+        QStringList out;
+        for (const auto &v : list.toArray()) out << v.toString();
+        return out;
+    }
+
+    void theNewAgentsRequestCarriesArchivesAsBundles()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QQuickItem *chips = openSheetFor(s, "i2");
+        QVERIFY(chips);
+        QTemporaryDir dir;
+        const QString archive = zipAndPicture(dir, qvariant_cast<QObject *>(chips->property("files")));
+        QTRY_VERIFY(shown(s, "chip_1"));
+        click(s, "sheetButtonsAccept");
+        QTRY_COMPARE(s.daemon.creates.size(), 1);
+        QCOMPARE(strings(s.daemon.creates[0].value("bundles")), QStringList{archive});
+        QCOMPARE(strings(s.daemon.creates[0].value("attachments")), QStringList{dir.filePath("shot.png")});
+    }
+
+    void startingSeveralSaysTheAccountAndTakesBundles()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        s.daemon.seedCare();
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
+        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(QStringList{"i2", "i4"})));
+        QTRY_VERIFY(shown(s, "attachButton"));
+        QTRY_VERIFY(shown(s, "lineMark_i2_aws") && shown(s, "lineMark_i4_aws"));
+        QVERIFY(!s.daemon.previewAsks.isEmpty());
+        for (const QJsonObject &asked : std::as_const(s.daemon.previewAsks)) QVERIFY(!asked.value("ask_aws").toBool());
+        // Each line asks for its own repository and computer.
+        QObject *plan = s.controller.startPlan();
+        const int before = s.daemon.previewAsks.size();
+        QMetaObject::invokeMethod(plan, "setRepo", Q_ARG(QString, "i2"), Q_ARG(QString, "/home/sam/code/other"));
+        QTRY_VERIFY(s.daemon.previewAsks.size() > before);
+        QCOMPARE(s.daemon.previewAsks.last().value("repo").toString(), QString("/home/sam/code/other"));
+        QTemporaryDir dir;
+        const QString archive = zipAndPicture(dir, qvariant_cast<QObject *>(s.itemNamed("attachmentChips")->property("files")));
+        QTRY_VERIFY(plan->property("canStart").toBool());
+        s.settle(300);
+        s.shot("start-several-account");
+        QMetaObject::invokeMethod(plan, "start");
+        QTRY_COMPARE(s.daemon.creates.size(), 2);
+        for (const QJsonObject &create : std::as_const(s.daemon.creates)) {
+            QCOMPARE(strings(create.value("bundles")), QStringList{archive});
+            QCOMPARE(strings(create.value("attachments")), QStringList{dir.filePath("shot.png")});
+        }
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aTicketsAttachmentIsGivenToTheChosenAgent()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "inboxRow_i1"));
+        s.settle(400);
+        click(s, "inboxRow_i1");
+        QTRY_VERIFY(s.itemNamed("giveBundle_1"));
+        s.scrollTo("giveBundle_1");
+        s.settle(400);
+        click(s, "giveBundle_1");
+        QTRY_VERIFY(shown(s, "giveTo_s1"));
+        s.settle(300);
+        click(s, "giveTo_s1");
+        QTRY_COMPARE(s.daemon.bundleAdds.size(), 1);
+        QCOMPARE(s.daemon.bundleAdds[0].value("session_id").toString(), QString("s1"));
+        QCOMPARE(s.daemon.bundleAdds[0].value("item_id").toString(), QString("i1"));
+        QCOMPARE(s.daemon.bundleAdds[0].value("attachment_id").toString(), QString("1"));
+        QTRY_VERIFY(shown(s, "bundle_ticket"));
+    }
+
+    void tellTheAgentSendsOnlyWhenTheOwnerDoes()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "panelButton-files"));
+        s.settle(400);
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filePath_read:src/pay.rs"));
+        QMetaObject::invokeMethod(s.itemNamed("filesList"), "positionViewAtEnd");
+        QTRY_VERIFY(shown(s, "fileTell_never:src/refund.rs"));
+        s.settle(300);
+        click(s, "fileTell_never:src/refund.rs");
+        QTRY_VERIFY(shown(s, "filesTellSend"));
+        s.settle(600); // the terminal is attached
+        QCOMPARE(s.daemon.tells.size(), 0);
+        click(s, "filesTellSend");
+        QTRY_COMPARE(s.daemon.tells.size(), 1);
+        QCOMPARE(s.daemon.tells[0].value("id").toString(), QString("s1"));
+        QCOMPARE(s.daemon.tells[0].value("text").toString(), QString("Read src/refund.rs before you go on."));
+    }
+
     void whyNothingWasPastedIsSaidAboveTheTerminalAndGoes()
     {
         Harness s;
@@ -5810,8 +5925,8 @@ private slots:
         QTRY_VERIFY(shown(s, "inboxRow_i1"));
         s.settle(400);
         click(s, "inboxRow_i1");
-        QTRY_VERIFY(s.itemNamed("giveBundle"));
-        s.scrollTo("giveBundle");
+        QTRY_VERIFY(s.itemNamed("giveBundle_1"));
+        s.scrollTo("giveBundle_1");
         s.settle(400);
         s.shot("ticket-bundle");
         s.newAgent();

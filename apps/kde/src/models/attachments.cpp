@@ -89,7 +89,7 @@ void AttachmentSet::append(const QString &path, bool copy)
     if (!info.isFile()) return;
     for (const File &f : std::as_const(m_files))
         if (f.path == info.absoluteFilePath()) return;
-    m_files << File{info.absoluteFilePath(), describe(info.absoluteFilePath(), info.size()), info.size(), copy, info.size() > kFileBytes && !(m_bundlesAllowed && BundlesController::isBundle(path))};
+    m_files << File{info.absoluteFilePath(), describe(info.absoluteFilePath(), info.size()), info.size(), copy, info.size() > kFileBytes};
 }
 
 void AttachmentSet::add(const QStringList &paths)

@@ -34,7 +34,12 @@ public:
     QVariantList files() const;
     QStringList paths() const;
     QStringList bundlePaths() const;
-    void setBundlesAllowed(bool on) { m_bundlesAllowed = on; }
+    void setBundlesAllowed(bool on)
+    {
+        if (m_bundlesAllowed == on) return;
+        m_bundlesAllowed = on;
+        emit changed();
+    }
 
     Q_INVOKABLE void add(const QStringList &paths);
     /// Dropped or chosen; only files on this computer count.
@@ -77,6 +82,7 @@ public:
     {
         m_bundling = on;
         m_bundle = std::move(give);
+        emit bundlingChanged();
     }
     int revision() const { return m_revision; }
     void setTerminals(AnswerTerminals *terminals) { m_terminals = terminals; }
@@ -86,6 +92,8 @@ public:
     {
         auto *set = new AttachmentSet;
         set->setBundlesAllowed(m_bundling);
+        // A sheet makes its set when the app starts, before Core has said what it can do.
+        connect(this, &AttachmentsController::bundlingChanged, set, [this, set] { set->setBundlesAllowed(m_bundling); });
         return set;
     }
     /// A drop or paste on this agent's terminal is ours when it carries files.
@@ -98,6 +106,7 @@ public:
 
 signals:
     void changed();
+    void bundlingChanged();
 
 private:
     void bump();
