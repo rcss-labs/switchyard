@@ -119,8 +119,8 @@ impl Engine {
             if told.last.as_ref() == Some(&shown) {
                 return;
             }
-            told.last = Some(shown);
-            if told.due {
+            // The first look after a start is not a change.
+            if told.last.replace(shown).is_none() || told.due {
                 return;
             }
             let wait = told
