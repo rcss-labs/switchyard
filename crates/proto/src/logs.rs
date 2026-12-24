@@ -16,6 +16,22 @@ pub struct LogsOpen {
     pub host: Option<String>,
 }
 
+/// `logs.get`: what the events carry, for a client that reconnected.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogsGet {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter_id: Option<String>,
+}
+
+/// Result of `logs.get`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogNow {
+    pub file: LogFile,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<LogFilter>,
+}
+
 /// `logs.close`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogRef {
