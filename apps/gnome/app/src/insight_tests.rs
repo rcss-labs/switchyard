@@ -1,6 +1,7 @@
 //! The screens of the six instruments on agents against the fake Core. Called from the one test
 //! that owns GTK (`runterm::tests`).
 
+use crate::ctx::UiCommand;
 use crate::panel_tests::{all, named, running_terminal, Page};
 use crate::runterm::tests::{pump_until, pump_until_idle};
 use adw::prelude::*;
@@ -92,7 +93,13 @@ fn an_older_core_shows_nothing_of_it() {
 }
 
 fn the_files_panel() {
-    let page = with_it(1000);
+    // The sample cannot tell which files were never opened; here it can.
+    let page = Page::new(1000, |data| {
+        enable_insight(data);
+        for files in data.insight.files.values_mut() {
+            files.never_known = true;
+        }
+    });
     until(&page, "the icon", |root| {
         named(root, "sy-panel-files").is_visible()
     });
@@ -252,6 +259,12 @@ fn a_dropped_archive_becomes_a_bundle() {
         let screen = terminal.text_format(vte::Format::Text).unwrap_or_default();
         screen.replace('\n', "").contains("A log bundle is in")
     });
+    // The card offers it too, for an agent that was not told.
+    let sent = page.ctx.sent.borrow().len();
+    click(&named(&page.root(), "sy-bundle-b1"), "sy-bundle-tell");
+    assert!(page.ctx.sent.borrow()[sent..]
+        .iter()
+        .any(|c| matches!(c, UiCommand::TellBundle(_, id) if id == "b1")));
     let first = all(&page.root(), &|w| w.widget_name() == "sy-bundle-drop").len();
     click(&page.root(), "sy-bundle-drop");
     until(&page, "a card to go", |root| {
@@ -294,7 +307,17 @@ fn what_was_left_running() {
                 .is_some_and(|b| b.label().as_deref() == Some("Stop by force"))
     });
     assert_eq!(stops()[1], other, "kept by id");
+    // Under the pointer a stopped row stays where it is, so that nothing moves up to it.
+    card.hold(true);
     click(&root, "sy-running-stop");
+    pump_until("it to stop", || {
+        card.refresh(&page.controller.snapshot());
+        words(&root).contains("No longer running.")
+    });
+    assert_eq!(stops().len(), rows);
+    assert!(!stops()[0].is_sensitive());
+    assert_eq!(stops()[1], other);
+    card.hold(false);
     pump_until("it to go", || {
         card.refresh(&page.controller.snapshot());
         stops().len() == rows - 1

@@ -1,6 +1,6 @@
 {
   "read_at": "2026-12-24T09:14:00Z",
-  "aws": {"state": "known", "account": "123456789012", "principal": "ops-readonly", "region": "eu-west-1", "profile": "ops", "source": "Switchyard credential ops"},
+  "aws": {"state": "known", "account": "123456789012", "principal": "ops-readonly", "region": "eu-west-1", "profile": "ops", "source": "Switchyard credential ops", "asked_at": "2026-12-24T09:00:00Z"},
   "kube": {"context": "staging", "cluster": "staging-eu", "namespace": "shop"},
   "github": {"login": "sam-example", "host": "github.com", "source": "Switchyard credential git:github.com"},
   "git": {"name": "Sam Example", "email": "sam@example.com"},

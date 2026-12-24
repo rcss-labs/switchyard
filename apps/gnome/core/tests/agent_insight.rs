@@ -5,7 +5,7 @@ mod common;
 
 use app_core::controller::Change;
 use app_core::files_seen::FilesKey;
-use app_core::testing::{enable_insight, sample_data};
+use app_core::testing::{enable_insight, sample_data, FakeData};
 use common::*;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,6 +18,35 @@ fn started() -> (Rig, String) {
     let rig = rig(data);
     start_and_load(&rig);
     (rig, id)
+}
+
+/// The first agent works: nothing on its screen would take what is pasted.
+fn at_work(data: &mut FakeData) {
+    let agent = &mut data.sessions[0];
+    agent.state = SessionState::Running;
+    agent.waiting_reason = None;
+    agent.question = None;
+}
+
+fn started_at_work() -> (Rig, String) {
+    let mut data = sample_data();
+    enable_insight(&mut data);
+    at_work(&mut data);
+    let id = data.sessions[0].id.clone();
+    let rig = rig(data);
+    start_and_load(&rig);
+    (rig, id)
+}
+
+fn hear(rig: &Rig) -> Arc<Mutex<Vec<String>>> {
+    let told: Arc<Mutex<Vec<String>>> = Arc::default();
+    let heard = told.clone();
+    rig.controller.set_listener(Arc::new(move |change| {
+        if let Change::TellBundle { id, .. } = change {
+            heard.lock().unwrap().push(id);
+        }
+    }));
+    told
 }
 
 fn calls(rig: &Rig, method: &str) -> usize {
@@ -158,7 +187,7 @@ fn stop_asks_once_then_offers_force_and_a_gone_row_says_so() {
 
 #[test]
 fn a_bundle_for_a_running_agent_is_told_once_when_it_is_ready() {
-    let (rig, id) = started();
+    let (rig, id) = started_at_work();
     let told: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
     let heard = told.clone();
     rig.controller.set_listener(Arc::new(move |change| {
@@ -233,6 +262,7 @@ fn an_older_core_is_asked_nothing() {
 fn a_bundle_that_is_ready_before_its_answer_is_told_all_the_same() {
     let mut data = sample_data();
     enable_insight(&mut data);
+    at_work(&mut data);
     let id = data.sessions[0].id.clone();
     data.method_delays
         .insert("bundles.add".into(), Duration::from_millis(500));
@@ -265,4 +295,77 @@ fn a_bundle_that_is_ready_before_its_answer_is_told_all_the_same() {
     assert_eq!(*told.lock().unwrap(), [bundle.id.clone()]);
     let list = rig.controller.snapshot().insight.bundles.value.unwrap();
     assert_eq!(list.last().unwrap().state, BundleState::Ready);
+}
+
+/// Adds one and gives back its id; nothing shows the bundles.
+fn added(rig: &Rig, id: &str) -> String {
+    let count = || rig.core.data().insight.bundles[id].len();
+    let before = count();
+    rig.controller.add_bundle(id, "/tmp/node-3.tar.gz", false);
+    wait_until("it to be taken", || count() == before + 1);
+    pause();
+    format!("new-{before}")
+}
+
+fn made_ready(rig: &Rig, id: &str, bundle: &str) -> Bundle {
+    let mut data = rig.core.data();
+    let list = data.insight.bundles.get_mut(id).unwrap();
+    let found = list.iter_mut().find(|b| b.id == bundle).unwrap();
+    found.state = BundleState::Ready;
+    found.clone()
+}
+
+#[test]
+fn a_ready_event_that_was_missed_is_made_up_for_after_a_reconnect() {
+    let (rig, id) = started_at_work();
+    let told = hear(&rig);
+    let bundle = added(&rig, &id);
+    made_ready(&rig, &id, &bundle);
+    reconnect(&rig);
+    wait_until("to be told", || !told.lock().unwrap().is_empty());
+    reconnect(&rig);
+    assert_eq!(*told.lock().unwrap(), [bundle]);
+}
+
+#[test]
+fn a_bundle_ready_during_a_question_is_told_once_it_is_answered() {
+    let (rig, id) = started();
+    let told = hear(&rig);
+    let bundle = added(&rig, &id);
+    let ready = made_ready(&rig, &id, &bundle);
+    rig.core.push_event(&Event::BundleChanged {
+        session_id: id.clone(),
+        bundle: Box::new(ready),
+    });
+    pause();
+    assert!(
+        told.lock().unwrap().is_empty(),
+        "a question is on its screen"
+    );
+    let mut data = sample_data();
+    at_work(&mut data);
+    let agent = data.sessions[0].clone();
+    rig.core.push_event(&Event::SessionChanged(agent.clone()));
+    wait_until("to be told", || !told.lock().unwrap().is_empty());
+    rig.core.push_event(&Event::SessionChanged(agent));
+    pause();
+    assert_eq!(*told.lock().unwrap(), [bundle]);
+}
+
+#[test]
+fn nothing_is_read_while_the_window_is_away() {
+    let (rig, _) = started();
+    rig.controller.set_away(true);
+    rig.controller.show_running(true);
+    rig.controller.show_branches(true);
+    rig.controller.load_running();
+    rig.core.push_event(&Event::BranchesChanged {});
+    pause();
+    assert_eq!(calls(&rig, "running.list"), 0);
+    assert_eq!(calls(&rig, "branches.list"), 0);
+    // It is back: what is on show is read.
+    rig.controller.set_away(false);
+    wait_until("the reads", || {
+        calls(&rig, "running.list") == 1 && calls(&rig, "branches.list") == 1
+    });
 }

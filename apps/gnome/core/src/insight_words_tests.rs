@@ -110,7 +110,8 @@ fn codex_says_its_reads_are_not_known() {
 fn a_file_says_how_it_was_touched() {
     let mut data = sample_data();
     enable_insight(&mut data);
-    let files = data.insight.files.values().next().unwrap().clone();
+    let mut files = data.insight.files.values().next().unwrap().clone();
+    files.never_known = true;
     let read = files_seen::rows(&files, files_seen::List::Read, "/work/shop", now());
     assert!(!read[0].outside);
     assert_eq!(read[0].full, "/work/shop/src/pay.rs");
@@ -285,11 +286,30 @@ fn a_bundle_lists_what_was_left_out_and_why() {
         .contains("got the file as it is"));
     assert!(bundles::card(&list[3]).status.contains("the disk is full"));
     for path in [
-        "a.zip", "b.tar", "c.TAR.GZ", "d.tgz", "e.log", "f.gz", "g.7z", "h.tar.xz",
+        "a.zip",
+        "b.tar",
+        "c.TAR.GZ",
+        "d.tgz",
+        "e.log",
+        "f.gz",
+        "g.7z",
+        "h.tar.xz",
+        "i.rar",
+        "j.tbz",
+        "k.txz",
+        "l.bz2",
+        "m.xz",
+        "n.zst",
+        "app.log.1",
+        "app.log.2.gz",
     ] {
         assert!(bundles::is_bundle(path), "{path}");
     }
-    assert!(!bundles::is_bundle("notes.pdf"));
+    for path in ["notes.pdf", "v1.2", "log.1", "a.log.old"] {
+        assert!(!bundles::is_bundle(path), "{path}");
+    }
+    let tell: Vec<bool> = list.iter().map(|b| bundles::card(b).tell).collect();
+    assert_eq!(tell, [true, false, true, false], "ready and as it is");
 }
 
 #[test]
@@ -325,4 +345,58 @@ fn a_problem_line_goes_on_the_next_success_and_on_a_switch() {
     let (_, n) = insight.branches.begin().unwrap();
     insight.branches_read(n, Ok(Branches::default()));
     assert!(insight.fetch_problems.is_empty());
+}
+
+#[test]
+fn never_opened_that_cannot_be_told_reads_not_known() {
+    let mut data = sample_data();
+    enable_insight(&mut data);
+    let mut files = data.insight.files.values().next().unwrap().clone();
+    files.never_known = false;
+    assert_eq!(files_seen::counts(&files)[4], "Never opened: not known");
+    assert!(files_seen::rows(&files, files_seen::List::Never, "/w", now()).is_empty());
+    let note = files_seen::note(&files, files_seen::List::Never);
+    assert!(note.contains("cannot be told"), "{note}");
+    assert_eq!(note.matches("set aside").count(), 1, "{note}");
+    files.never_known = true;
+    assert_eq!(files_seen::counts(&files)[4], "Never opened 2");
+}
+
+#[test]
+fn the_account_says_when_aws_answered() {
+    let state = state();
+    let account = state
+        .agents
+        .values()
+        .find_map(|s| s.account.clone())
+        .unwrap();
+    let at = account.aws.as_ref().unwrap().asked_at.unwrap();
+    let wanted = format!(
+        "asked at {}",
+        at.with_timezone(&chrono::Local).format("%H:%M")
+    );
+    let lines = account::lines(&account, None);
+    assert!(lines[0].1.contains(&wanted), "{}", lines[0].1);
+}
+
+#[test]
+fn rows_held_under_the_pointer_keep_their_place() {
+    let mut data = sample_data();
+    enable_insight(&mut data);
+    let list = data.insight.running.clone();
+    let before = running::rows(&list, now());
+    let mut after = before.clone();
+    let gone = after.remove(0);
+    after.reverse();
+    let mut new = gone.clone();
+    new.id = "new".into();
+    after.insert(0, new);
+    let held = running::held(&before, after);
+    let ids: Vec<&str> = held.iter().map(|h| h.0.id.as_str()).collect();
+    let mut wanted: Vec<&str> = before.iter().map(|r| r.id.as_str()).collect();
+    wanted.push("new");
+    assert_eq!(ids, wanted);
+    let gone: Vec<bool> = held.iter().map(|h| h.1).collect();
+    assert_eq!(gone.iter().filter(|g| **g).count(), 1);
+    assert!(gone[0]);
 }

@@ -126,6 +126,8 @@ pub enum UiCommand {
     /// Ask, then take these finished agents off the list (files are never deleted).
     RemoveAgents(Vec<String>),
     SendToAgent(String),
+    /// "Tell the agent" on the card of a bundle: the agent, then the bundle.
+    TellBundle(String, String),
     FocusSearch,
     Refresh,
     /// Start the app again, after an update replaced its files.
@@ -142,6 +144,9 @@ pub struct Ctx {
     /// The toasts so far, for the tests.
     #[cfg(test)]
     pub said: std::cell::RefCell<Vec<String>>,
+    /// What was asked of the main window, for the tests.
+    #[cfg(test)]
+    pub sent: std::cell::RefCell<Vec<UiCommand>>,
     /// What is remembered between runs (selection, filters, sizes).
     pub view: RefCell<ViewState>,
     view_path: PathBuf,
@@ -180,6 +185,8 @@ impl Ctx {
             addresses: Default::default(),
             #[cfg(test)]
             said: Default::default(),
+            #[cfg(test)]
+            sent: Default::default(),
             view: RefCell::new(view),
             view_path,
             tell_focus: RefCell::default(),
@@ -208,6 +215,8 @@ impl Ctx {
     }
 
     pub fn command(&self, command: UiCommand) {
+        #[cfg(test)]
+        self.sent.borrow_mut().push(command.clone());
         let _ = self.commands.try_send(command);
     }
 

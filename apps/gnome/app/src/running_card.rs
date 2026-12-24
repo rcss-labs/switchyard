@@ -7,19 +7,28 @@ use app_core::controller::Controller;
 use app_core::running::{self, Row};
 use app_core::state::AppState;
 use chrono::Utc;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use switchyard_proto::CAPABILITY_RUNNING;
 
 #[derive(Debug)]
 enum Item {
     Words(String),
-    Running(Row, Option<String>),
+    /// The row, what a stop said, and whether it is gone and only holds its place.
+    Running(Row, Option<String>, bool),
 }
+
+/// The lines above the rows, and the rows.
+type Shown = (Vec<(String, String)>, Vec<Row>);
 
 pub struct RunningCard {
     pub root: gtk::Box,
     ctx: Rc<Ctx>,
     rows: Rows,
+    /// The pointer is over the rows: none of them moves.
+    held: Cell<bool>,
+    /// The lines and the rows on screen.
+    shown: RefCell<Shown>,
 }
 
 impl RunningCard {
@@ -36,14 +45,42 @@ impl RunningCard {
             Controller::show_running,
             Some((10, Controller::load_running)),
         );
-        Rc::new(RunningCard { root, ctx, rows })
+        let card = Rc::new(RunningCard {
+            root,
+            ctx,
+            rows,
+            held: Cell::new(false),
+            shown: RefCell::default(),
+        });
+        let pointer = gtk::EventControllerMotion::new();
+        let weak = Rc::downgrade(&card);
+        pointer.connect_enter(move |_, _, _| {
+            if let Some(card) = weak.upgrade() {
+                card.hold(true);
+            }
+        });
+        let weak = Rc::downgrade(&card);
+        pointer.connect_leave(move |_| {
+            if let Some(card) = weak.upgrade() {
+                card.hold(false);
+            }
+        });
+        card.rows.root.add_controller(pointer);
+        card
+    }
+
+    pub fn hold(&self, held: bool) {
+        self.held.set(held);
+        if !held {
+            self.refresh(&self.ctx.controller.snapshot());
+        }
     }
 
     pub fn refresh(&self, state: &AppState) {
         self.root.set_visible(state.has(CAPABILITY_RUNNING));
         let part = &state.insight.running;
-        let mut items: Vec<(String, Item)> = vec![];
-        let mut words = |key: String, said: String| items.push((key, Item::Words(said)));
+        let mut lines: Vec<(String, String)> = vec![];
+        let mut words = |key: String, said: String| lines.push((key, said));
         if let Some(error) = &part.error {
             words("error".into(), error.clone());
         }
@@ -65,18 +102,41 @@ impl RunningCard {
                     "Containers on hosts are not listed.".into(),
                 );
             }
-            for row in running::rows(list, Utc::now()) {
-                let note = state.insight.stop_note(&row.id).map(str::to_string);
-                items.push((format!("row {}", row.id), Item::Running(row, note)));
-            }
+        }
+        let held = self.held.get();
+        let (before_lines, before) = self.shown.take();
+        let now = part
+            .value
+            .as_ref()
+            .map(|list| running::rows(list, Utc::now()));
+        let rows = match now {
+            Some(now) if held => running::held(&before, now),
+            now => now.into_iter().flatten().map(|r| (r, false)).collect(),
+        };
+        // A line that came above the rows would move them too.
+        if held && !before.is_empty() {
+            lines = before_lines;
+        }
+        let mut items: Vec<(String, Item)> = lines
+            .iter()
+            .map(|(key, said)| (key.clone(), Item::Words(said.clone())))
+            .collect();
+        self.shown
+            .replace((lines, rows.iter().map(|r| r.0.clone()).collect()));
+        for (row, gone) in rows {
+            let note = match gone {
+                true => Some("No longer running.".to_string()),
+                false => state.insight.stop_note(&row.id).map(str::to_string),
+            };
+            items.push((format!("row {}", row.id), Item::Running(row, note, gone)));
         }
         self.rows.set(&items, |item| match item {
             Item::Words(words) => text(words, "dim-label").upcast(),
-            Item::Running(row, note) => self.row(row, note.as_deref()).upcast(),
+            Item::Running(row, note, gone) => self.row(row, note.as_deref(), *gone).upcast(),
         });
     }
 
-    fn row(&self, row: &Row, note: Option<&str>) -> gtk::Box {
+    fn row(&self, row: &Row, note: Option<&str>, gone: bool) -> gtk::Box {
         let card = column(3, []);
         card.set_widget_name(&format!("sy-running-{}", row.id));
         card.add_css_class("card");
@@ -84,9 +144,6 @@ impl RunningCard {
         card.append(&text(&row.title, "heading"));
         card.append(&text(&row.facts, "caption dim-label"));
         card.append(&text(&row.whose, ""));
-        if let Some(note) = note {
-            card.append(&text(note, "warning"));
-        }
         let mut actions = vec![];
         if let Some(url) = row.open.clone() {
             actions.push(button("Open", "sy-running-open", move |_| {
@@ -116,7 +173,13 @@ impl RunningCard {
         stop.remove_css_class("flat");
         stop.add_css_class("destructive-action");
         actions.push(stop);
-        card.append(&buttons(actions));
+        let actions = buttons(actions);
+        actions.set_sensitive(!gone);
+        card.append(&actions);
+        // Under the buttons: what a stop said does not move them.
+        if let Some(note) = note {
+            card.append(&text(note, "warning"));
+        }
         card
     }
 }

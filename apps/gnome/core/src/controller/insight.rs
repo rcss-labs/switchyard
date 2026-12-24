@@ -38,13 +38,29 @@ impl Controller {
         self.inner.state.lock().unwrap().has(capability)
     }
 
+    fn reads(&self, capability: &str) -> bool {
+        let state = self.inner.state.lock().unwrap();
+        state.has(capability) && !state.insight.away
+    }
+
+    /// The window went out of sight, or came back and what it shows is read again.
+    pub fn set_away(&self, away: bool) {
+        let before = {
+            let mut state = self.inner.state.lock().unwrap();
+            std::mem::replace(&mut state.insight.away, away)
+        };
+        if before && !away {
+            self.read_insight_again();
+        }
+    }
+
     /// Reads what `part` shows now, if anything.
     fn read<K, T>(&self, capability: &str, method: &str, part: Part<K, T>, params: fn(&K) -> Value)
     where
         K: Clone + PartialEq + Send + 'static,
         T: DeserializeOwned + Send + 'static,
     {
-        if !self.offers(capability) {
+        if !self.reads(capability) {
             return;
         }
         let Some((key, number)) = self.edit_insight(|i| part(i).begin()) else {
@@ -63,7 +79,7 @@ impl Controller {
     }
 
     pub fn load_branches(&self) {
-        if !self.offers(CAPABILITY_BRANCHES) {
+        if !self.reads(CAPABILITY_BRANCHES) {
             return;
         }
         let Some(((), number)) = self.edit_insight(|i| i.branches.begin()) else {
@@ -104,7 +120,7 @@ impl Controller {
     }
 
     pub fn load_running(&self) {
-        if !self.offers(CAPABILITY_RUNNING) {
+        if !self.reads(CAPABILITY_RUNNING) {
             return;
         }
         let Some(((), number)) = self.edit_insight(|i| i.running.begin()) else {
@@ -246,26 +262,16 @@ impl Controller {
         self.edit_insight(|i| i.set_bundle_problem(session, None));
         let (this, session) = (self.clone(), session.to_string());
         self.call_insight::<Bundle>(method, params, move |result| {
-            let tell = this.edit_insight(|i| match result {
+            this.edit_insight(|i| match result {
                 Ok(answer) => {
                     let bundle = i.newest(&session, answer);
                     i.tell_later(&session, &bundle.id);
-                    // It may be ready already.
-                    let tell = i.take_tell(&session, &bundle).then(|| bundle.id.clone());
                     i.bundle_changed(&session, bundle);
-                    tell
                 }
-                Err(e) => {
-                    i.set_bundle_problem(&session, Some(visible(&e.user_message())));
-                    None
-                }
+                Err(e) => i.set_bundle_problem(&session, Some(visible(&e.user_message()))),
             });
-            if let Some(id) = tell {
-                this.emit(Change::TellBundle {
-                    session_id: session,
-                    id,
-                });
-            }
+            // It may be ready already.
+            this.tell_waiting(&session);
         });
     }
 
@@ -307,13 +313,53 @@ impl Controller {
         );
     }
 
-    /// `bundle_changed`: told once when it is one of this app's for a running agent.
-    pub(super) fn bundle_event(&self, session: &str, bundle: &Bundle) {
-        if self.edit_insight(|i| i.take_tell(session, bundle)) {
+    /// Emits what this agent is to be told of now.
+    pub(super) fn tell_waiting(&self, session: &str) {
+        if !self
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .insight
+            .to_tell_of()
+            .contains(session)
+        {
+            return;
+        }
+        let blocked = {
+            let state = self.inner.state.lock().unwrap();
+            let agent = state.agents.get(session);
+            agent.and_then(crate::attach::block).is_some()
+        };
+        for id in self.edit_insight(|i| i.take_ready(session, blocked)) {
             self.emit(Change::TellBundle {
                 session_id: session.into(),
-                id: bundle.id.clone(),
+                id,
             });
+        }
+    }
+
+    /// A `bundle_changed` may have been missed: the lists of those still to be told of are read.
+    fn hear_missed_bundles(&self) {
+        if !self.offers(CAPABILITY_BUNDLES) {
+            return;
+        }
+        let sessions = self.inner.state.lock().unwrap().insight.to_tell_of();
+        for session in sessions {
+            let this = self.clone();
+            self.call_insight::<Vec<Bundle>>(
+                method::BUNDLES_LIST,
+                json!({"session_id": session}),
+                move |result| {
+                    let Ok(list) = result else { return };
+                    this.edit_insight(|i| {
+                        for bundle in list {
+                            i.bundle_event(&session, bundle);
+                        }
+                    });
+                    this.tell_waiting(&session);
+                },
+            );
         }
     }
 
@@ -324,6 +370,7 @@ impl Controller {
         id: &str,
         done: impl FnOnce(RpcResult<BundleTold>) + Send + 'static,
     ) {
+        self.edit_insight(|i| i.told(session, id));
         self.call_insight::<BundleTold>(
             method::BUNDLES_TOLD,
             json!({"session_id": session, "id": id}),
@@ -339,5 +386,6 @@ impl Controller {
         self.load_toolbox(false);
         self.load_account(false, false);
         self.load_bundles();
+        self.hear_missed_bundles();
     }
 }

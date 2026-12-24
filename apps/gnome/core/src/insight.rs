@@ -93,6 +93,8 @@ pub struct Insight {
     pub toolbox: Watched<String, Toolbox>,
     pub account: Watched<String, Account>,
     pub bundles: Watched<String, Vec<Bundle>>,
+    /// The window is minimised or hidden: nothing is read until it is back.
+    pub away: bool,
     /// Why "Stop" did not do it, by row.
     stop_notes: BTreeMap<String, String>,
     /// Why a fetch did not start, by repository and host.
@@ -136,9 +138,9 @@ impl Insight {
     }
 
     /// The bundle of an answer, or what was heard of it since.
-    pub fn newest(&self, session: &str, answer: Bundle) -> Bundle {
+    pub fn newest(&mut self, session: &str, answer: Bundle) -> Bundle {
         let key = (session.to_string(), answer.id.clone());
-        self.heard.get(&key).cloned().unwrap_or(answer)
+        self.heard.entry(key).or_insert(answer).clone()
     }
 
     /// The agent whose bundles are shown; a problem line of the one before goes.
@@ -171,17 +173,35 @@ impl Insight {
         self.to_tell.insert((session.into(), id.into()));
     }
 
-    /// True once, when a bundle that is to be told can be.
-    pub fn take_tell(&mut self, session: &str, bundle: &Bundle) -> bool {
-        let key = (session.to_string(), bundle.id.clone());
-        match bundle.state {
-            BundleState::Ready | BundleState::GivenAsIs => self.to_tell.remove(&key),
-            BundleState::Failed | BundleState::Cancelled => {
-                self.to_tell.remove(&key);
-                false
+    /// The agent was told, or the owner asked to have it told.
+    pub fn told(&mut self, session: &str, id: &str) {
+        self.to_tell.remove(&(session.to_string(), id.to_string()));
+    }
+
+    /// The agents that have a bundle to be told of.
+    pub fn to_tell_of(&self) -> BTreeSet<String> {
+        self.to_tell.iter().map(|key| key.0.clone()).collect()
+    }
+
+    /// The bundles of this agent to tell it of now, each once. While a question is on its screen
+    /// (`blocked`) they wait.
+    pub fn take_ready(&mut self, session: &str, blocked: bool) -> Vec<String> {
+        let mut ready = vec![];
+        let heard = &self.heard;
+        self.to_tell.retain(|key| {
+            if key.0 != session {
+                return true;
             }
-            BundleState::Unpacking | BundleState::Counting => false,
-        }
+            match heard.get(key).map(|bundle| bundle.state) {
+                Some(BundleState::Ready | BundleState::GivenAsIs) if !blocked => {
+                    ready.push(key.1.clone());
+                    false
+                }
+                Some(BundleState::Failed | BundleState::Cancelled) => false,
+                _ => true,
+            }
+        });
+        ready
     }
 
     /// The list shown gets it: from an event, or from the answer of `bundles.add`.

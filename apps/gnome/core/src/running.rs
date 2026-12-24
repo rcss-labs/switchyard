@@ -127,3 +127,18 @@ pub fn not_listed(running: &Running) -> Vec<String> {
         .map(|h| format!("Not listed: {}. Update Switchyard there.", visible(h)))
         .collect()
 }
+
+/// The rows while the pointer is over them: those of `before` keep their place, so that no other
+/// comes under it. True: the row is gone and only holds its place. New rows go last.
+pub fn held(before: &[Row], now: Vec<Row>) -> Vec<(Row, bool)> {
+    let mut rest = now;
+    let mut held: Vec<(Row, bool)> = before
+        .iter()
+        .map(|row| match rest.iter().position(|r| r.id == row.id) {
+            Some(at) => (rest.remove(at), false),
+            None => (row.clone(), true),
+        })
+        .collect();
+    held.extend(rest.into_iter().map(|row| (row, false)));
+    held
+}

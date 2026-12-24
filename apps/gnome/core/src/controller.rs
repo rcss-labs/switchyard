@@ -383,9 +383,12 @@ impl Controller {
                     Event::ToolboxChanged { session_id } => Some(session_id.clone()),
                     _ => None,
                 };
-                if let Event::BundleChanged { session_id, bundle } = &event {
-                    self.bundle_event(session_id, bundle);
-                }
+                // Looked at after the event is applied.
+                let tell_of = match &event {
+                    Event::BundleChanged { session_id, .. } => Some(session_id.clone()),
+                    Event::SessionChanged(session) => Some(session.id.clone()),
+                    _ => None,
+                };
                 let reload_collisions = matches!(event, Event::CollisionsChanged {});
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 // A project that was opened is listed again.
@@ -411,6 +414,9 @@ impl Controller {
                 }
                 if reload_inbox {
                     self.load_inbox();
+                }
+                if let Some(session) = tell_of {
+                    self.tell_waiting(&session);
                 }
                 if reload_branches {
                     self.load_branches();

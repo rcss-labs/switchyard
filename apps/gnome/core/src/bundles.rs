@@ -8,11 +8,14 @@ use switchyard_proto::*;
 /// and gives as it is.
 pub fn is_bundle(path: &str) -> bool {
     let path = path.to_lowercase();
-    [
-        ".zip", ".tar", ".tgz", ".gz", ".log", ".7z", ".xz", ".zst", ".bz2",
-    ]
-    .iter()
-    .any(|end| path.ends_with(end))
+    let ends = [
+        ".zip", ".tar", ".tgz", ".tbz", ".tbz2", ".txz", ".gz", ".bz2", ".xz", ".zst", ".7z",
+        ".rar", ".log",
+    ];
+    // A rotated log: app.log.1.
+    let unrotated = path.trim_end_matches(|c: char| c.is_ascii_digit());
+    ends.iter().any(|end| path.ends_with(end))
+        || (unrotated.len() < path.len() && unrotated.ends_with(".log."))
 }
 
 /// Whether a file goes as a bundle. A form may be filled before Core said what it can do: an
@@ -36,6 +39,8 @@ pub struct Card {
     pub path: String,
     /// "Cancel" while it is made, else "Remove".
     pub cancel: bool,
+    /// "Tell the agent": the agent has something there to read.
+    pub tell: bool,
 }
 
 fn left_words(reason: LeftOutReason) -> &'static str {
@@ -149,5 +154,6 @@ pub fn card(bundle: &Bundle) -> Card {
         sections,
         path: visible(&bundle.path),
         cancel,
+        tell: matches!(bundle.state, BundleState::Ready | BundleState::GivenAsIs),
     }
 }

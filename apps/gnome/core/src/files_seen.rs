@@ -61,7 +61,10 @@ pub fn counts(files: &SeenFiles) -> [String; 5] {
         format!("Changed {}", count(files.changed.len(), more.changed)),
         format!("Created {}", count(files.created.len(), more.created)),
         format!("Changed without reading {}", files.unread_changed.len()),
-        format!("Never opened {}", files.never_total),
+        match files.never_known {
+            true => format!("Never opened {}", files.never_total),
+            false => "Never opened: not known".into(),
+        },
     ]
 }
 
@@ -87,6 +90,15 @@ pub fn note(files: &SeenFiles, list: List) -> String {
         List::Never => more.never,
         List::Unread => 0,
     };
+    if list == List::Never && !files.never_known {
+        parts.push("Which files were never opened cannot be told.".into());
+    }
+    for said in &files.notes {
+        let said = visible(said);
+        if !parts.contains(&said) {
+            parts.push(said);
+        }
+    }
     if hidden > 0 {
         parts.push(format!("{hidden} more are not shown: search for them."));
     }
@@ -163,6 +175,7 @@ pub fn rows(files: &SeenFiles, list: List, folder: &str, now: DateTime<Utc>) -> 
         List::Never => files
             .never
             .iter()
+            .filter(|_| files.never_known)
             .map(|p| FileRow {
                 tell: Some(format!("Read {} before you go on.", visible(p))),
                 ..row(p, folder, vec![])

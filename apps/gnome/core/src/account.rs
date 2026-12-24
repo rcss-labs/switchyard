@@ -134,6 +134,10 @@ pub fn lines(
                 .as_ref()
                 .map(|p| format!("profile {}", visible(p))),
             from(aws.source.as_deref()),
+            aws.asked_at.map(|at| {
+                let at = at.with_timezone(&chrono::Local);
+                format!("asked at {}", at.format("%H:%M"))
+            }),
         ]);
         lines.push(("AWS", words, colour));
     }

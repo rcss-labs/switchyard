@@ -93,6 +93,11 @@ pub struct MainWindow {
     stopping: Cell<bool>,
 }
 
+/// Minimised, or otherwise nothing of it is drawn.
+fn away(state: gtk::gdk::ToplevelState) -> bool {
+    state.intersects(gtk::gdk::ToplevelState::MINIMIZED | gtk::gdk::ToplevelState::SUSPENDED)
+}
+
 impl MainWindow {
     pub fn new(app: &adw::Application, controller: Controller) -> Rc<MainWindow> {
         let (command_tx, command_rx) = async_channel::unbounded::<UiCommand>();
@@ -327,6 +332,21 @@ impl MainWindow {
 
         *jumping.borrow_mut() = Rc::downgrade(&win);
 
+        // Nothing of the instruments is read while the window is out of sight.
+        let watched = win.ctx.controller.clone();
+        win.window
+            .connect_visible_notify(move |window| watched.set_away(!window.is_visible()));
+        let watched = win.ctx.controller.clone();
+        win.window.connect_realize(move |window| {
+            let surface = window.surface();
+            let Some(surface) = surface.and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok())
+            else {
+                return;
+            };
+            let watched = watched.clone();
+            surface.connect_state_notify(move |surface| watched.set_away(away(surface.state())));
+        });
+
         // Remember the window and sidebar size. Closing the window hides it (see `close_action`): the agents
         // run in the app's terminals, which keep running.
         let weak = Rc::downgrade(&win);
@@ -460,6 +480,9 @@ impl MainWindow {
             }
             UiCommand::OpenUsage => self.select(Selection::Usage, None),
             UiCommand::OpenMachine => self.select(Selection::Machine, None),
+            UiCommand::TellBundle(session, id) => {
+                crate::bundle_tell::tell(&self.ctx, &self.terminals, &session, &id)
+            }
             UiCommand::OpenBranches => self.select(Selection::Branches, None),
             UiCommand::OpenSearch => {
                 self.select(Selection::Search, None);
@@ -1434,5 +1457,18 @@ fn scroll_to(root: &gtk::Widget, name: &str) {
 fn click(root: &gtk::Widget, name: &str) {
     if let Some(button) = find(root, name).and_downcast::<gtk::Button>() {
         button.emit_clicked();
+    }
+}
+
+#[cfg(test)]
+mod away_tests {
+    use super::away;
+    use gtk::gdk::ToplevelState;
+
+    #[test]
+    fn minimised_and_suspended_are_away() {
+        assert!(away(ToplevelState::MINIMIZED | ToplevelState::FOCUSED));
+        assert!(away(ToplevelState::SUSPENDED));
+        assert!(!away(ToplevelState::MAXIMIZED | ToplevelState::FOCUSED));
     }
 }

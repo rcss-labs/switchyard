@@ -1,6 +1,6 @@
 //! The "Bundles" panel: the log bundles an agent was given.
 
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, UiCommand};
 use crate::insight_ui::{button, buttons, column, text, while_shown, Rows};
 use crate::util::{clamped, scrolled};
 use adw::prelude::*;
@@ -142,11 +142,22 @@ impl BundlesTab {
             card.id.clone(),
             card.cancel,
         );
-        held.append(&buttons([button(
+        let mut actions = vec![];
+        if card.tell {
+            let ctx = Rc::downgrade(&self.ctx);
+            let (session, id) = (session.clone(), id.clone());
+            actions.push(button("Tell the agent", "sy-bundle-tell", move |_| {
+                if let Some(ctx) = ctx.upgrade() {
+                    ctx.command(UiCommand::TellBundle(session.clone(), id.clone()));
+                }
+            }));
+        }
+        actions.push(button(
             if cancel { "Cancel" } else { "Remove" },
             "sy-bundle-drop",
             move |_| controller.drop_bundle(&session, &id, cancel),
-        )]));
+        ));
+        held.append(&buttons(actions));
         held
     }
 }
