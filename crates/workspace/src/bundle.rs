@@ -273,6 +273,15 @@ impl From<Stop> for Wrote {
     }
 }
 
+/// What a folder holds that matters to git.
+#[derive(Default)]
+struct Seen {
+    heads: Vec<usize>,
+    objects: bool,
+    refs: bool,
+    commondir: bool,
+}
+
 /// A file that was written, by its parts below the bundle's folder.
 pub(crate) struct Written {
     pub parts: Vec<String>,
@@ -296,6 +305,10 @@ struct Sink<'a> {
     /// By folder and the name a second one would get: the number the last one got.
     numbers: HashMap<(String, String), u32>,
     files: Vec<Written>,
+    /// By folder.
+    seen: HashMap<String, Seen>,
+    /// The `HEAD` files that were renamed.
+    renamed: u64,
     /// Bytes written, also of files that were removed again.
     written: u64,
     said_at: u64,
@@ -402,6 +415,7 @@ impl Sink<'_> {
                         .make_free(&parent, part, |name| here.mkdir(name))
                         .map_err(failed)?;
                     self.folders.insert(key, name.clone());
+                    self.look(&parent, &name, None)?;
                     dir = Ok(here);
                     name
                 }
@@ -441,13 +455,15 @@ impl Sink<'_> {
         let (name, mut file) = self
             .make_free(&parent, last, |name| dir.create_private(name))
             .map_err(|e| Stop::Failed(text(e)))?;
-        chosen.push(name);
+        chosen.push(name.clone());
         let at = self.files.len();
         self.files.push(Written {
             parts: chosen,
             bytes: 0,
         });
         self.bundle.files += 1;
+        // Before its bytes are there. The open file follows a new name.
+        self.look(&parent, &name, Some(at))?;
         let mut buffer = vec![0; CHUNK];
         loop {
             self.check()?;
@@ -493,54 +509,39 @@ impl Sink<'_> {
     }
 
     /// Git takes a folder with `HEAD` beside `objects` and `refs`, or beside `commondir`, for a
-    /// repository, and runs what its `config` says. The order in an archive is free, so this is
-    /// looked at when all is written. Names are compared as a disk that folds case would.
-    fn disarm(&mut self) -> Result<(), Stop> {
-        let mut inside: HashMap<String, HashSet<String>> = HashMap::new();
-        for ((parent, _), name) in &self.folders {
-            inside
-                .entry(parent.clone())
-                .or_default()
-                .insert(folded(name));
+    /// repository, and runs what its `config` says. The order in an archive is free, so each new
+    /// name is looked at as it is made, and a `HEAD` that is in such company is renamed at once.
+    /// Names are compared as a disk that folds case would. `file` is the place of a new file.
+    fn look(&mut self, parent: &str, name: &str, file: Option<usize>) -> Result<(), Stop> {
+        let name = folded(name);
+        let seen = self.seen.entry(parent.to_string()).or_default();
+        match name.as_str() {
+            "head" => seen.heads.extend(file),
+            "objects" => seen.objects = true,
+            "refs" => seen.refs = true,
+            "commondir" => seen.commondir = true,
+            _ => return Ok(()),
         }
-        let mut heads = Vec::new();
-        for (at, file) in self.files.iter().enumerate() {
-            let Some((name, above)) = file.parts.split_last() else {
+        if !(seen.commondir || (seen.objects && seen.refs)) {
+            return Ok(());
+        }
+        for at in std::mem::take(&mut seen.heads) {
+            // One that was taken back leaves its place to the next file.
+            let Some((name, above)) = self.files.get(at).and_then(|f| f.parts.split_last()) else {
                 continue;
             };
-            let parent = above.join("/");
-            let name = folded(name);
-            if name == "head" {
-                heads.push((at, parent.clone()));
-            }
-            inside.entry(parent).or_default().insert(name);
-        }
-        let mut renamed = 0u64;
-        for (at, parent) in heads {
-            let has = |name: &str| inside.get(&parent).is_some_and(|n| n.contains(name));
-            if !(has("commondir") || (has("objects") && has("refs"))) {
+            if folded(name) != "head" || above.join("/") != parent {
                 continue;
             }
-            let Some((name, above)) = self.files[at].parts.split_last() else {
-                continue;
-            };
             let (name, above) = (name.clone(), above.to_vec());
             let dir = self.reopen(&above).map_err(|e| Stop::Failed(text(e)))?;
             let (new, ()) = self
-                .make_free(&parent, &format!("{name}_"), |new| dir.link(&name, new))
+                .make_free(parent, &format!("{name}_"), |new| dir.move_new(&name, new))
                 .map_err(|e| Stop::Failed(text(e)))?;
-            dir.unlink(&name).map_err(|e| Stop::Failed(text(e)))?;
             if let Some(last) = self.files[at].parts.last_mut() {
                 *last = new;
             }
-            renamed += 1;
-        }
-        if renamed > 0 {
-            self.notes.push(format!(
-                "{} HEAD files were renamed to HEAD_: with them their folders would be git \
-                 repositories, which run what their configuration says.",
-                thousands(renamed)
-            ));
+            self.renamed += 1;
         }
         Ok(())
     }
@@ -561,7 +562,15 @@ impl Sink<'_> {
         if !lower.ends_with(".gz") || name.len() == 3 {
             return Ok(());
         }
-        let (above, name) = (&parts[..parts.len() - 1], &name[..name.len() - 3]);
+        // By the rule of every name: what is left may be `.git`, or `..`.
+        let (above, short) = (&parts[..parts.len() - 1], &name[..name.len() - 3]);
+        let name = match self::parts(short).as_deref() {
+            Ok([name]) => name.clone(),
+            _ => {
+                self.left_out(LeftOutReason::LeavesFolder, &path, 1);
+                return Ok(());
+            }
+        };
         let packed = self
             .reopen(above)
             .and_then(|d| d.open_regular_for_read(&parts[parts.len() - 1], u64::MAX))
@@ -571,7 +580,7 @@ impl Sink<'_> {
         };
         // Beside it: the folder it is in has its chosen name already.
         let dir = self.reopen(above).map_err(|e| Stop::Failed(text(e)))?;
-        match self.write_into(dir, above.to_vec(), name, &mut MultiGzDecoder::new(packed)) {
+        match self.write_into(dir, above.to_vec(), &name, &mut MultiGzDecoder::new(packed)) {
             Ok(_) => Ok(()),
             Err(Wrote::Stop(stop)) => Err(stop),
             Err(Wrote::Unreadable) => {
@@ -1337,6 +1346,8 @@ pub fn run(reserved: Reserved, id: &str, limits: Limits, control: Control) -> Bu
                 taken: HashSet::from([(String::new(), folded(SUMMARY))]),
                 numbers: HashMap::new(),
                 files: Vec::new(),
+                seen: HashMap::new(),
+                renamed: 0,
                 written: 0,
                 said_at: 0,
                 entries: 0,
@@ -1366,8 +1377,13 @@ pub fn run(reserved: Reserved, id: &str, limits: Limits, control: Control) -> Bu
                 }
                 Err(other) => return Err(other),
             }
-            // Before anybody is told of the folder.
-            sink.disarm()?;
+            if sink.renamed > 0 {
+                sink.notes.push(format!(
+                    "{} HEAD files were renamed to HEAD_: with them their folders would be git \
+                     repositories, which run what their configuration says.",
+                    thousands(sink.renamed)
+                ));
+            }
             let Sink {
                 root,
                 mut bundle,

@@ -251,6 +251,11 @@ impl Engine {
             .unwrap_or_default()
     }
 
+    /// The names of the files that were copied for an agent.
+    pub(super) fn attached_names(&self, id: &str) -> Vec<String> {
+        self.copies(id).into_iter().map(|c| c.name).collect()
+    }
+
     fn keep_copies(&self, id: &str, copies: &[Copied]) {
         let file = self.attach_file(id);
         if copies.is_empty() {

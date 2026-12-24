@@ -956,3 +956,58 @@ fn a_name_without_the_utf8_flag_is_read_as_cp437() {
     let b = w.unpack("a.zip", &zip(&[old, unsaid]));
     assert_eq!(w.files(&b), ["caf\u{e9}", "r\u{e9}sum\u{e9} \u{a2}.txt"]);
 }
+
+#[test]
+fn a_repository_is_disarmed_while_the_rest_is_still_unpacked() {
+    let w = World::new();
+    let big = vec![0u8; 40 << 20];
+    // HEAD before what makes it matter, and after it.
+    let source = w.file(
+        "a.zip",
+        &zip(&[
+            z("HEAD", b"ref: refs/heads/main\n"),
+            z("objects/x", b""),
+            z("refs/x", b""),
+            z("late/commondir", b"..\n"),
+            z("late/HEAD", b"ref: refs/heads/main\n"),
+            z("big", &big),
+        ]),
+    );
+    let reserved = reserve(w.agent().to_str().unwrap(), &source, "a.zip").unwrap();
+    let dir = w.agent().join(".switchyard/bundles/a");
+    let looked = std::cell::Cell::new(0);
+    let armed = std::cell::Cell::new(false);
+    let report = |b: &Bundle| {
+        if b.state == BundleState::Unpacking && b.bytes > 16 << 20 {
+            looked.set(looked.get() + 1);
+            armed.set(armed.get() || dir.join("HEAD").exists() || dir.join("late/HEAD").exists());
+        }
+    };
+    let cancel = AtomicBool::new(false);
+    // The report is called on this thread.
+    let report: &(dyn Fn(&Bundle) + Sync) =
+        unsafe { std::mem::transmute::<&dyn Fn(&Bundle), &(dyn Fn(&Bundle) + Sync)>(&report) };
+    let control = Control {
+        cancel: &cancel,
+        report,
+    };
+    let b = run(reserved, "b1", Limits::default(), control);
+    assert_eq!(b.state, BundleState::Ready, "{b:?}");
+    assert!(looked.get() > 0, "never looked while unpacking");
+    assert!(!armed.get(), "HEAD stood there while unpacking");
+    assert!(dir.join("HEAD_").is_file() && dir.join("late/HEAD_").is_file());
+}
+
+#[test]
+fn the_name_of_an_unpacked_gz_goes_by_the_same_rule() {
+    let w = World::new();
+    let inside = gz(b"gitdir: /nowhere\n");
+    let b = w.unpack(
+        "a.zip",
+        &zip(&[z(".git.gz", &inside), z("d/...gz", &inside), z("ok", b"x")]),
+    );
+    assert_eq!(b.state, BundleState::Ready, "{b:?}");
+    let files = w.files(&b);
+    assert!(files.contains(&".git_".to_string()), "{files:?}");
+    assert!(!w.agent().join(&b.path).join(".git").exists());
+}

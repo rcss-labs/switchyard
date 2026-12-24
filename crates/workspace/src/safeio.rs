@@ -218,6 +218,31 @@ impl Dir {
         })
     }
 
+    /// Gives the file `from` the name `to`, both in this directory. Never replaces anything:
+    /// fails with `DestinationExists` when `to` is taken. Also on a disk without hard links.
+    pub fn move_new(&self, from: &str, to: &str) -> Result<()> {
+        self.move_new_with(from, to, |from, to| self.link(from, to))
+    }
+
+    fn move_new_with(
+        &self,
+        from: &str,
+        to: &str,
+        link: impl FnOnce(&str, &str) -> Result<()>,
+    ) -> Result<()> {
+        match link(from, to) {
+            Ok(()) => self.unlink(from),
+            Err(e @ WorkspaceError::DestinationExists(_)) => Err(e),
+            // The name is taken first, so that what the rename goes over is ours and empty.
+            Err(_) => {
+                drop(self.create_private(to)?);
+                self.rename(from, to).inspect_err(|_| {
+                    let _ = self.unlink(to);
+                })
+            }
+        }
+    }
+
     /// Flushes the directory's entries (a rename or a new name) to disk.
     pub fn sync(&self) -> Result<()> {
         cvt(unsafe { libc::fsync(self.fd.as_raw_fd()) })?;
@@ -329,4 +354,25 @@ pub fn read_file_following_symlinks(path: &Path, max: u64) -> Option<Vec<u8>> {
     let mut bytes = Vec::new();
     File::from(fd).take(max + 1).read_to_end(&mut bytes).ok()?;
     (bytes.len() as u64 <= max).then_some(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_name_is_given_without_hard_links_and_over_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = Dir::open(&dir.path().canonicalize().unwrap()).unwrap();
+        std::fs::write(dir.path().join("HEAD"), "ref").unwrap();
+        std::fs::write(dir.path().join("taken"), "mine").unwrap();
+        let no_links =
+            |_: &str, _: &str| Err(std::io::Error::from_raw_os_error(libc::ENOTSUP).into());
+        let over = open.move_new_with("HEAD", "taken", no_links);
+        assert!(matches!(over, Err(WorkspaceError::DestinationExists(_))));
+        assert_eq!(std::fs::read(dir.path().join("taken")).unwrap(), b"mine");
+        open.move_new_with("HEAD", "HEAD_", no_links).unwrap();
+        assert_eq!(std::fs::read(dir.path().join("HEAD_")).unwrap(), b"ref");
+        assert!(!dir.path().join("HEAD").exists());
+    }
 }
