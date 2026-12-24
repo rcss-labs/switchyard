@@ -661,7 +661,9 @@ Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, 
 - `state`: `connecting`, `open` (the local port answers), `reconnecting` (try `tries` of 5, 5 seconds apart), `lost` (`reason` is the last line of `ssh`), `closed` (in `earlier`).
 - `target_host` is `127.0.0.1` when absent: letters, digits, `.`, `-`, `:` and `_`, at most 253, not beginning with `-`. Ports are 1 to 65535. -32602 otherwise.
 - A tunnel listens on `127.0.0.1` only. It stays when the app closes, and ends when the owner closes it, it cannot be brought back, or Core stops. None is opened by itself.
-- `earlier` holds the last 20; `tunnels.forget` takes one out.
+- `earlier` holds the last 20; `tunnels.forget` takes one out. One whose target is open is not offered there, and to the same host, target and port there is one entry.
+- The local port: `local_port` when named (-32005 when taken), else `target_port` when free, else the next free one (below 1024 the search starts 8000 higher: 443 becomes 8443). A port Core chose may still change while `connecting`, so use the row's `local_port` once it is `open`.
+- `tunnels.open` to the host, target and port of a `lost` row replaces that row ("Open again"). Removing a host closes its tunnels.
 - `also_forwards`: ports the owner's SSH configuration forwards for this host as well.
 - Event `tunnels_changed {}`, at most once a second.
 - Errors: -32005 the local port is taken (`data: {port}`), or 50 tunnels are open; -32012 the host is not connected; -32001 an unknown id or host.
@@ -883,6 +885,7 @@ Core's own files of a session are in `<data>/sessions/<id>/.switchyard/`, on a h
 | `SWITCHYARD_DATA_DIR` | Core data directory (database, per-session files) |
 | `SWITCHYARD_CLIENT_ID` | the `client_id` a client gave `terminals.register`; set by the client in the environment of the terminal it starts, read by `yard run` (`--client-id` does the same and wins), never passed on to the agent |
 | `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX` | agent executables (for tests) |
+| `SWITCHYARD_SSH` | the `ssh` Core runs (for tests) |
 | `SWITCHYARD_RUNNER_DIR` | on a remote host, the Runner's socket directory; on the Mac or Linux client running `yard host add`, where to look first for `switchyard-runner-linux-{amd64,arm64}` (then `../Resources/runner/` beside `yard`, then `/usr/lib/switchyard/runner/`) |
 | `SWITCHYARD_SSH`, `SWITCHYARD_SCP` | override the ssh and scp programs `yard host add` runs |
 
