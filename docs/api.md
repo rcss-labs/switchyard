@@ -466,7 +466,7 @@ Plan       {groups: PlanGroup[], counts, seen_at?, changes: PlanChange[], waits:
 PlanGroup  {id, title, source, goals: PlanGoal[]}
 PlanGoal   {id, title, source, session_ids: string[], done, total, steps: PlanStep[], stated_at?, hidden?, folded?}
 PlanStep   {id, title, state, source, session_id?, worker?, by?, since?, waiting_for?, note?, said?: {state, at}, stale?, link?: {kind, text, url?}}
-PlanCounts {done, running, waiting, failed, todo, skipped}
+PlanCounts {done, running, waiting, failed, todo, skipped, stale?}
 PlanChange {at, group, goal, step, title, from?, to}
 PlanWait   {kind, session_id, title, text?, since, question_id?, url?, goal?, step?}
 ```
@@ -474,7 +474,9 @@ PlanWait   {kind, session_id, title, text?, since, question_id?, url?, goal?, st
 - `state`: `todo`, `running`, `waiting`, `done`, `failed`, `skipped`. `source` of a step: `stated`, `list`, `worker`, `session`, `pull`, `check`, `tag`, `release`, `owner`; of a group or goal: `stated`, `project`, `owner`. `link.kind`: `pull`, `check`, `tag`, `release`. `PlanWait.kind`: `question`, `step` (with `goal` and `step`), `pull`.
 - Group and goal ids are Core's and opaque. A step id is unique within its goal: address a step by both.
 - `said` is the agent's word when what is observed differs. `stale`: stated as running or waiting, and its agent does not work. `folded`: all done for a day. `stated_at`: when its agent last stated the goal.
-- `changes`: what changed since `seen_at`, newest first, at most 200. `from` is absent for a new step.
+- `counts`: every step of a goal that is not hidden is in exactly one count, so they add up to the number of steps. A `stale` step is in `stale` (left out when 0), not in `running` or `waiting`.
+- `changes`: what changed since `seen_at`, newest first, at most 200. Each step at most once: `from` is its state at `seen_at` (absent for a new step), `to` its state now, `at` its latest change. A step that went and came back to the same state is not listed. (Core's log on disk keeps every turn.)
+- Always there: of a `PlanWait` `kind`, `session_id`, `title`, `since`; of kind `question` also `question_id`, of `step` also `goal` and `step`, of `pull` also `url`. Of a `PlanStep.link` `kind` and `text`, and `url` of a `pull`, `check` or `release` link (a `tag` link has none). Open a pull request by that `url`: an agent can have several over time, and its panel shows only the present one.
 - `taught_text`: what agents are told while the setting `plan_reports` ("Let agents state their plan", on unless switched off) is on; Settings shows it.
 - `plan_changed {}` follows a change, at most once in 2 seconds; then call `plan.get`. While the screen is visible, also call it every 10 seconds: that keeps Core reading the subagents of all agents.
 - `plan.edit` ops: `add_group {title}`, `add_goal {group, title}`, `rename {id, title}`, `move {id, group?, before?}`, `assign {session_id, goal}`, `unassign {session_id}`, `hide {id}`, `show {id}`, `set_step {goal, step, state}` (`state: null` takes it back), `delete {id}`.

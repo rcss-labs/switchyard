@@ -6,7 +6,9 @@ use common::direct::*;
 use common::Client;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use switchyard_proto::{Plan, PlanSource, PlanState, PlanWaitKind, SessionState, StepSource};
+use switchyard_proto::{
+    Plan, PlanLinkKind, PlanSource, PlanState, PlanWaitKind, SessionState, StepSource,
+};
 
 const EVERY_KIND: &str = include_str!("fixtures/plan.json");
 const VERSIONS: &str = include_str!("fixtures/plan_versions.json");
@@ -34,6 +36,21 @@ fn the_fixtures_are_the_contract() {
     let waits: BTreeSet<PlanWaitKind> = plan.waits.iter().map(|w| w.kind).collect();
     assert_eq!(waits.len(), 3);
     assert!(steps.iter().any(|s| s.stale) && steps.iter().any(|s| s.said.is_some()));
+    // Every step of a goal that is not hidden is in exactly one count.
+    let shown = goals.iter().filter(|g| !g.hidden).flat_map(|g| &g.steps);
+    let shown: Vec<_> = shown.collect();
+    let c = plan.counts;
+    let sum = c.done + c.running + c.waiting + c.failed + c.todo + c.skipped + c.stale;
+    assert_eq!(sum as usize, shown.len());
+    assert_eq!(c.stale as usize, shown.iter().filter(|s| s.stale).count());
+    // What is opened in a browser says where.
+    for step in &shown {
+        if let Some(link) = step.link.as_ref().filter(|l| l.kind != PlanLinkKind::Tag) {
+            assert!(link.url.is_some(), "{link:?}");
+        }
+    }
+    let pulls = plan.waits.iter().filter(|w| w.kind == PlanWaitKind::Pull);
+    assert!(pulls.clone().count() > 0 && pulls.into_iter().all(|w| w.url.is_some()));
     assert!(goals.iter().any(|g| g.hidden) && goals.iter().any(|g| g.folded));
     for goal in goals {
         let done = goal.steps.iter().filter(|s| s.state == PlanState::Done);

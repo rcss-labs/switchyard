@@ -134,7 +134,7 @@ pub struct PlanGroup {
     pub goals: Vec<PlanGoal>,
 }
 
-/// Counts of steps; no other figure exists.
+/// Counts of steps; no other figure exists. Every step is in exactly one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanCounts {
     pub done: u32,
@@ -143,6 +143,13 @@ pub struct PlanCounts {
     pub failed: u32,
     pub todo: u32,
     pub skipped: u32,
+    /// Stated as running or waiting with an agent that does not work: not in those two.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stale: u32,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// One change of a step since the owner looked.
