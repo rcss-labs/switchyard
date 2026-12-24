@@ -8,6 +8,8 @@ pub struct InputLine {
     typed: String,
     /// A key was used after which the line is not known.
     unknown: bool,
+    /// The app pasted the path of a file into the line.
+    attached: bool,
 }
 
 impl InputLine {
@@ -88,15 +90,21 @@ impl InputLine {
         }
     }
 
+    /// The app pasted the path of a file: the program may show it in other words.
+    pub fn attached(&mut self) {
+        self.attached = true;
+    }
+
     pub fn clear(&mut self) {
         self.typed.clear();
         self.unknown = false;
+        self.attached = false;
     }
 
     /// Whether something may still be there. `screen` is what the program shows: typed text that is
     /// not on the rows of its input was taken away by the program.
     pub fn has_text(&self, screen: &str) -> bool {
-        if self.unknown {
+        if self.unknown || self.attached {
             return true;
         }
         // Without the white space and the edges that the program draws around it.
@@ -264,6 +272,16 @@ mod tests {
         assert!(line.has_text("› upload\n\n  100% context left"));
         // With no prompt on the screen it is not known which rows are the input.
         assert!(line.has_text("$ echo\nupload"));
+    }
+
+    #[test]
+    fn a_pasted_path_counts_until_the_line_is_sent() {
+        let mut line = after(&["\x1b[200~'/work/picture-1.png' \x1b[201~"]);
+        line.attached();
+        // The program shows the picture in words of its own.
+        assert!(line.has_text("> [Image #1]"));
+        line.sent("\r");
+        assert!(!line.has_text("> [Image #1]"));
     }
 
     #[test]

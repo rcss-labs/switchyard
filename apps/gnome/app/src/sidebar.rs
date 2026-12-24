@@ -321,7 +321,6 @@ impl Sidebar {
                             (state_css(agent), state_label(agent.state)),
                             state.project_colors.get(project_path(agent)),
                             (agent.pinned, project_path(agent), can_remove(state, agent)),
-                            progress_words(agent),
                         )
                     })
                     .collect();
@@ -346,6 +345,7 @@ impl Sidebar {
         ));
         // A rebuild would close the menu under the owner's pointer: it waits until that is gone.
         if sig == self.last_signature.get() || self.menu_open.get() {
+            self.sync_progress(state);
             return;
         }
         self.last_signature.set(sig);
@@ -391,7 +391,7 @@ impl Sidebar {
             for &agent in &section.agents {
                 let color = state.project_colors.get(project_path(agent)).copied();
                 let row = agent_row(agent, &agent_title(agent, state), color);
-                add_progress(&row, agent);
+                set_progress(&row, agent);
                 let menu = agent_menu(state, agent, color);
                 attach_menu(&self.ctx, &row, menu, self.menu_watch());
                 self.list.append(&row);
@@ -408,6 +408,22 @@ impl Sidebar {
             self.list.append(&fixed_row(&hint));
         }
         self.apply_selection();
+    }
+
+    /// How far the agents are changes with every action of theirs: the rows stay, so that the
+    /// list does not jump and a click in progress is not lost.
+    fn sync_progress(&self, state: &AppState) {
+        let mut child = self.list.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            let name = widget.widget_name();
+            let agent = name
+                .strip_prefix("agent:")
+                .and_then(|id| state.agents.get(id));
+            if let (Some(agent), Ok(row)) = (agent, widget.downcast::<gtk::ListBoxRow>()) {
+                set_progress(&row, agent);
+            }
+        }
     }
 
     fn header_row(&self, state: &AppState, search: &str, section: &Section) -> gtk::ListBoxRow {
@@ -785,6 +801,7 @@ fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::L
     sub.add_css_class("sy-secondary");
     sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
     text.append(&sub);
+    add_progress_places(&text);
     line.append(&text);
 
     let row = gtk::ListBoxRow::new();
@@ -799,54 +816,64 @@ fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::L
     row
 }
 
-/// What it does, how long it has worked, and done of total.
-type RowWords = (Option<String>, Option<String>, Option<(u32, u32)>);
-
-/// What the row says of the agent's progress; a change of it draws the list again.
-fn progress_words(agent: &Session) -> Option<RowWords> {
-    let row = progress::row(agent)?;
-    let how_long = row.since.map(|since| progress::elapsed(since, Utc::now()));
-    Some((row.line, how_long, row.bar))
-}
-
-/// Below the two lines of a row: how long, what it does now and how far it is.
-fn add_progress(row: &gtk::ListBoxRow, agent: &Session) {
-    let Some((line, how_long, bar)) = progress_words(agent) else {
-        return;
-    };
-    let Some(text) = row
-        .child()
-        .and_then(|line| line.last_child())
-        .and_downcast::<gtk::Box>()
-    else {
-        return;
-    };
-    let small = |words: &str, name: &str| {
-        let l = dim_label(words);
+/// The places below the two lines of a row for how long it works, what it does now and how far it
+/// is. Hidden until there is something to say.
+fn add_progress_places(text: &gtk::Box) {
+    let small = |name: &str| {
+        let l = dim_label("");
         l.set_widget_name(name);
         l.add_css_class("caption");
-        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
         l
     };
-    let now: Vec<String> = [how_long, line]
-        .into_iter()
+    let line = small("sy-progress-line");
+    line.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    line.set_visible(false);
+    text.append(&line);
+    let count = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+    count.append(&small("sy-progress-count"));
+    let bar = gtk::ProgressBar::new();
+    bar.set_hexpand(true);
+    bar.set_valign(gtk::Align::Center);
+    count.append(&bar);
+    count.set_visible(false);
+    text.append(&count);
+}
+
+/// Writes what is known of the agent's progress into its row.
+fn set_progress(row: &gtk::ListBoxRow, agent: &Session) {
+    let Some(text) = row.child().and_then(|line| line.last_child()) else {
+        return;
+    };
+    let Some(count) = text.last_child() else {
+        return;
+    };
+    let Some(line) = count.prev_sibling().and_downcast::<gtk::Label>() else {
+        return;
+    };
+    let words = progress::row(agent);
+    let now: Vec<String> = words
+        .iter()
+        .flat_map(|words| {
+            let how_long = words
+                .since
+                .map(|since| progress::elapsed(since, Utc::now()));
+            [how_long, words.line.clone()]
+        })
         .flatten()
         .map(|words| words.replace(char::is_control, " "))
         .collect();
-    if !now.is_empty() {
-        text.append(&small(&now.join(" \u{b7} "), "sy-progress-line"));
+    line.set_label(&now.join(" \u{b7} "));
+    line.set_visible(!now.is_empty());
+    let done_of = words.and_then(|words| words.bar);
+    count.set_visible(done_of.is_some());
+    let Some((done, total)) = done_of else {
+        return;
+    };
+    if let Some(label) = count.first_child().and_downcast::<gtk::Label>() {
+        label.set_label(&format!("{done} of {total}"));
     }
-    if let Some((done, total)) = bar {
-        let count = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        let words = small(&format!("{done} of {total}"), "sy-progress-count");
-        words.set_ellipsize(gtk::pango::EllipsizeMode::None);
-        count.append(&words);
-        let bar = gtk::ProgressBar::new();
+    if let Some(bar) = count.last_child().and_downcast::<gtk::ProgressBar>() {
         bar.set_fraction(f64::from(done.min(total)) / f64::from(total));
-        bar.set_hexpand(true);
-        bar.set_valign(gtk::Align::Center);
-        count.append(&bar);
-        text.append(&count);
     }
 }
 
