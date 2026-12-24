@@ -71,6 +71,26 @@ import FakeCoreKit
         #expect(store.settings.continueAfterLimit == false)
     }
 
+    /// The second switch is clicked before the first one's answer is back.
+    @Test func aSecondSwitchDoesNotPutTheFirstBack() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.delays = ["settings.get": .milliseconds(200)]
+        async let first: Void = store.setLimitSwitch(\.continueAfterLimit, true)
+        try await Task.sleep(for: .milliseconds(100))
+        await store.setLimitSwitch(\.suggestAgentByLimits, true)
+        await first
+        #expect(store.settings.continueAfterLimit == true && store.settings.suggestAgentByLimits == true)
+    }
+
+    @Test func aPassedFullTimeIsNotSaidAndNothingIsOverAHundred() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var window = LimitWindow(.fiveHours, minutes: 300, used: 112, resetsAt: now.addingTimeInterval(3600))
+        window.outlook = .fullBeforeReset
+        window.fullAt = now.addingTimeInterval(-60)
+        #expect(window.line(now: now) == "new at \(LimitClock.text(now.addingTimeInterval(3600), now: now))")
+        #expect(window.used(now: now) == 100)
+    }
+
     @Test func anOlderCoreShowsNoLimits() async throws {
         let (server, store) = try await loaded(false); defer { server.stop(); store.stop() }
         await store.limits.load()

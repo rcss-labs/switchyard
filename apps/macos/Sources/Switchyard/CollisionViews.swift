@@ -8,7 +8,8 @@ struct CollisionCardView: View {
     @Environment(AppStore.self) private var store
     let card: Collision
     var onOpen: () -> Void = {}
-    @State private var telling = false
+    /// The agent that "Tell the second one" was clicked for.
+    @State private var telling: String?
     @State private var showBoth = false
 
     private var second: Session? { store.session(card.second) }
@@ -54,8 +55,13 @@ struct CollisionCardView: View {
                 }
             }
             .lineLimit(1)
-            if !muted, let second, telling || store.tells.text(card.tellKey) != "" || store.tells.wasSent(card.tellKey) {
-                TellField(session: second, key: card.tellKey, prefill: telling ? card.wordsForTheSecond : "")
+            // Words stay with the agent they were written for, should another one become the second.
+            ForEach(card.sides, id: \.sessionId) { side in
+                let key = card.tellKey(to: side.sessionId)
+                let asked = !muted && telling == side.sessionId && side.sessionId == card.second
+                if let receiver = store.session(side.sessionId), asked || store.tells.text(key) != "" || store.tells.wasSent(key) {
+                    TellField(session: receiver, key: key, prefill: asked ? card.wordsForTheSecond : "", receiver: side.name)
+                }
             }
         }
         .padding(12)
@@ -70,8 +76,8 @@ struct CollisionCardView: View {
             Button("Continue \(second.name)") { Task { await store.continueSession(second.id) } }.buttonStyle(QuietButtonStyle()).lineLimit(1)
         } else if second.state == .done || second.state == .failed {
             Text("The second agent has ended.").font(.caption).foregroundStyle(.secondary)
-        } else if !telling {
-            Button("Tell the second one") { telling = true }.buttonStyle(SignalButtonStyle(compact: true))
+        } else if telling != second.id {
+            Button("Tell the second one") { telling = second.id }.buttonStyle(SignalButtonStyle(compact: true))
         }
     }
 }

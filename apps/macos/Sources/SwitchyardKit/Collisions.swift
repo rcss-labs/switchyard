@@ -115,7 +115,8 @@ public struct Collision: Codable, Sendable, Equatable, Identifiable {
         }
         return others.joined(separator: " ") + " Keep your change of this file clear of those lines, or tell me how the two fit together."
     }
-    public var tellKey: String { "collision:\(id)" }
+    public var tellKey: String { tellKey(to: second) }
+    public func tellKey(to session: String) -> String { "collision:\(id):\(session)" }
 }
 
 public struct CollisionPatch: Codable, Sendable, Equatable {
@@ -170,9 +171,11 @@ public final class CollisionsModel {
     private func take(_ new: [Collision], at number: Int) {
         guard number > taken else { return }
         taken = number
-        // Words typed for a card that is gone go with it.
-        let kept = Set(new.map(\.id))
-        for card in cards where !kept.contains(card.id) { store?.tells.forget(card.tellKey) }
+        // Words typed for a card, or for an agent of it, that is gone go with it.
+        for card in cards {
+            let kept = Set(new.first { $0.id == card.id }?.sides.map(\.sessionId) ?? [])
+            for side in card.sides where !kept.contains(side.sessionId) { store?.tells.forget(card.tellKey(to: side.sessionId)) }
+        }
         if cards != new { cards = new }
     }
 

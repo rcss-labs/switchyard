@@ -7,11 +7,16 @@ import Observation
     var canType: Bool { get }
     /// What the program shows now, wherever the owner has scrolled.
     var activeScreen: String { get }
-    func press(_ key: TerminalKey)
+    /// `intoDialog`: the key answers a dialog and leaves the prompt line as it is.
+    func press(_ key: TerminalKey, intoDialog: Bool)
     func paste(_ text: String)
     /// When something last went into the prompt line since the program started: a key or a paste of the
     /// owner, or a paste of the app. nil: nothing did.
     var inputAt: Date? { get }
+    /// Nothing stands in the prompt line: the last that went there was a Return, or nothing did since the program started.
+    var lineClear: Bool { get }
+    /// When the program in this terminal started; nil when none did.
+    var startedAt: Date? { get }
 }
 
 /// How the answer to one agent's question is doing.
