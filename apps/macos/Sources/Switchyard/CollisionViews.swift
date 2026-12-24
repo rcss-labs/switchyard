@@ -25,7 +25,7 @@ struct CollisionCardView: View {
                 }
                 Spacer(minLength: 8)
                 Menu {
-                    Button("Never for this file in this project") { Task { await store.collisions.quiet(card.id, .file) } }
+                    Button("Never for this file in this project") { telling = nil; Task { await store.collisions.quiet(card.id, .file) } }
                 } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("More")
             }
@@ -50,7 +50,7 @@ struct CollisionCardView: View {
                 if card.quiet {
                     Button("Undo") { Task { await store.collisions.quiet(card.id, .undo) } }.buttonStyle(QuietButtonStyle())
                 } else {
-                    Button("It is fine") { Task { await store.collisions.quiet(card.id, .pair) } }.buttonStyle(QuietButtonStyle())
+                    Button("It is fine") { telling = nil; Task { await store.collisions.quiet(card.id, .pair) } }.buttonStyle(QuietButtonStyle())
                         .help("Hides this file for these two agents")
                 }
             }
@@ -58,9 +58,11 @@ struct CollisionCardView: View {
             // Words stay with the agent they were written for, should another one become the second.
             ForEach(card.sides, id: \.sessionId) { side in
                 let key = card.tellKey(to: side.sessionId)
-                let asked = !muted && telling == side.sessionId && side.sessionId == card.second
-                if let receiver = store.session(side.sessionId), asked || store.tells.text(key) != "" || store.tells.wasSent(key) {
-                    TellField(session: receiver, key: key, prefill: asked ? card.wordsForTheSecond : "", receiver: side.name)
+                let opened = !muted && telling == side.sessionId
+                if let receiver = store.session(side.sessionId), opened || store.tells.text(key) != "" || store.tells.wasSent(key) {
+                    // A field that has shown stays: were it to go, the keyboard could go to the terminal.
+                    TellField(session: receiver, key: key, prefill: opened && side.sessionId == card.second ? card.wordsForTheSecond : "", receiver: side.name)
+                        .onAppear { telling = side.sessionId }
                 }
             }
         }

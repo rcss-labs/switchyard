@@ -52,6 +52,8 @@ public:
     Q_INVOKABLE void closeDiff();
 
 signals:
+    /// A choice of the owner that Core could not keep.
+    void failed(const QString &message);
     void changed();
     void panelChanged();
     void diffChanged();

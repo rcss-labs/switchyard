@@ -73,6 +73,23 @@ private slots:
         QCOMPARE(at(later + 7200 * 1000, 0).value("percent").toInt(), -1);
     }
 
+    // Asked again as time passes: nothing is announced for a time that is over.
+    void noLinePromisesATimeOfThePast()
+    {
+        CoreEnv env([](FakeDaemon &d) { d.seedLimits(); });
+        QVERIFY(env.connected());
+        LimitsController *limits = env.controller.limits();
+        QTRY_COMPARE(limits->tools(limits->now()).size(), 2);
+        Session s = env.daemon.sessions["s3"];
+        s.limitStop = LimitStop{"claude", "five_hours", QDateTime::currentDateTimeUtc().addSecs(7200), 0};
+        env.daemon.pushSession(s);
+        QTRY_VERIFY(limits->stopLine("s3", limits->now()).startsWith("Limit reached, new at "));
+        QVERIFY(limits->waitingLine(limits->now()).startsWith("1 agent would go on at "));
+        const double later = limits->now() + 3 * 3600 * 1000;
+        QVERIFY(limits->stopLine("s3", later).startsWith("Limit reached; it reset at "));
+        QVERIFY2(limits->waitingLine(later).startsWith("1 agent waits: the limit reset at "), qPrintable(limits->waitingLine(later)));
+    }
+
     void anOlderAnswerDoesNotReplaceANewerEvent()
     {
         CoreEnv env([](FakeDaemon &d) { d.seedLimits(); d.limitsDeferred = true; });

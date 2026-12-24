@@ -47,12 +47,12 @@ public:
     /// {name, problem, credits, continues, notTold, windows: [{label, percent (-1: no bar), line, age}]}
     Q_INVOKABLE QVariantList tools(double now) const;
     Q_INVOKABLE QString summary(double now) const;
-    Q_INVOKABLE QString waitingLine() const;
+    Q_INVOKABLE QString waitingLine(double now) const;
     /// "claude" or "codex": the tool with more left, when the owner asked for that suggestion; otherwise empty.
     Q_INVOKABLE QString suggested() const;
     Q_INVOKABLE QString toolName(const QString &agent) const;
     /// What the page of a stopped agent says; empty for one that is not stopped.
-    Q_INVOKABLE QString stopLine(const QString &session) const;
+    Q_INVOKABLE QString stopLine(const QString &session, double now) const;
     Q_INVOKABLE bool switchOn(const QString &key) const;
     Q_INVOKABLE void setSwitch(const QString &key, bool on);
     /// terminal_type.

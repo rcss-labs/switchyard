@@ -36,7 +36,7 @@ QQC2.ScrollView {
             visible: text !== ""
             wrapMode: Text.Wrap
             textFormat: Text.PlainText
-            text: app.limits.revision >= 0 && notices.agent.id ? app.limits.stopLine(notices.agent.id) : ""
+            text: app.limits.revision >= 0 && notices.agent.id ? app.limits.stopLine(notices.agent.id, app.limits.now) : ""
         }
         CirclesBar {
             id: circles
@@ -68,7 +68,11 @@ QQC2.ScrollView {
                     QQC2.Label { objectName: "strayNote"; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: "Words you wrote for this agent are not sent." }
                     QQC2.Button { objectName: "strayDiscard"; text: "Discard"; flat: true; onClicked: app.tell.forget(stray.key) }
                 }
+                function takeOver() { if (app.tell.typing === key) Qt.callLater(field.take) }
+                onKeyChanged: takeOver()
+                Component.onCompleted: takeOver()
                 TellField {
+                    id: field
                     Layout.fillWidth: true
                     key: stray.key
                     fieldName: "strayText"
@@ -78,5 +82,8 @@ QQC2.ScrollView {
             }
         }
     }
+    // The tries are those of one agent.
+    readonly property string agentId: agent.id || ""
+    onAgentIdChanged: tries.close()
     CircleTries { id: tries }
 }

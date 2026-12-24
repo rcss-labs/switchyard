@@ -2111,8 +2111,8 @@ private slots:
         editFirstGlobalFile(s);
         auto *files = s.controller.toolFiles();
         const auto answer = [&](const char *button) {
-            auto *item = s.itemNamed(button);
-            QVERIFY2(item && item->isVisible(), button);
+            QQuickItem *item = nullptr;
+            QTRY_VERIFY2((item = s.itemNamed(button)) && item->isVisible(), button);
             QMetaObject::invokeMethod(item, "clicked");
             s.settle(300);
         };
@@ -2466,16 +2466,14 @@ private slots:
         openTerminalRunning(s, "exec sleep 100000");
         click(s, "panelButton-diff");
         s.controller.selectAgent("s4");
-        s.settle(400);
-        QVERIFY(panelRect(s).isEmpty());
+        QTRY_VERIFY(panelRect(s).isEmpty());
         s.controller.selectAgent("s3");
+        QTRY_VERIFY(panelRect(s).isEmpty());
         s.settle(400);
-        QVERIFY(panelRect(s).isEmpty());
         QVERIFY(terminalAt(s, s.window->terminalHost()->geometry().center()));
         click(s, "panelButton-diff");
         s.window->showAgent("s3", "terminal"); // what activating a notification does
-        s.settle(400);
-        QVERIFY(panelRect(s).isEmpty());
+        QTRY_VERIFY(panelRect(s).isEmpty());
     }
 
     void thePanelIsNeverWiderThanTheTerminalArea()
@@ -5588,6 +5586,87 @@ private slots:
         s.settle(400);
         s.shot("limits-settings");
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // What the owner writes for an agent must not reach its terminal because a notice above it changed the size.
+    void theKeyboardStaysInTheWordsWhileTheNoticesMoveTheTerminal()
+    {
+        Harness s;
+        s.daemon.seedWatch();
+        s.daemon.seedCollisions();
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty -icanon -echo min 1; exec cat >%1").arg(typed));
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        clickTerminal(s);
+        const auto type = [&](const QString &words) {
+            for (const QChar c : words) {
+                QVERIFY(QApplication::focusWidget());
+                QTest::keyClick(QApplication::focusWidget(), c.toLatin1());
+            }
+            s.settle(400);
+        };
+        QTRY_VERIFY(shown(s, "circlesTell"));
+        click(s, "circlesTell");
+        const QString line = QString("try another port ").repeated(12); // wraps: the terminal moves
+        type(line);
+        QCOMPARE(::textOf(s, "circlesText"), line);
+        sy::Session over = s.daemon.sessions["s3"];
+        over.circles.reset();
+        s.daemon.pushSession(over);
+        QTRY_VERIFY(shown(s, "strayText"));
+        s.settle(400);
+        type("now");
+        QCOMPARE(::textOf(s, "strayText"), line + "now");
+        click(s, "strayDiscard");
+        QTRY_VERIFY(shown(s, "collisionTell"));
+        click(s, "collisionTell");
+        const QString prefill = ::textOf(s, "collisionText");
+        type("x");
+        QCOMPARE(::textOf(s, "collisionText"), prefill + "x");
+        QCOMPARE(fileContent(typed), QByteArray());
+    }
+
+    void theExplanationsOfTheSettingsStayInTheirPanel()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.seedWatch();
+        s.daemon.seedLimits();
+        QVERIFY(s.waitConnected());
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QString("general")));
+        QTRY_VERIFY(shown(s, "continueAfterLimitBox") && shown(s, "noticeCirclesBox"));
+        for (const int width : {1340, 1380, 1420}) {
+            s.window->resize(width, 900);
+            s.settle(600);
+            const QRect panel = sceneRect(s.itemNamed("workspacesPanel"));
+            int seen = 0;
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem())) {
+                if (!item->objectName().endsWith("Note") || !item->isVisible()) continue;
+                const QRect r = sceneRect(item);
+                if (r.left() < panel.left() || r.left() > panel.right()) continue;
+                ++seen;
+                QVERIFY2(r.right() <= panel.right(),
+                         qPrintable(QString("%1 at %2: %3 over %4").arg(item->objectName()).arg(width).arg(r.right()).arg(panel.right())));
+            }
+            QVERIFY(seen >= 4);
+        }
+    }
+
+    void theTriesCloseWhenAnotherAgentIsShown()
+    {
+        Harness s;
+        s.daemon.seedWatch();
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(shown(s, "circlesShowTries"));
+        click(s, "circlesShowTries");
+        auto *dialog = s.mainView()->findChild<QObject *>("circleTries");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        s.window->showAgent("s4", "terminal"); // a notification is activated
+        QTRY_VERIFY(!dialog->property("visible").toBool());
     }
 };
 

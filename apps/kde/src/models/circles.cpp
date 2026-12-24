@@ -69,7 +69,9 @@ bool CirclesController::quiet(const QString &id) const
 void CirclesController::setQuiet(const QString &id, bool quiet)
 {
     if (!m_supported) return;
-    m_rpc(QString::fromLatin1(method::SessionsCirclesQuiet), {{"id", id}, {"quiet", quiet}}, [](const RpcResult &) {});
+    m_rpc(QString::fromLatin1(method::SessionsCirclesQuiet), {{"id", id}, {"quiet", quiet}}, [this](const RpcResult &r) {
+        if (!r.ok) emit failed(r.errorMessage);
+    });
 }
 
 void CirclesController::watchTries(const QString &id)
