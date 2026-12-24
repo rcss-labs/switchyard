@@ -8,7 +8,8 @@ private let nameWidth: CGFloat = 170, sumsWidth: CGFloat = 132
 private func color(_ kind: PieceKind) -> Color {
     switch kind {
     case .waited: Brand.signalOrange
-    case .worked: Color.teal.opacity(0.55)
+    case .yourTurn: Brand.teal
+    case .worked: Color.blue.opacity(0.55)
     case .review: Color.purple.opacity(0.55)
     case .limit: Color.yellow.opacity(0.8)
     case .failed: Color.red
@@ -86,7 +87,9 @@ struct AgentTimelineView: View {
     }
 
     @ViewBuilder private func board(_ model: TimelineModel, _ data: Timeline) -> some View {
-        if let sentence = model.sentence { Text(verbatim: CopyText.visible(sentence)).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader) }
+        if let sentence = model.sentence {
+            Text(verbatim: CopyText.visible(sentence)).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader).help(model.sentenceHelp ?? "")
+        }
         TimelineDetail()
         legend
         HStack(spacing: 8) {
@@ -118,7 +121,7 @@ struct AgentTimelineView: View {
 
     private var legend: some View {
         HStack(spacing: 14) {
-            ForEach([PieceKind.waited, .worked, .review, .limit, .failed, .ended], id: \.self) { kind in
+            ForEach([PieceKind.waited, .yourTurn, .worked, .review, .limit, .failed, .ended], id: \.self) { kind in
                 HStack(spacing: 5) {
                     RoundedRectangle(cornerRadius: 2).fill(color(kind)).frame(width: 12, height: 9)
                     Text(kind.word)
@@ -195,7 +198,7 @@ struct AgentTimelineView: View {
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: CopyText.visible(name)).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
-                Text(verbatim: [lane.project.map { ($0 as NSString).lastPathComponent }, lane.host.map { "on \($0)" }, lane.removed == true ? "removed" : nil]
+                Text(verbatim: [lane.project, lane.host.map { "on \($0)" }, lane.removed == true ? "removed" : nil]
                     .compactMap { $0 }.map(CopyText.visible).joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
@@ -206,14 +209,19 @@ struct AgentTimelineView: View {
                 Text(lane.waitedSeconds > 0 ? "waited \(TimelineWords.duration(lane.waitedSeconds))" : "did not wait")
                     .font(.callout.weight(lane.waitedSeconds > 0 ? .bold : .regular))
                     .foregroundStyle(lane.waitedSeconds > 0 ? Brand.orangeText : Color.secondary)
+                if lane.yourTurnSeconds > 0 {
+                    Text("your turn \(TimelineWords.duration(lane.yourTurnSeconds))").font(.caption2).foregroundStyle(Brand.tealText)
+                }
                 Text("worked \(TimelineWords.duration(lane.workedSeconds))").font(.caption2).foregroundStyle(.secondary)
             }
             .lineLimit(1).monospacedDigit().frame(width: sumsWidth, alignment: .trailing)
         }
         .opacity(lane.removed == true ? 0.55 : 1)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(name): waited for you \(TimelineWords.duration(lane.waitedSeconds)), worked \(TimelineWords.duration(lane.workedSeconds))")
-        .accessibilityValue(waits.map { "waited from \(LimitClock.text($0.from, now: Date())) to \(LimitClock.text($0.to, now: Date()))" }.joined(separator: ", "))
+        .accessibilityLabel("\(name): waited for you \(TimelineWords.duration(lane.waitedSeconds)), your turn \(TimelineWords.duration(lane.yourTurnSeconds)), worked \(TimelineWords.duration(lane.workedSeconds))")
+        .accessibilityValue(waits.map { piece in
+            "waited from \(LimitClock.text(piece.from, now: Date())) to \(LimitClock.text(piece.to, now: Date()))" + (piece.reasonWords.map { ": \($0)" } ?? "")
+        }.joined(separator: ", "))
         .accessibilityAction(named: "Open \(name)") { if store.session(lane.sessionId) != nil { store.open(agent: lane.sessionId) } }
     }
 
@@ -292,7 +300,7 @@ struct AgentTimelineView: View {
         parts.append("\(LimitClock.text(piece.from, now: Date())) to \(LimitClock.text(piece.to, now: Date())), \(TimelineWords.duration(Int(piece.to.timeIntervalSince(piece.from))))")
         if let step = piece.step { parts.append("step: \(step)") }
     }
-    parts += marks.prefix(4).map { mark in mark.text.map { "\(mark.word): \($0)" } ?? mark.word }
+    parts += marks.prefix(4).map { $0.words(now: Date()) }
     return parts.joined(separator: " · ")
 }
 

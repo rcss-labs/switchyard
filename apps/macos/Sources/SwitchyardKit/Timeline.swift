@@ -11,7 +11,7 @@ public struct TimelineRange: Codable, Sendable, Equatable {
 }
 
 public enum PieceKind: String, Codable, Sendable, Equatable, CaseIterable {
-    case worked, waited, review, limit, failed, ended, mixed
+    case worked, waited, yourTurn = "your_turn", review, limit, failed, ended, mixed
     /// A kind from a newer Core: drawn, and called "another state".
     case unknown
     public init(from d: Decoder) throws {
@@ -21,6 +21,7 @@ public enum PieceKind: String, Codable, Sendable, Equatable, CaseIterable {
         switch self {
         case .worked: "worked"
         case .waited: "waited for you"
+        case .yourTurn: "your turn"
         case .review: "in review"
         case .limit: "stopped by a limit"
         case .failed: "failed"
@@ -60,9 +61,18 @@ public struct TimelineMark: Codable, Sendable, Equatable {
     /// `subagent`, `question`, `pull_opened`, `checks_failed`, `merged`, `tag`, `circles`, `step`, or a newer one.
     public var kind: String
     public var text: String?
+    /// How many marks too close to show apart this one stands for; `kind` and `text` are the most important one's.
+    public var count: Int?
 
-    public init(at: Date, end: Date? = nil, kind: String, text: String? = nil) {
-        self.at = at; self.end = end; self.kind = kind; self.text = text
+    public init(at: Date, end: Date? = nil, kind: String, text: String? = nil, count: Int? = nil) {
+        self.at = at; self.end = end; self.kind = kind; self.text = text; self.count = count
+    }
+
+    public func words(now: Date) -> String {
+        let one = text.map { "\(word): \($0)" } ?? word
+        guard let count, count > 1 else { return one }
+        let from = LimitClock.text(at, now: now)
+        return "\(one) (\(count) marks, \(end.map { "\(from) to \(LimitClock.text($0, now: now))" } ?? "from \(from)"))"
     }
 
     public var word: String {
@@ -91,10 +101,13 @@ public struct TimelineLane: Codable, Sendable, Equatable, Identifiable {
     public var marks: [TimelineMark]
     public var workedSeconds: Int
     public var waitedSeconds: Int
+    /// Finished and the owner's turn: nothing was asked.
+    public var yourTurnSeconds: Int
     public var id: String { sessionId }
 
     enum CodingKeys: String, CodingKey {
-        case sessionId = "session_id", name, agent, project, host, removed, pieces, marks, workedSeconds = "worked_seconds", waitedSeconds = "waited_seconds"
+        case sessionId = "session_id", name, agent, project, host, removed, pieces, marks, workedSeconds = "worked_seconds", waitedSeconds = "waited_seconds",
+             yourTurnSeconds = "your_turn_seconds"
     }
 
     var firstActivity: Date? { [pieces.first?.from, marks.first?.at].compactMap { $0 }.min() }
@@ -110,12 +123,17 @@ public struct TimelineLongest: Codable, Sendable, Equatable {
     public var sessionId: String
     public var from: Date
     public var seconds: Int
-    enum CodingKeys: String, CodingKey { case sessionId = "session_id", from, seconds }
+    public var reason: WaitingReason?
+    enum CodingKeys: String, CodingKey { case sessionId = "session_id", from, seconds, reason }
 }
 
 public struct TimelineWaited: Codable, Sendable, Equatable {
+    /// The time in which at least one agent waited.
     public var seconds: Int
+    /// Every agent's waits, added up.
+    public var addedSeconds: Int
     public var longest: TimelineLongest?
+    enum CodingKeys: String, CodingKey { case seconds, addedSeconds = "added_seconds", longest }
 }
 
 public struct Timeline: Codable, Sendable, Equatable {
@@ -276,12 +294,17 @@ public final class TimelineModel {
     public var sentence: String? {
         guard let data else { return nil }
         guard data.waited.seconds > 0 else { return "No agent waited for you in this span." }
-        // Core's figure is the sum of every agent's waits: two that waited at once count twice.
-        var text = "Agents waited for you \(TimelineWords.duration(data.waited.seconds)) in this span, added up over all of them"
+        var text = "Agents waited for you \(TimelineWords.duration(data.waited.seconds)) in this span"
         if let longest = data.waited.longest {
             text += "; the longest was \(TimelineWords.duration(longest.seconds)) (\(name(of: longest.sessionId)), \(LimitClock.text(longest.from, now: now())))"
         }
         return text + "."
+    }
+
+    /// The tooltip of the sentence: two that waited at once count twice here.
+    public var sentenceHelp: String? {
+        guard let added = data?.waited.addedSeconds, added > 0 else { return nil }
+        return "Added up over all agents: \(TimelineWords.duration(added))."
     }
 
     /// What is at this time of a lane: the piece and the marks within `slack` seconds.

@@ -9,7 +9,7 @@ import FakeCoreKit
     private func lane(_ id: String, project: String?, from: TimeInterval, waited: Int = 0) -> TimelineLane {
         let start = Date(timeIntervalSince1970: from)
         return TimelineLane(sessionId: id, project: project, pieces: [TimelinePiece(from: start, to: start + 60, kind: .worked)], marks: [],
-                            workedSeconds: 60, waitedSeconds: waited)
+                            workedSeconds: 60, waitedSeconds: waited, yourTurnSeconds: 0)
     }
 
     @Test func lanesGoByProjectThenFirstActivityAndEmptyOnesAreLeftOut() async throws {
@@ -31,15 +31,18 @@ import FakeCoreKit
         let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
         await store.timeline.load()
         let at = LimitClock.text(fixture.waited.longest!.from, now: Date())
-        #expect(store.timeline.sentence == "Agents waited for you 48 min in this span, added up over all of them; the longest was 48 min (retry-api, \(at)).")
+        #expect(store.timeline.sentence == "Agents waited for you 48 min in this span; the longest was 48 min (retry-api, \(at)).")
+        #expect(store.timeline.sentenceHelp == "Added up over all agents: 48 min.")
         var two = fixture
-        two.waited.seconds = 5760
+        // Two agents waited at once for part of it: the headline counts that time once.
+        two.waited.addedSeconds = 5760
         server.state.reach.timeline = two
         await store.timeline.load()
-        #expect(store.timeline.sentence == "Agents waited for you 1 h 36 min in this span, added up over all of them; the longest was 48 min (retry-api, \(at)).")
+        #expect(store.timeline.sentence == "Agents waited for you 48 min in this span; the longest was 48 min (retry-api, \(at)).")
+        #expect(store.timeline.sentenceHelp == "Added up over all agents: 1 h 36 min.")
         #expect(store.timeline.name(of: "s-gone") == "Not available")
         var none = fixture
-        none.waited = TimelineWaited(seconds: 0)
+        none.waited = TimelineWaited(seconds: 0, addedSeconds: 0)
         server.state.reach.timeline = none
         await store.timeline.load()
         #expect(store.timeline.sentence == "No agent waited for you in this span.")
@@ -54,6 +57,23 @@ import FakeCoreKit
         #expect(newer.kind == .unknown && newer.kind.word == "another state")
         #expect(TimelineMark(at: Date(), kind: "rocket").word == "noted")
         #expect(TimelineWords.duration(40) == "under 1 min" && TimelineWords.duration(3 * 3600 + 600) == "3 h 10 min")
+    }
+
+    @Test func anAgentThatFinishedIsNotOneThatAsked() throws {
+        let lane = fixture.lanes[0]
+        let turn = try #require(lane.pieces.last)
+        #expect(turn.kind == .yourTurn && turn.kind.word == "your turn" && turn.reasonWords == nil)
+        #expect(lane.yourTurnSeconds == 2400 && lane.waitedSeconds == 2880)
+    }
+
+    @Test func joinedMarksSayHowManyAndFromWhenToWhen() {
+        let now = Date()
+        var mark = fixture.lanes[0].marks[0]
+        #expect(mark.words(now: now) == "subagent: Find the callers (3 marks, \(LimitClock.text(mark.at, now: now)) to \(LimitClock.text(mark.end!, now: now)))")
+        mark.end = nil
+        #expect(mark.words(now: now) == "subagent: Find the callers (3 marks, from \(LimitClock.text(mark.at, now: now)))")
+        mark.count = nil
+        #expect(mark.words(now: now) == "subagent: Find the callers")
     }
 
     @Test func thePieceAndTheMarksUnderThePointerAreFound() {
