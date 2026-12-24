@@ -278,5 +278,9 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=7 shot insight-settings "$scheme" "settings:general" --insight
     WINDOW=1100x600 WAIT=7 shot insight-low-window "$scheme" "agent:ag-docdb" --insight
     WAIT=8 shot insight-start-sheet "$scheme" "start:item-do-4710,item-gh-231,item-gh-240" --insight
+    # The plan screen: every state and source, and a long run of three versions.
+    WAIT=7 shot plan "$scheme" plan --plan
+    WAIT=7 shot plan-versions "$scheme" plan --plan-versions
+    WAIT=7 WINDOW=360x900 shot plan-narrow "$scheme" plan --plan
 done
 echo "screenshots in $out"

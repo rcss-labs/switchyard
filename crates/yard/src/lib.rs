@@ -6,6 +6,7 @@ pub mod commands;
 pub mod hook;
 pub mod install;
 pub mod paths;
+pub mod plan;
 pub mod proc;
 pub mod run;
 pub mod secret_input;

@@ -85,9 +85,10 @@ fn version_in(text: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
-/// Whether this Codex has the setting `tools.update_plan` (from 0.152). One whose version
-/// cannot be told counts as one without.
-pub(crate) fn codex_knows_plan_tool(
+/// Whether this Codex is of version `wanted` or newer. One whose version cannot be told counts
+/// as older.
+pub(crate) fn codex_at_least(
+    wanted: (u32, u32),
     chosen: Option<&Path>,
     programs: &ProgramFinder,
     home: &Path,
@@ -108,7 +109,7 @@ pub(crate) fn codex_knows_plan_tool(
         .is_some_and(|version| {
             let mut parts = version.split(['.', '-']).map(|p| p.parse::<u32>().ok());
             matches!((parts.next(), parts.next()),
-                     (Some(Some(major)), Some(Some(minor))) if (major, minor) >= (0, 152))
+                     (Some(Some(major)), Some(Some(minor))) if (major, minor) >= wanted)
         })
 }
 

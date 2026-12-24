@@ -112,6 +112,9 @@ pub enum UiCommand {
     OpenUsage,
     OpenMachine,
     OpenBranches,
+    OpenPlan,
+    /// The agent with this subagent chosen in its panel.
+    OpenWorker(String, String),
     UsagePeriod(u32),
     UsageMetric(app_core::usage::Metric),
     UsageSplit(app_core::modelusage::Split),
@@ -144,9 +147,9 @@ pub struct Ctx {
     /// The toasts so far, for the tests.
     #[cfg(test)]
     pub said: std::cell::RefCell<Vec<String>>,
-    /// What was asked of the main window, for the tests.
+    /// The commands so far, for the tests.
     #[cfg(test)]
-    pub sent: std::cell::RefCell<Vec<UiCommand>>,
+    pub commanded: std::cell::RefCell<Vec<String>>,
     /// What is remembered between runs (selection, filters, sizes).
     pub view: RefCell<ViewState>,
     view_path: PathBuf,
@@ -186,7 +189,7 @@ impl Ctx {
             #[cfg(test)]
             said: Default::default(),
             #[cfg(test)]
-            sent: Default::default(),
+            commanded: Default::default(),
             view: RefCell::new(view),
             view_path,
             tell_focus: RefCell::default(),
@@ -216,7 +219,7 @@ impl Ctx {
 
     pub fn command(&self, command: UiCommand) {
         #[cfg(test)]
-        self.sent.borrow_mut().push(command.clone());
+        self.commanded.borrow_mut().push(format!("{command:?}"));
         let _ = self.commands.try_send(command);
     }
 

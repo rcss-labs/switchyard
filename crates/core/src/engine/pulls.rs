@@ -99,7 +99,7 @@ impl Pulls {
     }
 
     /// Why nothing is asked of GitHub now, in words.
-    fn limit(&self) -> Option<IntakeError> {
+    pub(super) fn limit(&self) -> Option<IntakeError> {
         let until = (*self.limited.lock().unwrap())?;
         let left = until.checked_duration_since(Instant::now())?;
         Some(IntakeError::RateLimited {
@@ -109,7 +109,7 @@ impl Pulls {
         })
     }
 
-    fn note_limit(&self, error: &IntakeError) {
+    pub(super) fn note_limit(&self, error: &IntakeError) {
         if let IntakeError::RateLimited { retry_after, .. } = error {
             *self.limited.lock().unwrap() = Some(Instant::now() + *retry_after);
         }
@@ -151,6 +151,11 @@ impl Pulls {
     fn with<T>(&self, id: &str, f: impl FnOnce(&mut Followed) -> T) -> T {
         let mut followed = self.followed.lock().unwrap();
         f(followed.entry(id.to_string()).or_default())
+    }
+
+    /// The commit that the merge of the agent's pull request made.
+    pub(super) fn merged_commit(&self, id: &str) -> Option<String> {
+        self.with(id, |f| f.read.as_ref()?.merge_commit.clone())
     }
 
     pub(super) fn view(&self, id: &str) -> PullView {
@@ -428,6 +433,7 @@ impl Engine {
         }
         if changed {
             let view = self.pulls.view(id);
+            self.plan.touch();
             self.bus.publish(&Event::PullRequestChanged(Box::new(view)));
         }
     }
@@ -568,6 +574,7 @@ impl Engine {
             Some(_) => self.follow_held(&p.id, true).await,
             None => {
                 let view = self.pulls.view(&p.id);
+                self.plan.touch();
                 self.bus.publish(&Event::PullRequestChanged(Box::new(view)));
             }
         }

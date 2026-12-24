@@ -434,6 +434,29 @@ impl Engine {
                         spec.executable.clone(),
                     )
                     .await);
+        // A Runner that is older does not know `yard plan`: its agents are told nothing.
+        let told = self.settings().plan_reports
+            && (session.host == LOCAL_HOST || !self.host_needs_update(&session.host));
+        if told {
+            let text = super::plan::plan_text(&yard);
+            let takes = session.agent == AgentKind::Claude
+                || ws
+                    .codex_takes_instructions(
+                        &session.path,
+                        options.codex_home.clone(),
+                        spec.executable.clone(),
+                    )
+                    .await;
+            if takes {
+                spec.instructions = Some(text);
+            } else if spec.resume.is_none() {
+                // Else it ends the first message of a new agent.
+                let message = spec.first_prompt.take();
+                spec.first_prompt = message
+                    .filter(|m| !m.trim().is_empty())
+                    .map(|m| format!("{m}\n\n{text}"));
+            }
+        }
         let private = self.private_dir(session, ws).await?;
         if session.agent == AgentKind::Claude {
             let path = format!("{private}/claude-settings.json");
@@ -615,7 +638,7 @@ impl Engine {
             .any(|h| h.name == host && h.status == HostStatus::NeedsUpdate)
     }
 
-    fn workers_ask(&self, session: &Session) -> WorkersAsk {
+    pub(super) fn workers_ask(&self, session: &Session) -> WorkersAsk {
         let alive = matches!(
             session.terminal,
             TerminalStatus::Live | TerminalStatus::Elsewhere

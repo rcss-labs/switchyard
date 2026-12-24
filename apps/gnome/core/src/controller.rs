@@ -110,6 +110,16 @@ struct Inner {
     lists_asked: AtomicU64,
     /// Numbers the `collisions.list` calls.
     collisions_asked: AtomicU64,
+    /// The plan screen is on show.
+    plan_shown: std::sync::atomic::AtomicBool,
+    /// The window is minimised.
+    plan_paused: std::sync::atomic::AtomicBool,
+    plan_mark: Mutex<plan::Mark>,
+    /// Numbers the questions for the plan, and the newest answered one.
+    /// A `plan.seen` that did not reach Core.
+    seen_owed: std::sync::atomic::AtomicBool,
+    plan_asked: AtomicU64,
+    plan_taken: AtomicU64,
     /// The `terminal_type` requests that were taken up; a repeated one is ignored.
     typed_ids: Mutex<HashSet<String>>,
 }
@@ -129,6 +139,7 @@ fn close(attempt: Arc<Attempt>) {
 
 mod copies;
 mod insight;
+mod plan;
 mod tickets;
 
 /// A running `connectors.connect`. An older Core has nothing to cancel.
@@ -170,6 +181,12 @@ impl Controller {
                 connectors_asked: AtomicU64::new(0),
                 lists_asked: AtomicU64::new(0),
                 collisions_asked: AtomicU64::new(0),
+                plan_shown: Default::default(),
+                plan_paused: Default::default(),
+                plan_mark: Default::default(),
+                seen_owed: Default::default(),
+                plan_asked: AtomicU64::new(0),
+                plan_taken: AtomicU64::new(0),
                 typed_ids: Mutex::default(),
             }
         });
@@ -392,6 +409,7 @@ impl Controller {
                 let reload_collisions = matches!(event, Event::CollisionsChanged {});
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 // A project that was opened is listed again.
+                let reload_plan = matches!(event, Event::PlanChanged {});
                 let reload_teach = match &event {
                     Event::TeachChanged { project, .. } => {
                         Some(project.clone()).filter(|p| self.snapshot().teach.contains_key(p))
@@ -428,6 +446,9 @@ impl Controller {
                 }
                 if reload_collisions {
                     self.load_collisions();
+                }
+                if reload_plan {
+                    self.plan_changed();
                 }
                 if let Some(project) = reload_teach {
                     self.load_teach(&project, false);
@@ -1390,6 +1411,7 @@ impl Controller {
         self.load_update_status();
         self.probe_remove_support();
         self.load_watch();
+        self.plan_after_connect();
     }
 
     /// The cards of two agents and the limits, from a Core that has them.

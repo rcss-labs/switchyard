@@ -372,6 +372,33 @@ impl Git {
         Ok(Diff { base, patch })
     }
 
+    /// The tags that hold `commit`, and which of `names` there are. Only reads. A commit that
+    /// is not in the repository, or not yet, is held by none.
+    pub fn tags_with(
+        &self,
+        repo: &Path,
+        commit: Option<&str>,
+        names: &[String],
+    ) -> Result<switchyard_proto::TagsFound> {
+        const MOST: usize = 50;
+        let all = self.run(repo, &["tag", "--list", "--sort=creatordate"])?;
+        let present = all
+            .lines()
+            .filter(|tag| names.iter().any(|n| n == tag))
+            .map(str::to_string)
+            .collect();
+        let commit = commit.filter(|c| c.len() >= 7 && c.bytes().all(|b| b.is_ascii_hexdigit()));
+        let holding = commit.and_then(|commit| {
+            let args = ["tag", "--list", "--sort=creatordate", "--contains", commit];
+            self.run(repo, &args).ok()
+        });
+        let holding = holding.unwrap_or_default();
+        Ok(switchyard_proto::TagsFound {
+            holding: holding.lines().take(MOST).map(str::to_string).collect(),
+            present,
+        })
+    }
+
     /// Where `origin` of the repository at `path` is.
     pub fn origin_url(&self, path: &Path) -> Option<String> {
         self.run(path, &["remote", "get-url", "origin"]).ok()
@@ -691,6 +718,45 @@ mod tests {
         run(&repo, &["add", "."]);
         run(&repo, &["commit", "-q", "-m", "init"]);
         fs::canonicalize(repo).unwrap()
+    }
+
+    /// Every file under the repository with what it holds and when it was written.
+    fn everything(dir: &Path) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+        let mut all = Vec::new();
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                all.extend(everything(&path));
+            } else {
+                let at = fs::metadata(&path).unwrap().modified().unwrap();
+                all.push((path.clone(), fs::read(&path).unwrap(), at));
+            }
+        }
+        all.sort();
+        all
+    }
+
+    #[test]
+    fn reading_tags_changes_nothing() {
+        let tmp = TempDir::new().unwrap();
+        let repo = repo(tmp.path());
+        run(&repo, &["tag", "v1"]);
+        fs::write(repo.join("a.txt"), "two\n").unwrap();
+        run(&repo, &["commit", "-qam", "more"]);
+        let merged = run(&repo, &["rev-parse", "HEAD"]);
+        run(&repo, &["tag", "-a", "v2", "-m", "two"]);
+        let before = everything(&repo);
+        let names = ["v1".to_string(), "v9".to_string()];
+        let found = git().tags_with(&repo, Some(&merged), &names).unwrap();
+        // A tag made before the merge does not hold it.
+        assert_eq!(found.holding, ["v2"]);
+        assert_eq!(found.present, ["v1"]);
+        // A commit that is not here, and what is not a commit, hold nothing.
+        for unknown in ["0123456789012345678901234567890123456789", "--all"] {
+            let found = git().tags_with(&repo, Some(unknown), &names).unwrap();
+            assert!(found.holding.is_empty(), "{unknown}");
+        }
+        assert_eq!(everything(&repo), before);
     }
 
     #[test]

@@ -135,6 +135,10 @@ pub struct AppState {
     pub capabilities: Vec<String>,
     /// The six instruments on agents: what is shown of them.
     pub insight: crate::insight::Insight,
+    /// What the plan screen shows; read only while it is on screen.
+    pub plan: Option<std::sync::Arc<crate::plan::Read>>,
+    /// Why the plan could not be read; its screen says it.
+    pub plan_error: Option<String>,
     pub disk: crate::copies::Disk,
     pub agents: BTreeMap<String, Session>,
     pub inbox: Vec<SourceItem>,
@@ -251,6 +255,8 @@ impl Default for AppState {
             connection: Connection::Connecting,
             disk: Default::default(),
             capabilities: vec![],
+            plan: None,
+            plan_error: None,
             agents: BTreeMap::new(),
             inbox: vec![],
             readings: BTreeMap::new(),
@@ -601,7 +607,7 @@ impl AppState {
             Event::CopiesChanged(_) => None,
             // The controller lists them again.
             Event::ProjectsChanged {} | Event::CollisionsChanged {} => None,
-            // The plan screen is built beside this one.
+            // The controller reads the plan again while it is on screen.
             Event::PlanChanged {} => None,
             // The controller reads what is shown again.
             Event::BranchesChanged {} | Event::ToolboxChanged { .. } => None,

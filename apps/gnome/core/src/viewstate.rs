@@ -14,6 +14,7 @@ pub enum SavedSelection {
     #[default]
     Inbox,
     Questions,
+    Plan,
     Agent {
         id: String,
     },

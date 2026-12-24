@@ -18,6 +18,7 @@ mod machine;
 mod monitor;
 mod oldtmux;
 mod own_file;
+mod plan;
 mod procs;
 mod programs;
 mod progress;
@@ -135,6 +136,7 @@ pub struct Engine {
     /// What the agents ask and the owner has not answered.
     questions: questions::Questions,
     progress: progress::Board,
+    plan: plan::Planner,
     /// What each connector's service last said.
     connectors: connectors::Connectors,
     project_colors: projects::ProjectColors,
@@ -199,6 +201,7 @@ impl Engine {
         let search = search::Searcher::new(&cfg.data_dir);
         let project_colors = projects::ProjectColors::load(&cfg.data_dir);
         let templates = templates::Templates::load(&cfg.data_dir);
+        let plan = plan::Planner::load(&cfg.data_dir);
         let collisions = collisions::Collisions::load(&cfg.data_dir);
         let limits = limits::LimitsWatch::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
@@ -233,6 +236,7 @@ impl Engine {
             resume_notes: Mutex::new(HashMap::new()),
             questions: Default::default(),
             progress: Default::default(),
+            plan,
             session_lock: Mutex::new(()),
             connectors,
             project_colors,
@@ -317,6 +321,7 @@ impl Engine {
         tasks.push(tokio::spawn(collisions::collisions_loop(self.clone())));
         tasks.push(tokio::spawn(limits::limits_loop(self.clone())));
         tasks.push(tokio::spawn(teach::weekly_loop(self.clone())));
+        tasks.push(tokio::spawn(plan::plan_loop(self.clone())));
         // A summary that the last stop cut off.
         self.summarize_waiting();
         Ok(())
@@ -356,6 +361,7 @@ impl Engine {
     /// not announced yet. Gives the session as it was told.
     pub(crate) fn emit_session(&self, session: &Session) -> Session {
         let shown = self.shown(session.clone());
+        self.plan.touch();
         self.bus.publish(&Event::SessionChanged(shown.clone()));
         if shown.state == SessionState::WaitingOnMe {
             if let Some(question) = &shown.question {
@@ -448,6 +454,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_TEACH,
             switchyard_proto::CAPABILITY_ATTACHMENTS,
             switchyard_proto::CAPABILITY_COPIES,
+            switchyard_proto::CAPABILITY_PLAN,
         ]
         .map(str::to_string)
         .to_vec()
@@ -472,6 +479,13 @@ impl Api for Engine {
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),
             Call::LimitsGet => self.limits_get().await,
+            Call::PlanGet => self.plan_get(),
+            Call::PlanSeen => self.plan_seen(),
+            Call::PlanAsk(p) => self.plan_ask(&p.session_id).await,
+            Call::PlanEdit(p) => self.plan_edit(p),
+            Call::PlanReport(p) => self.plan_report(p),
+            Call::PlanStep(p) => self.plan_step(p),
+            Call::PlanShow(p) => self.plan_show(&p.session_id),
             Call::HookStatusLine(p) => self.limits_status_line(p),
             Call::TerminalsTyped(p) => self.terminals_typed(p),
             Call::CollisionsList => self.collisions_list(),
@@ -639,6 +653,7 @@ impl Api for Engine {
         self.search.stop();
         self.stop_background();
         self.progress_flush();
+        self.plan_flush();
     }
 }
 

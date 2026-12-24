@@ -1,7 +1,6 @@
 //! The screens of the six instruments on agents against the fake Core. Called from the one test
 //! that owns GTK (`runterm::tests`).
 
-use crate::ctx::UiCommand;
 use crate::panel_tests::{all, named, running_terminal, Page};
 use crate::runterm::tests::{pump_until, pump_until_idle};
 use adw::prelude::*;
@@ -297,11 +296,11 @@ fn a_dropped_archive_becomes_a_bundle() {
         screen.replace('\n', "").contains("A log bundle is in")
     });
     // The card offers it too, for an agent that was not told.
-    let sent = page.ctx.sent.borrow().len();
+    let sent = page.ctx.commanded.borrow().len();
     click(&named(&page.root(), "sy-bundle-b1"), "sy-bundle-tell");
-    assert!(page.ctx.sent.borrow()[sent..]
+    assert!(page.ctx.commanded.borrow()[sent..]
         .iter()
-        .any(|c| matches!(c, UiCommand::TellBundle(_, id) if id == "b1")));
+        .any(|c| c.starts_with("TellBundle") && c.contains("\"b1\"")));
     let first = all(&page.root(), &|w| w.widget_name() == "sy-bundle-drop").len();
     click(&page.root(), "sy-bundle-drop");
     until(&page, "a card to go", |root| {
@@ -610,12 +609,9 @@ fn a_low_window_still_shows_four_agents() {
         shown.count() >= 4
     });
     // "2 servers" on an agent's row leads to where they are.
-    let sent = page.ctx.sent.borrow().len();
+    let sent = page.ctx.commanded.borrow().len();
     click(&root, "sy-row-servers");
-    assert!(matches!(
-        page.ctx.sent.borrow()[sent..],
-        [UiCommand::OpenMachine]
-    ));
+    assert_eq!(page.ctx.commanded.borrow()[sent..], ["OpenMachine"]);
     window.destroy();
     page.close();
 }

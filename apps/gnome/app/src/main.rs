@@ -51,6 +51,9 @@ mod notify_tests;
 mod panel;
 #[cfg(test)]
 mod panel_tests;
+mod plan;
+#[cfg(test)]
+mod plan_tests;
 mod programs;
 mod pull_notices;
 mod pull_panel;
@@ -287,6 +290,7 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
             return;
         };
         if let Some(win) = weak.upgrade() {
+            win.notice_clicked();
             win.command(UiCommand::AskAgent(id));
         }
     });
@@ -298,6 +302,7 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
             .and_then(|p| p.get::<String>())
             .and_then(|name| app_core::connectors::Service::from_name(&name));
         if let (Some(win), Some(service)) = (weak.upgrade(), service) {
+            win.notice_clicked();
             win.command(UiCommand::OpenConnector(service));
             win.window.present();
         }
@@ -310,6 +315,7 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
             return;
         };
         if let Some(win) = weak.upgrade() {
+            win.notice_clicked();
             win.command(UiCommand::OpenAgent(
                 id,
                 Some(app_core::panel::Panel::PullRequest),
@@ -324,6 +330,7 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
             return;
         };
         if let Some(win) = w.upgrade() {
+            win.notice_clicked();
             win.command(UiCommand::OpenAgent(id, None));
             win.window.present();
         }

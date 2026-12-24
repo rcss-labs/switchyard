@@ -49,6 +49,8 @@ pub enum JumpAction {
     CheckUpdates,
     SearchOldWork,
     Branches,
+    /// The plan screen.
+    Plan,
     Finish(String),
     /// The name of a settings page.
     Settings(String),
@@ -153,6 +155,9 @@ pub fn results(
     }
     if state.has(switchyard_proto::CAPABILITY_BRANCHES) {
         act("branches", "Branches of all agents", JumpAction::Branches);
+    }
+    if crate::plan::supported(&state.capabilities) {
+        act("plan", "Plan", JumpAction::Plan);
     }
     act("updates", "Check for updates", JumpAction::CheckUpdates);
 
