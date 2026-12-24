@@ -434,6 +434,12 @@ impl SearchPage {
             self.ask_status();
         }
         self.fill_computers(state);
+        let agents = state.agents.keys().cloned().collect();
+        let removed = state.loaded_once && self.model.borrow_mut().agents(agents);
+        if removed {
+            self.draw_results();
+            self.draw_head();
+        }
         let Some(status) = &state.search_status else {
             return;
         };
@@ -470,7 +476,7 @@ impl SearchPage {
         self.filling.set(false);
     }
 
-    fn fill_computers(&self, state: &AppState) {
+    fn fill_computers(self: &Rc<Self>, state: &AppState) {
         let mut hosts: Vec<String> = state.hosts.iter().map(|h| h.name.clone()).collect();
         hosts.retain(|h| h != "local");
         self.computer.set_visible(!hosts.is_empty());
@@ -485,10 +491,21 @@ impl SearchPage {
             "local" => "This computer",
             other => other,
         }));
+        // A new list starts at "Any computer": the chosen one is chosen again.
+        let chosen = self.model.borrow().host.clone();
+        let at = chosen
+            .as_ref()
+            .and_then(|c| hosts.iter().position(|h| h == c));
         self.filling.set(true);
         self.computer.set_model(Some(&gtk::StringList::new(&names)));
+        self.computer.set_selected(at.map_or(0, |i| i as u32 + 1));
         self.filling.set(false);
         *self.computers.borrow_mut() = hosts;
+        // It was removed: what is shown is no longer all there is.
+        if chosen.is_some() && at.is_none() {
+            self.model.borrow_mut().host = None;
+            self.search_now();
+        }
     }
 
     fn draw_index(&self, status: &SearchStatus) {

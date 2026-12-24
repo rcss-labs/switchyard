@@ -210,6 +210,29 @@ fn a_log_opens_and_a_message_is_typed_only_into_an_empty_line() {
     page.close();
 }
 
+fn the_keyboard_stays_on_the_pressed_button() {
+    let page = page(true, |_| {});
+    let _terminal = running_terminal(&page);
+    open(&page);
+    let send = named(&page.root(), "sy-pull-send-all");
+    assert!(send.grab_focus());
+    send.clone()
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    let pane = page.view.pull_pane().clone();
+    until(&page, "the message to be sent", || {
+        asked(&page, method::PULLS_SEND) == 1 && !pane.is_busy()
+    });
+    assert_eq!(named(&page.root(), "sy-pull-send-all"), send, "not rebuilt");
+    let focused = send.root().and_then(|root| root.focus());
+    assert_eq!(
+        focused.map(|w| w.widget_name().to_string()).as_deref(),
+        Some("sy-pull-send-all")
+    );
+    page.close();
+}
+
 fn says_button(page: &Page, label: &str) -> bool {
     !all(&page.root(), &|w| {
         w.downcast_ref::<gtk::Button>()
@@ -431,6 +454,8 @@ fn what_arrives_later_leaves_an_open_field_alone() {
         .downcast::<gtk::Entry>()
         .unwrap();
     address.set_text("https://github.com/acme/");
+    // Core holds what it says: a poll must not take it back.
+    page._core.data().pulls = Some(FakePulls::sample(&page.id, true));
     page._core
         .push_event(&Event::PullRequestChanged(Box::new(sample_pull(
             &page.id, true,
@@ -535,6 +560,20 @@ fn a_typed_address_is_asked_about_before_quitting() {
         .unwrap()
         .set_text("https://github.com/acme/");
     assert_eq!(lost(&page), said);
+    // The rest of the panel goes on following the agent, and the field keeps what is in it.
+    let field = named(&page.root(), "sy-info-pull");
+    assert!(field.grab_focus());
+    set_session(&page, |s| s.branch = Some("switchyard/renamed".into()));
+    until(&page, "the new branch", || {
+        says(&page, "switchyard/renamed")
+    });
+    let field = named(&page.root(), "sy-info-pull")
+        .downcast::<adw::EntryRow>()
+        .unwrap();
+    assert_eq!(field.text(), "https://github.com/acme/");
+    let focused = field.root().and_then(|root| root.focus());
+    assert!(focused.is_some_and(|w| w.is_ancestor(&field)));
+    assert_eq!(lost(&page), said);
     page.close();
 }
 
@@ -599,5 +638,6 @@ pub(crate) fn the_pull_request_panel() {
     a_typed_address_is_asked_about_before_quitting();
     a_log_opens_and_a_message_is_typed_only_into_an_empty_line();
     merge_ready_follow_and_stop();
+    the_keyboard_stays_on_the_pressed_button();
     a_thousand_of_each_draw_quickly();
 }
