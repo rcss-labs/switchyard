@@ -159,6 +159,16 @@ pub enum Event {
         /// How many entries wait for the owner.
         open: u32,
     },
+    /// Clients that show the branches call `branches.list` again.
+    BranchesChanged {},
+    /// The tools of an agent are read; clients that show them call `sessions.toolbox` again.
+    ToolboxChanged {
+        session_id: String,
+    },
+    BundleChanged {
+        session_id: String,
+        bundle: Box<crate::bundle::Bundle>,
+    },
     /// Something to show as a native notification.
     Notice {
         kind: NoticeKind,
@@ -234,6 +244,20 @@ pub const CAPABILITY_COPIES: &str = "copies";
 
 /// `plan.*`, the event `plan_changed` and the setting `plan_reports`.
 pub const CAPABILITY_PLAN: &str = "plan";
+
+// The six instruments of 0.1.15 on what an agent has, sees and leaves behind.
+/// `branches.*` and the event `branches_changed`.
+pub const CAPABILITY_BRANCHES: &str = "branches";
+/// `sessions.files` and `Session.files`.
+pub const CAPABILITY_FILES_SEEN: &str = "files_seen";
+/// `sessions.toolbox`, `agents.refresh_path` and the event `toolbox_changed`.
+pub const CAPABILITY_TOOLBOX: &str = "toolbox";
+/// `running.*` and `Session.running`.
+pub const CAPABILITY_RUNNING: &str = "running";
+/// `bundles.*`, `CreateSession.bundles` and the event `bundle_changed`.
+pub const CAPABILITY_BUNDLES: &str = "bundles";
+/// `sessions.account`, `accounts.preview` and `Session.account`.
+pub const CAPABILITY_ACCOUNT: &str = "account";
 
 pub mod method {
     pub const SYSTEM_PING: &str = "system.ping";
@@ -375,6 +399,22 @@ pub mod method {
     pub const COPIES_STOP: &str = "copies.stop";
     pub const COPIES_RESTORE: &str = "copies.restore";
     pub const COPIES_BUILD_NAMES: &str = "copies.build_names";
+
+    pub const BRANCHES_LIST: &str = "branches.list";
+    pub const BRANCHES_FETCH: &str = "branches.fetch";
+    pub const SESSIONS_FILES: &str = "sessions.files";
+    pub const SESSIONS_TOOLBOX: &str = "sessions.toolbox";
+    pub const AGENTS_REFRESH_PATH: &str = "agents.refresh_path";
+    pub const RUNNING_LIST: &str = "running.list";
+    pub const RUNNING_STOP: &str = "running.stop";
+    pub const BUNDLES_ADD: &str = "bundles.add";
+    pub const BUNDLES_FROM_TICKET: &str = "bundles.from_ticket";
+    pub const BUNDLES_LIST: &str = "bundles.list";
+    pub const BUNDLES_CANCEL: &str = "bundles.cancel";
+    pub const BUNDLES_REMOVE: &str = "bundles.remove";
+    pub const BUNDLES_TOLD: &str = "bundles.told";
+    pub const SESSIONS_ACCOUNT: &str = "sessions.account";
+    pub const ACCOUNTS_PREVIEW: &str = "accounts.preview";
 
     /// Notifications Core pushes on a run's own connection (no `id`, no answer).
     pub const RUN_RESTART: &str = "restart";
@@ -549,6 +589,9 @@ pub struct CreateSession {
     /// Files to give the agent with its first message: absolute paths on Core's computer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<String>,
+    /// Log bundles to unpack for the agent before its first message (`bundles.add`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bundles: Vec<String>,
 }
 
 /// `inbox.act`.

@@ -213,6 +213,7 @@ mod tests {
                 ItemSection {
                     count: Some("0/1".into()),
                     links: vec![ItemLink {
+                        attachment_id: None,
                         key: Some("DO-8".into()),
                         title: "Back off".into(),
                         chip: chip("To Do"),

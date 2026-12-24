@@ -460,6 +460,10 @@ impl JiraSource {
             .into_iter()
             .flatten()
             .map(|file| ItemLink {
+                attachment_id: file["id"]
+                    .as_str()
+                    .filter(|id| !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()))
+                    .map(str::to_string),
                 key: None,
                 title: name(file, "filename"),
                 chip: file["size"].as_u64().map(|bytes| ItemChip {
@@ -489,6 +493,7 @@ impl JiraSource {
     fn issue_link(&self, shown_key: String, issue: &Value) -> ItemLink {
         let key = issue["key"].as_str().filter(|k| is_issue_key(k));
         ItemLink {
+            attachment_id: None,
             title: issue["fields"]["summary"]
                 .as_str()
                 .unwrap_or("")
@@ -951,7 +956,7 @@ mod tests {
             ),
             (
                 "attachment",
-                json!([{"filename": "trace.log", "size": 12800,
+                json!([{"id": "10001", "filename": "trace.log", "size": 12800,
                 "content": "https://example.atlassian.net/rest/api/3/attachment/content/1"}]),
             ),
             (
@@ -1076,6 +1081,10 @@ mod tests {
         assert_eq!(
             rows(&detail.sections[4]),
             [(None, "trace.log", Some("13 KB"))]
+        );
+        assert_eq!(
+            detail.sections[4].links[0].attachment_id.as_deref(),
+            Some("10001")
         );
         let comments = &detail.sections[5].comments;
         assert_eq!(comments[0].author, "Person 1");

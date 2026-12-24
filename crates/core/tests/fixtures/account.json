@@ -1,0 +1,10 @@
+{
+  "read_at": "2026-12-24T09:14:00Z",
+  "aws": {"state": "known", "account": "123456789012", "principal": "ops-readonly", "region": "eu-west-1", "profile": "ops", "source": "Switchyard credential ops"},
+  "kube": {"context": "staging", "cluster": "staging-eu", "namespace": "shop"},
+  "github": {"login": "sam-example", "host": "github.com", "source": "Switchyard credential git:github.com"},
+  "git": {"name": "Sam Example", "email": "sam@example.com"},
+  "docker_context": "default",
+  "computer": "this computer",
+  "notes": ["This is what the agent starts with. A command may choose another profile or context."]
+}

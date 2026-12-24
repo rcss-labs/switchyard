@@ -844,6 +844,7 @@ fn checks_section(runs: &[Value], statuses: &[Value], denied: bool) -> (Option<I
     let (mut failed, mut running, mut passed) = (Vec::new(), Vec::new(), 0);
     for (state, name, url) in runs.chain(statuses) {
         let row = |text: &str, tone| ItemLink {
+            attachment_id: None,
             key: None,
             title: name.clone(),
             chip: Some(chip(text, tone)),
