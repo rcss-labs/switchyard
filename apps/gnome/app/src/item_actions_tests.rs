@@ -168,6 +168,7 @@ fn done_moves_on_to_the_neighbour() {
         Some("item-sl-1"),
         "it stays"
     );
+    screen.field().set_text("");
     screen.button("sy-act-done").emit_clicked();
     screen.until("the item to go", |s| {
         s.view.selected_id().as_deref() != Some("item-sl-1")
@@ -233,7 +234,128 @@ fn typed_words_are_asked_about_before_the_app_goes() {
     screen.close();
 }
 
+fn keyboard_in_field(screen: &Screen) -> bool {
+    let field = named(&screen.root(), "sy-act-text");
+    gtk::prelude::GtkWindowExt::focus(&screen.window).is_some_and(|f| f == field)
+}
+
+fn leaves_the_list(screen: &Screen, id: &str) {
+    screen.core.data().inbox.retain(|i| i.id != id);
+    screen.controller.load_inbox();
+    screen.until("the item to leave Core's list", |s| {
+        !s.controller.snapshot().inbox.iter().any(|i| i.id == id)
+    });
+}
+
+/// Words being typed for one ticket never go on into another.
+fn typed_words_keep_their_item_on_screen() {
+    let screen = Screen::new(Default::default(), |_| {});
+    screen.open(JIRA);
+    pump_until("the field", || {
+        named(&screen.root(), "sy-act-text").is_mapped()
+    });
+    named(&screen.root(), "sy-act-text").grab_focus();
+    screen.field().set_text("Half a thought");
+    let lost = crate::leaving::unsaved(&screen.ctx);
+    assert!(lost[0].contains("NAT gateway"), "names the item: {lost:?}");
+    leaves_the_list(&screen, JIRA);
+    assert_eq!(screen.view.selected_id().as_deref(), Some(JIRA));
+    assert_eq!(screen.typed(), "Half a thought");
+    assert!(named(&screen.root(), "sy-act-gone").is_mapped());
+    // It can be come back to, and what it held can be thrown away.
+    screen.open(PULL);
+    screen.view.show_item(JIRA);
+    screen.settle();
+    assert_eq!(screen.typed(), "Half a thought");
+    screen.button("sy-act-discard").emit_clicked();
+    screen.until("the item to go", |s| {
+        s.view.selected_id().as_deref() != Some(JIRA)
+    });
+    assert!(crate::leaving::unsaved(&screen.ctx).is_empty());
+    screen.close();
+}
+
+fn the_keyboard_leaves_the_field_when_the_app_moves_on() {
+    let screen = Screen::new(Default::default(), |_| {});
+    // The neighbour was read already, so its field is there at once.
+    screen.open("item-gh-218");
+    screen.open(JIRA);
+    pump_until("the field", || {
+        named(&screen.root(), "sy-act-text").is_mapped()
+    });
+    named(&screen.root(), "sy-act-text").grab_focus();
+    assert!(keyboard_in_field(&screen));
+    leaves_the_list(&screen, JIRA);
+    assert_ne!(screen.view.selected_id().as_deref(), Some(JIRA));
+    assert!(!keyboard_in_field(&screen));
+    screen.close();
+}
+
+/// The page is drawn again after a change: the keyboard stays on the button it was on, and a
+/// list that is open stays open.
+fn a_redraw_keeps_focus_and_open_lists() {
+    let screen = Screen::new(Default::default(), |_| {});
+    screen.open(JIRA);
+    let retitle = |title: &str| {
+        for item in &mut screen.core.data().inbox {
+            if item.id == JIRA {
+                item.title = title.to_string();
+            }
+        }
+        screen.controller.load_inbox();
+        screen.until("the new title", |s| {
+            s.controller
+                .snapshot()
+                .inbox
+                .iter()
+                .any(|i| i.title == title)
+        });
+    };
+    named(&screen.root(), "sy-act-status").grab_focus();
+    pump_until_idle();
+    retitle("Second title");
+    let status = named(&screen.root(), "sy-act-status");
+    let focus = gtk::prelude::GtkWindowExt::focus(&screen.window);
+    assert!(focus.is_some_and(|f| f == status || f.is_ancestor(&status)));
+
+    let menu: gtk::MenuButton = status.clone().downcast().unwrap();
+    menu.popup();
+    pump_until_idle();
+    retitle("Third title");
+    assert!(menu.popover().is_some_and(|p| p.is_visible()), "still open");
+    menu.popdown();
+    screen.settle();
+    assert!(
+        named(&screen.root(), "sy-act-status") != status,
+        "drawn now"
+    );
+    screen.close();
+}
+
+/// "Done" puts a message away, not the words typed for it.
+fn done_keeps_what_was_typed() {
+    let screen = Screen::new(Default::default(), |_| {});
+    screen.open("item-sl-1");
+    screen.field().set_text("Noted");
+    screen.button("sy-act-done").emit_clicked();
+    screen.until("the item to be put away", |s| {
+        let state = s.controller.snapshot();
+        state
+            .inbox
+            .iter()
+            .all(|i| i.id != "item-sl-1" || i.dismissed)
+    });
+    assert_eq!(screen.view.selected_id().as_deref(), Some("item-sl-1"));
+    assert_eq!(screen.typed(), "Noted");
+    assert!(named(&screen.root(), "sy-act-gone").is_mapped());
+    screen.close();
+}
+
 pub(crate) fn changing_items() {
+    done_keeps_what_was_typed();
+    typed_words_keep_their_item_on_screen();
+    the_keyboard_leaves_the_field_when_the_app_moves_on();
+    a_redraw_keeps_focus_and_open_lists();
     typed_words_are_asked_about_before_the_app_goes();
     a_comment_is_sent_once_and_the_field_is_cleared();
     typed_words_stay_with_their_item_and_a_draft_goes_where_it_was_asked();
