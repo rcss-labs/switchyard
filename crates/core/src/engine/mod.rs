@@ -29,6 +29,7 @@ mod remove;
 pub(crate) mod runs;
 mod search;
 mod sessions;
+mod slack_marks;
 mod suggest;
 mod teach;
 mod teach_files;
@@ -157,6 +158,7 @@ pub struct Engine {
     suggest: suggest::Suggester,
     /// The summaries of marked Slack conversations.
     digests: digest::Digests,
+    slack_marks: slack_marks::SlackMarks,
     checks: ready::Checks,
     teach: teach::Teach,
     copies: copies::OldCopies,
@@ -188,6 +190,7 @@ impl Engine {
         let machine = machine::MachineState::new(cfg.machine_interval, cfg.docker.clone());
         let suggest = suggest::Suggester::new(cfg.data_dir.join("suggest"), suggest::RUN_LIMIT);
         let digests = digest::Digests::new(cfg.data_dir.join("digest"));
+        let slack_marks = slack_marks::SlackMarks::load(&cfg.data_dir);
         let checks = ready::Checks::load(&cfg.data_dir);
         let teach = teach::Teach::load(&cfg.data_dir);
         let copies = copies::OldCopies::load(&cfg.data_dir);
@@ -203,6 +206,7 @@ impl Engine {
             machine,
             suggest,
             digests,
+            slack_marks,
             checks,
             teach,
             copies,

@@ -480,6 +480,35 @@ async fn worktree_sessions_get_a_branch_and_a_diff() {
 }
 
 #[tokio::test]
+async fn a_configured_base_that_is_not_there_gives_way_to_the_default_branch() {
+    let mut rig = rig().await;
+    let repo = make_repo(&rig.root);
+    git(&repo, &["branch", "-m", "main", "dev"]);
+    let config = json!({"path": repo, "default_base_branch": "main", "default_agent": "claude",
+                        "worktree_root": rig.root.join("wt")});
+    rig.ok(5, "repos.save", json!({"repo": config})).await;
+
+    // The apps send the configured branch along; others leave it out.
+    let mut workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/sent",
+                               "base_branch": "main"});
+    let sent = rig.create(workspace.clone(), json!({})).await;
+    assert_eq!(sent["state"], "running", "{sent}");
+    assert_eq!(sent["base_branch"], "dev");
+    workspace["branch"] = json!("feat/left-out");
+    workspace.as_object_mut().unwrap().remove("base_branch");
+    let left_out = rig.create(workspace.clone(), json!({})).await;
+    assert_eq!(left_out["base_branch"], "dev", "{left_out}");
+
+    // One that was chosen for this agent is not replaced.
+    workspace["branch"] = json!("feat/chosen");
+    workspace["base_branch"] = json!("release-9");
+    let chosen = rig.create(workspace, json!({})).await;
+    assert_eq!(chosen["state"], "failed", "{chosen}");
+    let reason = chosen["failure_reason"].as_str().unwrap();
+    assert!(reason.contains("release-9"), "{reason}");
+}
+
+#[tokio::test]
 async fn connector_tokens_are_stored_but_never_returned() {
     let mut rig = rig().await;
     let listed = rig.ok(70, "connectors.list", Value::Null).await;

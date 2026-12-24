@@ -129,7 +129,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 "Send to agent" is `sessions.create` with a `source_item_id`.
 
-`CreateSession`: `{workspace, name?, source_item_id?, agent?, host?, first_prompt?, remote_control?}`; `workspace` is `{kind: "worktree", repo_path, branch?, base_branch?}`, `{kind: "folder", path}` or `{kind: "scratch"}`.
+`CreateSession`: `{workspace, name?, source_item_id?, agent?, host?, first_prompt?, remote_control?}`; `workspace` is `{kind: "worktree", repo_path, branch?, base_branch?}`, `{kind: "folder", path}` or `{kind: "scratch"}`. Without `base_branch`, or with the project's configured one, an agent starts from the repository's default branch when the configured one does not exist; any other `base_branch` must exist.
 
 `Session.state` is `preparing`, `running`, `waiting_on_me`, `review`, `done` or `failed`. `Session.waiting_reason` (only with `waiting_on_me`) is `question` (the turn is over; the agent waits for the next message), `terminal` (it asks something in its terminal, where the owner answers) or `interrupted` (stopped in the middle of its work; offer Continue).
 
@@ -205,7 +205,7 @@ Core stores both, so every app of the owner shows the same. A Core without them 
 - **Polls** keep what was read whole and update `type_label` and `chips` when the item changed. The first poll after an update that words texts differently marks nothing as unseen unless the item changed at its source.
 - **The brief** of a session holds the facts and all sections. A Jira or GitHub item not read since its last change is read first, for at most 10 s.
 
-Of Slack, only messages the owner marked with the trigger emoji are listed (`status` `reacted`), and whatever a session works on. Stored mentions and saved items of an earlier version are deleted after the first successful Slack poll, unless a session works on them; one the owner also marked stays, with its flags. The settings `slack_mentions`, `slack_saved`, `slack_reactions` and `slack_mention_days` are gone; stored or sent, they are ignored.
+Of Slack, only messages the owner marked with the trigger emoji are listed (`status` `reacted`), and whatever a session works on. The first successful poll of an account and emoji lists nothing: it remembers what is marked, and later polls bring in what was marked since, however old the message is. A message whose mark was gone at one poll and is there at a later one comes back, also when it was dismissed. Stored mentions and saved items of an earlier version are deleted after the first successful Slack poll, unless a session works on them; one the owner also marked stays, with its flags. The settings `slack_mentions`, `slack_saved`, `slack_reactions` and `slack_mention_days` are gone; stored or sent, they are ignored.
 
 ### Slack summaries
 

@@ -266,21 +266,21 @@ impl Engine {
                     continue;
                 }
             };
-            let failure = match source.poll().await {
-                Ok(items) => {
-                    let mut kept_all = true;
+            let polled = match kind {
+                SourceKind::Slack => {
+                    let slack = self.slack_source(&token);
+                    self.look_at_slack(&slack, &mut errors).await
+                }
+                _ => source.poll().await.map(|items| {
                     for item in items {
                         if let Err(e) = self.store_polled(&item) {
                             errors.push(format!("{}: {e}", service_name(name)));
-                            kept_all = false;
                         }
                     }
-                    // Only now: the marked ones among them are `reacted`, with their flags.
-                    if kind == SourceKind::Slack && kept_all {
-                        self.forget_old_slack();
-                    }
-                    None
-                }
+                }),
+            };
+            let failure = match polled {
+                Ok(()) => None,
                 Err(e) => {
                     let (failure, words) = failure_words(name, &e, &token);
                     errors.push(words);
