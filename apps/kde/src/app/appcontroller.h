@@ -19,8 +19,10 @@
 #include "models/circles.h"
 #include "models/collisions.h"
 #include "models/limits.h"
+#include "models/plan.h"
 #include "models/tell.h"
 #include "models/copies.h"
+#include "models/instruments.h"
 #include "models/teach.h"
 #include "models/ticketcheck.h"
 #include "models/inboxreader.h"
@@ -328,6 +330,13 @@ public:
     Q_INVOKABLE bool openFolder(const QString &agentId);
     /// Opens http, https and mailto links only. Anything else from third-party text is refused.
     Q_INVOKABLE bool openLink(const QString &url) const;
+    /// A file an agent worked on, in the owner's editor; `editor` is empty when there is none.
+    Q_INVOKABLE QString editor() const;
+    /// A file chosen in a dialog, as a path.
+    Q_INVOKABLE QString localPath(const QUrl &url) const { return url.toLocalFile(); }
+    /// The agents a ticket's attachment can be given to, the ticket's own first: [{id, name}].
+    Q_INVOKABLE QVariantList bundleReceivers(const QString &itemId) const;
+    Q_INVOKABLE bool openAgentFile(const QString &agentId, const QString &path);
     /// Third-party Markdown with remote images and HTML removed, safe for a Text item.
     Q_INVOKABLE QString safeMarkdown(const QString &markdown) const;
     Q_INVOKABLE QVariantMap inboxItem(const QString &id) const;
@@ -346,12 +355,27 @@ public:
     sy::CollisionsController *collisions() { return &m_collisions; }
     Q_PROPERTY(sy::LimitsController *limits READ limits CONSTANT)
     sy::LimitsController *limits() { return &m_limits; }
+    Q_PROPERTY(sy::PlanController *plan READ plan CONSTANT)
+    sy::PlanController *plan() { return &m_plan; }
     Q_PROPERTY(sy::TellController *tell READ tell CONSTANT)
     sy::TellController *tell() { return &m_tell; }
     Q_PROPERTY(sy::AttachmentsController *attachments READ attachments CONSTANT)
     sy::AttachmentsController *attachments() { return &m_attachments; }
     Q_PROPERTY(sy::CopiesController *copies READ copies CONSTANT)
     sy::CopiesController *copies() { return &m_copies; }
+    // Instruments on agents (models/instruments.h).
+    Q_PROPERTY(sy::BranchesController *branches READ branches CONSTANT)
+    Q_PROPERTY(sy::RunningController *running READ running CONSTANT)
+    Q_PROPERTY(sy::FilesController *files READ files CONSTANT)
+    Q_PROPERTY(sy::ToolboxController *toolbox READ toolbox CONSTANT)
+    Q_PROPERTY(sy::AccountController *account READ account CONSTANT)
+    Q_PROPERTY(sy::BundlesController *bundles READ bundles CONSTANT)
+    sy::BranchesController *branches() { return &m_branches; }
+    sy::RunningController *running() { return &m_running; }
+    sy::FilesController *files() { return &m_files; }
+    sy::ToolboxController *toolbox() { return &m_toolbox; }
+    sy::AccountController *account() { return &m_account; }
+    sy::BundlesController *bundles() { return &m_bundles; }
     Q_PROPERTY(sy::TeachController *teach READ teach CONSTANT)
     sy::TeachController *teach() { return &m_teach; }
     Q_PROPERTY(sy::TicketCheckController *ticketCheck READ ticketCheck CONSTANT)
@@ -449,8 +473,15 @@ private:
     sy::TellController m_tell;
     sy::CollisionsController m_collisions;
     sy::LimitsController m_limits;
+    sy::PlanController m_plan;
     sy::PullsController m_pulls;
     sy::SearchController m_search;
+    sy::BranchesController m_branches;
+    sy::RunningController m_running;
+    sy::FilesController m_files;
+    sy::ToolboxController m_toolbox;
+    sy::AccountController m_account;
+    sy::BundlesController m_bundles;
     std::function<void()> m_leaveProceed, m_leaveCancelled;
     QString m_clientId = QUuid::createUuid().toString(QUuid::WithoutBraces);
     std::function<void()> m_quitProceed, m_quitCancelled;

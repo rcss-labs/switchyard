@@ -1,7 +1,8 @@
 //! `plan.*`: the plan is read while its screen is shown, after a change and after a reconnect.
 //! While it is closed only the mark needs it: read without looking, at most once a minute. While
 //! the window is minimised nothing is read. "Seen" moves when the owner leaves the screen or marks
-//! it.
+//! it, and only after a look that was answered; one that did not reach Core is not told later,
+//! when it would cover changes that the owner never saw.
 
 use super::Controller;
 use crate::error::{RpcError, RpcResult};
@@ -25,15 +26,15 @@ pub(super) struct Mark {
 impl Controller {
     pub fn plan_show(&self) {
         self.inner.plan_shown.store(true, Ordering::SeqCst);
-        // The owner is looking again: the next leave tells of it.
-        self.inner.seen_owed.store(false, Ordering::SeqCst);
+        // Seen is what an answer to this look shows.
+        self.inner.plan_looked.store(false, Ordering::SeqCst);
         self.load_plan();
     }
 
     pub fn plan_hide(&self) {
         let was = self.inner.plan_shown.swap(false, Ordering::SeqCst);
-        // What was never read was not seen.
-        if was && self.snapshot().plan.is_some() {
+        // What was not read was not seen.
+        if was && self.inner.plan_looked.load(Ordering::SeqCst) {
             self.mark_plan_seen();
         }
     }
@@ -45,6 +46,8 @@ impl Controller {
 
     pub(super) fn plan_changed(&self) {
         if self.inner.plan_shown.load(Ordering::SeqCst) {
+            // Until it is read, what is on the screen is not what there is.
+            self.inner.plan_looked.store(false, Ordering::SeqCst);
             self.load_plan();
         } else {
             self.inner.plan_mark.lock().unwrap().stale = true;
@@ -58,7 +61,6 @@ impl Controller {
             // A new connection is read at once.
             self.inner.plan_mark.lock().unwrap().read_at = None;
             self.plan_changed();
-            self.resend_seen();
         } else {
             self.update(|s| {
                 s.plan = None;
@@ -71,14 +73,14 @@ impl Controller {
     pub fn load_plan(&self) {
         if !self.inner.plan_paused.load(Ordering::SeqCst) {
             self.inner.plan_mark.lock().unwrap().stale = false;
-            self.get_plan(json!({}));
+            self.get_plan(json!({}), true);
         }
     }
 
     /// The plan for the mark or the settings: Core answers from what it holds.
     pub fn read_plan_quietly(&self) {
         if !self.inner.plan_paused.load(Ordering::SeqCst) {
-            self.get_plan(json!({"look": false}));
+            self.get_plan(json!({"look": false}), false);
         }
     }
 
@@ -107,15 +109,23 @@ impl Controller {
             return;
         }
         if self.inner.plan_shown.load(Ordering::SeqCst) {
+            // Until it is read, what is on the screen is not what there is.
+            self.inner.plan_looked.store(false, Ordering::SeqCst);
             self.load_plan();
         } else {
             self.plan_tick(Instant::now());
         }
     }
 
-    fn get_plan(&self, params: Value) {
+    /// `look`: for the screen, so that what comes is what the owner sees.
+    fn get_plan(&self, params: Value, look: bool) {
         let this = self.clone();
         self.take_plan(method::PLAN_GET, params, move |answer| {
+            if look {
+                this.inner
+                    .plan_looked
+                    .store(answer.is_ok(), Ordering::SeqCst);
+            }
             // A lost connection is said by the app as a whole.
             let why = match answer {
                 Ok(()) | Err(RpcError::Disconnected) => return,
@@ -127,22 +137,7 @@ impl Controller {
     }
 
     pub fn mark_plan_seen(&self) {
-        let supported = crate::plan::supported(&self.snapshot().capabilities);
-        self.inner.seen_owed.store(!supported, Ordering::SeqCst);
-        let this = self.clone();
-        self.take_plan(method::PLAN_SEEN, json!({}), move |answer| {
-            if answer.is_err() {
-                this.inner.seen_owed.store(true, Ordering::SeqCst);
-            }
-        });
-    }
-
-    /// Tells Core of a look that it could not be told of, unless the owner is looking again.
-    pub fn resend_seen(&self) {
-        let shown = self.inner.plan_shown.load(Ordering::SeqCst);
-        if !shown && self.inner.seen_owed.swap(false, Ordering::SeqCst) {
-            self.mark_plan_seen();
-        }
+        self.take_plan(method::PLAN_SEEN, json!({}), |_| {});
     }
 
     pub fn edit_plan(&self, edit: PlanEdit, done: impl FnOnce(RpcResult<()>) + Send + 'static) {

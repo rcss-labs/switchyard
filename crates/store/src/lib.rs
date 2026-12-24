@@ -489,11 +489,16 @@ impl Store {
     /// Deletes the session. Its usage, its state changes and the little the history keeps of it
     /// (name, agent, repository name, dates) stay.
     pub fn delete_session(&self, id: &str) -> Result<()> {
+        self.delete_session_at(id, Utc::now())
+    }
+
+    /// [`Self::delete_session`] with the time of the caller's clock.
+    pub fn delete_session_at(&self, id: &str, now: DateTime<Utc>) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         if let Some(session) = get_doc::<Session>(&tx, "sessions", "id", id)? {
             history::remember_session(&tx, &session)?;
-            history::record_removal(&tx, &session, Utc::now())?;
+            history::record_removal(&tx, &session, now)?;
         }
         delete_doc(&tx, "sessions", "id", id)?;
         tx.commit()?;

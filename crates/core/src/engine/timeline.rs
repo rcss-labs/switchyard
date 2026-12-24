@@ -16,7 +16,10 @@ const LONGEST_SPAN: Duration = Duration::days(31);
 const LANES: usize = 200;
 const PIECES: usize = 2000;
 const MARKS: usize = 500;
-const AT_ONCE: usize = 2000;
+/// What keeps an answer near 1 MB.
+const PIECES_IN_ALL: usize = 6000;
+const MARKS_IN_ALL: usize = 2500;
+const AT_ONCE: usize = 1000;
 const TEXT: usize = 120;
 /// The state of a question is written a moment after the state of its agent.
 const MOMENT: Duration = Duration::seconds(5);
@@ -33,6 +36,16 @@ struct Line {
     end: bool,
     #[serde(default)]
     text: Option<String>,
+    #[serde(default)]
+    wait: Option<String>,
+    #[serde(default)]
+    repo: Option<String>,
+    #[serde(default)]
+    number: Option<u64>,
+    #[serde(default)]
+    first: Option<String>,
+    #[serde(default)]
+    opened_at: Option<DateTime<Utc>>,
 }
 
 /// What began, and ended if that was recorded.
@@ -40,17 +53,32 @@ struct Span {
     from: DateTime<Utc>,
     to: Option<DateTime<Utc>>,
     text: Option<String>,
+    /// Of a question: what is waited for.
+    wait: Option<String>,
 }
 
-/// The details of one agent.
+/// A state of a pull request.
+struct PullLine {
+    at: DateTime<Utc>,
+    state: String,
+    /// Which one; a line of an earlier version does not say.
+    of: Option<(String, u64)>,
+    /// Core saw it being opened, then or as GitHub dates it.
+    opened: Option<DateTime<Utc>>,
+}
+
+/// An open question: from, to, and what it waits for.
+type Ask = (DateTime<Utc>, DateTime<Utc>, WaitingReason);
 #[derive(Default)]
 struct Details {
     subagents: Vec<Span>,
     questions: Vec<Span>,
     circles: Vec<Span>,
     limits: Vec<Span>,
-    /// The states of its pull request, as they came.
-    pull: Vec<(DateTime<Utc>, String)>,
+    /// The states of its pull requests, as they came.
+    pull: Vec<PullLine>,
+    /// The tags and releases that Core saw holding its work.
+    seen: Vec<(DateTime<Utc>, String)>,
     /// The steps of its plan that were in progress.
     steps: Vec<(Interval, String)>,
     marks: Vec<LaneMark>,
@@ -95,9 +123,22 @@ fn read_lines(
     {
         first = Some(first.map_or(line.at, |f| f.min(line.at)));
         let of = details.entry(line.session_id.clone()).or_default();
-        if line.kind == "pull_request" {
-            of.pull.push((line.at, line.text.unwrap_or_default()));
-            continue;
+        match line.kind.as_str() {
+            "pull_request" => {
+                let opened = line.first.as_deref() == Some("opened");
+                of.pull.push(PullLine {
+                    at: line.at,
+                    state: line.text.unwrap_or_default(),
+                    of: line.repo.zip(line.number),
+                    opened: opened.then(|| line.opened_at.unwrap_or(line.at)),
+                });
+                continue;
+            }
+            "tag" | "release" => {
+                of.seen.extend(line.text.map(|name| (line.at, name)));
+                continue;
+            }
+            _ => {}
         }
         let spans = match line.kind.as_str() {
             "subagent" => &mut of.subagents,
@@ -110,6 +151,7 @@ fn read_lines(
             "subagent" => line.text.clone().unwrap_or_default(),
             _ => String::new(),
         };
+        let question = line.kind == "question";
         let waiting = open.entry((line.session_id, line.kind, name)).or_default();
         if !line.end {
             waiting.push_back(spans.len());
@@ -117,14 +159,31 @@ fn read_lines(
                 from: line.at,
                 to: None,
                 text: line.text,
+                wait: line.wait,
             });
         } else if let Some(began) = waiting.pop_front() {
             let span = &mut spans[began];
-            let unseen = gaps.iter().any(|g| g.0 < line.at && g.1 > span.from);
+            // The answer of a question was seen, also after Core was stopped.
+            let unseen = !question && gaps.iter().any(|g| g.0 < line.at && g.1 > span.from);
             span.to = (!unseen).then_some(line.at);
         }
     }
     first
+}
+
+/// One mark for each tag: what the plan dates, else when Core saw it.
+fn tags(marks: &mut Vec<LaneMark>, seen: &[(DateTime<Utc>, String)]) {
+    let mut had = HashSet::new();
+    marks.retain(|m| m.kind != LaneMarkKind::Tag || had.insert(m.text.clone()));
+    let mut seen: Vec<_> = seen.iter().collect();
+    seen.sort();
+    for (at, name) in seen {
+        let text = Some(plain(name));
+        let said = Some(format!("{} seen", plain(name)));
+        if !had.contains(&text) && had.insert(said.clone()) {
+            marks.push(mark(LaneMarkKind::Tag, *at, None, said.as_deref()));
+        }
+    }
 }
 
 /// The steps of the plan log: those that finished are marks, and those that ran are intervals.
@@ -195,7 +254,10 @@ fn session_of(change: &PlanChange) -> Option<&str> {
 fn close(details: &mut Details, session: &Session, now: DateTime<Utc>) {
     let asks = session.question.is_some()
         || (session.state == SessionState::WaitingOnMe
-            && session.waiting_reason == Some(WaitingReason::Terminal));
+            && matches!(
+                session.waiting_reason,
+                Some(WaitingReason::Terminal | WaitingReason::Interrupted)
+            ));
     for (spans, going_on) in [
         (&mut details.questions, asks),
         (&mut details.limits, session.limit_stop.is_some()),
@@ -207,39 +269,84 @@ fn close(details: &mut Details, session: &Session, now: DateTime<Utc>) {
     }
 }
 
-/// When a pull request was open, and the marks of what became of it.
+/// When a pull request was open, and the marks of what became of each.
 fn pull_requests(details: &mut Details, until: DateTime<Utc>) -> Vec<Interval> {
-    let mut open: Option<DateTime<Utc>> = None;
+    let mut open: BTreeMap<Option<(String, u64)>, DateTime<Utc>> = BTreeMap::new();
     let mut intervals = Vec::new();
-    for (at, state) in &details.pull {
-        match state.as_str() {
+    for line in &details.pull {
+        // A line without a name is of the one that is named next.
+        if line.of.is_some() {
+            if let Some(from) = open.remove(&None) {
+                open.entry(line.of.clone()).or_insert(from);
+            }
+        }
+        let number = line.of.as_ref().map(|of| of.1);
+        let marked = |kind, at, what: &str| {
+            let text = number.map(|n| format!("#{n} {what}"));
+            mark(kind, at, None, text.as_deref())
+        };
+        if let Some(at) = line.opened {
+            let opened = marked(LaneMarkKind::PullOpened, at, "opened");
+            details.marks.push(opened);
+        }
+        match line.state.as_str() {
             "merged" | "closed" => {
-                if let Some(from) = open.take() {
-                    intervals.push((from, Some(*at)));
+                if let Some(from) = open.remove(&line.of) {
+                    intervals.push((from, Some(line.at)));
                 }
-                if state == "merged" {
-                    details
-                        .marks
-                        .push(mark(LaneMarkKind::Merged, *at, None, None));
+                if line.state == "merged" {
+                    let merged = marked(LaneMarkKind::Merged, line.at, "merged");
+                    details.marks.push(merged);
                 }
             }
-            _ => {
-                if open.is_none() {
-                    open = Some(*at);
-                    details
-                        .marks
-                        .push(mark(LaneMarkKind::PullOpened, *at, None, None));
-                }
+            state => {
+                open.entry(line.of.clone()).or_insert(line.at);
                 if state == "checks failed" {
-                    details
-                        .marks
-                        .push(mark(LaneMarkKind::ChecksFailed, *at, None, None));
+                    let failed = marked(LaneMarkKind::ChecksFailed, line.at, "checks failed");
+                    details.marks.push(failed);
                 }
             }
         }
     }
-    intervals.extend(open.map(|from| (from, Some(until))));
+    intervals.extend(open.into_values().map(|from| (from, Some(until))));
     intervals
+}
+
+/// When something was asked of the owner. A line written a moment after the state it belongs
+/// to counts from that state.
+fn asks(questions: &[Span], spans: &[StateSpan]) -> Vec<Ask> {
+    let snapped = |at: DateTime<Utc>| {
+        let after = spans.partition_point(|s| s.from <= at);
+        let began = after.checked_sub(1).map(|i| spans[i].from);
+        began.filter(|began| at - *began <= MOMENT).unwrap_or(at)
+    };
+    let mut asks: Vec<Ask> = questions
+        .iter()
+        .filter_map(|q| {
+            let from = snapped(q.from);
+            // Without an end it lasts no longer than the state it began in.
+            let to = match q.to {
+                Some(to) => snapped(to),
+                None => spans.iter().find(|s| s.from <= from && from < s.to)?.to,
+            };
+            let reason = match q.wait.as_deref() {
+                Some("terminal") => WaitingReason::Terminal,
+                Some("interrupted") => WaitingReason::Interrupted,
+                Some(_) => WaitingReason::Question,
+                None if q.text.is_some() => WaitingReason::Question,
+                None => WaitingReason::Terminal,
+            };
+            Some((from, to, reason))
+        })
+        .collect();
+    asks.sort_by_key(|a| a.0);
+    asks
+}
+
+fn asked(asks: &[Ask], at: DateTime<Utc>) -> Option<WaitingReason> {
+    let after = asks.partition_point(|a| a.0 <= at);
+    let last = asks[..after].iter().rev().take(2);
+    last.filter(|a| at < a.1).map(|a| a.2).next()
 }
 
 fn covers(intervals: &[Interval], at: DateTime<Utc>) -> bool {
@@ -251,6 +358,7 @@ fn covers(intervals: &[Interval], at: DateTime<Utc>) -> bool {
 /// The recorded spans cut and coloured.
 fn pieces(recorded: &RecordedLane, details: &mut Details, until: DateTime<Utc>) -> Vec<Piece> {
     let open = pull_requests(details, until);
+    let asks = asks(&details.questions, &recorded.spans);
     // A limit whose end is not known lasts no longer than the state it began in.
     let limits: Vec<Interval> = details
         .limits
@@ -269,6 +377,7 @@ fn pieces(recorded: &RecordedLane, details: &mut Details, until: DateTime<Utc>) 
         .chain(&limits)
         .flat_map(|(from, to)| [Some(*from), *to])
         .flatten()
+        .chain(asks.iter().flat_map(|a| [a.0, a.1]))
         .collect();
     cuts.sort();
     cuts.dedup();
@@ -279,30 +388,41 @@ fn pieces(recorded: &RecordedLane, details: &mut Details, until: DateTime<Utc>) 
         let mut from = from;
         let inside = cuts[first..].iter().copied().take_while(|c| *c < to);
         for end in inside.chain([to]) {
-            let mut kind = match state {
-                SessionState::Preparing | SessionState::Running => PieceKind::Worked,
+            let reason = asked(&asks, from).filter(|_| state != SessionState::Failed);
+            let limited = || covers(&limits, from);
+            let kind = match state {
+                _ if reason.is_some() => PieceKind::Waited,
                 SessionState::Failed => PieceKind::Failed,
+                SessionState::Preparing | SessionState::Running => match limited() {
+                    true => PieceKind::Limit,
+                    false => PieceKind::Worked,
+                },
                 _ if covers(&open, from) => PieceKind::Review,
-                SessionState::WaitingOnMe => PieceKind::Waited,
+                SessionState::WaitingOnMe => match limited() {
+                    true => PieceKind::Limit,
+                    false => PieceKind::YourTurn,
+                },
                 SessionState::Review | SessionState::Done => PieceKind::Ended,
             };
-            if matches!(kind, PieceKind::Worked | PieceKind::Waited) && covers(&limits, from) {
-                kind = PieceKind::Limit;
-            }
+            let doing = matches!(
+                kind,
+                PieceKind::Worked | PieceKind::Waited | PieceKind::YourTurn
+            );
             pieces.push(Piece {
                 from,
                 to: end,
                 kind,
-                reason: (kind == PieceKind::Waited)
-                    .then(|| reason(&details.questions, from, end))
-                    .flatten(),
-                step: matches!(kind, PieceKind::Worked | PieceKind::Waited)
-                    .then(|| step(&details.steps, from, end))
-                    .flatten(),
+                reason,
+                step: doing.then(|| step(&details.steps, from, end)).flatten(),
             });
             from = end;
         }
     }
+    same_merged(pieces)
+}
+
+/// Neighbours that say the same are one.
+fn same_merged(pieces: Vec<Piece>) -> Vec<Piece> {
     let mut merged: Vec<Piece> = Vec::new();
     for piece in pieces {
         match merged.last_mut() {
@@ -319,17 +439,6 @@ fn pieces(recorded: &RecordedLane, details: &mut Details, until: DateTime<Utc>) 
     merged
 }
 
-/// Why it waited, when a question of that time was recorded.
-fn reason(questions: &[Span], from: DateTime<Utc>, to: DateTime<Utc>) -> Option<WaitingReason> {
-    let asked = questions
-        .iter()
-        .find(|q| q.from < to && q.to.map_or(q.from >= from - MOMENT, |end| end > from))?;
-    Some(match asked.text {
-        Some(_) => WaitingReason::Question,
-        None => WaitingReason::Terminal,
-    })
-}
-
 /// The step that was in progress for the longest part of the piece.
 fn step(steps: &[(Interval, String)], from: DateTime<Utc>, to: DateTime<Utc>) -> Option<String> {
     steps
@@ -340,63 +449,173 @@ fn step(steps: &[(Interval, String)], from: DateTime<Utc>, to: DateTime<Utc>) ->
         .map(|(_, title)| title.clone())
 }
 
-/// Joins runs of pieces shorter than `resolution` into `mixed`.
+/// A wait and a failure are never drawn as something else.
+fn stays(kind: PieceKind) -> bool {
+    matches!(kind, PieceKind::Waited | PieceKind::Failed)
+}
+
+/// Makes pieces shorter than `resolution` part of what is beside them: several `mixed`, one
+/// alone the longer neighbour.
 fn joined(pieces: &[Piece], resolution: Duration) -> Vec<Piece> {
-    let mut out: Vec<Piece> = Vec::new();
-    let mut run: Option<(Piece, bool)> = None;
+    let short = |p: &Piece| p.to - p.from < resolution && !stays(p.kind);
+    let mut runs: Vec<Piece> = Vec::new();
+    // Whether the last of `runs` is made of short ones.
+    let mut running = false;
     for piece in pieces {
-        let short = piece.to - piece.from < resolution;
-        match &mut run {
-            Some((first, many)) if short && first.to == piece.from => {
-                first.to = piece.to;
-                *many = true;
+        match runs.last_mut() {
+            Some(last) if running && short(piece) && last.to == piece.from => {
+                last.to = piece.to;
+                last.kind = PieceKind::Mixed;
+                last.step = None;
+            }
+            _ => {
+                running = short(piece);
+                runs.push(piece.clone());
+            }
+        }
+    }
+    let length = |p: &Piece| p.to - p.from;
+    let mut out: Vec<Piece> = Vec::new();
+    let mut rest = runs.into_iter().peekable();
+    while let Some(piece) = rest.next() {
+        if !short(&piece) {
+            out.push(piece);
+            continue;
+        }
+        let before = out.last().filter(|p| p.to == piece.from);
+        let after = rest.peek().filter(|p| p.from == piece.to);
+        let worth = |p: &Piece| (!stays(p.kind), length(p));
+        let earlier = match (before, after) {
+            (Some(a), Some(b)) => worth(a) >= worth(b),
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (None, None) => {
+                out.push(piece);
                 continue;
             }
-            _ => {}
-        }
-        out.extend(run.take().map(finished));
-        match short {
-            true => run = Some((piece.clone(), false)),
-            false => out.push(piece.clone()),
+        };
+        if earlier {
+            if let Some(last) = out.last_mut() {
+                last.to = piece.to;
+            }
+        } else if let Some(mut next) = rest.next() {
+            next.from = piece.from;
+            out.push(next);
         }
     }
-    out.extend(run.map(finished));
+    same_merged(out)
+}
+
+/// Waits closer to each other than `resolution`, with all that is between them, are one.
+fn waits_joined(pieces: Vec<Piece>, resolution: Duration) -> Vec<Piece> {
+    let mut out: Vec<Piece> = Vec::new();
+    // Where the last wait is, while what follows it has no break.
+    let mut wait: Option<usize> = None;
+    for piece in pieces {
+        if out.last().is_some_and(|last| last.to != piece.from) {
+            wait = None;
+        }
+        if piece.kind != PieceKind::Waited {
+            out.push(piece);
+            continue;
+        }
+        match wait.filter(|&i| piece.from - out[i].to < resolution) {
+            Some(i) => {
+                out.truncate(i + 1);
+                let first = &mut out[i];
+                if piece.to - piece.from > first.to - first.from {
+                    first.reason = piece.reason;
+                }
+                first.to = piece.to;
+                first.step = None;
+            }
+            None => {
+                wait = Some(out.len());
+                out.push(piece);
+            }
+        }
+    }
     out
 }
 
-fn finished((mut piece, many): (Piece, bool)) -> Piece {
-    if many {
-        piece.kind = PieceKind::Mixed;
-        piece.reason = None;
-        piece.step = None;
+fn rank(kind: LaneMarkKind) -> u8 {
+    match kind {
+        LaneMarkKind::ChecksFailed => 0,
+        LaneMarkKind::Question => 1,
+        LaneMarkKind::Merged => 2,
+        LaneMarkKind::Tag => 3,
+        _ => 4,
     }
-    piece
 }
 
-fn at_most(pieces: Vec<Piece>, mut resolution: Duration) -> Vec<Piece> {
-    let mut out = joined(&pieces, resolution);
-    // Ten doublings are past any span; what is then too many are gaps.
-    for _ in 0..10 {
-        if out.len() <= PIECES {
-            break;
+/// The marks that begin within one `resolution` are one, which says the most important of them.
+/// `marks` are in the order of their time.
+fn clustered(marks: &[LaneMark], resolution: Duration) -> Vec<LaneMark> {
+    let mut out = Vec::new();
+    let mut rest = marks;
+    while let Some(first) = rest.first() {
+        let many = rest
+            .partition_point(|m| m.at - first.at < resolution)
+            .max(1);
+        let (cluster, after) = rest.split_at(many);
+        rest = after;
+        let Some(main) = cluster.iter().min_by_key(|m| rank(m.kind)) else {
+            continue;
+        };
+        let alike = cluster.iter().filter(|m| m.kind == main.kind);
+        let ends: Option<Vec<_>> = alike.map(|m| m.end).collect();
+        out.push(LaneMark {
+            at: first.at,
+            end: ends.and_then(|ends| ends.into_iter().max()),
+            count: (many > 1).then_some(many as u32),
+            ..main.clone()
+        });
+    }
+    out
+}
+
+/// What each lane has at the resolution asked for, or coarser where that is too much in all.
+fn fitted<T, U>(
+    lanes: &[T],
+    mut resolution: Duration,
+    (each, in_all): (usize, usize),
+    span: Duration,
+    draw: impl Fn(&T, Duration) -> Vec<U>,
+) -> Vec<Vec<U>> {
+    loop {
+        let drawn: Vec<Vec<U>> = lanes.iter().map(|l| draw(l, resolution)).collect();
+        let fits = drawn.iter().all(|d| d.len() <= each)
+            && drawn.iter().map(Vec::len).sum::<usize>() <= in_all;
+        if fits || resolution > span {
+            return drawn;
         }
         resolution = resolution * 2;
-        out = joined(&pieces, resolution);
     }
-    out.drain(..out.len().saturating_sub(PIECES));
-    out
+}
+
+/// The pieces of one lane at `resolution`. Waits closer than what was asked for, which is one
+/// point of the screen, are one. Only a lane that would still pass its limit joins them further.
+fn lane_drawn(pieces: Vec<Piece>, asked: Duration, resolution: Duration) -> Vec<Piece> {
+    let mut apart = asked;
+    loop {
+        let drawn = joined(&waits_joined(pieces.clone(), apart), resolution);
+        if drawn.len() <= PIECES || apart > LONGEST_SPAN {
+            return drawn;
+        }
+        apart = apart * 2;
+    }
 }
 
 /// How many worked and waited at each change; the most of each slice when there are too many.
-fn at_once(lanes: &[RecordedLane], resolution: Duration) -> Vec<AtOnce> {
+fn at_once(pieces: &[Vec<Piece>], resolution: Duration) -> Vec<AtOnce> {
     let mut steps: BTreeMap<DateTime<Utc>, (i64, i64)> = BTreeMap::new();
-    for span in lanes.iter().flat_map(|l| &l.spans) {
-        let (working, waiting) = match span.state {
-            SessionState::Preparing | SessionState::Running => (1, 0),
-            SessionState::WaitingOnMe => (0, 1),
+    for piece in pieces.iter().flatten() {
+        let (working, waiting) = match piece.kind {
+            PieceKind::Worked => (1, 0),
+            PieceKind::Waited => (0, 1),
             _ => continue,
         };
-        for (at, sign) in [(span.from, 1), (span.to, -1)] {
+        for (at, sign) in [(piece.from, 1), (piece.to, -1)] {
             let step = steps.entry(at).or_default();
             step.0 += sign * working;
             step.1 += sign * waiting;
@@ -435,38 +654,58 @@ fn at_once(lanes: &[RecordedLane], resolution: Duration) -> Vec<AtOnce> {
     sliced
 }
 
-/// All waited time, and the longest wait that was not broken off.
-fn waited(lanes: &[RecordedLane]) -> Waited {
-    let mut longest: Option<(Duration, &str, DateTime<Utc>)> = None;
-    for lane in lanes {
-        let mut run: Option<(DateTime<Utc>, DateTime<Utc>)> = None;
-        for span in lane
-            .spans
-            .iter()
-            .filter(|s| s.state == SessionState::WaitingOnMe)
-        {
+/// The length of the pieces of one kind.
+fn seconds(pieces: &[Piece], kind: PieceKind) -> u64 {
+    let of = pieces.iter().filter(|p| p.kind == kind);
+    let ms: i64 = of.map(|p| (p.to - p.from).num_milliseconds()).sum();
+    (ms / 1000).max(0) as u64
+}
+
+/// The time asked of the owner, from the pieces of all agents, each with its id.
+fn waited(ids: &[&str], pieces: &[Vec<Piece>]) -> Waited {
+    let mut all: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
+    let mut longest: Option<(Duration, &str, DateTime<Utc>, WaitingReason)> = None;
+    let mut added = 0;
+    for (id, pieces) in ids.iter().zip(pieces) {
+        added += seconds(pieces, PieceKind::Waited);
+        // One wait, also where the step of the plan changed in it.
+        let mut run: Option<(DateTime<Utc>, DateTime<Utc>, WaitingReason)> = None;
+        for piece in pieces {
+            let Some(reason) = piece.reason else { continue };
+            all.push((piece.from, piece.to));
             let from = match run {
-                Some((from, to)) if to == span.from => from,
-                _ => span.from,
+                Some((from, to, same)) if to == piece.from && same == reason => from,
+                _ => piece.from,
             };
-            run = Some((from, span.to));
-            let length = span.to - from;
+            run = Some((from, piece.to, reason));
+            let length = piece.to - from;
             if longest.is_none_or(|l| length > l.0) {
-                longest = Some((length, &lane.id, from));
+                longest = Some((length, id, from, reason));
             }
         }
     }
+    all.sort();
+    let mut covered = Duration::zero();
+    let mut end = None;
+    for (from, to) in all {
+        let from = end.map_or(from, |end: DateTime<Utc>| from.max(end));
+        covered += (to - from).max(Duration::zero());
+        end = Some(end.map_or(to, |end| to.max(end)));
+    }
     Waited {
-        seconds: lanes.iter().map(|l| l.waited_seconds).sum(),
-        added_seconds: lanes.iter().map(|l| l.waited_seconds).sum(),
-        longest: longest.map(|(length, session, from)| LongestWait {
+        seconds: covered.num_seconds() as u64,
+        added_seconds: added,
+        longest: longest.map(|(length, session, from, reason)| LongestWait {
             session_id: session.to_string(),
             from,
             seconds: length.num_seconds() as u64,
-            reason: WaitingReason::Question,
+            reason,
         }),
     }
 }
+
+/// A lane with what is still to be drawn into it, and when it began.
+type Undrawn = (Lane, DateTime<Utc>, Vec<Piece>, Vec<LaneMark>);
 
 /// Everything that the answer is made of.
 struct Input {
@@ -494,13 +733,16 @@ fn build(input: Input) -> Timeline {
     let resolution = match get.resolution_seconds {
         Some(seconds) => Duration::seconds(seconds.min(span.num_seconds() as u64) as i64),
         None => span / PIECES as i32,
-    };
+    }
+    .max(Duration::seconds(1));
     let mut details = HashMap::new();
     let first_line = read_lines(&lines, &recorded.gaps, &mut details);
     let first_change = log.first().map(|c| c.at);
     read_plan(&log, &running, now, &mut details);
 
-    let mut lanes: Vec<(Lane, DateTime<Utc>)> = Vec::new();
+    let mut lanes: Vec<Undrawn> = Vec::new();
+    let mut all_pieces = Vec::new();
+    let mut ids = Vec::new();
     for recorded in &recorded.lanes {
         let session = sessions.get(&recorded.id);
         let mut of = details.remove(&recorded.id).unwrap_or_default();
@@ -519,9 +761,11 @@ fn build(input: Input) -> Timeline {
             of.marks.extend(new);
         }
         let mut marks = of.marks;
+        tags(&mut marks, &of.seen);
         marks.retain(|m| m.at < until && m.end.unwrap_or(m.at) >= get.from);
         marks.sort_by_key(|m| m.at);
-        marks.drain(..marks.len().saturating_sub(MARKS));
+        ids.push(recorded.id.as_str());
+        all_pieces.push(pieces.clone());
         // One that only stayed ended all the time has nothing to show.
         let idle = pieces
             .iter()
@@ -535,10 +779,6 @@ fn build(input: Input) -> Timeline {
             .chain(marks.first().map(|m| m.at))
             .min()
             .unwrap_or(until);
-        let project = match session {
-            Some(s) => s.repo_path.clone(),
-            None => recorded.repo.clone(),
-        };
         let lane = Lane {
             session_id: recorded.id.clone(),
             name: session
@@ -546,40 +786,84 @@ fn build(input: Input) -> Timeline {
                 .or_else(|| recorded.name.clone())
                 .map(|n| plain(&n)),
             agent: recorded.agent,
-            project,
+            // The name of the repository: all that is kept of a removed agent.
+            project: recorded.repo.clone(),
             host: session
                 .map(|s| s.host.clone())
                 .filter(|host| host != LOCAL_HOST),
             removed: !recorded.live,
-            pieces: at_most(pieces, resolution),
-            marks,
-            worked_seconds: recorded.worked_seconds,
-            waited_seconds: recorded.waited_seconds,
-            your_turn_seconds: 0,
+            pieces: Vec::new(),
+            marks: Vec::new(),
+            worked_seconds: seconds(&pieces, PieceKind::Worked),
+            waited_seconds: seconds(&pieces, PieceKind::Waited),
+            your_turn_seconds: seconds(&pieces, PieceKind::YourTurn),
         };
-        lanes.push((lane, began));
+        lanes.push((lane, began, pieces, marks));
     }
     let more = lanes.len().saturating_sub(LANES);
     if more > 0 {
-        lanes.sort_by(|(a, _), (b, _)| {
-            let busy = |l: &Lane| l.worked_seconds + l.waited_seconds;
+        lanes.sort_by(|(a, ..), (b, ..)| {
+            let busy = |l: &Lane| l.worked_seconds + l.waited_seconds + l.your_turn_seconds;
             busy(b)
                 .cmp(&busy(a))
                 .then_with(|| a.session_id.cmp(&b.session_id))
         });
         lanes.truncate(LANES);
     }
-    lanes.sort_by(|(a, began), (b, other)| {
+    lanes.sort_by(|(a, began, ..), (b, other, ..)| {
         (&a.project, began, &a.session_id).cmp(&(&b.project, other, &b.session_id))
     });
+    // Waits and failures are never joined into something else: what they need is allowed for.
+    let stay: usize = lanes
+        .iter()
+        .map(|(_, _, pieces, _)| pieces.iter().filter(|p| stays(p.kind)).count())
+        .sum();
+    let in_all = PIECES_IN_ALL.max(2 * stay + lanes.len());
+    let drawn = fitted(
+        &lanes,
+        resolution,
+        (PIECES, in_all),
+        span,
+        |(_, _, pieces, _), coarse| lane_drawn(pieces.clone(), resolution, coarse),
+    );
+    let marked = fitted(
+        &lanes,
+        resolution,
+        (MARKS, MARKS_IN_ALL),
+        span,
+        |(.., marks), resolution| clustered(marks, resolution),
+    );
+    let lanes: Vec<Lane> = lanes
+        .into_iter()
+        .zip(drawn.into_iter().zip(marked))
+        .map(|((mut lane, ..), (pieces, marks))| {
+            lane.pieces = pieces;
+            lane.marks = marks;
+            lane
+        })
+        .collect();
     let left_out: u32 = recorded.lanes.iter().map(|l| l.left_out).sum();
-    let note = match left_out {
+    let mut notes = Vec::new();
+    // Before the lines were written, nothing says whether an agent asked.
+    let written = first_line.unwrap_or(now);
+    let waiting = recorded.lanes.iter().flat_map(|l| &l.spans);
+    if waiting
+        .filter(|s| s.state == SessionState::WaitingOnMe)
+        .any(|s| written - s.from > MOMENT)
+    {
+        let date = written.with_timezone(&chrono::Local).format("%-d %B %Y");
+        notes.push(format!(
+            "Before {date} Switchyard did not record whether an agent asked or had finished."
+        ));
+    }
+    let clock = match left_out {
         0 => None,
         1 => Some("1 piece was left out: the clock of this computer was set back.".into()),
         n => Some(format!(
             "{n} pieces were left out: the clock of this computer was set back."
         )),
     };
+    notes.extend(clock);
     Timeline {
         from: get.from,
         to: get.to,
@@ -590,11 +874,11 @@ fn build(input: Input) -> Timeline {
             .iter()
             .map(|&(from, to)| TimeSpan { from, to })
             .collect(),
-        lanes: lanes.into_iter().map(|(lane, _)| lane).collect(),
-        at_once: at_once(&recorded.lanes, resolution),
-        waited: waited(&recorded.lanes),
+        lanes,
+        at_once: at_once(&all_pieces, resolution),
+        waited: waited(&ids, &all_pieces),
         more_lanes: (more > 0).then_some(more as u32),
-        notes: note.into_iter().collect(),
+        notes,
     }
 }
 

@@ -160,8 +160,10 @@ fn press_escape(card: &gtk::Widget, modifiers: gdk::ModifierType) -> bool {
 }
 
 pub(crate) fn a_panel_lies_over_the_terminal_which_never_changes_size() {
-    // With an agent that has a pull request, so the strip has every icon.
+    // With an agent that has a pull request and a Core with every instrument, so the strip has
+    // every icon.
     let page = Page::new(1200, |data| {
+        app_core::testing::enable_insight(data);
         data.sessions[0].pr_url = Some("https://github.com/acme/shop-api/pull/415".into());
         data.pulls = Some(app_core::testing::FakePulls::default());
     });

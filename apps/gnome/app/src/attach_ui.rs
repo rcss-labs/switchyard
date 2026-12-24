@@ -3,7 +3,7 @@
 //! paths. A picture from the clipboard is written into this app's own cache folder, and removed
 //! once it was copied.
 
-use crate::ctx::Ctx;
+use crate::ctx::{Ctx, UiCommand};
 use crate::terminal::Terminals;
 use crate::util::*;
 use adw::prelude::*;
@@ -198,6 +198,8 @@ pub struct FilesPart {
     /// Shown when the Runner of a computer is too old to take files.
     without: gtk::Button,
     skip: Cell<bool>,
+    /// Archives and logs, which go as log bundles. Only their paths: none is read here.
+    bundles: RefCell<Vec<PathBuf>>,
     /// Calls on their way that name these files.
     busy: Cell<u32>,
     /// Pictures that are not written yet, with their sizes.
@@ -234,6 +236,7 @@ impl FilesPart {
             list,
             without,
             skip: Cell::new(false),
+            bundles: RefCell::default(),
             busy: Cell::new(0),
             writing: RefCell::new(vec![]),
         });
@@ -283,6 +286,15 @@ impl FilesPart {
         }
     }
 
+    /// The bundles a start names.
+    pub fn bundle_paths(&self) -> Vec<String> {
+        let bundles = self.bundles.borrow();
+        bundles
+            .iter()
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    }
+
     /// How a start that `take_paths` counted ended.
     pub fn sent(&self, error: Option<&RpcError>) {
         self.busy.set(self.busy.get().saturating_sub(1));
@@ -300,6 +312,7 @@ impl FilesPart {
     pub fn done(self: &Rc<Self>) {
         if self.busy.get() == 0 {
             self.set.borrow_mut().clear();
+            self.bundles.borrow_mut().clear();
             self.without.set_visible(false);
             self.draw();
         }
@@ -364,7 +377,16 @@ impl FilesPart {
         self.skip.set(false);
         match given {
             Given::Files(paths) => {
+                let capabilities = self.ctx.controller.snapshot().capabilities;
                 for path in paths {
+                    if is_bundle_path(&capabilities, &path) {
+                        let mut held = self.bundles.borrow_mut();
+                        if !held.contains(&path) {
+                            held.push(path);
+                        }
+                        added = true;
+                        continue;
+                    }
                     let size = gtk::gdk_pixbuf::Pixbuf::file_info(&path).map(|(_, w, h)| (w, h));
                     added |= self.set.borrow_mut().add(&path, size, false);
                 }
@@ -420,7 +442,39 @@ impl FilesPart {
     fn draw(self: &Rc<Self>) {
         clear_list(&self.list);
         let chips = self.set.borrow().chips();
-        self.list.set_visible(!chips.is_empty());
+        let bundles = self.bundles.borrow().clone();
+        self.list
+            .set_visible(!chips.is_empty() || !bundles.is_empty());
+        for path in bundles {
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            line.set_margin_top(4);
+            line.set_margin_bottom(4);
+            line.set_margin_start(10);
+            line.set_margin_end(6);
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            let name = label(&app_core::copies::visible(&file));
+            name.set_ellipsize(pango::EllipsizeMode::Middle);
+            name.set_hexpand(true);
+            line.append(&name);
+            let info = dim_label("Log bundle");
+            info.add_css_class("caption");
+            line.append(&info);
+            let remove = icon_button("window-close-symbolic", "Remove");
+            remove.add_css_class("flat");
+            let weak = Rc::downgrade(self);
+            remove.connect_clicked(move |_| {
+                if let Some(part) = weak.upgrade() {
+                    part.bundles.borrow_mut().retain(|p| p != &path);
+                    part.draw();
+                }
+            });
+            line.append(&remove);
+            let row = gtk::ListBoxRow::new();
+            row.set_activatable(false);
+            row.set_widget_name("sy-bundle-chosen");
+            row.set_child(Some(&line));
+            self.list.append(&row);
+        }
         for chip in chips {
             let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             line.set_margin_top(4);
@@ -521,8 +575,44 @@ fn paste_into(ctx: &Ctx, terminal: &vte::Terminal, take: Rc<dyn Fn(Given) -> boo
     }
 }
 
+fn is_bundle_path(capabilities: &[String], path: &Path) -> bool {
+    // A folder is never one, whatever its name.
+    !path.is_dir()
+        && path.file_name().is_some_and(|name| {
+            app_core::bundles::goes_as_bundle(capabilities, &name.to_string_lossy())
+        })
+}
+
 /// Has Core copy what was given and pastes the paths into the agent's terminal, without Return.
 pub fn give(ctx: &Rc<Ctx>, terminals: &Rc<Terminals>, id: &str, given: Given) {
+    // Archives and logs go as log bundles: Core unpacks them, and they need no terminal yet.
+    let given = match given {
+        Given::Files(paths) => {
+            let capabilities = ctx.controller.snapshot().capabilities;
+            let (bundles, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths
+                .into_iter()
+                .partition(|p| is_bundle_path(&capabilities, p));
+            if !bundles.is_empty() && !ctx.controller.snapshot().is_connected() {
+                ctx.toast("Not connected: the bundle was not added. Drop it again.");
+                return;
+            }
+            for path in &bundles {
+                ctx.controller
+                    .add_bundle(id, &path.to_string_lossy(), false);
+            }
+            if !bundles.is_empty() {
+                ctx.command(UiCommand::OpenAgent(
+                    id.to_string(),
+                    Some(app_core::panel::Panel::Bundles),
+                ));
+            }
+            if rest.is_empty() {
+                return;
+            }
+            Given::Files(rest)
+        }
+        given => given,
+    };
     let Some(terminal) = terminals.typable(id) else {
         ctx.toast("There is no terminal to paste into: nothing was copied.");
         return;

@@ -184,6 +184,7 @@ void CopyIds::set(const QStringList &ids)
 }
 
 QString CopiesController::shown(const QString &text) const { return visible(text); }
+QString shownText(const QString &text) { return visible(text); }
 
 CopiesController::CopiesController(RpcFunction rpc, AgentLookup session, QObject *parent)
     : QObject(parent), m_rpc(std::move(rpc)), m_session(std::move(session)) {}

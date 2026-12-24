@@ -8,7 +8,7 @@ use crate::util::*;
 use adw::prelude::*;
 use app_core::panel::Panel;
 use app_core::plan::{self, Opens, Read};
-use app_core::pulls::{ASKS_SOMETHING, TEXT_IN_INPUT};
+use app_core::pulls::ASKS_SOMETHING;
 use app_core::questions::{terminal_steps, Typing};
 use app_core::state::AppState;
 use app_core::tell::NOT_OPEN;
@@ -28,6 +28,8 @@ use switchyard_proto::{
 /// Under this width the two columns are one, with what waits for the owner first.
 const NARROW: f64 = 820.0;
 const DRAG: &str = "sy-goal:";
+/// Why a plan is not asked for: the owner's own unsent words would go along.
+const LINE_WAITS: &str = "There is a line in its terminal. Nothing was sent.";
 
 type Now = DateTime<FixedOffset>;
 
@@ -213,6 +215,7 @@ pub struct PlanView {
     since: gtk::Box,
     since_words: gtk::Label,
     since_button: gtk::Button,
+    seen: gtk::Button,
     changes: gtk::Box,
     change_rows: Keyed<Kept<LineRow>>,
     notes: gtk::Label,
@@ -479,6 +482,7 @@ impl PlanView {
             since,
             since_words,
             since_button,
+            seen,
             changes,
             change_rows: Keyed::default(),
             notes,
@@ -558,7 +562,8 @@ impl PlanView {
             });
         }
         let ctx = view.ctx.clone();
-        seen.connect_clicked(move |_| ctx.controller.mark_plan_seen());
+        view.seen
+            .connect_clicked(move |_| ctx.controller.mark_plan_seen());
         let weak = view.me.clone();
         new_group.connect_clicked(move |_| {
             if let Some(view) = weak.upgrade() {
@@ -587,7 +592,6 @@ impl PlanView {
                     view.ctx.controller.load_plan();
                 } else {
                     view.ctx.controller.plan_tick(Instant::now());
-                    view.ctx.controller.resend_seen();
                 }
                 glib::ControlFlow::Continue
             }
@@ -734,6 +738,8 @@ impl PlanView {
             name_for_readers(&self.stale, &format!("{words}. Go to the next one"));
         }
         self.draw_changes(&draw);
+        // What could not be read again may hold changes that are not on the screen.
+        self.seen.set_sensitive(state.plan_error.is_none());
         // A plan that could not be read again leaves the last one, and says so.
         let notes: Vec<String> = state
             .plan_error
@@ -1603,7 +1609,7 @@ impl PlanView {
         } else if crate::limit_typing::asks(session) {
             Some(ASKS_SOMETHING)
         } else {
-            terminals.input_has_text(&id).then_some(TEXT_IN_INPUT)
+            terminals.input_has_text(&id).then_some(LINE_WAITS)
         };
         if let Some(why) = block {
             self.ctx.toast(&format!("{name}: {why}"));
@@ -1641,7 +1647,7 @@ impl PlanView {
                     Some(ASKS_SOMETHING)
                 } else {
                     let typed = answering.terminals().input_has_text(&id);
-                    typed.then_some(TEXT_IN_INPUT)
+                    typed.then_some(LINE_WAITS)
                 };
                 if let Some(why) = block {
                     ended();

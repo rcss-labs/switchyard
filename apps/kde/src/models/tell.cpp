@@ -40,6 +40,12 @@ void TellController::send(const QString &session, const QString &key, const QStr
     const QString words = text(key, prefill);
     if (m_busy.contains(key) || words.trimmed().isEmpty()) return;
     m_problems.remove(key);
+    if (m_terminals->lineStands(session)) {
+        m_problems.insert(key, QuestionsController::lineStandsText());
+        bump();
+        return;
+    }
+    const quint64 seen = m_terminals->inputsOf(session);
     const quint64 terminal = m_terminals->reserve(session);
     if (terminal == 0) {
         m_problems.insert(key, m_terminals->canType(session) ? QStringLiteral("Something else is being typed into this terminal. Nothing was sent.")
@@ -59,10 +65,10 @@ void TellController::send(const QString &session, const QString &key, const QStr
         }
         bump();
     };
-    m_rpc(QString::fromLatin1(method::SessionsTell), {{"id", session}, {"text", words}}, [this, session, terminal, finish](const RpcResult &r) {
+    m_rpc(QString::fromLatin1(method::SessionsTell), {{"id", session}, {"text", words}}, [this, session, terminal, seen, finish](const RpcResult &r) {
         const auto steps = r.ok ? stepsFromJson(r.result.toObject().value("type").toArray()) : std::nullopt;
         if (steps) {
-            m_terminals->typeSteps(session, terminal, *steps, finish);
+            m_terminals->typeMessage(session, terminal, *steps, seen, finish);
             return;
         }
         m_terminals->typeSteps(session, terminal, {}, [](const QString &) {}); // gives the terminal back

@@ -4,12 +4,16 @@ mod common;
 use chrono::{DateTime, Duration, DurationRound, Utc};
 use common::direct::*;
 use serde_json::{json, Value};
+use std::sync::OnceLock;
 use switchyard_proto::Session;
 
 /// A whole minute ten hours ago; every time of a test counts from it.
 fn start() -> DateTime<Utc> {
-    let hour = Utc::now().duration_trunc(Duration::minutes(1)).unwrap();
-    hour - Duration::hours(10)
+    static START: OnceLock<DateTime<Utc>> = OnceLock::new();
+    *START.get_or_init(|| {
+        let minute = Utc::now().duration_trunc(Duration::minutes(1)).unwrap();
+        minute - Duration::hours(10)
+    })
 }
 
 fn after(minutes: i64) -> DateTime<Utc> {
@@ -41,6 +45,33 @@ fn line(id: &str, at: DateTime<Utc>, kind: &str, end: bool, text: Option<&str>) 
         line["text"] = json!(text);
     }
     format!("{line}\n")
+}
+
+/// A line with fields of its own.
+fn record_of(id: &str, at: DateTime<Utc>, kind: &str, more: Value) -> String {
+    let mut line = json!({"at": iso(at), "session_id": id, "kind": kind});
+    for (key, value) in more.as_object().unwrap() {
+        line[key] = value.clone();
+    }
+    format!("{line}\n")
+}
+
+/// The line of a pull request's state.
+fn pull(id: &str, at: DateTime<Utc>, number: u64, state: &str, more: Value) -> String {
+    let mut fields = json!({"text": state, "repo": "acme/tool", "number": number});
+    for (key, value) in more.as_object().unwrap() {
+        fields[key] = value.clone();
+    }
+    record_of(id, at, "pull_request", fields)
+}
+
+/// The two lines of something the owner was asked, or of the like.
+fn asked(id: &str, from: i64, to: i64, wait: &str) -> [String; 2] {
+    let one = |minute, end: bool| {
+        let fields = json!({"wait": wait, "end": end});
+        record_of(id, after(minute), "question", fields)
+    };
+    [one(from, false), one(to, true)]
 }
 
 fn details(rig: &Rig, lines: &[String]) {
@@ -91,7 +122,10 @@ fn marks(timeline: &Value, id: &str) -> Vec<(String, String, i64, Option<i64>)> 
     marks
         .iter()
         .map(|m| {
-            let text = m["text"].as_str().unwrap_or_default().to_string();
+            let mut text = m["text"].as_str().unwrap_or_default().to_string();
+            if let Some(count) = m["count"].as_u64() {
+                text = format!("{text} ({count})");
+            }
             let kind = m["kind"].as_str().unwrap().to_string();
             (kind, text, minute(&m["at"]).unwrap(), minute(&m["end"]))
         })
@@ -138,16 +172,16 @@ async fn marks_come_from_the_timeline_file_and_the_plan_log() {
             ),
             line("one", after(70), "question", true, None),
             line("one", after(80), "circles", false, None),
-            line("one", after(100), "pull_request", false, Some("open")),
-            line(
+            pull(
                 "one",
-                after(110),
-                "pull_request",
-                false,
-                Some("checks failed"),
+                after(100),
+                41,
+                "open",
+                json!({"first": "opened", "opened_at": iso(after(99))}),
             ),
-            line("one", after(120), "pull_request", false, Some("open")),
-            line("one", after(130), "pull_request", false, Some("merged")),
+            pull("one", after(110), 41, "checks failed", json!({})),
+            pull("one", after(120), 41, "open", json!({})),
+            pull("one", after(130), 41, "merged", json!({})),
             "{\"at\": \"cut of".to_string(),
         ],
     );
@@ -160,9 +194,9 @@ async fn marks_come_from_the_timeline_file_and_the_plan_log() {
             mark("tag", "v2.3.0", 55, None),
             mark("question", "Allow terraform fmt?", 60, Some(70)),
             mark("circles", "", 80, None),
-            mark("pull_opened", "", 100, None),
-            mark("checks_failed", "", 110, None),
-            mark("merged", "", 130, None),
+            mark("pull_opened", "#41 opened", 99, None),
+            mark("checks_failed", "#41 checks failed", 110, None),
+            mark("merged", "#41 merged", 130, None),
         ]
     );
     assert_eq!(got["details_since"], json!(iso(after(5))), "{got}");
@@ -243,25 +277,40 @@ async fn a_limit_stop_colours_the_time_it_lasted() {
             piece("worked", 50, 100)
         ]
     );
-    // The sums stay those of the recorded states.
-    assert_eq!(lane(&got, "one")["worked_seconds"], 6000);
+    // The sums are those of the pieces.
+    assert_eq!(lane(&got, "one")["worked_seconds"], 4800);
 }
 
 #[tokio::test]
-async fn the_longest_wait_names_its_agent() {
+async fn the_waited_time_is_that_in_which_something_was_asked() {
     let mut rig = rig().await;
     record(&rig, "one", "waiting_on_me", after(0));
     record(&rig, "one", "done", after(10));
-    record(&rig, "two", "waiting_on_me", after(20));
-    record(&rig, "two", "done", after(68));
+    record(&rig, "two", "waiting_on_me", after(5));
+    record(&rig, "two", "done", after(53));
     record(&rig, "three", "running", after(20));
     record(&rig, "three", "done", after(30));
+    // Finished, and nothing asked.
+    record(&rig, "four", "waiting_on_me", after(400));
+    record(&rig, "four", "done", after(500));
+    details(
+        &rig,
+        &[
+            asked("one", 0, 10, "question"),
+            asked("two", 5, 53, "terminal"),
+        ]
+        .concat(),
+    );
     let got = timeline(&mut rig, json!({})).await;
     assert_eq!(
         got["waited"],
-        json!({"seconds": 3480, "longest": {"session_id": "two",
-            "from": iso(after(20)), "seconds": 2880}})
+        json!({"seconds": 3180, "added_seconds": 3480, "longest": {"session_id": "two",
+            "from": iso(after(5)), "seconds": 2880, "reason": "terminal"}})
     );
+    assert_eq!(pieces(&got, "four")[0], piece("your_turn", 400, 500));
+    assert_eq!(lane(&got, "four")["your_turn_seconds"], 6000);
+    assert_eq!(lane(&got, "four")["waited_seconds"], 0);
+    assert_eq!(lane(&got, "two")["waited_seconds"], 2880);
     let counts: Vec<(Value, Value, Value)> = got["at_once"]
         .as_array()
         .unwrap()
@@ -275,16 +324,174 @@ async fn the_longest_wait_names_its_agent() {
         counts,
         [
             entry(0, 0, 1),
-            entry(10, 0, 0),
+            entry(5, 0, 2),
+            entry(10, 0, 1),
             entry(20, 1, 1),
             entry(30, 0, 1),
-            entry(68, 0, 0),
+            entry(53, 0, 0),
         ]
     );
-    // An agent that stated nothing and has no details.
-    assert!(got.get("details_since").is_none(), "{got}");
-    assert_eq!(lane(&got, "one")["project"], "/code/api");
+    assert!(got.get("notes").is_none(), "{got}");
+    assert_eq!(lane(&got, "one")["project"], "api");
     assert_eq!(lane(&got, "one")["name"], "agent one");
+}
+
+#[tokio::test]
+async fn a_question_is_waited_time_whatever_the_pull_request_does() {
+    let mut rig = rig().await;
+    record(&rig, "one", "running", after(0));
+    record(&rig, "one", "waiting_on_me", after(60));
+    record(&rig, "one", "running", after(180));
+    record(&rig, "one", "waiting_on_me", after(200));
+    let mut lines = vec![pull(
+        "one",
+        after(30),
+        7,
+        "open",
+        json!({"first": "opened"}),
+    )];
+    lines.extend(asked("one", 60, 180, "question"));
+    details(&rig, &lines);
+    let got = timeline(&mut rig, json!({})).await;
+    assert_eq!(
+        pieces(&got, "one"),
+        [
+            piece("worked", 0, 60),
+            piece("waited", 60, 180),
+            piece("worked", 180, 200),
+            piece("review", 200, 600),
+        ]
+    );
+    assert_eq!(lane(&got, "one")["pieces"][1]["reason"], "question");
+    assert_eq!(lane(&got, "one")["waited_seconds"], 7200);
+    assert_eq!(lane(&got, "one")["your_turn_seconds"], 0);
+}
+
+#[tokio::test]
+async fn an_open_question_wins_over_a_limit() {
+    let mut rig = rig().await;
+    record(&rig, "one", "running", after(0));
+    record(&rig, "one", "waiting_on_me", after(100));
+    record(&rig, "one", "done", after(170));
+    let mut lines = vec![
+        line("one", after(30), "limit", false, None),
+        line("one", after(170), "limit", true, None),
+    ];
+    lines.extend(asked("one", 100, 170, "question"));
+    details(&rig, &lines);
+    let got = timeline(&mut rig, json!({})).await;
+    assert_eq!(
+        pieces(&got, "one")[..3],
+        [
+            piece("worked", 0, 30),
+            piece("limit", 30, 100),
+            piece("waited", 100, 170),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn without_the_log_of_questions_a_wait_is_your_turn_and_the_answer_says_so() {
+    let mut rig = rig().await;
+    record(&rig, "one", "waiting_on_me", after(0));
+    record(&rig, "one", "done", after(100));
+    details(&rig, &[line("one", after(50), "circles", false, None)]);
+    let got = timeline(&mut rig, json!({})).await;
+    assert_eq!(pieces(&got, "one")[0], piece("your_turn", 0, 100));
+    let note = got["notes"][0].as_str().unwrap_or_default();
+    assert!(
+        note.starts_with("Before ")
+            && note.ends_with(" Switchyard did not record whether an agent asked or had finished."),
+        "{got}"
+    );
+}
+
+#[tokio::test]
+async fn a_question_over_a_stop_of_core_ends_when_its_answer_was_seen() {
+    let mut rig = rig().await;
+    record(&rig, "one", "waiting_on_me", after(0));
+    record(&rig, "one", "done", after(180));
+    let minute = Duration::minutes(1);
+    let store = rig.store();
+    store.note_core_alive(after(100), minute).unwrap();
+    store.note_core_alive(after(102), minute).unwrap();
+    store
+        .note_core_alive(Utc::now(), Duration::days(1))
+        .unwrap();
+    details(&rig, &asked("one", 0, 180, "question"));
+    let got = timeline(&mut rig, json!({})).await;
+    assert_eq!(
+        pieces(&got, "one")[..2],
+        [piece("waited", 0, 100), piece("waited", 102, 180)]
+    );
+    assert_eq!(lane(&got, "one")["pieces"][1]["reason"], "question");
+    assert_eq!(marks(&got, "one"), [mark("question", "", 0, Some(180))]);
+}
+
+#[tokio::test]
+async fn a_broken_line_is_skipped() {
+    let mut rig = rig().await;
+    record(&rig, "one", "running", after(0));
+    record(&rig, "one", "done", after(100));
+    details(
+        &rig,
+        &[
+            "not a line {\n".to_string(),
+            line("one", after(5), "subagent", false, Some("kept")),
+            "{\"at\": \"cut of".to_string(),
+        ],
+    );
+    let got = timeline(&mut rig, json!({})).await;
+    assert_eq!(marks(&got, "one"), [mark("subagent", "kept", 5, None)]);
+}
+
+#[tokio::test]
+async fn a_short_piece_alone_joins_the_longer_one_beside_it_unless_it_waited() {
+    let mut rig = rig().await;
+    record(&rig, "one", "running", after(0));
+    record(&rig, "one", "waiting_on_me", after(100));
+    record(&rig, "one", "done", after(101));
+    record(&rig, "one", "waiting_on_me", after(400));
+    record(&rig, "one", "done", after(401));
+    details(&rig, &asked("one", 400, 401, "question"));
+    let got = timeline(&mut rig, json!({"resolution_seconds": 120})).await;
+    assert_eq!(
+        pieces(&got, "one"),
+        [
+            piece("worked", 0, 100),
+            piece("ended", 100, 400),
+            piece("waited", 400, 401),
+            piece("ended", 401, 600),
+        ]
+    );
+    assert_eq!(lane(&got, "one")["your_turn_seconds"], 60);
+}
+
+#[tokio::test]
+async fn an_answer_that_would_be_too_big_is_drawn_coarser_and_keeps_the_waits() {
+    let mut rig = rig().await;
+    let mut lines = Vec::new();
+    for n in 0..16 {
+        let id = format!("s{n}");
+        for minute in 0..500 {
+            let state = ["running", "done"][minute as usize % 2];
+            record(&rig, &id, state, after(minute));
+        }
+        record(&rig, &id, "waiting_on_me", after(550));
+        record(&rig, &id, "done", after(551));
+        lines.extend(asked(&id, 550, 551, "question"));
+    }
+    details(&rig, &lines);
+    let got = timeline(&mut rig, json!({"resolution_seconds": 30})).await;
+    let lanes = got["lanes"].as_array().unwrap();
+    let of = |l: &Value| l["pieces"].as_array().unwrap().clone();
+    let all: usize = lanes.iter().map(|l| of(l).len()).sum();
+    assert!(all <= 7000, "{all}");
+    assert!(got.to_string().len() < 1_000_000);
+    for lane in lanes {
+        assert!(of(lane).iter().any(|p| p["kind"] == "waited"), "{lane}");
+        assert_eq!(lane["worked_seconds"], 250 * 60);
+    }
 }
 
 #[tokio::test]
@@ -306,7 +513,7 @@ async fn short_pieces_are_joined_and_the_sums_stay() {
         ]
     );
     assert_eq!(lane(&got, "one")["worked_seconds"], 195 * 60);
-    assert_eq!(lane(&got, "one")["waited_seconds"], 5 * 60);
+    assert_eq!(lane(&got, "one")["your_turn_seconds"], 5 * 60);
 }
 
 #[tokio::test]
@@ -341,4 +548,218 @@ async fn two_hundred_lanes_keep_the_busiest() {
     assert!(kept.iter().all(|l| l["worked_seconds"] == 600), "{got}");
     // What is left out of the lanes still counts.
     assert_eq!(got["at_once"][0]["working"], 203);
+}
+
+#[tokio::test]
+async fn each_pull_request_of_an_agent_is_followed_by_itself() {
+    let mut rig = rig().await;
+    record(&rig, "one", "done", after(0));
+    record(&rig, "one", "running", after(300));
+    details(
+        &rig,
+        &[
+            // There before Core looked: nobody saw it being opened.
+            pull("one", after(10), 40, "open", json!({"first": "seen open"})),
+            pull("one", after(20), 41, "draft", json!({"first": "seen open"})),
+            pull("one", after(30), 40, "merged", json!({})),
+            pull("one", after(100), 41, "closed", json!({})),
+        ],
+    );
+    let got = timeline(&mut rig, json!({})).await;
+    assert_eq!(
+        pieces(&got, "one")[..3],
+        [
+            piece("ended", 0, 10),
+            piece("review", 10, 100),
+            piece("ended", 100, 300)
+        ]
+    );
+    assert_eq!(marks(&got, "one"), [mark("merged", "#40 merged", 30, None)]);
+}
+
+#[tokio::test]
+async fn lines_of_an_earlier_version_are_read_without_guessing() {
+    let mut rig = rig().await;
+    record(&rig, "one", "waiting_on_me", after(0));
+    record(&rig, "one", "done", after(100));
+    details(
+        &rig,
+        &[
+            line("one", after(1), "question", false, None),
+            line("one", after(20), "question", true, None),
+            line("one", after(40), "pull_request", false, Some("open")),
+            // The same pull request, by name: the unnamed line is over with it.
+            pull("one", after(150), 41, "merged", json!({})),
+        ],
+    );
+    let got = timeline(&mut rig, json!({})).await;
+    assert_eq!(
+        marks(&got, "one"),
+        [
+            mark("question", "", 1, Some(20)),
+            mark("merged", "#41 merged", 150, None),
+        ]
+    );
+    assert_eq!(
+        lane(&got, "one")["pieces"][1]["reason"],
+        "terminal",
+        "{got}"
+    );
+    let last = pieces(&got, "one").pop().unwrap();
+    assert_eq!((last.0.as_str(), last.1), ("ended", 150), "{got}");
+}
+
+#[tokio::test]
+async fn a_wait_is_of_the_kind_its_line_says() {
+    let mut rig = rig().await;
+    record(&rig, "one", "waiting_on_me", after(0));
+    record(&rig, "one", "done", after(100));
+    let wait = |minute, wait: &str, end: bool| {
+        let fields = json!({"wait": wait, "end": end});
+        record_of("one", after(minute), "question", fields)
+    };
+    details(
+        &rig,
+        &[
+            wait(0, "interrupted", false),
+            wait(100, "interrupted", true),
+        ],
+    );
+    let got = timeline(&mut rig, json!({})).await;
+    assert_eq!(
+        lane(&got, "one")["pieces"][0]["reason"],
+        "interrupted",
+        "{got}"
+    );
+}
+
+#[tokio::test]
+async fn a_tag_is_marked_once_and_as_seen_unless_the_plan_log_has_it() {
+    let mut rig = rig().await;
+    rig.stop_core().await;
+    let change = json!({"at": iso(after(20)), "group": "p", "goal": "a:one",
+        "step": "tag:v2.3.0", "title": "Tag v2.3.0", "from": "todo", "to": "done"});
+    std::fs::write(
+        rig.cfg.data_dir.join("plan-log.jsonl"),
+        format!("{change}\n"),
+    )
+    .unwrap();
+    rig.start_core().await;
+    record(&rig, "one", "running", after(0));
+    record(&rig, "one", "done", after(300));
+    let held = |minute, kind: &str, name: &str| {
+        let fields = json!({"text": name, "repo": "acme/tool", "number": 41});
+        record_of("one", after(minute), kind, fields)
+    };
+    details(
+        &rig,
+        &[
+            held(50, "tag", "v2.3.0"),
+            held(60, "tag", "v2.4.0"),
+            held(90, "release", "v2.4.0"),
+        ],
+    );
+    let got = timeline(&mut rig, json!({})).await;
+    assert_eq!(
+        marks(&got, "one"),
+        [
+            mark("tag", "v2.3.0", 20, None),
+            mark("tag", "v2.4.0 seen", 60, None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn marks_closer_than_one_pixel_are_one_that_counts_them() {
+    let mut rig = rig().await;
+    record(&rig, "one", "running", after(0));
+    record(&rig, "one", "done", after(300));
+    let agent = |minute, name: &str, end| line("one", after(minute), "subagent", end, Some(name));
+    details(
+        &rig,
+        &[
+            agent(5, "first", false),
+            agent(8, "second", false),
+            agent(10, "first", true),
+            agent(30, "second", true),
+            agent(100, "third", false),
+            agent(101, "fourth", false),
+            agent(102, "third", true),
+            agent(200, "fifth", false),
+            pull("one", after(201), 41, "merged", json!({})),
+            pull("one", after(202), 42, "checks failed", json!({})),
+        ],
+    );
+    let got = timeline(&mut rig, json!({"resolution_seconds": 600})).await;
+    assert_eq!(
+        marks(&got, "one"),
+        [
+            mark("subagent", "first (2)", 5, Some(30)),
+            // One of the two has no end, so neither has the mark.
+            mark("subagent", "third (2)", 100, None),
+            // The most important of those there says what the mark is.
+            mark("checks_failed", "#42 checks failed (3)", 200, None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn many_marks_of_many_agents_are_joined_further() {
+    let mut rig = rig().await;
+    let mut lines = Vec::new();
+    for n in 0..10 {
+        let id = format!("s{n}");
+        record(&rig, &id, "running", after(0));
+        record(&rig, &id, "done", after(590));
+        for minute in 0..450 {
+            let at = after(minute);
+            lines.push(line(&id, at, "circles", false, None));
+            lines.push(line(&id, at, "circles", true, None));
+        }
+    }
+    details(&rig, &lines);
+    let got = timeline(&mut rig, json!({"resolution_seconds": 1})).await;
+    let lanes = got["lanes"].as_array().unwrap();
+    let count = |l: &Value| l["marks"].as_array().unwrap().len();
+    let all: usize = lanes.iter().map(count).sum();
+    assert!(all <= 3000, "{all}");
+    assert!(lanes.iter().all(|l| count(l) > 100), "{all}");
+    let stand_for: u64 = lanes[0]["marks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["count"].as_u64().unwrap_or(1))
+        .sum();
+    assert_eq!(stand_for, 450);
+}
+
+#[tokio::test]
+async fn working_time_is_never_drawn_as_waiting_to_make_an_answer_smaller() {
+    let mut rig = rig().await;
+    let mut lines = Vec::new();
+    for n in 0..16 {
+        let id = format!("s{n}");
+        for minute in 0..500 {
+            let state = ["running", "waiting_on_me"][minute as usize % 2];
+            record(&rig, &id, state, after(minute));
+        }
+        record(&rig, &id, "done", after(500));
+        for minute in (1..500).step_by(2) {
+            lines.extend(asked(&id, minute, minute + 1, "question"));
+        }
+    }
+    details(&rig, &lines);
+    let got = timeline(&mut rig, json!({"resolution_seconds": 30})).await;
+    for lane in got["lanes"].as_array().unwrap() {
+        let time = |v: &Value| v.as_str().unwrap().parse::<DateTime<Utc>>().unwrap();
+        let drawn: i64 = lane["pieces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["kind"] == "waited")
+            .map(|p| (time(&p["to"]) - time(&p["from"])).num_seconds())
+            .sum();
+        assert_eq!(drawn, 250 * 60);
+        assert_eq!(lane["waited_seconds"], 250 * 60);
+    }
 }
