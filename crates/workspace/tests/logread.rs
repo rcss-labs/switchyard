@@ -135,6 +135,7 @@ fn time(text: &str) -> chrono::DateTime<chrono::Utc> {
 }
 
 #[test]
+#[ignore = "reads more than 4 GB: full.yml runs it"]
 fn a_line_far_into_a_big_file_is_found_by_its_number() {
     let rig = Rig::new();
     let path = rig.dir.path().join("big.log");
@@ -174,6 +175,7 @@ fn a_line_far_into_a_big_file_is_found_by_its_number() {
 }
 
 #[test]
+#[ignore = "reads more than 4 GB: full.yml runs it"]
 fn a_file_that_is_one_endless_line_answers_at_once() {
     let rig = Rig::new();
     let path = rig.file("one.log", "x".repeat(16 * 1024).as_bytes());
@@ -190,6 +192,21 @@ fn a_file_that_is_one_endless_line_answers_at_once() {
         "{:?}",
         asked.elapsed()
     );
+}
+
+#[test]
+fn a_long_last_line_without_an_end_is_cut() {
+    let rig = Rig::new();
+    let file = rig.read(format!("first\n{}", "x".repeat(600_000)).as_bytes());
+    assert_eq!(file.lines, 2);
+    let lines = rig.lines(1, 10, None);
+    assert_eq!(lines[1].cut, Some(600_000));
+    assert_eq!(rig.lines(2, 1, None)[0].n, 2);
+    let (given, _) = rig.given(Selection {
+        from_line: Some(2),
+        ..Default::default()
+    });
+    assert_eq!(given.len(), 600_000);
 }
 
 #[test]
@@ -422,6 +439,50 @@ fn a_growing_file_gets_its_new_lines() {
         assert!(Instant::now() < until);
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// Waits for the reader to say it read the file anew, and to have these first lines.
+fn read_anew(rig: &Rig, lines: u64) {
+    let until = Instant::now() + Duration::from_secs(15);
+    loop {
+        let file = rig.logs.now("l", None).unwrap().file;
+        let anew = file.notes.iter().any(|n| n.contains("read anew"));
+        if anew && file.lines == lines && file.state == LogState::Ready {
+            return;
+        }
+        assert!(Instant::now() < until, "{file:?}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_file_emptied_and_filled_further_is_read_anew() {
+    // As logrotate's copytruncate does it: the same file, longer than before at the next look.
+    let same = "x".repeat(100);
+    let rig = Rig::new();
+    rig.read(format!("{same} A\nold\n").as_bytes());
+    rig.file("app.log", format!("{same} B\nnew\nmore\n").as_bytes());
+    read_anew(&rig, 3);
+    assert_eq!(texts(&rig.lines(2, 2, None)), ["new", "more"]);
+}
+
+#[test]
+fn a_file_refilled_under_the_same_first_line_is_read_anew() {
+    let rig = Rig::new();
+    let banner = "=== api server ===".repeat(6);
+    rig.read(format!("{banner}\nold one\nold two\n").as_bytes());
+    let new = format!("{banner}\nnew one\nnew two\nnew three\n");
+    rig.file("app.log", new.as_bytes());
+    read_anew(&rig, 4);
+    assert_eq!(texts(&rig.lines(2, 1, None)), ["new one"]);
+}
+
+#[test]
+fn a_file_that_became_shorter_is_read_anew() {
+    let rig = Rig::new();
+    rig.read(b"one\ntwo\nthree\n");
+    rig.file("app.log", b"one\n");
+    read_anew(&rig, 1);
 }
 
 #[test]

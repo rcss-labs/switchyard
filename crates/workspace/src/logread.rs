@@ -52,8 +52,9 @@ const ANSWER: usize = 512 * 1024;
 const PATTERN: usize = 1000;
 const UNPACKED: u64 = 2 * 1024 * 1024 * 1024;
 const GROWTH: Duration = Duration::from_secs(2);
-/// The start of a file, to see that it is still the same one.
-const HEAD: usize = 64;
+/// The start of a file, and the end of what was read of it, kept to see that it is still the
+/// same content.
+const HEAD: usize = 4 * 1024;
 const NONE: i64 = i64::MIN;
 const READ_ANEW: &str = "The file was replaced and was read anew.";
 
@@ -785,6 +786,8 @@ struct Worker {
     source: PathBuf,
     identity: (u64, u64),
     head: Vec<u8>,
+    /// The last bytes that were read: they end where `lines` goes on.
+    last: Vec<u8>,
     lines: Splitter,
     search: Option<Search>,
     now: DateTime<Utc>,
@@ -939,6 +942,9 @@ impl Worker {
             state.bytes = position;
         }
         if !part.is_empty() {
+            self.last
+                .extend_from_slice(&part[part.len().saturating_sub(HEAD)..]);
+            self.last.drain(..self.last.len().saturating_sub(HEAD));
             state.index.tail = None;
             let (index, now) = (&mut state.index, self.now);
             self.lines.feed(&part, |start, len, head| {
@@ -1054,10 +1060,14 @@ impl Worker {
         };
         let Ok(meta) = file.metadata() else { return };
         let head = read_at(&file, 0, HEAD).unwrap_or_default();
-        let same = identity(&file) == self.identity
-            && meta.len() >= self.lines.position()
-            && head.starts_with(&self.head);
         let mut state = self.log.state();
+        // A file that was emptied and filled again, as logrotate's copytruncate does, is the
+        // same file: it is shorter than it was, or says something else where it was read.
+        let end = self.lines.position() - self.last.len() as u64;
+        let same = identity(&file) == self.identity
+            && meta.len() >= state.bytes
+            && head.starts_with(&self.head)
+            && read_at(&file, end, self.last.len()).is_ok_and(|now| now == self.last);
         if same {
             self.head = head;
             if meta.len() > state.bytes {
@@ -1068,6 +1078,7 @@ impl Worker {
         }
         self.identity = identity(&file);
         self.head = head;
+        self.last.clear();
         self.lines = Splitter::new(0, SHOWN);
         state.file = Arc::new(file);
         state.bytes = meta.len();
@@ -1339,6 +1350,7 @@ impl Logs {
             source: path.into(),
             identity: identity(&file),
             head,
+            last: Vec::new(),
             lines: Splitter::new(0, SHOWN),
             search: None,
             now: Utc::now(),
@@ -1641,5 +1653,34 @@ impl Logs {
     /// Removes what unpacked copies an earlier run left.
     pub fn clear_cache(cache: &Path) {
         let _ = std::fs::remove_dir_all(cache);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The index of a file of more than 4 GB, without the file.
+    #[test]
+    fn places_past_4_gb_are_kept() {
+        const FAR: u64 = 4_400_000_000;
+        let now = Utc::now();
+        let mut index = Index::default();
+        let mut start = 0;
+        for n in 0..2 * EVERY {
+            // One line is longer than 4 GB.
+            let len = if n == 10 { FAR } else { 8 };
+            index.push(start, len, b"a line", now);
+            start += len;
+        }
+        assert_eq!(index.blocks[1].offset, FAR + (EVERY - 1) * 8);
+        assert_eq!(index.long.values().copied().collect::<Vec<_>>(), [FAR]);
+        let mut lines = Splitter::new(FAR, SHOWN);
+        let mut found = Vec::new();
+        lines.feed(b"one\ntwo\n", |start, len, _| {
+            found.push((start, len));
+            true
+        });
+        assert_eq!(found, [(FAR, 4), (FAR + 4, 4)]);
     }
 }
