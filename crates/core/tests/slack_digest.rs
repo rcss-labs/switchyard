@@ -52,24 +52,44 @@ impl CommandRunner for NoCommands {
     }
 }
 
-/// A workspace where the owner (U1) marked `marked` messages, the newest last.
-fn slack(request: &HttpRequest, marked: u64) -> Value {
+/// What the owner (U1) marked in the workspace.
+#[derive(Default)]
+struct Marks {
+    /// With the trigger emoji, the newest last.
+    robot: Vec<u64>,
+    eyes: Vec<u64>,
+    /// `reactions.list` answers an error.
+    fails: bool,
+}
+
+fn slack(request: &HttpRequest, marks: &Marks) -> Value {
     let url = request.url.as_str();
     let ts = |n: u64| format!("{}.000100", 1_766_000_000 + n * 100);
     let message = |n: u64| {
+        let by = |marked: &[u64]| {
+            if marked.contains(&n) {
+                vec!["U1"]
+            } else {
+                vec![]
+            }
+        };
         json!({"ts": ts(n), "user": "U2", "text": format!("Please fix export {n}, <{TICKET}|OPS-21>"),
-               "reactions": [{"name": "robot_face", "users": ["U1"]}],
+               "reactions": [{"name": "robot_face", "users": by(&marks.robot)},
+                             {"name": "eyes", "users": by(&marks.eyes)}],
                "permalink": format!("https://example.slack.com/archives/C1/p{n}")})
     };
     let asked = |key: &str| {
         let after = url.split(&format!("{key}=")).nth(1).unwrap_or("");
         let value = after.split('&').next().unwrap_or("").to_string();
-        (1..=marked).find(|n| ts(*n) == value).unwrap_or(1)
+        (1..=9).find(|n| ts(*n) == value).unwrap_or(1)
     };
     if url.contains("auth.test") {
         json!({"ok": true, "user_id": "U1"})
+    } else if url.contains("reactions.list") && marks.fails {
+        json!({"ok": false, "error": "internal_error"})
     } else if url.contains("reactions.list") {
-        let items: Vec<Value> = (1..=marked)
+        let items: Vec<Value> = (1..=9)
+            .filter(|n| marks.robot.contains(n) || marks.eyes.contains(n))
             .map(|n| json!({"type": "message", "channel": "C1", "message": message(n)}))
             .collect();
         json!({"ok": true, "items": items})
@@ -132,11 +152,15 @@ struct Rig {
     core: Option<CoreHandle>,
     client: Client,
     keychain: Arc<Keychain>,
-    marked: u64,
+    marks: Arc<Mutex<Marks>>,
     next: u64,
 }
 
-async fn start_core(cfg: &CoreConfig, keychain: Arc<Keychain>, marked: u64) -> CoreHandle {
+async fn start_core(
+    cfg: &CoreConfig,
+    keychain: Arc<Keychain>,
+    marks: Arc<Mutex<Marks>>,
+) -> CoreHandle {
     let store = Arc::new(Store::open(cfg.db_path()).unwrap());
     let broker = Arc::new(
         Broker::new(Arc::new(NoCommands))
@@ -149,14 +173,24 @@ async fn start_core(cfg: &CoreConfig, keychain: Arc<Keychain>, marked: u64) -> C
         }
         let scopes = "reactions:read,channels:history,groups:history,im:history,mpim:history,\
                       users:read";
-        HttpResponse::json(200, &slack(request, marked)).with_header("x-oauth-scopes", scopes)
+        let answer = slack(request, &marks.lock().unwrap());
+        HttpResponse::json(200, &answer).with_header("x-oauth-scopes", scopes)
     }));
     app::start(cfg.clone(), store, broker, http)
         .await
         .unwrap_or_else(|e| panic!("{e}"))
 }
 
+/// The owner marks `marked` messages after the first look at their workspace.
 async fn rig_with(marked: u64, tweak: impl FnOnce(&Path, &mut CoreConfig)) -> Rig {
+    let mut rig = unseen_rig(0, tweak).await;
+    rig.refresh().await;
+    rig.mark(1..=marked);
+    rig
+}
+
+/// `marked` messages are marked already, and Core has not looked at the workspace yet.
+async fn unseen_rig(marked: u64, tweak: impl FnOnce(&Path, &mut CoreConfig)) -> Rig {
     let dir = private_tempdir();
     let root = dir.path().to_path_buf();
     std::fs::create_dir_all(root.join("home")).unwrap();
@@ -166,7 +200,11 @@ async fn rig_with(marked: u64, tweak: impl FnOnce(&Path, &mut CoreConfig)) -> Ri
     std::fs::create_dir_all(&cfg.data_dir).unwrap();
     std::fs::write(root.join("answer.json"), good_answer().to_string()).unwrap();
     let keychain = Arc::new(Keychain::default());
-    let core = start_core(&cfg, keychain.clone(), marked).await;
+    let marks = Arc::new(Mutex::new(Marks {
+        robot: (1..=marked).collect(),
+        ..Default::default()
+    }));
+    let core = start_core(&cfg, keychain.clone(), marks.clone()).await;
     let client = Client::connect(&cfg.socket_path).await;
     let mut rig = Rig {
         _dir: dir,
@@ -175,7 +213,7 @@ async fn rig_with(marked: u64, tweak: impl FnOnce(&Path, &mut CoreConfig)) -> Ri
         core: Some(core),
         client,
         keychain,
-        marked,
+        marks,
         next: 0,
     };
     rig.ok(
@@ -223,6 +261,21 @@ impl Rig {
     async fn refresh(&mut self) {
         let answer = self.ok("inbox.refresh", Value::Null).await;
         assert_eq!(answer["errors"], json!([]), "{answer}");
+    }
+
+    fn mark(&self, messages: impl IntoIterator<Item = u64>) {
+        self.marks.lock().unwrap().robot = messages.into_iter().collect();
+    }
+
+    /// The numbers of the messages in the inbox.
+    async fn listed(&mut self) -> Vec<u64> {
+        let listed = self.ok("inbox.list", json!({})).await;
+        let listed = listed.as_array().unwrap();
+        let mut numbers: Vec<u64> = (1..=9)
+            .filter(|n| listed.iter().any(|i| i["id"] == id(*n)))
+            .collect();
+        numbers.sort();
+        numbers
     }
 
     fn store(&self) -> Store {
@@ -433,7 +486,7 @@ async fn a_summary_that_a_stop_cut_off_is_made_after_the_next_start() {
     assert_eq!(state(&rig.item(&id(1))), Some(DigestState::Working));
 
     rig.set("hold", false);
-    rig.core = Some(start_core(&rig.cfg, rig.keychain.clone(), rig.marked).await);
+    rig.core = Some(start_core(&rig.cfg, rig.keychain.clone(), rig.marks.clone()).await);
     rig.settled(&id(1), DigestState::Ready).await;
 }
 
@@ -495,7 +548,7 @@ async fn old_mentions_and_saved_items_go_unless_a_session_works_on_them() {
 
 #[tokio::test]
 async fn a_message_marked_before_this_version_is_reworded_without_becoming_new() {
-    let mut rig = rig(1).await;
+    let mut rig = unseen_rig(1, |_, _| {}).await;
     let mut old = old_item(&id(1), "reacted");
     old.external_id = id(1).trim_start_matches("slack:").to_string();
     old.title = "Please fix <@U1>".into();
@@ -540,14 +593,14 @@ async fn a_slack_item_takes_a_reply_and_is_put_away() {
 
 #[tokio::test]
 async fn an_old_mention_that_is_also_marked_keeps_its_flags() {
-    let mut rig = rig(1).await;
+    let mut rig = unseen_rig(1, |_, _| {}).await;
     let mut old = old_item(&id(1), "mention");
     old.external_id = id(1).trim_start_matches("slack:").to_string();
     old.dismissed = true;
     rig.store().upsert_source_item(&old).unwrap();
     // As after an update: Core starts before the first poll.
     rig.core.take().unwrap().stop().await;
-    rig.core = Some(start_core(&rig.cfg, rig.keychain.clone(), rig.marked).await);
+    rig.core = Some(start_core(&rig.cfg, rig.keychain.clone(), rig.marks.clone()).await);
     rig.client = Client::connect(&rig.cfg.socket_path).await;
     rig.refresh().await;
     let item = rig.item(&id(1));
@@ -626,4 +679,107 @@ async fn what_waits_when_slack_is_turned_off_can_be_tried_again() {
     assert_eq!(rig.runs().len(), 2);
     rig.ok("inbox.digest", json!({"id": id(1)})).await;
     rig.settled(&id(1), DigestState::Ready).await;
+}
+
+#[tokio::test]
+async fn only_messages_marked_after_the_first_look_come_in() {
+    let mut rig = unseen_rig(2, |_, _| {}).await;
+    // The first look must succeed: what a failed one missed is not taken for new later.
+    rig.marks.lock().unwrap().fails = true;
+    let failed = rig.ok("inbox.refresh", Value::Null).await;
+    assert_ne!(failed["errors"], json!([]));
+    rig.marks.lock().unwrap().fails = false;
+    rig.refresh().await;
+    assert_eq!(rig.listed().await, Vec::<u64>::new());
+
+    // An old message, marked now. What was known is still known after a restart.
+    rig.core.take().unwrap().stop().await;
+    rig.mark([1, 2, 3]);
+    rig.core = Some(start_core(&rig.cfg, rig.keychain.clone(), rig.marks.clone()).await);
+    rig.client = Client::connect(&rig.cfg.socket_path).await;
+    rig.refresh().await;
+    assert_eq!(rig.listed().await, [3]);
+    rig.settled(&id(3), DigestState::Ready).await;
+    assert_eq!(rig.runs(), ["fix export 3"]);
+
+    // A look that fails forgets nothing and loses nothing.
+    rig.mark([1, 2, 3, 4]);
+    rig.marks.lock().unwrap().fails = true;
+    rig.ok("inbox.refresh", Value::Null).await;
+    rig.marks.lock().unwrap().fails = false;
+    rig.refresh().await;
+    assert_eq!(rig.listed().await, [3, 4]);
+}
+
+#[tokio::test]
+async fn what_is_marked_is_written_again_when_it_could_not_be() {
+    let mut rig = rig(0).await;
+    // A folder where the new file is to be written.
+    let blocked = rig.cfg.data_dir.join("slack-marks.json.new");
+    std::fs::create_dir(&blocked).unwrap();
+    rig.mark([1]);
+    rig.refresh().await;
+    rig.ok("inbox.dismiss", json!({"id": id(1)})).await;
+    std::fs::remove_dir(&blocked).unwrap();
+    rig.refresh().await;
+
+    rig.core.take().unwrap().stop().await;
+    rig.core = Some(start_core(&rig.cfg, rig.keychain.clone(), rig.marks.clone()).await);
+    rig.client = Client::connect(&rig.cfg.socket_path).await;
+    rig.refresh().await;
+    assert_eq!(rig.listed().await, Vec::<u64>::new(), "it was put away");
+}
+
+#[tokio::test]
+async fn a_summary_made_while_its_message_was_put_away_is_not_made_again() {
+    let mut rig = rig(1).await;
+    rig.set("hold", true);
+    rig.refresh().await;
+    rig.started(1).await;
+    rig.ok("inbox.dismiss", json!({"id": id(1)})).await;
+    rig.set("hold", false);
+    until("the summary is stored", || {
+        rig.item(&id(1)).title.starts_with("Restore")
+    })
+    .await;
+    rig.mark([]);
+    rig.refresh().await;
+    rig.mark([1]);
+    rig.refresh().await;
+    let item = rig.item(&id(1));
+    assert!(!item.dismissed);
+    assert_eq!(state(&item), Some(DigestState::Ready));
+}
+
+#[tokio::test]
+async fn a_message_that_is_marked_again_comes_back() {
+    let mut rig = rig(1).await;
+    rig.refresh().await;
+    rig.settled(&id(1), DigestState::Ready).await;
+    rig.ok("inbox.mark_seen", json!({"id": id(1)})).await;
+    rig.ok("inbox.dismiss", json!({"id": id(1)})).await;
+    rig.refresh().await;
+    assert_eq!(rig.listed().await, Vec::<u64>::new(), "still marked");
+
+    rig.mark([]);
+    rig.refresh().await;
+    rig.mark([1]);
+    rig.refresh().await;
+    assert_eq!(rig.listed().await, [1]);
+    assert!(!rig.item(&id(1)).seen);
+    // Its summary is still there, and none is asked for.
+    assert_eq!(state(&rig.item(&id(1))), Some(DigestState::Ready));
+}
+
+#[tokio::test]
+async fn another_trigger_emoji_starts_with_a_first_look_again() {
+    let mut rig = rig(0).await;
+    rig.marks.lock().unwrap().eyes = vec![1, 2];
+    let settings = json!({"enabled_sources": ["slack"], "slack_trigger_emoji": "eyes"});
+    rig.ok("settings.save", json!({"settings": settings})).await;
+    rig.refresh().await;
+    assert_eq!(rig.listed().await, Vec::<u64>::new());
+    rig.marks.lock().unwrap().eyes = vec![1, 2, 3];
+    rig.refresh().await;
+    assert_eq!(rig.listed().await, [3]);
 }

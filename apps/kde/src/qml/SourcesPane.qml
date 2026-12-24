@@ -112,7 +112,7 @@ SettingsPane {
             Layout.fillWidth: true
             wrapMode: Text.Wrap
             opacity: 0.75
-            text: "React to a message with this emoji and it comes into the Inbox, with the conversation around it and a summary."
+            text: "React to a message with this emoji and it comes into the Inbox, with the conversation around it and a summary. Messages you marked before Slack was connected, or before you changed the emoji, stay out."
         }
     }
 }
