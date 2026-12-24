@@ -50,6 +50,7 @@ async fn claim_returns_what_launch_agent_built_and_only_once() {
             "running",
             "plan",
             "bundles",
+            "tunnels",
             "logs"
         ])
     );

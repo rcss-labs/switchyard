@@ -128,6 +128,7 @@ pub struct Engine {
     files_seen: files_seen::FilesSeen,
     running: running::RunningState,
     timeline: timeline_log::TimelineLog,
+    tunnels: tunnels::TunnelsState,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
@@ -227,6 +228,7 @@ impl Engine {
         let plan = plan::Planner::load(&cfg.data_dir);
         let collisions = collisions::Collisions::load(&cfg.data_dir);
         let limits = limits::LimitsWatch::load(&cfg.data_dir);
+        let tunnels = tunnels::TunnelsState::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
@@ -282,6 +284,7 @@ impl Engine {
             circles: Default::default(),
             collisions,
             limits,
+            tunnels,
             tasks: Mutex::new(Vec::new()),
         })
     }
@@ -338,6 +341,7 @@ impl Engine {
                 }
             }
         }
+        self.tunnels_sweep().await;
         self.end_old_tmux().await;
         self.recover().await;
         self.recovered.send_replace(true);
@@ -499,6 +503,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_RUNNING,
             switchyard_proto::CAPABILITY_PLAN,
             switchyard_proto::CAPABILITY_BUNDLES,
+            switchyard_proto::CAPABILITY_TUNNELS,
             switchyard_proto::CAPABILITY_LOGS,
         ]
         .map(str::to_string)
@@ -699,6 +704,11 @@ impl Api for Engine {
             Call::SearchStatus => self.search_status().await,
             Call::SearchRebuild => self.search_rebuild().await,
             Call::UpdatesInstall(p) => self.arc().install_update(&p.version, p.stop_agents),
+            // Tunnels.
+            Call::TunnelsList => self.tunnels_list(),
+            Call::TunnelsOpen(p) => self.tunnels_open(p),
+            Call::TunnelsClose(p) => self.tunnels_close(&p.id).await,
+            Call::TunnelsForget(p) => self.tunnels_forget(&p.id),
             Call::SystemPing | Call::EventsSubscribe => Err(internal("handled by the dispatcher")),
         }
     }
@@ -717,6 +727,7 @@ impl Api for Engine {
         self.checks.headless.stop();
         self.teach.headless.stop();
         self.search.stop();
+        self.tunnels_shutdown().await;
         self.stop_background();
         self.progress_flush();
         self.plan_flush();
