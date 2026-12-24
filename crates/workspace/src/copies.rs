@@ -275,7 +275,7 @@ fn parent_of(pid: i32) -> Option<i32> {
             size,
         )
     };
-    (answer == size).then(|| info.pbi_ppid as i32)
+    (answer == size).then_some(info.pbi_ppid as i32)
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
