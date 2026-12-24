@@ -41,6 +41,7 @@ public enum Route: Hashable, Sendable {
     case agent(String)
     case usage
     case machine
+    case branches
     case extensions
     case hosts
     case settings
@@ -53,6 +54,7 @@ public enum Route: Hashable, Sendable {
         case .agent(let id): return "agent:\(id)"
         case .usage: return "usage"
         case .machine: return "machine"
+        case .branches: return "branches"
         case .extensions: return "extensions"
         case .hosts: return "hosts"
         case .settings: return "settings"
@@ -60,7 +62,7 @@ public enum Route: Hashable, Sendable {
     }
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
-        else { self = [Route.questions, .search, .usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
+        else { self = [Route.questions, .search, .usage, .machine, .branches, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
     }
 }
 

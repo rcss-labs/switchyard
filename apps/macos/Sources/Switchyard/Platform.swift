@@ -232,6 +232,12 @@ enum WorkspaceOpener {
         return WorkspaceAction.decide(session: session, vscodeInstalled: vscodeURL != nil, folderExists: exists)
     }
 
+    /// One file, in VS Code when it is there, else shown in the Finder.
+    static func openFile(_ file: URL) {
+        if let app = vscodeURL { NSWorkspace.shared.open([file], withApplicationAt: app, configuration: NSWorkspace.OpenConfiguration()) }
+        else { NSWorkspace.shared.activateFileViewerSelecting([file]) }
+    }
+
     static func open(_ action: WorkspaceAction, session: Session) {
         guard action.isEnabled else { return }
         let folder = URL(fileURLWithPath: WorkspaceAction.folderPath(of: session), isDirectory: true)

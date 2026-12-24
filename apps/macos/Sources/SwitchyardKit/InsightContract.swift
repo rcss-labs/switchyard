@@ -103,6 +103,7 @@ public enum FilesAgainst: String, CaseIterable, Sendable, Identifiable {
 }
 
 public struct SeenCounts: Codable, Sendable, Equatable, Hashable {
+    public init(read: Int, changed: Int) { self.read = read; self.changed = changed }
     public var read: Int
     public var changed: Int
 }

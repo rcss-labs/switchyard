@@ -4,6 +4,7 @@ import Observation
 // docs/api.md, "Account": what an agent works as. It is what the agent starts with; nothing is checked or held back.
 
 public struct AccountPart: Equatable, Sendable, Identifiable {
+    public init(id: String, text: String, colour: ProjectColor?) { self.id = id; self.text = text; self.colour = colour }
     public var id: String
     public var text: String
     public var colour: ProjectColor?

@@ -93,3 +93,16 @@ extension AppStore {
         return await type(steps.filter { if case .paste = $0 { true } else { false } }, into: terminal, session: id)
     }
 }
+
+extension AppStore {
+    /// Which panels the strip offers for this agent.
+    public func offers(_ panel: AgentPanel, _ session: Session) -> Bool {
+        switch panel {
+        case .pull: hasPull(session)
+        case .files: seen.supported
+        case .environment: toolbox.supported || accounts.supported
+        case .bundles: bundles.supported && !bundles.list(session.id).isEmpty
+        default: true
+        }
+    }
+}
