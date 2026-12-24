@@ -25,6 +25,10 @@ pub const DEFAULT_API_BASE: &str = "https://slack.com/api";
 const MAX_PAGES: usize = 5;
 /// Pages of the first look, which is to know every message that is marked already.
 const FIRST_PAGES: usize = 200;
+/// How many reactions to ask for at once. Slack refuses its own cursor (`invalid_cursor`) when the
+/// page ended with a reaction that has a skin tone (`+1::skin-tone-2`). The same page in another
+/// size ends elsewhere, so the sizes after the first are tried then; the largest gets furthest.
+const PAGE_SIZES: [&str; 9] = ["200", "1000", "150", "100", "70", "40", "20", "7", "3"];
 /// Messages read before a marked one that is not inside a thread.
 const BEFORE: &str = "15";
 /// The most messages of a thread that are kept.
@@ -387,14 +391,42 @@ impl SlackSource {
             false => FIRST_PAGES,
         };
         let mut seen = HashSet::new();
+        // Where the last page that was read began, to read it again in another size.
+        let mut start = String::new();
         let mut cursor = String::new();
-        for _ in 0..pages {
-            // Not `count`: that is for page numbers, and a cursor may be refused with it.
-            let mut query = vec![("limit", "100"), ("full", "true")];
+        let (mut read, mut size, mut refused) = (0, 0, 0);
+        while read < pages {
+            let mut query = vec![("limit", PAGE_SIZES[size]), ("full", "true")];
             if !cursor.is_empty() {
                 query.push(("cursor", cursor.as_str()));
             }
-            let result = self.call_get("reactions.list", &query).await?;
+            let result = match self.call_get("reactions.list", &query).await {
+                Err(IntakeError::Api { message, .. })
+                    if message == "invalid_cursor" && !cursor.is_empty() =>
+                {
+                    refused += 1;
+                    if refused < PAGE_SIZES.len() {
+                        size = (size + 1) % PAGE_SIZES.len();
+                        cursor.clone_from(&start);
+                        continue;
+                    }
+                    if known == Some(marked.of.as_str()) {
+                        tracing::warn!("Slack refuses to go on with the list of reactions");
+                        break;
+                    }
+                    // A first look that is not whole would make old messages look new later.
+                    return Err(IntakeError::Api {
+                        service: SERVICE,
+                        message,
+                    });
+                }
+                answer => answer?,
+            };
+            if read == 0 || cursor != start {
+                read += 1;
+                refused = 0;
+                start.clone_from(&cursor);
+            }
             for entry in result["items"].as_array().into_iter().flatten() {
                 if entry["type"].as_str() != Some("message") {
                     continue;
@@ -784,6 +816,57 @@ mod tests {
         let items = slack.poll().await.unwrap();
         let titles: Vec<&str> = items.iter().map(|i| i.title.as_str()).collect();
         assert_eq!(titles, ["first", "second"]);
+    }
+
+    /// Slack as it answers: it refuses its own cursor when the page before it ended with a
+    /// reaction that has a skin tone. All reactions are on messages the owner marked.
+    fn slack_with(toned: fn(usize) -> bool, total: usize) -> (SlackSource, Arc<FakeHttp>) {
+        source(move |request| {
+            (method(request) == "reactions.list").then(|| {
+                let start: usize = param(request, "cursor").parse().unwrap_or(0);
+                if start > 0 && toned(start) {
+                    return json!({"ok": false, "error": "invalid_cursor"});
+                }
+                let limit: usize = param(request, "limit").parse().unwrap();
+                let end = total.min(start + limit);
+                let items: Vec<Value> = (start + 1..=end)
+                    .map(|n| {
+                        reacted(
+                            "C1",
+                            message(&format!("{n}.1"), "U2", "m"),
+                            "robot_face",
+                            "U1",
+                        )
+                    })
+                    .collect();
+                let next = if end < total {
+                    end.to_string()
+                } else {
+                    String::new()
+                };
+                json!({"ok": true, "items": items, "response_metadata": {"next_cursor": next}})
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn a_cursor_slack_refuses_does_not_end_the_list() {
+        // The pages of the usual size all end with a skin tone.
+        let (slack, _) = slack_with(|n| n % 100 == 0 && n % 1000 != 0, 2500);
+        let first = slack.marked(None).await.unwrap();
+        assert_eq!((first.messages.len(), first.whole), (2500, true));
+        let different: HashSet<&str> = first.messages.iter().map(|m| m.ts.as_str()).collect();
+        assert_eq!(different.len(), 2500);
+    }
+
+    #[tokio::test]
+    async fn when_slack_refuses_every_cursor_only_a_later_look_goes_on_with_the_newest() {
+        let (slack, _) = slack_with(|_| true, 2500);
+        // Taken for the whole list, it would make old messages look new later.
+        let error = slack.marked(None).await.err().unwrap().to_string();
+        assert!(error.contains("invalid_cursor"), "{error}");
+        let later = slack.marked(Some(":U1:robot_face")).await.unwrap();
+        assert_eq!((later.messages.len(), later.whole), (1000, false));
     }
 
     #[tokio::test]
