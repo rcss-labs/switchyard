@@ -129,6 +129,7 @@ public:
     QJsonObject lastCreate; // the params of the last sessions.create
     QList<QJsonObject> creates;
     QSet<QString> createFailures; // source item ids whose sessions.create is refused
+    QString createRefusal = QStringLiteral("the branch is checked out somewhere else"); // what it says then
     bool createSilent = false;    // the agent is made and no answer comes
     QString actDetailError;       // the change is made, and the item cannot be read after it
     QString draftFailure, peopleFailure;

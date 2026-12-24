@@ -16,6 +16,9 @@
 
 namespace sy {
 
+/// The agent shows a dialog, which takes the next key that reaches its terminal.
+inline bool hasDialog(const std::optional<Session> &s) { return s && s->question && s->question->kind != QLatin1String("message"); }
+
 /// The terminals of the agents here, as far as answering needs them.
 class AnswerTerminals {
 public:
