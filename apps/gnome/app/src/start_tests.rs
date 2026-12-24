@@ -167,7 +167,71 @@ fn a_start_uses_the_saved_template() {
     screen.close();
 }
 
+/// Core answers a start at once; a worktree that cannot be made fails afterwards.
+fn an_agent_that_fails_later_is_not_called_started() {
+    let screen = screen(|data| {
+        let failing = &mut data.tickets.setup_failures;
+        failing.insert(
+            TICKETS[1].into(),
+            "the branch is checked out elsewhere".into(),
+        );
+    });
+    let dialog = open_sheet(&screen);
+    button(&dialog, "sy-start-all").emit_clicked();
+    let said = || {
+        many(&dialog, "sy-line-note")
+            .into_iter()
+            .map(|w| w.downcast::<gtk::Label>().unwrap().text().to_string())
+            .collect::<Vec<_>>()
+    };
+    screen.until("the reason", |_| {
+        said().iter().any(|n| n.contains("checked out elsewhere"))
+    });
+    assert!(many(&dialog, "sy-line-retry")[1].is_visible());
+    let retry: gtk::Button = many(&dialog, "sy-line-retry")[1]
+        .clone()
+        .downcast()
+        .unwrap();
+    retry.emit_clicked();
+    screen.until("it to be tried again", |s| {
+        !s.sent("sessions.retry").is_empty()
+    });
+    screen.until("it to be started", |_| said()[1] == "Started");
+    assert_eq!(screen.sent("sessions.create").len(), 3);
+    dialog.force_close();
+    screen.close();
+}
+
+/// A window may be 360 wide.
+fn a_narrow_window_shows_the_picked_and_fits_the_sheet() {
+    let screen = screen(|_| {});
+    screen.open(TICKETS[0]);
+    let split = screen.view.split_view();
+    split.set_collapsed(true);
+    split.set_show_content(false);
+    screen.settle();
+    screen.view.pick(&TICKETS[..2]);
+    screen.settle();
+    assert!(split.shows_content());
+    let dialog = open_sheet(&screen);
+    let line = named(dialog.upcast_ref(), "sy-line-include")
+        .parent()
+        .unwrap();
+    let (narrowest, ..) = line.measure(gtk::Orientation::Horizontal, -1);
+    assert!(narrowest <= 320, "a line needs {narrowest}");
+    let whole = dialog
+        .child()
+        .unwrap()
+        .measure(gtk::Orientation::Horizontal, -1)
+        .0;
+    assert!(whole <= 360, "the sheet needs {whole}");
+    dialog.force_close();
+    screen.close();
+}
+
 pub(crate) fn starting_several() {
+    an_agent_that_fails_later_is_not_called_started();
+    a_narrow_window_shows_the_picked_and_fits_the_sheet();
     picking_shows_what_can_be_done_with_several();
     each_line_says_how_it_went_and_a_failed_one_is_tried_again();
     the_template_and_the_blanks_agree();

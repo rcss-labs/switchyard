@@ -15,13 +15,12 @@ pub enum Part {
 
 /// The names of the blanks, each once, in the order they first appear.
 pub fn blank_names(text: &str) -> Vec<String> {
-    let mut seen: Vec<String> = vec![];
-    for (_, name) in split(text) {
-        if let Some(name) = name.filter(|n| !seen.iter().any(|s| s == n)) {
-            seen.push(name.to_string());
-        }
-    }
-    seen
+    let mut seen = std::collections::HashSet::new();
+    split(text)
+        .into_iter()
+        .filter_map(|(_, name)| name.filter(|name| seen.insert(name.to_string())))
+        .map(|name| name.to_string())
+        .collect()
 }
 
 /// The text cut at its blanks. Only the text given here is looked through, once.
@@ -349,11 +348,16 @@ pub struct Import {
     pub add: Vec<Template>,
     pub there: usize,
     pub unread: usize,
+    /// The file is not a list of templates at all.
+    pub broken: bool,
 }
 
 impl Import {
     /// What happened, after `failed` of those to add were not taken.
     pub fn report(&self, failed: usize, problem: &str) -> String {
+        if self.broken {
+            return "This file could not be read.".to_string();
+        }
         let entries = |n: usize| if n == 1 { "entry" } else { "entries" };
         if self.add.is_empty() && self.there == 0 {
             return match self.unread {
@@ -569,6 +573,10 @@ impl Editing {
 
     /// The id to give `templates.delete`; a new one goes at once and answers None.
     pub fn begin_delete(&mut self, key: &str) -> Option<String> {
+        // One on its way to Core for the first time would come back with the answer.
+        if self.is_saving(key) {
+            return None;
+        }
         if self.new_keys.iter().any(|k| k == key) {
             // One with nothing written into it is not worth an "Undo".
             if let Some(draft) = self.drafts.get(key).filter(|d| **d != blank_template()) {
@@ -689,8 +697,11 @@ impl Editing {
 
     /// Adds what is not there yet and never changes a template that is.
     pub fn import(&self, file: &str) -> Import {
-        let entries: Vec<Value> = serde_json::from_str(file).unwrap_or_default();
         let mut import = Import::default();
+        let Ok(entries) = serde_json::from_str::<Vec<Value>>(file) else {
+            import.broken = true;
+            return import;
+        };
         for entry in entries {
             let Ok(mut template) = serde_json::from_value::<Template>(entry) else {
                 import.unread += 1;
@@ -1006,13 +1017,39 @@ mod tests {
         );
         assert_eq!(
             editing.import("nonsense").report(0, ""),
-            "This file has no templates."
+            "This file could not be read."
         );
         assert_eq!(
             editing.import(&editing.export()).there,
             3,
             "its own export is all there"
         );
+    }
+
+    #[test]
+    fn many_different_blanks_are_found_in_time() {
+        let text: String = (0..200_000).map(|n| format!("{{b{n}}} ")).collect();
+        let started = std::time::Instant::now();
+        assert_eq!(blank_names(&text).len(), 200_000);
+        assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn a_template_is_not_deleted_while_it_is_first_saved() {
+        let mut editing = editing();
+        let mut new = blank_template();
+        new.name = "New one".into();
+        let key = editing.add(new);
+        let sent = editing.begin_save(&key).unwrap();
+        assert_eq!(editing.begin_delete(&key), None);
+        assert!(
+            editing.is_unsaved(&key),
+            "not taken away: it would come back"
+        );
+        let mut saved = sent.clone();
+        saved.id = "made".into();
+        editing.saved(&key, &sent, Ok(saved));
+        assert_eq!(editing.begin_delete("made").as_deref(), Some("made"));
     }
 
     #[test]
