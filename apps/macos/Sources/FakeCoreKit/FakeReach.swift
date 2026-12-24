@@ -12,6 +12,8 @@ public final class FakeReach: @unchecked Sendable {
     public private(set) var calls: [(method: String, params: JSONValue)] = []
     /// How long each log is. Lines are made as they are asked for: line n was written n seconds after `logStart`.
     public var logLines = 1000
+    /// Added to every line: the file holds something else now.
+    public var rewritten = ""
     public private(set) var logs: [String: LogFile] = [:]
     public private(set) var filters: [String: LogFilter] = [:]
     private var made = 0
@@ -92,7 +94,7 @@ public final class FakeReach: @unchecked Sendable {
             let step = text("filter_id").isEmpty ? 1 : 100
             let total = step == 1 ? file.lines : filters[text("filter_id")]?.matches ?? 0
             let first = max(1, number("from_line") ?? 1), last = min(total, first + min(500, number("count") ?? 0) - 1)
-            let lines = first <= last ? (first...last).map { Self.line($0 * step) } : []
+            let lines = first <= last ? (first...last).map { n -> LogLine in var line = Self.line(n * step); line.text += rewritten; return line } : []
             return try JSONValue(encoding: LogLines(lines: lines, first: first, total: total))
         case "logs.filter":
             guard let file = logs[text("id")] else { throw gone }

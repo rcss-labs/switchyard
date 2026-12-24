@@ -234,7 +234,7 @@ public final class TunnelsModel {
     /// Puts the words into the agent's input; the owner sends them.
     public func tell(_ session: String, about tunnel: Tunnel) async {
         guard let store, let agent = store.session(session), let text = tunnel.told else { return }
-        let name = store.title(for: agent)
+        let name = CopyText.visible(store.title(for: agent))
         if let why = await store.paste(text, into: session) { store.showToast("\(name): \(why)", isError: true) }
         else { store.showToast("Put into the input of \(name). Send it there.", isError: false) }
     }

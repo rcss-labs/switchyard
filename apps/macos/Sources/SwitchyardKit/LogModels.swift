@@ -97,6 +97,12 @@ public struct LogLine: Codable, Sendable, Equatable {
         self.n = n; self.at = at; self.level = level; self.text = text
     }
 
+    /// Characters that turn text around are spelled out; line breaks of a field stay.
+    public static func shown(_ text: String) -> String {
+        text.split(separator: "\n", omittingEmptySubsequences: false).map { CopyText.visible(String($0)) }.joined(separator: "\n")
+    }
+    public var shownText: String { Self.shown(text) }
+
     public var cutWords: String? { cut.map { "cut, \(CopyFigures.size($0)) in all" } }
 }
 

@@ -197,7 +197,7 @@ private struct LogPage: View {
     }
 
     @ViewBuilder private func moving(_ model: LogReaderModel) -> some View {
-        TextField("Go to time", text: $time).textFieldStyle(.roundedBorder).frame(width: 110)
+        TextField("Time or line", text: $time).textFieldStyle(.roundedBorder).frame(width: 110)
             .onSubmit { Task { await model.jump(to: time, in: tab) } }
         Toggle("Follow", isOn: Binding(get: { tab.follow }, set: { model.setFollow($0, of: tab) })).toggleStyle(ChoiceToggleStyle()).fixedSize()
     }
@@ -208,9 +208,10 @@ private struct LogPage: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(verbatim: "Line \(line.n)" + (line.at.map { " · \(LogClock.full($0))" } ?? "") + (line.cutWords.map { " · \($0)" } ?? ""))
                     .font(.caption).foregroundStyle(.secondary)
-                Text(verbatim: String(line.text.prefix(8000)))
+                // The whole line, wrapped: Core cuts it at 64 KB.
+                Text(verbatim: LogLine.shown(String(line.text.prefix(65_536))))
                 ForEach((line.fields ?? [:]).keys.sorted(), id: \.self) { key in
-                    Text(verbatim: "\(CopyText.visible(key)): \(Self.words(line.fields?[key]))")
+                    Text(verbatim: "\(CopyText.visible(key)): \(LogLine.shown(Self.words(line.fields?[key])))")
                 }
             }
             .font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(6)
@@ -230,7 +231,7 @@ private struct LogPage: View {
         return HStack(spacing: 10) {
             if let title = model.giveTitle(tab) {
                 Menu("\(title) an agent") {
-                    ForEach(agents) { agent in Button(store.title(for: agent)) { Task { await model.give(tab, to: agent.id) } } }
+                    ForEach(agents) { agent in Button(CopyText.visible(store.title(for: agent))) { Task { await model.give(tab, to: agent.id) } } }
                 }
                 .fixedSize().disabled(agents.isEmpty)
             } else {

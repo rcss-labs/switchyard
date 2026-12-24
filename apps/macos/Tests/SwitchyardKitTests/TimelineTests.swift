@@ -156,4 +156,33 @@ import FakeCoreKit
         await store.timeline.load()
         #expect(store.timeline.selected == nil)
     }
+
+    @Test func aRestingPointerHoldsAReadingOnlyAShortWhile() async throws {
+        let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
+        await store.timeline.load()
+        store.timeline.rest = .milliseconds(200)
+        var newer = fixture; newer.moreLanes = 9
+        server.state.reach.timeline = newer
+        store.timeline.point(fixture.lanes[0], at: fixture.lanes[0].pieces[0].from, slack: 30)
+        await store.timeline.load()
+        #expect(store.timeline.data?.moreLanes == 3)
+        #expect(await waitUntil { store.timeline.data?.moreLanes == 9 })
+    }
+
+    @Test func aWaitIsSeenInTheStripHoweverManyWorked() {
+        let one = TimelineAtOnce(at: Date(), working: 44, waiting: 1).heights(top: 45, in: 40)
+        #expect(one.waiting == 3 && one.working == 37)
+        let none = TimelineAtOnce(at: Date(), working: 45, waiting: 0).heights(top: 45, in: 40)
+        #expect(none.waiting == 0 && none.working == 40)
+    }
+
+    @Test func aTurnedNameIsSpelledOut() async throws {
+        var timeline = fixture
+        timeline.lanes[0].name = "retry\u{202E}ipa"
+        let given = timeline
+        let (server, store, _) = try await reachStore { $0.state.reach.timeline = given }
+        defer { server.stop(); store.stop() }
+        await store.timeline.load()
+        #expect(store.timeline.name(of: "s-retry") == "retry\\u{202e}ipa")
+    }
 }

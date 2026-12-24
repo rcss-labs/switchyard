@@ -20,6 +20,8 @@ import Observation
     public internal(set) var lines: [Int: LogLine] = [:]
     public internal(set) var problem: String?
     @ObservationIgnored var anchor: Int?
+    /// The line number, in the file, of the position that was clicked.
+    @ObservationIgnored var clickedNumber: Int?
     @ObservationIgnored var rows = 0
     /// Grows when what a position stands for changes: an answer of before is dropped.
     @ObservationIgnored var generation = 0
@@ -118,7 +120,7 @@ import Observation
 
     func take(_ file: LogFile) {
         guard let tab = tabs.first(where: { $0.file.id == file.id }) else { return }
-        let replaced = file.lines < tab.file.lines || (file.notes ?? []).count > (tab.file.notes ?? []).count
+        let replaced = file.lines < tab.file.lines || file.readBytes < tab.file.readBytes || (file.notes ?? []).count > (tab.file.notes ?? []).count
         if replaced { forget(tab) }
         tab.file = file
         settle(tab)
@@ -178,6 +180,7 @@ import Observation
         tab.lines = [:]
         tab.selection = nil
         tab.clicked = nil
+        tab.clickedNumber = nil
         tab.anchor = nil
     }
 
@@ -259,13 +262,15 @@ import Observation
         tab.asked += 1
         let number = tab.asked
         if query.isEmpty {
-            // Back to all lines, at the line that was on top.
-            let line = tab.filter == nil ? tab.top : tab.lines[tab.top]?.n ?? 1
+            // Back to all lines: at the selected match, else at the line that was on top.
+            let picked = tab.filter == nil ? nil : tab.clickedNumber
+            let line = tab.filter == nil ? tab.top : picked ?? tab.lines[tab.top]?.n ?? 1
             forget(tab)
             tab.query = query
             tab.filter = nil
             tab.problem = nil
             tab.top = min(max(1, line), tab.end)
+            if let picked { mark(picked, in: tab) }
             // A filter with nothing set ends the search that may still run.
             if number > 1 { _ = try? await store.client.filterLog(tab.file.id, query) }
             return await fill(tab)
@@ -296,24 +301,48 @@ import Observation
         do {
             let place = try await store.client.logPlace(tab.file.id, at: time, filter: tab.filter?.filterId)
             guard generation == tab.generation else { return }
-            tab.follow = false
-            tab.clicked = place
-            tab.anchor = place
-            tab.selection = place...place
-            tab.top = min(max(1, place), tab.end)
-            await fill(tab)
+            await go(to: place, in: tab)
         } catch {
             tab.problem = error.localizedDescription
         }
     }
 
-    /// The time written by the owner, on the day that is on screen.
+    /// The time or the line number written by the owner; a time is on the day that is on screen.
     public func jump(to text: String, in tab: LogTab) async {
+        if let line = Int(text.trimmingCharacters(in: .whitespaces)), line > 0 { return await jump(toLine: line, in: tab) }
         guard let time = LogClock.parse(text, near: tab.lines[tab.top]?.at ?? tab.file.from ?? Date()) else {
-            tab.problem = "Write a time as 14:02 or 2026-12-23 14:02."
+            tab.problem = "Write a time as 14:02 or 2026-12-23 14:02, or a line number."
             return
         }
         await jump(to: time, in: tab)
+    }
+
+    private func jump(toLine line: Int, in tab: LogTab) async {
+        let line = min(line, max(1, tab.file.lines))
+        guard tab.filter != nil else { return await go(to: line, in: tab) }
+        // Matches are found by time: the one of that line.
+        guard let store, let answer = try? await store.client.logLines(tab.file.id, from: line, count: 1, filter: nil) else { return }
+        guard let time = answer.lines.first?.at else {
+            tab.problem = "Line \(line) has no time: take the filter away to go to it."
+            return
+        }
+        await jump(to: time, in: tab)
+    }
+
+    private func go(to place: Int, in tab: LogTab) async {
+        tab.follow = false
+        mark(place, in: tab)
+        tab.top = min(max(1, place), tab.end)
+        await fill(tab)
+        if tab.clicked == place { tab.clickedNumber = tab.lines[place]?.n }
+        tab.problem = nil
+    }
+
+    private func mark(_ position: Int, in tab: LogTab) {
+        tab.clicked = position
+        tab.anchor = position
+        tab.selection = position...position
+        tab.clickedNumber = tab.filter == nil ? position : tab.lines[position]?.n
     }
 
     // MARK: Taking lines away
@@ -324,6 +353,7 @@ import Observation
         let anchor = tab.anchor!
         tab.selection = min(anchor, position)...max(anchor, position)
         tab.clicked = position
+        tab.clickedNumber = tab.lines[position]?.n
     }
 
     public func giveTitle(_ tab: LogTab) -> String? {
@@ -337,13 +367,20 @@ import Observation
     /// Writes them into the agent's attachments and pastes the path into its input, without Return.
     public func give(_ tab: LogTab, to session: String) async {
         guard let store, let agent = store.session(session), tab.selection != nil || tab.filter != nil else { return }
-        let name = store.title(for: agent)
+        let name = CopyText.visible(store.title(for: agent))
         // Looked at before anything is written; the paste looks again.
         guard let terminal = store.questions.terminal?(session), terminal.canType else {
             return store.showToast("\(name): its terminal is not open in this app. Nothing was written.", isError: true)
         }
         guard terminal.lineClear else { return store.showToast("\(name): \(AppStore.lineInTheWay)", isError: true) }
-        guard let given = await store.run({ try await store.client.giveLog(tab.file.id, to: session, lines: tab.selection, filter: tab.filter?.filterId) }) else { return }
+        let generation = tab.generation, selection = tab.selection
+        guard await stillShows(tab, selection ?? 1...max(1, tab.total)), generation == tab.generation else {
+            return store.showToast("The file has changed since these lines were shown. Nothing was written.", isError: true)
+        }
+        guard let given = await store.run({ try await store.client.giveLog(tab.file.id, to: session, lines: selection, filter: tab.filter?.filterId) }) else { return }
+        guard generation == tab.generation else {
+            return store.showToast("The file changed while it was written. Nothing was pasted.", isError: true)
+        }
         if let why = await store.paste(given.type, into: session) {
             store.showToast("\(name): the lines are in \(given.file.path), but not pasted. \(why)", isError: true, copy: given.file.path)
         } else {
@@ -352,13 +389,29 @@ import Observation
         }
     }
 
+    /// Core reads the file as it is now: what is on screen of this range must still say the same.
+    private func stillShows(_ tab: LogTab, _ range: ClosedRange<Int>) async -> Bool {
+        let held = tab.lines.filter { range.contains($0.key) }
+        guard let store, let first = held.keys.min() else { return true }
+        guard let now = try? await store.client.logLines(tab.file.id, from: first, count: min(500, held.keys.max()! - first + 1), filter: tab.filter?.filterId) else { return false }
+        return held.allSatisfy { position, line in
+            let i = position - now.first
+            return i >= now.lines.count || (i >= 0 && now.lines[i].n == line.n && now.lines[i].text == line.text)
+        } && now.first + now.lines.count > first
+    }
+
     /// The selected lines as one text, up to 1 MB; nil with a word about it above that.
     public func copyText(_ tab: LogTab) async -> String? {
         guard let store, let selection = tab.selection else { return nil }
         var text: [String] = [], size = 0, next = selection.lowerBound
+        let generation = tab.generation, held = tab.lines
         while next <= selection.upperBound {
             guard let answer = await store.run({ try await store.client.logLines(tab.file.id, from: next, count: min(500, selection.upperBound - next + 1), filter: tab.filter?.filterId) }),
                   !answer.lines.isEmpty else { return nil }
+            guard generation == tab.generation, answer.lines.enumerated().allSatisfy({ i, line in held[next + i].map { $0.n == line.n && $0.text == line.text } ?? true }) else {
+                store.showToast("The file has changed since these lines were shown. Nothing was copied.", isError: true)
+                return nil
+            }
             for line in answer.lines {
                 size += line.text.utf8.count + 1
                 text.append(line.text)
@@ -385,6 +438,14 @@ extension LogBundle {
     /// Archives, pictures and programs' files: the reader has nothing to show of them. One `.gz` file it unpacks.
     private static let notText: Set<String> = ["zip", "tar", "tgz", "7z", "rar", "xz", "bz2", "zst", "png", "jpg", "jpeg", "gif", "webp", "pdf",
                                                "bin", "so", "dylib", "dll", "exe", "class", "jar", "o", "a", "hprof", "pcap", "pcapng", "db", "sqlite"]
+
+    private static let logExtensions: Set<String> = ["log", "txt", "out", "err", "jsonl", "trace"]
+
+    /// Whether a file of a repository gets its own "Read": the menu has it for every file.
+    public static func looksLikeLog(_ path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent.lowercased()
+        return offersRead(path) && (logExtensions.contains((name as NSString).pathExtension) || name.contains(".log."))
+    }
 
     public static func offersRead(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent.lowercased()

@@ -139,7 +139,7 @@ final class LogLinesView: NSView {
             put(parts.time, x: 6 + numbers, y: y, width: times, color: .secondaryLabelColor)
             put(parts.level, x: 6 + numbers + times, y: y, width: levels, color: tint)
             // Only what fits is measured and drawn: a line may be 64 KB.
-            var text = String(parts.text.dropFirst(Int(column)).prefix(Int((width - textX) / wide) + 8))
+            var text = CopyText.visible(String(parts.text.dropFirst(Int(column)).prefix(Int((width - textX) / wide) + 8)))
             if let cut = line.cutWords, parts.text.count - Int(column) < Int((width - textX) / wide) { text += "  [\(cut)]" }
             put(text, x: textX, y: y, width: width - textX, color: line.level == .error ? .systemRed : .labelColor)
         }
@@ -211,7 +211,7 @@ final class LogLinesView: NSView {
             let parts = parts(line)
             let frame = NSAccessibility.screenRect(fromView: self, rect: NSRect(x: 0, y: CGFloat(i) * Self.rowHeight, width: bounds.width, height: Self.rowHeight))
             let element = NSAccessibilityElement.element(withRole: .staticText, frame: frame,
-                                                         label: ["line \(parts.number)", line.level?.short ?? "", parts.time, String(parts.text.prefix(500))].filter { !$0.isEmpty }.joined(separator: ", "),
+                                                         label: ["line \(parts.number)", line.level?.short ?? "", parts.time, CopyText.visible(String(parts.text.prefix(500)))].filter { !$0.isEmpty }.joined(separator: ", "),
                                                          parent: self)
             return element
         }

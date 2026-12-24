@@ -158,11 +158,12 @@ struct AgentTimelineView: View {
     private func strip(_ model: TimelineModel, _ data: Timeline) -> some View {
         Canvas { context, size in
             let axis = Axis(from: data.from, to: data.to, width: size.width)
-            let top = CGFloat(max(1, data.atOnce.map { $0.working + $0.waiting }.max() ?? 1))
+            let top = max(1, data.atOnce.map { $0.working + $0.waiting }.max() ?? 1)
             for gap in data.notRecorded { hatch(context, CGRect(x: axis.x(gap.from), y: 0, width: axis.x(gap.to) - axis.x(gap.from), height: size.height)) }
             for (i, moment) in data.atOnce.enumerated() {
                 let from = axis.x(moment.at), to = axis.x(i + 1 < data.atOnce.count ? data.atOnce[i + 1].at : data.to)
-                let waiting = CGFloat(moment.waiting) / top * size.height, working = CGFloat(moment.working) / top * size.height
+                let parts = moment.heights(top: top, in: size.height)
+                let waiting = CGFloat(parts.waiting), working = CGFloat(parts.working)
                 context.fill(Path(CGRect(x: from, y: size.height - waiting, width: max(0, to - from), height: waiting)), with: .color(color(.waited)))
                 context.fill(Path(CGRect(x: from, y: size.height - waiting - working, width: max(0, to - from), height: working)), with: .color(color(.worked)))
             }
@@ -217,13 +218,13 @@ struct AgentTimelineView: View {
         let waits = lane.pieces.filter { $0.kind == .waited }.sorted { $0.to.timeIntervalSince($0.from) > $1.to.timeIntervalSince($1.from) }.prefix(3)
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
-                Text(verbatim: CopyText.visible(name)).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
+                Text(verbatim: name).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
                 Text(verbatim: [lane.project, lane.host.map { "on \($0)" }, lane.removed == true ? "removed" : nil]
                     .compactMap { $0 }.map(CopyText.visible).joined(separator: " · "))
                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             }
             .frame(width: nameWidth, alignment: .leading)
-            .help(CopyText.visible(name))
+            .help(name)
             lanePieces(model, data, lane)
             VStack(alignment: .trailing, spacing: 0) {
                 Text(lane.waitedSeconds > 0 ? "waited \(TimelineWords.duration(lane.waitedSeconds))" : "did not wait")

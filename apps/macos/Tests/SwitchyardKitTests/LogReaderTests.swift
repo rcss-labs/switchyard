@@ -231,4 +231,50 @@ import FakeCoreKit
         // Back at the line that was on top: the first match.
         #expect(await waitUntil { tab.top == 100 && tab.lines[100]?.n == 100 })
     }
+
+    @Test func takingTheFilterAwayGoesToTheSelectedMatch() async throws {
+        let (server, store, _, tab) = try await opened(10_000); defer { server.stop(); store.stop() }
+        var query = LogQuery(); query.levels = [.error]
+        await store.logReader.apply(query, to: tab)
+        #expect(await waitUntil { tab.lines[7] != nil })
+        store.logReader.select(7, extending: false, in: tab)
+        await store.logReader.apply(LogQuery(), to: tab)
+        #expect(await waitUntil { tab.top == 700 && tab.lines[700]?.n == 700 })
+        #expect(tab.selection == 700...700 && tab.clicked == 700)
+    }
+
+    @Test func goToTakesALineNumberToo() async throws {
+        let (server, store, _, tab) = try await opened(10_000); defer { server.stop(); store.stop() }
+        await store.logReader.jump(to: " 5000 ", in: tab)
+        #expect(tab.top == 5000 && tab.selection == 5000...5000)
+        var query = LogQuery(); query.levels = [.error]
+        await store.logReader.apply(query, to: tab)
+        // With a filter: the first match at that line or after it.
+        await store.logReader.jump(to: "4950", in: tab)
+        #expect(tab.clicked == 50)
+    }
+
+    @Test func nothingIsCopiedOrGivenThatIsNotWhatIsShown() async throws {
+        let (server, store, terminal, tab) = try await opened(1000); defer { server.stop(); store.stop() }
+        let agent = try #require(store.sessions.first { $0.question == nil })
+        store.logReader.select(3, extending: false, in: tab)
+        store.logReader.select(5, extending: true, in: tab)
+        // The file was replaced and Core has not said so yet.
+        server.state.reach.rewritten = " again"
+        #expect(await store.logReader.copyText(tab) == nil)
+        #expect(store.toast?.message == "The file has changed since these lines were shown. Nothing was copied.")
+        await store.logReader.give(tab, to: agent.id)
+        #expect(server.state.reach.called("logs.give").isEmpty && terminal.typed.isEmpty)
+        #expect(store.toast?.message == "The file has changed since these lines were shown. Nothing was written.")
+    }
+
+    @Test func aLogLineShowsWhatTurnsTextAround() {
+        let line = LogLine(n: 1, text: "a\u{202E}b\nc")
+        #expect(line.shownText == "a\\u{202e}b\nc")
+    }
+
+    @Test func theFilesTabOffersToReadWhatLooksLikeALog() {
+        for path in ["logs/app.log", "out.txt", "server.log.1", "a.jsonl", "old.log.gz", "nohup.out"] { #expect(LogBundle.looksLikeLog(path), "\(path)") }
+        for path in ["src/main.swift", "README.md", "a.tar.gz", "photo.png"] { #expect(!LogBundle.looksLikeLog(path), "\(path)") }
+    }
 }

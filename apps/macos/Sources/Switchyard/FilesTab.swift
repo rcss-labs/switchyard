@@ -109,17 +109,20 @@ private struct PathLine: View {
             if outside { Text("outside the folder").font(.caption2).foregroundStyle(.secondary).fixedSize() }
             Spacer(minLength: 6)
             Text(verbatim: detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            if store.logReader.supported, LogBundle.looksLikeLog(path) {
+                Button("Read") { read() }.controlSize(.mini).fixedSize().accessibilityLabel("Read \(CopyText.visible(path)) in the log reader")
+            }
             if tell { Button("Tell the agent") { Task { await store.seen.tell(session.id, toRead: path) } }.controlSize(.mini).fixedSize() }
         }
         .padding(.vertical, 1.5)
         .contextMenu {
             Button("Copy path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(path, forType: .string) }
             if let file { Button("Open") { WorkspaceOpener.openFile(file) } }
-            if store.logReader.supported {
-                Button("Open in the log reader") {
-                    store.openLog(outside ? path : (WorkspaceAction.folderPath(of: session) as NSString).appendingPathComponent(path), host: session.host)
-                }
-            }
+            if store.logReader.supported { Button("Read in the log reader") { read() } }
         }
+    }
+
+    private func read() {
+        store.openLog(outside ? path : (WorkspaceAction.folderPath(of: session) as NSString).appendingPathComponent(path), host: session.host)
     }
 }

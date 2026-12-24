@@ -119,6 +119,15 @@ public struct TimelineAtOnce: Codable, Sendable, Equatable {
     public var waiting: Int
 }
 
+extension TimelineAtOnce {
+    /// The heights of its two parts in a strip.
+    public func heights(top: Int, in height: Double) -> (waiting: Double, working: Double) {
+        // One wait among many agents is still seen.
+        let wait = waiting > 0 ? max(3, Double(waiting) / Double(top) * height) : 0
+        return (wait, min(Double(working) / Double(top) * height, height - wait))
+    }
+}
+
 public struct TimelineLongest: Codable, Sendable, Equatable {
     public var sessionId: String
     public var from: Date
@@ -207,8 +216,11 @@ public final class TimelineModel {
     /// The pixels across a lane: shorter pieces come joined.
     @ObservationIgnored public var width = 800
     @ObservationIgnored public var now: @MainActor () -> Date = { Date() }
+    @ObservationIgnored public var rest = Duration.seconds(4)
     /// The pointer is on the lanes: a new reading waits, so that nothing moves under it.
     @ObservationIgnored private var holding = false
+    @ObservationIgnored private var movedAt = ContinuousClock.now
+    @ObservationIgnored private var resting: Task<Void, Never>?
     @ObservationIgnored private var waitingReading: Timeline?
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var taken = 0
@@ -251,7 +263,7 @@ public final class TimelineModel {
             guard span == self.span, number > taken else { return }
             taken = number
             error = nil
-            if holding, shownSpan == span { waitingReading = answer }
+            if holding, shownSpan == span { waitingReading = answer; showWhenResting() }
             else { show(answer, for: span) }
         } catch {
             if span == self.span, number > taken { self.error = error.localizedDescription }
@@ -284,7 +296,25 @@ public final class TimelineModel {
 
     public func hold(_ on: Bool) {
         holding = on
-        if !on, let waitingReading, let shownSpan { show(waitingReading, for: shownSpan) }
+        movedAt = .now
+        if !on { showWaiting() }
+    }
+
+    private func showWaiting() {
+        if let waitingReading, let shownSpan { show(waitingReading, for: shownSpan) }
+    }
+
+    /// A pointer that rests holds a reading only for a short while.
+    private func showWhenResting() {
+        guard resting == nil else { return }
+        resting = Task { [weak self] in
+            while let self, self.waitingReading != nil {
+                let wait = self.movedAt + self.rest - .now
+                if wait <= .zero { self.showWaiting(); break }
+                try? await Task.sleep(for: wait)
+            }
+            self?.resting = nil
+        }
     }
 
     /// By project, then by the first activity in the span. Lanes with nothing in it are left out.
@@ -298,8 +328,8 @@ public final class TimelineModel {
     }
 
     public func name(of sessionId: String) -> String {
-        if let store, let session = store.session(sessionId) { return store.title(for: session) }
-        return data?.lanes.first { $0.sessionId == sessionId }?.name ?? "Not available"
+        if let store, let session = store.session(sessionId) { return CopyText.visible(store.title(for: session)) }
+        return data?.lanes.first { $0.sessionId == sessionId }?.name.map(CopyText.visible) ?? "Not available"
     }
 
     /// The one sentence above the lanes.

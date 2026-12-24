@@ -65,7 +65,7 @@ private struct TunnelLine: View {
                     Button("Copy address") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(address, forType: .string) }
                         .accessibilityLabel("Copy address, \(tunnel.title)")
                     Menu("Tell an agent") {
-                        ForEach(agents) { agent in Button(store.title(for: agent)) { Task { await model.tell(agent.id, about: tunnel) } } }
+                        ForEach(agents) { agent in Button(CopyText.visible(store.title(for: agent))) { Task { await model.tell(agent.id, about: tunnel) } } }
                     }
                     .disabled(agents.isEmpty).accessibilityLabel("Tell an agent about \(tunnel.title)")
                 }
