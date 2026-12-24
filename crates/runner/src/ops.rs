@@ -130,6 +130,10 @@ pub enum Op {
     OriginUrl {
         path: String,
     },
+    /// `[origin URL, branch]` of the checked out branch once it is on `origin`, else null.
+    PushedBranch {
+        path: String,
+    },
     /// Pushes a branch to `origin` as `git push` does in a terminal there.
     PushBranch {
         path: String,
@@ -451,6 +455,11 @@ impl LocalBackend {
                 })
             }
             Op::OriginUrl { path } => json!(self.git().origin_url(&p(&path))),
+            Op::PushedBranch { path } => {
+                let git = self.git();
+                let path = p(&path);
+                json!(git.origin_url(&path).zip(git.pushed_branch(&path)))
+            }
             Op::PushBranch { path, branch } => {
                 self.git().push(&p(&path), &branch)?;
                 json!({})
@@ -727,6 +736,9 @@ impl Workspace {
     }
     pub async fn origin_url(&self, path: &str) -> OpResult<Option<String>> {
         self.typed(Op::OriginUrl { path: path.into() }).await
+    }
+    pub async fn pushed_branch(&self, path: &str) -> OpResult<Option<(String, String)>> {
+        self.typed(Op::PushedBranch { path: path.into() }).await
     }
     pub async fn push_branch(&self, path: &str, branch: &str) -> OpResult<()> {
         let done = self.typed::<Value>(Op::PushBranch {

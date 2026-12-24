@@ -1,5 +1,5 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search]
 
 use app_core::testing::{
     enable_projects, enable_questions, enable_tickets, sample_data, sample_suggestion, FakeCore,
@@ -127,6 +127,20 @@ fn main() {
     };
     if let Some(set) = value_of("--connectors") {
         connectors(&mut data, set);
+    }
+    // The pull request of one agent: `failing` or `ready`.
+    if let Some(kind) = value_of("--pulls") {
+        for s in data.sessions.iter_mut().filter(|s| s.id == "ag-docdb") {
+            s.pr_url = Some("https://github.com/acme/shop-api/pull/415".into());
+        }
+        data.pulls = Some(app_core::testing::FakePulls::sample(
+            "ag-docdb",
+            kind != "ready",
+        ));
+    }
+    // Invented conversations to search.
+    if flags.iter().any(|f| f == "--search") {
+        data.search = Some(app_core::testing::FakeSearch::sample());
     }
     if let Some(ms) = value_of("--connect-delay").and_then(|v| v.parse().ok()) {
         data.connect_delay = std::time::Duration::from_millis(ms);

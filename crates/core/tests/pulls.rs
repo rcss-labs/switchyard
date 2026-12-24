@@ -1,0 +1,769 @@
+//! The pull request of an agent. GitHub and the programs are stand-ins; all data is invented.
+
+mod common;
+use common::direct::config;
+use common::{private_tempdir, Client};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use switchyard_core::app::{self, CoreHandle};
+use switchyard_core::config::CoreConfig;
+use switchyard_intake::{FakeHttp, HttpRequest, HttpResponse};
+use switchyard_proto::Session;
+use switchyard_secrets::{
+    Broker, CommandOutput, CommandRunner, CommandSpec, KeychainBackend, KeychainError, Platform,
+    Secret,
+};
+use switchyard_store::Store;
+
+const URL: &str = "https://github.com/acme/tool/pull/7";
+
+#[derive(Default)]
+struct Keychain(Mutex<HashMap<String, Secret>>);
+
+impl KeychainBackend for Keychain {
+    fn get(&self, _: &str, account: &str) -> Result<Option<Secret>, KeychainError> {
+        Ok(self.0.lock().unwrap().get(account).cloned())
+    }
+    fn exists(&self, s: &str, account: &str) -> Result<bool, KeychainError> {
+        self.get(s, account).map(|v| v.is_some())
+    }
+    fn set(&self, _: &str, account: &str, value: &Secret) -> Result<(), KeychainError> {
+        self.0.lock().unwrap().insert(account.into(), value.clone());
+        Ok(())
+    }
+    fn delete(&self, _: &str, account: &str) -> Result<(), KeychainError> {
+        self.0.lock().unwrap().remove(account);
+        Ok(())
+    }
+}
+
+struct NoCommands;
+impl CommandRunner for NoCommands {
+    fn run(&self, _: &CommandSpec) -> std::io::Result<CommandOutput> {
+        Ok(CommandOutput {
+            code: Some(44),
+            stdout: Secret::new(String::new()),
+            stderr: String::new(),
+        })
+    }
+}
+
+/// What GitHub says about the one pull request.
+#[derive(Clone)]
+struct World {
+    sha: &'static str,
+    state: &'static str,
+    draft: bool,
+    check: &'static str,
+    mergeable: &'static str,
+    limited: bool,
+    /// The pull request whose answers take this long.
+    slow: Option<(u64, u64)>,
+    /// What one review says.
+    review: &'static str,
+    /// Holds one answer until the test lets it go.
+    hold: Option<Arc<Hold>>,
+}
+
+/// The first request whose address ends like this says that it arrived, and waits to be released.
+struct Hold {
+    at: &'static str,
+    taken: AtomicBool,
+    arrived: tokio::sync::mpsc::UnboundedSender<()>,
+    release: Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl Default for World {
+    fn default() -> Self {
+        World {
+            sha: "aaa111",
+            state: "open",
+            draft: false,
+            check: "failure",
+            mergeable: "blocked",
+            limited: false,
+            slow: None,
+            review: "",
+            hold: None,
+        }
+    }
+}
+
+fn github(world: &World, r: &HttpRequest) -> HttpResponse {
+    if world.limited {
+        return HttpResponse::json(403, &json!({"message": "API rate limit exceeded"}))
+            .with_header("retry-after", "600");
+    }
+    let url = r.url.as_str();
+    if let Some(hold) = &world.hold {
+        if url.contains(hold.at) && !hold.taken.swap(true, Ordering::SeqCst) {
+            hold.arrived.send(()).unwrap();
+            hold.release.lock().unwrap().recv().unwrap();
+        }
+    }
+    if let Some((number, millis)) = world.slow {
+        if url.ends_with(&format!("/pulls/{number}")) {
+            std::thread::sleep(Duration::from_millis(millis));
+        }
+    }
+    let body = if url.ends_with("/graphql") {
+        let query = r.body_json().unwrap()["query"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        if query.starts_with("mutation") {
+            json!({"data": {}})
+        } else {
+            let reviews: Vec<Value> = match world.review {
+                "" => Vec::new(),
+                state => vec![json!({"id": "R1", "state": state, "author": {"login": "dana"}})],
+            };
+            let threads = match world.review {
+                "" => json!([{"id": "T1", "isResolved": false,
+                    "isOutdated": false, "path": "src/export.rs", "line": 12,
+                    "comments": {"nodes": [{"author": {"login": "dana"},
+                        "body": "Empty rows break this\u{1b}[201~", "createdAt": null,
+                        "url": null}]}}]),
+                _ => json!([]),
+            };
+            json!({"data": {"viewer": {"login": "me"}, "repository": {
+                "mergeCommitAllowed": false, "squashMergeAllowed": true, "rebaseMergeAllowed": false,
+                "viewerDefaultMergeMethod": "SQUASH",
+                "pullRequest": {"reviewDecision": null, "reviews": {"nodes": reviews},
+                    "reviewThreads": {"nodes": threads}}}}})
+        }
+    } else if url.contains("/check-runs") {
+        json!({"check_runs": [{"id": 12, "name": "test", "status": "completed",
+            "conclusion": world.check, "app": {"slug": "github-actions"}, "output": {}}]})
+    } else if url.contains("/status") {
+        json!({"statuses": []})
+    } else if url.contains("/comments") {
+        json!([])
+    } else if url.ends_with("/actions/jobs/12") {
+        json!({"steps": [{"name": "Run tests", "conclusion": "failure"}]})
+    } else if url.ends_with("/actions/jobs/12/logs") {
+        let mut log = HttpResponse::json(200, &json!(null));
+        log.body = b"2026-12-20T10:00:00Z ##[error]rows were empty\n".to_vec();
+        return log;
+    } else if url.contains("/pulls?head=") {
+        json!([{"number": 7, "state": "open",
+                "head": {"ref": "csv", "repo": {"full_name": "acme/tool"}}}])
+    } else if url.ends_with("/repos/acme/tool") {
+        json!({"default_branch": "main"})
+    } else if url.ends_with("/pulls/7") || url.ends_with("/pulls/8") {
+        json!({"node_id": "PR_1", "number": 7, "title": "Export as CSV",
+            "state": if world.state == "merged" { "closed" } else { world.state },
+            "merged": world.state == "merged", "draft": world.draft,
+            "mergeable_state": world.mergeable,
+            "head": {"ref": "csv", "sha": world.sha, "repo": {"full_name": "acme/tool"}},
+            "base": {"ref": "main", "repo": {"full_name": "acme/tool"}}})
+    } else if url.contains("api.github.com/user") {
+        json!({"login": "me"})
+    } else {
+        return HttpResponse::json(404, &json!({"message": "Not Found"}));
+    };
+    HttpResponse::json(200, &body)
+}
+
+struct Rig {
+    _dir: tempfile::TempDir,
+    dir: PathBuf,
+    cfg: CoreConfig,
+    _core: CoreHandle,
+    client: Client,
+    listener: Client,
+    http: Arc<FakeHttp>,
+    world: Arc<Mutex<World>>,
+    next: u64,
+}
+
+async fn rig() -> Rig {
+    let dir = private_tempdir();
+    let root = dir.path().to_path_buf();
+    std::fs::create_dir_all(root.join("home")).unwrap();
+    let cfg = config(&root);
+    std::fs::create_dir_all(&cfg.data_dir).unwrap();
+    let store = Arc::new(Store::open(cfg.db_path()).unwrap());
+    let broker = Arc::new(
+        Broker::new(Arc::new(NoCommands))
+            .with_platform(Platform::MacOs)
+            .with_keychain(Arc::new(Keychain::default())),
+    );
+    let world: Arc<Mutex<World>> = Arc::default();
+    let seen = world.clone();
+    // Copied, so that a slow answer does not hold the others in the stand-in itself.
+    let http = Arc::new(FakeHttp::new(move |r| {
+        let world = seen.lock().unwrap().clone();
+        github(&world, r)
+    }));
+    let core = app::start(cfg.clone(), store, broker, http.clone())
+        .await
+        .unwrap_or_else(|e| panic!("{e}"));
+    let client = Client::connect(&cfg.socket_path).await;
+    let mut listener = Client::connect(&cfg.socket_path).await;
+    listener.call(1, "events.subscribe", json!({})).await;
+    let mut rig = Rig {
+        _dir: dir,
+        dir: root,
+        cfg,
+        _core: core,
+        client,
+        listener,
+        http,
+        world,
+        next: 1,
+    };
+    rig.ok(
+        "connectors.set_token",
+        json!({"name": "github", "token": "ghp_invented"}),
+    )
+    .await;
+    rig
+}
+
+impl Rig {
+    async fn call(&mut self, method: &str, params: Value) -> Value {
+        self.next += 1;
+        self.client.call(self.next, method, params).await
+    }
+
+    async fn ok(&mut self, method: &str, params: Value) -> Value {
+        let answer = self.call(method, params).await;
+        assert!(answer.get("error").is_none(), "{method} failed: {answer}");
+        answer["result"].clone()
+    }
+
+    async fn code(&mut self, method: &str, params: Value) -> i64 {
+        let answer = self.call(method, params).await;
+        answer["error"]["code"]
+            .as_i64()
+            .unwrap_or_else(|| panic!("{method} did not fail: {answer}"))
+    }
+
+    /// An agent as the store has it after its work.
+    fn agent(&self, id: &str, more: Value) {
+        let mut session = json!({"id": id, "name": "Export", "source_item_id": null,
+            "host": "local", "workspace_kind": "folder", "repo_path": null,
+            "path": self.dir.display().to_string(), "branch": null, "base_branch": null,
+            "agent": "claude", "state": "review", "waiting_reason": null, "pr_url": null,
+            "created_at": "2026-12-20T00:00:00Z", "updated_at": "2026-12-20T00:00:00Z",
+            "ended_at": null, "tmux_target": ""});
+        for (key, value) in more.as_object().unwrap() {
+            session[key] = value.clone();
+        }
+        let session: Session = serde_json::from_value(session).unwrap();
+        Store::open(self.cfg.db_path())
+            .unwrap()
+            .upsert_session(&session)
+            .unwrap();
+    }
+
+    fn change(&self, change: impl FnOnce(&mut World)) {
+        change(&mut self.world.lock().unwrap());
+    }
+
+    async fn get(&mut self, id: &str) -> Value {
+        self.ok("pulls.get", json!({"id": id, "refresh": true}))
+            .await
+    }
+
+    /// The kinds of the pull request notices that arrived since the last time.
+    async fn told(&mut self) -> Vec<String> {
+        let mut kinds = Vec::new();
+        while let Ok(Some(line)) =
+            tokio::time::timeout(Duration::from_millis(300), self.listener.recv()).await
+        {
+            let kind = line["params"]["data"]["kind"].as_str().unwrap_or("");
+            if let Some(kind) = kind.strip_prefix("pull_request_") {
+                kinds.push(kind.to_string());
+            }
+        }
+        kinds
+    }
+
+    fn mutations(&self) -> Vec<Value> {
+        self.http
+            .requests()
+            .iter()
+            .filter_map(HttpRequest::body_json)
+            .filter(|b| {
+                b["query"]
+                    .as_str()
+                    .is_some_and(|q| q.starts_with("mutation"))
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn a_pasted_pull_request_is_followed_and_each_notice_comes_once_per_commit() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({}));
+    assert_eq!(
+        rig.code(
+            "pulls.set_url",
+            json!({"id": "s1", "url": "https://evil.example.com/acme/tool/pull/7"})
+        )
+        .await,
+        -32602
+    );
+    let view = rig
+        .ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    assert_eq!(view["pull"]["state"], "open", "{view}");
+    assert_eq!(view["pull"]["checks"][0]["state"], "failed");
+    assert_eq!(view["pull"]["threads"][0]["path"], "src/export.rs");
+    assert_eq!(rig.told().await, vec!["checks", "review"]);
+    rig.get("s1").await;
+    assert_eq!(rig.told().await, Vec::<String>::new());
+
+    rig.change(|w| {
+        w.sha = "bbb222";
+        w.check = "success";
+        w.mergeable = "clean";
+    });
+    let view = rig.get("s1").await;
+    assert_eq!(view["pull"]["merge_state"], "ready", "{view}");
+    assert_eq!(rig.told().await, vec!["ready"]);
+    rig.change(|w| w.state = "merged");
+    assert_eq!(rig.get("s1").await["pull"]["state"], "merged");
+    assert_eq!(rig.told().await, vec!["merged"]);
+
+    let view = rig.ok("pulls.set_url", json!({"id": "s1"})).await;
+    assert!(view.get("pull").is_none(), "{view}");
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let out = std::process::Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+}
+
+/// A repository of the agent with its branch `csv` pushed to GitHub.
+fn pushed_branch(rig: &Rig) -> String {
+    let repo = rig.dir.join("pushed");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "--initial-branch=csv"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    let origin = "https://github.com/acme/tool.git";
+    git(&repo, &["remote", "add", "origin", origin]);
+    git(&repo, &["update-ref", "refs/remotes/origin/csv", "HEAD"]);
+    repo.display().to_string()
+}
+
+#[tokio::test]
+async fn the_pull_request_of_the_pushed_branch_is_found_by_itself() {
+    let mut rig = rig().await;
+    let repo = rig.dir.join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    git(&repo, &["init", "-q", "--initial-branch=csv"]);
+    git(&repo, &["commit", "-q", "--allow-empty", "-m", "start"]);
+    git(
+        &repo,
+        &[
+            "remote",
+            "add",
+            "origin",
+            "https://github.com/acme/tool.git",
+        ],
+    );
+    rig.agent(
+        "s1",
+        json!({"workspace_kind": "worktree", "path": repo.display().to_string(), "branch": "csv"}),
+    );
+    // Not pushed yet.
+    assert!(rig.get("s1").await.get("pull").is_none());
+    git(&repo, &["update-ref", "refs/remotes/origin/csv", "HEAD"]);
+    let view = rig.get("s1").await;
+    assert_eq!(view["pull"]["url"], URL, "{view}");
+    let session = rig.ok("sessions.get", json!({"id": "s1"})).await;
+    assert_eq!(session["pr_url"], URL);
+}
+
+#[tokio::test]
+async fn send_to_agent_writes_one_message_and_never_answers_a_question_of_the_agent() {
+    let mut rig = rig().await;
+    rig.agent(
+        "s1",
+        json!({"state": "waiting_on_me", "waiting_reason": "question", "pr_url": URL}),
+    );
+    assert_eq!(rig.code("pulls.send", json!({"id": "s1"})).await, -32602);
+    let sent = rig.ok("pulls.send", json!({"id": "s1", "all": true})).await;
+    let text = sent["text"].as_str().unwrap();
+    for part in [
+        URL,
+        "### test (failed)",
+        "rows were empty",
+        "src/export.rs, line 12",
+        "> Empty rows break this",
+    ] {
+        assert!(text.contains(part), "{part} is missing:\n{text}");
+    }
+    assert!(!text.contains('\u{1b}'));
+    assert_eq!(sent["type"], json!([{"paste": text}, {"key": "enter"}]));
+    assert_eq!(sent["continued"], false);
+
+    let only = rig
+        .ok("pulls.send", json!({"id": "s1", "threads": ["T1"]}))
+        .await;
+    assert!(!only["text"].as_str().unwrap().contains("### test"));
+
+    rig.agent(
+        "s2",
+        json!({"state": "waiting_on_me", "waiting_reason": "terminal", "pr_url": URL}),
+    );
+    assert_eq!(
+        rig.code("pulls.send", json!({"id": "s2", "all": true}))
+            .await,
+        -32005
+    );
+}
+
+#[tokio::test]
+async fn a_merge_and_ready_for_review_are_sent_exactly_once() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    assert_eq!(rig.code("pulls.ready", json!({"id": "s1"})).await, -32005);
+    rig.change(|w| {
+        w.check = "success";
+        w.mergeable = "clean";
+    });
+    let params = json!({"id": "s1", "method": "squash", "head_sha": "old999"});
+    assert_eq!(rig.code("pulls.merge", params).await, -32005);
+    assert!(rig.mutations().is_empty());
+    let params = json!({"id": "s1", "method": "squash", "head_sha": "aaa111"});
+    rig.ok("pulls.merge", params.clone()).await;
+    assert_eq!(rig.code("pulls.merge", params).await, -32005);
+    let sent = rig.mutations();
+    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent[0]["variables"]["sha"], "aaa111");
+
+    rig.change(|w| w.draft = true);
+    // The agent follows another pull request than the one that was shown.
+    let shown = "https://github.com/acme/tool/pull/8";
+    let refused = rig
+        .call("pulls.ready", json!({"id": "s1", "url": shown}))
+        .await;
+    assert_eq!(refused["error"]["code"], -32005, "{refused}");
+    assert_eq!(
+        refused["error"]["message"],
+        "the pull request is another now; look at it again"
+    );
+    assert_eq!(rig.mutations().len(), 1);
+    rig.ok("pulls.ready", json!({"id": "s1", "url": URL})).await;
+    assert_eq!(rig.code("pulls.ready", json!({"id": "s1"})).await, -32005);
+    assert_eq!(rig.mutations().len(), 2);
+}
+
+#[tokio::test]
+async fn an_agent_that_ended_is_continued_with_the_message() {
+    let mut rig = rig().await;
+    let conversation = "11111111-2222-3333-4444-555555555555";
+    let id = "99999999-2222-3333-4444-555555555555";
+    let project = rig.dir.join("home/.claude/projects/p");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{conversation}.jsonl")), "{}\n").unwrap();
+    rig.agent(
+        id,
+        json!({"pr_url": URL, "conversation_id": conversation, "agent_started": true}),
+    );
+    let sent = rig.ok("pulls.send", json!({"id": id, "all": true})).await;
+    assert_eq!(sent["continued"], true, "{sent}");
+    assert_eq!(sent["type"], json!([]));
+    let session = rig.ok("sessions.get", json!({"id": id})).await;
+    assert_eq!(session["state"], "running", "{session}");
+}
+
+#[tokio::test]
+async fn two_that_send_at_once_continue_an_ended_agent_once() {
+    let mut rig = rig().await;
+    let conversation = "11111111-2222-3333-4444-555555555555";
+    let id = "99999999-2222-3333-4444-555555555555";
+    let project = rig.dir.join("home/.claude/projects/p");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::write(project.join(format!("{conversation}.jsonl")), "{}\n").unwrap();
+    rig.agent(
+        id,
+        json!({"pr_url": URL, "conversation_id": conversation, "agent_started": true}),
+    );
+    rig.get(id).await;
+    let mut other = Client::connect(&rig.cfg.socket_path).await;
+    let params = json!({"id": id, "all": true});
+    let (first, second) = tokio::join!(
+        rig.call("pulls.send", params.clone()),
+        other.call(1, "pulls.send", params.clone())
+    );
+    let answers = [first, second];
+    let continued = answers
+        .iter()
+        .filter(|a| a["result"]["continued"] == true)
+        .count();
+    let refused = answers
+        .iter()
+        .filter(|a| a["error"]["code"] == -32005)
+        .count();
+    assert_eq!((continued, refused), (1, 1), "{answers:?}");
+}
+
+#[tokio::test]
+async fn a_finished_agent_is_followed_to_the_end_of_its_pull_request() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"state": "done", "pr_url": URL}));
+    // Core looks by itself; nobody has the panel open.
+    let mut told = Vec::new();
+    for _ in 0..30 {
+        told.extend(rig.told().await);
+        if !told.is_empty() {
+            break;
+        }
+    }
+    assert!(told.contains(&"checks".to_string()), "{told:?}");
+}
+
+#[tokio::test]
+async fn after_a_rate_limit_github_is_left_alone_and_it_is_said() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    rig.change(|w| w.limited = true);
+    let view = rig.get("s1").await;
+    let problem = view["problem"].as_str().unwrap().to_string();
+    assert!(
+        problem.contains("limiting requests") && problem.contains("10 minutes"),
+        "{problem}"
+    );
+    let asked = rig.http.requests().len();
+    rig.change(|w| w.limited = false);
+    let view = rig.get("s1").await;
+    assert_eq!(rig.http.requests().len(), asked, "{view}");
+    assert!(view["problem"]
+        .as_str()
+        .unwrap()
+        .contains("limiting requests"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_answer_about_one_pull_request_holds_no_other_agent() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    rig.agent(
+        "s2",
+        json!({"pr_url": "https://github.com/acme/tool/pull/8"}),
+    );
+    rig.change(|w| {
+        w.check = "success";
+        w.mergeable = "clean";
+        w.slow = Some((8, 3000));
+    });
+    let mut other = Client::connect(&rig.cfg.socket_path).await;
+    let slow = tokio::spawn(async move {
+        other
+            .call(1, "pulls.get", json!({"id": "s2", "refresh": true}))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let started = std::time::Instant::now();
+    let params = json!({"id": "s1", "method": "squash", "head_sha": "aaa111"});
+    rig.ok("pulls.merge", params).await;
+    assert!(
+        started.elapsed() < Duration::from_millis(2000),
+        "{:?}",
+        started.elapsed()
+    );
+    slow.await.unwrap();
+}
+
+#[tokio::test]
+async fn a_merge_made_here_is_not_announced() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    rig.change(|w| {
+        w.check = "success";
+        w.mergeable = "clean";
+    });
+    rig.get("s1").await;
+    rig.told().await;
+    let params = json!({"id": "s1", "method": "squash", "head_sha": "aaa111"});
+    rig.ok("pulls.merge", params).await;
+    rig.change(|w| w.state = "merged");
+    assert_eq!(rig.get("s1").await["pull"]["state"], "merged");
+    assert_eq!(rig.told().await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_removed_agent_leaves_nothing_behind() {
+    let mut rig = rig().await;
+    rig.agent("gone-agent", json!({"state": "done"}));
+    rig.ok("pulls.set_url", json!({"id": "gone-agent", "url": URL}))
+        .await;
+    let file = rig.cfg.data_dir.join("pulls.json");
+    assert!(std::fs::read_to_string(&file)
+        .unwrap()
+        .contains("gone-agent"));
+    let removed = rig
+        .ok("sessions.remove", json!({"ids": ["gone-agent"]}))
+        .await;
+    assert_eq!(removed["removed"], json!(["gone-agent"]), "{removed}");
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(!kept.contains("gone-agent"), "{kept}");
+}
+
+impl Rig {
+    /// Makes the next request for `at` wait. Gives what says that it arrived, and what lets it go.
+    fn hold(
+        &self,
+        at: &'static str,
+    ) -> (
+        tokio::sync::mpsc::UnboundedReceiver<()>,
+        std::sync::mpsc::Sender<()>,
+    ) {
+        let (arrived, seen) = tokio::sync::mpsc::unbounded_channel();
+        let (release, held) = std::sync::mpsc::channel();
+        self.change(|w| {
+            w.hold = Some(Arc::new(Hold {
+                at,
+                taken: AtomicBool::new(false),
+                arrived,
+                release: Mutex::new(held),
+            }))
+        });
+        (seen, release)
+    }
+
+    async fn connect(&self) -> Client {
+        Client::connect(&self.cfg.socket_path).await
+    }
+
+    fn stored(&self, id: &str) -> Value {
+        let store = Store::open(self.cfg.db_path()).unwrap();
+        serde_json::to_value(store.get_session(id).unwrap()).unwrap()
+    }
+
+    fn mark(&self, id: &str) -> Value {
+        let text = std::fs::read_to_string(self.cfg.data_dir.join("pulls.json")).unwrap();
+        serde_json::from_str::<Value>(&text).unwrap()[id].clone()
+    }
+}
+
+/// Answers of Core that have nothing to do with the held request: by the time they are all here,
+/// a request sent before them that waits for nothing has been answered too.
+async fn round_trips(rig: &mut Rig) {
+    for _ in 0..20 {
+        rig.ok("sessions.list", json!({})).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_on_its_way_does_not_undo_stop_following() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    let (mut arrived, release) = rig.hold("/pulls/7");
+    let mut reader = rig.connect().await;
+    reader
+        .send(1, "pulls.get", json!({"id": "s1", "refresh": true}))
+        .await;
+    arrived.recv().await.unwrap();
+    let mut stopper = rig.connect().await;
+    stopper.send(1, "pulls.set_url", json!({"id": "s1"})).await;
+    round_trips(&mut rig).await;
+    release.send(()).unwrap();
+    stopper.recv().await.unwrap();
+    reader.recv().await.unwrap();
+
+    let view = rig.ok("pulls.get", json!({"id": "s1"})).await;
+    assert!(view.get("pull").is_none(), "{view}");
+    assert_eq!(rig.mark("s1")["forgotten"], true);
+    assert_eq!(rig.stored("s1")["pr_url"], Value::Null);
+    assert!(rig.stored("s1").get("pull_needs_you").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_search_of_the_branch_on_its_way_does_not_undo_stop_following() {
+    let mut rig = rig().await;
+    let repo = pushed_branch(&rig);
+    rig.agent(
+        "s1",
+        json!({"workspace_kind": "worktree", "path": repo, "repo_path": repo,
+               "branch": "csv", "base_branch": "main", "state": "review"}),
+    );
+    let (mut arrived, release) = rig.hold("/pulls?head=");
+    let mut reader = rig.connect().await;
+    reader
+        .send(1, "pulls.get", json!({"id": "s1", "refresh": true}))
+        .await;
+    arrived.recv().await.unwrap();
+    let mut stopper = rig.connect().await;
+    stopper.send(1, "pulls.set_url", json!({"id": "s1"})).await;
+    round_trips(&mut rig).await;
+    release.send(()).unwrap();
+    stopper.recv().await.unwrap();
+    reader.recv().await.unwrap();
+
+    assert_eq!(rig.stored("s1")["pr_url"], Value::Null);
+    assert_eq!(rig.mark("s1")["forgotten"], true);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_read_of_another_address_than_the_agent_has_by_then_is_dropped() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    let (mut arrived, release) = rig.hold("/pulls/7");
+    let mut reader = rig.connect().await;
+    reader
+        .send(1, "pulls.get", json!({"id": "s1", "refresh": true}))
+        .await;
+    arrived.recv().await.unwrap();
+    // The address changes underneath, as "Finish" with a draft pull request changes it.
+    rig.agent("s1", json!({"pr_url": null}));
+    release.send(()).unwrap();
+    let answer = reader.recv().await.unwrap();
+    assert!(answer["result"].get("pull").is_none(), "{answer}");
+    assert_eq!(rig.told().await, Vec::<String>::new());
+    assert!(rig.stored("s1").get("pull_needs_you").is_none());
+}
+
+#[tokio::test]
+async fn the_agent_says_when_its_pull_request_needs_the_owner() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    // A failed check.
+    rig.get("s1").await;
+    assert_eq!(rig.stored("s1")["pull_needs_you"], true);
+    let listed = rig.ok("sessions.get", json!({"id": "s1"})).await;
+    assert_eq!(listed["pull_needs_you"], true, "{listed}");
+    rig.ok("pulls.set_url", json!({"id": "s1"})).await;
+    assert!(rig.stored("s1").get("pull_needs_you").is_none());
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    rig.change(|w| w.state = "merged");
+    rig.get("s1").await;
+    assert!(rig.stored("s1").get("pull_needs_you").is_none());
+}
+
+#[tokio::test]
+async fn changes_asked_for_without_a_comment_need_the_owner_too() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({"pr_url": URL}));
+    rig.change(|w| w.check = "success");
+    let view = rig.get("s1").await;
+    // Only the comment of the stand-in is left to answer.
+    assert!(view["pull"].get("changes_requested").is_none(), "{view}");
+    rig.change(|w| {
+        w.review = "CHANGES_REQUESTED";
+        w.sha = "bbb222";
+    });
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    let view = rig.get("s1").await;
+    assert_eq!(view["pull"]["changes_requested"], true, "{view}");
+    assert_eq!(view["pull"]["threads"], json!([]), "{view}");
+    assert_eq!(rig.stored("s1")["pull_needs_you"], true);
+}

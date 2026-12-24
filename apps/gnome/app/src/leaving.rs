@@ -1,5 +1,5 @@
 //! What quitting, or starting again for an update, would lose of what the owner typed: comments
-//! not sent and templates not saved. Asked about before the app goes.
+//! not sent, templates not saved and an address not followed. Asked about before the app goes.
 
 use crate::ctx::Ctx;
 use adw::prelude::*;
@@ -16,6 +16,18 @@ pub fn unsaved(ctx: &Ctx) -> Vec<String> {
         ));
     }
     lost.extend(ctx.templates.borrow().unsaved());
+    let typed = ctx.addresses.borrow().iter().any(|field| {
+        field.upgrade().is_some_and(|field| {
+            // A field that was taken off the page is gone, whatever still holds it.
+            let on_page = field
+                .dynamic_cast_ref::<gtk::Widget>()
+                .is_some_and(|w| w.root().is_some());
+            on_page && !field.text().trim().is_empty()
+        })
+    });
+    if typed {
+        lost.push("An address of a pull request you typed is not followed.".to_string());
+    }
     lost
 }
 

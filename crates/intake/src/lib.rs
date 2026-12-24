@@ -12,6 +12,7 @@ pub mod jira;
 pub mod markdown;
 pub mod mrkdwn;
 pub mod obsidian;
+pub mod pulls;
 pub mod slack;
 pub mod source;
 pub use switchyard_usage as usage;

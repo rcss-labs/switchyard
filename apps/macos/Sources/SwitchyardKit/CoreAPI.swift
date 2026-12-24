@@ -143,6 +143,53 @@ extension CoreClient {
     public func pinSession(_ id: String, _ pinned: Bool) async throws -> Session {
         try await call("sessions.pin", params: idParams(id, ["pinned": .bool(pinned)]))
     }
+    public func pull(_ id: String, refresh: Bool) async throws -> PullView {
+        try await call("pulls.get", params: idParams(id, refresh ? ["refresh": .bool(true)] : [:]))
+    }
+    public func setPullURL(_ id: String, _ url: String?) async throws -> PullView {
+        try await call("pulls.set_url", params: idParams(id, url.map { ["url": .string($0)] } ?? [:]))
+    }
+    public func checkLog(_ id: String, check: String) async throws -> CheckLog { try await call("pulls.log", params: idParams(id, ["check_id": .string(check)])) }
+    public func sendPull(_ id: String, checks: [String], threads: [String], all: Bool) async throws -> PullSend {
+        var p: [String: JSONValue] = [:]
+        if all { p["all"] = .bool(true) }
+        if !checks.isEmpty { p["checks"] = .array(checks.map(JSONValue.string)) }
+        if !threads.isEmpty { p["threads"] = .array(threads.map(JSONValue.string)) }
+        return try await call("pulls.send", params: idParams(id, p))
+    }
+    // Core holds these up to 60 s for GitHub.
+    public func readyPull(_ id: String, url: String? = nil) async throws -> PullView {
+        try await call("pulls.ready", params: idParams(id, url.map { ["url": .string($0)] } ?? [:]), timeout: .seconds(75))
+    }
+    public func mergePull(_ id: String, method: MergeMethod, headSha: String) async throws -> PullView {
+        try await call("pulls.merge", params: idParams(id, ["method": .string(method.rawValue), "head_sha": .string(headSha)]), timeout: .seconds(75))
+    }
+
+    public func search(_ q: SearchQuery, offset: Int) async throws -> SearchResults {
+        var p: [String: JSONValue] = ["words": .string(q.words)]
+        if let project = q.project { p["project"] = .string(project) }
+        if let agent = q.agent { p["agent"] = .string(agent.rawValue) }
+        if let host = q.host { p["host"] = .string(host) }
+        if let since = q.since { p["since"] = .string(ISO8601DateFormatter().string(from: since)) }
+        if q.inOutput { p["in_output"] = .bool(true) }
+        if offset > 0 { p["offset"] = .number(Double(offset)) }
+        return try await call("search.query", params: .object(p))
+    }
+    public func conversation(_ key: String, words: String, inOutput: Bool, around: UInt32?, from: UInt32?, count: UInt32) async throws -> ConversationView {
+        var p: [String: JSONValue] = ["key": .string(key), "words": .string(words), "count": .number(Double(count))]
+        if inOutput { p["in_output"] = .bool(true) }
+        if let around { p["around"] = .number(Double(around)) }
+        if let from { p["from"] = .number(Double(from)) }
+        return try await call("search.conversation", params: .object(p))
+    }
+    public func continueConversation(_ key: String, folder: String?) async throws -> Session {
+        var p: [String: JSONValue] = ["key": .string(key)]
+        if let folder { p["folder"] = .string(folder) }
+        return try await call("search.continue", params: .object(p))
+    }
+    public func searchStatus() async throws -> SearchStatus { try await call("search.status") }
+    public func rebuildSearchIndex() async throws -> SearchStatus { try await call("search.rebuild") }
+
     public func listSessions() async throws -> [Session] { try await lossyList("sessions.list") }
     public func getSession(_ id: String) async throws -> Session { try await call("sessions.get", params: idParams(id)) }
     public func createSession(_ request: CreateSession) async throws -> Session {

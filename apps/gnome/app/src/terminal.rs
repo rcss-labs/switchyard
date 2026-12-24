@@ -12,6 +12,8 @@ use crate::terminal_look::{self, Blink, Look, Scrollbar, Shape, SystemStore, Tex
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::AttachCommand;
+use app_core::inputline::InputLine;
+use app_core::questions::dialog_open;
 use app_core::terminalhost::{
     run_argv, terminal_view, wording, Local, PageAction, TerminalHost, TerminalView, WantedAction,
     WAITING_LONG,
@@ -53,6 +55,10 @@ pub struct Terminals {
     on_pane_changed: RefCell<Option<PaneChanged>>,
     /// Told when the owner presses a key in an agent's terminal that would answer a dialog there.
     on_owner_key: RefCell<Option<OwnerKey>>,
+    /// What the owner typed into each agent's terminal and has not sent, and whether the app is
+    /// typing right now: that is not the owner's.
+    inputs: RefCell<HashMap<String, InputLine>>,
+    app_types: Cell<bool>,
     /// Told when an agent can be typed into, or no longer; and which can.
     on_typable_changed: RefCell<Option<Rc<dyn Fn()>>>,
     typable_now: RefCell<HashSet<String>>,
@@ -258,6 +264,8 @@ impl Terminals {
             root,
             on_pane_changed: RefCell::new(None),
             on_owner_key: RefCell::new(None),
+            inputs: RefCell::default(),
+            app_types: Cell::new(false),
             on_typable_changed: RefCell::new(None),
             typable_now: RefCell::default(),
             pages: RefCell::new(HashMap::new()),
@@ -466,6 +474,44 @@ impl Terminals {
         terminal.add_controller(keys);
     }
 
+    /// Keeps what is in the agent's input line, as far as the keys that go to it tell. What is
+    /// pressed at a dialog is not part of it.
+    fn follow_input(self: &Rc<Self>, id: &str, terminal: &vte::Terminal) {
+        self.inputs.borrow_mut().remove(id);
+        let (weak, id) = (Rc::downgrade(self), id.to_string());
+        terminal.connect_commit(move |_, text, _| {
+            let Some(this) = weak.upgrade() else { return };
+            let session = this.ctx.controller.agent(&id);
+            if this.app_types.get() || session.is_some_and(|s| dialog_open(&s)) {
+                return;
+            }
+            this.inputs
+                .borrow_mut()
+                .entry(id.clone())
+                .or_default()
+                .sent(text);
+        });
+    }
+
+    /// Runs `type_it`, whose keys are not taken for the owner's.
+    pub fn typing_for_the_agent(&self, type_it: impl FnOnce()) {
+        self.app_types.set(true);
+        type_it();
+        self.app_types.set(false);
+    }
+
+    /// Whether the owner has text in the input line of this agent's terminal.
+    pub fn input_has_text(&self, id: &str) -> bool {
+        let Some(terminal) = self.typable(id) else {
+            return false;
+        };
+        let screen = crate::answering::screen_of(&terminal);
+        self.inputs
+            .borrow()
+            .get(id)
+            .is_some_and(|line| line.has_text(&screen))
+    }
+
     fn show_status(
         &self,
         page: &Rc<TermPage>,
@@ -569,6 +615,7 @@ impl Terminals {
         clipboard_keys(&terminal);
         context_menu(&terminal);
         self.owner_keys(id, &terminal);
+        self.follow_input(id, &terminal);
         let holder = gtk::ScrolledWindow::new();
         holder.set_child(Some(&terminal));
         holder.set_hscrollbar_policy(gtk::PolicyType::Never);

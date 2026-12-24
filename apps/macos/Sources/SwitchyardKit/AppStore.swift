@@ -37,6 +37,7 @@ public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
 public enum Route: Hashable, Sendable {
     case questions
     case inbox
+    case search
     case agent(String)
     case usage
     case machine
@@ -48,6 +49,7 @@ public enum Route: Hashable, Sendable {
         switch self {
         case .questions: return "questions"
         case .inbox: return "inbox"
+        case .search: return "search"
         case .agent(let id): return "agent:\(id)"
         case .usage: return "usage"
         case .machine: return "machine"
@@ -58,7 +60,7 @@ public enum Route: Hashable, Sendable {
     }
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
-        else { self = [Route.questions, .usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
+        else { self = [Route.questions, .search, .usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
     }
 }
 
@@ -70,9 +72,9 @@ public enum ToolsSection: String, CaseIterable, Identifiable, Sendable {
 
 /// What can be opened in a panel over an agent's terminal.
 public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
-    case brief, diff, rules, info, workers
+    case brief, diff, rules, info, workers, pull
     public var id: String { rawValue }
-    public var title: String { rawValue.capitalized }
+    public var title: String { self == .pull ? "Pull request" : rawValue.capitalized }
     /// The SF Symbol of its icon in the strip.
     public var symbol: String {
         switch self {
@@ -81,12 +83,13 @@ public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
         case .rules: return "list.bullet.rectangle"
         case .info: return "info.circle"
         case .workers: return "point.3.connected.trianglepath.dotted"
+        case .pull: return "arrow.triangle.pull"
         }
     }
 
     /// 440 points, 720 for a diff or the workers, and never more than the terminal area it covers. Filled, all of it.
     public static func width(for panel: AgentPanel, available: CGFloat, filled: Bool = false) -> CGFloat {
-        max(0, filled ? available : min(panel == .diff || panel == .workers ? 720 : 440, available))
+        max(0, filled ? available : min(panel == .diff || panel == .workers ? 720 : panel == .pull ? 560 : 440, available))
     }
 
     /// How far a card on the terminal area moves aside for the open panel. It stays put when what would be left
@@ -209,6 +212,8 @@ public final class AppStore {
     public private(set) var panelFilled = false
     public let workers: WorkersModel
     public let questions = QuestionsModel()
+    public let pulls = PullsModel()
+    public let search = SearchModel()
     public let itemActions = ItemActions()
     public let templates = TemplatesModel()
     /// The template the New agent sheet opens with, from Cmd-K.
@@ -326,6 +331,8 @@ public final class AppStore {
             return
         }
         directTerminal = caps.contains(Capabilities.directTerminal)
+        pulls.supported = caps.contains(Capabilities.pulls)
+        search.supported = caps.contains(Capabilities.search)
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -932,11 +939,16 @@ public final class AppStore {
             starter.want(id)
             pumpTerminalStarts()
         case .sessionRemoved(let id):
+            if pulls.supported { withdrawPullNotices(id, all: true) }
             if directTerminal { terminalEnded(id) }
             dropFromList([id])
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
         case .projectsChanged: Task { await reloadProjects() }
+        case .pullRequestChanged(let view):
+            pulls.take(view)
+            withdrawPullNotices(view.sessionId)
+        case .searchIndexChanged(let status): searchIndexChanged(status)
         case .templatesChanged: Task { await templates.reload() }
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }
         case .hostChanged(let h):
@@ -970,6 +982,7 @@ public final class AppStore {
             activity[s.id] = (s.lastEventAt, s.lastMessage)
             if sessions[i].ignoringActivity == s.ignoringActivity { return }
             sessions[i] = s
+            questionEnded(s.id)
         } else { sessions.append(s); activity[s.id] = (s.lastEventAt, s.lastMessage) }
     }
 
@@ -1086,6 +1099,9 @@ public final class AppStore {
         if kind == .connectorRefused {
             focusedConnector = connector.flatMap(ConnectorService.init(rawValue:)) ?? sourceProblems.first?.service
             route = .settings
+        }
+        else if let sessionId, [.pullRequestChecks, .pullRequestReview, .pullRequestReady, .pullRequestMerged].contains(kind) {
+            open(agent: sessionId, panel: .pull)
         }
         else if let sessionId {
             open(agent: sessionId)

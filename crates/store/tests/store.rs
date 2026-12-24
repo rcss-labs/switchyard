@@ -42,6 +42,7 @@ fn session(id: &str, state: SessionState) -> Session {
         state,
         waiting_reason: Some(WaitingReason::Question),
         pr_url: None,
+        pull_needs_you: false,
         failure_reason: None,
         conversation_id: None,
         agent_started: false,

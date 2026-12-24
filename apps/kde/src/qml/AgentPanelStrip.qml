@@ -41,6 +41,16 @@ Rectangle {
                     app.togglePanel(modelData.name)
                     if (!visualFocus) terminals.focusTerminal()
                 }
+                // The pull request waits for the owner.
+                Rectangle {
+                    objectName: "panelMark-" + button.modelData.name
+                    visible: button.modelData.name === "pull" && app.pulls.revision >= 0 && app.pulls.needsOwner(app.selectedAgentId)
+                    anchors { top: parent.top; right: parent.right; margins: 2 }
+                    width: Kirigami.Units.smallSpacing * 2
+                    height: width
+                    radius: width / 2
+                    color: Brand.signalOrange
+                }
                 onHoveredChanged: {
                     if (hovered) { const at = mapToGlobal(0, 0); terminals.showToolTip(toolTipText, at.x, at.y) }
                     else terminals.hideToolTip()

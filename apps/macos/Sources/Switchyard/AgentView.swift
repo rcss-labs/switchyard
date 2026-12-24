@@ -33,7 +33,7 @@ struct AgentView: View {
                     .background { PanelEvents(store: store, rest: rest) }
                     .overlay { AgentPanelOverlay(session: session) }
                     .overlay { QuestionOverlay(session: session) }
-                AgentPanelStrip()
+                AgentPanelStrip(session: session)
             }
         }
         // A Slack item's name starts with an id that nobody reads.

@@ -94,5 +94,7 @@ public enum JSONValue: Codable, Sendable, Equatable,
     }
 
     public var stringValue: String? { if case .string(let s) = self { return s }; return nil }
+    public var intValue: Int? { if case .number(let n) = self { return Int(n) }; return nil }
+    public var boolValue: Bool? { if case .bool(let b) = self { return b }; return nil }
     public subscript(key: String) -> JSONValue? { if case .object(let o) = self { return o[key] }; return nil }
 }

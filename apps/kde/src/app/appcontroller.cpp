@@ -59,7 +59,10 @@ AppController::AppController(QObject *parent)
                        return ids;
                    },
                    [this] { return m_repos.values(); }, [this] { return m_settings; }},
-                  &m_templates)
+                  &m_templates),
+      m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+              [this](const QString &id) { return m_agents.find(id); }, &m_questions),
+      m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
 {
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
     connect(this, &AppController::panelChanged, this, [this] { m_workers.watch(m_panel == QLatin1String("workers") ? m_selected : QString()); });
@@ -129,7 +132,20 @@ AppController::AppController(QObject *parent)
         Q_EMIT connectionStateChanged();
         Q_EMIT updateChanged(); // the banner is only for a connected Core
     });
-    connect(&m_client, &CoreClient::ready, this, [this] { m_reader.reset(); m_templates.reload(); });
+    connect(&m_client, &CoreClient::ready, this, [this] {
+        m_reader.reset();
+        m_templates.reload();
+        m_pulls.setSupported(m_client.hasCapability(QStringLiteral("pulls")));
+        m_search.setSupported(m_client.hasCapability(QStringLiteral("search")));
+    });
+    // The pull request panel asks only while somebody can see it.
+    connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
+    connect(this, &AppController::countsChanged, &m_pulls, &PullsController::sessionsChanged);
+    // A late answer does not take an owner who has moved on.
+    connect(&m_pulls, &PullsController::urlSet, this, [this](const QString &id) {
+        if (m_selected == id) return openAgent(id, QStringLiteral("pull"));
+        if (const auto s = m_agents.find(id)) Q_EMIT notify(QStringLiteral("pull_url_set"), s->name, QStringLiteral("The pull request is followed now."), id);
+    });
     connect(&m_client, &CoreClient::ready, this, &AppController::onReady);
     connect(&m_client, &CoreClient::eventReceived, this, &AppController::onEvent);
 }
@@ -504,6 +520,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     create->shortcut = QStringLiteral("Ctrl+N");
     action("questions", "Questions");
     action("refresh", "Refresh Inbox");
+    if (m_search.supported()) action("search", "Search old work");
     if (m_updateSupported) action("update", "Check for updates");
     for (const QVariant &page : pages) {
         const QVariantMap p = page.toMap();
@@ -556,6 +573,12 @@ void AppController::onEvent(const Event &event)
     case Event::Type::InboxChanged:
         refreshInbox();
         break;
+    case Event::Type::PullRequestChanged:
+        m_pulls.take(event.data);
+        break;
+    case Event::Type::SearchIndexChanged:
+        m_search.indexChanged(event.data);
+        break;
     case Event::Type::TemplatesChanged:
         m_templates.reload();
         break;
@@ -606,6 +629,11 @@ void AppController::applyResult(const QString &method, const QJsonObject &params
         applyProjects(result);
     } else if (method == QLatin1String(method::SessionsPin)) {
         upsertSession(result.toObject());
+    } else if (method == QLatin1String("search.continue")) {
+        upsertSession(result.toObject());
+        const QString id = result.toObject().value("id").toString();
+        if (m_selected.isEmpty() && m_section == QLatin1String("search")) selectAgent(id);
+        else if (const auto s = m_agents.find(id)) Q_EMIT notify(QStringLiteral("search_continued"), s->name, QStringLiteral("The conversation was continued."), id);
     } else if (method == QLatin1String(method::SessionsCreate)) {
         upsertSession(result.toObject());
         if (select) selectAgent(result.toObject().value("id").toString());

@@ -336,6 +336,35 @@ impl PanelHost {
         }
     }
 
+    fn button(&self, panel: Panel) -> Option<&gtk::ToggleButton> {
+        self.buttons.iter().find(|b| b.0 == panel).map(|b| &b.1)
+    }
+
+    /// Whether the strip has the icon of this panel.
+    pub fn set_offered(&self, panel: Panel, offered: bool) {
+        if let Some(button) = self.button(panel) {
+            button.set_visible(offered);
+        }
+    }
+
+    /// A dot on the icon: what is in the panel waits for the owner.
+    pub fn set_marked(&self, panel: Panel, marked: bool) {
+        let Some(button) = self.button(panel) else {
+            return;
+        };
+        let title = if marked {
+            button.add_css_class("sy-needs-you");
+            format!("{}: needs you", panel.title())
+        } else {
+            button.remove_css_class("sy-needs-you");
+            panel.title().to_string()
+        };
+        if button.tooltip_text().as_deref() != Some(&title) {
+            button.set_tooltip_text(Some(&title));
+            button.update_property(&[gtk::accessible::Property::Label(&title)]);
+        }
+    }
+
     pub fn set_open(&self, panel: Option<Panel>) {
         let before = self.open.replace(panel);
         for (of, button) in &self.buttons {

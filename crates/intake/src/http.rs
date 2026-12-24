@@ -21,6 +21,8 @@ pub struct HttpRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Option<Vec<u8>>,
+    /// Keep only this many bytes from the end of the answer, for a log of any size.
+    pub keep_tail: Option<usize>,
 }
 
 impl HttpRequest {
@@ -30,6 +32,7 @@ impl HttpRequest {
             url: url.into(),
             headers: Vec::new(),
             body: None,
+            keep_tail: None,
         }
     }
 
@@ -43,6 +46,7 @@ impl HttpRequest {
             url: url.into(),
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: Some(body.to_string().into_bytes()),
+            keep_tail: None,
         }
     }
 
@@ -181,6 +185,10 @@ impl HttpClient for ReqwestClient {
         if let Some(body) = request.body {
             builder = builder.body(body);
         }
+        if request.keep_tail.is_some() {
+            // A log of hundreds of megabytes takes longer than any other answer.
+            builder = builder.timeout(Duration::from_secs(600));
+        }
         let response = builder
             .send()
             .await
@@ -191,17 +199,32 @@ impl HttpClient for ReqwestClient {
             .iter()
             .filter_map(|(n, v)| Some((n.to_string(), v.to_str().ok()?.to_string())))
             .collect();
-        let body = response
-            .bytes()
-            .await
-            .map_err(|e| IntakeError::Transport(e.without_url().to_string()))?
-            .to_vec();
+        let body = read_body(response, request.keep_tail).await?;
         Ok(HttpResponse {
             status,
             headers,
             body,
         })
     }
+}
+
+async fn read_body(
+    mut response: reqwest::Response,
+    keep_tail: Option<usize>,
+) -> Result<Vec<u8>, IntakeError> {
+    let failed = |e: reqwest::Error| IntakeError::Transport(e.without_url().to_string());
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
+        body.extend_from_slice(&chunk);
+        // Twice the size before it is cut, so that the bytes are not moved for every chunk.
+        if let Some(keep) = keep_tail.filter(|keep| body.len() > keep.saturating_mul(2)) {
+            body.drain(..body.len() - keep);
+        }
+    }
+    if let Some(keep) = keep_tail.filter(|keep| body.len() > *keep) {
+        body.drain(..body.len() - keep);
+    }
+    Ok(body)
 }
 
 #[derive(Debug, Clone)]
@@ -256,7 +279,8 @@ async fn send(
     let mut waited = Duration::ZERO;
     loop {
         let response = client.send(request.clone()).await?;
-        if (200..300).contains(&response.status) {
+        // 304 answers only a request that says what it has already.
+        if (200..300).contains(&response.status) || response.status == 304 {
             return Ok(response);
         }
         let repeatable = match write {
@@ -266,11 +290,7 @@ async fn send(
         };
         // A 503 to a write stays what it is: it says nothing about what was done.
         if response.status == 429 || (response.status == 503 && !write) {
-            let retry_after = response
-                .header("retry-after")
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map(Duration::from_secs)
-                .unwrap_or(Duration::from_secs(1));
+            let retry_after = wait_of(&response, Duration::from_secs(1));
             let too_long = write && waited + retry_after > WRITE_WAIT;
             if repeatable
                 && !too_long
@@ -293,27 +313,42 @@ async fn send(
                 },
             });
         }
-        if response.status == 403 && is_rate_limit(&response) {
-            let retry_after = response
-                .header("retry-after")
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .map_or(Duration::from_secs(60), Duration::from_secs);
-            return Err(IntakeError::RateLimited {
-                service,
-                retry_after,
-            });
-        }
-        return Err(match reason(&response) {
-            Some(reason) => IntakeError::Refused {
-                service,
-                status: response.status,
-                reason,
-            },
-            None => IntakeError::Status {
-                service,
-                status: response.status,
-            },
-        });
+        return Err(refusal(service, &response));
+    }
+}
+
+/// What an answer that is not a success says.
+pub(crate) fn refusal(service: &'static str, response: &HttpResponse) -> IntakeError {
+    let status = response.status;
+    if status == 429 || (status == 403 && is_rate_limit(response)) {
+        return IntakeError::RateLimited {
+            service,
+            retry_after: wait_of(response, Duration::from_secs(60)),
+        };
+    }
+    match reason(response) {
+        Some(reason) => IntakeError::Refused {
+            service,
+            status,
+            reason,
+        },
+        None => IntakeError::Status { service, status },
+    }
+}
+
+/// How long to wait: `Retry-After`, else until the reset of a spent rate limit, else `otherwise`.
+pub(crate) fn wait_of(response: &HttpResponse, otherwise: Duration) -> Duration {
+    let number = |name: &str| response.header(name)?.trim().parse::<u64>().ok();
+    if let Some(seconds) = number("retry-after") {
+        return Duration::from_secs(seconds);
+    }
+    let reset = number("x-ratelimit-reset").filter(|_| number("x-ratelimit-remaining") == Some(0));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    match reset {
+        Some(reset) => Duration::from_secs(reset.saturating_sub(now)),
+        None => otherwise,
     }
 }
 

@@ -12,6 +12,7 @@ members = [
     "crates/yard",
     "crates/runner",
     "crates/update",
+    "crates/search",
 ]
 
 [workspace.package]
@@ -38,6 +39,7 @@ switchyard-store = { path = "crates/store" }
 switchyard-workspace = { path = "crates/workspace" }
 switchyard-secrets = { path = "crates/secrets" }
 switchyard-intake = { path = "crates/intake" }
+switchyard-search = { path = "crates/search" }
 switchyard-usage = { path = "crates/usage" }
 switchyard-extensions = { path = "crates/extensions" }
 switchyard-update = { path = "crates/update" }

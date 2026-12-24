@@ -66,6 +66,7 @@ public struct Interruption: Codable, Sendable, Equatable, Hashable {
 public enum Capabilities {
     /// `system.ping` names it when Core offers launches and serves `runs.*`.
     public static let directTerminal = "direct_terminal"
+    public static let pulls = "pulls", search = "search"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
     case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet
@@ -122,6 +123,8 @@ public enum NoticeKind: String, Codable, Sendable, CaseIterable, Hashable {
     case waitingOnYou = "waiting_on_you"
     /// Jira, GitHub or Slack no longer accepts the login.
     case connectorRefused = "connector_refused"
+    case pullRequestChecks = "pull_request_checks", pullRequestReview = "pull_request_review"
+    case pullRequestReady = "pull_request_ready", pullRequestMerged = "pull_request_merged"
     /// A kind from a newer Core. Still shown as a plain notification.
     case unknown
 
@@ -253,6 +256,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var question: Question?
     /// The owner keeps it on top of the list. False from an older Core.
     public var pinned = false
+    /// Its pull request wants the owner: Core keeps this, so that no app has to ask about every agent.
+    public var pullNeedsYou = false
 
     public init(id: String, name: String, sourceItemId: String? = nil, agent: AgentKind = .claude,
                 host: String = localHostName, workspaceKind: WorkspaceKind = .worktree, path: String = "",
@@ -279,7 +284,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case prUrl = "pr_url", createdAt = "created_at", endedAt = "ended_at", usage
         case failureReason = "failure_reason", usesLfs = "uses_lfs", remoteControl = "remote_control"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
-        case otherAgents = "other_agents", question, pinned
+        case otherAgents = "other_agents", question, pinned, pullNeedsYou = "pull_needs_you"
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -303,6 +308,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         if !otherAgents.isEmpty { try c.encode(otherAgents, forKey: .otherAgents) }
         try c.encodeIfPresent(question, forKey: .question)
         if pinned { try c.encode(pinned, forKey: .pinned) }
+        if pullNeedsYou { try c.encode(pullNeedsYou, forKey: .pullNeedsYou) }
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -333,6 +339,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         otherAgents = (try? c.decodeIfPresent([String].self, forKey: .otherAgents)) ?? []
         question = (try? c.decodeIfPresent(Question.self, forKey: .question)) ?? nil
         pinned = (try? c.decodeIfPresent(Bool.self, forKey: .pinned)) ?? false
+        pullNeedsYou = (try? c.decodeIfPresent(Bool.self, forKey: .pullNeedsYou)) ?? false
     }
 }
 
@@ -703,6 +710,8 @@ public struct RemoveSessionsResult: Codable, Sendable, Equatable {
 public enum Event: Codable, Sendable, Equatable {
     case sessionChanged(Session)
     case projectsChanged
+    case pullRequestChanged(PullView)
+    case searchIndexChanged(SearchStatus)
     case sessionRemoved(id: String)
     case inboxChanged(unseen: UInt32)
     case hostChanged(AgentHost)
@@ -736,6 +745,8 @@ public enum Event: Codable, Sendable, Equatable {
         case "host_changed": self = .hostChanged(try c.decode(AgentHost.self, forKey: .data))
         case "extensions_changed": self = .extensionsChanged
         case "projects_changed": self = .projectsChanged
+        case "search_index_changed": self = .searchIndexChanged(try c.decode(SearchStatus.self, forKey: .data))
+        case "pull_request_changed": self = .pullRequestChanged(try c.decode(PullView.self, forKey: .data))
         case "connectors_changed": self = .connectorsChanged
         case "templates_changed": self = .templatesChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
@@ -755,6 +766,8 @@ public enum Event: Codable, Sendable, Equatable {
         case .sessionRemoved(let id): try c.encode("session_removed", forKey: .type); try c.encode(RemovedData(id: id), forKey: .data)
         case .inboxChanged(let n): try c.encode("inbox_changed", forKey: .type); try c.encode(InboxData(unseen: n), forKey: .data)
         case .hostChanged(let h): try c.encode("host_changed", forKey: .type); try c.encode(h, forKey: .data)
+        case .searchIndexChanged(let v): try c.encode("search_index_changed", forKey: .type); try c.encode(v, forKey: .data)
+        case .pullRequestChanged(let v): try c.encode("pull_request_changed", forKey: .type); try c.encode(v, forKey: .data)
         case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)

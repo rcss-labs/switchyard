@@ -74,6 +74,9 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
     QPointer<QWidget> m_beforeJump; // had the keyboard when the jump field opened
     QTimer m_restoreJump; ///< gives it back, unless the jump field opens again first
+    /// The pull request notifications that are up, by agent and kind: they stay until opened or out of date.
+    QHash<QPair<QString, QString>, QPointer<KNotification>> m_pullNotices;
+    void withdrawPullNotices(const std::function<bool(const QString &id, const QString &kind)> &over);
 
 private:
     void quitNow();

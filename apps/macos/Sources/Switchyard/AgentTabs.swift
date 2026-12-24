@@ -180,18 +180,40 @@ struct InfoTab: View {
     let session: Session
     @State private var exportedPath: String?
     @State private var showLink = false
+    @State private var pullAddress = ""
 
     var body: some View {
         TabScroll {
             VStack(alignment: .leading, spacing: 20) {
                 details
                 lfsNote
+                pullSection
                 usageSection
                 extensionsSection
                 notesSection
             }
         }
         .sheet(isPresented: $showLink) { LinkTicketSheet(session: session) }
+    }
+
+    /// A pull request that Core does not know of is named here.
+    @ViewBuilder private var pullSection: some View {
+        if store.pulls.supported, !store.hasPull(session) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Pull request").font(.headline)
+                HStack {
+                    TextField("Paste the address of a pull request", text: $pullAddress).textFieldStyle(.roundedBorder)
+                        .onSubmit(follow)
+                    Button("Follow", action: follow).disabled(pullAddress.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+                if let note = store.pulls.notes[session.id] { Text(note).font(.callout).foregroundStyle(.red) }
+            }
+        }
+    }
+
+    private func follow() {
+        let id = session.id, address = pullAddress
+        Task { if await store.followPull(id, address) { pullAddress = "" } }
     }
 
     @ViewBuilder private var lfsNote: some View {

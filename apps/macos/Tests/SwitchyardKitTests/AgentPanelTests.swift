@@ -45,7 +45,7 @@ import Testing
 
     @Test func aPanelIsNeverWiderThanTheTerminalArea() {
         for panel in AgentPanel.allCases {
-            #expect(AgentPanel.width(for: panel, available: 1200) == (panel == .diff || panel == .workers ? 720 : 440))
+            #expect(AgentPanel.width(for: panel, available: 1200) == (panel == .diff || panel == .workers ? 720 : panel == .pull ? 560 : 440))
             #expect(AgentPanel.width(for: panel, available: 300) == 300)
         }
         #expect(AgentPanel.width(for: .diff, available: 600) == 600)

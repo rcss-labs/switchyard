@@ -161,6 +161,12 @@ public actor CoreClient {
         return try await rawCall(method, params: params)
     }
 
+    /// For what Core may hold longer than usual.
+    public func call<R: Decodable & Sendable>(_ method: String, params: JSONValue?, timeout: Duration) async throws -> R {
+        guard ready else { throw CoreError.notConnected }
+        return try await rawCall(method, params: params, limit: timeout)
+    }
+
     /// For a method that is allowed to take longer than the others.
     func call<R: Decodable & Sendable>(_ method: String, params: JSONValue?, timeout: KeyPath<ReconnectPolicy, Duration>) async throws -> R {
         guard ready else { throw CoreError.notConnected }

@@ -51,6 +51,41 @@ QQC2.ScrollView {
                 icon.name: "internet-services"
                 onClicked: app.openWebLink(tab.agent.sourceUrl)
             }
+            // The pull request to follow, when Switchyard did not find it itself.
+            RowLayout {
+                visible: app.pulls.supported
+                Kirigami.FormData.label: "Pull request:"
+                Layout.fillWidth: true
+                QQC2.TextField {
+                    id: pullAddress
+                    objectName: "infoPullUrl"
+                    Layout.fillWidth: true
+                    placeholderText: tab.agent.prUrl ? app.plainText(tab.agent.prUrl) : "https://github.com/owner/repo/pull/1"
+                    onAccepted: follow.clicked()
+                }
+                QQC2.Button {
+                    id: follow
+                    objectName: "infoPullFollow"
+                    text: "Follow"
+                    enabled: pullAddress.text.trim() !== ""
+                    onClicked: if (enabled) app.pulls.setUrl(tab.agent.id, pullAddress.text)
+                }
+                QQC2.Button {
+                    objectName: "infoPullForget"
+                    visible: !!tab.agent.prUrl
+                    text: "Forget"
+                    onClicked: app.pulls.setUrl(tab.agent.id, "")
+                }
+            }
+            QQC2.Label {
+                objectName: "infoPullNote"
+                visible: text !== ""
+                Layout.fillWidth: true
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                color: Kirigami.Theme.negativeTextColor
+                text: app.pulls.revision >= 0 ? app.pulls.noteOf(tab.agent.id || "") : ""
+            }
             QQC2.Button {
                 objectName: "infoLinkButton"
                 visible: !tab.agent.sourceItemId
