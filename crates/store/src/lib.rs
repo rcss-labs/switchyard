@@ -20,6 +20,7 @@ use switchyard_proto::*;
 
 mod history;
 mod schema;
+mod timeline;
 
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {

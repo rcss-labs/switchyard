@@ -1,0 +1,8 @@
+{
+  "filter_id": "f1",
+  "state": "searching",
+  "matches": 1240,
+  "matched_bytes": 310000,
+  "searched_bytes": 3100000000,
+  "buckets": {"start": "2026-12-23T00:00:00Z", "seconds": 3600, "counts": [[1200, 120, 0], [40, 40, 0]]}
+}

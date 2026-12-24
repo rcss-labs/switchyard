@@ -29,6 +29,45 @@ fn the_fixtures_are_what_the_types_say() {
 }
 
 #[test]
+fn the_timeline_tunnel_and_log_fixtures_are_what_the_types_say() {
+    let timeline = same::<Timeline>(fixture!("timeline.json"));
+    assert!(!timeline.gaps.is_empty());
+    let kinds: Vec<PieceKind> = timeline
+        .lanes
+        .iter()
+        .flat_map(|lane| lane.pieces.iter().map(|piece| piece.kind))
+        .collect();
+    use PieceKind::*;
+    for kind in [Worked, Waited, Review, Limit, Failed, Ended, Mixed] {
+        assert!(kinds.contains(&kind), "{kind:?}");
+    }
+    let marks: Vec<LaneMarkKind> = timeline
+        .lanes
+        .iter()
+        .flat_map(|lane| lane.marks.iter().map(|mark| mark.kind))
+        .collect();
+    use LaneMarkKind::{ChecksFailed, Circles, Merged, PullOpened, Question, Step, Subagent, Tag};
+    for kind in [
+        Subagent,
+        Question,
+        PullOpened,
+        ChecksFailed,
+        Merged,
+        Tag,
+        Circles,
+        Step,
+    ] {
+        assert!(marks.contains(&kind), "{kind:?}");
+    }
+    same::<Tunnels>(fixture!("tunnels.json"));
+    let files = same::<Vec<LogFile>>(fixture!("log_files.json"));
+    assert!(files.iter().any(|f| f.state == LogState::Reading));
+    assert!(files.iter().any(|f| f.state == LogState::Ready));
+    same::<LogFilter>(fixture!("log_filter.json"));
+    same::<LogLines>(fixture!("log_lines.json"));
+}
+
+#[test]
 fn old_stored_settings_load_with_the_aws_question_on() {
     let old: Settings = serde_json::from_value(json!({"poll_interval_seconds": 60})).unwrap();
     assert!(old.ask_aws_identity);

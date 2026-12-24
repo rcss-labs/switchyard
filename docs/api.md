@@ -627,6 +627,76 @@ While `plan_reports` is on, an agent that is started or continued is told of the
 
 Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary home against a stand-in API: the text reaches the model at start and on `resume`. Whether a real model then calls the command was not tried.
 
+## Timeline
+
+Capability `timeline`. What every agent did, from the states Core recorded. No event: a client asks again every 30 seconds while the screen is visible.
+
+```
+timeline.get {from, to, resolution_seconds?} -> Timeline
+Timeline {from, to, states_since?, details_since?, gaps: [{from, to}], lanes: Lane[], at_once: [{at, working, waiting}],
+          waited: {seconds, longest?: {session_id, from, seconds}}, more_lanes?, notes?: string[]}
+Lane     {session_id, name?, agent?, project?, host?, removed?, pieces: [{from, to, kind, reason?, step?}],
+          marks: [{at, end?, kind, text?}], worked_seconds, waited_seconds}
+```
+
+- `kind` of a piece: `worked`, `waited`, `review` (done or waiting with an open pull request), `limit`, `failed`, `ended`, `mixed`. `reason` is a `WaitingReason` (`question`, `terminal`, `interrupted`); `step` is the step of the plan in progress, when known. `kind` of a mark: `subagent`, `question`, `pull_opened`, `checks_failed`, `merged`, `tag`, `circles`, `step`.
+- `states_since` is when Core began to record; absent before anything is recorded. `details_since` is when marks began; absent without them. A time in `gaps` was not recorded (Core did not run).
+- `at_once[i]` holds from its `at` to the next one's.
+- `resolution_seconds` is what one pixel stands for; shorter pieces are joined into `mixed`, so an answer has at most 2000 pieces and 500 marks a lane, and at most 200 lanes (`more_lanes` says how many are left out; the busiest are kept). `worked_seconds` and `waited_seconds` are counted before joining.
+- Texts are plain, at most 120 characters. `name` of a removed agent may be absent: "Not available".
+- -32602 for a span over 31 days, or `from` after `to`.
+
+## Tunnels
+
+Capability `tunnels`. A local port of this computer that reaches a port through a host, over the owner's own `ssh`.
+
+```
+tunnels.list {} -> Tunnels
+tunnels.open {host, target_host?, target_port, local_port?, name?} -> Tunnels      (at once, state `connecting`)
+tunnels.close {id} / tunnels.forget {id} -> Tunnels
+Tunnels {open: Tunnel[], earlier: Tunnel[], notes?: string[]}
+Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, tries?, reason?, also_forwards?: number[]}
+```
+
+- `state`: `connecting`, `open` (the local port answers), `reconnecting` (try `tries` of 5, 5 seconds apart), `lost` (`reason` is the last line of `ssh`), `closed` (in `earlier`).
+- `target_host` is `127.0.0.1` when absent: letters, digits, `.`, `-`, `:` and `_`, at most 253, not beginning with `-`. Ports are 1 to 65535. -32602 otherwise.
+- A tunnel listens on `127.0.0.1` only. It stays when the app closes, and ends when the owner closes it, it cannot be brought back, or Core stops. None is opened by itself.
+- `earlier` holds the last 20; `tunnels.forget` takes one out.
+- `also_forwards`: ports the owner's SSH configuration forwards for this host as well.
+- Event `tunnels_changed {}`, at most once a second.
+- Errors: -32005 the local port is taken (`data: {port}`), or 50 tunnels are open; -32012 the host is not connected; -32001 an unknown id or host.
+
+## Logs
+
+Capability `logs`. A reader for big logs, on this computer or a host.
+
+```
+logs.open {path, host?} -> LogFile                    (at once; event `log_changed {id}` at most twice a second)
+logs.lines {id, from_line, count, filter_id?} -> {lines: LogLine[], first, total?}
+logs.filter {id, words?, pattern?, levels?: string[], from?, to?} -> LogFilter      (event `log_filter_changed {id, filter_id}`)
+logs.at {id, time, filter_id?} -> {line}
+logs.give {id, session_id, from_line?, to_line?, filter_id?} -> {file: AttachedFile, cut?: bool, type: Step[]}
+logs.close {id} -> {}
+LogFile   {id, path, host?, bytes, read_bytes, state, lines, from?, to?, format: {time?, level?, json?},
+           buckets?: {start, seconds, counts: [all, errors, warnings][]}, growing?, notes?: string[]}
+LogLine   {n, at?, level?, text, cut?, more?, fields?}
+LogFilter {filter_id, state, matches, matched_bytes, searched_bytes, buckets?}
+```
+
+- **Times** (`at`, `from`, `to`, `buckets.start`, `time`) are the clock as the log wrote it, encoded as if it were UTC: an offset written in the log is not applied and no zone is guessed. A client formats them in UTC, and so shows what the log says.
+- `state` of a file: `reading`, `ready`, `failed` (`notes` says why). Of a filter: `searching`, `ready`, `too_many` (the first 1,000,000 matches are kept).
+- `level`: `error`, `warning`, `info`, `debug`, `other` (the line names none). `levels` empty or absent is every level. `format.time`: `iso`, `syslog`, `common_log`, `epoch`; `format.level`: `word`, `field`.
+- Lines and matches are numbered from 1. `from_line` of `logs.lines` is a line number, or with `filter_id` the number of a match; `first` is the number `lines[0]` answers, `total` how many there are. `n` is always the line number in the file.
+- `logs.lines`: at most 500 lines and 512 KB an answer.
+- `text` is plain: colour codes of terminals are taken out, other control characters shown as `\x1b`; of a JSON line it is the message, and `fields` holds the whole object. A line over 64 KB is cut: `cut` is then its whole length in bytes. `more`: the line has no time and belongs to the entry before it.
+- `buckets` has at most 600 slices.
+- `words` are found anywhere, case ignored; `pattern` is a regular expression of the `regex` library, at most 1000 characters. A new filter ends the old search.
+- `logs.at` answers the first line (with `filter_id`: match) at or after `time`.
+- `logs.give` writes lines `from_line` to `to_line` (both included; with `filter_id` they count matches), or without them everything the filter matches, into the agent's attachments. `type` is the paste of its path, without Return. Over 25 MB only the first 25 MB are written and `cut` is true. `matched_bytes` says beforehand how much a filter would write.
+- At most 4 logs are open; opening a fifth closes the one not looked at longest. A file that shrinks or is replaced is read anew, and `notes` says so. `growing`: new lines were seen; Core looks every 2 seconds while the reader asks.
+- A `.gz` of one file is unpacked into Core's cache (at most 2 GB), and removed on close and at Core's start.
+- Errors: -32001 no such file or an unknown id; -32602 not a text file, a folder, or a pattern that does not compile or is too large (the library's message); -32005 the Runner is too old; -32012 not connected.
+
 ## Updates
 
 Core finds, downloads and installs new versions; clients only show `UpdateStatus` and offer "Update now".
