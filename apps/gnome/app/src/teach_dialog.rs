@@ -16,6 +16,26 @@ use std::collections::BTreeSet;
 use std::rc::Rc;
 use switchyard_proto::*;
 
+/// The keyboard's place across a drawing.
+struct Held {
+    name: String,
+    place: Option<(i32, i32)>,
+}
+
+fn find(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if widget.widget_name() == name {
+            return Some(widget);
+        }
+        if let Some(found) = find(&widget, name) {
+            return Some(found);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
 pub struct TeachDialog {
     ctx: Rc<Ctx>,
     pub dialog: adw::Dialog,
@@ -25,6 +45,8 @@ pub struct TeachDialog {
     editing: RefCell<BTreeSet<String>>,
     refused: Cell<bool>,
     drawn: Cell<u64>,
+    /// Where the keyboard goes with the next drawing.
+    wanted: RefCell<Option<String>>,
 }
 
 fn words(text: &str) -> gtk::Label {
@@ -64,6 +86,7 @@ impl TeachDialog {
             editing: RefCell::default(),
             refused: Cell::new(false),
             drawn: Cell::new(0),
+            wanted: RefCell::default(),
         });
         ctx.controller.load_teach(project, false);
         teach.sync(&ctx.controller.snapshot());
@@ -96,6 +119,71 @@ impl TeachDialog {
             return;
         }
         self.drawn.set(sig);
+        let held = self.held();
+        // Let go first: GTK keeps a removed widget as the focus and then drops the next one.
+        if let Some(root) = self.dialog.root().filter(|_| held.is_some()) {
+            root.set_focus(None::<&gtk::Widget>);
+        }
+        self.draw(state, view, problem);
+        let held = self
+            .wanted
+            .take()
+            .map(|name| Held { name, place: None })
+            .or(held);
+        if let Some(held) = held {
+            self.give_back(held);
+        }
+    }
+
+    /// Where the keyboard is: the name of the widget, and the cursor of a field.
+    fn held(&self) -> Option<Held> {
+        let mut widget = self.dialog.root()?.focus()?;
+        if !widget.is_ancestor(&self.body) {
+            return None;
+        }
+        loop {
+            let name = widget.widget_name();
+            if name.starts_with("sy-teach-") {
+                let place = widget.downcast_ref::<gtk::Entry>().map(|field| {
+                    let at = field.position();
+                    field.selection_bounds().unwrap_or((at, at))
+                });
+                return Some(Held {
+                    name: name.to_string(),
+                    place,
+                });
+            }
+            widget = widget.parent()?;
+        }
+    }
+
+    /// To the widget of the same name; without one that takes it, to its entry.
+    fn give_back(&self, held: Held) {
+        let body: gtk::Widget = self.body.clone().upcast();
+        let took = find(&body, &held.name).is_some_and(|widget| {
+            match widget.downcast_ref::<gtk::Entry>() {
+                Some(field) => {
+                    let took = field.grab_focus_without_selecting();
+                    let (from, to) = held.place.unwrap_or((-1, -1));
+                    match from == to {
+                        true => field.set_position(from),
+                        false => field.select_region(from, to),
+                    }
+                    took
+                }
+                None => widget.is_sensitive() && widget.grab_focus(),
+            }
+        });
+        let entry = held.name.splitn(4, '-').nth(3);
+        if let Some(card) = entry
+            .filter(|_| !took)
+            .and_then(|id| find(&body, &format!("sy-teach-entry-{id}")))
+        {
+            card.child_focus(gtk::DirectionType::TabForward);
+        }
+    }
+
+    fn draw(self: &Rc<Self>, state: &AppState, view: Option<&TeachView>, problem: Option<&String>) {
         clear_box(&self.body);
 
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
@@ -301,6 +389,7 @@ impl TeachDialog {
                 edit.connect_clicked(move |_| {
                     if let Some(teach) = weak.upgrade() {
                         teach.editing.borrow_mut().insert(id.clone());
+                        teach.wanted.replace(Some(format!("sy-teach-line-{id}")));
                         teach.sync(&teach.ctx.controller.snapshot());
                     }
                 });
@@ -320,6 +409,7 @@ impl TeachDialog {
         }
         if let Some(url) = entry.pull_url.clone().filter(|u| u.starts_with("https://")) {
             let see = gtk::Button::with_label("Open pull request");
+            see.set_widget_name(&format!("sy-teach-pull-{}", entry.id));
             see.add_css_class("flat");
             see.set_tooltip_text(Some(&url));
             see.connect_clicked(move |_| open_uri(&url));

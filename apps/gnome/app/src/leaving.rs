@@ -29,8 +29,11 @@ pub fn unsaved(ctx: &Ctx) -> Vec<String> {
         lost.push("An address of a pull request you typed is not followed.".to_string());
     }
     let state = ctx.controller.snapshot();
-    if ctx.asks.borrow().has_typed_text(&state) {
-        lost.push("A question for a ticket is not sent.".to_string());
+    for title in ctx.asks.borrow().unsent(&state) {
+        let title = crate::util::cut(title, 80);
+        lost.push(format!(
+            "A question for \u{201c}{title}\u{201d} is not sent."
+        ));
     }
     if ctx.teach.borrow().has_typed_text(&state.teach) {
         lost.push("A line you changed is not added.".to_string());

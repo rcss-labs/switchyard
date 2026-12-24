@@ -74,6 +74,8 @@ pub struct Steps {
     unfolded: BTreeSet<String>,
     asked: u64,
     taken: u64,
+    /// The agent does not work: no step of it is shown as running.
+    over: bool,
 }
 
 impl Steps {
@@ -82,6 +84,7 @@ impl Steps {
     pub fn watch(&mut self, session: Option<&Session>) -> Option<u64> {
         let id = session.map(|s| s.id.clone());
         let progress = session.and_then(|s| s.progress.clone());
+        self.over = session.and_then(row).is_none();
         if id == self.shown {
             // The time of the last action changes all the time and changes no list.
             let same = |p: &Option<Progress>| {
@@ -145,6 +148,12 @@ impl Steps {
                         .iter()
                         .filter(|s| !fold || s.state != StepState::Done)
                         .cloned()
+                        .map(|mut step| {
+                            if self.over && step.state == StepState::InProgress {
+                                step.state = StepState::Pending;
+                            }
+                            step
+                        })
                         .collect(),
                     folded: if fold { done } else { 0 },
                     more: if main {

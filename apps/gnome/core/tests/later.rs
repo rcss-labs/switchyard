@@ -148,6 +148,43 @@ fn what_agents_should_know_is_listed_and_followed_and_an_older_list_is_dropped()
 }
 
 #[test]
+fn a_long_add_is_not_lost_to_a_list_answered_before_it() {
+    let r = rig(data());
+    start_and_load(&r);
+    r.controller.load_teach("/p", false);
+    wait_for_state(&r.controller, "the list", |s| s.teach.contains_key("/p"));
+    r.core
+        .data()
+        .later
+        .late
+        .insert("teach.add".into(), Duration::from_millis(600));
+    let (tx, rx) = std::sync::mpsc::channel();
+    r.controller.change_teach(
+        "teach.add",
+        json!({"project": "/p", "id": "e1"}),
+        move |result| {
+            let _ = tx.send(result);
+        },
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    // Core is still at it: a list says the entry is open.
+    r.core
+        .data()
+        .later
+        .teach
+        .insert("/p".into(), view("/p", "meanwhile"));
+    r.controller.load_teach("/p", false);
+    wait_for_state(&r.controller, "the newer list", |s| {
+        s.teach["/p"].entries[0].line == "meanwhile"
+    });
+    r.core.data().later.teach.get_mut("/p").unwrap().entries[0].state = TeachEntryState::Branch;
+    rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
+    wait_for_state(&r.controller, "what the add did", |s| {
+        s.teach["/p"].entries[0].state == TeachEntryState::Branch
+    });
+}
+
+#[test]
 fn an_older_core_is_asked_nothing() {
     let r = rig(sample_data());
     start_and_load(&r);

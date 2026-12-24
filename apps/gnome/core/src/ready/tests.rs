@@ -78,9 +78,38 @@ fn a_question_that_has_no_card_any_more_does_not_count() {
     let mut off = state(&c);
     off.settings.as_mut().unwrap().ticket_check = false;
     assert!(!asks.has_typed_text(&off), "the setting is off");
+}
+
+#[test]
+fn a_changed_question_is_held_when_its_ticket_leaves_and_until_discarded() {
+    let mut asks = Asks::default();
+    let c = check("a");
     let mut gone = state(&c);
     gone.inbox = vec![];
-    assert!(!asks.has_typed_text(&gone), "the item left the inbox");
+    assert!(!asks.holds("a", &gone), "nothing typed");
+    asks.set_text(&c, "Which region?");
+    assert!(asks.holds("a", &gone));
+    assert!(asks.has_typed_text(&gone), "the item left the inbox");
+    asks.name_item("a", "Fix the gateway");
+    assert_eq!(asks.unsent(&gone), ["Fix the gateway"]);
+    asks.discard("a");
+    assert!(!asks.holds("a", &gone) && !asks.has_typed_text(&gone));
+}
+
+#[test]
+fn the_card_keeps_the_question_that_was_sent() {
+    let mut asks = Asks::default();
+    let mut c = check("a");
+    asks.set_text(&c, "Which region, please?");
+    asks.begin(&c);
+    asks.sent("a", Ok(()));
+    c.asked_at = Some(Utc::now());
+    let text = asks.card(Some(&c)).unwrap().text;
+    assert_eq!(text.as_deref(), Some("Which region, please?"));
+    // A later check that was not asked shows its own.
+    c.asked_at = None;
+    let text = asks.card(Some(&c)).unwrap().text;
+    assert_eq!(text.as_deref(), Some("Which region and account?"));
 }
 
 #[test]

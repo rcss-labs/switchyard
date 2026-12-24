@@ -212,6 +212,7 @@ impl ActionsUi {
             let Some(ui) = weak.upgrade() else { return };
             let Some(id) = ui.item_id() else { return };
             ui.ctx.actions.borrow_mut().set_text(&id, "");
+            ui.ctx.asks.borrow_mut().discard(&id);
             ui.sync();
             let discarded = ui.discarded.borrow().clone();
             if let Some(discarded) = discarded {

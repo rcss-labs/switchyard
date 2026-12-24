@@ -141,12 +141,18 @@ impl ItemView {
         self.changing.sync();
     }
 
+    /// What is typed next is not meant for another item.
+    pub fn keyboard_away(&self) {
+        self.changing.keyboard_away();
+        self.ready.keyboard_away();
+    }
+
     /// The check of the item on screen; `read`: the item is read, so its check may be asked for.
     pub fn sync_ready(&self, item: &SourceItem, state: &AppState, read: bool) {
         if read {
             self.ready.look(item, state);
         }
-        self.ready.show(&item.id, state);
+        self.ready.show(item, state);
     }
 
     pub fn set_reading(&self, reading: bool) {
