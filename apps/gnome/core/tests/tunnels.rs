@@ -163,18 +163,12 @@ fn an_open_row_says_why_and_a_try_without_a_number_says_whom_it_waits_for() {
 }
 
 #[test]
-fn a_tunnel_is_found_by_host_and_target_and_its_address_opens_in_the_browser() {
+fn a_tunnel_is_found_by_host_and_target() {
     let t = read();
     let found = tunnels::find(&t, "build-box", None, 0);
     assert!(found.is_none());
     let db = tunnels::find(&t, "build-box", Some("db.internal"), 5432).unwrap();
     assert_eq!(db.id, t.open[0].id);
-    // Asked for by name, any port is opened, but only when it is open.
-    assert_eq!(
-        tunnels::open_url(db).as_deref(),
-        Some("http://127.0.0.1:15432/")
-    );
-    assert_eq!(tunnels::open_url(&t.open[1]), None);
 }
 
 #[test]

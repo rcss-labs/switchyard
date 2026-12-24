@@ -537,7 +537,8 @@ impl LogReader {
         content.append(&row);
         let state = self.ctx.controller.snapshot();
         let mut hosts = vec!["This computer".to_string()];
-        hosts.extend(state.hosts.iter().map(|h| h.name.clone()));
+        let others = state.hosts.iter().map(|h| h.name.clone());
+        hosts.extend(others.filter(|h| app_core::otherhosts::elsewhere(h)));
         let names: Vec<&str> = hosts.iter().map(String::as_str).collect();
         let at = gtk::DropDown::from_strings(&names);
         at.set_widget_name("sy-log-host");

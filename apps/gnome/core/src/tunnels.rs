@@ -111,18 +111,6 @@ pub fn find<'a>(read: &'a Read, host: &str, target: Option<&str>, port: u16) -> 
     rows.find(|t| t.host == host && t.target_host == target && t.target_port == port)
 }
 
-/// The address a browser opens for a tunnel the owner asked to open, whatever its port.
-pub fn open_url(tunnel: &Tunnel) -> Option<String> {
-    let port = tunnel
-        .local_port
-        .filter(|_| tunnel.state == TunnelState::Open)?;
-    let scheme = match tunnel.target_port {
-        443 | 8443 => "https",
-        _ => "http",
-    };
-    Some(format!("{scheme}://127.0.0.1:{port}/"))
-}
-
 /// What "Open" opens in the browser.
 pub fn web_url(tunnel: &Tunnel) -> Option<String> {
     let port = tunnel.local_port?;

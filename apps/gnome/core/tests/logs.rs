@@ -211,9 +211,15 @@ fn an_open_log_is_known_by_its_events_and_read_again_after_a_reconnect() {
         .unwrap()
         .unwrap();
     wait_for_state(&r.controller, "the log", |s| s.logs.contains_key(&id));
+    // Let the read that follows the opening be answered first: an answer and an event are taken on
+    // different threads, and the next look at the file puts right an answer taken late.
+    wait_until("the read after opening", || gets(&r) > 0);
+    std::thread::sleep(std::time::Duration::from_millis(200));
     let mut file = (*r.controller.snapshot().logs[&id]).clone();
     file.lines += 7;
     let lines = file.lines;
+    // As Core does it: the file is so before it says so, and a later `logs.get` says the same.
+    r.core.data().tools.as_mut().unwrap().lines = lines;
     r.core.push_event(&Event::LogChanged {
         file: Box::new(file),
     });

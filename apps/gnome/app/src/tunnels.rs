@@ -30,6 +30,7 @@ struct TunnelRow {
     open: gtk::Button,
     copy: gtk::Button,
     tell: gtk::MenuButton,
+    again: Option<gtk::Button>,
     tunnel: Rc<RefCell<Tunnel>>,
 }
 
@@ -217,6 +218,7 @@ impl TunnelsCard {
                 card.run(method, params);
             });
             actions.append(&button);
+            button
         };
         if earlier {
             act("Open again", "sy-tunnel-again", method::TUNNELS_OPEN);
@@ -224,6 +226,8 @@ impl TunnelsCard {
         } else {
             act("Close", "sy-tunnel-close", method::TUNNELS_CLOSE);
         }
+        // Shown only while the row is lost: Core replaces it, and keeps it when that fails.
+        let again = (!earlier).then(|| act("Open again", "sy-tunnel-again", method::TUNNELS_OPEN));
         let current = row_tunnel.clone();
         open.connect_clicked(move |button| {
             if let Some(url) = tunnels::web_url(&current.borrow()) {
@@ -255,6 +259,7 @@ impl TunnelsCard {
             open,
             copy,
             tell,
+            again,
             tunnel: row_tunnel,
         })
     }
@@ -328,13 +333,19 @@ impl TunnelsCard {
         let Some(tunnel) = tunnels::find(read, &host, target.as_deref(), port) else {
             return;
         };
-        if let Some(url) = tunnels::open_url(tunnel) {
+        let open = tunnel.state == TunnelState::Open;
+        if let Some(url) = tunnels::web_url(tunnel) {
             #[cfg(test)]
             self.browsed.borrow_mut().push(url.clone());
             #[cfg(not(test))]
             {
                 crate::util::open_uri(&url);
             }
+            return;
+        }
+        // A port without a page: the address is what there is to say.
+        if let Some(said) = tunnels::telling(tunnel).filter(|_| open) {
+            self.ctx.toast(&said);
             return;
         }
         if matches!(tunnel.state, TunnelState::Lost | TunnelState::Closed) || left == 0 {
@@ -366,7 +377,12 @@ impl TunnelsCard {
 
     fn new_dialog(&self) {
         let state = self.ctx.controller.snapshot();
-        let hosts: Vec<String> = state.hosts.iter().map(|h| h.name.clone()).collect();
+        let hosts: Vec<String> = state
+            .hosts
+            .iter()
+            .filter(|h| app_core::otherhosts::elsewhere(&h.name))
+            .map(|h| h.name.clone())
+            .collect();
         let content = gtk::Box::new(gtk::Orientation::Vertical, 8);
         content.set_margin_start(18);
         content.set_margin_end(18);
@@ -390,7 +406,13 @@ impl TunnelsCard {
         let names: Vec<&str> = hosts.iter().map(String::as_str).collect();
         let host = gtk::DropDown::from_strings(&names);
         host.set_widget_name("sy-tunnel-host");
+        host.set_visible(!hosts.is_empty());
         content.append(&host);
+        let none = line(&["dim-label"]);
+        none.set_widget_name("sy-tunnel-no-host");
+        none.set_text("Add one on the Hosts screen.");
+        none.set_visible(hosts.is_empty());
+        content.append(&none);
         // A host that is not in the list, by the name ssh knows.
         let other = field(
             "Or another SSH host",
@@ -471,6 +493,9 @@ fn update_row(row: &TunnelRow, read: &Read, tunnel: &Tunnel, earlier: bool) {
     row.open
         .set_visible(!earlier && tunnels::web_url(tunnel).is_some());
     let reachable = !earlier && tunnels::address(tunnel).is_some();
+    if let Some(again) = &row.again {
+        again.set_visible(tunnel.state == TunnelState::Lost);
+    }
     row.copy.set_visible(reachable);
     row.tell.set_visible(reachable);
 }

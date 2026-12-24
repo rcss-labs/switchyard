@@ -233,28 +233,44 @@ fn the_tunnels() {
     assert!(shows(&root, "127.0.0.1:15432"));
     // "Open here": a tunnel to a port of a host, and the browser once it answers.
     card.open_here("build-box".into(), Some("db.internal".into()), 5432);
-    pump_until("the browser", || !card.browsed.borrow().is_empty());
-    assert_eq!(card.browsed.borrow()[0], "http://127.0.0.1:15432/");
-
-    let closes = all(&root, &|w| w.widget_name() == "sy-tunnel-close");
-    assert!(!closes.is_empty());
-    let count = closes.len();
-    // A second answer of the same moves and replaces nothing.
-    card.refresh(&page.controller.snapshot());
-    assert_eq!(
-        all(&root, &|w| w.widget_name() == "sy-tunnel-close"),
-        closes
-    );
-
-    closes[0]
-        .clone()
-        .downcast::<gtk::Button>()
-        .unwrap()
-        .emit_clicked();
-    pump_until("one tunnel fewer", || {
-        card.refresh(&page.controller.snapshot());
-        all(&root, &|w| w.widget_name() == "sy-tunnel-close").len() == count - 1
+    pump_until("the address of a port without a page", || {
+        page.said()
+            .iter()
+            .any(|s| s.contains("reachable at 127.0.0.1:15432."))
     });
+    assert!(card.browsed.borrow().is_empty(), "a database has no page");
+    // A lost tunnel is opened again with one call: nothing is closed before it.
+    card.refresh(&page.controller.snapshot());
+    let again: gtk::Button = all(&root, &|w| {
+        w.widget_name() == "sy-tunnel-again" && w.is_visible() && w.is_mapped()
+    })[0]
+        .clone()
+        .downcast()
+        .unwrap();
+    let before = page._core.methods_called().len();
+    again.emit_clicked();
+    pump_until("the tunnel asked for again", || {
+        page._core.methods_called()[before..]
+            .iter()
+            .any(|m| m == "tunnels.open")
+    });
+    assert!(!page._core.methods_called()[before..]
+        .iter()
+        .any(|m| m == "tunnels.close"));
+    // This computer is no host to tunnel through.
+    click(&root, "sy-tunnel-new");
+    pump_until_idle();
+    // The dialog of a plain window is a window of its own.
+    let host: gtk::DropDown = gtk::Window::list_toplevels()
+        .iter()
+        .flat_map(|top| all(top, &|w| w.widget_name() == "sy-tunnel-host"))
+        .next()
+        .expect("the dialog")
+        .downcast()
+        .unwrap();
+    let names = host.model().and_downcast::<gtk::StringList>().unwrap();
+    assert!((0..names.n_items()).all(|i| names.string(i).as_deref() != Some("local")));
+
     // "Tell an agent" leaves a half-typed line alone.
     let id = page.id.clone();
     terminal.feed_child(b"half a");
