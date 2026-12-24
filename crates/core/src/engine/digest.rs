@@ -73,6 +73,11 @@ fn waits(item: &SourceItem) -> bool {
         && digest_of(item).is_some_and(|d| d.state == DigestState::Working)
 }
 
+/// Whether a summary stands above the conversation.
+pub(super) fn is_summarized(detail: &ItemDetail) -> bool {
+    detail.sections.len() > 1
+}
+
 /// The conversation as the item holds it.
 fn held(item: &SourceItem) -> Conversation {
     let detail = item.detail.as_ref();
