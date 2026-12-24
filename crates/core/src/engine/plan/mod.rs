@@ -2,29 +2,34 @@
 //! together. It shows and nothing more: nothing here holds back or checks what an agent does.
 
 mod after;
+mod changes;
 mod derived;
 mod observed;
 mod stated;
 mod text;
+
+pub(super) use changes::plan_loop;
 
 use super::*;
 use chrono::{DateTime, Utc};
 use derived::Observed;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 use switchyard_proto::{
-    Plan, PlanCounts, PlanGoal, PlanGroup, PlanSaid, PlanSource, PlanState, PlanStep, PlanWait,
-    PlanWaitKind, StatedPlan, StepSource, TerminalStatus, Worker, LOCAL_HOST,
+    Event, Plan, PlanChange, PlanCounts, PlanGoal, PlanGroup, PlanSaid, PlanSource, PlanState,
+    PlanStep, PlanWait, PlanWaitKind, StatedPlan, StepSource, TerminalStatus, Worker, LOCAL_HOST,
 };
 
 /// The step that the ended subagents fold into.
 const ENDED: &str = "w:ended";
 /// A goal that is all done folds to one line after this.
 const FOLDS_AFTER: chrono::TimeDelta = chrono::TimeDelta::days(1);
+const MARKS: usize = 10_000;
 
 #[derive(Default)]
 pub(super) struct Planner {
@@ -41,6 +46,7 @@ pub(super) struct Planner {
     reading: AtomicBool,
     /// When each agent's tags and releases were last asked about.
     asked: Mutex<HashMap<String, after::Asked>>,
+    told: Mutex<changes::Told>,
 }
 
 /// `plan.json`.
@@ -53,6 +59,14 @@ struct Kept {
     after: BTreeMap<String, after::After>,
     /// The state each step was last seen in, and since when.
     marks: BTreeMap<String, Mark>,
+    /// The goals that were seen: a step that is new in one of them is news.
+    goals: BTreeSet<String>,
+    /// The plan was put together once: nothing is news before that.
+    composed: bool,
+    seen_at: Option<DateTime<Utc>>,
+    /// In a file of its own.
+    #[serde(skip)]
+    log: VecDeque<PlanChange>,
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -71,8 +85,10 @@ struct Mark {
 
 impl Planner {
     pub(super) fn load(data_dir: &std::path::Path) -> Self {
+        let mut kept: Kept = super::own_file::read(&data_dir.join("plan.json"));
+        kept.log = changes::read(data_dir);
         Self {
-            kept: Mutex::new(super::own_file::read(&data_dir.join("plan.json"))),
+            kept: Mutex::new(kept),
             touched: AtomicBool::new(true),
             ..Self::default()
         }
@@ -349,65 +365,97 @@ impl Engine {
                 .filter(|a| !kept.stated.contains_key(&a.session.id)),
         ));
 
-        let mut marks = kept.marks.clone();
-        let mut moved = false;
+        let Kept {
+            marks,
+            goals,
+            composed,
+            log,
+            ..
+        } = &mut *kept;
+        let mut moved = !*composed;
         let mut present = HashSet::new();
-        for goal in groups.iter_mut().flat_map(|g| &mut g.goals) {
-            for step in &mut goal.steps {
-                let key = key(&goal.id, step);
-                let since = match marks.get(&key) {
-                    Some(mark) if mark.state == step.state => mark.since,
-                    _ => {
-                        // A subagent tells when it began and ended.
-                        let since = step.since.unwrap_or(now);
-                        let state = step.state;
-                        marks.insert(key.clone(), Mark { state, since });
-                        moved = true;
-                        since
-                    }
-                };
-                step.since = Some(since);
-                present.insert(key);
+        for group in &mut groups {
+            for goal in &mut group.goals {
+                let known = !goals.insert(goal.id.clone());
+                moved |= !known;
+                for step in &mut goal.steps {
+                    let key = key(&goal.id, step);
+                    let since = match marks.get(&key) {
+                        Some(mark) if mark.state == step.state => mark.since,
+                        before => {
+                            let from = before.map(|mark| mark.state);
+                            let news = from.is_some() || changes::news(step.state, known);
+                            if *composed && news {
+                                let change = PlanChange {
+                                    at: now,
+                                    group: group.id.clone(),
+                                    goal: goal.id.clone(),
+                                    step: step.id.clone(),
+                                    title: step.title.clone(),
+                                    from,
+                                    to: step.state,
+                                };
+                                changes::keep(log, change);
+                            }
+                            // A subagent tells when it began and ended.
+                            let since = step.since.unwrap_or(now);
+                            let state = step.state;
+                            marks.insert(key.clone(), Mark { state, since });
+                            moved = true;
+                            since
+                        }
+                    };
+                    step.since = Some(since);
+                    present.insert(key);
+                }
+                let done = goal.steps.iter().filter(|s| s.state == PlanState::Done);
+                goal.done = done.count() as u32;
+                goal.total = goal.steps.len() as u32;
+                goal.folded = goal.total > 0
+                    && goal.done == goal.total
+                    && goal
+                        .steps
+                        .iter()
+                        .all(|s| s.since.is_some_and(|at| now - at >= FOLDS_AFTER));
             }
-            let done = goal.steps.iter().filter(|s| s.state == PlanState::Done);
-            goal.done = done.count() as u32;
-            goal.total = goal.steps.len() as u32;
-            goal.folded = goal.total > 0
-                && goal.done == goal.total
-                && goal
-                    .steps
-                    .iter()
-                    .all(|s| s.since.is_some_and(|at| now - at >= FOLDS_AFTER));
         }
+        *composed = true;
         // What is not seen for a moment keeps its mark while its agent is there: a pull request
         // that is read again after a restart has not just been merged.
-        let before = marks.len();
-        marks.retain(|key, _| {
-            present.contains(key)
-                || seen.iter().any(|a| {
-                    key.split('\n')
-                        .next()
-                        .is_some_and(|k| k.ends_with(&a.session.id))
-                })
-        });
-        moved |= marks.len() != before;
-        kept.marks = marks;
+        let there = |key: &str| {
+            let agent = key.split('\n').next().unwrap_or_default();
+            seen.iter().any(|a| agent.contains(&a.session.id))
+        };
+        let before = (marks.len(), goals.len());
+        marks.retain(|key, _| present.contains(key) || there(key));
+        goals.retain(|id| there(id) || groups.iter().flat_map(|g| &g.goals).any(|g| g.id == *id));
+        // An agent that runs for weeks leaves many steps behind.
+        if marks.len() > MARKS {
+            marks.retain(|key, _| present.contains(key));
+        }
+        moved |= (marks.len(), goals.len()) != before;
+        let seen_at = kept.seen_at;
+        let changes = changes::since(&kept.log, seen_at, now);
         drop(kept);
+        if moved {
+            self.plan_keep();
+        }
         let mut notes: Vec<String> = seen
             .iter()
             .filter_map(|a| a.after.as_ref()?.problem.clone())
             .collect();
         notes.dedup();
-        if moved {
-            self.plan_keep();
-        }
-        Ok(Plan {
+        let plan = Plan {
             counts: counts(&groups),
             waits: waits(&seen, &groups, now),
             groups,
             notes,
+            seen_at,
+            changes,
             ..Plan::default()
-        })
+        };
+        self.plan_tell(&plan);
+        Ok(plan)
     }
 
     /// Reads who works inside the agents and what became of their work, off the path of the
@@ -582,8 +630,10 @@ impl Engine {
             return;
         }
         let kept = self.plan.kept.lock().unwrap().clone();
-        let written = serde_json::to_vec(&kept)
-            .map_err(std::io::Error::from)
+        let log = self.cfg.data_dir.join(changes::FILE);
+        let written = changes::written(&kept.log)
+            .and_then(|text| super::own_file::write(&log, &text))
+            .and_then(|()| serde_json::to_vec(&kept).map_err(std::io::Error::from))
             .and_then(|text| super::own_file::write(&self.plan_file(), &text));
         if let Err(e) = written {
             tracing::warn!("the plan is not kept: {e}");

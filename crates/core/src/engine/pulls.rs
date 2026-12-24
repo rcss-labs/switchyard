@@ -432,6 +432,7 @@ impl Engine {
         }
         if changed {
             let view = self.pulls.view(id);
+            self.plan.touch();
             self.bus.publish(&Event::PullRequestChanged(Box::new(view)));
         }
     }
@@ -572,6 +573,7 @@ impl Engine {
             Some(_) => self.follow_held(&p.id, true).await,
             None => {
                 let view = self.pulls.view(&p.id);
+                self.plan.touch();
                 self.bus.publish(&Event::PullRequestChanged(Box::new(view)));
             }
         }

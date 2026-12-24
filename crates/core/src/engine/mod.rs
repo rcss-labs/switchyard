@@ -317,6 +317,7 @@ impl Engine {
         tasks.push(tokio::spawn(collisions::collisions_loop(self.clone())));
         tasks.push(tokio::spawn(limits::limits_loop(self.clone())));
         tasks.push(tokio::spawn(teach::weekly_loop(self.clone())));
+        tasks.push(tokio::spawn(plan::plan_loop(self.clone())));
         // A summary that the last stop cut off.
         self.summarize_waiting();
         Ok(())
@@ -475,6 +476,7 @@ impl Api for Engine {
             Call::SessionsTell(p) => self.sessions_tell(&p),
             Call::LimitsGet => self.limits_get().await,
             Call::PlanGet => self.plan_get(),
+            Call::PlanSeen => self.plan_seen(),
             Call::PlanReport(p) => self.plan_report(p),
             Call::PlanStep(p) => self.plan_step(p),
             Call::PlanShow(p) => self.plan_show(&p.session_id),

@@ -3,6 +3,7 @@
 mod common;
 
 use common::direct::*;
+use common::Client;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use switchyard_proto::{Plan, PlanSource, PlanState, PlanWaitKind, StepSource};
@@ -505,4 +506,140 @@ async fn a_step_takes_its_state_from_the_subagent_that_does_it() {
     assert_eq!(step(&plan, "docs")["state"], "done", "{plan}");
     // A step still to come is not the earlier work of a subagent of that name.
     assert_eq!(step(&plan, "callers")["state"], "todo", "{plan}");
+}
+
+// ----- changes and seen -----
+
+async fn listener(rig: &Rig) -> Client {
+    let mut client = Client::connect(&rig.cfg.socket_path).await;
+    client.call(1, "events.subscribe", Value::Null).await;
+    client
+}
+
+/// The next `plan_changed`, waited for long.
+async fn told(listener: &mut Client) {
+    let wait = std::time::Duration::from_secs(20);
+    loop {
+        let line = tokio::time::timeout(wait, listener.recv_forever()).await;
+        let line = line.expect("no plan_changed").expect("Core went away");
+        if line["params"]["type"] == "plan_changed" {
+            return;
+        }
+    }
+}
+
+async fn set(rig: &mut Rig, id: &str, step: &str, state: &str) {
+    let change = json!({"session_id": id, "id": step, "state": state});
+    rig.ok("plan.step", change).await;
+}
+
+/// The changes as (step, from, to).
+fn changed(plan: &Value) -> Vec<(String, String, String)> {
+    let text = |v: &Value| v.as_str().unwrap_or_default().to_string();
+    plan["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| (text(&c["step"]), text(&c["from"]), text(&c["to"])))
+        .collect()
+}
+
+fn change(step: &str, from: &str, to: &str) -> (String, String, String) {
+    (step.into(), from.into(), to.into())
+}
+
+#[tokio::test]
+async fn changes_since_seen_are_listed_newest_first() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    report(&mut rig, &id, stated(&[("a", "todo"), ("b", "todo")])).await;
+    assert_eq!(changed(&get(&mut rig).await), []);
+    later(&rig, 10);
+    set(&mut rig, &id, "a", "done").await;
+    later(&rig, 10);
+    set(&mut rig, &id, "b", "failed").await;
+    let plan = get(&mut rig).await;
+    let newest = [change("b", "todo", "failed"), change("a", "todo", "done")];
+    assert_eq!(changed(&plan), newest);
+    let first = &plan["changes"][0];
+    assert_eq!(first["group"], plan["groups"][0]["id"]);
+    assert_eq!(first["goal"], plan["groups"][0]["goals"][0]["id"]);
+    assert!(
+        first["title"].is_string() && first["at"].is_string(),
+        "{first}"
+    );
+
+    // A new step is a change when it is already done; of a new goal only what needs a look is.
+    later(&rig, 10);
+    let steps = [("a", "done"), ("b", "failed"), ("c", "done")];
+    let mut more = stated(&steps);
+    let goals = more["groups"][0]["goals"].as_array_mut().unwrap();
+    goals.push(json!({"id": "certs", "title": "Certificates", "steps": [
+        {"id": "d", "title": "Read", "state": "done"},
+        {"id": "e", "title": "Renew", "state": "waiting"}]}));
+    report(&mut rig, &id, more).await;
+    let plan = get(&mut rig).await;
+    let mut new = changed(&plan)[..2].to_vec();
+    new.sort();
+    assert_eq!(new, [change("c", "", "done"), change("e", "", "waiting")]);
+    assert_eq!(changed(&plan).len(), 4, "{plan}");
+}
+
+#[tokio::test]
+async fn seen_is_one_moment_for_all_clients() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    report(&mut rig, &id, stated(&[("a", "todo")])).await;
+    set(&mut rig, &id, "a", "done").await;
+    assert!(get(&mut rig).await.get("seen_at").is_none());
+    later(&rig, 10);
+    let mut other = listener(&rig).await;
+    let seen = rig.ok("plan.seen", json!({})).await;
+    assert_eq!(changed(&seen), []);
+    assert!(seen["seen_at"].is_string(), "{seen}");
+    // The other app is told, and reads the same moment.
+    told(&mut other).await;
+
+    // It outlives Core.
+    rig.stop_core().await;
+    rig.start_core().await;
+    let plan = get(&mut rig).await;
+    assert_eq!(plan["seen_at"], seen["seen_at"]);
+    assert_eq!(changed(&plan), []);
+    later(&rig, 10);
+    set(&mut rig, &id, "a", "failed").await;
+    assert_eq!(
+        changed(&get(&mut rig).await),
+        [change("a", "done", "failed")]
+    );
+}
+
+#[tokio::test]
+async fn the_log_keeps_thirty_days() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    report(&mut rig, &id, stated(&[("a", "todo")])).await;
+    set(&mut rig, &id, "a", "done").await;
+    rig.stop_core().await;
+    rig.start_core().await;
+    // Kept over a restart.
+    assert_eq!(changed(&get(&mut rig).await), [change("a", "todo", "done")]);
+    later(&rig, 31 * 24 * 3600);
+    set(&mut rig, &id, "a", "failed").await;
+    assert_eq!(
+        changed(&get(&mut rig).await),
+        [change("a", "done", "failed")]
+    );
+}
+
+#[tokio::test]
+async fn a_change_of_an_agent_tells_the_apps() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go"}))
+        .await;
+    let mut app = listener(&rig).await;
+    // It stops and waits: nobody asked for the plan, and the apps hear of it.
+    rig.event(&id, "Stop", json!({})).await;
+    told(&mut app).await;
 }
