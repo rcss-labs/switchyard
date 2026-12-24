@@ -692,17 +692,20 @@ tunnels.list {} -> Tunnels
 tunnels.open {host, target_host?, target_port, local_port?, name?} -> Tunnels      (at once, state `connecting`)
 tunnels.close {id} / tunnels.forget {id} -> Tunnels
 Tunnels {open: Tunnel[], earlier: Tunnel[], notes?: string[]}
-Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, tries?, reason?, also_forwards?: number[]}
+Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, tries?, reason?}
 ```
 
-- `state`: `connecting`, `open` (the local port answers), `reconnecting` (try `tries` of 5, 5 seconds apart), `lost` (`reason` is the last line of `ssh`), `closed` (in `earlier`).
+- `state`: `connecting`, `open` (the local port answers), `reconnecting`, `lost` (`reason` is what `ssh` said), `closed` (in `earlier`).
+- `reconnecting`: 5 tries (`tries`), waiting 5 s and then twice as long each time. While the host's link is down nothing is tried or counted (`tries` is absent); it tries again when the link returns. A login that cannot work (permission denied, host key, unknown host name, refused option) before the tunnel was ever open is `lost` at once.
+- On an `open` row, `reason` is the last connection the far end did not take ("db.internal:5432 refused the connection at 14:02"); the tunnel stays open.
 - `target_host` is `127.0.0.1` when absent: letters, digits, `.`, `-`, `:` and `_`, at most 253, not beginning with `-`. Ports are 1 to 65535. -32602 otherwise.
 - A tunnel listens on `127.0.0.1` only. It stays when the app closes, and ends when the owner closes it, it cannot be brought back, or Core stops. None is opened by itself.
 - `earlier` holds the last 20; `tunnels.forget` takes one out. One whose target is open is not offered there, and to the same host, target and port there is one entry.
 - The local port: `local_port` when named (-32005 when taken), else `target_port` when free, else the next free one (below 1024 the search starts 8000 higher: 443 becomes 8443). A port Core chose may still change while `connecting`, so use the row's `local_port` once it is `open`.
+- `tunnels.open` for a host, target and port that already have a row answers without a new one, unless another `local_port` is named.
+- `name` has at most 100 characters (-32602).
 - `tunnels.open` to the host, target and port of a `lost` row replaces that row ("Open again"). Removing a host closes its tunnels.
-- `also_forwards`: ports of this computer that the owner's SSH configuration forwards for this host and that this tunnel's `ssh` holds as well. Only while `open`.
-- A forward of the owner's configuration that cannot be bound (their terminal holds it, say) does not stop the tunnel; `notes` then has "HOST: PORT from your ssh configuration is in use already."
+- A tunnel carries its one port only: nothing the owner's SSH configuration forwards for the host is opened by it, so their own `ssh` is not disturbed.
 - When the tunnel's own port cannot be bound, a port Core chose gives way to the next one; a named one is tried again. A port that does not answer within 20 seconds ends that try. Both count as tries.
 - Event `tunnels_changed {}`, at most once a second.
 - Errors: -32005 the local port is taken (`data: {port}`), or 50 tunnels are open; -32012 the host is not connected; -32001 an unknown id or host.
