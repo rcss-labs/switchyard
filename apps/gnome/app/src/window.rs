@@ -16,6 +16,7 @@ use crate::questions_page::QuestionsPage;
 use crate::search_page::SearchPage;
 use crate::settings::SettingsView;
 use crate::sidebar::{Selection, Sidebar};
+use crate::teach_dialog::TeachDialog;
 use crate::terminal::Terminals;
 use crate::tray::{TrayCommand, TrayHandle};
 use crate::updates::UpdateBanner;
@@ -43,6 +44,8 @@ pub struct MainWindow {
     pub window: adw::ApplicationWindow,
     app: adw::Application,
     ctx: Rc<Ctx>,
+    /// "What agents should know", while it is open or was last.
+    teach: RefCell<Option<Rc<TeachDialog>>>,
     sidebar: Rc<Sidebar>,
     split: adw::NavigationSplitView,
     content_page: adw::NavigationPage,
@@ -279,6 +282,7 @@ impl MainWindow {
             window,
             app: app.clone(),
             ctx: ctx.clone(),
+            teach: RefCell::default(),
             sidebar,
             split,
             content_page,
@@ -471,6 +475,13 @@ impl MainWindow {
                 self.sidebar.search.grab_focus();
             }
             UiCommand::Refresh => self.refresh(),
+            UiCommand::Teach(project) => {
+                if let Some(open) = self.teach.borrow_mut().take() {
+                    open.dialog.force_close();
+                }
+                let teach = TeachDialog::open(&self.ctx, &self.window, &project);
+                *self.teach.borrow_mut() = Some(teach);
+            }
             UiCommand::RestartApp => self.restart_app(None),
         }
     }
@@ -540,6 +551,7 @@ impl MainWindow {
                     },
                 );
             }
+            JumpAction::Teach(project) => self.command(UiCommand::Teach(project)),
             JumpAction::Questions => self.command(UiCommand::OpenQuestions),
             JumpAction::RefreshInbox => self.inbox.check_sources(),
             JumpAction::SearchOldWork => {
@@ -764,9 +776,21 @@ impl MainWindow {
                 later(1500, move || win.tickets_screen(&what, &ids, &then));
             }
             // `new-agent[:TEMPLATE]`
+            // `teach:PATH`: "What agents should know" of a project.
+            Some("teach") => {
+                self.select(Selection::Inbox, None);
+                let project = parts.next().unwrap_or_default().to_string();
+                self.handle(UiCommand::Teach(project));
+            }
             Some("new-agent") => {
                 self.select(Selection::Inbox, None);
-                match parts.next() {
+                // `new-agent::PATH`: with that file chosen.
+                let parts: Vec<&str> = parts.collect();
+                if let ["", file] = parts[..] {
+                    self.ctx.screen_files.borrow_mut().push(file.into());
+                }
+                let mut parts = parts.into_iter().filter(|p| !p.is_empty()).take(1);
+                match parts.next().filter(|p| !p.starts_with('/')) {
                     Some(id) => self.handle(UiCommand::NewAgentFromTemplate(id.to_string())),
                     None => self.handle(UiCommand::NewAgent),
                 }
@@ -921,6 +945,10 @@ impl MainWindow {
         self.jump.refresh();
         self.disconnected.refresh(&state);
         self.sidebar.refresh(&state);
+        let teach = self.teach.borrow().clone();
+        if let Some(teach) = teach {
+            teach.sync(&state);
+        }
         self.update_tray(&state);
         self.update_banner.refresh(&state);
 

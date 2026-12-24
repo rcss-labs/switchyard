@@ -355,6 +355,8 @@ fn inbox_css(dark: bool) -> String {
 .sy-pick {{ opacity: 0; }}
 row:hover .sy-pick, .sy-picking .sy-pick, .sy-pick:checked, .sy-pick:focus-visible {{ opacity: 1; }}
 .sy-writing {{ padding: 12px; border-radius: 12px; background-color: alpha(currentColor, 0.05); }}
+/* The files of a form, while one of them has the keyboard. */
+.sy-files:focus-within {{ outline: 2px solid alpha(@accent_color, 0.6); outline-offset: 2px; border-radius: 12px; }}
 button.sy-row-link {{ min-height: 0; min-width: 0; padding: 2px; margin: -3px -2px -3px 0; -gtk-icon-size: 13px; opacity: 0.55; }}
 button.sy-row-link:hover, button.sy-row-link:focus-visible {{ opacity: 1; }}
 .sy-item-title {{ font-size: 1.55em; font-weight: 800; line-height: 1.2; }}

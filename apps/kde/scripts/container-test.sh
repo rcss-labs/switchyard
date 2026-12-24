@@ -10,18 +10,20 @@ case "${1:-}" in
 esac
 cd "$(dirname "$0")/.."
 build_dir="${BUILD_DIR:-/tmp/sy-build}"
+# The programs of the critical run, both built and run. A new one is only in the full run until it is added here.
+critical_tests=(tst_wire tst_client tst_models tst_markdown tst_links tst_insight tst_suggest tst_workers tst_questions tst_connectors tst_controller)
 options=() targets=()
 if $critical; then
     # Nobody debugs this build. The fake Core is not needed, nor are the tests that are not run.
     options=(-DCMAKE_CXX_FLAGS_DEBUG=)
-    targets=(--target switchyard tst_wire tst_client tst_models tst_markdown tst_links tst_insight tst_suggest tst_workers tst_questions tst_connectors tst_controller tst_qml)
+    targets=(--target switchyard "${critical_tests[@]}" tst_qml)
 fi
 cmake -S . -B "$build_dir" -G Ninja -DCMAKE_BUILD_TYPE=Debug "${options[@]}"
 cmake --build "$build_dir" "${targets[@]}"
 export QT_QPA_PLATFORM=offscreen
-skipped='^tst_qml$'
-if $critical; then skipped='^(tst_qml|tst_direct|tst_restore|tst_terminal)$'; fi
-other_tests() { ctest --test-dir "$build_dir" --output-on-failure --parallel "$(nproc)" --exclude-regex "$skipped"; }
+chosen=(--exclude-regex '^tst_qml$')
+if $critical; then chosen=(--tests-regex "^($(IFS='|'; echo "${critical_tests[*]}"))\$"); fi
+other_tests() { ctest --test-dir "$build_dir" --output-on-failure --no-tests=error --parallel "$(nproc)" "${chosen[@]}"; }
 others=""
 # Both wait more than they compute; the whole set is large enough to disturb itself.
 if $critical; then other_tests & others=$!; else other_tests; fi

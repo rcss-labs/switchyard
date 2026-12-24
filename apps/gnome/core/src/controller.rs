@@ -323,6 +323,13 @@ impl Controller {
                     return;
                 }
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
+                // A project that was opened is listed again.
+                let reload_teach = match &event {
+                    Event::TeachChanged { project, .. } => {
+                        Some(project.clone()).filter(|p| self.snapshot().teach.contains_key(p))
+                    }
+                    _ => None,
+                };
                 let reload_extensions = matches!(event, Event::ExtensionsChanged {});
                 let reload_connectors = matches!(event, Event::ConnectorsChanged {});
                 let reload_projects = matches!(event, Event::ProjectsChanged {});
@@ -339,6 +346,9 @@ impl Controller {
                 }
                 if reload_inbox {
                     self.load_inbox();
+                }
+                if let Some(project) = reload_teach {
+                    self.load_teach(&project, false);
                 }
                 if reload_projects {
                     self.load_projects();
@@ -789,6 +799,118 @@ impl Controller {
                 }
             },
         );
+    }
+
+    // ----- ticket check and what agents should know -----
+
+    /// "Ready for an agent?" of an item; `refresh` is "Check again". An older Core is not asked.
+    pub fn check_ticket(&self, id: &str, refresh: bool) {
+        let state = self.snapshot();
+        if !state.has(CAPABILITY_TICKET_CHECK) {
+            return;
+        }
+        let events = state.check_events.get(id).copied();
+        let (this, key) = (self.clone(), id.to_string());
+        let params = InboxReady {
+            id: id.to_string(),
+            refresh,
+        };
+        self.inner.client.call_typed(
+            method::INBOX_READY,
+            json!(params),
+            move |result: RpcResult<TicketCheck>| {
+                this.update(|s| {
+                    // An event since the question knows more than this answer.
+                    if let Ok(check) = result {
+                        if s.check_events.get(&key).copied() == events && check.item_id == key {
+                            s.ticket_checks.insert(key, check);
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    /// The question of this item was asked in the ticket.
+    pub fn ticket_asked(&self, id: &str) {
+        self.update(|s| {
+            if let Some(check) = s.ticket_checks.get_mut(id) {
+                check.asked_at.get_or_insert_with(chrono::Utc::now);
+            }
+        });
+    }
+
+    /// `teach.list` or `teach.look` (`look`) of a project.
+    pub fn load_teach(&self, project: &str, look: bool) {
+        let method = match look {
+            true => method::TEACH_LOOK,
+            false => method::TEACH_LIST,
+        };
+        self.call_teach(method, project, json!({"project": project}), |_| {});
+    }
+
+    /// `teach.add` or `teach.refuse`.
+    pub fn change_teach(
+        &self,
+        method: &'static str,
+        params: Value,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
+        let project = params["project"].as_str().unwrap_or_default().to_string();
+        self.call_teach(method, &project, params, done);
+    }
+
+    /// Every `teach.*` call answers with the whole view: the newest asked for is kept.
+    fn call_teach(
+        &self,
+        method: &'static str,
+        project: &str,
+        params: Value,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
+        if !self.snapshot().has(CAPABILITY_TEACH) {
+            return;
+        }
+        let mut number = 0;
+        self.update(|s| {
+            let calls = s.teach_calls.entry(project.to_string()).or_default();
+            calls.0 += 1;
+            number = calls.0;
+        });
+        let (this, key) = (self.clone(), project.to_string());
+        let listing = matches!(method, method::TEACH_LIST | method::TEACH_LOOK);
+        self.inner
+            .client
+            .call_typed(method, params, move |result: RpcResult<TeachView>| {
+                // An Add or a No that took long, answered after a newer list: read once more.
+                let mut overtaken = false;
+                this.update(|s| match &result {
+                    Ok(view) => {
+                        let calls = s.teach_calls.entry(key.clone()).or_default();
+                        if number > calls.1 && view.project == key {
+                            calls.1 = number;
+                            let open = view
+                                .entries
+                                .iter()
+                                .filter(|e| e.state == TeachEntryState::Open)
+                                .count();
+                            s.teach_open.insert(key.clone(), open as u32);
+                            s.teach.insert(key.clone(), view.clone());
+                            s.teach_problems.remove(&key);
+                        } else {
+                            overtaken = !listing;
+                        }
+                    }
+                    Err(e) if listing => {
+                        s.teach_problems.insert(key.clone(), e.to_string());
+                    }
+                    Err(_) => {}
+                });
+                if overtaken {
+                    this.load_teach(&key, false);
+                }
+                done(result.map(|_| ()));
+            });
     }
 
     /// The colours of the projects. An older Core knows neither them nor pins.

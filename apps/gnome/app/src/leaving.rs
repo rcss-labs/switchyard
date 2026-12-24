@@ -28,6 +28,24 @@ pub fn unsaved(ctx: &Ctx) -> Vec<String> {
     if typed {
         lost.push("An address of a pull request you typed is not followed.".to_string());
     }
+    let state = ctx.controller.snapshot();
+    for title in ctx.asks.borrow().unsent(&state) {
+        let title = crate::util::cut(title, 80);
+        lost.push(format!(
+            "A question for \u{201c}{title}\u{201d} is not sent."
+        ));
+    }
+    if ctx.teach.borrow().has_typed_text(&state.teach) {
+        lost.push("A line you changed is not added.".to_string());
+    }
+    let files = ctx.files.borrow();
+    if files
+        .iter()
+        .filter_map(std::rc::Weak::upgrade)
+        .any(|set| !set.borrow().is_empty())
+    {
+        lost.push("Files you added have not gone to an agent.".to_string());
+    }
     lost
 }
 
