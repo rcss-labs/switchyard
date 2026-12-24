@@ -395,6 +395,7 @@ impl Controller {
                     }
                     return;
                 }
+                let reload_running = matches!(event, Event::RunningChanged {});
                 let reload_branches = matches!(event, Event::BranchesChanged {});
                 let tools_of = match &event {
                     Event::ToolboxChanged { session_id } => Some(session_id.clone()),
@@ -435,6 +436,9 @@ impl Controller {
                 }
                 if let Some(session) = tell_of {
                     self.tell_waiting(&session);
+                }
+                if reload_running {
+                    self.load_running();
                 }
                 if reload_branches {
                     self.load_branches();

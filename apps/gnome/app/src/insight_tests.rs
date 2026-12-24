@@ -306,6 +306,20 @@ fn a_dropped_archive_becomes_a_bundle() {
     until(&page, "a card to go", |root| {
         all(root, &|w| w.widget_name() == "sy-bundle-drop").len() == first - 1
     });
+    // With a half typed line in the terminal nothing is typed, and the bundle stays offered.
+    terminal.feed_child(b"half a thought");
+    pump_until("the line", || page.terminals.input_has_text(&page.id));
+    let told = calls(&page, "bundles.told");
+    let said = page.said().len();
+    click(&named(&page.root(), "sy-bundle-b3"), "sy-bundle-tell");
+    crate::bundle_tell::tell(&page.ctx, &page.terminals, &page.id, "b3");
+    pump_until("it to be said", || {
+        page.said()[said..]
+            .iter()
+            .any(|s| s == "There is a line in its terminal. Nothing was sent.")
+    });
+    assert_eq!(calls(&page, "bundles.told"), told);
+    assert!(named(&named(&page.root(), "sy-bundle-b3"), "sy-bundle-tell").is_visible());
     page._core.stop_accepting();
     page._core.kick_clients();
     pump_until("no connection", || {

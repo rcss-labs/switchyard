@@ -107,6 +107,8 @@ pub struct Insight {
     bundle_problems: BTreeMap<String, String>,
     /// Bundles this app added to running agents, which are told when they are ready.
     to_tell: BTreeSet<(String, String)>,
+    /// Those that could not be typed: the card offers them, a quit names them.
+    held_back: BTreeSet<(String, String)>,
     /// What `bundle_changed` last said of each: it may be ahead of the answer of `bundles.add`.
     heard: BTreeMap<(String, String), Bundle>,
 }
@@ -136,7 +138,7 @@ impl Insight {
     /// The bundles not told yet: the agent, and the bundle's name.
     pub fn untold(&self) -> Vec<(String, String)> {
         self.to_tell
-            .iter()
+            .union(&self.held_back)
             .filter_map(|key| Some((key.0.clone(), self.heard.get(key)?.name.clone())))
             .collect()
     }
@@ -214,7 +216,15 @@ impl Insight {
 
     /// The agent was told, or the owner asked to have it told.
     pub fn told(&mut self, session: &str, id: &str) {
+        let key = (session.to_string(), id.to_string());
+        self.to_tell.remove(&key);
+        self.held_back.remove(&key);
+    }
+
+    /// Telling was refused: the owner's line, or no terminal.
+    pub fn hold_back(&mut self, session: &str, id: &str) {
         self.to_tell.remove(&(session.to_string(), id.to_string()));
+        self.held_back.insert((session.into(), id.into()));
     }
 
     /// The agents that have a bundle to be told of.

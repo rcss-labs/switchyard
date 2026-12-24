@@ -610,7 +610,9 @@ impl AppState {
             // The controller reads the plan again while it is on screen.
             Event::PlanChanged {} => None,
             // The controller reads what is shown again.
-            Event::BranchesChanged {} | Event::ToolboxChanged { .. } => None,
+            Event::BranchesChanged {} | Event::RunningChanged {} | Event::ToolboxChanged { .. } => {
+                None
+            }
             Event::BundleChanged { session_id, bundle } => {
                 self.insight.bundle_event(&session_id, *bundle);
                 None

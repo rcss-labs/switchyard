@@ -513,6 +513,11 @@ fn quitting_names_a_bundle_that_was_not_told() {
     assert!(dialog.body.contains("Tell the agent"), "{}", dialog.body);
     state.insight.told(session, &list[0].id);
     assert_eq!(quit_dialog(&state, QuitReason::Quit), None);
+    // Nothing could be typed: it is not tried again by itself, and a quit still names it.
+    state.insight.hold_back(session, &list[0].id);
+    assert!(state.insight.take_ready(session, false).is_empty());
+    let dialog = quit_dialog(&state, QuitReason::Quit).expect("it asks");
+    assert!(dialog.body.contains("support-bundle"), "{}", dialog.body);
 }
 
 /// Core answers at once after its start, with nothing read yet.
@@ -546,4 +551,20 @@ fn a_failed_bundle_has_no_path_to_copy() {
     let mut bundle = data.insight.bundles.values().next().unwrap()[3].clone();
     bundle.path = String::new();
     assert!(bundles::card(&bundle).path.is_empty());
+}
+
+#[test]
+fn a_computer_that_has_not_answered_is_said() {
+    let list = Running {
+        not_listed: vec!["old-box".into()],
+        notes: vec!["build-box has not answered.".into()],
+        ..Running::default()
+    };
+    assert_eq!(
+        running::not_listed(&list),
+        [
+            "Not listed: old-box. Update Switchyard there.",
+            "build-box has not answered."
+        ]
+    );
 }

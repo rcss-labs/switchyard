@@ -403,3 +403,15 @@ fn a_fetch_and_a_question_to_aws_are_made_once_while_they_run() {
         "the first read and the question"
     );
 }
+
+#[test]
+fn what_runs_is_read_again_when_a_computer_answers_late_and_only_while_shown() {
+    let (rig, _) = started();
+    rig.core.push_event(&Event::RunningChanged {});
+    pause();
+    assert_eq!(calls(&rig, "running.list"), 0);
+    rig.controller.show_running(true);
+    wait_until("the list", || calls(&rig, "running.list") == 1);
+    rig.core.push_event(&Event::RunningChanged {});
+    wait_until("it again", || calls(&rig, "running.list") == 2);
+}

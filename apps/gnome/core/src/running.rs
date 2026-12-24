@@ -147,6 +147,7 @@ pub fn not_listed(running: &Running) -> Vec<String> {
         .not_listed
         .iter()
         .map(|h| format!("Not listed: {}. Update Switchyard there.", visible(h)))
+        .chain(running.notes.iter().map(|n| visible(n)))
         .collect()
 }
 

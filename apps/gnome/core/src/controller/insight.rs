@@ -404,6 +404,11 @@ impl Controller {
         }
     }
 
+    /// Nothing could be typed for this bundle.
+    pub fn bundle_not_told(&self, session: &str, id: &str) {
+        self.edit_insight(|i| i.hold_back(session, id));
+    }
+
     /// The paste that tells a running agent about a bundle.
     pub fn bundle_told(
         &self,

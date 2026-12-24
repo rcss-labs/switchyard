@@ -592,7 +592,7 @@ fn working(data: &mut FakeData) {
     data.sessions[0].state = SessionState::Running;
     data.sessions[0].waiting_reason = None;
     data.sessions[0].question = None;
-    let delay = std::time::Duration::from_millis(600);
+    let delay = std::time::Duration::from_millis(1200);
     data.method_delays.insert(method::PLAN_ASK.into(), delay);
 }
 
