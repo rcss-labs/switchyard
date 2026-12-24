@@ -7,54 +7,74 @@ mod common;
 use common::direct::{config, rig_with, start_core, RemoteHost, Rig};
 use common::{Client, PATIENCE};
 use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use switchyard_proto::error_code;
 
 /// Not a test: the `ssh` of a tunnel, when `STAND_IN_SSH` holds its arguments. As OpenSSH 10.6
-/// does it (seen against a server of its own): the `-L` first, then the forwards of the owner's
-/// configuration; a port that is held is said, and `ssh` runs on unless it was told to end.
+/// does it (seen against a server of its own): with `-M` it is a master that opens nothing until
+/// a client with `-O forward` asks it to through its socket.
 #[test]
 fn stand_in_ssh() {
     let Ok(args) = std::env::var("STAND_IN_SSH") else {
         return;
     };
     let dir = PathBuf::from(std::env::var_os("STAND_IN_DIR").unwrap());
-    // Waits for the test between Core's look at the port and the bind.
-    while mode(&dir) == "slow" && !dir.join("go").exists() {
-        std::thread::sleep(Duration::from_millis(20));
+    let words: Vec<&str> = args.split(' ').collect();
+    let after = |flag: &str| words[words.iter().position(|w| *w == flag).unwrap() + 1];
+    let socket = after("-S");
+    if words.contains(&"-O") {
+        let port = after("-L").split(':').nth(1).unwrap();
+        let Ok(mut master) = UnixStream::connect(socket) else {
+            eprintln!("Control socket connect({socket}): No such file or directory");
+            std::process::exit(255);
+        };
+        writeln!(master, "{port}").unwrap();
+        let mut answer = String::new();
+        master.read_to_string(&mut answer).unwrap();
+        if answer != "ok" {
+            eprintln!("mux_client_forward: forwarding request failed: Port forwarding failed");
+            eprintln!("muxclient: master forward request failed");
+            std::process::exit(255);
+        }
+        std::process::exit(0);
     }
-    let forward = args.split(' ').skip_while(|a| *a != "-L").nth(1).unwrap();
-    let port: u16 = forward.split(':').nth(1).unwrap().parse().unwrap();
-    let config = std::fs::read_to_string(dir.join("G")).unwrap_or_default();
-    let theirs = config.lines().filter_map(|line| {
-        let listen = line.strip_prefix("localforward ")?.split(' ').next()?;
-        listen.rsplit(':').next()?.parse::<u16>().ok()
+    let listener = UnixListener::bind(socket).unwrap();
+    // Never for ever: a test that fails must not leave it behind for long.
+    std::thread::spawn(|| {
+        std::thread::sleep(Duration::from_secs(120));
+        std::process::exit(0);
     });
-    let mut held = Vec::new();
-    for (ours, port) in std::iter::once((true, port)).chain(theirs.map(|p| (false, p))) {
-        match TcpListener::bind(("127.0.0.1", port)) {
-            Ok(listener) => held.push(listener),
-            Err(_) => {
-                eprintln!("bind [127.0.0.1]:{port}: Address already in use");
-                if ours {
-                    eprintln!("channel_setup_fwd_listener_tcpip: cannot listen to port: {port}");
-                }
-                if args.contains("ExitOnForwardFailure=yes") {
-                    eprintln!("Could not request local forwarding.");
-                    std::process::exit(255);
+    for client in listener.incoming() {
+        let mut client = client.unwrap();
+        let mut line = String::new();
+        BufReader::new(&client).read_line(&mut line).unwrap();
+        // Waits for the test between Core's look at the port and the bind.
+        while mode(&dir) == "slow" && !dir.join("go").exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let port: u16 = line.trim().parse().unwrap();
+        let Ok(forward) = TcpListener::bind(("127.0.0.1", port)) else {
+            eprintln!("bind [127.0.0.1]:{port}: Address already in use");
+            eprintln!("channel_setup_fwd_listener_tcpip: cannot listen to port: {port}");
+            client.write_all(b"no").unwrap();
+            continue;
+        };
+        let refuses = mode(&dir) == "refuse";
+        std::thread::spawn(move || {
+            for _connection in forward.incoming() {
+                if refuses {
+                    eprintln!("channel 1: open failed: connect failed: Connection refused");
                 }
             }
-        }
+        });
+        client.write_all(b"ok").unwrap();
     }
-    for listener in held {
-        std::thread::spawn(move || for _connection in listener.incoming() {});
-    }
-    // Never for ever: a test that fails must not leave it behind for long.
-    std::thread::sleep(Duration::from_secs(120));
 }
 
 fn mode(dir: &Path) -> String {
@@ -76,14 +96,14 @@ const SSH: &str = r#"#!/bin/sh
 dir='@ROOT@'
 case "$*" in *" bridge"|*" run --host "*) exec "$dir/linkssh" "$@" ;; esac
 printf '%s\n' "$*" >> "$dir/argv"
-case " $* " in *" -G "*) cat "$dir/G" 2>/dev/null; exit 0 ;; esac
-echo $$ >> "$dir/pids"
-case "$(cat "$dir/mode" 2>/dev/null)" in
-  die)
-    echo 'Warning: something first' >&2
-    echo 'ssh: connect to host box port 22: Operation timed out' >&2
-    exit 255 ;;
-  mute) exec sleep 60 ;;
+case " $* " in
+  *" -O forward "*) ;;
+  *)
+    echo $$ >> "$dir/pids"
+    case "$(cat "$dir/mode" 2>/dev/null)" in
+      die) cat "$dir/words" >&2; exit 255 ;;
+      mute) exec sleep 60 ;;
+    esac ;;
 esac
 STAND_IN_SSH="$*" STAND_IN_DIR="$dir" exec '@TESTS@' stand_in_ssh --exact --nocapture >/dev/null
 "#;
@@ -141,6 +161,19 @@ async fn setup_waiting(wait: Duration) -> Setup {
         rig,
         host: host.unwrap(),
     }
+}
+
+fn ssh_will_say(root: &Path, words: &str) {
+    std::fs::write(root.join("words"), format!("{words}\n")).unwrap();
+    std::fs::write(root.join("mode"), "die").unwrap();
+}
+
+const TIMED_OUT: &str =
+    "Warning: something first\nssh: connect to host box port 22: Operation timed out";
+
+fn kill_ssh(pid: u32) {
+    // SAFETY: the stand-in that this test's Core started.
+    unsafe { libc::kill(pid as i32, libc::SIGKILL) };
 }
 
 fn pids(root: &Path) -> Vec<u32> {
@@ -231,20 +264,42 @@ async fn the_arguments_name_the_forward_and_never_clear_it() {
     assert_eq!(tunnel["name"], "orders db");
     until_state(&mut s.rig, &id(&tunnel), "open").await;
     let runs = arguments(&s.rig.root);
-    let line = runs.iter().find(|a| !a.contains(" -G ")).unwrap();
-    let forward = format!("-L 127.0.0.1:{port}:db.internal:{port} -- u@box");
-    assert!(line.ends_with(&forward), "{line}");
+    let [master, forward] = &runs[..] else {
+        panic!("a master, then its forward: {runs:?}");
+    };
+    let words: Vec<&str> = master.split(' ').collect();
+    let socket = words[words.iter().position(|w| *w == "-S").unwrap() + 1];
+    assert!(
+        Path::new(socket).starts_with(s.rig.cfg.data_dir.join("ssh")),
+        "{master}"
+    );
+    // The master carries nothing: nothing of the owner's configuration is opened.
+    assert!(master.ends_with("-- u@box"), "{master}");
+    assert!(!words.contains(&"-L"), "{master}");
     for option in [
         "-N",
+        "-M",
         "BatchMode=yes",
         "StrictHostKeyChecking=yes",
-        "ExitOnForwardFailure=no",
-        "ControlPath=none",
-        "ClearAllForwardings=no",
+        "ClearAllForwardings=yes",
+        "ControlPersist=no",
+        "LogLevel=INFO",
     ] {
-        assert!(line.contains(option), "{option}: {line}");
+        assert!(words.contains(&option), "{option}: {master}");
     }
-    assert!(!line.contains("ClearAllForwardings=yes"), "{line}");
+    // The tunnel's port alone is added, by a client that reads no configuration.
+    let expected =
+        format!("-F none -S {socket} -O forward -L 127.0.0.1:{port}:db.internal:{port} x");
+    assert_eq!(forward, &expected);
+    assert_eq!(
+        std::fs::metadata(socket).unwrap().permissions().mode() & 0o170000,
+        0o140000
+    );
+    let folder = s.rig.cfg.data_dir.join("ssh");
+    assert_eq!(
+        std::fs::metadata(folder).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
 
     // An address with colons is put in brackets.
     let other = open(
@@ -310,7 +365,8 @@ async fn the_same_local_port_is_taken_when_free_and_the_next_when_not() {
     let first = open_to(&mut s.rig, port).await;
     assert_eq!(port_of(&first), port, "{first}");
     // Also while the first is only connecting and nothing listens yet.
-    let second = open_to(&mut s.rig, port).await;
+    let params = json!({"host": "box", "target_host": "localhost", "target_port": port});
+    let second = open(&mut s.rig, params).await;
     assert!(port_of(&second) > port, "{second}");
     until_state(&mut s.rig, &id(&first), "open").await;
     until_state(&mut s.rig, &id(&second), "open").await;
@@ -368,9 +424,8 @@ async fn ssh_that_ends_is_tried_again_five_times_then_lost() {
     let tunnel = open_to(&mut s.rig, port).await;
     until_state(&mut s.rig, &id(&tunnel), "open").await;
     let first = pids(&s.rig.root)[0];
-    std::fs::write(s.rig.root.join("mode"), "die").unwrap();
-    // SAFETY: the stand-in that this test's Core started.
-    unsafe { libc::kill(first as i32, libc::SIGKILL) };
+    ssh_will_say(&s.rig.root, TIMED_OUT);
+    kill_ssh(first);
     let lost = until_state(&mut s.rig, &id(&tunnel), "lost").await;
     assert_eq!(lost["tries"], 5, "{lost}");
     assert_eq!(
@@ -465,7 +520,7 @@ async fn a_restart_of_core_ends_stale_tunnels_and_opens_none() {
         .spawn()
         .unwrap());
     let until = Instant::now() + PATIENCE;
-    while std::os::unix::net::UnixStream::connect(&s.rig.cfg.socket_path).is_err() {
+    while UnixStream::connect(&s.rig.cfg.socket_path).is_err() {
         assert!(Instant::now() < until, "no Core");
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
@@ -570,85 +625,6 @@ async fn fifty_tunnels_are_the_most() {
     assert_eq!(code, error_code::CONFLICT);
 }
 
-/// What `ssh -G` of OpenSSH 10.6 prints for these `LocalForward` ports.
-fn owners_config(root: &Path, ports: &[u16]) {
-    let mut config = String::from("clearallforwardings no\n");
-    for port in ports {
-        config += &format!("localforward {port} [db.internal]:5432\n");
-    }
-    config += "localforward /tmp/a.sock /tmp/b.sock\nremoteforward 2222 [localhost]:22\n\
-               dynamicforward 1080\n";
-    std::fs::write(root.join("G"), config).unwrap();
-}
-
-async fn notes(rig: &mut Rig) -> Vec<String> {
-    let tunnels = rig.ok("tunnels.list", json!({})).await;
-    let notes = tunnels["notes"].as_array().unwrap();
-    notes.iter().map(|n| n.as_str().unwrap().into()).collect()
-}
-
-#[tokio::test]
-async fn the_owners_own_forwards_are_named() {
-    let mut s = setup().await;
-    let (own, other) = (free_port(), free_port());
-    owners_config(&s.rig.root, &[own, other]);
-    // The same port as their own forward would be bound twice: the next one is taken.
-    let tunnel = open_to(&mut s.rig, own).await;
-    assert!(
-        tunnel["also_forwards"].is_null(),
-        "nothing is held yet: {tunnel}"
-    );
-    let row_ = until_state(&mut s.rig, &id(&tunnel), "open").await;
-    assert_eq!(row_["also_forwards"], json!([own, other]), "{row_}");
-    assert_ne!(port_of(&row_), own, "{row_}");
-    assert_eq!(notes(&mut s.rig).await.len(), 1);
-    let asked = arguments(&s.rig.root);
-    let asked = asked.iter().find(|a| a.contains(" -G ")).unwrap();
-    assert!(asked.contains("ClearAllForwardings=no"), "{asked}");
-    assert!(asked.ends_with("-G -- u@box"), "{asked}");
-}
-
-/// The owner's terminal already holds a forward of their configuration: the everyday case.
-#[tokio::test]
-async fn a_forward_of_the_owner_that_is_held_is_noted_and_the_tunnel_opens() {
-    let mut s = setup().await;
-    let terminal = TcpListener::bind("127.0.0.1:0").unwrap();
-    let held = terminal.local_addr().unwrap().port();
-    let other = free_port();
-    owners_config(&s.rig.root, &[held, other]);
-
-    let tunnel = open_to(&mut s.rig, free_port()).await;
-    let row_ = until_state(&mut s.rig, &id(&tunnel), "open").await;
-    assert_eq!(row_["also_forwards"], json!([other]), "{row_}");
-    assert!(row_["reason"].is_null(), "{row_}");
-    let note = format!("box: {held} from your ssh configuration is in use already.");
-    assert!(notes(&mut s.rig).await.contains(&note));
-    assert_eq!(pids(&s.rig.root).len(), 1, "one try");
-
-    // The same target port as the held one, and a port the owner wished for.
-    let tunnel = open_to(&mut s.rig, held).await;
-    until_state(&mut s.rig, &id(&tunnel), "open").await;
-    let wished = free_port();
-    let params = json!({"host": "box", "target_port": 80, "local_port": wished});
-    let tunnel = open(&mut s.rig, params).await;
-    let row_ = until_state(&mut s.rig, &id(&tunnel), "open").await;
-    assert_eq!(port_of(&row_), wished, "{row_}");
-
-    // A wished port that is the held one.
-    let params = json!({"host": "box", "target_port": 80, "local_port": held});
-    let (code, _) = s.rig.err("tunnels.open", params).await;
-    assert_eq!(code, error_code::CONFLICT);
-
-    for tunnel in s.rig.ok("tunnels.list", json!({})).await["open"]
-        .as_array()
-        .unwrap()
-        .clone()
-    {
-        s.rig.ok("tunnels.close", json!({"id": id(&tunnel)})).await;
-    }
-    assert_eq!(notes(&mut s.rig).await.len(), 1, "the note goes with them");
-}
-
 /// Another program takes the tunnel's own port after Core looked, before `ssh` binds.
 async fn taken_under_it(s: &mut Setup, params: Value) -> (Value, TcpListener) {
     std::fs::write(s.rig.root.join("mode"), "slow").unwrap();
@@ -708,6 +684,136 @@ async fn a_port_that_never_answers_is_said_and_tried_again_then_lost() {
     );
     assert_eq!(pids(&s.rig.root).len(), 6);
     assert!(pids(&s.rig.root).iter().all(|p| !there(*p)));
+}
+
+#[tokio::test]
+async fn the_same_target_again_is_the_row_that_is_there() {
+    let mut s = setup().await;
+    let port = free_port();
+    let first = open_to(&mut s.rig, port).await;
+    let params = json!({"host": "box", "target_port": port});
+    // While it connects, and once it is open.
+    for _ in 0..2 {
+        let tunnels = s.rig.ok("tunnels.open", params.clone()).await;
+        assert_eq!(tunnels["open"].as_array().unwrap().len(), 1, "{tunnels}");
+        assert_eq!(tunnels["open"][0]["id"], id(&first), "{tunnels}");
+        until_state(&mut s.rig, &id(&first), "open").await;
+    }
+    assert_eq!(pids(&s.rig.root).len(), 1);
+    // Asking for the port it has is the same; another one is another tunnel.
+    let mut named = params.clone();
+    named["local_port"] = json!(port);
+    let tunnels = s.rig.ok("tunnels.open", named.clone()).await;
+    assert_eq!(tunnels["open"].as_array().unwrap().len(), 1, "{tunnels}");
+    named["local_port"] = json!(free_port());
+    let tunnels = s.rig.ok("tunnels.open", named).await;
+    assert_eq!(tunnels["open"].as_array().unwrap().len(), 2, "{tunnels}");
+}
+
+/// A sleep of the computer, or an outage, of any length.
+#[tokio::test]
+async fn while_the_link_is_down_no_try_is_counted_and_the_tunnel_comes_back() {
+    let mut s = setup().await;
+    let tunnel = open_to(&mut s.rig, free_port()).await;
+    until_state(&mut s.rig, &id(&tunnel), "open").await;
+    s.host.stop_runner().await;
+    s.rig.wait_host_down("box").await;
+    kill_ssh(pids(&s.rig.root)[0]);
+    // Longer than all the tries and their waits would take.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    let waiting = row(&mut s.rig, &id(&tunnel)).await;
+    assert_eq!(waiting["state"], "reconnecting", "{waiting}");
+    assert!(waiting["tries"].is_null(), "{waiting}");
+    assert_eq!(pids(&s.rig.root).len(), 1, "tried with the link down");
+    s.host.start_runner();
+    until_state(&mut s.rig, &id(&tunnel), "open").await;
+    assert_eq!(pids(&s.rig.root).len(), 2);
+}
+
+#[tokio::test]
+async fn a_login_that_cannot_work_is_lost_at_once() {
+    let mut s = setup().await;
+    let cases = [
+        "u@box: Permission denied (publickey,password).",
+        "Host key verification failed.",
+        "ssh: Could not resolve hostname box: nodename nor servname provided, or not known",
+        "command-line: line 0: Bad configuration option: nonsense",
+    ];
+    for (n, words) in cases.iter().enumerate() {
+        ssh_will_say(&s.rig.root, words);
+        let tunnel = open_to(&mut s.rig, free_port()).await;
+        let lost = until_state(&mut s.rig, &id(&tunnel), "lost").await;
+        assert_eq!(lost["reason"], *words, "{lost}");
+        assert!(lost["tries"].is_null(), "{lost}");
+        // Every further try would count against this address at the server.
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert_eq!(pids(&s.rig.root).len(), n + 1, "{words}");
+    }
+}
+
+#[tokio::test]
+async fn after_it_was_open_the_tries_wait_longer_each_time() {
+    let mut s = setup().await;
+    let tunnel = open_to(&mut s.rig, free_port()).await;
+    until_state(&mut s.rig, &id(&tunnel), "open").await;
+    ssh_will_say(&s.rig.root, "u@box: Permission denied (publickey).");
+    let started = Instant::now();
+    kill_ssh(pids(&s.rig.root)[0]);
+    let lost = until_state(&mut s.rig, &id(&tunnel), "lost").await;
+    assert_eq!(lost["tries"], 5, "{lost}");
+    assert_eq!(pids(&s.rig.root).len(), 6);
+    // 150 ms, then twice as long each time.
+    let waited = started.elapsed();
+    assert!(waited >= Duration::from_millis(150 * 31), "{waited:?}");
+}
+
+#[tokio::test]
+async fn a_connection_the_far_end_refuses_is_said_on_the_open_row() {
+    let mut s = setup().await;
+    std::fs::write(s.rig.root.join("mode"), "refuse").unwrap();
+    let port = free_port();
+    let params = json!({"host": "box", "target_host": "db.internal", "target_port": port});
+    let tunnel = open(&mut s.rig, params).await;
+    let until = Instant::now() + PATIENCE;
+    let row_ = loop {
+        let row_ = row(&mut s.rig, &id(&tunnel)).await;
+        if row_["state"] == "open" && row_["reason"].is_string() {
+            break row_;
+        }
+        assert!(Instant::now() < until, "nothing said: {row_}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    let said = row_["reason"].as_str().unwrap();
+    let start = format!("db.internal:{port} refused the connection at ");
+    let time = said
+        .strip_prefix(&start)
+        .unwrap_or_else(|| panic!("{said}"));
+    assert_eq!((time.len(), time.find(':')), (5, Some(2)), "{said}");
+}
+
+#[tokio::test]
+async fn a_name_has_at_most_100_characters() {
+    let mut s = setup().await;
+    let params = json!({"host": "box", "target_port": 80, "name": "n".repeat(101)});
+    let (code, _) = s.rig.err("tunnels.open", params).await;
+    assert_eq!(code, error_code::INVALID_PARAMS);
+    let params = json!({"host": "box", "target_port": 80, "name": "é".repeat(100)});
+    s.rig.ok("tunnels.open", params).await;
+}
+
+#[tokio::test]
+async fn a_note_of_processes_that_cannot_be_read_is_said() {
+    let mut s = setup().await;
+    s.rig.stop_core().await;
+    std::fs::write(s.rig.cfg.data_dir.join("tunnel_procs.json"), "not json").unwrap();
+    let folder = s.rig.cfg.data_dir.join("ssh");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("0badc0de"), "").unwrap();
+    s.rig.start_core().await;
+    let tunnels = s.rig.ok("tunnels.list", json!({})).await;
+    let notes = tunnels["notes"].to_string();
+    assert!(notes.contains("may still run"), "{notes}");
+    assert!(!folder.join("0badc0de").exists(), "an old socket is left");
 }
 
 #[tokio::test]

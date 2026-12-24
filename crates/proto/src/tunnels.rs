@@ -59,7 +59,4 @@ pub struct Tunnel {
     pub tries: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
-    /// Ports the owner's own SSH configuration forwards for this host too.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub also_forwards: Vec<u16>,
 }

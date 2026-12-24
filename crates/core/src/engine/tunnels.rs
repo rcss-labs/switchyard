@@ -1,5 +1,6 @@
 //! `tunnels.*`: a local port that reaches a port through a host, each held by one `ssh` of its
-//! own. Every process is noted with its start time, so that it, and no other, can be ended, also
+//! own. That `ssh` is a master without forwards to which the one port is added through its
+//! socket, so that nothing of the owner's SSH configuration is opened. Every process is noted with its start time, so that it, and no other, can be ended, also
 //! by the next Core after this one was killed.
 
 use super::procs::ProcId;
@@ -10,13 +11,19 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use switchyard_proto::{Tunnel, TunnelOpen, TunnelState, Tunnels, LOCAL_HOST};
-use switchyard_runner::ssh::{tunnel_argv, SshOptions};
+use switchyard_runner::ssh::{forward_argv, tunnel_argv, SshOptions};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 
 const MOST_OPEN: usize = 50;
 const MOST_EARLIER: usize = 20;
 const TRIES: u32 = 5;
+const MOST_NAME: usize = 100;
+/// The longest path a unix socket can have, and what `ssh` adds to it while it binds.
+const SOCKET_PATH: usize = 103;
+const SOCKET_ADDS: usize = 17;
+const UNREADABLE: &str = "Switchyard could not read its note of running tunnels: an ssh of an \
+    earlier tunnel may still run.";
 /// How long `ssh` has to end after SIGTERM.
 const END_WAIT: Duration = Duration::from_secs(2);
 /// Between two looks at whether the port answers yet.
@@ -40,8 +47,6 @@ struct Entry {
     tunnel: Tunnel,
     /// The owner chose the local port; it is never replaced by another.
     named: bool,
-    /// Ports of the owner's configuration that this `ssh` could not bind.
-    unbound: Vec<u16>,
     stop: watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -51,6 +56,10 @@ pub(crate) struct TunnelsState {
     inner: Mutex<Inner>,
     kept: PathBuf,
     noted: PathBuf,
+    /// Where the sockets of the masters are.
+    sockets: PathBuf,
+    /// The note of an earlier Core's processes could not be understood.
+    unreadable: bool,
     /// When `tunnels_changed` was last sent, and whether one waits to be.
     told: Mutex<(Option<Instant>, bool)>,
 }
@@ -59,6 +68,10 @@ impl TunnelsState {
     pub(crate) fn load(data_dir: &Path) -> TunnelsState {
         let kept = data_dir.join("tunnels.json");
         let noted = data_dir.join("tunnel_procs.json");
+        let unreadable = match std::fs::read(&noted) {
+            Ok(text) => serde_json::from_slice::<Vec<ProcId>>(&text).is_err(),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        };
         let inner = Inner {
             remembered: super::own_file::read(&kept),
             procs: super::own_file::read(&noted),
@@ -68,6 +81,8 @@ impl TunnelsState {
             inner: Mutex::new(inner),
             kept,
             noted,
+            sockets: socket_folder(data_dir),
+            unreadable,
             told: Mutex::default(),
         }
     }
@@ -88,7 +103,6 @@ impl TunnelsState {
             since: None,
             tries: None,
             reason: None,
-            also_forwards: Vec::new(),
             ..tunnel.clone()
         };
         inner.remembered.insert(0, closed);
@@ -107,16 +121,8 @@ impl TunnelsState {
         let inner = self.inner.lock().unwrap();
         let open: Vec<Tunnel> = inner.open.iter().map(|e| e.tunnel.clone()).collect();
         let mut notes = vec![NOTE.to_string()];
-        for entry in &inner.open {
-            for port in &entry.unbound {
-                let note = format!(
-                    "{}: {port} from your ssh configuration is in use already.",
-                    entry.tunnel.host
-                );
-                if !notes.contains(&note) {
-                    notes.push(note);
-                }
-            }
+        if self.unreadable {
+            notes.push(UNREADABLE.into());
         }
         let earlier = inner
             .remembered
@@ -199,57 +205,77 @@ fn held(inner: &Inner, but: &str) -> Vec<u16> {
         .collect()
 }
 
-/// The ports of the `localforward` lines of `ssh -G`; a socket path is none.
-fn local_forwards(config: &str) -> Vec<u16> {
-    let mut ports = Vec::new();
-    for line in config.lines() {
-        let mut words = line.split_whitespace();
-        if words.next() != Some("localforward") {
-            continue;
-        }
-        let listen = words.next().filter(|w| !w.starts_with('/'));
-        let port = listen.and_then(|w| w.rsplit(':').next()?.parse().ok());
-        if let Some(port) = port.filter(|p| !ports.contains(p)) {
-            ports.push(port);
-        }
+/// The folder of the masters' sockets: in the data folder, or, where its path is too long for a
+/// socket, one of its own under `/tmp`.
+fn socket_folder(data_dir: &Path) -> PathBuf {
+    let own = data_dir.join("ssh");
+    // `/`, eight characters and what `ssh` adds.
+    if own.as_os_str().len() + 9 + SOCKET_ADDS <= SOCKET_PATH {
+        return own;
     }
-    ports
+    let of = ring::digest::digest(
+        &ring::digest::SHA256,
+        data_dir.as_os_str().as_encoded_bytes(),
+    );
+    let of: String = of.as_ref()[..4]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let uid = switchyard_runner::secure_socket::current_uid();
+    PathBuf::from(format!("/tmp/switchyard-ssh-{uid}-{of}"))
 }
 
-/// What one `ssh` wrote to its error output.
-#[derive(Default)]
+/// What one master wrote to its error output.
 struct Heard {
     /// The last lines.
     said: VecDeque<String>,
-    /// The addresses it could not listen on, with the line that says so.
-    unbound: Vec<Unbound>,
+    /// The first line that says the login cannot work, however often it is tried.
+    hopeless: Option<String>,
+    bound: Vec<String>,
+    /// The last connection through the tunnel that could not be made.
+    problem: watch::Sender<String>,
 }
 
-struct Unbound {
-    address: String,
-    port: u16,
-    line: String,
-}
-
-/// `bind [127.0.0.1]:5432: Address already in use`, as OpenSSH says it.
-fn unbound(line: &str) -> Option<Unbound> {
-    let (address, rest) = line.strip_prefix("bind [")?.split_once("]:")?;
-    let (port, _) = rest.split_once(':')?;
-    Some(Unbound {
-        address: address.into(),
-        port: port.parse().ok()?,
-        line: line.into(),
-    })
+fn is_hopeless(line: &str) -> bool {
+    [
+        "Permission denied (",
+        "Host key verification failed",
+        "Could not resolve hostname",
+        "Bad configuration option",
+        "unknown option --",
+        "illegal option --",
+        "Too many authentication failures",
+        "Unable to negotiate with",
+    ]
+    .iter()
+    .any(|words| line.contains(words))
 }
 
 impl Heard {
+    fn new() -> Heard {
+        Heard {
+            said: VecDeque::new(),
+            hopeless: None,
+            bound: Vec::new(),
+            problem: watch::channel(String::new()).0,
+        }
+    }
+
     fn hear(&mut self, line: &str) {
         let line: String = line.trim().chars().take(300).collect();
-        if line.is_empty() {
+        // Said of one connection through the tunnel; the tunnel itself goes on.
+        if let Some((_, why)) = line.split_once("open failed: ") {
+            self.problem.send_replace(why.to_string());
             return;
         }
-        if self.unbound.len() < 100 {
-            self.unbound.extend(unbound(&line));
+        if line.is_empty() || line.starts_with("mux_") {
+            return;
+        }
+        if line.starts_with("bind [") && self.bound.len() < 10 {
+            self.bound.push(line.clone());
+        }
+        if self.hopeless.is_none() && is_hopeless(&line) {
+            self.hopeless = Some(line.clone());
         }
         self.said.push_back(line);
         if self.said.len() > 20 {
@@ -257,10 +283,10 @@ impl Heard {
         }
     }
 
-    /// Why the `-L` of the tunnel could not listen, if it could not.
+    /// The line that says why the port could not be listened on.
     fn refused(&self, port: u16) -> Option<String> {
-        let ours = |u: &&Unbound| u.address == "127.0.0.1" && u.port == port;
-        self.unbound.iter().find(ours).map(|u| u.line.clone())
+        let start = format!("bind [127.0.0.1]:{port}:");
+        self.bound.iter().find(|l| l.starts_with(&start)).cloned()
     }
 }
 
@@ -272,7 +298,18 @@ enum Ran {
         opened: bool,
         /// Its own local port could not be bound.
         taken: bool,
+        /// Trying again cannot help.
+        hopeless: bool,
     },
+}
+
+fn failed(reason: String) -> Ran {
+    Ran::Ended {
+        reason,
+        opened: false,
+        taken: false,
+        hopeless: false,
+    }
 }
 
 impl Engine {
@@ -288,6 +325,11 @@ impl Engine {
             if let Ok(Some(gone)) = end.await {
                 self.tunnel_proc_gone(gone);
             }
+        }
+        // A master that was killed leaves its socket.
+        let sockets = std::fs::read_dir(&self.tunnels.sockets);
+        for socket in sockets.into_iter().flatten().flatten() {
+            let _ = std::fs::remove_file(socket.path());
         }
     }
 
@@ -337,18 +379,16 @@ impl Engine {
             .transpose()?
             .flatten()
             .ok_or_else(|| not_found("host"))?;
-        if !self.host_connected(&host.name) {
-            return Err(rpc(
-                error_code::CONNECTOR_UNREACHABLE,
-                format!("{} is not connected.", host.name),
-            ));
+        let name = p
+            .name
+            .map(|n| n.trim().to_string())
+            .filter(|n| !n.is_empty());
+        if name.as_ref().is_some_and(|n| n.chars().count() > MOST_NAME) {
+            return Err(invalid("A name has at most 100 characters."));
         }
         let mut tunnel = Tunnel {
             id: uuid::Uuid::new_v4().to_string(),
-            name: p
-                .name
-                .map(|n| n.trim().to_string())
-                .filter(|n| !n.is_empty()),
+            name,
             host: host.name,
             target_host,
             target_port: p.target_port,
@@ -357,12 +397,27 @@ impl Engine {
             since: None,
             tries: None,
             reason: None,
-            also_forwards: Vec::new(),
         };
         {
             let mut inner = self.tunnels.inner.lock().unwrap();
             if inner.stopping {
                 return Err(conflict("Switchyard is stopping."));
+            }
+            // The same target again is the row that is there.
+            let there = inner.open.iter().any(|e| {
+                e.tunnel.state != TunnelState::Lost
+                    && same_target(&e.tunnel, &tunnel)
+                    && (p.local_port.is_none() || p.local_port == e.tunnel.local_port)
+            });
+            if there {
+                drop(inner);
+                return self.tunnels_list();
+            }
+            if !self.host_connected(&tunnel.host) {
+                return Err(rpc(
+                    error_code::CONNECTOR_UNREACHABLE,
+                    format!("{} is not connected.", tunnel.host),
+                ));
             }
             // "Open again": the lost row of this target makes way.
             inner.open.retain(|e| {
@@ -393,7 +448,6 @@ impl Engine {
             inner.open.push(Entry {
                 tunnel: tunnel.clone(),
                 named: p.local_port.is_some(),
-                unbound: Vec::new(),
                 stop,
                 task: Some(task),
             });
@@ -483,30 +537,27 @@ impl Engine {
         let mut inner = self.tunnels.inner.lock().unwrap();
         if let Some(entry) = inner.open.iter_mut().find(|e| e.tunnel.id == id) {
             change(&mut entry.tunnel);
-            if entry.tunnel.state != TunnelState::Open {
-                entry.unbound.clear();
-                entry.tunnel.also_forwards.clear();
-            }
             drop(inner);
             self.tunnels_changed();
         }
     }
 
+    fn tunnel_waits(&self, id: &str, state: TunnelState, tries: Option<u32>, why: Option<String>) {
+        self.tunnel_update(id, |t| {
+            t.state = state;
+            t.since = None;
+            t.tries = tries;
+            t.reason = why;
+        });
+    }
+
     /// The local port of the next try. One that Core chose is replaced when `ssh` could not bind
-    /// it, and, while it never worked, when it is not to be had: the owner's configuration
-    /// forwards it, or somebody has it.
-    fn tunnel_port(
-        &self,
-        id: &str,
-        opened: bool,
-        forwards: &[u16],
-        taken: &[u16],
-    ) -> Option<(u16, String, u16)> {
+    /// it, and, while it never worked, when somebody has it.
+    fn tunnel_port(&self, id: &str, opened: bool, taken: &[u16]) -> Option<(u16, String, u16)> {
         let mut inner = self.tunnels.inner.lock().unwrap();
         let mut avoid = held(&inner, id);
         let entry = inner.open.iter_mut().find(|e| e.tunnel.id == id)?;
         let mut port = entry.tunnel.local_port?;
-        avoid.extend(forwards);
         avoid.extend(taken);
         let gone = taken.contains(&port) || (!opened && (avoid.contains(&port) || !is_free(port)));
         if !entry.named && gone {
@@ -517,33 +568,53 @@ impl Engine {
         Some((port, target, entry.tunnel.target_port))
     }
 
-    /// Runs one `ssh` until it ends or Core ends it.
+    /// Runs one master until it ends or Core ends it, and adds the forward to it.
     async fn tunnel_run(
         &self,
         id: &str,
-        argv: &[String],
-        port: u16,
-        forwards: &[u16],
+        options: &SshOptions,
+        ssh_target: &str,
+        forward: (u16, &str, u16),
         stop: &mut watch::Receiver<bool>,
     ) -> Ran {
-        let mut command = Command::new(&argv[0]);
-        switchyard_proto::process::close_inherited_fds(command.as_std_mut());
-        let spawned = command
-            .args(&argv[1..])
-            .stdin(Stdio::null())
+        let folder = &self.tunnels.sockets;
+        if let Err(e) = switchyard_runner::secure_socket::private_dir(folder) {
+            return failed(format!("The folder for ssh's socket cannot be used: {e}"));
+        }
+        let name = uuid::Uuid::new_v4().simple().to_string();
+        let socket = folder.join(&name[..8]);
+        // A master that finds something there runs on without its socket.
+        let _ = std::fs::remove_file(&socket);
+        let Some(path) = socket.to_str() else {
+            return failed("The path of ssh's socket is not text.".into());
+        };
+        let argv = match tunnel_argv(ssh_target, options, path) {
+            Ok(argv) => argv,
+            Err(e) => return failed(e.to_string()),
+        };
+        let asking = forward_argv(options, path, forward);
+        let ran = self.tunnel_master(id, &argv, &asking, &socket, forward, stop);
+        let ran = ran.await;
+        let _ = std::fs::remove_file(&socket);
+        ran
+    }
+
+    async fn tunnel_master(
+        &self,
+        id: &str,
+        argv: &[String],
+        asking: &[String],
+        socket: &Path,
+        (port, target, target_port): (u16, &str, u16),
+        stop: &mut watch::Receiver<bool>,
+    ) -> Ran {
+        let spawned = program(argv)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
-            .kill_on_drop(true)
             .spawn();
         let mut child = match spawned {
             Ok(child) => child,
-            Err(e) => {
-                return Ran::Ended {
-                    reason: format!("ssh could not be started: {e}"),
-                    opened: false,
-                    taken: false,
-                }
-            }
+            Err(e) => return failed(format!("ssh could not be started: {e}")),
         };
         let pid = child.id().unwrap_or_default();
         let noted = ProcId::of(pid);
@@ -552,7 +623,8 @@ impl Engine {
             inner.procs.push(noted);
             self.tunnels.note(&inner);
         }
-        let heard = Arc::new(Mutex::new(Heard::default()));
+        let heard = Arc::new(Mutex::new(Heard::new()));
+        let mut problem = heard.lock().unwrap().problem.subscribe();
         let mut reading = child.stderr.take().map(|stderr| {
             let heard = heard.clone();
             tokio::spawn(async move {
@@ -564,8 +636,7 @@ impl Engine {
             })
         });
         let started = Instant::now();
-        // `ssh` sets up its forwards one after the other: the rest get one more look.
-        let (mut listening, mut opened) = (false, false);
+        let (mut forwarded, mut opened) = (false, false);
         // What `ssh` ended with by itself, or why Core gives this try up.
         let (status, given_up, taken) = loop {
             tokio::select! {
@@ -574,26 +645,50 @@ impl Engine {
                     self.tunnel_end_child(noted, &mut child).await;
                     return Ran::Stopped;
                 }
+                Ok(()) = problem.changed(), if opened => {
+                    let why = problem.borrow_and_update().clone();
+                    self.tunnel_problem(id, target, target_port, &why);
+                }
                 _ = tokio::time::sleep(LOOK), if !opened => {
-                    // Read first: what `ssh` has said by now it did after its own `-L`.
-                    let refused = heard.lock().unwrap().refused(port);
-                    let listeners = switchyard_workspace::running::listeners(pid);
-                    // Its own listener: another program's on the same port does not count.
-                    let ours = listeners
-                        .iter()
-                        .any(|l| l.port == port && l.address == "127.0.0.1");
-                    if ours && answers(port) {
-                        if std::mem::replace(&mut listening, true) {
-                            opened = true;
-                            let holds: Vec<u16> = listeners.iter().map(|l| l.port).collect();
-                            let unbound: Vec<u16> = {
-                                let heard = heard.lock().unwrap();
-                                heard.unbound.iter().map(|u| u.port).collect()
-                            };
-                            self.tunnel_is_open(id, port, forwards, &holds, &unbound);
+                    // The socket is there once the master has logged in.
+                    if !forwarded && socket.exists() {
+                        let mut command = program(asking);
+                        let answer = tokio::time::timeout(self.cfg.tunnel_wait, command.output());
+                        let answer = tokio::select! {
+                            answer = answer => answer,
+                            _ = stopping(stop) => continue,
+                        };
+                        match answer {
+                            Ok(Ok(out)) if out.status.success() => forwarded = true,
+                            Ok(Ok(out)) => {
+                                let words = String::from_utf8_lossy(&out.stderr);
+                                let taken = words.contains("forwarding request failed");
+                                // The master says why, and it may not have been read yet.
+                                let mut why = None;
+                                for _ in 0..10 {
+                                    why = heard.lock().unwrap().refused(port);
+                                    if why.is_some() || !taken {
+                                        break;
+                                    }
+                                    tokio::time::sleep(Duration::from_millis(50)).await;
+                                }
+                                let words = words.lines().next().unwrap_or("ssh did not forward");
+                                break (None, Some(why.unwrap_or_else(|| words.into())), taken);
+                            }
+                            Ok(Err(e)) => {
+                                break (None, Some(format!("ssh could not be started: {e}")), false)
+                            }
+                            Err(_) => {}
                         }
-                    } else if let (false, Some(line)) = (ours, refused) {
-                        break (None, Some(line), true);
+                    }
+                    // Its own listener: another program's on the same port does not count.
+                    let ours = forwarded
+                        && switchyard_workspace::running::listeners(pid)
+                            .iter()
+                            .any(|l| l.port == port && l.address == "127.0.0.1");
+                    if ours && answers(port) {
+                        opened = true;
+                        self.tunnel_is_open(id);
                     } else if started.elapsed() >= self.cfg.tunnel_wait {
                         break (None, Some("The local port did not answer in time.".into()), false);
                     }
@@ -617,17 +712,34 @@ impl Engine {
                 reading.abort();
             }
         }
-        let last = heard.lock().unwrap().said.back().cloned();
-        let reason = given_up.or(last).unwrap_or_else(|| match status {
-            Some(Ok(status)) => format!("ssh ended ({status})"),
-            Some(Err(e)) => format!("ssh was lost: {e}"),
-            None => "ssh ended".into(),
-        });
+        let (hopeless, last) = {
+            let heard = heard.lock().unwrap();
+            (heard.hopeless.clone(), heard.said.back().cloned())
+        };
+        let reason = given_up
+            .or_else(|| hopeless.clone())
+            .or(last)
+            .unwrap_or_else(|| match status {
+                Some(Ok(status)) => format!("ssh ended ({status})"),
+                Some(Err(e)) => format!("ssh was lost: {e}"),
+                None => "ssh ended".into(),
+            });
         Ran::Ended {
             reason,
             opened,
             taken,
+            hopeless: hopeless.is_some(),
         }
+    }
+
+    /// A connection through an open tunnel was not made at the far end.
+    fn tunnel_problem(&self, id: &str, target: &str, port: u16, why: &str) {
+        let at = self.now().with_timezone(&chrono::Local).format("%H:%M");
+        let said = match why.starts_with("connect failed: Connection refused") {
+            true => format!("{target}:{port} refused the connection at {at}"),
+            false => format!("{target}:{port} could not be reached at {at}: {why}"),
+        };
+        self.tunnel_update(id, |t| t.reason = Some(said));
     }
 
     async fn tunnel_end_child(&self, noted: Option<ProcId>, child: &mut tokio::process::Child) {
@@ -641,46 +753,16 @@ impl Engine {
         }
     }
 
-    /// The local port answers. `holds` is what this `ssh` listens on, `unbound` what it said it
-    /// could not; `forwards` is what the owner's configuration asks for.
-    fn tunnel_is_open(
-        &self,
-        id: &str,
-        port: u16,
-        forwards: &[u16],
-        holds: &[u16],
-        unbound: &[u16],
-    ) {
+    /// The local port answers.
+    fn tunnel_is_open(&self, id: &str) {
         let now = self.now();
-        let mut inner = self.tunnels.inner.lock().unwrap();
-        // What another tunnel of ours holds is not missing.
-        let ours_already: Vec<u16> = inner
-            .open
-            .iter()
-            .filter(|e| e.tunnel.id != id)
-            .flat_map(|e| e.tunnel.also_forwards.clone())
-            .collect();
-        let Some(entry) = inner.open.iter_mut().find(|e| e.tunnel.id == id) else {
-            return;
-        };
-        entry.unbound = unbound
-            .iter()
-            .copied()
-            .filter(|p| *p != port && !ours_already.contains(p))
-            .collect();
-        let t = &mut entry.tunnel;
-        t.also_forwards = forwards
-            .iter()
-            .copied()
-            .filter(|p| *p != port && holds.contains(p) && !unbound.contains(p))
-            .collect();
-        t.state = TunnelState::Open;
-        t.since = Some(now);
-        t.tries = None;
-        t.reason = None;
-        drop(inner);
+        self.tunnel_update(id, |t| {
+            t.state = TunnelState::Open;
+            t.since = Some(now);
+            t.tries = None;
+            t.reason = None;
+        });
         self.tunnel_opened(id);
-        self.tunnels_changed();
     }
 
     /// The port it works on is the one to offer later.
@@ -702,26 +784,15 @@ async fn stopping(stop: &mut watch::Receiver<bool>) {
     let _ = stop.wait_for(|stop| *stop).await;
 }
 
-/// The ports the owner's own configuration forwards for this host. `-G` connects to nothing; a
-/// `Match exec` of theirs may still take its time.
-async fn own_forwards(options: &SshOptions, ssh_target: &str) -> Vec<u16> {
-    let Ok(argv) = tunnel_argv(ssh_target, options, None) else {
-        return Vec::new();
-    };
+/// A child that gets nothing of Core's and dies with its handle.
+fn program(argv: &[String]) -> Command {
     let mut command = Command::new(&argv[0]);
     switchyard_proto::process::close_inherited_fds(command.as_std_mut());
-    let asked = command
+    command
         .args(&argv[1..])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .kill_on_drop(true)
-        .output();
-    match tokio::time::timeout(Duration::from_secs(10), asked).await {
-        Ok(Ok(out)) if out.status.success() => {
-            local_forwards(&String::from_utf8_lossy(&out.stdout))
-        }
-        _ => Vec::new(),
-    }
+        .kill_on_drop(true);
+    command
 }
 
 /// One tunnel from `connecting` until Core ends it or it is lost.
@@ -735,70 +806,69 @@ async fn supervise(
         program: engine.cfg.ssh_binary.to_string_lossy().into_owned(),
         ..SshOptions::default()
     };
-    let forwards = tokio::select! {
-        forwards = own_forwards(&options, &ssh_target) => forwards,
-        _ = stopping(&mut stop) => return,
-    };
     let mut host = String::new();
     engine.tunnel_update(&id, |t| host = t.host.clone());
     let (mut tries, mut opened, mut why) = (0, false, None);
     // The ports it could not bind.
     let mut taken = Vec::new();
+    let glance = engine.cfg.tunnel_retry.min(Duration::from_secs(1));
     while !*stop.borrow() {
-        // While the link is down a try is only waited out.
-        if tries == 0 || engine.host_connected(&host) {
-            let next = engine.tunnel_port(&id, opened, &forwards, &taken);
-            let Some((port, target, target_port)) = next else {
-                return;
-            };
-            let forward = Some((port, target.as_str(), target_port));
-            let ran = match tunnel_argv(&ssh_target, &options, forward) {
-                Ok(argv) => {
-                    engine
-                        .tunnel_run(&id, &argv, port, &forwards, &mut stop)
-                        .await
-                }
-                Err(e) => Ran::Ended {
-                    reason: e.to_string(),
-                    opened: false,
-                    taken: false,
-                },
-            };
-            match ran {
-                Ran::Stopped => return,
-                Ran::Ended {
-                    reason,
-                    opened: now,
-                    taken: refused,
-                } => {
-                    why = Some(reason);
-                    if refused {
-                        taken.push(port);
-                    }
-                    if now {
-                        (opened, tries) = (true, 0);
-                    }
+        // While the link is down nothing is tried and nothing counted: a sleep of the computer
+        // or an outage may take any time.
+        if !engine.host_connected(&host) {
+            engine.tunnel_waits(&id, TunnelState::Reconnecting, None, why.clone());
+            while !engine.host_connected(&host) {
+                tokio::select! {
+                    _ = tokio::time::sleep(glance) => {}
+                    _ = stopping(&mut stop) => return,
                 }
             }
+            tries = 0;
         }
-        let lost = tries == TRIES;
-        tries += u32::from(!lost);
-        let reason = why.clone();
-        engine.tunnel_update(&id, |t| {
-            t.state = match lost {
-                true => TunnelState::Lost,
-                false => TunnelState::Reconnecting,
-            };
-            t.since = None;
-            t.tries = Some(tries);
-            t.reason = reason;
-        });
-        if lost {
+        let Some((port, target, target_port)) = engine.tunnel_port(&id, opened, &taken) else {
+            return;
+        };
+        let forward = (port, target.as_str(), target_port);
+        let ran = engine.tunnel_run(&id, &options, &ssh_target, forward, &mut stop);
+        let Ran::Ended {
+            reason,
+            opened: now,
+            taken: refused,
+            hopeless,
+        } = ran.await
+        else {
+            return;
+        };
+        why = Some(reason);
+        if refused {
+            taken.push(port);
+        }
+        if now {
+            (opened, tries) = (true, 0);
+        }
+        // A login that cannot work is not repeated: the server would shut this address out, for
+        // Core's link and the owner's terminal too.
+        if hopeless && !opened {
+            engine.tunnel_waits(&id, TunnelState::Lost, None, why);
             return;
         }
-        tokio::select! {
-            _ = tokio::time::sleep(engine.cfg.tunnel_retry) => {}
-            _ = stopping(&mut stop) => return,
+        if !engine.host_connected(&host) {
+            continue;
+        }
+        if tries == TRIES {
+            engine.tunnel_waits(&id, TunnelState::Lost, Some(tries), why);
+            return;
+        }
+        tries += 1;
+        engine.tunnel_waits(&id, TunnelState::Reconnecting, Some(tries), why.clone());
+        // Twice as long each time, but not past the moment the link goes down.
+        let until = tokio::time::Instant::now() + engine.cfg.tunnel_retry * (1 << (tries - 1));
+        while tokio::time::Instant::now() < until && engine.host_connected(&host) {
+            let next = until.min(tokio::time::Instant::now() + glance);
+            tokio::select! {
+                _ = tokio::time::sleep_until(next) => {}
+                _ = stopping(&mut stop) => return,
+            }
         }
     }
 }
@@ -808,13 +878,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_port_ssh_could_not_bind_is_read_from_its_words() {
-        let mut heard = Heard::default();
+    fn what_ssh_says_is_sorted() {
+        let mut heard = Heard::new();
         for line in [
-            "bind [::1]:5432: Address already in use",
             "bind [127.0.0.1]:8080: Address already in use",
             "channel_setup_fwd_listener_tcpip: cannot listen to port: 8080",
-            "bind: Cannot assign requested address",
+            "mux_master_process_open_fwd: requested local forward failed",
+            "channel 1: open failed: connect failed: Connection refused",
         ] {
             heard.hear(line);
         }
@@ -822,10 +892,30 @@ mod tests {
             heard.refused(8080).unwrap(),
             "bind [127.0.0.1]:8080: Address already in use"
         );
-        // Only the other loopback address: the tunnel's -L is on 127.0.0.1.
-        assert_eq!(heard.refused(5432), None);
-        let ports: Vec<u16> = heard.unbound.iter().map(|u| u.port).collect();
-        assert_eq!(ports, [5432, 8080]);
+        assert_eq!(heard.refused(80), None);
+        assert_eq!(
+            *heard.problem.borrow(),
+            "connect failed: Connection refused"
+        );
+        assert_eq!(heard.said.len(), 2);
+        assert_eq!(heard.hopeless, None);
+        heard.hear("u@box: Permission denied (publickey).");
+        heard.hear("Connection closed by UNKNOWN port 65535");
+        assert_eq!(
+            heard.hopeless.as_deref(),
+            Some("u@box: Permission denied (publickey).")
+        );
+    }
+
+    #[test]
+    fn a_socket_path_that_would_be_too_long_is_put_under_tmp() {
+        let short = Path::new("/Users/sam/Library/Application Support/Switchyard");
+        assert_eq!(socket_folder(short), short.join("ssh"));
+        let long = PathBuf::from(format!("/Users/{}/data", "n".repeat(90)));
+        let folder = socket_folder(&long);
+        assert!(folder.starts_with("/tmp"), "{folder:?}");
+        assert!(folder.as_os_str().len() + 9 + SOCKET_ADDS <= SOCKET_PATH);
+        assert_ne!(folder, socket_folder(&long.join("other")));
     }
 
     #[test]
