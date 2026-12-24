@@ -706,6 +706,7 @@ Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, 
 - `name` has at most 100 characters (-32602).
 - `tunnels.open` to the host, target and port of a `lost` row replaces that row ("Open again"). Removing a host closes its tunnels.
 - A tunnel carries its one port only: nothing the owner's SSH configuration forwards for the host is opened by it, so their own `ssh` is not disturbed.
+- When a port Core chose moves after the tunnel was open, the `open` row says so in `reason` ("moved from 53493").
 - When the tunnel's own port cannot be bound, a port Core chose gives way to the next one; a named one is tried again. A port that does not answer within 20 seconds ends that try. Both count as tries.
 - Event `tunnels_changed {}`, at most once a second.
 - Errors: -32005 the local port is taken (`data: {port}`), or 50 tunnels are open; -32012 the host is not connected; -32001 an unknown id or host.

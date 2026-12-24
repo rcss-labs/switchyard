@@ -806,14 +806,89 @@ async fn a_note_of_processes_that_cannot_be_read_is_said() {
     let mut s = setup().await;
     s.rig.stop_core().await;
     std::fs::write(s.rig.cfg.data_dir.join("tunnel_procs.json"), "not json").unwrap();
-    let folder = s.rig.cfg.data_dir.join("ssh");
-    std::fs::create_dir_all(&folder).unwrap();
-    std::fs::write(folder.join("0badc0de"), "").unwrap();
+    let folder = private_folder(&s.rig.cfg.data_dir.join("ssh"));
+    drop(UnixListener::bind(folder.join("0badc0de")).unwrap());
+    // Only sockets are Core's to remove there.
+    std::fs::write(folder.join("notes.txt"), "kept").unwrap();
     s.rig.start_core().await;
     let tunnels = s.rig.ok("tunnels.list", json!({})).await;
     let notes = tunnels["notes"].to_string();
     assert!(notes.contains("may still run"), "{notes}");
     assert!(!folder.join("0badc0de").exists(), "an old socket is left");
+    assert!(folder.join("notes.txt").exists(), "a file was removed");
+}
+
+fn private_folder(path: &Path) -> PathBuf {
+    std::fs::create_dir_all(path).unwrap();
+    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    path.to_path_buf()
+}
+
+#[tokio::test]
+async fn a_link_at_the_socket_folder_is_not_followed() {
+    let mut s = setup().await;
+    s.rig.stop_core().await;
+    // Somebody else's folder, with a socket and a file of theirs.
+    let theirs = private_folder(&s.rig.root.join("theirs"));
+    drop(UnixListener::bind(theirs.join("s.sock")).unwrap());
+    std::fs::write(theirs.join("file"), "kept").unwrap();
+    std::os::unix::fs::symlink(&theirs, s.rig.cfg.data_dir.join("ssh")).unwrap();
+    s.rig.start_core().await;
+    assert!(
+        theirs.join("file").exists(),
+        "the sweep went through the link"
+    );
+    assert!(
+        theirs.join("s.sock").exists(),
+        "the sweep went through the link"
+    );
+    s.rig.wait_host("box", "connected").await;
+    let tunnel = open_to(&mut s.rig, free_port()).await;
+    until_state(&mut s.rig, &id(&tunnel), "lost").await;
+    assert_eq!(std::fs::read_dir(&theirs).unwrap().count(), 2);
+}
+
+#[tokio::test]
+async fn a_socket_folder_others_can_enter_is_lost_at_once() {
+    let mut s = setup().await;
+    let folder = private_folder(&s.rig.cfg.data_dir.join("ssh"));
+    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let tunnel = open_to(&mut s.rig, free_port()).await;
+    let lost = until_state(&mut s.rig, &id(&tunnel), "lost").await;
+    assert!(lost["tries"].is_null(), "{lost}");
+    let why = lost["reason"].as_str().unwrap();
+    assert!(why.starts_with("The folder for ssh's socket"), "{why}");
+    assert_eq!(pids(&s.rig.root), Vec::<u32>::new());
+}
+
+#[tokio::test]
+async fn an_open_tunnel_that_moves_to_another_port_says_so() {
+    let mut s = setup().await;
+    let port = free_port();
+    let tunnel = open_to(&mut s.rig, port).await;
+    until_state(&mut s.rig, &id(&tunnel), "open").await;
+    std::fs::write(s.rig.root.join("mode"), "slow").unwrap();
+    kill_ssh(pids(&s.rig.root)[0]);
+    // Another program has the port before the new ssh asks for it.
+    let until = Instant::now() + PATIENCE;
+    let _stranger = loop {
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
+            break listener;
+        }
+        assert!(Instant::now() < until, "the port is not free");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    };
+    std::fs::write(s.rig.root.join("go"), "").unwrap();
+    let until = Instant::now() + PATIENCE;
+    let moved = loop {
+        let row_ = row(&mut s.rig, &id(&tunnel)).await;
+        if row_["state"] == "open" && port_of(&row_) != port {
+            break row_;
+        }
+        assert!(Instant::now() < until, "not moved: {row_}");
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    };
+    assert_eq!(moved["reason"], format!("moved from {port}"), "{moved}");
 }
 
 #[tokio::test]

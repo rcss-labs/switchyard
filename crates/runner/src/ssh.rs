@@ -116,6 +116,8 @@ pub fn tunnel_argv(
         "ControlPersist=no",
         "IgnoreUnknown=ForkAfterAuthentication",
         "ForkAfterAuthentication=no",
+        // Theirs is for their own logins, not for every tunnel and every new try.
+        "PermitLocalCommand=no",
     ] {
         argv.push("-o".into());
         argv.push(option.into());
@@ -274,6 +276,9 @@ mod tests {
             assert!(argv.contains(option), "{option}");
         }
         assert!(argv.contains(&"ControlPersist=no".to_string()));
+        // The owner's LocalCommand is for their own logins, not for each tunnel.
+        assert!(argv.contains(&"PermitLocalCommand=no".to_string()));
+        assert!(!link.contains(&"PermitLocalCommand=no".to_string()));
         assert!(!argv.contains(&"-L".to_string()));
         assert_eq!(
             argv[argv.len() - 6..],

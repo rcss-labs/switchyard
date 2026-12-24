@@ -7,6 +7,7 @@ use super::procs::ProcId;
 use super::*;
 use std::collections::VecDeque;
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::FileTypeExt;
 use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -47,6 +48,8 @@ struct Entry {
     tunnel: Tunnel,
     /// The owner chose the local port; it is never replaced by another.
     named: bool,
+    /// The local port it last listened on.
+    open_on: Option<u16>,
     stop: watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -225,6 +228,21 @@ fn socket_folder(data_dir: &Path) -> PathBuf {
     PathBuf::from(format!("/tmp/switchyard-ssh-{uid}-{of}"))
 }
 
+/// Removes what masters that were killed left in their folder: sockets, never another file, and
+/// nothing when the folder is not Core's own (a link, another user's, open to others).
+fn remove_sockets(folder: &Path) {
+    if folder.symlink_metadata().is_err()
+        || switchyard_runner::secure_socket::private_dir(folder).is_err()
+    {
+        return;
+    }
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|t| t.is_socket()) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// What one master wrote to its error output.
 struct Heard {
     /// The last lines.
@@ -293,6 +311,8 @@ impl Heard {
 enum Ran {
     /// Core ended it.
     Stopped,
+    /// No `ssh` can be started here: another try would find the same.
+    Unusable(String),
     Ended {
         reason: String,
         opened: bool,
@@ -326,11 +346,7 @@ impl Engine {
                 self.tunnel_proc_gone(gone);
             }
         }
-        // A master that was killed leaves its socket.
-        let sockets = std::fs::read_dir(&self.tunnels.sockets);
-        for socket in sockets.into_iter().flatten().flatten() {
-            let _ = std::fs::remove_file(socket.path());
-        }
+        remove_sockets(&self.tunnels.sockets);
     }
 
     fn tunnel_proc_gone(&self, gone: ProcId) {
@@ -448,6 +464,7 @@ impl Engine {
             inner.open.push(Entry {
                 tunnel: tunnel.clone(),
                 named: p.local_port.is_some(),
+                open_on: None,
                 stop,
                 task: Some(task),
             });
@@ -579,7 +596,7 @@ impl Engine {
     ) -> Ran {
         let folder = &self.tunnels.sockets;
         if let Err(e) = switchyard_runner::secure_socket::private_dir(folder) {
-            return failed(format!("The folder for ssh's socket cannot be used: {e}"));
+            return Ran::Unusable(format!("The folder for ssh's socket cannot be used: {e}"));
         }
         let name = uuid::Uuid::new_v4().simple().to_string();
         let socket = folder.join(&name[..8]);
@@ -688,7 +705,7 @@ impl Engine {
                             .any(|l| l.port == port && l.address == "127.0.0.1");
                     if ours && answers(port) {
                         opened = true;
-                        self.tunnel_is_open(id);
+                        self.tunnel_is_open(id, port);
                     } else if started.elapsed() >= self.cfg.tunnel_wait {
                         break (None, Some("The local port did not answer in time.".into()), false);
                     }
@@ -753,16 +770,22 @@ impl Engine {
         }
     }
 
-    /// The local port answers.
-    fn tunnel_is_open(&self, id: &str) {
+    /// The local port answers. A row that had another one says so.
+    fn tunnel_is_open(&self, id: &str, port: u16) {
         let now = self.now();
-        self.tunnel_update(id, |t| {
-            t.state = TunnelState::Open;
-            t.since = Some(now);
-            t.tries = None;
-            t.reason = None;
-        });
+        let mut inner = self.tunnels.inner.lock().unwrap();
+        let Some(entry) = inner.open.iter_mut().find(|e| e.tunnel.id == id) else {
+            return;
+        };
+        let moved_from = entry.open_on.replace(port).filter(|p| *p != port);
+        let t = &mut entry.tunnel;
+        t.state = TunnelState::Open;
+        t.since = Some(now);
+        t.tries = None;
+        t.reason = moved_from.map(|port| format!("moved from {port}"));
+        drop(inner);
         self.tunnel_opened(id);
+        self.tunnels_changed();
     }
 
     /// The port it works on is the one to offer later.
@@ -808,7 +831,8 @@ async fn supervise(
     };
     let mut host = String::new();
     engine.tunnel_update(&id, |t| host = t.host.clone());
-    let (mut tries, mut opened, mut why) = (0, false, None);
+    let (mut tries, mut why) = (0, None);
+    let mut opened = false;
     // The ports it could not bind.
     let mut taken = Vec::new();
     let glance = engine.cfg.tunnel_retry.min(Duration::from_secs(1));
@@ -830,14 +854,18 @@ async fn supervise(
         };
         let forward = (port, target.as_str(), target_port);
         let ran = engine.tunnel_run(&id, &options, &ssh_target, forward, &mut stop);
-        let Ran::Ended {
-            reason,
-            opened: now,
-            taken: refused,
-            hopeless,
-        } = ran.await
-        else {
-            return;
+        let (reason, now, refused, hopeless) = match ran.await {
+            Ran::Stopped => return,
+            Ran::Unusable(reason) => {
+                engine.tunnel_waits(&id, TunnelState::Lost, None, Some(reason));
+                return;
+            }
+            Ran::Ended {
+                reason,
+                opened,
+                taken,
+                hopeless,
+            } => (reason, opened, taken, hopeless),
         };
         why = Some(reason);
         if refused {

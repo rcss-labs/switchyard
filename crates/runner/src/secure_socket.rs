@@ -98,7 +98,8 @@ fn lock_path(path: &Path) -> PathBuf {
 }
 
 fn check_parent(parent: &Path) -> Result<(), BindError> {
-    match fs::metadata(parent) {
+    // Not through a link: whoever made it chose where it points.
+    match fs::symlink_metadata(parent) {
         Ok(meta) => {
             if !meta.is_dir() || meta.uid() != current_uid() || meta.mode() & 0o077 != 0 {
                 return Err(BindError::InsecureParent(parent.to_path_buf()));
@@ -180,6 +181,24 @@ pub fn bind_secure(path: &Path) -> Result<(UnixListener, SocketGuard), BindError
 mod tests {
     use super::*;
     use std::os::unix::net::UnixListener as StdListener;
+
+    #[test]
+    fn a_link_in_place_of_the_folder_is_refused() {
+        let dir = private_dir();
+        let real = dir.path().join("real");
+        fs::DirBuilder::new().mode(0o700).create(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(matches!(
+            super::private_dir(&link),
+            Err(BindError::InsecureParent(_))
+        ));
+        assert!(matches!(
+            bind_secure(&link.join("s.sock")),
+            Err(BindError::InsecureParent(_))
+        ));
+        super::private_dir(&real).unwrap();
+    }
 
     fn private_dir() -> tempfile::TempDir {
         let dir = tempfile::Builder::new()
