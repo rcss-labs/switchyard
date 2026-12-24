@@ -15,7 +15,7 @@ use app_core::viewmodel::agent_title;
 use app_core::{circles, collisions, limits};
 use chrono::{Local, Utc};
 use serde_json::{json, Value};
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use switchyard_proto::*;
@@ -35,7 +35,7 @@ pub struct Watch {
     tries_button: gtk::Button,
     bar_field: gtk::Box,
     cards: gtk::Box,
-    cards_sig: Cell<u64>,
+    card_frames: collision_views::Cards,
     kept: gtk::Box,
     fields: RefCell<HashMap<String, Rc<TellField>>>,
     agent: RefCell<Option<String>>,
@@ -77,6 +77,8 @@ fn place(widget: &gtk::Box, holder: &gtk::Box) {
 impl Watch {
     pub fn new(ctx: Rc<Ctx>, answering: Rc<Answering>) -> Rc<Watch> {
         let root = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        // Where the keyboard rests when a field goes: never in the terminal below.
+        root.set_focusable(true);
         let limit = wrapped(&["warning"]);
         limit.set_widget_name("sy-limit-line");
         limit.set_margin_start(12);
@@ -93,7 +95,7 @@ impl Watch {
         let sample = wrapped(&["sy-mono", "caption"]);
         sample.set_selectable(true);
         sample.set_direction(gtk::TextDirection::Ltr);
-        let buttons = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let buttons = wrap_box(8, 6);
         let tell = button("sy-circles-tell", "Tell it something");
         let tries_button = button("sy-circles-tries", "Show the tries");
         let fine = button("sy-circles-fine", "It is fine");
@@ -137,7 +139,7 @@ impl Watch {
             tries_button,
             bar_field,
             cards,
-            cards_sig: Cell::new(0),
+            card_frames: Default::default(),
             kept,
             fields: RefCell::default(),
             agent: RefCell::default(),
@@ -202,7 +204,6 @@ impl Watch {
     /// Another agent is shown.
     pub fn set_agent(&self, id: &str) {
         *self.agent.borrow_mut() = Some(id.to_string());
-        self.cards_sig.set(0);
         if let Some(tries) = self.tries.borrow_mut().take() {
             tries.force_close();
         }
@@ -223,6 +224,31 @@ impl Watch {
         }
         if self.ctx.tells.borrow().is_open(&circles_key(id)) {
             *self.focus.borrow_mut() = Some(circles_key(id));
+        }
+    }
+
+    /// The widget with the keyboard, if it is part of a field.
+    fn in_a_field(&self) -> Option<(String, gtk::Widget)> {
+        let focus = self.root.root().and_then(|root| root.focus())?;
+        self.fields
+            .borrow()
+            .iter()
+            .find(|(_, field)| focus == field.root || focus.is_ancestor(&field.root))
+            .map(|(key, _)| (key.clone(), focus))
+    }
+
+    /// Whether the keyboard is in a field: the terminal does not take it then.
+    pub fn typing(&self) -> bool {
+        self.in_a_field().is_some()
+    }
+
+    /// Before a field goes: the keyboard is not left to fall into the terminal.
+    fn park(&self, field: &TellField) {
+        if self
+            .in_a_field()
+            .is_some_and(|(_, w)| w.is_ancestor(&field.root))
+        {
+            self.root.grab_focus();
         }
     }
 
@@ -252,30 +278,30 @@ impl Watch {
         let Some(session) = self.id().and_then(|id| state.agents.get(&id)) else {
             return;
         };
-        if state.loaded_once {
-            // Words for an agent that is gone have nowhere to go.
-            self.ctx
-                .tells
-                .borrow_mut()
-                .forget(|key| receiver(key).is_some_and(|id| !state.agents.contains_key(id)));
+        let asked = self.ctx.tell_focus.borrow().clone();
+        if let Some(key) = asked.filter(|key| receiver(key) == Some(session.id.as_str())) {
+            self.ctx.tell_focus.borrow_mut().take();
+            *self.focus.borrow_mut() = Some(key);
         }
-        // The keyboard stays where the owner types, wherever its widget moves.
-        let typing = self
-            .fields
-            .borrow()
-            .iter()
-            .find(|(_, f)| f.has_focus())
-            .map(|(key, _)| key.clone());
+        // Fields never move once they are on the page: a moved widget loses the keyboard.
+        let typing = self.in_a_field();
+        if state.loaded_once {
+            // Words for an agent that is gone have nowhere to go, unless they are being typed.
+            self.ctx.tells.borrow_mut().forget(|key| {
+                typing.as_ref().is_none_or(|(typed, _)| typed != key)
+                    && receiver(key).is_some_and(|id| !state.agents.contains_key(id))
+            });
+        }
         let mut placed = vec![];
         self.draw_limit(session);
         self.draw_circles(state, session, &mut placed);
         self.draw_cards(state, session, &mut placed);
-        self.draw_kept(state, session, &placed);
-        if let Some(field) = typing.and_then(|key| self.fields.borrow().get(&key).cloned()) {
-            if field.root.is_mapped() && !field.has_focus() {
-                field.focus();
-            }
-        }
+        self.draw_kept(
+            state,
+            session,
+            &placed,
+            typing.as_ref().map(|t| t.0.as_str()),
+        );
         self.take_focus();
     }
 
@@ -322,92 +348,110 @@ impl Watch {
     }
 
     fn hide(&self, key: &str) {
-        if let Some(field) = self.fields.borrow().get(key) {
+        let field = self.fields.borrow().get(key).cloned();
+        if let Some(field) = field {
+            self.park(&field);
             field.root.set_visible(false);
         }
     }
 
+    /// The cards, and under them the fields for the second agents of those that were asked for.
     fn draw_cards(&self, state: &AppState, session: &Session, placed: &mut Vec<String>) {
         let cards = collisions::cards_of(state, &session.id);
-        let states: Vec<_> = state
-            .agents
-            .values()
-            .map(|s| (&s.id, s.state, s.waiting_reason))
-            .collect();
-        let keys: Vec<String> = cards
-            .iter()
-            .map(|c| collisions::tell_key(&c.id, &c.second))
-            .collect();
-        let open: Vec<bool> = keys.iter().map(|k| self.wanted(k)).collect();
-        let sig = crate::ctx::signature(&(&session.id, &cards, states, &open));
-        if sig != self.cards_sig.get() {
-            self.cards_sig.set(sig);
-            // The fields are kept: they leave their card before it goes.
-            for field in self.fields.borrow().values() {
-                if field.root.is_ancestor(&self.cards) {
-                    if let Some(parent) = field.root.parent().and_downcast::<gtk::Box>() {
-                        parent.remove(&field.root);
-                    }
-                }
-            }
-            clear_box(&self.cards);
-            for (card, key) in cards.iter().zip(&keys) {
-                let (weak, opens) = (self.me.clone(), key.clone());
-                let tell: Rc<dyn Fn()> = Rc::new(move || {
+        let weak = self.me.clone();
+        self.card_frames
+            .sync(&self.ctx, state, &self.cards, &cards, move |card| {
+                let weak = weak.clone();
+                let key = collisions::tell_key(&card.id, &card.second);
+                Rc::new(move || {
                     if let Some(this) = weak.upgrade() {
-                        this.open_field(&opens);
+                        this.open_field(&key);
                     }
-                });
-                let widget = collision_views::card(&self.ctx, state, card, tell);
-                if self.wanted(key) {
-                    let field = self.field(key);
-                    field.root.set_visible(true);
-                    field.root.set_margin_start(12);
-                    field.root.set_margin_end(12);
-                    field.root.set_margin_bottom(8);
-                    place(&field.root, &widget);
-                }
-                self.cards.append(&widget);
+                })
+            });
+        for card in cards {
+            let key = collisions::tell_key(&card.id, &card.second);
+            if !self.wanted(&key) {
+                continue;
             }
-        }
-        for (card, key) in cards.iter().zip(keys) {
-            if self.wanted(&key) {
-                let name = card
-                    .sides
-                    .iter()
-                    .find(|s| s.session_id == card.second)
-                    .map_or("the agent", |s| s.name.as_str());
-                self.field(&key)
-                    .update(&collisions::words_for_the_second(card), name);
-                placed.push(key);
-            }
+            let field = self.field(&key);
+            self.kept.set_visible(true);
+            place(&field.root, &self.kept);
+            field.root.set_visible(true);
+            let name = card
+                .sides
+                .iter()
+                .find(|s| s.session_id == card.second)
+                .map_or("the agent", |s| s.name.as_str());
+            field.update(&collisions::words_for_the_second(card), name);
+            placed.push(key);
         }
     }
 
-    /// Words for this agent whose place is gone: they are shown here, never lost or sent elsewhere.
-    fn draw_kept(&self, state: &AppState, session: &Session, placed: &[String]) {
-        let orphans: Vec<String> = {
+    /// The fields without a card: what is being typed or sent here although its card is gone or
+    /// names another agent now, and what was kept for this agent. Each says who gets it. A field
+    /// that no one wants any more leaves the page.
+    fn draw_kept(
+        &self,
+        state: &AppState,
+        session: &Session,
+        placed: &[String],
+        typing: Option<&str>,
+    ) {
+        let mut orphans: Vec<String> = {
             let tells = self.ctx.tells.borrow();
-            tells
-                .drafts()
-                .filter(|key| receiver(key) == Some(session.id.as_str()))
-                .filter(|key| tells.draft(key).is_some() && !placed.iter().any(|p| p == key))
+            let held = |key: &str| {
+                tells.draft(key).is_some()
+                    || tells.sending(key)
+                    || (typing == Some(key) && !tells.was_sent(key))
+            };
+            let here = self.fields.borrow();
+            let discarded = |key: &str| here.get(key).is_some_and(|f| f.discarded());
+            here.keys()
+                .map(String::as_str)
+                .chain(
+                    tells
+                        .drafts()
+                        .filter(|key| receiver(key) == Some(session.id.as_str())),
+                )
+                .filter(|key| held(key) && !discarded(key))
+                .filter(|key| !placed.iter().any(|p| p == key))
                 .map(str::to_string)
                 .collect()
         };
-        // What is no longer an orphan leaves the list.
-        for (key, field) in self.fields.borrow().iter() {
-            if field.root.is_ancestor(&self.kept) && !orphans.contains(key) {
-                self.kept.remove(&field.root);
-            }
+        orphans.sort();
+        orphans.dedup();
+        let gone: Vec<_> = self
+            .fields
+            .borrow()
+            .iter()
+            .filter(|(key, f)| {
+                f.root.parent().is_some_and(|p| p == self.kept)
+                    && !orphans.contains(key)
+                    && !placed.contains(key)
+            })
+            .map(|(_, f)| f.clone())
+            .collect();
+        for field in gone {
+            self.park(&field);
+            self.kept.remove(&field.root);
         }
         for key in &orphans {
             let field = self.field(key);
             place(&field.root, &self.kept);
             field.root.set_visible(true);
-            field.update("", &agent_title(session, state));
+            // The name the card gave it, else the agent's own.
+            let name = Some(field.name())
+                .filter(|name| !name.is_empty())
+                .or_else(|| {
+                    let agent = receiver(key).and_then(|id| state.agents.get(id));
+                    agent.map(|s| agent_title(s, state))
+                })
+                .unwrap_or_else(|| "an agent that is gone".to_string());
+            field.update(&field.prefill(), &name);
         }
-        self.kept.set_visible(!orphans.is_empty());
+        let shown = !orphans.is_empty() || placed.iter().any(|k| !k.starts_with("circles:"));
+        self.kept.set_visible(shown);
     }
 
     #[cfg(test)]

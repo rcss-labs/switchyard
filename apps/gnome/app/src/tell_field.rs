@@ -11,7 +11,7 @@ use app_core::questions::{terminal_steps, Typing};
 use app_core::tell::{receiver, NOT_OPEN};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 use std::time::Instant;
 use switchyard_proto::{method, Step};
 
@@ -29,6 +29,8 @@ pub struct TellField {
     prefill: RefCell<String>,
     name: RefCell<String>,
     setting: Cell<bool>,
+    /// The owner threw the words away.
+    discarded: Cell<bool>,
     /// Told when the words went, failed or were thrown away.
     changed: Rc<dyn Fn()>,
 }
@@ -93,6 +95,7 @@ impl TellField {
             prefill: RefCell::default(),
             name: RefCell::default(),
             setting: Cell::new(false),
+            discarded: Cell::new(false),
             changed,
         });
         let weak = Rc::downgrade(&field);
@@ -117,6 +120,7 @@ impl TellField {
         let weak = Rc::downgrade(&field);
         discard.connect_clicked(move |_| {
             if let Some(this) = weak.upgrade() {
+                this.discarded.set(true);
                 this.ctx.tells.borrow_mut().forget(|key| key == this.key);
                 (this.changed)();
             }
@@ -156,37 +160,20 @@ impl TellField {
     }
 
     pub fn focus(&self) {
+        self.discarded.set(false);
         self.view.grab_focus();
     }
 
-    pub fn has_focus(&self) -> bool {
-        self.view.has_focus()
+    pub fn discarded(&self) -> bool {
+        self.discarded.get()
     }
 
-    fn end(&self, problem: Option<String>, words: &str) {
-        match problem {
-            Some(problem) => self.ctx.tells.borrow_mut().failed(&self.key, problem),
-            None => {
-                self.ctx.tells.borrow_mut().went(&self.key, words);
-                self.ctx.toast(&format!("Sent to {}.", self.name.borrow()));
-            }
-        }
-        (self.changed)();
+    pub fn name(&self) -> String {
+        self.name.borrow().clone()
     }
 
-    /// Why the words must not be typed now.
-    fn block(&self, id: &str) -> Option<String> {
-        let terminals = self.answering.terminals();
-        let session = self.ctx.controller.agent(id);
-        if session.is_none() || terminals.typable(id).is_none() {
-            Some(NOT_OPEN.to_string())
-        } else if session.is_some_and(|s| crate::limit_typing::asks(&s)) {
-            Some(ASKS_SOMETHING.to_string())
-        } else {
-            terminals
-                .input_has_text(id)
-                .then(|| TEXT_IN_INPUT.to_string())
-        }
+    pub fn prefill(&self) -> String {
+        self.prefill.borrow().clone()
     }
 
     fn send(self: &Rc<Self>) {
@@ -205,43 +192,92 @@ impl TellField {
                 return;
             }
         }
-        if let Some(block) = self.block(&id) {
-            return self.end(Some(block), &words);
+        let sending = Sending {
+            ctx: self.ctx.clone(),
+            answering: self.answering.clone(),
+            key: self.key.clone(),
+            name: self.name.borrow().clone(),
+            id,
+            words,
+            changed: self.changed.clone(),
+        };
+        if let Some(block) = sending.block() {
+            return sending.end(Some(block));
         }
         self.draw_status();
-        let terminal = self.answering.terminals().typable(&id);
-        let weak: Weak<TellField> = Rc::downgrade(self);
-        self.ctx.call::<Value>(
-            method::SESSIONS_TELL,
-            json!({"id": id, "text": words}),
-            move |answer| {
-                let Some(this) = weak.upgrade() else { return };
-                let steps = match answer {
-                    Ok(answer) => serde_json::from_value::<Vec<Step>>(answer["type"].clone())
-                        .ok()
-                        .and_then(|steps| terminal_steps(&steps)),
-                    Err(e) => return this.end(Some(e.user_message()), &words),
-                };
-                // Typed while Core answered.
-                if let Some(block) = this.block(&id) {
-                    return this.end(Some(block), &words);
-                }
-                let Some(steps) = steps else {
-                    return this.end(Some(UNKNOWN_STEPS.into()), &words);
-                };
-                let weak = Rc::downgrade(&this);
-                this.answering.type_into(
-                    id,
-                    terminal,
-                    Typing::new(steps),
-                    Instant::now(),
-                    Box::new(move |typed| {
-                        if let Some(this) = weak.upgrade() {
-                            this.end(typed.err(), &words);
-                        }
-                    }),
-                );
-            },
-        );
+        sending.start();
+    }
+}
+
+/// Words on their way. The field may be gone before they are there: how it ends is kept in
+/// `Ctx::tells` and said from here.
+struct Sending {
+    ctx: Rc<Ctx>,
+    answering: Rc<Answering>,
+    key: String,
+    name: String,
+    id: String,
+    words: String,
+    changed: Rc<dyn Fn()>,
+}
+
+impl Sending {
+    fn end(&self, problem: Option<String>) {
+        match problem {
+            Some(problem) => {
+                self.ctx
+                    .toast(&format!("Words for {}: {problem}", self.name));
+                self.ctx.tells.borrow_mut().failed(&self.key, problem);
+            }
+            None => {
+                self.ctx.tells.borrow_mut().went(&self.key, &self.words);
+                self.ctx.toast(&format!("Sent to {}.", self.name));
+            }
+        }
+        (self.changed)();
+    }
+
+    /// Why the words must not be typed now.
+    fn block(&self) -> Option<String> {
+        let terminals = self.answering.terminals();
+        let session = self.ctx.controller.agent(&self.id);
+        if session.is_none() || terminals.typable(&self.id).is_none() {
+            Some(NOT_OPEN.to_string())
+        } else if session.is_some_and(|s| crate::limit_typing::asks(&s)) {
+            Some(ASKS_SOMETHING.to_string())
+        } else {
+            terminals
+                .input_has_text(&self.id)
+                .then(|| TEXT_IN_INPUT.to_string())
+        }
+    }
+
+    fn start(self) {
+        let terminal = self.answering.terminals().typable(&self.id);
+        let ctx = self.ctx.clone();
+        let params = json!({"id": self.id, "text": self.words});
+        ctx.call::<Value>(method::SESSIONS_TELL, params, move |answer| {
+            let steps = match answer {
+                Ok(answer) => serde_json::from_value::<Vec<Step>>(answer["type"].clone())
+                    .ok()
+                    .and_then(|steps| terminal_steps(&steps)),
+                Err(e) => return self.end(Some(e.user_message())),
+            };
+            // Typed while Core answered.
+            if let Some(block) = self.block() {
+                return self.end(Some(block));
+            }
+            let Some(steps) = steps else {
+                return self.end(Some(UNKNOWN_STEPS.into()));
+            };
+            let answering = self.answering.clone();
+            answering.type_into(
+                self.id.clone(),
+                terminal,
+                Typing::new(steps),
+                Instant::now(),
+                Box::new(move |typed| self.end(typed.err())),
+            );
+        });
     }
 }
