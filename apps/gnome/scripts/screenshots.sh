@@ -112,6 +112,15 @@ for scheme in ${SCHEMES:-light dark}; do
     shot inbox-jira-table "$scheme" "inbox:item-do-4710:760"
     shot inbox-jira-comments "$scheme" "inbox:item-do-4710:9000"
     shot inbox-pull-request "$scheme" "inbox:item-gh-240"
+    # Changing an item, and picking several.
+    shot pull-request-actions "$scheme" "inbox:item-gh-240"
+    WAIT=7 shot ticket-comment "$scheme" "change:item-do-4710:comment"
+    WAIT=7 shot ticket-status-menu "$scheme" "change:item-do-4710:status"
+    WAIT=7 shot three-selected "$scheme" "pick:item-do-4710,item-gh-231,item-gh-240"
+    WAIT=7 shot start-three "$scheme" "start:item-do-4710,item-gh-231,item-gh-240"
+    WAIT=8 shot start-results "$scheme" "start:item-do-4710,item-gh-231,item-gh-240:go"
+    WAIT=6 shot new-agent-templates "$scheme" new-agent
+    WAIT=6 shot new-agent-blanks "$scheme" "new-agent:review-pull-request"
     shot inbox-issue "$scheme" "inbox:item-gh-231"
     shot inbox-slack "$scheme" "inbox:item-sl-1"
     shot inbox-slack-working "$scheme" "inbox:item-sl-2"
@@ -155,7 +164,7 @@ for scheme in ${SCHEMES:-light dark}; do
     shot suggest-looking "$scheme" "send:item-do-4710" --suggest looking
     shot suggest-unsure "$scheme" "send:item-do-4710" --suggest unsure
     shot suggest-problem "$scheme" "send:item-do-4710" --suggest problem
-    for page in general sources agents credentials hosts finish obsidian; do
+    for page in general sources agents credentials hosts finish templates obsidian; do
         shot "settings-$page" "$scheme" "settings:$page"
     done
     shot settings-agents-claude-missing "$scheme" "settings:agents" --no-claude

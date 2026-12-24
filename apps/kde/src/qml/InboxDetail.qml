@@ -16,6 +16,15 @@ ColumnLayout {
     readonly property color quiet: Qt.alpha(Kirigami.Theme.textColor, 0.68)
     readonly property int step: Kirigami.Units.smallSpacing
     property string shownId: ""
+    /// What can be done with the item. Set only when it differs, so that an open menu stays.
+    property var actions: []
+    function takeActions() {
+        const next = app.reader.item.actions || []
+        if (JSON.stringify(next) !== JSON.stringify(actions)) actions = next
+    }
+    Component.onCompleted: takeActions()
+    readonly property string actionBusy: has && app.itemActions.revision >= 0 ? app.itemActions.busy(item.id) : ""
+    readonly property string actionError: has && app.itemActions.revision >= 0 ? app.itemActions.error(item.id) : ""
 
     /// The owner acted on the item: an item that was only shown is read now.
     function choose() { if (app.reader.unopened) app.reader.open(item.id) }
@@ -24,6 +33,7 @@ ColumnLayout {
         target: app.reader
         // Another item starts at its top; the same one, read again, stays where it is.
         function onItemChanged() {
+            detail.takeActions()
             const id = app.reader.item.id || ""
             if (id === detail.shownId) return
             detail.shownId = id
@@ -193,12 +203,22 @@ ColumnLayout {
                         onClicked: { const item = detail.item; detail.choose(); detail.send(item) }
                     }
                     QQC2.Button { visible: !!detail.item.sessionId; height: send.implicitHeight; text: "Open agent"; icon.name: "go-next"; onClicked: app.openAgent(detail.item.sessionId, "terminal") }
+                    Repeater {
+                        model: detail.actions.filter(a => a.input !== "text" && a.input !== "optional_text")
+                        ItemActionButton {
+                            required property var modelData
+                            doing: modelData
+                            item: detail.item
+                            height: send.implicitHeight
+                        }
+                    }
                     QQC2.Button {
+                        objectName: "inboxDismiss"
                         visible: !detail.item.dismissed
                         height: send.implicitHeight
                         text: "Dismiss"
                         icon.name: "dialog-close"
-                        onClicked: app.call("inbox.dismiss", { id: detail.item.id }, function(ok, r, m) { if (!ok) detail.failed(m) })
+                        onClicked: { app.putAway([detail.item.id]); app.call("inbox.dismiss", { id: detail.item.id }, function(ok, r, m) { if (!ok) detail.failed(m) }) }
                     }
                     QQC2.Button {
                         visible: detail.has && !detail.item.seen
@@ -208,6 +228,31 @@ ColumnLayout {
                         onClicked: app.call("inbox.mark_seen", { id: detail.item.id }, function(ok, r, m) { if (!ok) detail.failed(m) })
                     }
                     QQC2.Label { visible: !!detail.item.sessionId; height: send.implicitHeight; verticalAlignment: Text.AlignVCenter; text: "An agent is already working on this"; color: detail.quiet }
+                }
+                Row {
+                    objectName: "itemSaving"
+                    visible: detail.actionBusy !== ""
+                    topPadding: detail.step * 2
+                    spacing: detail.step * 2
+                    QQC2.BusyIndicator { running: parent.visible; width: Kirigami.Units.iconSizes.smallMedium; height: width }
+                    QQC2.Label { text: "Saving\u2026"; color: detail.quiet }
+                }
+                Item { visible: problemMessage.visible; width: 1; height: detail.step * 2 }
+                Kirigami.InlineMessage {
+                    id: problemMessage
+                    objectName: "itemActionError"
+                    width: parent.width
+                    visible: detail.actionError !== ""
+                    type: Kirigami.MessageType.Error
+                    text: app.plainText(detail.actionError)
+                    actions: Kirigami.Action { text: "Close"; onTriggered: app.itemActions.dismissError(detail.item.id) }
+                }
+                Item { visible: comment.visible; width: 1; height: detail.step * 3 }
+                ItemComment {
+                    id: comment
+                    width: parent.width
+                    item: detail.item
+                    actions: detail.actions.filter(a => a.input === "text" || a.input === "optional_text")
                 }
                 Item { visible: changes.visible; width: 1; height: detail.step * 3 }
                 Rectangle {

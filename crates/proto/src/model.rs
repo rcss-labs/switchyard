@@ -251,11 +251,113 @@ pub struct ItemDetail {
     pub chips: Vec<ItemChip>,
     pub facts: Vec<ItemFact>,
     pub sections: Vec<ItemSection>,
+    /// What of the item was read: the head commit of a pull request, which a review names.
+    /// Only Core reads it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    /// What the owner can do to the item right here (`inbox.act`).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub actions: Vec<ItemAction>,
     /// The summary of a Slack conversation; `None` for the other sources.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub digest: Option<Digest>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fetched_at: Option<DateTime<Utc>>,
+}
+
+/// One thing the owner can do to an item. Core lists only what can work.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ItemAction {
+    /// The `action` of `inbox.act`: "status", "assign", "comment", "approve", "request_changes",
+    /// "ready", "close", "reopen", "assign_me", "reply" or "done".
+    pub id: String,
+    /// "Status", "Approve".
+    pub label: String,
+    /// What the app asks for before it calls `inbox.act`.
+    pub input: ActionInput,
+    /// The choices of `choice`, and the ready entries above the search of `person`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<ActionOption>,
+    /// Why it cannot be done, in words. The app shows the action disabled with them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blocked: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionInput {
+    /// A button.
+    #[default]
+    None,
+    /// A text, which may not be empty.
+    Text,
+    /// A button with a text that may be left empty.
+    OptionalText,
+    /// One of `options`.
+    Choice,
+    /// One of `options`, or a person found with `inbox.people`.
+    Person,
+    /// One this version does not know: the app leaves the action out.
+    #[serde(other)]
+    Unknown,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ActionOption {
+    /// The `value` of `inbox.act`.
+    pub value: String,
+    pub label: String,
+    /// It cannot be done here: the app opens this address instead of calling `inbox.act`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// Somebody a ticket can be assigned to.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Person {
+    pub id: String,
+    pub name: String,
+}
+
+/// Result of `inbox.draft_comment`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct CommentDraft {
+    pub text: String,
+}
+
+/// A way to start an agent that is used again and again (`templates.*`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Template {
+    /// Empty when it is saved for the first time: Core then gives it one.
+    #[serde(default)]
+    pub id: String,
+    pub name: String,
+    /// The colour of its icon, one of the project colours; `grey` when empty.
+    #[serde(default)]
+    pub color: String,
+    /// Absent: the default agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentKind>,
+    /// Absent: this computer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub workspace: WorkspaceKind,
+    /// The repository of a worktree, or the folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base_branch: Option<String>,
+    /// Name of the new branch, with blanks: "fix/{ticket}".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub branch_pattern: Option<String>,
+    /// The first message, with blanks in `{braces}`.
+    #[serde(default)]
+    pub first_prompt: String,
+    /// Claude only. Absent: the setting.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_control: Option<bool>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]

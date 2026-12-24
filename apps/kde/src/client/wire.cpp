@@ -445,6 +445,8 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
         e.questionId = str(data, "question_id");
     } else if (type == QLatin1String("connectors_changed")) {
         e.type = Type::ConnectorsChanged;
+    } else if (type == QLatin1String("templates_changed")) {
+        e.type = Type::TemplatesChanged;
     } else if (type == QLatin1String("projects_changed")) {
         e.type = Type::ProjectsChanged;
     } else {

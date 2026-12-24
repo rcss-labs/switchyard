@@ -36,7 +36,7 @@ fn listed(item: &SourceItem) -> bool {
 }
 
 /// How long `inbox.open` waits for the source.
-const OPEN_LIMIT: Duration = Duration::from_secs(15);
+pub(super) const OPEN_LIMIT: Duration = Duration::from_secs(15);
 /// How long an agent's start waits for an item that was not read yet.
 const BRIEF_LIMIT: Duration = Duration::from_secs(10);
 
@@ -74,7 +74,10 @@ fn failure_words(name: &str, error: &IntakeError, token: &Secret) -> (PollFailur
 
 impl Engine {
     /// The source with the token it was made with.
-    async fn source_for(&self, kind: SourceKind) -> Result<(Box<dyn Source>, Secret), String> {
+    pub(super) async fn source_for(
+        &self,
+        kind: SourceKind,
+    ) -> Result<(Box<dyn Source>, Secret), String> {
         let secret = self.source_token(kind).await?;
         let token = Token::new(secret.expose());
         let settings = self.settings();
@@ -151,7 +154,7 @@ impl Engine {
         }
         // A Slack item is made by its summary, not on opening.
         if item.source == SourceKind::Slack {
-            return to_value(&item);
+            return to_value(&self.with_slack_actions(item));
         }
         match self.read_whole(&item, OPEN_LIMIT).await {
             Ok(read) => to_value(&read),
@@ -164,7 +167,11 @@ impl Engine {
     }
 
     /// Reads an item at its source and stores what was read.
-    async fn read_whole(&self, item: &SourceItem, limit: Duration) -> Result<SourceItem, String> {
+    pub(super) async fn read_whole(
+        &self,
+        item: &SourceItem,
+        limit: Duration,
+    ) -> Result<SourceItem, String> {
         let name = kind_name(item.source);
         let read = async {
             let (source, token) = self.source_for(item.source).await?;
@@ -190,8 +197,21 @@ impl Engine {
         if read_at.is_some_and(|at| at >= item.updated_at) {
             return item;
         }
+        // A review is of the commit the owner saw, which this read is not shown to them.
+        let seen = item.detail.as_ref().and_then(|d| d.revision.clone());
         // Without an answer the agent starts with what is there.
-        self.read_whole(&item, BRIEF_LIMIT).await.unwrap_or(item)
+        let Ok(read) = self.read_whole(&item, BRIEF_LIMIT).await else {
+            return item;
+        };
+        let Some(seen) = seen else {
+            return read;
+        };
+        let kept = self.store.update_source_item(&read.id, |read| {
+            if let Some(detail) = &mut read.detail {
+                detail.revision = Some(seen);
+            }
+        });
+        kept.unwrap_or(read)
     }
 
     pub(crate) fn inbox_flags(

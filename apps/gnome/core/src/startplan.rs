@@ -1,0 +1,669 @@
+//! Starting several agents (docs/api.md, "Starting several agents"): which tickets are picked, one
+//! line per ticket with what its agent gets, and what became of each. No GTK and no I/O.
+
+use crate::templates::{branch_for_item, needs_folder, workspace, Fill};
+use crate::RpcError;
+use std::collections::{BTreeMap, BTreeSet};
+use switchyard_proto::*;
+
+/// The tickets picked in the Inbox.
+#[derive(Debug, Default)]
+pub struct Picks {
+    ids: BTreeSet<String>,
+    anchor: Option<String>,
+}
+
+impl Picks {
+    pub fn len(&self) -> usize {
+        self.ids.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.ids.is_empty()
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.ids.contains(id)
+    }
+
+    pub fn clear(&mut self) {
+        self.ids.clear();
+        self.anchor = None;
+    }
+
+    /// The check box and Space: this one only.
+    pub fn toggle(&mut self, id: &str) {
+        if !self.ids.remove(id) {
+            self.ids.insert(id.to_string());
+        }
+        self.anchor = Some(id.to_string());
+    }
+
+    /// Ctrl click. With nothing picked yet, the item on screen counts as picked.
+    pub fn ctrl(&mut self, id: &str, current: Option<&str>) {
+        if self.ids.is_empty() {
+            if let Some(current) = current.filter(|c| *c != id) {
+                self.ids.insert(current.to_string());
+            }
+        }
+        self.toggle(id);
+    }
+
+    /// Shift click: everything from where the picking started to here.
+    pub fn shift(&mut self, id: &str, current: Option<&str>, listed: &[String]) {
+        let from = self.anchor.clone().or(current.map(str::to_string));
+        let place = |id: &str| listed.iter().position(|l| l == id);
+        let (Some(a), Some(b)) = (from.as_deref().and_then(place), place(id)) else {
+            return self.toggle(id);
+        };
+        self.ids.extend(listed[a.min(b)..=a.max(b)].iter().cloned());
+        self.anchor = from;
+    }
+
+    /// What is not listed any more is not picked any more.
+    pub fn prune(&mut self, listed: &[String]) {
+        self.ids.retain(|id| listed.contains(id));
+    }
+
+    /// In the order of the list.
+    pub fn ordered(&self, listed: &[String]) -> Vec<String> {
+        listed
+            .iter()
+            .filter(|id| self.contains(id))
+            .cloned()
+            .collect()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum LineState {
+    Waiting,
+    Starting,
+    Started(String),
+    Failed(String),
+}
+
+/// What the owner chose for one line; None follows the template and the defaults.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Choices {
+    pub repo: Option<String>,
+    pub agent: Option<AgentKind>,
+    pub host: Option<String>,
+    pub branch: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    pub item: SourceItem,
+    pub choices: Choices,
+    pub left_out: bool,
+    pub state: LineState,
+    /// An agent that failed after it was made: "Try again" starts that one again.
+    pub retry: Option<String>,
+    suggested: Option<String>,
+    asked: bool,
+    answered: bool,
+    /// The agents this ticket had when the start was sent.
+    before: Vec<String>,
+    /// What was sent, shown while it starts and after.
+    sent: Option<LineView>,
+}
+
+impl Line {
+    /// The agent of this line; one that failed after it was made is started again, not anew.
+    fn became(&mut self, session: &Session) {
+        if session.state == SessionState::Failed {
+            self.retry = Some(session.id.clone());
+            let reason = session.failure_reason.clone();
+            self.state = LineState::Failed(reason.unwrap_or_else(|| "It did not start.".into()));
+        } else {
+            self.state = LineState::Started(session.id.clone());
+        }
+    }
+}
+
+/// What an agent of a line gets, and what the sheet shows of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineView {
+    pub repo: String,
+    pub agent: AgentKind,
+    pub host: String,
+    pub branch: String,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Work {
+    pub item: String,
+    pub retry: Option<String>,
+    pub request: CreateSession,
+}
+
+#[derive(Debug, Clone)]
+pub struct Plan {
+    pub lines: Vec<Line>,
+    /// The saved template for all lines.
+    pub template: Option<Template>,
+    /// What is typed into the blanks, also of a template chosen before.
+    pub values: BTreeMap<String, String>,
+    /// For an "Existing folder" template that names none.
+    pub folder: String,
+    settings: Settings,
+    repos: Vec<RepoConfig>,
+}
+
+/// How many repositories are asked for at once.
+const ASKS: usize = 2;
+
+impl Plan {
+    pub fn new(items: Vec<SourceItem>, settings: Settings, repos: Vec<RepoConfig>) -> Plan {
+        let lines = items
+            .into_iter()
+            .map(|item| Line {
+                left_out: item.session_id.is_some(),
+                item,
+                choices: Choices::default(),
+                state: LineState::Waiting,
+                retry: None,
+                suggested: None,
+                asked: false,
+                answered: false,
+                before: vec![],
+                sent: None,
+            })
+            .collect();
+        Plan {
+            lines,
+            template: None,
+            values: BTreeMap::new(),
+            folder: String::new(),
+            settings,
+            repos,
+        }
+    }
+
+    pub fn fill(&self, at: usize) -> Option<Fill> {
+        let template = self.template.as_ref()?;
+        let mut fill = Fill::new(template, Some(&self.lines[at].item), None);
+        fill.values = self.values.clone();
+        Some(fill)
+    }
+
+    /// The blanks some line still needs from the owner.
+    pub fn blanks(&self) -> Vec<String> {
+        let mut all: Vec<String> = vec![];
+        for at in (0..self.lines.len()).filter(|at| self.will_start(*at)) {
+            for blank in self.fill(at).map(|f| f.blanks()).unwrap_or_default() {
+                if !all.contains(&blank) {
+                    all.push(blank);
+                }
+            }
+        }
+        all
+    }
+
+    pub fn view(&self, at: usize) -> LineView {
+        let line = &self.lines[at];
+        if matches!(line.state, LineState::Starting | LineState::Started(_)) {
+            if let Some(sent) = &line.sent {
+                return sent.clone();
+            }
+        }
+        let template = self.template.as_ref();
+        let fixed = template
+            .filter(|t| t.workspace == WorkspaceKind::Worktree)
+            .and_then(|t| t.repo_path.clone())
+            .filter(|p| !p.is_empty());
+        let repo = line
+            .choices
+            .repo
+            .clone()
+            .or(fixed)
+            .or_else(|| line.suggested.clone())
+            .or_else(|| self.repos.first().map(|r| r.path.clone()))
+            .unwrap_or_default();
+        let agent = line
+            .choices
+            .agent
+            .or(template.and_then(|t| t.agent))
+            .or_else(|| {
+                let known = self.repos.iter().find(|r| r.path == repo);
+                known.map(|r| r.default_agent)
+            })
+            .unwrap_or(self.settings.default_agent);
+        let host = line
+            .choices
+            .host
+            .clone()
+            .or_else(|| template.and_then(|t| t.host.clone()))
+            .unwrap_or_else(|| LOCAL_HOST.to_string());
+        let branch = line.choices.branch.clone().unwrap_or_else(|| {
+            let patterned = self.fill(at).and_then(|f| f.branch());
+            patterned.unwrap_or_else(|| branch_for_item(&line.item))
+        });
+        LineView {
+            repo,
+            agent,
+            host,
+            branch,
+        }
+    }
+
+    pub fn needs_folder(&self) -> bool {
+        needs_folder(self.template.as_ref())
+    }
+
+    /// How many agents "Start" makes now.
+    pub fn count(&self) -> usize {
+        (0..self.lines.len())
+            .filter(|at| self.will_start(*at))
+            .count()
+    }
+
+    /// Why "Start" cannot be pressed.
+    pub fn missing(&self) -> Option<String> {
+        if self.count() == 0 {
+            let starting = self.lines.iter().any(|l| l.state == LineState::Starting);
+            return (!starting).then(|| "No ticket to start.".to_string());
+        }
+        let worktree = self
+            .template
+            .as_ref()
+            .is_none_or(|t| t.workspace == WorkspaceKind::Worktree);
+        for at in (0..self.lines.len()).filter(|at| self.will_start(*at)) {
+            if let Some(fill) = self.fill(at).filter(|f| !f.is_complete()) {
+                let filled = fill.filled();
+                let empty = fill.blanks().into_iter().find(|b| !filled.contains_key(b));
+                return empty.map(|b| format!("Fill in {{{b}}}."));
+            }
+            let new = self.lines[at].retry.is_none();
+            if worktree && new && self.view(at).repo.is_empty() {
+                return Some("Choose a repository for every ticket.".to_string());
+            }
+        }
+        (self.needs_folder() && self.folder.trim().is_empty())
+            .then(|| "Choose the folder the agents work in.".to_string())
+    }
+
+    pub fn started_any(&self) -> bool {
+        self.lines.iter().any(|l| l.state != LineState::Waiting)
+    }
+
+    /// The items to ask Core a repository for, now.
+    pub fn next_asks(&mut self) -> Vec<String> {
+        let needed = self.template.as_ref().is_none_or(|t| {
+            t.workspace == WorkspaceKind::Worktree
+                && t.repo_path.as_deref().unwrap_or("").is_empty()
+        });
+        let pending = self.lines.iter().filter(|l| l.asked && !l.answered).count();
+        let mut asks = vec![];
+        if !needed {
+            return asks;
+        }
+        for line in &mut self.lines {
+            if pending + asks.len() >= ASKS {
+                break;
+            }
+            let waits = line.state == LineState::Waiting && !line.left_out;
+            if waits && !line.asked && line.choices.repo.is_none() {
+                line.asked = true;
+                asks.push(line.item.id.clone());
+            }
+        }
+        asks
+    }
+
+    pub fn suggested(&mut self, item: &str, repo: Option<String>) {
+        if let Some(line) = self.line(item) {
+            line.answered = true;
+            // After the start the line shows what was sent.
+            if line.state == LineState::Waiting {
+                line.suggested = repo;
+            }
+        }
+    }
+
+    /// What to send. `sessions`: the agents there are, to tell a new one later.
+    pub fn launch(&mut self, sessions: &[Session]) -> Vec<Work> {
+        self.launch_where(sessions, |_| true)
+    }
+
+    /// "Try again" of one line.
+    pub fn launch_one(&mut self, item: &str, sessions: &[Session]) -> Vec<Work> {
+        self.launch_where(sessions, |id| id == item)
+    }
+
+    fn launch_where(&mut self, sessions: &[Session], wanted: impl Fn(&str) -> bool) -> Vec<Work> {
+        let mut work = vec![];
+        for at in 0..self.lines.len() {
+            if !self.will_start(at) || !wanted(&self.lines[at].item.id) {
+                continue;
+            }
+            let view = self.view(at);
+            let fill = self.fill(at);
+            let template = self.template.as_ref();
+            let line = &self.lines[at];
+            let item = &line.item;
+            let name = match item.source {
+                SourceKind::Slack => item.title.clone(),
+                _ => format!("{} {}", item.external_id, item.title),
+            };
+            let request = CreateSession {
+                name: Some(name),
+                workspace: workspace(
+                    template,
+                    &view.repo,
+                    &view.branch,
+                    template
+                        .and_then(|t| t.base_branch.as_deref())
+                        .unwrap_or(""),
+                    &self.folder,
+                ),
+                source_item_id: Some(item.id.clone()),
+                agent: Some(view.agent),
+                host: Some(view.host.clone()),
+                first_prompt: fill.map(|f| f.message()).filter(|m| !m.trim().is_empty()),
+                remote_control: template
+                    .and_then(|t| t.remote_control)
+                    .filter(|_| view.agent == AgentKind::Claude),
+            };
+            work.push(Work {
+                item: item.id.clone(),
+                retry: line.retry.clone(),
+                request,
+            });
+        }
+        for w in &work {
+            let at = self.lines.iter().position(|l| l.item.id == w.item);
+            let shown = at.map(|at| self.view(at));
+            let before = sessions
+                .iter()
+                .filter(|s| s.source_item_id.as_deref() == Some(w.item.as_str()))
+                .map(|s| s.id.clone())
+                .collect();
+            if let Some(line) = self.line(&w.item) {
+                // What was sent is what the line shows from now on.
+                line.sent = shown;
+                line.state = LineState::Starting;
+                line.before = before;
+            }
+        }
+        work
+    }
+
+    pub fn answered(&mut self, item: &str, result: Result<&Session, &RpcError>) {
+        let Some(line) = self.line(item) else {
+            return;
+        };
+        match result {
+            Ok(session) => line.became(session),
+            Err(RpcError::Disconnected | RpcError::TimedOut) => line.state = LineState::Failed(
+                "Not sure whether it started. \u{201c}Try again\u{201d} looks for the agent first."
+                    .to_string(),
+            ),
+            Err(e) => line.state = LineState::Failed(e.user_message()),
+        }
+    }
+
+    /// Takes over an agent that appeared for a line although its start was not confirmed.
+    pub fn settle(&mut self, sessions: &[Session]) -> Vec<(String, String)> {
+        let mut taken = vec![];
+        for line in &mut self.lines {
+            let unsure = matches!(line.state, LineState::Failed(_)) && line.retry.is_none();
+            let new = sessions.iter().find(|s| {
+                s.source_item_id.as_deref() == Some(line.item.id.as_str())
+                    && !line.before.contains(&s.id)
+            });
+            if let Some(session) = new.filter(|_| unsure) {
+                line.became(session);
+                taken.push((line.item.id.clone(), session.id.clone()));
+            }
+        }
+        taken
+    }
+
+    /// Core answers a start at once and sets the agent up afterwards: a line goes on following
+    /// its agent. True: a line says something else now.
+    pub fn follow(&mut self, sessions: &[Session]) -> bool {
+        let mut changed = false;
+        for line in &mut self.lines {
+            let (id, failed) = match (&line.state, &line.retry) {
+                (LineState::Started(id), _) => (id, false),
+                (LineState::Failed(_), Some(id)) => (id, true),
+                _ => continue,
+            };
+            let session = sessions.iter().find(|s| &s.id == id);
+            if let Some(s) = session.filter(|s| (s.state == SessionState::Failed) != failed) {
+                line.became(s);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn will_start(&self, at: usize) -> bool {
+        let line = &self.lines[at];
+        !line.left_out && matches!(line.state, LineState::Waiting | LineState::Failed(_))
+    }
+
+    fn line(&mut self, item: &str) -> Option<&mut Line> {
+        self.lines.iter_mut().find(|l| l.item.id == item)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::templates::blank_template;
+    use crate::testing::sample_data;
+
+    fn tickets() -> Vec<SourceItem> {
+        let data = sample_data();
+        ["item-do-4710", "item-gh-231", "item-gh-240"]
+            .iter()
+            .map(|id| data.inbox.iter().find(|i| &i.id == id).unwrap().clone())
+            .collect()
+    }
+
+    fn repo(path: &str) -> RepoConfig {
+        RepoConfig {
+            path: path.into(),
+            default_base_branch: "main".into(),
+            default_agent: AgentKind::Claude,
+            worktree_root: format!("{path}-worktrees"),
+        }
+    }
+
+    fn plan() -> Plan {
+        let mut items = tickets();
+        for item in &mut items {
+            item.session_id = None;
+        }
+        Plan::new(items, Settings::default(), vec![repo("/code/first")])
+    }
+
+    fn session(id: &str, item: &str, state: SessionState) -> Session {
+        let mut session = sample_data().sessions[0].clone();
+        session.id = id.into();
+        session.source_item_id = Some(item.into());
+        session.state = state;
+        session.failure_reason = (state == SessionState::Failed).then(|| "no tmux".into());
+        session
+    }
+
+    fn template(prompt: &str) -> Template {
+        Template {
+            id: "t".into(),
+            name: "T".into(),
+            first_prompt: prompt.into(),
+            ..blank_template()
+        }
+    }
+
+    #[test]
+    fn ctrl_and_shift_pick_like_a_list_does() {
+        let listed: Vec<String> = ["a", "b", "c", "d"].map(String::from).to_vec();
+        let mut picks = Picks::default();
+        picks.ctrl("c", Some("a"));
+        assert_eq!(picks.ordered(&listed), ["a", "c"]);
+        picks.ctrl("a", Some("a"));
+        assert_eq!(picks.ordered(&listed), ["c"]);
+        picks.clear();
+        picks.shift("d", Some("b"), &listed);
+        assert_eq!(picks.ordered(&listed), ["b", "c", "d"]);
+        picks.clear();
+        picks.toggle("b");
+        assert_eq!(picks.len(), 1);
+        picks.prune(&listed[2..]);
+        assert!(picks.is_empty());
+    }
+
+    #[test]
+    fn typed_words_fill_only_what_a_ticket_does_not_say_and_tickets_stay_apart() {
+        let mut plan = plan();
+        plan.template = Some(template("{ticket} {area}"));
+        assert_eq!(plan.blanks(), ["area"]);
+        assert!(plan.missing().unwrap().contains("area"));
+        plan.values.insert("area".into(), "dns".into());
+        plan.values.insert("ticket".into(), "OTHER".into());
+        assert_eq!(plan.missing(), None);
+        let sent = plan.launch(&[]);
+        let messages: Vec<_> = sent
+            .iter()
+            .map(|w| w.request.first_prompt.clone().unwrap())
+            .collect();
+        assert_eq!(messages[0], "DO-4710 dns");
+        assert!(messages[1].ends_with("#231 dns"), "{messages:?}");
+    }
+
+    #[test]
+    fn a_choice_wins_over_the_template_and_the_template_over_a_suggestion() {
+        let mut plan = plan();
+        assert_eq!(plan.view(0).repo, "/code/first");
+        assert!(plan.view(0).branch.starts_with("DO-4710-"));
+        assert_eq!(plan.next_asks(), ["item-do-4710", "item-gh-231"]);
+        assert!(plan.next_asks().is_empty(), "two at a time");
+        plan.suggested("item-do-4710", Some("/code/suggested".into()));
+        assert_eq!(plan.next_asks(), ["item-gh-240"]);
+        assert_eq!(plan.view(0).repo, "/code/suggested");
+        let mut t = template("x");
+        t.repo_path = Some("/code/template".into());
+        t.agent = Some(AgentKind::Codex);
+        t.host = Some("gone".into());
+        plan.template = Some(t);
+        assert_eq!(plan.view(0).repo, "/code/template");
+        assert_eq!(plan.view(0).host, "gone");
+        plan.lines[0].choices.repo = Some("/code/mine".into());
+        plan.lines[0].choices.agent = Some(AgentKind::Claude);
+        assert_eq!(plan.view(0).repo, "/code/mine");
+        assert_eq!(plan.view(0).agent, AgentKind::Claude);
+        assert_eq!(plan.view(1).agent, AgentKind::Codex);
+        // What is shown is what is sent; a late answer changes nothing.
+        let sent = plan.launch(&[]);
+        plan.suggested("item-gh-231", Some("/code/late".into()));
+        assert_eq!(plan.view(1).repo, "/code/template");
+        assert_eq!(sent[0].request.host.as_deref(), Some("gone"));
+    }
+
+    #[test]
+    fn a_ticket_with_an_agent_is_left_out_unless_chosen() {
+        let mut items = tickets();
+        items[0].session_id = Some("s-1".into());
+        items[1].session_id = None;
+        items[2].session_id = None;
+        let mut plan = Plan::new(items, Settings::default(), vec![repo("/r")]);
+        assert!(plan.lines[0].left_out);
+        assert_eq!(plan.count(), 2);
+        plan.lines[0].left_out = false;
+        assert_eq!(plan.launch(&[]).len(), 3);
+    }
+
+    #[test]
+    fn a_failed_line_is_sent_again_and_a_started_one_is_not() {
+        let mut plan = plan();
+        assert_eq!(plan.launch(&[]).len(), 3);
+        assert!(plan.launch(&[]).is_empty(), "nothing twice");
+        plan.answered(
+            "item-do-4710",
+            Ok(&session("a", "item-do-4710", SessionState::Preparing)),
+        );
+        plan.answered(
+            "item-gh-231",
+            Ok(&session("b", "item-gh-231", SessionState::Failed)),
+        );
+        plan.answered(
+            "item-gh-240",
+            Err(&RpcError::Rpc {
+                code: -32000,
+                message: "no worktree".into(),
+            }),
+        );
+        assert_eq!(plan.lines[0].state, LineState::Started("a".into()));
+        assert_eq!(plan.lines[1].state, LineState::Failed("no tmux".into()));
+        assert!(matches!(&plan.lines[2].state, LineState::Failed(m) if m.contains("no worktree")));
+        let one = plan.clone().launch_one("item-gh-240", &[]);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].item, "item-gh-240");
+        let again = plan.launch(&[]);
+        assert_eq!(again.len(), 2);
+        assert_eq!(again[0].retry.as_deref(), Some("b"));
+        assert_eq!(again[1].retry, None);
+    }
+
+    #[test]
+    fn an_agent_that_appeared_meanwhile_is_taken_instead_of_a_second_one() {
+        let mut plan = plan();
+        let old = session("old", "item-do-4710", SessionState::Done);
+        plan.launch(std::slice::from_ref(&old));
+        plan.answered("item-do-4710", Err(&RpcError::Disconnected));
+        assert!(matches!(&plan.lines[0].state, LineState::Failed(m) if m.contains("Not sure")));
+        assert!(plan.settle(std::slice::from_ref(&old)).is_empty());
+        let new = session("new", "item-do-4710", SessionState::Running);
+        assert_eq!(
+            plan.settle(&[old, new]),
+            [("item-do-4710".to_string(), "new".to_string())]
+        );
+        assert_eq!(plan.lines[0].state, LineState::Started("new".into()));
+    }
+
+    #[test]
+    fn nothing_is_missing_while_the_lines_are_starting() {
+        let mut plan = plan();
+        plan.launch(&[]);
+        assert_eq!(plan.missing(), None);
+    }
+
+    #[test]
+    fn a_line_follows_its_agent_after_the_start_was_answered() {
+        let mut plan = plan();
+        plan.launch(&[]);
+        let made = session("a", "item-do-4710", SessionState::Preparing);
+        plan.answered("item-do-4710", Ok(&made));
+        assert!(!plan.follow(std::slice::from_ref(&made)));
+        let failed = session("a", "item-do-4710", SessionState::Failed);
+        assert!(plan.follow(std::slice::from_ref(&failed)));
+        assert_eq!(plan.lines[0].state, LineState::Failed("no tmux".into()));
+        assert_eq!(plan.lines[0].retry.as_deref(), Some("a"));
+        assert!(
+            plan.follow(std::slice::from_ref(&made)),
+            "retried elsewhere"
+        );
+        assert_eq!(plan.lines[0].state, LineState::Started("a".into()));
+    }
+
+    #[test]
+    fn a_folder_template_without_a_folder_waits_for_one() {
+        let mut plan = plan();
+        let mut t = template("x");
+        t.workspace = WorkspaceKind::Folder;
+        plan.template = Some(t);
+        assert!(plan.needs_folder());
+        assert!(plan.missing().unwrap().contains("folder"));
+        plan.folder = "/srv/x".into();
+        assert_eq!(
+            plan.launch(&[])[0].request.workspace,
+            WorkspaceRequest::Folder {
+                path: "/srv/x".into()
+            }
+        );
+    }
+}

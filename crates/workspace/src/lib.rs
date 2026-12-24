@@ -14,6 +14,9 @@ use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum WorkspaceError {
+    /// A worktree holds work that removing it would lose.
+    #[error("{0}")]
+    Keeps(String),
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     #[error("{program} failed: {message}")]

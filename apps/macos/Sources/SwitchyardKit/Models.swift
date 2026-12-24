@@ -450,6 +450,13 @@ public extension AgentHost {
     /// Where an agent can run. Core lists the other computers only, so this one is added.
     static func choices(_ hosts: [AgentHost]) -> [String] { [localHostName] + hosts.map(\.name).filter { $0 != localHostName } }
 
+    /// With the one that is chosen, which may be gone.
+    static func choices(_ hosts: [AgentHost], including chosen: String) -> [String] {
+        let all = choices(hosts)
+        return all.contains(chosen) ? all : all + [chosen]
+    }
+    static func label(_ name: String, among hosts: [AgentHost]) -> String { choices(hosts).contains(name) ? label(name) : "\(name) (not found)" }
+
     static func label(_ name: String) -> String { name == localHostName ? "This Mac" : name }
 }
 
@@ -706,6 +713,7 @@ public enum Event: Codable, Sendable, Equatable {
     case updateChanged(UpdateStatus)
     /// A connector's state, account or settings changed; clients re-list.
     case connectorsChanged
+    case templatesChanged
     /// Core offers a launch: create a terminal for this agent, shown or not, and run `yard run`.
     case terminalWanted(sessionId: String)
 
@@ -729,6 +737,7 @@ public enum Event: Codable, Sendable, Equatable {
         case "extensions_changed": self = .extensionsChanged
         case "projects_changed": self = .projectsChanged
         case "connectors_changed": self = .connectorsChanged
+        case "templates_changed": self = .templatesChanged
         case "terminal_wanted": self = .terminalWanted(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
         case "update_changed": self = .updateChanged(try c.decode(UpdateStatus.self, forKey: .data))
         case "notice":
@@ -749,6 +758,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .projectsChanged: try c.encode("projects_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .extensionsChanged: try c.encode("extensions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .templatesChanged: try c.encode("templates_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .terminalWanted(let id): try c.encode("terminal_wanted", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .updateChanged(let u): try c.encode("update_changed", forKey: .type); try c.encode(u, forKey: .data)
         case .notice(let kind, let title, let body, let sid, let connector, let questionId):

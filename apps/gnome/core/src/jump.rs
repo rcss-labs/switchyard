@@ -37,6 +37,8 @@ pub enum JumpAction {
     NewAgent {
         task: String,
     },
+    /// The new agent sheet with this template chosen.
+    NewFromTemplate(String),
     /// `key`: of the question that was listed, so that Yes never goes to another.
     AnswerYes {
         session_id: String,
@@ -174,6 +176,19 @@ pub fn results(
         found
     }));
     candidates.extend(acts);
+    for template in state
+        .templates
+        .loaded()
+        .into_iter()
+        .flat_map(|list| list.iter())
+    {
+        candidates.push(entry(
+            &format!("template-{}", template.id),
+            JumpGroup::Do,
+            format!("New agent: {}", template.name),
+            JumpAction::NewFromTemplate(template.id.clone()),
+        ));
+    }
     candidates.extend(settings.iter().map(|(name, title)| {
         let mut page = entry(
             &format!("settings-{name}"),

@@ -8,6 +8,11 @@ struct InboxView: View {
     @State private var refreshErrors: [String] = []
     @State private var dismissQuestion: ConfirmationQuestion?
 
+    @State private var starting: StartPlan?
+
+    /// The picked items that are on screen.
+    private var picked: [SourceItem] { store.pickedItems }
+
     private var items: [SourceItem] { store.shownInbox }
 
     /// The selected item. It stays when "Unseen only" takes it off the list because it is now seen.
@@ -63,14 +68,22 @@ struct InboxView: View {
                            message: store.inbox.isEmpty ? "New tickets, pull requests and marked Slack messages appear here after the next poll (every \(store.settings.pollIntervalSeconds) seconds)." : "Change the filters or the search to see more.")
             } else {
                 HStack(spacing: 0) {
-                    List(items, selection: $store.inboxSelection) { item in
-                        InboxRow(item: item).tag(item.id as String?)
+                    List(items, selection: $store.listSelection) { item in
+                        InboxRow(item: item).tag(item.id)
+                    }
+                    .onKeyPress(.space) {
+                        guard let id = store.inboxSelection else { return .ignored }
+                        store.toggleChecked(id)
+                        return .handled
                     }
                     // The list gives way first: the item is what is read.
                     .frame(width: min(420, max(280, pageWidth * 0.36)))
                     Divider()
                     Group {
-                        if let item = selected {
+                        if picked.count >= 2 {
+                            InboxSelectionPane(items: picked) { starting = store.makeStartPlan(picked.map(\.id)) }
+                                dismiss: { dismissQuestion = store.dismissQuestion(picked.map(\.id)) }
+                        } else if let item = selected {
                             // A new item starts at its top; news about the shown one leaves the place where it is.
                             InboxDetail(item: item) { store.sendItemId = item.id }.id(item.id)
                         } else {
@@ -87,8 +100,11 @@ struct InboxView: View {
         .navigationTitle("Inbox")
         .confirmation(dismissQuestion, onEnded: { dismissQuestion = nil })
         .task(id: items.count) { store.selectInboxItemIfNone() }
+        .sheet(item: $starting) { StartAgentsSheet(plan: $0) }
         .sheet(item: Binding(get: { store.shownItem(store.sendItemId) }, set: { store.sendItemId = $0?.id })) { SendToAgentSheet(item: $0) }
         .onChange(of: store.inboxSelection, initial: true) { _, _ in Task { await store.showSelectedItem() } }
+        // Back to one item from several: the selection may be what it was.
+        .onChange(of: store.picksSeveral) { _, several in if !several { Task { await store.showSelectedItem() } } else { store.closeItem() } }
         .onDisappear { store.closeItem() }
     }
 
@@ -145,11 +161,20 @@ private struct ClickWatcher: NSViewRepresentable {
 private struct InboxRow: View {
     @Environment(AppStore.self) private var store
     let item: SourceItem
+    @State private var hovered = false
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Circle().fill(item.seen ? Color.clear : Brand.signalOrange).frame(width: 7, height: 7).padding(.top, 5)
-                .accessibilityLabel(item.seen ? "Seen" : "Unseen")
+        let checked = store.inboxChecked.contains(item.id)
+        return HStack(alignment: .top, spacing: 8) {
+            // One column: the unseen dot, or the check box while picking.
+            ZStack {
+                Circle().fill(item.seen ? Color.clear : Brand.signalOrange).frame(width: 7, height: 7)
+                    .accessibilityLabel(item.seen ? "Seen" : "Unseen")
+                    .opacity(hovered || !store.inboxChecked.isEmpty ? 0 : 1)
+                RowCheckBox(checked: checked) { store.toggleChecked(item.id) }
+                    .opacity(hovered || !store.inboxChecked.isEmpty ? 1 : 0)
+            }
+            .frame(width: 15, height: 17)
             VStack(alignment: .leading, spacing: 4) {
                 // A narrow list leaves out the type and the link rather than cutting the number and the status short.
                 ViewThatFits(in: .horizontal) {
@@ -165,6 +190,7 @@ private struct InboxRow: View {
             }
         }
         .padding(.vertical, 5)
+        .onHover { hovered = $0 }
     }
 
     private func topLine(type: Bool, link: Bool, time: Bool = true) -> some View {
@@ -215,7 +241,8 @@ struct SendToAgentSheet: View {
     @Environment(\.dismiss) private var dismiss
     let item: SourceItem
     @State private var repoPath = ""
-    @State private var branch = ""
+    @State private var branchField = BranchField()
+    @State private var folder = ""
     @State private var baseBranch = "main"
     @State private var agent = AgentKind.claude
     @State private var host = localHostName
@@ -224,11 +251,28 @@ struct SendToAgentSheet: View {
     @State private var suggester: WorkspaceSuggester?
     /// Repositories Core suggested that are not saved ones: the field must be able to show them.
     @State private var suggestedRepos: [RepoCandidate] = []
+    /// The chosen template, with what the ticket filled. nil: the ticket's brief alone.
+    @State private var fill: TemplateFill?
+
+    private var needsRepo: Bool { (fill?.template.workspace ?? .worktree) == .worktree }
+    private var needsFolder: Bool { TemplateFill.needsFolder(fill?.template) }
+    /// What the template or the ticket makes, until it is edited.
+    private var autoBranch: String { fill?.branch ?? BranchNaming.suggest(for: item) }
+    private var branch: String { branchField.shown(autoBranch) }
+    private var ready: Bool { (fill?.isComplete ?? true) && (!needsRepo || (!repoPath.isEmpty && !branch.isEmpty)) && (!needsFolder || !folder.isEmpty) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Send to agent").font(.title3.weight(.semibold))
+            SheetBody(height: fill == nil ? nil : 450) {
             Form {
+                if store.templates.supported == true, !store.templates.list.isEmpty {
+                    Picker("Template", selection: Binding(get: { fill?.template.id ?? "" }, set: { use($0) })) {
+                        Text("None").tag("")
+                        ForEach(store.templates.list) { Text(verbatim: $0.name).tag($0.id) }
+                    }
+                }
+                if needsRepo {
                 HStack {
                     Picker("Repo", selection: Binding(get: { repoPath }, set: { chose(repo: $0) })) {
                         if store.repos.isEmpty && suggestedRepos.isEmpty { Text("No repositories configured").tag("") }
@@ -238,13 +282,25 @@ struct SendToAgentSheet: View {
                     Button("Add repository…") { addRepo() }.controlSize(.small)
                 }
                 if let suggester { SuggestionNotes(suggester: suggester) }
-                TextField("Branch", text: $branch).font(.system(.body, design: .monospaced))
+                TextField("Branch", text: Binding(get: { branch }, set: { branchField.set($0, auto: autoBranch) })).font(.system(.body, design: .monospaced))
                 TextField("Base branch", text: $baseBranch).font(.system(.body, design: .monospaced))
+                }
+                if needsFolder {
+                    HStack {
+                        TextField("Folder", text: $folder).font(.system(.body, design: .monospaced))
+                        Button("Choose…") { if let p = pickFolder(message: "Choose the folder the agent works in") { folder = p } }
+                    }
+                }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
+            .fixedSize(horizontal: false, vertical: fill != nil)
+            if fill != nil {
+                TemplateFillView(fill: Binding(get: { fill ?? TemplateFill(AgentTemplate(name: "", firstPrompt: ""), item: nil) }, set: { fill = $0 }))
+                Text("The ticket goes to the agent too, as its brief.").font(.caption).foregroundStyle(.secondary)
+            } else {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Brief preview").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
                 ScrollView {
@@ -257,25 +313,29 @@ struct SendToAgentSheet: View {
                 .frame(height: 110)
                 .background(RoundedRectangle(cornerRadius: 6).fill(.quaternary))
             }
+            }
+            }
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button {
                     Task { await create() }
                 } label: { HStack { if working { ProgressView().controlSize(.small) }; Text("Start agent") } }
-                .buttonStyle(SignalButtonStyle()).disabled(working || repoPath.isEmpty || branch.isEmpty).keyboardShortcut(.defaultAction)
+                .buttonStyle(SignalButtonStyle()).disabled(working || !ready).keyboardShortcut(.defaultAction)
             }
         }
         .padding(20).frame(width: 520)
         .onAppear { prefill(); startSuggesting() }
         .onDisappear { suggester?.close() }
         .onChange(of: repoPath) { _, new in
-            if let r = store.repos.first(where: { $0.path == new }) { baseBranch = r.defaultBaseBranch; agent = r.defaultAgent }
+            if let r = store.repos.first(where: { $0.path == new }) {
+                baseBranch = fill?.template.baseBranch ?? r.defaultBaseBranch
+                agent = fill?.template.agent ?? r.defaultAgent
+            }
         }
     }
 
     private func prefill() {
-        branch = BranchNaming.suggest(for: item)
         agent = store.settings.defaultAgent
         if let r = store.repos.first { repoPath = r.path }
     }
@@ -287,6 +347,24 @@ struct SendToAgentSheet: View {
         }
         suggester = made
         made.askForItem(item.id, agent: agent)
+    }
+
+    private func use(_ id: String) {
+        let template = store.templates.list.first { $0.id == id }
+        fill = template.map { TemplateFill($0, item: store.shownItem(item.id) ?? item, keeping: fill) }
+        branchField = BranchField()
+        guard let template else { return }
+        if let path = template.repoPath, template.workspace == .worktree {
+            if !store.repos.contains(where: { $0.path == path }) {
+                let repo = RepoCandidate(path: path, name: (path as NSString).lastPathComponent)
+                if !suggestedRepos.contains(repo) { suggestedRepos.append(repo) }
+            }
+            chose(repo: path)
+        }
+        if let base = template.baseBranch { baseBranch = base }
+        if let other = template.agent { agent = other }
+        host = template.host ?? localHostName
+        remoteControl = template.remoteControl
     }
 
     private func chose(repo: String) {
@@ -306,8 +384,8 @@ struct SendToAgentSheet: View {
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
         suggester?.close()
         let request = CreateSession(name: item.numberedTitle(separator: " "),
-                                    workspace: .worktree(repoPath: repoPath, branch: branch, baseBranch: baseBranch.isEmpty ? nil : baseBranch),
-                                    sourceItemId: item.id, agent: agent, host: host,
+                                    workspace: TemplateFill.workspace(fill?.template, repo: repoPath, branch: branch, baseBranch: baseBranch, folder: folder),
+                                    sourceItemId: item.id, agent: agent, host: host, firstPrompt: fill.map(\.message),
                                     remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: remoteControl))
         if await store.createAgent(request) != nil { dismiss() }
         working = false
@@ -335,8 +413,19 @@ struct NewAgentSheet: View {
     @State private var working = false
     @State private var suggester: WorkspaceSuggester?
     @State private var suggestedRepos: [RepoCandidate] = []
+    /// The chosen template with what is typed into its blanks. nil: "Empty".
+    @State private var fill: TemplateFill?
+    @State private var baseBranch: String?
+    @State private var saving: AgentTemplate?
+
+    private var offersTemplates: Bool { store.templates.supported == true && !store.templates.list.isEmpty }
+    /// What is typed, else what the pattern makes.
+    private var shownBranch: Binding<String> {
+        Binding(get: { branch.isEmpty ? fill?.branch ?? "" : branch }, set: { branch = $0 == fill?.branch ? "" : $0 })
+    }
 
     private var valid: Bool {
+        if let fill, !fill.isComplete { return false }
         switch kind {
         case .worktree: return !repoPath.isEmpty
         case .folder: return !folder.isEmpty
@@ -347,11 +436,19 @@ struct NewAgentSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("New agent").font(.title3.weight(.semibold)).onAppear(perform: takeTask)
+            SheetBody(height: offersTemplates ? 480 : nil) {
+            if offersTemplates {
+                TemplateCards(templates: store.templates.list, selected: fill?.template.id) { use($0) }
+            }
+            if fill != nil {
+                TemplateFillView(fill: Binding(get: { fill ?? TemplateFill(AgentTemplate(name: "", firstPrompt: ""), item: nil) }, set: { fill = $0 }))
+            } else {
             VStack(alignment: .leading, spacing: 4) {
                 Text("What should it do?").font(.headline)
                 TextEditor(text: $prompt).font(.body).scrollContentBackground(.hidden).padding(6).frame(height: 66)
                     .background(RoundedRectangle(cornerRadius: 8).fill(.background)).overlay(RoundedRectangle(cornerRadius: 8).stroke(.separator))
                 Text("Leave it empty to start at a blank terminal.").font(.caption).foregroundStyle(.secondary)
+            }
             }
             Form {
                 TextField("Name", text: $name, prompt: Text("Untitled agent"))
@@ -367,7 +464,7 @@ struct NewAgentSheet: View {
                         Button("Add repository…") { addRepo() }.controlSize(.small)
                     }
                     if let suggester { SuggestionNotes(suggester: suggester) }
-                    TextField("Branch", text: $branch, prompt: Text("scratch/<date>-<n>")).font(.system(.body, design: .monospaced))
+                    TextField("Branch", text: shownBranch, prompt: Text("scratch/<date>-<n>")).font(.system(.body, design: .monospaced))
                 case .folder:
                     HStack {
                         TextField("Folder", text: Binding(get: { folder }, set: { chose(folder: $0) })).font(.system(.body, design: .monospaced))
@@ -379,11 +476,17 @@ struct NewAgentSheet: View {
                     Text("Creates \(store.settings.scratchRoot)/<id> with git init, so the Diff tab works.").font(.callout).foregroundStyle(.secondary)
                 }
                 Picker("Agent", selection: $agent) { ForEach(AgentKind.allCases, id: \.self) { Text($0.label).tag($0) } }
-                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts), id: \.self) { Text(verbatim: AgentHost.label($0)).tag($0) } }
+                Picker("Host", selection: $host) { ForEach(AgentHost.choices(store.hosts, including: host), id: \.self) { Text(verbatim: AgentHost.label($0, among: store.hosts)).tag($0) } }
                 RemoteControlToggle(agent: agent, choice: $remoteControl)
             }
             .formStyle(.grouped)
+            // With cards and blanks above it, the form keeps its own height instead of scrolling in a slit.
+            .fixedSize(horizontal: false, vertical: offersTemplates)
+            }
             HStack {
+                if store.templates.supported == true {
+                    Button("Save as template…") { saving = asTemplate() }
+                }
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button {
@@ -392,7 +495,8 @@ struct NewAgentSheet: View {
                 .buttonStyle(SignalButtonStyle()).disabled(working || !valid).keyboardShortcut(.defaultAction)
             }
         }
-        .padding(16).frame(width: 540)
+        .padding(16).frame(width: offersTemplates ? 620 : 540)
+        .sheet(item: $saving) { SaveTemplateSheet(template: $0) }
         .onAppear {
             agent = store.settings.defaultAgent
             if let r = store.repos.first { repoPath = r.path }
@@ -402,9 +506,52 @@ struct NewAgentSheet: View {
                 kind = .worktree
                 repoPath = candidate.path
             }
+            if let id = store.newAgentTemplate {
+                store.newAgentTemplate = nil
+                use(store.templates.list.first { $0.id == id })
+            }
         }
         .onChange(of: prompt) { _, new in suggester?.textChanged(new, agent: agent) }
         .onDisappear { suggester?.close() }
+    }
+
+    /// A template fills the form; "Empty" leaves it as it is.
+    private func use(_ template: AgentTemplate?) {
+        guard template?.id != fill?.template.id else { return }
+        fill = template.map { TemplateFill($0, item: nil, keeping: fill) }
+        branch = ""
+        baseBranch = template?.baseBranch
+        guard let template else { return }
+        name = template.name
+        agent = template.agent ?? store.settings.defaultAgent
+        host = template.host ?? localHostName
+        remoteControl = template.remoteControl
+        switch template.workspace {
+        case .worktree:
+            chose(kind: .worktree)
+            if let path = template.repoPath {
+                if !store.repos.contains(where: { $0.path == path }) {
+                    let repo = RepoCandidate(path: path, name: (path as NSString).lastPathComponent)
+                    if !suggestedRepos.contains(repo) { suggestedRepos.append(repo) }
+                }
+                chose(repo: path)
+            }
+        case .folder:
+            chose(kind: .folder)
+            if let path = template.repoPath { folder = path }
+        case .scratch: chose(kind: .scratch)
+        }
+    }
+
+    private func asTemplate() -> AgentTemplate {
+        let used = fill?.template
+        let path = kind == .worktree ? repoPath : kind == .folder ? folder : ""
+        return AgentTemplate(name: used == nil ? name : "", color: used?.color ?? .grey, agent: agent,
+                             host: host == localHostName ? nil : host,
+                             workspace: kind == .worktree ? .worktree : kind == .folder ? .folder : .scratch,
+                             repoPath: path.isEmpty ? nil : path, baseBranch: baseBranch,
+                             branchPattern: used?.branchPattern ?? (branch.isEmpty ? nil : branch),
+                             firstPrompt: used?.firstPrompt ?? prompt, remoteControl: remoteControl)
     }
 
     private func chose(kind new: Kind) { kind = new; suggester?.ownerChose() }
@@ -422,11 +569,14 @@ struct NewAgentSheet: View {
         working = true
         let workspace: WorkspaceRequest
         switch kind {
-        case .worktree: workspace = .worktree(repoPath: repoPath, branch: branch.isEmpty ? nil : branch, baseBranch: store.repos.first { $0.path == repoPath }?.defaultBaseBranch)
+        case .worktree:
+            let typed = shownBranch.wrappedValue
+            workspace = .worktree(repoPath: repoPath, branch: typed.isEmpty ? nil : typed,
+                                  baseBranch: baseBranch ?? store.repos.first { $0.path == repoPath }?.defaultBaseBranch)
         case .folder: workspace = .folder(path: folder)
         case .scratch: workspace = .scratch
         }
-        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = (fill?.message ?? prompt).trimmingCharacters(in: .whitespacesAndNewlines)
         // What is on screen is what is sent: the suggestion is never waited for, and a late answer changes nothing.
         suggester?.close()
         let request = CreateSession(name: name.isEmpty ? nil : name, workspace: workspace, agent: agent, host: host,

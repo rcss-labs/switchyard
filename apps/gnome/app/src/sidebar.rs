@@ -465,11 +465,16 @@ struct Menu {
     /// The project whose colour is chosen, and the one it has.
     colors: Option<(String, Option<ProjectColor>)>,
     remove: Option<(&'static str, Vec<String>)>,
+    /// The agent a template can be made of.
+    template: Option<String>,
 }
 
 impl Menu {
     fn is_empty(&self) -> bool {
-        self.pin.is_none() && self.colors.is_none() && self.remove.is_none()
+        self.pin.is_none()
+            && self.colors.is_none()
+            && self.remove.is_none()
+            && self.template.is_none()
     }
 }
 
@@ -482,6 +487,7 @@ fn agent_menu(state: &AppState, agent: &Session, color: Option<ProjectColor>) ->
             .projects_supported
             .then(|| (project_path(agent).to_string(), color)),
         remove: can_remove(state, agent).then(|| ("Remove from list", vec![agent.id.clone()])),
+        template: crate::tickets::offered(state).then(|| agent.id.clone()),
     }
 }
 
@@ -581,6 +587,17 @@ fn menu_popover(ctx: &Rc<Ctx>, menu: &Menu) -> gtk::Popover {
         heading.set_margin_start(6);
         column.append(&heading);
         column.append(&swatches(ctx, &popover, path, *chosen));
+    }
+    if let Some(id) = &menu.template {
+        let button = menu_button("sy-save-as-template", "Save as template\u{2026}");
+        let (ctx, weak, id) = (ctx.clone(), popover.downgrade(), id.clone());
+        button.connect_clicked(move |_| {
+            if let Some(popover) = weak.upgrade() {
+                popover.popdown();
+            }
+            ctx.command(UiCommand::SaveAsTemplate(id.clone()));
+        });
+        column.append(&button);
     }
     if let Some((text, ids)) = &menu.remove {
         if column.first_child().is_some() {

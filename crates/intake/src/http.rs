@@ -11,6 +11,8 @@ use std::time::Duration;
 pub enum Method {
     Get,
     Post,
+    Put,
+    Patch,
 }
 
 #[derive(Clone)]
@@ -32,8 +34,12 @@ impl HttpRequest {
     }
 
     pub fn post_json(url: impl Into<String>, body: &serde_json::Value) -> Self {
+        Self::json(Method::Post, url, body)
+    }
+
+    pub fn json(method: Method, url: impl Into<String>, body: &serde_json::Value) -> Self {
         Self {
-            method: Method::Post,
+            method,
             url: url.into(),
             headers: vec![("Content-Type".into(), "application/json".into())],
             body: Some(body.to_string().into_bytes()),
@@ -106,6 +112,18 @@ fn find_header<'a>(headers: &'a [(String, String)], name: &str) -> Option<&'a st
         .map(|(_, v)| v.as_str())
 }
 
+pub(crate) fn percent_encode(text: &str) -> String {
+    let mut out = String::new();
+    for byte in text.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
 #[async_trait]
 pub trait HttpClient: Send + Sync {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError>;
@@ -154,6 +172,8 @@ impl HttpClient for ReqwestClient {
         let mut builder = match request.method {
             Method::Get => self.inner.get(&request.url),
             Method::Post => self.inner.post(&request.url),
+            Method::Put => self.inner.put(&request.url),
+            Method::Patch => self.inner.patch(&request.url),
         };
         for (name, value) in &request.headers {
             builder = builder.header(name.as_str(), value.as_str());
@@ -200,7 +220,10 @@ impl Default for RetryPolicy {
     }
 }
 
-/// Sends a request, honouring `Retry-After` on 429 and 503. Any other non-2xx
+/// The longest a write waits in all for a service that asks for time.
+const WRITE_WAIT: Duration = Duration::from_secs(5);
+
+/// Sends a request that only reads, honouring `Retry-After` on 429 and 503. Any other non-2xx
 /// answer becomes `IntakeError::Status`.
 pub async fn send_checked(
     client: &dyn HttpClient,
@@ -208,27 +231,61 @@ pub async fn send_checked(
     request: HttpRequest,
     policy: &RetryPolicy,
 ) -> Result<HttpResponse, IntakeError> {
+    send(client, service, request, policy, false).await
+}
+
+/// Sends a request that changes something, once. It is repeated only after a 429 that names a
+/// time to wait, which says that nothing was done; after a timeout or a 5xx nobody knows.
+pub async fn send_write(
+    client: &dyn HttpClient,
+    service: &'static str,
+    request: HttpRequest,
+    policy: &RetryPolicy,
+) -> Result<HttpResponse, IntakeError> {
+    send(client, service, request, policy, true).await
+}
+
+async fn send(
+    client: &dyn HttpClient,
+    service: &'static str,
+    request: HttpRequest,
+    policy: &RetryPolicy,
+    write: bool,
+) -> Result<HttpResponse, IntakeError> {
     let mut attempt = 0;
+    let mut waited = Duration::ZERO;
     loop {
         let response = client.send(request.clone()).await?;
         if (200..300).contains(&response.status) {
             return Ok(response);
         }
-        if response.status == 429 || response.status == 503 {
+        let repeatable = match write {
+            // Whoever clicked is waiting; a change that arrives minutes later surprises.
+            true => response.status == 429 && response.header("retry-after").is_some(),
+            false => response.status == 429 || response.status == 503,
+        };
+        // A 503 to a write stays what it is: it says nothing about what was done.
+        if response.status == 429 || (response.status == 503 && !write) {
             let retry_after = response
                 .header("retry-after")
                 .and_then(|v| v.trim().parse::<u64>().ok())
                 .map(Duration::from_secs)
                 .unwrap_or(Duration::from_secs(1));
-            if attempt < policy.max_retries && retry_after <= policy.max_wait {
+            let too_long = write && waited + retry_after > WRITE_WAIT;
+            if repeatable
+                && !too_long
+                && attempt < policy.max_retries
+                && retry_after <= policy.max_wait
+            {
                 attempt += 1;
+                waited += retry_after;
                 tokio::time::sleep(retry_after).await;
                 continue;
             }
             return Err(match response.status {
                 503 => IntakeError::Unavailable {
                     service,
-                    reason: reason(&response).or_else(|| message(&response)),
+                    reason: reason(&response),
                 },
                 _ => IntakeError::RateLimited {
                     service,
@@ -271,18 +328,20 @@ fn is_rate_limit(response: &HttpResponse) -> bool {
 
 const LONGEST_REASON: usize = 300;
 
-/// `errorMessages` of a Jira answer, as one line.
+/// What the service says about its refusal, as one line: `errorMessages` and `errors` of Jira,
+/// `message` and `errors` of GitHub.
 fn reason(response: &HttpResponse) -> Option<String> {
     let body: serde_json::Value = serde_json::from_slice(&response.body).ok()?;
-    let messages = body["errorMessages"].as_array()?;
-    let text: Vec<&str> = messages.iter().filter_map(|m| m.as_str()).collect();
+    let messages = body["errorMessages"].as_array().into_iter().flatten();
+    let by_field = body["errors"].as_object().into_iter().flatten();
+    let listed = body["errors"].as_array().into_iter().flatten();
+    let text: Vec<&str> = messages
+        .chain(by_field.map(|(_, message)| message))
+        .filter_map(|m| m.as_str())
+        .chain(body["message"].as_str())
+        .chain(listed.filter_map(|e| e["message"].as_str().or(e.as_str())))
+        .collect();
     short_line(&text.join(" "))
-}
-
-/// `message` of a GitHub answer, as one line.
-fn message(response: &HttpResponse) -> Option<String> {
-    let body: serde_json::Value = serde_json::from_slice(&response.body).ok()?;
-    short_line(body["message"].as_str()?)
 }
 
 fn short_line(text: &str) -> Option<String> {
@@ -411,6 +470,64 @@ mod tests {
         }
     }
 
+    async fn written(status: u16, after: Option<&'static str>) -> (usize, IntakeError) {
+        let fake = FakeHttp::new(move |_| {
+            let answer = HttpResponse::json(status, &serde_json::json!({}));
+            match after {
+                Some(seconds) => answer.with_header("Retry-After", seconds),
+                None => answer,
+            }
+        });
+        let request = HttpRequest::post_json("https://x.test/", &serde_json::json!({}));
+        let policy = RetryPolicy {
+            max_retries: 2,
+            ..RetryPolicy::default()
+        };
+        let error = send_write(&fake, "test", request, &policy)
+            .await
+            .unwrap_err();
+        (fake.requests().len(), error)
+    }
+
+    #[tokio::test]
+    async fn a_write_is_repeated_only_when_the_service_says_nothing_was_done() {
+        assert_eq!(written(429, Some("0")).await.0, 3);
+        assert_eq!(written(429, None).await.0, 1);
+        for status in [500, 502, 503, 504] {
+            let (sent, error) = written(status, Some("0")).await;
+            assert_eq!(sent, 1, "{status}");
+            assert!(
+                matches!(error, IntakeError::Status { status: s, .. } if s == status),
+                "{error}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refusal_says_why_in_the_words_of_the_service() {
+        for (body, words) in [
+            (
+                serde_json::json!({"errorMessages": [], "errors": {"assignee": "cannot be assigned"}}),
+                "cannot be assigned",
+            ),
+            (
+                serde_json::json!({"message": "Unprocessable Entity",
+                    "errors": ["Can not approve your own pull request"]}),
+                "Unprocessable Entity Can not approve your own pull request",
+            ),
+        ] {
+            let fake = FakeHttp::new(move |_| HttpResponse::json(422, &body));
+            let request = HttpRequest::get("https://x.test/");
+            let error = send_write(&fake, "test", request, &RetryPolicy::default())
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("test returned HTTP 422: {words}")
+            );
+        }
+    }
+
     #[test]
     fn debug_output_hides_header_values() {
         let request = HttpRequest::get("https://x.test/").header("Authorization", "Bearer s3cret");
@@ -466,5 +583,14 @@ mod tests {
                 format!("Jira is limiting requests; try again in {words}")
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_write_waits_only_a_few_seconds_in_all() {
+        let (sent, error) = written(429, Some("30")).await;
+        assert_eq!(sent, 1);
+        assert!(matches!(error, IntakeError::RateLimited { .. }), "{error}");
+        // Twice three seconds would be more than a write may wait.
+        assert_eq!(written(429, Some("3")).await.0, 2);
     }
 }

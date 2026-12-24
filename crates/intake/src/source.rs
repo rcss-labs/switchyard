@@ -3,7 +3,7 @@
 use crate::error::IntakeError;
 use async_trait::async_trait;
 use std::fmt;
-use switchyard_proto::model::{SourceItem, SourceKind};
+use switchyard_proto::model::{Person, SourceItem, SourceKind};
 
 #[async_trait]
 pub trait Source: Send + Sync {
@@ -14,6 +14,17 @@ pub trait Source: Send + Sync {
     /// nothing more than what its poll fetched answers the item as it is.
     async fn detail(&self, item: &SourceItem) -> Result<SourceItem, IntakeError> {
         Ok(item.clone())
+    }
+    /// Does one of the actions that `detail` lists, once: a write that may have arrived is never
+    /// sent again. `value` is empty for an action that takes none.
+    async fn act(&self, item: &SourceItem, action: &str, value: &str) -> Result<(), IntakeError> {
+        let _ = (item, value);
+        Err(IntakeError::Invalid(format!("no such action: {action}")))
+    }
+    /// The people this item can be assigned to whose name matches `query`.
+    async fn people(&self, item: &SourceItem, query: &str) -> Result<Vec<Person>, IntakeError> {
+        let _ = (item, query);
+        Ok(Vec::new())
     }
     /// Posts a comment on the item as the token's owner.
     async fn comment(&self, item: &SourceItem, body: &str) -> Result<(), IntakeError>;

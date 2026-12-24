@@ -1,6 +1,7 @@
 //! One item of the inbox as its source shows it: what it is, its facts, then section by section.
 
 use crate::ctx::{Ctx, UiCommand};
+use crate::item_actions::ActionsUi;
 use crate::markdown_view;
 use crate::util::*;
 use adw::prelude::*;
@@ -16,7 +17,10 @@ use switchyard_proto::*;
 
 pub struct ItemView {
     pub root: gtk::ScrolledWindow,
+    /// What stands above the comment field, and what below it.
     page: gtk::Box,
+    rest: gtk::Box,
+    changing: Rc<ActionsUi>,
     /// Turns while the item is read; apart from the page, which it must not rebuild.
     spinner: gtk::Spinner,
     ctx: Rc<Ctx>,
@@ -55,6 +59,20 @@ pub fn item_number(item: &SourceItem) -> Option<&str> {
     }
 }
 
+fn find(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    if widget.widget_name() == name {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find(&c, name) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
 fn text_rtl(text: &str) -> gtk::TextDirection {
     match app_core::markdown::is_rtl(text) {
         true => gtk::TextDirection::Rtl,
@@ -75,10 +93,16 @@ fn words(text: &str) -> gtk::Label {
 impl ItemView {
     pub fn new(ctx: Rc<Ctx>) -> ItemView {
         let page = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        let rest = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        let changing = ActionsUi::new(ctx.clone());
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 14);
+        column.append(&page);
+        column.append(&changing.writing);
+        column.append(&rest);
         let clamp = adw::Clamp::new();
         clamp.set_maximum_size(760);
         clamp.set_tightening_threshold(700);
-        clamp.set_child(Some(&page));
+        clamp.set_child(Some(&column));
         clamp.set_margin_top(16);
         clamp.set_margin_bottom(32);
         clamp.set_margin_start(20);
@@ -93,11 +117,22 @@ impl ItemView {
         ItemView {
             root,
             page,
+            rest,
+            changing,
             spinner,
             ctx,
             shown: RefCell::new(None),
             opened: Rc::default(),
         }
+    }
+
+    pub fn changing(&self) -> &Rc<ActionsUi> {
+        &self.changing
+    }
+
+    /// What is typed or on its way changed, or the connection did.
+    pub fn sync_actions(&self) {
+        self.changing.sync();
     }
 
     pub fn set_reading(&self, reading: bool) {
@@ -114,11 +149,14 @@ impl ItemView {
         } else {
             0.0
         };
+        // The keyboard stays on the button it was on.
+        let focused = same.then(|| self.focused_name()).flatten();
         // The spinner is moved to the new header, not made again.
         if let Some(parent) = self.spinner.parent().and_downcast::<gtk::Box>() {
             parent.remove(&self.spinner);
         }
         clear_box(&self.page);
+        clear_box(&self.rest);
         let detail = item.detail.clone().unwrap_or_default();
         let jira_base = settings.map(|s| s.jira_base_url.as_str()).unwrap_or("");
 
@@ -133,31 +171,46 @@ impl ItemView {
         }
         self.page.append(&self.actions(item));
         if let Some(error) = reading.and_then(|r| r.error.as_deref()) {
-            self.page.append(&self.source_error(&item.id, error));
+            self.rest.append(&self.source_error(&item.id, error));
         }
         if let Some(banner) = detail
             .digest
             .as_ref()
             .and_then(|d| self.digest(&item.id, d))
         {
-            self.page.append(&banner);
+            self.rest.append(&banner);
         }
         if detail.sections.is_empty() {
             // Not read whole yet, or an older Core: what the list has.
             if !item.body.trim().is_empty() {
                 let body = markdown_view::view(&item.body);
                 body.set_margin_top(6);
-                self.page.append(&body);
+                self.rest.append(&body);
             }
         }
         for section in &detail.sections {
-            self.page.append(&self.section(item, section, jira_base));
+            self.rest.append(&self.section(item, section, jira_base));
+        }
+        if let Some(widget) = focused.and_then(|name| find(self.page.upcast_ref(), &name)) {
+            widget.grab_focus();
         }
         let adjustment = self.root.vadjustment();
         adjustment.set_value(place);
         if place > 0.0 {
             glib::idle_add_local_once(move || adjustment.set_value(place));
         }
+    }
+
+    /// The name of the widget of the page that has the keyboard.
+    fn focused_name(&self) -> Option<String> {
+        let mut at = self.page.root()?.focus()?;
+        if !at.is_ancestor(&self.page) {
+            return None;
+        }
+        while !at.widget_name().starts_with("sy-") {
+            at = at.parent()?;
+        }
+        Some(at.widget_name().to_string())
     }
 
     fn header(
@@ -219,7 +272,13 @@ impl ItemView {
                 actions.append(&send);
             }
         }
-        if !item.dismissed {
+        let changes = self.changing.show(item);
+        // "Done" puts the item away too: two buttons for that would only make the owner ask which.
+        let done = changes.iter().any(|w| w.widget_name() == "sy-act-done");
+        for button in changes {
+            actions.append(&button);
+        }
+        if !item.dismissed && !done {
             let dismiss = gtk::Button::with_label("Dismiss");
             let (ctx, id) = (self.ctx.clone(), item.id.clone());
             dismiss.connect_clicked(move |_| {

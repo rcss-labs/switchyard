@@ -119,6 +119,8 @@ pub enum Event {
     ExtensionsChanged {},
     /// The colour of a project was set or removed; clients re-list with `projects.list`.
     ProjectsChanged {},
+    /// A template was saved, deleted or moved; clients re-list with `templates.list`.
+    TemplatesChanged {},
     /// The updater moved on: found a release, made progress, or failed.
     UpdateChanged(UpdateStatus),
     /// Something to show as a native notification.
@@ -182,7 +184,19 @@ pub mod method {
     pub const INBOX_OPEN: &str = "inbox.open";
     /// Reads the conversation of a Slack item again and has it summarized again.
     pub const INBOX_DIGEST: &str = "inbox.digest";
+    /// Does one of the item's `detail.actions` at its source.
+    pub const INBOX_ACT: &str = "inbox.act";
+    /// Searches the people a ticket can be assigned to.
+    pub const INBOX_PEOPLE: &str = "inbox.people";
+    /// Writes a comment for the owner to read and send; it sends nothing.
+    pub const INBOX_DRAFT_COMMENT: &str = "inbox.draft_comment";
     pub const INBOX_REFRESH: &str = "inbox.refresh";
+    pub const TEMPLATES_LIST: &str = "templates.list";
+    pub const TEMPLATES_SAVE: &str = "templates.save";
+    pub const TEMPLATES_DELETE: &str = "templates.delete";
+    pub const TEMPLATES_SORT: &str = "templates.sort";
+    /// A template made of a session's settings and first message; it is not saved.
+    pub const TEMPLATES_FROM_SESSION: &str = "templates.from_session";
     pub const INBOX_MARK_SEEN: &str = "inbox.mark_seen";
     pub const INBOX_DISMISS: &str = "inbox.dismiss";
     pub const INBOX_DISMISS_MANY: &str = "inbox.dismiss_many";
@@ -387,6 +401,31 @@ pub struct CreateSession {
     /// Absent: the setting `remote_control`. Ignored for Codex, which cannot do it for one agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_control: Option<bool>,
+}
+
+/// `inbox.act`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxAct {
+    pub id: String,
+    /// The `id` of one of the item's actions.
+    pub action: String,
+    /// The text, the chosen option or the person, as the action's `input` asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+}
+
+/// `inbox.people`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InboxPeople {
+    pub id: String,
+    #[serde(default)]
+    pub query: String,
+}
+
+/// `templates.save`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SaveTemplate {
+    pub template: Template,
 }
 
 /// `updates.install`: the version the owner saw and agreed to.

@@ -7,8 +7,8 @@
 //!
 //! See docs/slack.md.
 
-use crate::error::IntakeError;
-use crate::http::{send_checked, HttpClient, HttpRequest, RetryPolicy};
+use crate::error::{first_read, IntakeError};
+use crate::http::{percent_encode, send_checked, send_write, HttpClient, HttpRequest, RetryPolicy};
 use crate::mrkdwn;
 use crate::source::{ensure_kind, truncate_title, Source, Token};
 use async_trait::async_trait;
@@ -147,7 +147,8 @@ impl SlackSource {
 
     async fn call_post(&self, method: &str, body: &Value) -> Result<Value, IntakeError> {
         let url = format!("{}/{method}", self.api_base);
-        let response = send_checked(
+        // Every POST of this source changes something.
+        let response = send_write(
             self.client.as_ref(),
             SERVICE,
             self.authed(HttpRequest::post_json(url, body)),
@@ -419,12 +420,33 @@ impl Source for SlackSource {
         Ok(items)
     }
 
+    async fn act(&self, item: &SourceItem, action: &str, value: &str) -> Result<(), IntakeError> {
+        match action {
+            "reply" if !value.trim().is_empty() => self.comment(item, value).await,
+            "reply" => Err(IntakeError::Invalid("reply needs a value".into())),
+            _ => Err(IntakeError::Invalid(format!("no such action: {action}"))),
+        }
+    }
+
     async fn comment(&self, item: &SourceItem, body: &str) -> Result<(), IntakeError> {
         ensure_kind(item, SourceKind::Slack)?;
         let (channel, ts) = reference(item)?;
+        // A reply is addressed to the first message of a thread, which the marked one may not
+        // be. When the conversation cannot be read, Slack places it by the marked one.
+        let read = first_read(self.thread(channel, ts, ts)).await;
+        let marked = read.ok().and_then(|messages| {
+            let marked = messages.into_iter().find(|m| m["ts"] == ts)?;
+            marked["thread_ts"].as_str().map(str::to_string)
+        });
+        let root = marked.as_deref().unwrap_or(ts);
+        // Slack reads these three as the start of a mention or a link.
+        let text = body
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;");
         self.call_post(
             "chat.postMessage",
-            &json!({"channel": channel, "thread_ts": ts, "text": body}),
+            &json!({"channel": channel, "thread_ts": root, "text": text}),
         )
         .await?;
         Ok(())
@@ -547,18 +569,6 @@ fn message_item(channel: &str, ts: &str, title: &str, body: &str, permalink: &st
         detail: None,
         updated_at: time_of(ts).unwrap_or_else(Utc::now),
     }
-}
-
-fn percent_encode(text: &str) -> String {
-    let mut out = String::new();
-    for byte in text.bytes() {
-        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
-            out.push(byte as char);
-        } else {
-            out.push_str(&format!("%{byte:02X}"));
-        }
-    }
-    out
 }
 
 #[cfg(test)]
@@ -911,12 +921,37 @@ mod tests {
     async fn comment_replies_in_thread() {
         let (slack, fake) = source(|_| None);
         slack.comment(&marked_item(), "done").await.unwrap();
-        let request = &fake.requests()[0];
+        let request = fake.requests().pop().unwrap();
         assert!(request.url.ends_with("/chat.postMessage"));
         let body = request.body_json().unwrap();
         assert_eq!(body["channel"], "C1");
         assert_eq!(body["thread_ts"], MARKED);
         assert_eq!(body["text"], "done");
+    }
+
+    #[tokio::test]
+    async fn a_reply_goes_to_the_thread_of_a_marked_reply_and_stays_text() {
+        let parent = "1766405000.000100";
+        let (slack, fake) = source(move |request| {
+            (method(request) == "conversations.replies").then(|| {
+                json!({"ok": true, "messages": [
+                    {"ts": MARKED, "thread_ts": parent, "user": "U2", "text": "x"}]})
+            })
+        });
+        slack
+            .act(&marked_item(), "reply", "a < b & <!channel>")
+            .await
+            .unwrap();
+        let requests = fake.requests();
+        let posted: Vec<_> = requests
+            .iter()
+            .filter(|r| r.url.ends_with("/chat.postMessage"))
+            .collect();
+        assert_eq!(posted.len(), 1);
+        let body = posted[0].body_json().unwrap();
+        assert_eq!(body["thread_ts"], parent);
+        assert_eq!(body["text"], "a &lt; b &amp; &lt;!channel&gt;");
+        assert!(slack.act(&marked_item(), "reply", " ").await.is_err());
     }
 
     #[tokio::test]

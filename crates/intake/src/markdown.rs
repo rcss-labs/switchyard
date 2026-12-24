@@ -139,6 +139,7 @@ pub fn from_html(text: &str) -> String {
         }
         rest = html.next(rest);
     }
+    html.end_links();
     html.out.trim_start_matches('\n').trim_end().to_string()
 }
 
@@ -147,8 +148,8 @@ struct Html {
     out: String,
     /// One per open list: the next number of a numbered one.
     lists: Vec<Option<u64>>,
-    /// One per open `<a>`: its address.
-    links: Vec<Option<String>>,
+    /// One per open `<a>`: where its `[` stands, and its address.
+    links: Vec<Option<(usize, String)>>,
     /// The open emphasis tags.
     emphasis: Vec<Emphasis>,
     /// The line being read is a row of a Markdown table, which must stay one line.
@@ -207,6 +208,22 @@ impl Html {
 
     /// The signs are written when the end is known: around the words, with the white space
     /// outside them. A tag that is never closed leaves none.
+    /// An `<a>` that was never closed: a link to the end of its paragraph, or else no link.
+    fn end_links(&mut self) {
+        while let Some(link) = self.links.pop() {
+            let Some((at, url)) = link else { continue };
+            self.out.truncate(self.out.trim_end().len());
+            let Some(after) = self.out.get(at..).and_then(|s| s.strip_prefix('[')) else {
+                continue;
+            };
+            if after.is_empty() || after.contains("\n\n") {
+                self.out.remove(at);
+            } else {
+                self.out.push_str(&format!("]({})", destination(&url)));
+            }
+        }
+    }
+
     fn close(&mut self, kind: Kind, after: &str) {
         let Some(at) = self.emphasis.iter().rposition(|e| e.kind == kind) else {
             return;
@@ -364,15 +381,17 @@ impl Html {
             "s" | "strike" | "del" if tag.closing => self.close(Kind::Strike, after),
             "s" | "strike" | "del" => self.open(Kind::Strike),
             "a" if tag.closing => {
-                if let Some(Some(url)) = self.links.pop() {
+                if let Some(Some((_, url))) = self.links.pop() {
                     self.out.push_str(&format!("]({})", destination(&url)));
                 }
             }
             "a" => {
                 let url = tag.attribute("href").filter(|u| !u.is_empty());
-                if url.is_some() {
+                let url = url.map(|url| {
+                    let at = self.out.len();
                     self.out.push('[');
-                }
+                    (at, url)
+                });
                 self.links.push(url);
             }
             "img" => {
@@ -686,5 +705,17 @@ mod tests {
             "https://a.test/\\[click\\](https://evil.test/)"
         );
         assert_eq!(escape("https://a.test/`x`"), "https://a.test/\\`x\\`");
+    }
+
+    #[test]
+    fn a_link_that_is_never_closed_leaves_no_bracket_behind() {
+        assert_eq!(
+            from_html(r#"see <a href="https://x.test">the log"#),
+            "see [the log](https://x.test)"
+        );
+        assert_eq!(
+            from_html("<a href=\"https://x.test\">one\n\ntwo"),
+            "one\n\ntwo"
+        );
     }
 }

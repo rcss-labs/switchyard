@@ -4,7 +4,8 @@ use crate::markdown::{
     code_block, code_span, destination, escape, escape_line_starts, link, quote, ZERO_WIDTH,
 };
 use chrono::DateTime;
-use serde_json::Value;
+use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use serde_json::{json, Value};
 
 /// Markdown of an ADF document. Jira Server and v2 answers give plain strings.
 pub fn to_markdown(node: &Value) -> String {
@@ -12,6 +13,265 @@ pub fn to_markdown(node: &Value) -> String {
         Some(text) => escape_line_starts(&escape(text.trim())),
         None => block(node),
     }
+}
+
+/// A node of the document being written.
+struct Node {
+    value: Value,
+    content: Vec<Value>,
+    /// A paragraph made around inline text that stands directly in a list item or quote.
+    loose: Option<Vec<Value>>,
+}
+
+impl Node {
+    fn new(value: Value) -> Self {
+        Self {
+            value,
+            content: Vec::new(),
+            loose: None,
+        }
+    }
+
+    fn kind(&self) -> &str {
+        self.value["type"].as_str().unwrap_or("")
+    }
+
+    fn takes_inline(&self) -> bool {
+        matches!(self.kind(), "paragraph" | "heading" | "codeBlock")
+    }
+
+    fn end_loose(&mut self) {
+        if let Some(inline) = self.loose.take() {
+            self.content
+                .push(json!({"type": "paragraph", "content": inline}));
+        }
+    }
+
+    fn inline(&mut self, node: Value) {
+        if self.takes_inline() {
+            self.content.push(node);
+        } else {
+            self.loose.get_or_insert_default().push(node);
+        }
+    }
+
+    fn block(&mut self, node: Value) {
+        self.end_loose();
+        self.content.push(node);
+    }
+
+    fn finish(mut self) -> Value {
+        self.end_loose();
+        // Jira wants a list item to start with text, and a table cell to hold some.
+        let starts = self.content.first().and_then(|c| c["type"].as_str());
+        let unfit = match self.kind() {
+            "listItem" => !matches!(starts, Some("paragraph" | "codeBlock")),
+            "tableCell" | "tableHeader" => starts.is_none(),
+            _ => false,
+        };
+        if unfit {
+            self.content.insert(0, json!({"type": "paragraph"}));
+        }
+        if self.content.is_empty() && matches!(self.kind(), "paragraph" | "heading") {
+            return self.value;
+        }
+        self.value["content"] = Value::Array(self.content);
+        self.value
+    }
+}
+
+/// A code block is one text, without the line end that closes it.
+fn trim_code(content: &mut Vec<Value>) {
+    let code: String = content.iter().filter_map(|n| n["text"].as_str()).collect();
+    content.clear();
+    let code = code.strip_suffix('\n').unwrap_or(&code);
+    if !code.is_empty() {
+        content.push(json!({"type": "text", "text": code}));
+    }
+}
+
+/// Jira takes a mark of a kind once; of two links the inner one counts.
+fn once_each(marks: &[Value]) -> Vec<Value> {
+    let mut kept: Vec<Value> = Vec::new();
+    for mark in marks.iter().filter(|m| m["type"] != "") {
+        match kept.iter().position(|k| k["type"] == mark["type"]) {
+            Some(known) => kept[known] = mark.clone(),
+            None => kept.push(mark.clone()),
+        }
+    }
+    kept
+}
+
+/// The ADF document of a comment written in Markdown. A new line is a line break, as in a comment
+/// field; HTML stays text. Jira allows no heading, quote or rule inside a list item or a quote.
+pub fn from_markdown(text: &str) -> Value {
+    let mut open = vec![Node::new(json!({"type": "doc", "version": 1}))];
+    let mut marks: Vec<Value> = Vec::new();
+    // How many texts were written, and how many when each open link began.
+    let mut written = 0;
+    let mut links: Vec<u32> = Vec::new();
+    let mut header = false;
+    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES;
+    for event in Parser::new_ext(text, options) {
+        let inside = open
+            .iter()
+            .any(|n| matches!(n.kind(), "listItem" | "blockquote"));
+        let Some(node) = open.last_mut() else {
+            break;
+        };
+        let words = |text: &str, marks: &[Value]| {
+            let mut value = json!({"type": "text", "text": text});
+            let marks = once_each(marks);
+            if !marks.is_empty() {
+                value["marks"] = Value::Array(marks);
+            }
+            value
+        };
+        match event {
+            Event::Start(tag) => {
+                let value = match tag {
+                    Tag::Paragraph => json!({"type": "paragraph"}),
+                    Tag::Heading { level, .. } if !inside => {
+                        json!({"type": "heading", "attrs": {"level": level as u8}})
+                    }
+                    Tag::Heading { .. } => json!({"type": "paragraph"}),
+                    // A quote inside a list item or quote gives up its frame.
+                    Tag::BlockQuote(_) if inside => json!({"type": ""}),
+                    Tag::BlockQuote(_) => json!({"type": "blockquote"}),
+                    Tag::CodeBlock(kind) => match kind {
+                        CodeBlockKind::Fenced(language) if !language.is_empty() => {
+                            json!({"type": "codeBlock", "attrs": {"language": &*language}})
+                        }
+                        _ => json!({"type": "codeBlock"}),
+                    },
+                    Tag::List(Some(first)) => {
+                        json!({"type": "orderedList", "attrs": {"order": first}})
+                    }
+                    Tag::List(None) => json!({"type": "bulletList"}),
+                    Tag::Item => json!({"type": "listItem"}),
+                    Tag::Emphasis => {
+                        marks.push(json!({"type": "em"}));
+                        continue;
+                    }
+                    Tag::Strong => {
+                        marks.push(json!({"type": "strong"}));
+                        continue;
+                    }
+                    Tag::Strikethrough => {
+                        marks.push(json!({"type": "strike"}));
+                        continue;
+                    }
+                    Tag::Link { dest_url, .. } | Tag::Image { dest_url, .. } => {
+                        // A mark without a type stands for a link to nowhere and is left out.
+                        marks.push(match &*dest_url {
+                            "" => json!({"type": ""}),
+                            url => json!({"type": "link", "attrs": {"href": url}}),
+                        });
+                        links.push(written);
+                        continue;
+                    }
+                    // A table cannot stand in a list item or quote: its rows become lines.
+                    Tag::Table(_) if inside => json!({"type": ""}),
+                    Tag::Table(_) => json!({"type": "table"}),
+                    Tag::TableHead | Tag::TableRow => {
+                        header = matches!(tag, Tag::TableHead);
+                        match inside {
+                            true => json!({"type": "paragraph"}),
+                            false => json!({"type": "tableRow"}),
+                        }
+                    }
+                    Tag::TableCell if inside => {
+                        if !node.content.is_empty() {
+                            node.inline(words(" | ", &[]));
+                        }
+                        continue;
+                    }
+                    Tag::TableCell if header => json!({"type": "tableHeader"}),
+                    Tag::TableCell => json!({"type": "tableCell"}),
+                    _ => continue,
+                };
+                node.end_loose();
+                open.push(Node::new(value));
+            }
+            Event::End(end) => match end {
+                TagEnd::Emphasis | TagEnd::Strong | TagEnd::Strikethrough => {
+                    marks.pop();
+                }
+                TagEnd::Link | TagEnd::Image => {
+                    // Without words of its own a link shows its address.
+                    if links.pop() == Some(written) {
+                        let url = marks.last().and_then(|m| m["attrs"]["href"].as_str());
+                        if let Some(url) = url.map(str::to_string) {
+                            node.inline(words(&url, &marks));
+                            written += 1;
+                        }
+                    }
+                    marks.pop();
+                }
+                TagEnd::TableCell if inside => {}
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::BlockQuote(_)
+                | TagEnd::CodeBlock
+                | TagEnd::List(_)
+                | TagEnd::Item
+                | TagEnd::Table
+                | TagEnd::TableHead
+                | TagEnd::TableRow
+                | TagEnd::TableCell => {
+                    let Some(mut done) = open.pop() else {
+                        continue;
+                    };
+                    let Some(parent) = open.last_mut() else {
+                        break;
+                    };
+                    if done.kind() == "codeBlock" {
+                        trim_code(&mut done.content);
+                    }
+                    if done.kind().is_empty() {
+                        done.end_loose();
+                        for child in done.content {
+                            parent.block(child);
+                        }
+                    } else if done.kind() != "blockquote"
+                        || !done.content.is_empty()
+                        || done.loose.is_some()
+                    {
+                        parent.block(done.finish());
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(text) | Event::Html(text) | Event::InlineHtml(text) => {
+                // A code block comes line by line; only its last line end is left out.
+                let text = if node.kind() == "codeBlock" {
+                    &*text
+                } else {
+                    text.trim_end_matches('\n')
+                };
+                if !text.is_empty() {
+                    node.inline(words(text, &marks));
+                    written += 1;
+                }
+            }
+            Event::Code(code) => {
+                // Code takes no other mark but a link.
+                let mut kept: Vec<Value> = once_each(&marks)
+                    .iter()
+                    .filter(|m| m["type"] == "link")
+                    .cloned()
+                    .collect();
+                kept.push(json!({"type": "code"}));
+                node.inline(words(&code, &kept));
+                written += 1;
+            }
+            Event::SoftBreak | Event::HardBreak => node.inline(json!({"type": "hardBreak"})),
+            Event::Rule if !inside => node.block(json!({"type": "rule"})),
+            _ => {}
+        }
+    }
+    let doc = open.swap_remove(0);
+    doc.finish()
 }
 
 fn kind(node: &Value) -> &str {
@@ -404,7 +664,6 @@ fn inline(nodes: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     fn doc(content: Value) -> String {
         to_markdown(&json!({"type": "doc", "version": 1, "content": content}))
@@ -622,5 +881,109 @@ mod tests {
             item(&[paragraph(&[text("three")])]),
         ]}]));
         assert_eq!(md, "- one\n\n  two\n- three");
+    }
+
+    fn written(markdown: &str) -> Value {
+        let mut doc = from_markdown(markdown);
+        assert_eq!((&doc["type"], &doc["version"]), (&json!("doc"), &json!(1)));
+        doc["content"].take()
+    }
+
+    #[test]
+    fn a_comment_keeps_paragraphs_lists_code_links_and_marks() {
+        let link = |href: &str| json!({"type": "link", "attrs": {"href": href}});
+        assert_eq!(
+            written(
+                "one **bold** _it_ ~~gone~~ `a*b`\ntwo [here](https://x.test/a)\n\n\
+                 - first\n- second\n  1. deep\n\n```rust\nlet a = 1;\n```"
+            ),
+            json!([
+                paragraph(&[
+                    text("one "),
+                    marked("bold", &["strong"]),
+                    text(" "),
+                    marked("it", &["em"]),
+                    text(" "),
+                    marked("gone", &["strike"]),
+                    text(" "),
+                    marked("a*b", &["code"]),
+                    json!({"type": "hardBreak"}),
+                    text("two "),
+                    json!({"type": "text", "text": "here", "marks": [link("https://x.test/a")]}),
+                ]),
+                {"type": "bulletList", "content": [
+                    item(&[paragraph(&[text("first")])]),
+                    item(&[paragraph(&[text("second")]), json!({"type": "orderedList",
+                        "attrs": {"order": 1},
+                        "content": [item(&[paragraph(&[text("deep")])])]})]),
+                ]},
+                {"type": "codeBlock", "attrs": {"language": "rust"},
+                 "content": [text("let a = 1;")]},
+            ])
+        );
+    }
+
+    #[test]
+    fn what_jira_cannot_nest_is_flattened_and_html_stays_text() {
+        assert_eq!(
+            written("> # Head\n> > inner\n\n- ## in a list\n\n<b>x</b>"),
+            json!([
+                {"type": "blockquote", "content": [
+                    paragraph(&[text("Head")]), paragraph(&[text("inner")])]},
+                {"type": "bulletList", "content": [item(&[paragraph(&[text("in a list")])])]},
+                paragraph(&[text("<b>"), text("x"), text("</b>")]),
+            ])
+        );
+    }
+
+    #[test]
+    fn nothing_is_written_that_jira_refuses() {
+        let empty = json!({"type": "paragraph"});
+        assert_eq!(
+            written("-\n- - deep\n\n>\n\ntext"),
+            json!([
+                {"type": "bulletList", "content": [
+                    item(std::slice::from_ref(&empty)),
+                    item(&[empty, json!({"type": "bulletList",
+                        "content": [item(&[paragraph(&[text("deep")])])]})]),
+                ]},
+                paragraph(&[text("text")]),
+            ])
+        );
+        let link = |href: &str| json!({"type": "link", "attrs": {"href": href}});
+        assert_eq!(
+            written("**a __b__** [![c](https://x.test/i)](https://x.test/l) ![](https://x.test/p)"),
+            json!([paragraph(&[
+                marked("a ", &["strong"]),
+                marked("b", &["strong"]),
+                text(" "),
+                json!({"type": "text", "text": "c", "marks": [link("https://x.test/i")]}),
+                text(" "),
+                json!({"type": "text", "text": "https://x.test/p",
+                       "marks": [link("https://x.test/p")]}),
+            ])])
+        );
+    }
+
+    #[test]
+    fn a_table_is_a_table_and_in_a_list_its_rows_are_lines() {
+        let cell =
+            |kind: &str, words: &str| json!({"type": kind, "content": [paragraph(&[text(words)])]});
+        assert_eq!(
+            written("| a | b |\n|---|---|\n| 1 |   |"),
+            json!([{"type": "table", "content": [
+                {"type": "tableRow", "content": [cell("tableHeader", "a"), cell("tableHeader", "b")]},
+                {"type": "tableRow", "content": [
+                    cell("tableCell", "1"),
+                    {"type": "tableCell", "content": [{"type": "paragraph"}]}]},
+            ]}])
+        );
+        assert_eq!(
+            written("- | a | b |\n  |---|---|\n  | 1 | 2 |"),
+            json!([{"type": "bulletList", "content": [item(&[
+                paragraph(&[text("a"), text(" | "), text("b")]),
+                paragraph(&[text("1"), text(" | "), text("2")]),
+            ])]}])
+        );
     }
 }

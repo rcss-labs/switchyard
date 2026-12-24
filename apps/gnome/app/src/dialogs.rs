@@ -3,15 +3,18 @@
 use crate::ctx::on_main;
 use crate::ctx::{Ctx, UiCommand};
 use crate::suggest_ui::SuggestUi;
+use crate::template_use::TemplatePart;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::forms::*;
 use app_core::markdown::graduate_destination;
 use app_core::state::AppState;
 use app_core::suggest::SuggestionField;
+use app_core::templates::{needs_folder, workspace};
 use app_core::viewmodel::item_name;
 use app_core::viewmodel::*;
 use serde_json::{json, Value};
+use std::cell::RefCell;
 use std::rc::Rc;
 use switchyard_proto::*;
 
@@ -105,13 +108,57 @@ fn repo_picker(state: &AppState, entry: &adw::EntryRow) -> Option<adw::ComboRow>
     Some(combo)
 }
 
-pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
+const BLANK_AGENT: &str = "A blank agent starts at a terminal with no ticket behind it.";
+
+/// The words of a `combo_row` with these names, when the list has to change.
+fn set_hosts(row: &adw::ComboRow, hosts: &RefCell<Vec<String>>, state: &AppState, host: &str) {
+    let mut names = host_names(state);
+    let missing = !names.iter().any(|n| n == host);
+    if missing {
+        names.push(host.to_string());
+    }
+    let shown: Vec<String> = names
+        .iter()
+        .map(|n| match missing && n == host {
+            true => format!("{n} (not found)"),
+            false => n.clone(),
+        })
+        .collect();
+    let at = names.iter().position(|n| n == host).unwrap_or(0);
+    let changed = *hosts.borrow() != names;
+    if changed {
+        *hosts.borrow_mut() = names;
+        row.set_model(Some(&string_list(&refs(&shown))));
+    }
+    row.set_selected(at as u32);
+}
+
+/// The branch field follows what the template makes until the owner writes their own.
+fn follow_branch(entry: &adw::EntryRow, auto: &RefCell<String>, next: Option<String>) {
+    let next = next.unwrap_or_default();
+    if entry.text() == auto.borrow().as_str() {
+        entry.set_text(&next);
+    }
+    *auto.borrow_mut() = next;
+}
+
+pub fn new_agent(
+    ctx: &Rc<Ctx>,
+    parent: &impl IsA<gtk::Widget>,
+    task: &str,
+    template: Option<&str>,
+) -> adw::Dialog {
     let state = ctx.controller.snapshot();
     let settings = state.settings.clone().unwrap_or_default();
     let defaults = NewAgentForm::new(&settings);
     let hosts = host_names(&state);
 
     let content = pref_page_box();
+    let templates = TemplatePart::new(ctx, None);
+    if let Some(part) = &templates {
+        content.append(&part.cards);
+        content.append(&part.filled);
+    }
     let prompt_group = group(
         "What should it do?",
         "Optional. Empty means the agent starts at a blank terminal.",
@@ -120,11 +167,9 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
     prompt.buffer().set_text(task);
     prompt_group.add(&prompt_frame);
     content.append(&prompt_group);
-    let basics = group(
-        "",
-        "A blank agent starts at a terminal with no ticket behind it.",
-    );
+    let basics = group("", BLANK_AGENT);
     let name = entry_row("Name (default: Untitled agent)", "");
+    name.set_widget_name("sy-new-name");
     basics.add(&name);
     let workspace = combo_row(
         "Workspace",
@@ -141,11 +186,13 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
         "Repository path",
         state.repos.first().map(|r| r.path.as_str()).unwrap_or(""),
     );
+    repo.set_widget_name("sy-new-repo");
     add_folder_button(&repo, parent);
     let picker = repo_picker(&state, &repo);
     let suggest = SuggestUi::new(ctx, SuggestionField::for_typing(), &repo);
     let branch = entry_row("Branch (default: scratch/date-number)", "");
     let folder = entry_row("Folder", "");
+    folder.set_widget_name("sy-new-folder");
     add_folder_button(&folder, parent);
     let warning = label("The agent edits this folder directly. There is no worktree to discard.");
     warning.set_wrap(true);
@@ -175,6 +222,8 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
             .unwrap_or(0) as u32,
     );
     let host = combo_row("Host", &refs(&hosts), 0);
+    host.set_widget_name("sy-new-host");
+    let hosts = Rc::new(RefCell::new(hosts));
     setup.add(&agent);
     setup.add(&host);
     let remote_control = remote_control_row(&state, &agent);
@@ -195,8 +244,9 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
     host.connect_selected_notify({
         let (suggest, prompt, hosts) = (suggest.clone(), prompt.clone(), hosts.clone());
         move |h| {
-            if let Some(name) = hosts.get(h.selected() as usize) {
-                suggest.host_changed(name, Some(text_of(&prompt)));
+            let name = hosts.borrow().get(h.selected() as usize).cloned();
+            if let Some(name) = name {
+                suggest.host_changed(&name, Some(text_of(&prompt)));
             }
         }
     });
@@ -226,7 +276,165 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
     update_visibility();
     workspace.connect_selected_notify(move |_| update_visibility());
 
-    let dialog = form_dialog("New agent", "Start agent", &content, 520, 700);
+    // What the chosen template sends besides what the fields show.
+    let base_branch = Rc::new(RefCell::new(String::new()));
+    let auto_branch = Rc::new(RefCell::new(String::new()));
+    let save_as = gtk::Button::with_label("Save as template\u{2026}");
+    save_as.set_widget_name("sy-save-as");
+    save_as.set_halign(gtk::Align::Start);
+    if crate::tickets::offered(&state) {
+        content.append(&save_as);
+    }
+
+    let width = if templates.is_some() { 640 } else { 520 };
+    let dialog = form_dialog("New agent", "Start agent", &content, width, 700);
+    dialog.primary.set_widget_name("sy-start");
+    // One agent for one press: nothing makes the button pressable while it is on its way.
+    let starting = Rc::new(std::cell::Cell::new(false));
+    if let Some(part) = &templates {
+        part.connect_picked({
+            let (name, workspace, repo, folder, agent, host, hosts) = (
+                name.clone(),
+                workspace.clone(),
+                repo.clone(),
+                folder.clone(),
+                agent.clone(),
+                host.clone(),
+                hosts.clone(),
+            );
+            let (remote, base_branch, prompt_group, suggest, state, settings) = (
+                remote_control.clone(),
+                base_branch.clone(),
+                prompt_group.clone(),
+                suggest.clone(),
+                state.clone(),
+                settings.clone(),
+            );
+            let basics = basics.clone();
+            move |template| {
+                // It is about an agent with nothing behind it.
+                basics.set_description(template.map_or(Some(BLANK_AGENT), |_| Some("")));
+                prompt_group.set_visible(template.is_none());
+                base_branch.borrow_mut().clear();
+                let Some(t) = template else {
+                    return;
+                };
+                *base_branch.borrow_mut() = t.base_branch.clone().unwrap_or_default();
+                name.set_text(&t.name);
+                // Only a template that says where to work is a choice of the owner's.
+                let named = t.repo_path.as_deref().is_some_and(|p| !p.is_empty());
+                if named || t.workspace != WorkspaceKind::Worktree {
+                    suggest.owner_chose_workspace();
+                }
+                workspace.set_selected(match t.workspace {
+                    WorkspaceKind::Worktree => 0,
+                    WorkspaceKind::Folder => 1,
+                    WorkspaceKind::Scratch => 2,
+                });
+                let path = t.repo_path.as_deref().unwrap_or("");
+                match t.workspace {
+                    WorkspaceKind::Worktree if !path.is_empty() => repo.set_text(path),
+                    WorkspaceKind::Folder => folder.set_text(path),
+                    _ => {}
+                }
+                let wanted = t.agent.unwrap_or(settings.default_agent);
+                let at = AGENT_CHOICES.iter().position(|a| *a == wanted);
+                agent.set_selected(at.unwrap_or(0) as u32);
+                set_hosts(
+                    &host,
+                    &hosts,
+                    &state,
+                    t.host.as_deref().unwrap_or(LOCAL_HOST),
+                );
+                if let Some(row) = remote.as_ref().filter(|r| r.is_sensitive()) {
+                    row.set_active(t.remote_control.unwrap_or(settings.remote_control));
+                }
+            }
+        });
+        part.connect_changed({
+            let starting = starting.clone();
+            let (weak, primary, branch, auto) = (
+                Rc::downgrade(part),
+                dialog.primary.clone(),
+                branch.clone(),
+                auto_branch.clone(),
+            );
+            move || {
+                let Some(part) = weak.upgrade() else {
+                    return;
+                };
+                follow_branch(&branch, &auto, part.fill().and_then(|f| f.branch()));
+                primary.set_sensitive(part.is_complete() && !starting.get());
+            }
+        });
+    }
+    save_as.connect_clicked({
+        let (ctx, parent) = (ctx.clone(), dialog.dialog.clone());
+        let (templates, name, workspace, repo, branch, folder, agent, host, hosts) = (
+            templates.clone(),
+            name.clone(),
+            workspace.clone(),
+            repo.clone(),
+            branch.clone(),
+            folder.clone(),
+            agent.clone(),
+            host.clone(),
+            hosts.clone(),
+        );
+        let (prompt, remote, base_branch, auto) = (
+            prompt.clone(),
+            remote_control.clone(),
+            base_branch.clone(),
+            auto_branch.clone(),
+        );
+        move |_| {
+            let used = templates
+                .as_ref()
+                .and_then(|p| p.fill())
+                .map(|f| f.template);
+            let kind = match workspace.selected() {
+                1 => WorkspaceKind::Folder,
+                2 => WorkspaceKind::Scratch,
+                _ => WorkspaceKind::Worktree,
+            };
+            let path = match kind {
+                WorkspaceKind::Worktree => repo.text().to_string(),
+                WorkspaceKind::Folder => folder.text().to_string(),
+                WorkspaceKind::Scratch => String::new(),
+            };
+            let typed =
+                Some(branch.text().to_string()).filter(|b| !b.is_empty() && *b != *auto.borrow());
+            let template = Template {
+                id: String::new(),
+                name: match &used {
+                    Some(_) => String::new(),
+                    None => name.text().to_string(),
+                },
+                color: used.as_ref().map_or("grey".into(), |t| t.color.clone()),
+                agent: Some(AGENT_CHOICES[agent.selected() as usize % 2]),
+                host: hosts
+                    .borrow()
+                    .get(host.selected() as usize)
+                    .cloned()
+                    .filter(|h| h != LOCAL_HOST),
+                workspace: kind,
+                repo_path: Some(path).filter(|p| !p.is_empty()),
+                base_branch: Some(base_branch.borrow().clone()).filter(|b| !b.is_empty()),
+                branch_pattern: used
+                    .as_ref()
+                    .and_then(|t| t.branch_pattern.clone())
+                    .or(typed),
+                first_prompt: used
+                    .as_ref()
+                    .map_or_else(|| text_of(&prompt), |t| t.first_prompt.clone()),
+                remote_control: remote.as_ref().map(|row| row.is_active()),
+            };
+            crate::tickets::save_dialog(&ctx, &parent, template);
+        }
+    });
+    if let (Some(part), Some(id)) = (&templates, template) {
+        part.choose(id);
+    }
     let ctx = ctx.clone();
     let dlg = dialog.dialog.clone();
     let primary = dialog.primary.clone();
@@ -237,7 +445,13 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
     });
     primary.connect_clicked({
         let hosts = hosts.clone();
+        let (templates, base_branch) = (templates.clone(), base_branch.clone());
+        let starting = starting.clone();
         move |button| {
+            if starting.get() {
+                return;
+            }
+            let fill = templates.as_ref().and_then(|p| p.fill());
             let form = NewAgentForm {
                 name: name.text().to_string(),
                 workspace: match workspace.selected() {
@@ -247,14 +461,15 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
                 },
                 repo_path: repo.text().to_string(),
                 branch: branch.text().to_string(),
-                base_branch: String::new(),
+                base_branch: base_branch.borrow().clone(),
                 folder_path: folder.text().to_string(),
                 agent: AGENT_CHOICES[agent.selected() as usize % 2],
                 host: hosts
+                    .borrow()
                     .get(host.selected() as usize)
                     .cloned()
                     .unwrap_or_else(|| LOCAL_HOST.into()),
-                first_prompt: text_of(&prompt),
+                first_prompt: fill.map_or_else(|| text_of(&prompt), |f| f.message()),
                 remote_control: remote_control.as_ref().map(|row| row.is_active()),
             };
             let request = match form.to_request() {
@@ -266,14 +481,17 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
                 }
             };
             error.set_visible(false);
+            starting.set(true);
             button.set_sensitive(false);
             let (dlg, error, button, ctx2) =
                 (dlg.clone(), error.clone(), button.clone(), ctx.clone());
+            let (starting, templates) = (starting.clone(), templates.clone());
             ctx.call::<Session>(
                 method::SESSIONS_CREATE,
                 serde_json::to_value(&request).unwrap_or(Value::Null),
                 move |result| {
-                    button.set_sensitive(true);
+                    starting.set(false);
+                    button.set_sensitive(templates.as_ref().is_none_or(|p| p.is_complete()));
                     match result {
                         Ok(session) => {
                             dlg.close();
@@ -289,22 +507,32 @@ pub fn new_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, task: &str) {
         }
     });
     dialog.dialog.present(Some(parent));
+    dialog.dialog
 }
 
-pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &str) {
+pub fn send_to_agent(
+    ctx: &Rc<Ctx>,
+    parent: &impl IsA<gtk::Widget>,
+    item_id: &str,
+) -> Option<adw::Dialog> {
     let state = ctx.controller.snapshot();
     let Some(item) = state.inbox.iter().find(|i| i.id == item_id).cloned() else {
         ctx.toast("That inbox item is gone.");
-        return;
+        return None;
     };
     let settings = state.settings.clone().unwrap_or_default();
     let form0 = SendToAgentForm::new(&item, &settings, &state.repos);
     let hosts = host_names(&state);
 
     let content = pref_page_box();
+    let templates = TemplatePart::new(ctx, crate::tickets::shown_item(&state, item_id));
+    if let Some(part) = &templates {
+        content.append(&part.cards);
+    }
     let target = group("", &format!("{}: {}", item_name(&item), item.title));
     let name = entry_row("Agent name", &form0.name);
     let repo = entry_row("Repository path", &form0.repo_path);
+    repo.set_widget_name("sy-send-repo");
     add_folder_button(&repo, parent);
     let picker = repo_picker(&state, &repo);
     let suggest = SuggestUi::new(ctx, SuggestionField::for_item(&item.id), &repo);
@@ -315,6 +543,11 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
         target.add(p);
     }
     target.add(&branch);
+    let folder = entry_row("Folder", "");
+    folder.set_widget_name("sy-new-folder");
+    add_folder_button(&folder, parent);
+    folder.set_visible(false);
+    target.add(&folder);
     content.append(&target);
     content.append(&suggest.hint);
 
@@ -328,6 +561,7 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
             .unwrap_or(0) as u32,
     );
     let host = combo_row("Host", &refs(&hosts), 0);
+    let hosts = Rc::new(RefCell::new(hosts));
     setup.add(&agent);
     setup.add(&host);
     let remote_control = remote_control_row(&state, &agent);
@@ -339,8 +573,9 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     host.connect_selected_notify({
         let (suggest, hosts) = (suggest.clone(), hosts.clone());
         move |h| {
-            if let Some(name) = hosts.get(h.selected() as usize) {
-                suggest.host_changed(name, None);
+            let name = hosts.borrow().get(h.selected() as usize).cloned();
+            if let Some(name) = name {
+                suggest.host_changed(&name, None);
             }
         }
     });
@@ -366,6 +601,13 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     frame.set_child(Some(&scroller));
     preview_group.add(&frame);
     content.append(&preview_group);
+    let brief_note = dim_label("The ticket goes to the agent too, as its brief.");
+    brief_note.add_css_class("caption");
+    brief_note.set_visible(false);
+    if let Some(part) = &templates {
+        content.append(&part.filled);
+        content.append(&brief_note);
+    }
 
     let dialog = form_dialog("Send to agent", "Send to agent", &content, 540, 720);
     let (dlg, error) = (dialog.dialog.clone(), dialog.error.clone());
@@ -377,21 +619,129 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
     });
     // An inbox item is asked about at once; the field stays usable meanwhile.
     suggest.begin();
+    dialog.primary.set_widget_name("sy-start");
+    let base_branch = Rc::new(RefCell::new(None::<String>));
+    let auto_branch = Rc::new(RefCell::new(String::new()));
+    // One agent for one press: nothing makes the button pressable while it is on its way.
+    let starting = Rc::new(std::cell::Cell::new(false));
+    if let Some(part) = &templates {
+        part.connect_picked({
+            let (repo, picker, branch, folder, agent, host, hosts) = (
+                repo.clone(),
+                picker.clone(),
+                branch.clone(),
+                folder.clone(),
+                agent.clone(),
+                host.clone(),
+                hosts.clone(),
+            );
+            let (remote, base_branch, preview_group, brief_note, suggest) = (
+                remote_control.clone(),
+                base_branch.clone(),
+                preview_group.clone(),
+                brief_note.clone(),
+                suggest.clone(),
+            );
+            let (state, settings, form0) = (state.clone(), settings.clone(), form0.clone());
+            move |template| {
+                preview_group.set_visible(template.is_none());
+                brief_note.set_visible(template.is_some());
+                *base_branch.borrow_mut() = template.and_then(|t| t.base_branch.clone());
+                let kind = template.map_or(WorkspaceKind::Worktree, |t| t.workspace);
+                repo.set_visible(kind == WorkspaceKind::Worktree);
+                if let Some(p) = &picker {
+                    p.set_visible(kind == WorkspaceKind::Worktree);
+                }
+                branch.set_visible(kind == WorkspaceKind::Worktree);
+                folder.set_visible(needs_folder(template));
+                let Some(t) = template else {
+                    return;
+                };
+                // Only a template that says where to work is a choice of the owner's.
+                let named = t.repo_path.as_deref().is_some_and(|p| !p.is_empty());
+                if named || t.workspace != WorkspaceKind::Worktree {
+                    suggest.owner_chose_workspace();
+                }
+                if let Some(path) = t.repo_path.as_deref().filter(|p| !p.is_empty()) {
+                    if kind == WorkspaceKind::Worktree {
+                        repo.set_text(path);
+                    }
+                }
+                let wanted = t.agent.unwrap_or(form0.agent);
+                let at = AGENT_CHOICES.iter().position(|a| *a == wanted);
+                agent.set_selected(at.unwrap_or(0) as u32);
+                set_hosts(
+                    &host,
+                    &hosts,
+                    &state,
+                    t.host.as_deref().unwrap_or(LOCAL_HOST),
+                );
+                if let Some(row) = remote.as_ref().filter(|r| r.is_sensitive()) {
+                    row.set_active(t.remote_control.unwrap_or(settings.remote_control));
+                }
+            }
+        });
+        part.connect_changed({
+            let starting = starting.clone();
+            let (weak, primary, branch, auto) = (
+                Rc::downgrade(part),
+                dialog.primary.clone(),
+                branch.clone(),
+                auto_branch.clone(),
+            );
+            move || {
+                let Some(part) = weak.upgrade() else {
+                    return;
+                };
+                follow_branch(&branch, &auto, part.fill().and_then(|f| f.branch()));
+                primary.set_sensitive(part.is_complete() && !starting.get());
+            }
+        });
+    }
     dialog.primary.connect_clicked(move |button| {
+        if starting.get() {
+            return;
+        }
+        let fill = templates.as_ref().and_then(|p| p.fill());
+        let template = fill.as_ref().map(|f| &f.template);
+        let worktree = template.is_none_or(|t| t.workspace == WorkspaceKind::Worktree);
         let form = SendToAgentForm {
             source_item_id: source_item_id.clone(),
             name: name.text().to_string(),
-            repo_path: repo.text().to_string(),
+            // The form asks for a repository; a template for a folder needs none.
+            repo_path: match worktree {
+                true => repo.text().to_string(),
+                false => "-".to_string(),
+            },
             branch: branch.text().to_string(),
             agent: AGENT_CHOICES[agent.selected() as usize % 2],
             host: hosts
+                .borrow()
                 .get(host.selected() as usize)
                 .cloned()
                 .unwrap_or_else(|| LOCAL_HOST.into()),
             remote_control: remote_control.as_ref().map(|row| row.is_active()),
         };
+        if needs_folder(template) && folder.text().trim().is_empty() {
+            error.set_text("Choose the folder the agent should work in.");
+            error.set_visible(true);
+            return;
+        }
+        let branch_name = form.branch.clone();
         let request = match form.to_request() {
-            Ok(r) => r,
+            Ok(mut r) => {
+                if let Some(fill) = &fill {
+                    r.first_prompt = Some(fill.message()).filter(|m| !m.trim().is_empty());
+                    r.workspace = workspace(
+                        Some(&fill.template),
+                        &form.repo_path,
+                        &branch_name,
+                        base_branch.borrow().as_deref().unwrap_or(""),
+                        &folder.text(),
+                    );
+                }
+                r
+            }
             Err(message) => {
                 error.set_text(&message);
                 error.set_visible(true);
@@ -399,13 +749,16 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
             }
         };
         error.set_visible(false);
+        starting.set(true);
         button.set_sensitive(false);
         let (dlg, error, button, ctx2) = (dlg.clone(), error.clone(), button.clone(), ctx.clone());
+        let (starting, templates) = (starting.clone(), templates.clone());
         ctx.call::<Session>(
             method::SESSIONS_CREATE,
             serde_json::to_value(&request).unwrap_or(Value::Null),
             move |result| {
-                button.set_sensitive(true);
+                starting.set(false);
+                button.set_sensitive(templates.as_ref().is_none_or(|p| p.is_complete()));
                 match result {
                     Ok(session) => {
                         dlg.close();
@@ -420,6 +773,7 @@ pub fn send_to_agent(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, item_id: &st
         );
     });
     dialog.dialog.present(Some(parent));
+    Some(dialog.dialog)
 }
 
 fn alert(heading: &str, body: &str, confirm: &str, destructive: bool) -> adw::AlertDialog {

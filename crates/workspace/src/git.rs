@@ -15,6 +15,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+pub mod ignored;
+
 const EXCLUDE_LINE: &str = ".switchyard/";
 const QUICK: Duration = Duration::from_secs(60);
 /// For what copies files or talks to another computer.
@@ -223,11 +225,32 @@ impl Git {
         Ok(out.over_cap || !out.stdout.is_empty())
     }
 
-    /// Removes a linked worktree and keeps its branch. One with uncommitted changes is only
+    /// Removes a linked worktree and keeps its branch. One with uncommitted changes, with
+    /// ignored files that are not build output, or with commits that only it holds is only
     /// removed with `force`.
     pub fn remove_worktree(&self, repo: &Path, path: &Path, force: bool) -> Result<()> {
         if !force && path.exists() && self.is_dirty(path)? {
             return Err(WorkspaceError::Dirty(path.to_path_buf()));
+        }
+        if !force && path.exists() {
+            let changed = self.hidden_changes(path)?;
+            if changed.files > 0 {
+                return Err(WorkspaceError::Keeps(changed.said("changed")));
+            }
+            let ignored = self.ignored_work(path, &[])?;
+            if ignored.files > 0 {
+                return Err(WorkspaceError::Keeps(ignored.said("git ignores")));
+            }
+            let stray = self.stray_commits(path)?;
+            if stray.files > 0 {
+                let what = match stray.files {
+                    1 => "1 commit made here is".to_string(),
+                    n => format!("{n} commits made here are"),
+                };
+                let names = stray.names.join(", ");
+                let why = format!("{what} on no branch: {names}");
+                return Err(WorkspaceError::Keeps(why));
+            }
         }
         let shown = path.to_string_lossy();
         let mut args = vec!["worktree", "remove"];
@@ -573,6 +596,263 @@ mod tests {
             scratch_branch_name(NaiveDate::from_ymd_opt(2026, 12, 21).unwrap(), 3),
             "scratch/2026-12-21-3"
         );
+    }
+
+    /// A worktree of a repository whose `.gitignore` holds `rules`.
+    fn worktree_with(tmp: &TempDir, rules: &str) -> (PathBuf, PathBuf) {
+        let repo = repo(tmp.path());
+        fs::write(repo.join(".gitignore"), rules).unwrap();
+        run(&repo, &["add", "."]);
+        run(&repo, &["commit", "-q", "-m", "ignore"]);
+        let wt = git()
+            .create_worktree(&repo, &tmp.path().join("wt"), "feat/x", "main")
+            .unwrap();
+        (repo, wt)
+    }
+
+    fn put(dir: &Path, file: &str, text: &str) {
+        let path = dir.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// What removing without force says; the worktree must still be there.
+    fn kept(repo: &Path, wt: &Path) -> String {
+        let why = git().remove_worktree(repo, wt, false).unwrap_err();
+        assert!(wt.join("a.txt").exists(), "nothing was removed: {why}");
+        why.to_string()
+    }
+
+    #[test]
+    fn a_worktree_with_ignored_files_of_the_owner_is_not_removed() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, ".env\n*.sqlite\ntarget/\ndata/\n");
+        put(&wt, ".env", "SECRET=1");
+        put(&wt, "local.sqlite", "rows");
+        put(&wt, "target/debug/x", "built");
+        assert_eq!(kept(&repo, &wt), "2 files git ignores: .env, local.sqlite");
+        fs::remove_file(wt.join(".env")).unwrap();
+        fs::remove_file(wt.join("local.sqlite")).unwrap();
+        // A folder is named as one, its files are counted.
+        put(&wt, "data/a", "1");
+        put(&wt, "data/b", "2");
+        assert_eq!(kept(&repo, &wt), "2 files git ignores: data/");
+        fs::remove_dir_all(wt.join("data")).unwrap();
+        git().remove_worktree(&repo, &wt, false).unwrap();
+        assert!(!wt.exists());
+    }
+
+    #[test]
+    fn build_output_alone_does_not_keep_a_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, "node_modules/\n*.pyc\n/out\n");
+        put(&wt, "web/node_modules/p/index.js", "x");
+        put(&wt, "pkg/__pycache__/m.pyc", "x");
+        put(&wt, "out/app", "x");
+        put(&wt, ".switchyard/brief.md", "x");
+        // A cache that ignores itself, as venv and pytest make it.
+        put(&wt, ".venv/.gitignore", "*\n");
+        put(&wt, ".venv/bin/python", "x");
+        git().remove_worktree(&repo, &wt, false).unwrap();
+        assert!(!wt.exists());
+    }
+
+    #[test]
+    fn a_file_in_a_folder_that_only_has_a_build_name_is_not_build_output() {
+        let tmp = TempDir::new().unwrap();
+        // The folder `build` is not ignored, its file is.
+        let (repo, wt) = worktree_with(&tmp, "*.env\n");
+        put(&wt, "build/secret.env", "x");
+        assert_eq!(kept(&repo, &wt), "1 file git ignores: build/");
+    }
+
+    #[test]
+    fn a_build_name_inside_an_ignored_folder_does_not_make_build_output() {
+        for rules in ["private/\n", "private/*\n", "*\n!.gitignore\n!a.txt\n"] {
+            let tmp = TempDir::new().unwrap();
+            let (repo, wt) = worktree_with(&tmp, rules);
+            put(&wt, "private/out/report.txt", "mine");
+            put(&wt, "private/build/keys.pem", "mine");
+            assert!(kept(&repo, &wt).contains("2 files git ignores"), "{rules}");
+        }
+        // Ignored for their own names, as templates write them.
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, "[Bb]uild/\n**/out\n*.py[cod]\n");
+        put(&wt, "build/x", "x");
+        put(&wt, "web/out/x", "x");
+        put(&wt, "pkg/m.pyc", "x");
+        git().remove_worktree(&repo, &wt, false).unwrap();
+    }
+
+    #[test]
+    fn a_folder_with_a_repository_of_its_own_is_not_build_output() {
+        for at in ["target", "target/clone"] {
+            let tmp = TempDir::new().unwrap();
+            let (repo, wt) = worktree_with(&tmp, "target/\n");
+            put(&wt, "target/debug/x", "built");
+            put(&wt, &format!("{at}/mine.rs"), "work");
+            run(&wt.join(at), &["init", "-q"]);
+            assert!(kept(&repo, &wt).contains("git ignores: target/"), "{at}");
+        }
+    }
+
+    /// `<dir>/upstream`: a module's repository with a tag, and history around it.
+    fn upstream(dir: &Path) -> String {
+        let up = dir.join("upstream");
+        fs::create_dir(&up).unwrap();
+        run(&up, &["init", "-q", "--initial-branch=main"]);
+        commit(&up, "main.tf");
+        commit(&up, "variables.tf");
+        run(&up, &["tag", "-a", "v1.2.3", "-m", "v1.2.3"]);
+        run(&up, &["tag", "light"]);
+        commit(&up, "later.tf");
+        format!("file://{}", up.display())
+    }
+
+    /// One of the ways a module is cloned: at a tag without history, at a lightweight one,
+    /// whole and then checked out, and fetched into an empty repository.
+    fn module(url: &str, into: &Path, way: usize) -> PathBuf {
+        let name = ["shallow", "light", "whole", "fetched"][way];
+        fs::create_dir_all(into).unwrap();
+        let at = into.join(name);
+        match way {
+            0 | 1 => {
+                let tag = ["v1.2.3", "light"][way];
+                run(
+                    into,
+                    &["clone", "-q", "--depth", "1", "--branch", tag, url, name],
+                );
+            }
+            2 => {
+                run(into, &["clone", "-q", url, name]);
+                run(&at, &["checkout", "-q", "v1.2.3"]);
+            }
+            _ => {
+                fs::create_dir(&at).unwrap();
+                run(&at, &["init", "-q"]);
+                run(&at, &["remote", "add", "origin", url]);
+                run(&at, &["fetch", "-q", "--depth", "1", "origin", "v1.2.3"]);
+                run(&at, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+            }
+        }
+        at
+    }
+
+    #[test]
+    fn module_clones_that_hold_nothing_of_their_own_do_not_keep_a_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, ".terraform/\n.build/\n");
+        let url = upstream(tmp.path());
+        for way in 0..4 {
+            module(&url, &wt.join(".terraform/modules"), way);
+        }
+        module(&url, &wt.join(".build/checkouts"), 0);
+        git().remove_worktree(&repo, &wt, false).unwrap();
+        assert!(!wt.exists());
+    }
+
+    #[test]
+    fn a_module_clone_with_work_of_its_own_keeps_the_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, ".terraform/\n");
+        let url = upstream(tmp.path());
+        type Work = fn(&Path);
+        let works: [(&str, Work); 7] = [
+            ("a commit", |at| commit(at, "mine.tf")),
+            ("a commit that was left", |at| {
+                commit(at, "mine.tf");
+                run(at, &["reset", "-q", "--hard", "HEAD~1"]);
+            }),
+            ("a tagged commit", |at| {
+                commit(at, "mine.tf");
+                run(at, &["tag", "mine"]);
+            }),
+            ("a changed file", |at| put(at, "main.tf", "mine")),
+            ("a new file", |at| put(at, "new.tf", "mine")),
+            ("an ignored file", |at| {
+                put(at, ".git/info/exclude", "*.tfvars\n");
+                put(at, "my.tfvars", "mine");
+            }),
+            ("a stash", |at| {
+                put(at, "main.tf", "mine");
+                run(at, &["stash", "-q"]);
+            }),
+        ];
+        for (what, work) in works {
+            // Each way of cloning on its own, so that one does not keep it for another.
+            for way in 0..4 {
+                let at = module(&url, &wt.join(".terraform/modules"), way);
+                work(&at);
+                assert!(kept(&repo, &wt).contains(".terraform/"), "{what} in {at:?}");
+                fs::remove_dir_all(wt.join(".terraform")).unwrap();
+            }
+        }
+    }
+
+    /// `git commit` of one new file.
+    fn commit(dir: &Path, file: &str) {
+        put(dir, file, file);
+        run(dir, &["add", "--", file]);
+        run(dir, &["commit", "-q", "-m", file]);
+    }
+
+    #[test]
+    fn a_commit_made_on_a_detached_head_keeps_the_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, "");
+        run(&wt, &["checkout", "-q", "--detach"]);
+        commit(&wt, "lost.txt");
+        run(&wt, &["checkout", "-q", "feat/x"]);
+        let why = kept(&repo, &wt);
+        assert!(why.contains("1 commit made here is on no branch"), "{why}");
+        assert!(why.contains("lost.txt"), "{why}");
+        // Once a branch has it, nothing is lost.
+        run(&wt, &["branch", "saved", "HEAD@{1}"]);
+        git().remove_worktree(&repo, &wt, false).unwrap();
+    }
+
+    #[test]
+    fn a_commit_that_only_a_ref_of_the_worktree_holds_keeps_it() {
+        for name in ["refs/worktree/mine", "refs/rewritten/mine"] {
+            let tmp = TempDir::new().unwrap();
+            let (repo, wt) = worktree_with(&tmp, "");
+            let tree = run(&wt, &["rev-parse", "HEAD^{tree}"]);
+            let made = run(&wt, &["commit-tree", &tree, "-p", "HEAD", "-m", "by hand"]);
+            run(&wt, &["update-ref", name, &made]);
+            assert!(kept(&repo, &wt).contains("on no branch"), "{name}");
+        }
+    }
+
+    #[test]
+    fn commits_that_work_on_a_branch_replaced_do_not_keep_a_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, "");
+        commit(&wt, "one.txt");
+        put(&wt, "one.txt", "again");
+        run(&wt, &["commit", "-q", "-a", "--amend", "--no-edit"]);
+        commit(&wt, "two.txt");
+        commit(&repo, "main.txt");
+        run(&wt, &["rebase", "-q", "--force-rebase", "main"]);
+        run(&wt, &["reset", "-q", "--hard", "HEAD~1"]);
+        // Looking at an older state and coming back makes nothing.
+        run(&wt, &["checkout", "-q", "--detach", "HEAD~1"]);
+        run(&wt, &["checkout", "-q", "feat/x"]);
+        git().remove_worktree(&repo, &wt, false).unwrap();
+        assert!(!wt.exists());
+    }
+
+    #[test]
+    fn a_change_that_git_status_hides_keeps_the_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, "");
+        for flag in ["--skip-worktree", "--assume-unchanged"] {
+            run(&wt, &["update-index", flag, "a.txt"]);
+            fs::write(wt.join("a.txt"), "mine\n").unwrap();
+            assert_eq!(kept(&repo, &wt), "1 file changed: a.txt", "{flag}");
+            fs::write(wt.join("a.txt"), "one\n").unwrap();
+        }
+        // Hidden and as committed: nothing is lost.
+        git().remove_worktree(&repo, &wt, false).unwrap();
     }
 
     #[test]

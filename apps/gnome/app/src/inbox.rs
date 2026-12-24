@@ -4,6 +4,7 @@
 use crate::connectors::plain;
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::item_view::{item_number, tone_chip, ItemView};
+use crate::multi_select::Multi;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::RefreshResult;
@@ -31,6 +32,8 @@ pub struct InboxView {
     stack: gtk::Stack,
     list: gtk::ListBox,
     detail: ItemView,
+    /// The items picked to act on together.
+    multi: Rc<Multi>,
     back: gtk::Button,
     selected: RefCell<Option<String>>,
     /// The app picked the selected item, not the owner: it is read once it has stayed.
@@ -39,6 +42,12 @@ pub struct InboxView {
     dwell: RefCell<Option<(String, gtk::glib::SourceId)>>,
     /// The ids of the rows, for the neighbour of one that goes.
     listed_ids: RefCell<Vec<String>>,
+    /// Items that left Core's list, or were put away, with words typed on them.
+    kept: RefCell<Vec<SourceItem>>,
+    /// Those of them that are listed only for that.
+    gone: RefCell<std::collections::BTreeSet<String>>,
+    /// Two or more were picked at the last look.
+    was_many: Cell<bool>,
     /// The rows are being rebuilt: a selection now is not the owner's choice.
     rebuilding: Cell<bool>,
     empty: adw::StatusPage,
@@ -146,6 +155,8 @@ impl InboxView {
         let detail_column = gtk::Box::new(gtk::Orientation::Vertical, 0);
         detail_column.append(&back);
         detail_column.append(&detail.root);
+        let multi = Multi::new(ctx.clone());
+        detail_column.append(&multi.pane);
         let split = adw::NavigationSplitView::new();
         split.set_sidebar(Some(&adw::NavigationPage::new(&scrolled(&list), "Inbox")));
         split.set_content(Some(&adw::NavigationPage::new(&detail_column, "Item")));
@@ -174,11 +185,15 @@ impl InboxView {
             stack,
             list,
             detail,
+            multi,
             back,
             selected: RefCell::new(None),
             by_itself: Cell::new(false),
             dwell: RefCell::new(None),
             listed_ids: RefCell::default(),
+            kept: RefCell::default(),
+            gone: RefCell::default(),
+            was_many: Cell::new(false),
             rebuilding: Cell::new(false),
             empty,
             refresh_button,
@@ -193,6 +208,18 @@ impl InboxView {
             detail_signature: Cell::new(0),
             opened: RefCell::new(None),
         });
+
+        // Both draw the list again.
+        let again = |weak: std::rc::Weak<InboxView>| {
+            move || {
+                if let Some(v) = weak.upgrade() {
+                    v.refresh(&v.ctx.controller.snapshot());
+                }
+            }
+        };
+        let changing = view.detail.changing();
+        changing.connect_discarded(again(Rc::downgrade(&view)));
+        changing.connect_menu_closed(again(Rc::downgrade(&view)));
 
         for (kind, button) in buttons {
             let weak = Rc::downgrade(&view);
@@ -246,6 +273,7 @@ impl InboxView {
                 return;
             }
             let id = row.widget_name().to_string();
+            v.multi.clear();
             // A click or an arrow key: read at once.
             v.by_itself.set(false);
             v.split.set_show_content(true);
@@ -258,11 +286,36 @@ impl InboxView {
         let weak = Rc::downgrade(&view);
         view.list.connect_row_activated(move |_, _| {
             if let Some(v) = weak.upgrade() {
+                v.multi.clear();
                 v.by_itself.set(false);
                 v.split.set_show_content(true);
                 v.open_shown();
             }
         });
+        let weak = Rc::downgrade(&view);
+        view.multi.connect_changed(move || {
+            if let Some(v) = weak.upgrade() {
+                v.refresh(&v.ctx.controller.snapshot());
+            }
+        });
+        // Space picks the row the keyboard is on.
+        let keys = gtk::EventControllerKey::new();
+        keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let weak = Rc::downgrade(&view);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let Some(v) = weak.upgrade() else {
+                return gtk::glib::Propagation::Proceed;
+            };
+            let row = v.list.focus_child().and_downcast::<gtk::ListBoxRow>();
+            match row.filter(|row| key == gtk::gdk::Key::space && row.is_focus()) {
+                Some(row) => {
+                    v.multi.toggle(&row.widget_name());
+                    gtk::glib::Propagation::Stop
+                }
+                None => gtk::glib::Propagation::Proceed,
+            }
+        });
+        view.list.add_controller(keys);
         // An item is read, and marked seen, only when it is on screen.
         let weak = Rc::downgrade(&view);
         view.split.connect_show_content_notify(move |_| {
@@ -307,8 +360,22 @@ impl InboxView {
         self.detail.root.vadjustment()
     }
 
+    #[cfg(test)]
+    pub(crate) fn split_view(&self) -> adw::NavigationSplitView {
+        self.split.clone()
+    }
+
+    /// For screenshots and tests: these items picked.
+    pub fn pick(self: &Rc<Self>, ids: &[&str]) {
+        for id in ids {
+            self.multi.toggle(id);
+        }
+    }
+
     /// The owner asked for this item.
     pub fn show_item(self: &Rc<Self>, id: &str) {
+        // One item was asked for: the picking is over.
+        self.multi.picks.borrow_mut().clear();
         *self.selected.borrow_mut() = Some(id.to_string());
         self.by_itself.set(false);
         self.last_signature.set(0);
@@ -406,7 +473,8 @@ impl InboxView {
             _ => vec![],
         };
         let jira_base = state.settings.as_ref().map(|s| &s.jira_base_url);
-        let items = self.listed(state, &filter);
+        let mut items = self.listed(state, &filter);
+        self.keep_written_on(state, &filter, &mut items);
         // The first unseen item is selected as soon as the inbox is there; when the selected one
         // leaves the list, its neighbour is.
         let open = {
@@ -425,12 +493,15 @@ impl InboxView {
                     let unseen = items.iter().find(|i| !i.seen);
                     unseen.or(items.first()).map(|i| i.id.clone())
                 });
+                self.detail.changing().keyboard_away();
                 self.by_itself.set(picked.is_some());
                 picked
             })
         };
         *self.listed_ids.borrow_mut() = items.iter().map(|i| i.id.clone()).collect();
+        let gone = self.gone.borrow().clone();
         let sig = signature(&(
+            &gone,
             &problems,
             &items,
             &filter,
@@ -452,7 +523,8 @@ impl InboxView {
             self.banner.set_title(message.as_deref().unwrap_or(""));
             self.banner.set_revealed(message.is_some());
 
-            let ids = dismissable_ids(&items.iter().collect::<Vec<_>>());
+            let there: Vec<&SourceItem> = items.iter().filter(|i| !gone.contains(&i.id)).collect();
+            let ids = dismissable_ids(&there);
             self.dismiss_all.set_sensitive(!ids.is_empty());
             *self.dismissable.borrow_mut() = ids;
             if items.is_empty() {
@@ -462,12 +534,60 @@ impl InboxView {
                 self.fill_list(&items, open.as_deref(), state);
             }
         }
+        self.multi.show(state, &items, open.as_deref(), &self.list);
+        let many = self.multi.many();
+        // A narrow window shows one side: what can be done with them is on the other.
+        if many && !self.was_many.replace(many) {
+            self.split.set_show_content(true);
+        }
+        self.was_many.set(many);
+        self.detail.root.set_visible(!many);
         let Some(open) = open else {
             return;
         };
         *self.selected.borrow_mut() = Some(open.clone());
+        // With several picked no item is on screen to be read.
+        if self.multi.many() {
+            self.stop_waiting();
+            *self.opened.borrow_mut() = None;
+            return;
+        }
         self.show_open(state, &open);
         self.open_shown();
+    }
+
+    /// An item with words typed on it does not leave under the owner's hands: it stays listed,
+    /// marked as gone, until they are sent or thrown away.
+    fn keep_written_on(&self, state: &AppState, filter: &InboxFilter, items: &mut Vec<SourceItem>) {
+        let mut kept = self.kept.borrow_mut();
+        let actions = self.ctx.actions.borrow();
+        let holds = |id: &str| !actions.text(id).trim().is_empty() || actions.is_drafting(id);
+        if let Some(drawn) = self.detail.changing().drawn_item() {
+            if holds(&drawn.id) && !kept.iter().any(|k| k.id == drawn.id) {
+                kept.push(drawn);
+            }
+        }
+        kept.retain(|k| holds(&k.id));
+        let mut gone = self.gone.borrow_mut();
+        gone.clear();
+        let before = self.listed_ids.borrow();
+        for item in kept.iter_mut() {
+            let there = state.shown_item(&item.id);
+            let away = there
+                .as_ref()
+                .is_none_or(|i| i.dismissed && !filter.show_dismissed);
+            if let Some(now) = there {
+                *item = now;
+            }
+            if !away || filter.source.is_some_and(|source| source != item.source) {
+                continue;
+            }
+            gone.insert(item.id.clone());
+            if !items.iter().any(|i| i.id == item.id) {
+                let at = before.iter().position(|id| *id == item.id);
+                items.insert(at.unwrap_or(items.len()).min(items.len()), item.clone());
+            }
+        }
     }
 
     /// What the filters let through. The open item stays although opening it made it seen.
@@ -480,7 +600,10 @@ impl InboxView {
         filter_inbox(&state.inbox, &any_seen, "")
             .into_iter()
             .filter(|i| {
-                !filter.unseen_only || !i.seen || selected.as_deref() == Some(i.id.as_str())
+                !filter.unseen_only
+                    || !i.seen
+                    || selected.as_deref() == Some(i.id.as_str())
+                    || self.multi.picks.borrow().contains(&i.id)
             })
             .cloned()
             .collect()
@@ -493,10 +616,19 @@ impl InboxView {
         self.rebuilding.set(true);
         self.list.unselect_all();
         clear_list(&self.list);
+        self.multi.forget_rows();
         let mut chosen: Option<gtk::ListBoxRow> = None;
         for item in items {
             let row = self.item_row(item, state, now);
             row.set_widget_name(&item.id);
+            if self.gone.borrow().contains(&item.id) {
+                if let Some(words) = row.child().and_downcast::<gtk::Box>() {
+                    let said = dim_label("No longer in the Inbox");
+                    said.add_css_class("caption");
+                    words.append(&said);
+                }
+            }
+            self.multi.decorate(&row, &item.id);
             self.list.append(&row);
             if Some(item.id.as_str()) == open {
                 chosen = Some(row);
@@ -514,18 +646,24 @@ impl InboxView {
 
     /// The page of the selected item, rebuilt only when something on it changed.
     fn show_open(self: &Rc<Self>, state: &AppState, id: &str) {
-        let Some(item) = state.shown_item(id) else {
+        let kept = || self.kept.borrow().iter().find(|k| k.id == id).cloned();
+        let Some(item) = state.shown_item(id).or_else(kept) else {
             return;
         };
         let reading = state.readings.get(id);
         self.detail.set_reading(reading.is_some_and(|r| r.opening));
+        self.detail.sync_actions();
         let jira_base = state.settings.as_ref().map(|s| &s.jira_base_url);
         // Being seen and being read change nothing on the page.
         let mut drawn = item.clone();
         drawn.seen = true;
         drawn.changes.clear();
         let sig = signature(&(&drawn, reading.map(|r| (&r.error, &r.changes)), jira_base));
-        if sig == self.detail_signature.get() {
+        let changing = self.detail.changing();
+        changing.set_gone(self.gone.borrow().contains(id));
+        // An open list stays open: the page is drawn when it closes.
+        let same = changing.drawn_item().is_some_and(|d| d.id == item.id);
+        if sig == self.detail_signature.get() || same && changing.menu_open() {
             return;
         }
         self.detail_signature.set(sig);
@@ -535,7 +673,8 @@ impl InboxView {
     /// Reads the item on screen: when it came on screen, and when the list says that it changed.
     /// One that the app picked is read, and so marked seen, only after it has stayed for a moment.
     fn open_shown(self: &Rc<Self>) {
-        let hidden = self.split.is_collapsed() && !self.split.shows_content();
+        let hidden =
+            self.multi.many() || (self.split.is_collapsed() && !self.split.shows_content());
         if hidden || !self.root.is_mapped() {
             *self.opened.borrow_mut() = None;
             self.stop_waiting();
@@ -570,7 +709,8 @@ impl InboxView {
         }
         self.stop_waiting();
         let state = self.ctx.controller.snapshot();
-        if (new || state.is_stale(&id)) && state.is_connected() {
+        let listed = state.inbox.iter().any(|i| i.id == id);
+        if (new || state.is_stale(&id)) && state.is_connected() && listed {
             *self.opened.borrow_mut() = Some(id.clone());
             self.ctx.controller.open_item(&id);
         }

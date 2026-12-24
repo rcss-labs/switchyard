@@ -1,6 +1,7 @@
 //! The orchestration engine: implements the [`Api`] over the store, workspace operations,
 //! secrets broker and intake. Split by concern; this file holds shared state and helpers.
 
+mod actions;
 mod admin;
 mod connectors;
 mod creds;
@@ -19,6 +20,7 @@ mod remove;
 pub(crate) mod runs;
 mod sessions;
 mod suggest;
+mod templates;
 mod tool_files;
 pub mod updates;
 mod usage;
@@ -87,6 +89,9 @@ fn is_over(state: SessionState) -> bool {
     )
 }
 
+/// By computer and repository.
+type WorktreeLocks = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
+
 pub struct Engine {
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
@@ -117,6 +122,11 @@ pub struct Engine {
     /// What each connector's service last said.
     connectors: connectors::Connectors,
     project_colors: projects::ProjectColors,
+    templates: templates::Templates,
+    /// The inbox items a change of which is being sent.
+    acting: Mutex<std::collections::HashSet<String>>,
+    /// One lock for each repository on each computer: its worktrees are made one at a time.
+    worktree_locks: Mutex<WorktreeLocks>,
     /// Serialises read-modify-write of the settings.
     settings_lock: Mutex<()>,
     /// Serialises read-modify-write of session rows.
@@ -153,6 +163,7 @@ impl Engine {
         let digests = digest::Digests::new(cfg.data_dir.join("digest"));
         let connectors = connectors::Connectors::load(&cfg.data_dir);
         let project_colors = projects::ProjectColors::load(&cfg.data_dir);
+        let templates = templates::Templates::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
             me: me.clone(),
             machine,
@@ -180,6 +191,9 @@ impl Engine {
             session_lock: Mutex::new(()),
             connectors,
             project_colors,
+            templates,
+            acting: Mutex::default(),
+            worktree_locks: Mutex::default(),
             settings_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
@@ -429,6 +443,14 @@ impl Api for Engine {
             Call::InboxRefresh => self.inbox_refresh().await,
             Call::InboxDigest(p) => self.inbox_digest(&p.id),
             Call::InboxOpen(p) => self.inbox_open(&p.id).await,
+            Call::InboxAct(p) => self.inbox_act(p).await,
+            Call::InboxPeople(p) => self.inbox_people(p).await,
+            Call::InboxDraftComment(p) => self.inbox_draft_comment(&p.id).await,
+            Call::TemplatesList => self.templates_list(),
+            Call::TemplatesSave(p) => self.templates_save(p.template),
+            Call::TemplatesDelete(p) => self.templates_delete(&p.id),
+            Call::TemplatesSort(p) => self.templates_sort(&p.ids),
+            Call::TemplatesFromSession(p) => self.templates_from_session(&p.id),
             Call::InboxMarkSeen(p) => self.inbox_flags(&p.id, Some(true), None),
             Call::InboxDismiss(p) => self.inbox_flags(&p.id, None, Some(true)),
             Call::InboxDismissMany(p) => self.inbox_dismiss_many(&p.ids),

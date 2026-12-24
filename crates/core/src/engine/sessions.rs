@@ -149,7 +149,7 @@ impl Engine {
         }
     }
 
-    fn load_request(&self, id: &str) -> Option<CreateSession> {
+    pub(super) fn load_request(&self, id: &str) -> Option<CreateSession> {
         let bytes = std::fs::read(self.cfg.requests_dir().join(format!("{id}.json"))).ok()?;
         serde_json::from_slice(&bytes).ok()
     }
@@ -190,6 +190,21 @@ impl Engine {
                     .clone()
                     .or_else(|| repo_cfg.as_ref().map(|r| r.default_base_branch.clone()))
                     .unwrap_or_else(|| "main".into());
+                // Git cannot add two worktrees of a repository at once, and two branches named
+                // after the same day must not get the same number.
+                // One repository can be written in several ways. Links on another computer
+                // cannot be followed from here.
+                let place = expand_tilde(repo_path, home_path);
+                let place = match session.host == LOCAL_HOST {
+                    true => std::fs::canonicalize(&place).unwrap_or(place),
+                    false => place.components().collect(),
+                };
+                let lock = {
+                    let mut locks = self.worktree_locks.lock().unwrap();
+                    let key = (session.host.clone(), place.to_string_lossy().into_owned());
+                    locks.entry(key).or_default().clone()
+                };
+                let _one_at_a_time = lock.lock().await;
                 let branch = match (branch, &source) {
                     (Some(b), _) => b.clone(),
                     (None, Some(item)) => git::branch_name(&item.external_id, &item.title),

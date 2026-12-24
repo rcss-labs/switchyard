@@ -1,8 +1,10 @@
 //! GitHub intake: PRs requesting my review, my PRs with failing checks or
 //! review comments, and issues assigned to me.
 
-use crate::error::IntakeError;
-use crate::http::{send_checked, HttpClient, HttpRequest, HttpResponse, RetryPolicy};
+use crate::error::{first_read, IntakeError};
+use crate::http::{
+    send_checked, send_write, HttpClient, HttpRequest, HttpResponse, Method, RetryPolicy,
+};
 use crate::markdown;
 use crate::source::{day, ensure_kind, Source, Token};
 use async_trait::async_trait;
@@ -11,8 +13,8 @@ use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use switchyard_proto::model::{
-    ItemChip, ItemComment, ItemDetail, ItemFact, ItemLink, ItemSection, SourceItem, SourceKind,
-    Tone,
+    ActionInput, ItemAction, ItemChip, ItemComment, ItemDetail, ItemFact, ItemLink, ItemSection,
+    SourceItem, SourceKind, Tone,
 };
 
 const SERVICE: &str = "github";
@@ -233,12 +235,16 @@ impl Source for GithubSource {
             .get(&format!("{}/repos/{repo}/{kind}/{number}", self.api_base))
             .await?
             .parse_json(SERVICE)?;
-        let detail = if of_pull {
+        let mut detail = if of_pull {
             self.pull_layout(&repo, number, &item.status, &found)
                 .await?
         } else {
             self.issue_layout(&repo, number, &found).await?
         };
+        detail.actions = self.actions(&repo, of_pull, &found).await;
+        detail.revision = of_pull
+            .then(|| found["head"]["sha"].as_str().map(str::to_string))
+            .flatten();
         let text = |field: &str| found[field].as_str().unwrap_or("");
         let mut read = item.clone();
         if !text("title").is_empty() {
@@ -250,13 +256,286 @@ impl Source for GithubSource {
         Ok(read)
     }
 
+    async fn act(&self, item: &SourceItem, action: &str, value: &str) -> Result<(), IntakeError> {
+        ensure_kind(item, SourceKind::Github)?;
+        let (repo, number) = reference(item)?;
+        let of_pull = is_pull_url(&item.url);
+        let issue_url = format!("{}/repos/{repo}/issues/{number}", self.api_base);
+        let pull_url = format!("{}/repos/{repo}/pulls/{number}", self.api_base);
+        let declined = |words: &str| Err(IntakeError::Declined(words.to_string()));
+        let needs_value = || match value {
+            "" => Err(IntakeError::Invalid(format!("{action} needs a value"))),
+            _ => Ok(()),
+        };
+        let on = format!(
+            "{} of {repo}",
+            if of_pull { "pull requests" } else { "issues" }
+        );
+        match action {
+            "comment" => self.comment(item, value).await,
+            "approve" | "request_changes" if of_pull => {
+                let approve = action == "approve";
+                if !approve {
+                    needs_value()?;
+                }
+                let seen = item.detail.as_ref().and_then(|d| d.revision.as_deref());
+                let Some(seen) = seen else {
+                    return declined("Open the pull request again before you review it.");
+                };
+                let reviews = format!("{pull_url}/reviews?per_page=100");
+                let (pull, me, reviews) = first_read(async {
+                    Ok((
+                        self.read(&pull_url).await?,
+                        self.login().await?,
+                        self.get_all(reviews, None).await?,
+                    ))
+                })
+                .await?;
+                if let Some(state) = ended(&pull) {
+                    return declined(&format!("The pull request was {state} meanwhile."));
+                }
+                if pull["user"]["login"].as_str() == Some(&me) {
+                    return declined("GitHub takes no review of your own pull request.");
+                }
+                if pull["head"]["sha"].as_str() != Some(seen) {
+                    return declined(
+                        "New commits were pushed since you opened this. Look at them first.",
+                    );
+                }
+                if approve && approved(&reviews, &me, seen) {
+                    return declined("You approved this commit already.");
+                }
+                let event = if approve {
+                    "APPROVE"
+                } else {
+                    "REQUEST_CHANGES"
+                };
+                let mut body = json!({ "event": event, "commit_id": seen });
+                if !value.is_empty() {
+                    body["body"] = json!(value);
+                }
+                self.write(Method::Post, format!("{pull_url}/reviews"), &body, &on)
+                    .await?;
+                Ok(())
+            }
+            "ready" if of_pull => {
+                let pull = first_read(self.read(&pull_url)).await?;
+                if let Some(state) = ended(&pull) {
+                    return declined(&format!("The pull request was {state} meanwhile."));
+                }
+                if pull["draft"] != true {
+                    return declined("The pull request is no longer a draft.");
+                }
+                let id = pull["node_id"].as_str().unwrap_or("");
+                self.ready(id, &on).await
+            }
+            "close" | "reopen" if !of_pull => {
+                let state = if action == "close" { "closed" } else { "open" };
+                if first_read(self.read(&issue_url)).await?["state"] == state {
+                    let done = if state == "closed" { "closed" } else { "open" };
+                    return declined(&format!("The issue is already {done}."));
+                }
+                self.write(Method::Patch, issue_url, &json!({ "state": state }), &on)
+                    .await?;
+                Ok(())
+            }
+            "assign_me" if !of_pull => {
+                let me = first_read(self.login()).await?;
+                let url = format!("{issue_url}/assignees");
+                let answer = self
+                    .write(Method::Post, url, &json!({ "assignees": [me] }), &on)
+                    .await?;
+                // GitHub drops whom the token may not assign and still says yes.
+                match has_assignee(&answer.parse_json(SERVICE)?, &me) {
+                    true => Ok(()),
+                    false => declined("GitHub did not assign you: you have no right to here."),
+                }
+            }
+            _ => Err(IntakeError::Invalid(format!("no such action: {action}"))),
+        }
+    }
+
     async fn comment(&self, item: &SourceItem, body: &str) -> Result<(), IntakeError> {
         ensure_kind(item, SourceKind::Github)?;
         let (repo, number) = reference(item)?;
+        if body.is_empty() {
+            return Err(IntakeError::Invalid("comment needs a value".into()));
+        }
         let url = format!("{}/repos/{repo}/issues/{number}/comments", self.api_base);
-        let request = self.request(HttpRequest::post_json(url, &json!({ "body": body })));
-        send_checked(self.client.as_ref(), SERVICE, request, &self.retry).await?;
+        let kind = match is_pull_url(&item.url) {
+            true => "pull requests",
+            false => "issues",
+        };
+        let on = format!("{kind} of {repo}");
+        self.write(Method::Post, url, &json!({ "body": body }), &on)
+            .await?;
         Ok(())
+    }
+}
+
+const ARCHIVED: &str = "This repository is archived: nothing can be changed in it.";
+
+fn may_not(on: &str) -> IntakeError {
+    IntakeError::Declined(format!(
+        "Your GitHub token may not do this. It needs write access to {on}."
+    ))
+}
+
+/// GitHub's refusals of a write, which name neither the right nor the place, in plain words.
+fn explained(error: IntakeError, on: &str) -> IntakeError {
+    match &error {
+        IntakeError::Refused {
+            status: 403,
+            reason,
+            ..
+        } if reason.contains("archived") => IntakeError::Declined(ARCHIVED.into()),
+        IntakeError::Status {
+            status: 403 | 404, ..
+        }
+        | IntakeError::Refused {
+            status: 403 | 404, ..
+        } => may_not(on),
+        _ => error,
+    }
+}
+
+/// Whether the last word of `login` on the pull request approves the commit `sha`.
+fn approved(reviews: &[Value], login: &str, sha: &str) -> bool {
+    let last = reviews.iter().rev().find(|r| {
+        let state = r["state"].as_str();
+        r["user"]["login"] == login
+            && matches!(state, Some("APPROVED" | "CHANGES_REQUESTED" | "DISMISSED"))
+    });
+    last.is_some_and(|r| r["state"] == "APPROVED" && r["commit_id"] == sha)
+}
+
+/// "merged" or "closed", for a pull request that is over.
+fn ended(pull: &Value) -> Option<&'static str> {
+    if pull["merged"] == true {
+        Some("merged")
+    } else {
+        (pull["state"] == "closed").then_some("closed")
+    }
+}
+
+fn has_assignee(issue: &Value, login: &str) -> bool {
+    let assignees = issue["assignees"].as_array();
+    assignees.into_iter().flatten().any(|a| a["login"] == login)
+}
+
+impl GithubSource {
+    async fn read(&self, url: &str) -> Result<Value, IntakeError> {
+        self.get(url).await?.parse_json(SERVICE)
+    }
+
+    async fn write(
+        &self,
+        method: Method,
+        url: String,
+        body: &Value,
+        on: &str,
+    ) -> Result<HttpResponse, IntakeError> {
+        let request = self.request(HttpRequest::json(method, url, body));
+        send_write(self.client.as_ref(), SERVICE, request, &self.retry)
+            .await
+            .map_err(|e| explained(e, on))
+    }
+
+    /// Who the token belongs to.
+    async fn login(&self) -> Result<String, IntakeError> {
+        let me = self.read(&format!("{}/user", self.api_base)).await?;
+        me["login"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| IntakeError::BadResponse {
+                service: SERVICE,
+                message: "no login".into(),
+            })
+    }
+
+    /// REST cannot end a draft; the GraphQL API can.
+    async fn ready(&self, id: &str, on: &str) -> Result<(), IntakeError> {
+        let url = match self.api_base.strip_suffix("/v3") {
+            Some(enterprise) => format!("{enterprise}/graphql"),
+            None => format!("{}/graphql", self.api_base),
+        };
+        let query = "mutation($id: ID!) { markPullRequestReadyForReview(\
+                     input: {pullRequestId: $id}) { pullRequest { isDraft } } }";
+        let body = json!({"query": query, "variables": {"id": id}});
+        let answer = self
+            .write(Method::Post, url, &body, on)
+            .await?
+            .parse_json(SERVICE)?;
+        let errors = answer["errors"].as_array().into_iter().flatten();
+        let words: Vec<&str> = errors.filter_map(|e| e["message"].as_str()).collect();
+        if words.iter().any(|w| w.contains("not accessible")) {
+            return Err(may_not(on));
+        }
+        match words.is_empty() {
+            true => Ok(()),
+            false => Err(IntakeError::Declined(words.join(" "))),
+        }
+    }
+
+    /// What can be done to a pull request or issue as it was just read.
+    async fn actions(&self, repo: &str, of_pull: bool, found: &Value) -> Vec<ItemAction> {
+        let repo_url = format!("{}/repos/{repo}", self.api_base);
+        let (me, rights) = tokio::join!(self.login(), self.read(&repo_url));
+        let me = me.ok();
+        // Unknown rights are taken as given: GitHub then says no when they are used.
+        let rights = rights.unwrap_or_default();
+        let archived = rights["archived"] == true;
+        let own = me.as_deref().map(|me| found["user"]["login"] == me);
+        let action = |id: &str, label: &str, input| ItemAction {
+            id: id.into(),
+            label: label.into(),
+            input,
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        if of_pull {
+            if ended(found).is_none() {
+                match own {
+                    Some(true) if found["draft"] == true => {
+                        actions.push(action("ready", "Ready for review", ActionInput::None));
+                    }
+                    Some(false) => actions.extend([
+                        action("approve", "Approve", ActionInput::OptionalText),
+                        action("request_changes", "Request changes", ActionInput::Text),
+                    ]),
+                    _ => {}
+                }
+            }
+        } else {
+            let permissions = &rights["permissions"];
+            let may = permissions["push"] != false || permissions["triage"] == true;
+            let blocked = |words: &str| Some(format!("You have no right to {words} here."));
+            let closed = found["state"] == "closed";
+            let (id, label) = match closed {
+                true => ("reopen", "Reopen"),
+                false => ("close", "Close"),
+            };
+            actions.push(ItemAction {
+                blocked: match may || own == Some(true) {
+                    true => None,
+                    false => blocked("close or reopen issues"),
+                },
+                ..action(id, label, ActionInput::None)
+            });
+            if me.is_some_and(|me| !has_assignee(found, &me)) {
+                actions.push(ItemAction {
+                    blocked: (!may).then(|| blocked("assign issues")).flatten(),
+                    ..action("assign_me", "Assign to me", ActionInput::None)
+                });
+            }
+        }
+        actions.push(action("comment", "Comment", ActionInput::Text));
+        if archived {
+            for action in &mut actions {
+                action.blocked = Some(ARCHIVED.into());
+            }
+        }
+        actions
     }
 }
 
@@ -1271,6 +1550,309 @@ mod tests {
                 failing,
                 "read: {conclusion}"
             );
+        }
+    }
+
+    /// Pull request 10 (`/pulls/10`) and issue 20, with "me" as the login of the token.
+    fn actionable(
+        author: &'static str,
+        pull: Value,
+        issue: Value,
+        push: bool,
+    ) -> impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static {
+        move |req| {
+            let url = req.url.as_str();
+            let ok = |body: Value| HttpResponse::json(200, &body);
+            let merged = |base: Value, more: &Value| {
+                let mut base = base;
+                for (k, v) in more.as_object().into_iter().flatten() {
+                    base[k] = v.clone();
+                }
+                base
+            };
+            if req.method != Method::Get {
+                if url.ends_with("/graphql") {
+                    ok(json!({"data": {}}))
+                } else if url.ends_with("/assignees") {
+                    ok(json!({"assignees": if push { vec![user("me")] } else { Vec::new() }}))
+                } else {
+                    ok(json!({}))
+                }
+            } else if url.ends_with("/user") {
+                ok(user("me"))
+            } else if url.ends_with("/repos/o/r") {
+                ok(json!({"permissions": {"push": push, "triage": push}}))
+            } else if url.ends_with("/pulls/10") {
+                let base = json!({"state": "open", "node_id": "PR_1", "user": user(author),
+                    "head": {"sha": "abc123"}});
+                ok(merged(base, &pull))
+            } else if url.ends_with("/issues/20") {
+                let base = json!({"state": "open", "user": user("dana"), "assignees": []});
+                ok(merged(base, &issue))
+            } else {
+                ok(json!([]))
+            }
+        }
+    }
+
+    async fn offered(
+        of_pull: bool,
+        handler: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static,
+    ) -> Vec<(String, bool)> {
+        let src = source(Arc::new(FakeHttp::new(handler)));
+        let detail = src.detail(&target(of_pull)).await.unwrap().detail.unwrap();
+        let actions = detail.actions.into_iter();
+        actions.map(|a| (a.id, a.blocked.is_some())).collect()
+    }
+
+    fn target(of_pull: bool) -> SourceItem {
+        let (number, extra) = match of_pull {
+            true => (10, json!({"pull_request": {}})),
+            false => (20, json!({"html_url": "https://github.com/o/r/issues/20"})),
+        };
+        let mut item =
+            item_from_issue(&issue("o/r", number, "t", extra), "o/r", number, "assigned");
+        // As the owner saw it.
+        if let Some(detail) = &mut item.detail {
+            detail.revision = of_pull.then(|| "abc123".into());
+        }
+        item
+    }
+
+    fn open_to(ids: &[&str]) -> Vec<(String, bool)> {
+        ids.iter().map(|id| (id.to_string(), false)).collect()
+    }
+
+    #[tokio::test]
+    async fn what_can_be_done_depends_on_whose_it_is_and_where_it_stands() {
+        let none = || json!({});
+        let theirs = offered(true, actionable("dana", none(), none(), true)).await;
+        assert_eq!(theirs, open_to(&["approve", "request_changes", "comment"]));
+        let mine = offered(true, actionable("me", none(), none(), true)).await;
+        assert_eq!(mine, open_to(&["comment"]));
+        let draft = actionable("me", json!({"draft": true}), none(), true);
+        assert_eq!(offered(true, draft).await, open_to(&["ready", "comment"]));
+        let closed = actionable("dana", json!({"state": "closed"}), none(), true);
+        assert_eq!(offered(true, closed).await, open_to(&["comment"]));
+
+        let open = offered(false, actionable("x", none(), none(), true)).await;
+        assert_eq!(open, open_to(&["close", "assign_me", "comment"]));
+        let done = json!({"state": "closed", "assignees": [user("me")]});
+        let done = offered(false, actionable("x", none(), done, true)).await;
+        assert_eq!(done, open_to(&["reopen", "comment"]));
+        let reader = offered(false, actionable("x", none(), none(), false)).await;
+        assert_eq!(
+            reader,
+            [
+                ("close".to_string(), true),
+                ("assign_me".to_string(), true),
+                ("comment".to_string(), false)
+            ]
+        );
+    }
+
+    async fn acted(
+        of_pull: bool,
+        action: &str,
+        value: &str,
+        handler: impl Fn(&HttpRequest) -> HttpResponse + Send + Sync + 'static,
+    ) -> (Result<(), IntakeError>, Vec<(Method, String, Value)>) {
+        let fake = Arc::new(FakeHttp::new(handler));
+        let answer = source(fake.clone())
+            .act(&target(of_pull), action, value)
+            .await;
+        let writes = fake
+            .requests()
+            .into_iter()
+            .filter(|r| r.method != Method::Get)
+            .map(|r| {
+                let path = r.url.strip_prefix(API).unwrap().to_string();
+                (r.method, path, r.body_json().unwrap())
+            })
+            .collect();
+        (answer, writes)
+    }
+
+    #[tokio::test]
+    async fn each_action_writes_once_what_it_says() {
+        let none = || json!({});
+        let theirs = || actionable("dana", json!({"draft": false}), json!({}), true);
+        for (action, value, event) in [
+            ("approve", "", "APPROVE"),
+            ("request_changes", "Why?", "REQUEST_CHANGES"),
+        ] {
+            let (answer, writes) = acted(true, action, value, theirs()).await;
+            answer.unwrap();
+            let body = match value {
+                "" => json!({"event": event, "commit_id": "abc123"}),
+                value => json!({"event": event, "commit_id": "abc123", "body": value}),
+            };
+            assert_eq!(
+                writes,
+                [(Method::Post, "/repos/o/r/pulls/10/reviews".into(), body)]
+            );
+        }
+
+        let draft = actionable("me", json!({"draft": true}), none(), true);
+        let (answer, writes) = acted(true, "ready", "", draft).await;
+        answer.unwrap();
+        assert_eq!(writes.len(), 1);
+        assert_eq!(writes[0].1, "/graphql");
+        assert_eq!(writes[0].2["variables"], json!({"id": "PR_1"}));
+        let query = writes[0].2["query"].as_str().unwrap();
+        assert!(query.contains("markPullRequestReadyForReview"), "{query}");
+
+        let issue_in = |state: &str| actionable("x", none(), json!({"state": state}), true);
+        for (action, before, after) in [("close", "open", "closed"), ("reopen", "closed", "open")] {
+            let (answer, writes) = acted(false, action, "", issue_in(before)).await;
+            answer.unwrap();
+            assert_eq!(
+                writes,
+                [(
+                    Method::Patch,
+                    "/repos/o/r/issues/20".into(),
+                    json!({"state": after})
+                )]
+            );
+        }
+        let (answer, writes) = acted(false, "assign_me", "", issue_in("open")).await;
+        answer.unwrap();
+        assert_eq!(writes[0].2, json!({"assignees": ["me"]}));
+    }
+
+    #[tokio::test]
+    async fn what_cannot_or_need_no_longer_be_done_is_said_and_not_sent() {
+        let none = || json!({});
+        for (of_pull, action, value, handler, words) in [
+            (
+                true,
+                "approve",
+                "",
+                actionable("me", none(), none(), true),
+                "your own pull request",
+            ),
+            (
+                true,
+                "approve",
+                "",
+                actionable(
+                    "dana",
+                    json!({"state": "closed", "merged": true}),
+                    none(),
+                    true,
+                ),
+                "merged",
+            ),
+            (
+                true,
+                "request_changes",
+                "",
+                actionable("dana", none(), none(), true),
+                "needs a value",
+            ),
+            (
+                false,
+                "close",
+                "",
+                actionable("x", none(), json!({"state": "closed"}), true),
+                "already closed",
+            ),
+        ] {
+            let (answer, writes) = acted(of_pull, action, value, handler).await;
+            let error = answer.unwrap_err().to_string();
+            assert!(error.contains(words), "{action}: {error}");
+            assert!(writes.is_empty(), "{action}: {writes:?}");
+        }
+        // GitHub drops an assignee it may not add without saying so.
+        let (answer, _) = acted(
+            false,
+            "assign_me",
+            "",
+            actionable("x", none(), none(), false),
+        )
+        .await;
+        assert!(answer.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_refusal_of_the_graphql_endpoint_is_told_in_its_words() {
+        let handler = |req: &HttpRequest| match req.url.ends_with("/graphql") {
+            true => HttpResponse::json(200, &json!({"errors": [{"message": "Not permitted"}]})),
+            false => actionable("me", json!({"draft": true}), json!({}), true)(req),
+        };
+        let (answer, _) = acted(true, "ready", "", handler).await;
+        assert_eq!(answer.unwrap_err().to_string(), "Not permitted");
+    }
+
+    #[tokio::test]
+    async fn a_review_is_of_the_commit_the_owner_saw() {
+        let fake = Arc::new(FakeHttp::new(full_pull));
+        let item = item_from_issue(&issue("o/r", 10, "old", json!({})), "o/r", 10, "assigned");
+        let read = source(fake).detail(&item).await.unwrap();
+        assert_eq!(read.detail.unwrap().revision.as_deref(), Some("abc123"));
+
+        let moved = actionable("dana", json!({"head": {"sha": "new456"}}), json!({}), true);
+        let (answer, writes) = acted(true, "approve", "", moved).await;
+        let error = answer.unwrap_err().to_string();
+        assert_eq!(
+            error,
+            "New commits were pushed since you opened this. Look at them first."
+        );
+        assert!(writes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_commit_that_is_approved_already_is_not_approved_again() {
+        let theirs = actionable("dana", json!({}), json!({}), true);
+        let approved = move |req: &HttpRequest| match req.url.contains("/pulls/10/reviews?") {
+            true => HttpResponse::json(
+                200,
+                &json!([{"user": user("me"), "state": "APPROVED", "commit_id": "abc123"}]),
+            ),
+            false => theirs(req),
+        };
+        let (answer, writes) = acted(true, "approve", "", approved).await;
+        let error = answer.unwrap_err().to_string();
+        assert!(error.contains("approved this commit already"), "{error}");
+        assert!(writes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_refused_write_is_explained_and_an_unread_item_is_not_written() {
+        for status in [403, 404] {
+            let theirs = actionable("dana", json!({}), json!({}), true);
+            let refused = move |req: &HttpRequest| match req.method {
+                Method::Get => theirs(req),
+                _ => HttpResponse::json(
+                    status,
+                    &json!({"message": "Resource not accessible by personal access token"}),
+                ),
+            };
+            let (answer, _) = acted(true, "approve", "", refused).await;
+            assert_eq!(
+                answer.unwrap_err().to_string(),
+                "Your GitHub token may not do this. It needs write access to pull requests of o/r."
+            );
+        }
+        let down = |_: &HttpRequest| HttpResponse::json(502, &json!({}));
+        let (answer, writes) = acted(false, "close", "", down).await;
+        assert!(matches!(answer, Err(IntakeError::NotSent(_))), "{answer:?}");
+        assert!(writes.is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_archived_repository_says_that_nothing_can_be_changed() {
+        let theirs = actionable("dana", json!({}), json!({}), true);
+        let archived = move |req: &HttpRequest| match req.url.ends_with("/repos/o/r") {
+            true => HttpResponse::json(200, &json!({"archived": true})),
+            false => theirs(req),
+        };
+        let src = source(Arc::new(FakeHttp::new(archived)));
+        let detail = src.detail(&target(true)).await.unwrap().detail.unwrap();
+        assert!(!detail.actions.is_empty());
+        for action in detail.actions {
+            let words = action.blocked.expect(&action.id);
+            assert!(words.contains("archived"), "{words}");
         }
     }
 }

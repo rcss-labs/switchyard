@@ -329,7 +329,9 @@ impl Store {
                     merged.seen = false;
                 }
                 let changed = touched || old.status != incoming.status;
-                merged.detail = merge_detail(old.detail, incoming.detail.clone(), changed);
+                // Reviews may have changed with whatever touched a pull request.
+                let reviews = incoming.source == SourceKind::Github && !touched;
+                merged.detail = merge_detail(old.detail, incoming.detail.clone(), changed, reviews);
                 merged
             }
         };
@@ -819,19 +821,31 @@ fn words(text: &str) -> String {
     text.chars().filter(|c| c.is_alphanumeric()).collect()
 }
 
+/// The chips of a pull request that a poll cannot tell. That it was merged or closed is not
+/// among them: a poll brings only what is open.
+const READ_CHIPS: [&str; 2] = ["Approved", "Changes requested"];
+
 /// What stays of an item's detail when a poll brings it again.
 fn merge_detail(
     old: Option<ItemDetail>,
     new: Option<ItemDetail>,
     changed: bool,
+    reviews: bool,
 ) -> Option<ItemDetail> {
     match (old, new) {
         (old, None) => old,
         (Some(old), Some(new)) if old.fetched_at.is_some() && new.fetched_at.is_none() => {
             Some(if changed {
+                // How the reviews stand is only known from a whole read.
+                let mut chips = new.chips;
+                let known = old.chips.iter().filter(|c| {
+                    reviews && READ_CHIPS.contains(&c.text.as_str()) && !chips.contains(c)
+                });
+                let known: Vec<_> = known.cloned().collect();
+                chips.extend(known);
                 ItemDetail {
                     type_label: new.type_label,
-                    chips: new.chips,
+                    chips,
                     ..old
                 }
             } else {

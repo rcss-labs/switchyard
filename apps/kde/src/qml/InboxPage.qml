@@ -7,6 +7,35 @@ import org.kde.kirigami as Kirigami
 Item {
     id: page
     signal sendToAgent(var item)
+    signal startSeveral(var items)
+    /// The items picked for one action on several, and where a Shift click starts.
+    property var picked: []
+    property string anchorId: ""
+    readonly property bool several: picked.length > 1
+    function toggle(id) {
+        const next = picked.filter(i => i !== id)
+        if (next.length === picked.length) next.push(id)
+        picked = next
+        anchorId = id
+    }
+    function pick(id, modifiers) {
+        if (modifiers & Qt.ShiftModifier) {
+            const all = []
+            for (let i = 0; i < list.count; ++i) all.push(app.inbox.get(i).itemId)
+            const from = all.indexOf(anchorId || list.chosenId), to = all.indexOf(id)
+            if (from >= 0 && to >= 0) picked = all.slice(Math.min(from, to), Math.max(from, to) + 1)
+            return
+        }
+        // The first Ctrl click adds to the one that is chosen.
+        if (picked.length === 0 && list.chosenId !== "" && list.chosenId !== id) picked = [list.chosenId]
+        toggle(id)
+    }
+    /// What is gone from the list (dismissed, filtered) is not picked any more.
+    function prunePicked() {
+        const next = picked.filter(id => listHas(id))
+        if (next.length !== picked.length) picked = next
+    }
+    Keys.onEscapePressed: (event) => { event.accepted = picked.length > 0; picked = [] }
     signal openSettings(string name)
     property string sourceFilter: app.inboxFilter.source || ""
     property bool unseenOnly: app.inboxFilter.unseenOnly === true
@@ -27,7 +56,34 @@ Item {
         list.choose(id)
         app.reader.open(id)
     }
-    function refreshChosen() { app.reader.show(list.chosenId); dismissible = shownUndismissed() }
+    /// The ids as listed when the chosen one was last among them: where to go on when it leaves.
+    property var order: []
+    property string lastChosen: ""
+    // An item with an agent on it is not to be started again.
+    Connections {
+        target: app.startPlan
+        function onStarted(item) { page.picked = page.picked.filter(other => other !== item) }
+    }
+    function refreshChosen() {
+        if (listHas(list.chosenId)) {
+            const ids = []
+            for (let i = 0; i < list.count; ++i) ids.push(app.inbox.get(i).itemId)
+            order = ids
+            lastChosen = list.chosenId
+            app.holdInboxItem(list.chosenId)
+        }
+        app.reader.show(list.chosenId)
+        dismissible = shownUndismissed()
+    }
+    /// The next one still listed, else the one above, else the first.
+    function neighbour(id) {
+        const at = order.indexOf(id)
+        if (at >= 0) {
+            const near = order.slice(at + 1).concat(order.slice(0, at).reverse()).find(other => listHas(other))
+            if (near) return near
+        }
+        return list.count > 0 ? app.inbox.get(0).itemId || "" : "" // empty while the list is being replaced
+    }
     /// The items on screen that "Dismiss all" would dismiss.
     property var dismissible: []
     function shownUndismissed() {
@@ -37,7 +93,7 @@ Item {
     }
     function listHas(id) { for (let i = 0; i < list.count; ++i) if (app.inbox.get(i).itemId === id) return true; return false }
     function ensureChosen() {
-        if (list.chosenId === "" || !listHas(list.chosenId)) list.chosenId = list.count > 0 ? app.inbox.get(0).itemId || "" : "" // empty while the list is being replaced
+        if (list.chosenId === "" || !listHas(list.chosenId)) list.chosenId = neighbour(list.chosenId || lastChosen)
         refreshChosen()
     }
 
@@ -170,16 +226,20 @@ Item {
                 onCountChanged: page.ensureChosen()
                 delegate: InboxRow {
                     width: ListView.view.width
-                    highlighted: list.chosenId === itemId
-                    onClicked: { list.choose(itemId); app.reader.open(itemId) }
+                    highlighted: page.several ? picked : list.chosenId === itemId
+                    picking: page.picked.length > 0
+                    picked: page.picked.indexOf(itemId) >= 0
+                    onPickToggled: { forceActiveFocus(); page.toggle(itemId) }
+                    onPickClicked: (modifiers) => { forceActiveFocus(); page.pick(itemId, modifiers) }
+                    onClicked: { page.picked = []; page.anchorId = itemId; list.choose(itemId); app.reader.open(itemId) }
                     onOpenLink: { list.choose(itemId); app.reader.open(itemId); app.openWebLink(url) }
                 }
                 Connections {
                     target: app.inbox
                     function onDataChanged() { page.refreshChosen() }
-                    function onModelReset() { page.ensureChosen() }
+                    function onModelReset() { page.ensureChosen(); page.prunePicked() }
                     function onRowsInserted() { page.ensureChosen() }
-                    function onRowsRemoved() { page.ensureChosen() }
+                    function onRowsRemoved() { page.ensureChosen(); page.prunePicked() }
                 }
             Kirigami.PlaceholderMessage {
                 anchors.centerIn: parent
@@ -197,9 +257,40 @@ Item {
             }
             }
             Kirigami.Separator { Layout.fillHeight: true; visible: page.width >= Kirigami.Units.gridUnit * 30 }
+            // Several picked: what can be done with them together, in the place of the detail.
+            Item {
+                objectName: "inboxSelected"
+                visible: page.several
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.preferredWidth: page.width * 0.58
+                readonly property var free: page.picked.filter(id => !app.inboxItem(id).sessionId)
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    spacing: Kirigami.Units.largeSpacing
+                    Kirigami.Heading { level: 2; objectName: "inboxSelectedCount"; Layout.alignment: Qt.AlignHCenter; text: page.picked.length + " selected" }
+                    PrimaryButton {
+                        objectName: "startSeveral"
+                        Layout.alignment: Qt.AlignHCenter
+                        readonly property int count: parent.parent.free.length
+                        text: count === 1 ? "Start 1 agent" : "Start " + count + " agents"
+                        icon.name: "media-playback-start"
+                        enabled: count > 0
+                        onClicked: page.startSeveral(page.picked)
+                    }
+                    QQC2.Button {
+                        objectName: "dismissSeveral"
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "Dismiss"
+                        icon.name: "dialog-close"
+                        onClicked: { app.putAway(page.picked); app.call("inbox.dismiss_many", { ids: page.picked }, function(ok, r, m) { if (ok) page.picked = []; else page.actionError = m }) }
+                    }
+                    QQC2.Button { Layout.alignment: Qt.AlignHCenter; flat: true; text: "Clear selection"; onClicked: page.picked = [] }
+                }
+            }
             InboxDetail {
                 id: detail
-                visible: page.width >= Kirigami.Units.gridUnit * 30
+                visible: !page.several && page.width >= Kirigami.Units.gridUnit * 30
                 Layout.fillWidth: true
                 Layout.fillHeight: true
                 Layout.preferredWidth: page.width * 0.58
@@ -236,6 +327,7 @@ Item {
                 onRejected: dismissAll.close()
                 onAccepted: {
                     dismissAll.close()
+                    app.putAway(dismissAll.ids)
                     app.call("inbox.dismiss_many", { ids: dismissAll.ids }, function(ok, r, m) { if (!ok) page.actionError = m })
                 }
             }
