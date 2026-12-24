@@ -93,6 +93,8 @@ pub mod error_code {
     pub const CONNECTOR_REFUSED: i64 = -32011;
     /// A connector: the service cannot be reached.
     pub const CONNECTOR_UNREACHABLE: i64 = -32012;
+    /// `logs.lines`, `logs.give`: the file was read anew since the `generation` that was sent.
+    pub const LOG_REPLACED: i64 = -32013;
 }
 
 /// Server push, sent as a JSON-RPC notification with method `event`.

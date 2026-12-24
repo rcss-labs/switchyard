@@ -6,5 +6,6 @@
     {"n": 44, "at": "2026-12-23T00:00:14Z", "level": "warning", "text": "2026-12-23 00:00:14 WARN payload: aaaaaaaa", "cut": 1258291}
   ],
   "first": 41,
+  "generation": 3,
   "total": 21000000
 }

@@ -24,6 +24,8 @@ const ANSWERS: Duration = Duration::from_secs(12);
 struct Open {
     host: String,
     path: String,
+    /// The highest generation of the file that was heard of.
+    generation: u64,
     used: Instant,
     /// The filter as it was asked, for a Runner that has forgotten the log.
     filter: Option<(String, LogsFilter)>,
@@ -47,6 +49,10 @@ fn refusal(refusal: Refusal) -> RpcError {
     match refusal {
         Refusal::Missing(why) => rpc(error_code::NOT_FOUND, why),
         Refusal::Refused(why) => invalid(why),
+        Refusal::Replaced => rpc(
+            error_code::LOG_REPLACED,
+            "the file was replaced and read anew: ask for its lines again",
+        ),
     }
 }
 
@@ -141,14 +147,24 @@ impl Engine {
         }
     }
 
+    fn saw_generation(&self, id: &str, generation: u64) {
+        if let Some(entry) = self.logs.open.lock().unwrap().get_mut(id) {
+            entry.generation = entry.generation.max(generation);
+        }
+    }
+
     async fn reopen_log(&self, id: &str, entry: &Open) -> Result<(), RpcError> {
+        // The file may have changed meanwhile: it counts as read anew.
+        let known = self.log_entry(id)?.generation;
         let open = Op::LogOpen {
             id: id.into(),
             path: entry.path.clone(),
+            generation: known + 1,
         };
         self.log_op::<LogFile>(&entry.host, open)
             .await?
             .map_err(refusal)?;
+        self.saw_generation(id, known + 1);
         // What was asked for is read again before it is answered, as far as that is quick.
         for _ in 0..100 {
             let status = Op::LogStatus {
@@ -197,6 +213,7 @@ impl Engine {
             let mut file = now.file;
             file.host = (entry.host != LOCAL_HOST).then(|| entry.host.clone());
             let mut events = Vec::new();
+            self.saw_generation(&id, file.generation);
             if let Some(known) = self.logs.open.lock().unwrap().get_mut(&id) {
                 if known.file.as_ref() != Some(&file) {
                     known.file = Some(file.clone());
@@ -239,6 +256,7 @@ impl Engine {
         let open = Op::LogOpen {
             id: id.clone(),
             path: p.path.clone(),
+            generation: 1,
         };
         let mut file: LogFile = self.log_op(&host, open).await?.map_err(refusal)?;
         file.host = (host != LOCAL_HOST).then(|| host.clone());
@@ -260,6 +278,7 @@ impl Engine {
                 Open {
                     host,
                     path: p.path,
+                    generation: file.generation,
                     used: Instant::now(),
                     filter: None,
                     file: Some(file.clone()),
@@ -285,6 +304,7 @@ impl Engine {
             })
             .await?;
         now.file.host = (host != LOCAL_HOST).then_some(host);
+        self.saw_generation(&p.id, now.file.generation);
         to_value(&now)
     }
 
@@ -293,6 +313,7 @@ impl Engine {
         let lines: LogLines = self
             .on_log(&p.id, || Op::LogLines { ask: p.clone() })
             .await?;
+        self.saw_generation(&p.id, lines.generation);
         to_value(&lines)
     }
 
@@ -341,6 +362,7 @@ impl Engine {
             from_line: p.from_line,
             to_line: p.to_line,
             filter_id: p.filter_id.clone(),
+            generation: p.generation,
         };
         let name = given_name(&entry.path, &selection);
         let (file, cut, steps) = self

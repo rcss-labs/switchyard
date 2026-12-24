@@ -57,7 +57,11 @@ fn give(
 
 pub(crate) fn run(logs: &Logs, cache: &Path, op: Op) -> OpResult<Value> {
     Ok(match op {
-        Op::LogOpen { id, path } => json!(logs.open(&id, &path, cache)),
+        Op::LogOpen {
+            id,
+            path,
+            generation,
+        } => json!(logs.open_at(&id, &path, cache, generation)),
         Op::LogStatus { id, filter_id } => json!(logs.now(&id, filter_id.as_deref())),
         Op::LogLines { ask } => json!(logs.lines(&ask)),
         Op::LogFilter { filter_id, ask } => json!(logs.filter(&filter_id, &ask)),

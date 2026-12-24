@@ -61,6 +61,7 @@ impl Rig {
             from_line,
             count,
             filter_id: filter_id.map(Into::into),
+            generation: None,
         };
         self.logs.lines(&ask).unwrap().lines
     }
@@ -321,6 +322,7 @@ fn a_new_filter_ends_the_old_search() {
         from_line: 1,
         count: 1,
         filter_id: Some("old".into()),
+        generation: None,
     };
     assert!(matches!(rig.logs.lines(&ask), Err(Refusal::Missing(_))));
     assert_eq!(rig.searched("new").matches, 0);
@@ -351,7 +353,7 @@ fn a_line_of_two_megabytes_is_cut_on_screen_and_whole_when_given() {
     let (given, cut) = rig.given(Selection {
         from_line: Some(2),
         to_line: Some(3),
-        filter_id: None,
+        ..Default::default()
     });
     assert!(!cut);
     assert_eq!(given, format!("{long}\nafter\n").into_bytes());
@@ -399,6 +401,7 @@ fn an_answer_of_lines_stays_under_half_a_megabyte() {
         from_line: 1,
         count: 5000,
         filter_id: None,
+        generation: None,
     };
     let answer = rig.logs.lines(&ask).unwrap();
     assert!(serde_json::to_vec(&answer).unwrap().len() <= 512 * 1024);
@@ -532,6 +535,7 @@ fn a_fifth_log_of_a_computer_closes_the_one_not_looked_at_longest() {
         from_line: 1,
         count: 1,
         filter_id: None,
+        generation: None,
     };
     rig.logs.lines(&ask).unwrap();
     open("e");
@@ -742,6 +746,7 @@ fn a_filter_of_nothing_ends_the_search_without_reading_the_file() {
             from_line: 1,
             count: 1,
             filter_id: Some(filter_id.into()),
+            generation: None,
         };
         assert!(matches!(rig.logs.lines(&ask), Err(Refusal::Missing(_))));
         assert!(rig.logs.now("l", Some(filter_id)).unwrap().filter.is_none());
@@ -757,4 +762,70 @@ fn json_of_other_loggers_has_its_time_and_level() {
     assert_eq!(lines[0].level, Some(LogLevel::Error));
     assert_eq!(lines[1].at, Some(time("2026-03-01T10:11:13Z")));
     assert_eq!(lines[1].level, Some(LogLevel::Warning));
+}
+
+fn lines_of(rig: &Rig, generation: Option<u64>) -> Result<(u64, Vec<String>), Refusal> {
+    let ask = LogsLines {
+        id: "l".into(),
+        from_line: 1,
+        count: 10,
+        filter_id: None,
+        generation,
+    };
+    let answer = rig.logs.lines(&ask)?;
+    let texts = answer.lines.into_iter().map(|l| l.text).collect();
+    Ok((answer.generation, texts))
+}
+
+/// Another file at the path, as rotation by renaming leaves it.
+fn replace(rig: &Rig, content: &[u8]) {
+    let new = rig.file("new.log", content);
+    std::fs::rename(new, rig.dir.path().join("app.log")).unwrap();
+}
+
+fn at_generation(rig: &Rig, generation: u64, lines: u64) -> LogFile {
+    rig.wait(|f| f.generation == generation && f.lines == lines && f.state == LogState::Ready)
+}
+
+#[test]
+fn every_new_reading_raises_the_generation() {
+    let rig = Rig::new();
+    assert_eq!(rig.read(b"a\n").generation, 1);
+    assert_eq!(rig.filter(words("a")).generation, 1);
+    assert_eq!(lines_of(&rig, Some(1)).unwrap().0, 1);
+    replace(&rig, b"b\nc\n");
+    at_generation(&rig, 2, 2);
+    assert_eq!(rig.searched("f").generation, 2);
+    // Replaced again before the next look: the call itself notices.
+    replace(&rig, b"d\ne\nf\n");
+    assert_eq!(lines_of(&rig, Some(2)), Err(Refusal::Replaced));
+    at_generation(&rig, 3, 3);
+    assert_eq!(lines_of(&rig, Some(3)).unwrap().1, ["d", "e", "f"]);
+    assert_eq!(lines_of(&rig, None).unwrap().0, 3);
+    // Growth is no new reading.
+    let path = rig.dir.path().join("app.log");
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(b"g\n").unwrap();
+    at_generation(&rig, 3, 4);
+}
+
+#[test]
+fn nothing_is_given_for_an_old_generation() {
+    let rig = Rig::new();
+    rig.read(b"one\ntwo\n");
+    let of = |generation| Selection {
+        from_line: Some(1),
+        to_line: Some(1),
+        filter_id: None,
+        generation,
+    };
+    let part = |generation| rig.logs.part("l", &of(generation), None, 1000);
+    assert_eq!(part(Some(1)).unwrap().data, b"one\n");
+    // Rewritten in place, and asked for before anyone looked.
+    rig.file("app.log", b"new\nlines\nmore\n");
+    assert_eq!(part(Some(1)).unwrap_err(), Refusal::Replaced);
+    at_generation(&rig, 2, 3);
+    assert_eq!(part(Some(2)).unwrap().data, b"new\n");
+    assert_eq!(part(None).unwrap().data, b"new\n");
+    assert_eq!(part(Some(1)).unwrap_err(), Refusal::Replaced);
 }
