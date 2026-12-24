@@ -176,7 +176,7 @@ public:
     QJsonObject buildNames;
     QList<QJsonObject> copyLists, copyFrees, copyRestores, copyNames; // params
     int copyStops = 0;
-    bool freeDeferred = false, listDeferred = false;
+    bool freeDeferred = false, listDeferred = false, restoreDeferred = false;
     std::optional<QPair<int, QString>> freeFailure, restoreFailure;
     QJsonObject copiesAnswer(bool withList = true) const;
     void pushCopies(bool withList = true);

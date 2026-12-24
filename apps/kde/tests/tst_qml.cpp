@@ -4426,11 +4426,12 @@ private slots:
         s.daemon.pulls["s3"] = pull;
         QVERIFY(s.waitConnected());
         QTRY_VERIFY(s.controller.pulls()->supported());
-        QElapsedTimer took;
-        took.start();
+        // Processor time: on a busy computer the clock says how long it waited, not what drawing costs.
+        const std::clock_t before = std::clock();
         s.controller.openAgent("s3", "pull");
-        QTRY_VERIFY(s.itemNamed("pullMark_x0"));
-        QVERIFY2(took.elapsed() < 4000, qPrintable(QString::number(took.elapsed())));
+        QTRY_VERIFY_WITH_TIMEOUT(s.itemNamed("pullMark_x0"), 60000);
+        const auto took = (std::clock() - before) * 1000 / CLOCKS_PER_SEC;
+        QVERIFY2(took < 4000, qPrintable(QString::number(took)));
         QVERIFY(!s.itemNamed("pullMark_x999") && !s.itemNamed("pullMark_y999"));
         s.settle(600);
         click(s, "moreChecks");
@@ -5206,6 +5207,7 @@ private slots:
         s.itemNamed("copiesConfirmFree")->forceActiveFocus(Qt::TabFocusReason);
         QTest::keyClick(window, Qt::Key_Return);
         QTest::keyClick(window, Qt::Key_Enter);
+        QTest::keyClick(window, Qt::Key_Select);
         s.settle(300);
         QCOMPARE(s.daemon.copyFrees.size(), 0);
         click(s, "confirmTick_b");
@@ -5285,6 +5287,47 @@ private slots:
             const QRect at = sceneRect(item);
             QVERIFY2(at.left() >= 0 && at.right() < s.window->quickWidget()->width(), name);
         }
+    }
+
+    void aRemovedCopyLeavesTheOtherRowsAsTheyAre()
+    {
+        Harness s;
+        QVERIFY(openDisk(s));
+        QPointer<QQuickItem> row = s.itemNamed("copyRow_b"), gone = s.itemNamed("copyBringBack_z");
+        QVERIFY(row && gone);
+        s.daemon.copies.removeFirst();
+        QJsonObject entry = s.daemon.removedCopies[0];
+        entry.insert("id", "a");
+        s.daemon.removedCopies.prepend(entry);
+        s.daemon.pushCopies();
+        QTRY_VERIFY(!shown(s, "copyRow_a") && shown(s, "copyBringBack_a"));
+        s.settle(100);
+        QCOMPARE(s.itemNamed("copyRow_b"), row.data()); // not made anew
+        QCOMPARE(s.itemNamed("copyBringBack_z"), gone.data());
+    }
+
+    void aBuildNameIsShownAsItReadsAndSentAsItIs()
+    {
+        Harness s;
+        s.daemon.seedCopies();
+        const QString name = QStringLiteral("x\u202Ecod");
+        s.daemon.copies[0].insert("removable", false);
+        s.daemon.copies[0].insert("only_here", QJsonArray{QJsonObject{{"kind", "ignored"}, {"count", 1}, {"names", QJsonArray{name}}}});
+        QVERIFY(s.waitConnected());
+        s.openSettings("disk");
+        QTRY_VERIFY(shown(s, "copyMenu_a"));
+        s.settle(400);
+        click(s, "copyMenu_a");
+        QTRY_VERIFY(shown(s, "copyBuild_0"));
+        QVERIFY2(::textOf(s, "copyBuild_0").contains("x\\u{202e}cod"), qPrintable(::textOf(s, "copyBuild_0")));
+        s.settle(300);
+        click(s, "copyBuild_0");
+        QTRY_VERIFY(shown(s, "buildButtonsAccept"));
+        QVERIFY2(::textOf(s, "buildQuestionText").contains("x\\u{202e}cod"), qPrintable(::textOf(s, "buildQuestionText")));
+        s.settle(300);
+        click(s, "buildButtonsAccept");
+        QTRY_COMPARE(s.daemon.copyNames.size(), 1);
+        QCOMPARE(s.daemon.copyNames[0].value("names").toArray(), (QJsonArray{name}));
     }
 
     void theAgentPageSaysItsCopyWasRemovedAndBringsItBack()

@@ -14,6 +14,14 @@ ColumnLayout {
     readonly property var v: app.copies.view
     readonly property var rows: v.rows || []
     readonly property var removed: v.removed || []
+    // By id: the lists keep their rows while copies come and go.
+    readonly property var rowsById: byId(rows)
+    readonly property var removedById: byId(removed)
+    function byId(list) {
+        const found = {}
+        for (const one of list) found[one.id] = one
+        return found
+    }
     readonly property var job: v.job || ({})
     readonly property bool connected: app.connectionState === "connected"
     spacing: Kirigami.Units.largeSpacing
@@ -79,11 +87,12 @@ ColumnLayout {
         QQC2.Label { textFormat: Text.PlainText; visible: !!pane.v.loaded && pane.rows.length === 0; text: "There is no old copy of the code."; opacity: 0.7 }
 
         Repeater {
-            model: pane.rows.length
+            model: app.copies.rowIds
             ColumnLayout {
                 id: line
                 required property int index
-                readonly property var copy: pane.rows[index] || ({})
+                required property string copyId
+                readonly property var copy: pane.rowsById[copyId] || ({})
                 objectName: "copyRow_" + (copy.id || "")
                 // The first three, the rest on request, and whatever something is happening to.
                 visible: pane.showAll || index < 3 || !!copy.state
@@ -194,11 +203,11 @@ ColumnLayout {
         Layout.fillWidth: true
         Layout.maximumWidth: Kirigami.Units.gridUnit * 56
         Repeater {
-            model: pane.removed.length
+            model: app.copies.removedIds
             RowLayout {
                 id: gone
-                required property int index
-                readonly property var entry: pane.removed[index] || ({})
+                required property string copyId
+                readonly property var entry: pane.removedById[copyId] || ({})
                 Layout.fillWidth: true
                 spacing: Kirigami.Units.largeSpacing
                 ColumnLayout {
@@ -255,7 +264,7 @@ ColumnLayout {
                 required property var modelData
                 required property int index
                 objectName: "copyBuild_" + index
-                text: "Count \u201c" + app.plainText(modelData).replace(/&/g, "&&") + "\u201d as build output here\u2026"
+                text: "Count \u201c" + app.plainText(app.copies.shown(modelData)).replace(/&/g, "&&") + "\u201d as build output here\u2026"
                 enabled: !pane.v.busy && pane.connected
                 onTriggered: buildQuestion.ask(modelData, menu.copy.project)
             }
@@ -281,7 +290,8 @@ ColumnLayout {
                 Layout.fillWidth: true
                 wrapMode: Text.WrapAtWordBoundaryOrAnywhere
                 font.bold: true
-                text: "Count \u201c" + buildQuestion.name + "\u201d as build output in " + buildQuestion.project.split("/").pop() + "?"
+                objectName: "buildQuestionText"
+                text: "Count \u201c" + app.copies.shown(buildQuestion.name) + "\u201d as build output in " + app.copies.shown(buildQuestion.project.split("/").pop()) + "?"
             }
             QQC2.Label {
                 textFormat: Text.PlainText
