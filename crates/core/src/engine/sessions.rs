@@ -601,7 +601,7 @@ impl Engine {
             .any(|h| h.name == host && h.status == HostStatus::NeedsUpdate)
     }
 
-    fn workers_ask(&self, session: &Session) -> WorkersAsk {
+    pub(super) fn workers_ask(&self, session: &Session) -> WorkersAsk {
         let alive = matches!(
             session.terminal,
             TerminalStatus::Live | TerminalStatus::Elsewhere

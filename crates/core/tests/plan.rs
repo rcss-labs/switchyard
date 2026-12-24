@@ -271,3 +271,177 @@ async fn texts_are_plain_and_cut() {
         "<b>**bold**</b> [31m גרסה"
     );
 }
+
+// ----- what Core sees by itself -----
+
+async fn tool(rig: &mut Rig, id: &str, name: &str, input: Value) {
+    let done = json!({"tool_name": name, "tool_input": input, "tool_response": {}});
+    rig.event(id, "PostToolUse", done).await;
+}
+
+/// The goal of this agent.
+fn goal_of<'a>(plan: &'a Value, id: &str) -> &'a Value {
+    let groups = plan["groups"].as_array().unwrap().iter();
+    let mut goals = groups.flat_map(|g| g["goals"].as_array().unwrap());
+    goals
+        .find(|g| g["session_ids"] == json!([id]))
+        .unwrap_or_else(|| panic!("no goal of {id}: {plan}"))
+}
+
+fn titles(goal: &Value) -> Vec<(String, String)> {
+    goal["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let text = |field: &str| s[field].as_str().unwrap().to_string();
+            (text("title"), text("state"))
+        })
+        .collect()
+}
+
+fn pairs(of: &[(&str, &str)]) -> Vec<(String, String)> {
+    of.iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect()
+}
+
+#[tokio::test]
+async fn an_agent_without_a_plan_is_one_goal_with_its_step_list() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go"}))
+        .await;
+    let todos = json!({"todos": [
+        {"content": "Read", "status": "completed"},
+        {"content": "Write", "status": "in_progress"},
+        {"content": "Test", "status": "pending"}]});
+    tool(&mut rig, &id, "TodoWrite", todos).await;
+    let name = rig.session(&id).await["name"].as_str().unwrap().to_string();
+
+    let plan = get(&mut rig).await;
+    let goal = goal_of(&plan, &id);
+    assert_eq!(
+        (&goal["title"], &goal["source"]),
+        (&json!(name), &json!("project"))
+    );
+    assert!(goal.get("stated_at").is_none(), "{goal}");
+    assert_eq!(
+        titles(goal),
+        pairs(&[("Read", "done"), ("Write", "running"), ("Test", "todo")])
+    );
+    assert_eq!(goal["steps"][1]["source"], "list");
+    assert_eq!(plan["groups"][0]["source"], "project");
+    let since = goal["steps"][0]["since"].clone();
+    later(&rig, 600);
+
+    // The agent waits for the owner: nothing is shown as running.
+    rig.event(&id, "Stop", json!({})).await;
+    let plan = get(&mut rig).await;
+    let goal = goal_of(&plan, &id);
+    assert_eq!(goal["steps"][1]["state"], "waiting", "{goal}");
+    assert_eq!(goal["steps"][1]["waiting_for"], "you");
+    assert_eq!(goal["steps"][0]["since"], since);
+}
+
+#[tokio::test]
+async fn an_agent_without_a_list_is_one_step() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go"}))
+        .await;
+    tool(&mut rig, &id, "Bash", json!({"command": "cargo test"})).await;
+    let plan = get(&mut rig).await;
+    let goal = goal_of(&plan, &id);
+    assert_eq!(titles(goal), pairs(&[("The agent's work", "running")]));
+    let step = &goal["steps"][0];
+    assert_eq!(step["source"], "session");
+    assert_eq!(step["note"], "Runs: cargo test");
+    assert_eq!(step["session_id"], json!(id));
+}
+
+/// Made-up logs in a Claude home: one subagent at work, two that ended, one of them badly.
+fn subagents(home: &std::path::Path, id: &str) {
+    let now = chrono::Utc::now().to_rfc3339();
+    let project = home.join(".claude/projects/fake");
+    let folder = project.join(id).join("subagents");
+    std::fs::create_dir_all(&folder).unwrap();
+    let asked = |text: &str| {
+        json!({"type": "user", "timestamp": now, "message": {"content": text}}).to_string() + "\n"
+    };
+    let mut main = asked("the job");
+    for (n, title, over) in [
+        (1, "update the callers", None),
+        (2, "read the docs", Some(false)),
+        (3, "try the old way", Some(true)),
+    ] {
+        std::fs::write(folder.join(format!("agent-a{n}.jsonl")), asked("a part")).unwrap();
+        let meta = json!({"description": title, "agentType": "general-purpose",
+            "toolUseId": format!("t{n}")});
+        std::fs::write(
+            folder.join(format!("agent-a{n}.meta.json")),
+            meta.to_string(),
+        )
+        .unwrap();
+        let call = json!({"type": "assistant", "timestamp": now, "message": {"content": [
+            {"type": "tool_use", "id": format!("t{n}"), "name": "Agent",
+             "input": {"description": title}}]}});
+        main += &(call.to_string() + "\n");
+        if let Some(failed) = over {
+            let status = if failed { "failed" } else { "completed" };
+            let told = format!(
+                "<task-notification><task-id>a{n}</task-id><status>{status}</status>\
+                 </task-notification>"
+            );
+            main += &asked(&told);
+        }
+    }
+    std::fs::write(project.join(format!("{id}.jsonl")), main).unwrap();
+}
+
+#[tokio::test]
+async fn subagents_of_the_present_run_are_steps_and_ended_ones_fold() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    let _yard = rig.yard(&id).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    subagents(&rig.cfg.home, &id);
+    // They are read while the screen is open, so they come with a later look.
+    let mut plan = get(&mut rig).await;
+    for _ in 0..100 {
+        if plan.to_string().contains("Subagent: ") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        plan = get(&mut rig).await;
+    }
+    let goal = goal_of(&plan, &id);
+    assert_eq!(
+        titles(goal)[1..],
+        pairs(&[
+            ("Subagent: update the callers", "running"),
+            ("2 subagents finished, 1 failed", "done"),
+        ])
+    );
+    let running = &goal["steps"][1];
+    assert_eq!(
+        (&running["source"], &running["worker"]),
+        (&json!("worker"), &json!("a1"))
+    );
+    assert_eq!(running["by"], "update the callers");
+}
+
+#[tokio::test]
+async fn nothing_to_come_is_invented() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go"}))
+        .await;
+    let plan = get(&mut rig).await;
+    assert_eq!(titles(goal_of(&plan, &id)).len(), 1, "{plan}");
+    assert_eq!(plan["counts"]["todo"], 0, "{plan}");
+    let words = plan["groups"].to_string();
+    for invented in ["Merge", "Tag", "Release", "Pull request"] {
+        assert!(!words.contains(invented), "{invented}: {plan}");
+    }
+}

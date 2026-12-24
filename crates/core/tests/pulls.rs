@@ -832,3 +832,81 @@ async fn a_waiting_agent_with_a_merged_pull_request_is_finished_by_freeing() {
         "{s}"
     );
 }
+
+/// What the plan screen shows of this agent's work after its own.
+async fn after_the_work(rig: &mut Rig) -> Vec<(String, String)> {
+    let plan = rig.ok("plan.get", json!({})).await;
+    let steps = plan["groups"][0]["goals"][0]["steps"]
+        .as_array()
+        .unwrap()
+        .clone();
+    steps
+        .iter()
+        .filter(|s| s["source"] == "pull" || s["source"] == "check")
+        .map(|s| {
+            let text = |field: &str| s[field].as_str().unwrap().to_string();
+            (text("title"), text("state"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_pull_request_adds_checks_and_merge() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({}));
+    assert!(after_the_work(&mut rig).await.is_empty());
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    let of = |steps: [(&str, &str); 3]| steps.map(|(a, b)| (a.to_string(), b.to_string())).to_vec();
+    assert_eq!(
+        after_the_work(&mut rig).await,
+        of([
+            ("Pull request #7", "done"),
+            ("Checks", "failed"),
+            ("Merge", "todo")
+        ])
+    );
+    let plan = rig.ok("plan.get", json!({})).await;
+    let steps = &plan["groups"][0]["goals"][0]["steps"];
+    let checks = steps
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["source"] == "check")
+        .unwrap();
+    assert_eq!(checks["note"], "test failed", "{checks}");
+    assert_eq!(checks["link"]["kind"], "check", "{checks}");
+
+    rig.change(|w| {
+        w.sha = "bbb222";
+        w.check = "success";
+        w.mergeable = "clean";
+    });
+    rig.get("s1").await;
+    assert_eq!(
+        after_the_work(&mut rig).await,
+        of([
+            ("Pull request #7", "done"),
+            ("Checks", "done"),
+            ("Merge", "waiting")
+        ])
+    );
+    // It is ready: that waits for the owner.
+    let plan = rig.ok("plan.get", json!({})).await;
+    let waits = plan["waits"].as_array().unwrap();
+    assert!(
+        waits
+            .iter()
+            .any(|w| w["kind"] == "pull" && w["session_id"] == "s1" && w["url"] == URL),
+        "{plan}"
+    );
+
+    rig.change(|w| w.state = "merged");
+    rig.get("s1").await;
+    let shown = after_the_work(&mut rig).await;
+    assert_eq!(
+        shown[2],
+        ("Merged".to_string(), "done".to_string()),
+        "{shown:?}"
+    );
+}

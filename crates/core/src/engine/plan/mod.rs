@@ -1,21 +1,28 @@
 //! The plan screen (docs/api.md, "Plan"): what the agents stated and what Core sees of them, put
 //! together. It shows and nothing more: nothing here holds back or checks what an agent does.
 
+mod derived;
 mod stated;
 mod text;
 
 use super::*;
 use chrono::{DateTime, Utc};
+use derived::Observed;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use switchyard_proto::{
-    Plan, PlanCounts, PlanGoal, PlanGroup, PlanSaid, PlanSource, PlanState, PlanStep, StatedPlan,
-    StepSource,
+    Plan, PlanCounts, PlanGoal, PlanGroup, PlanSaid, PlanSource, PlanState, PlanStep, PlanWait,
+    PlanWaitKind, StatedPlan, StepSource, TerminalStatus, Worker, LOCAL_HOST,
 };
+
+/// The step that the ended subagents fold into.
+const ENDED: &str = "w:ended";
+/// A goal that is all done folds to one line after this.
+const FOLDS_AFTER: chrono::TimeDelta = chrono::TimeDelta::days(1);
 
 #[derive(Default)]
 pub(super) struct Planner {
@@ -27,6 +34,9 @@ pub(super) struct Planner {
     unwritten: AtomicBool,
     writing: AtomicBool,
     disk: Mutex<()>,
+    /// What was last read of who works inside each agent.
+    workers: Mutex<HashMap<String, Vec<Worker>>>,
+    reading_workers: AtomicBool,
 }
 
 /// `plan.json`.
@@ -107,6 +117,131 @@ fn goal(id: String, title: String, source: PlanSource, session: &str) -> PlanGoa
     }
 }
 
+fn step(id: String, title: String, state: PlanState, source: StepSource) -> PlanStep {
+    PlanStep {
+        id,
+        title,
+        state,
+        source,
+        session_id: None,
+        worker: None,
+        by: None,
+        since: None,
+        waiting_for: None,
+        note: None,
+        said: None,
+        stale: false,
+        link: None,
+    }
+}
+
+/// The project of an agent, as a group: its key and its name.
+fn project(session: &Session) -> (String, String) {
+    let folder = match (&session.repo_path, session.workspace_kind) {
+        (Some(repo), _) => repo.as_str(),
+        (None, switchyard_proto::WorkspaceKind::Scratch) => "Scratch",
+        (None, _) => session.path.as_str(),
+    };
+    let name = folder.trim_end_matches('/').rsplit('/').next();
+    let name = name.filter(|n| !n.is_empty()).unwrap_or(folder);
+    (
+        format!("p:{}:{folder}", session.host),
+        text::cut(name, stated::TITLE),
+    )
+}
+
+/// One goal for each agent that stated nothing, by project.
+fn derived_groups<'a>(seen: impl Iterator<Item = &'a Observed>) -> Vec<PlanGroup> {
+    let mut groups: Vec<PlanGroup> = Vec::new();
+    for seen in seen {
+        let session = &seen.session;
+        let (key, name) = project(session);
+        let title = text::cut(&session.name, stated::TITLE);
+        let id = format!("a:{}", session.id);
+        let mut goal = goal(id, title, PlanSource::Project, &session.id);
+        goal.steps = derived::steps(seen);
+        match groups.iter_mut().find(|g| g.id == key) {
+            Some(group) => group.goals.push(goal),
+            None => groups.push(PlanGroup {
+                id: key,
+                title: name,
+                source: PlanSource::Project,
+                goals: vec![goal],
+            }),
+        }
+    }
+    groups
+}
+
+/// What waits for the owner.
+fn waits(seen: &[Observed], groups: &[PlanGroup], now: DateTime<Utc>) -> Vec<PlanWait> {
+    let mut waits = Vec::new();
+    let wait = |kind, session: &Session, title: &str, since| PlanWait {
+        kind,
+        session_id: session.id.clone(),
+        title: title.to_string(),
+        text: None,
+        since,
+        question_id: None,
+        url: None,
+        goal: None,
+        step: None,
+    };
+    for agent in seen {
+        let session = &agent.session;
+        if let Some(question) = &session.question {
+            let mut asked = wait(
+                PlanWaitKind::Question,
+                session,
+                &text::cut(&session.name, stated::TITLE),
+                question.asked_at,
+            );
+            asked.text = Some(text::cut(&question.title, stated::NOTE));
+            asked.question_id = Some(question.id.clone());
+            waits.push(asked);
+        }
+    }
+    let by_id: HashMap<&str, &Observed> = seen.iter().map(|a| (a.session.id.as_str(), a)).collect();
+    for goal in groups.iter().flat_map(|g| &g.goals).filter(|g| !g.hidden) {
+        for step in goal.steps.iter().filter(|s| s.state == PlanState::Waiting) {
+            let agent = step.session_id.as_deref().and_then(|id| by_id.get(id));
+            let Some(agent) = agent else { continue };
+            let since = step.since.unwrap_or(now);
+            let for_you = step.waiting_for.as_deref().is_some_and(|whom| {
+                whom.eq_ignore_ascii_case("you") || whom.eq_ignore_ascii_case("owner")
+            });
+            if step.source == StepSource::Stated && for_you {
+                let mut stated = wait(PlanWaitKind::Step, &agent.session, &step.title, since);
+                stated.text = step.note.clone();
+                stated.goal = Some(goal.id.clone());
+                stated.step = Some(step.id.clone());
+                waits.push(stated);
+            }
+        }
+        // A pull request that is ready to merge.
+        for id in &goal.session_ids {
+            let Some(agent) = by_id.get(id.as_str()) else {
+                continue;
+            };
+            let Some(pull) = &agent.pull else { continue };
+            let ready = pull.state == switchyard_proto::PullState::Open
+                && pull.merge_state == Some(switchyard_proto::MergeState::Ready);
+            let told = waits
+                .iter()
+                .any(|w| w.url.as_deref() == Some(pull.url.as_str()));
+            if ready && !told {
+                let title = text::cut(&pull.title, stated::TITLE);
+                let mut merge = wait(PlanWaitKind::Pull, &agent.session, &title, pull.fetched_at);
+                merge.text = Some("Ready to merge".into());
+                merge.url = Some(pull.url.clone());
+                waits.push(merge);
+            }
+        }
+    }
+    waits.sort_by_key(|w| w.since);
+    waits
+}
+
 /// The groups that one agent stated.
 fn stated_groups(session: &Session, stated: &Stated) -> Vec<PlanGroup> {
     let id = &session.id;
@@ -131,20 +266,15 @@ fn stated_groups(session: &Session, stated: &Stated) -> Vec<PlanGroup> {
                     goal.steps = g
                         .steps
                         .iter()
-                        .map(|s| PlanStep {
-                            id: s.id.clone(),
-                            title: s.title.clone(),
-                            state: s.state,
-                            source: StepSource::Stated,
-                            session_id: Some(id.clone()),
-                            worker: None,
-                            by: s.by.clone(),
-                            since: None,
-                            waiting_for: s.waiting_for.clone(),
-                            note: s.note.clone(),
-                            said: None,
-                            stale: false,
-                            link: None,
+                        .map(|s| {
+                            let title = s.title.clone();
+                            let source = StepSource::Stated;
+                            let mut step = step(s.id.clone(), title, s.state, source);
+                            step.session_id = Some(id.clone());
+                            step.by = s.by.clone();
+                            step.waiting_for = s.waiting_for.clone();
+                            step.note = s.note.clone();
+                            step
                         })
                         .collect();
                     goal
@@ -170,41 +300,85 @@ impl Engine {
         self.cfg.data_dir.join("plan.json")
     }
 
+    /// What is known of every agent, the oldest first.
+    fn plan_observed(&self) -> Result<Vec<Observed>, RpcError> {
+        let mut sessions = self.store.list_sessions().map_err(store_err)?;
+        sessions.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        Ok(sessions
+            .into_iter()
+            .map(|session| {
+                let session = self.shown(session);
+                let progress = self.progress_known(&session.id);
+                let workers = self.plan.workers.lock().unwrap();
+                Observed {
+                    lists: progress.lists,
+                    activity: progress.activity,
+                    workers: workers.get(&session.id).cloned().unwrap_or_default(),
+                    pull: self.pull_known(&session.id),
+                    session,
+                }
+            })
+            .collect())
+    }
+
     /// The plan as it stands, compared with how it stood.
     fn plan_refresh(&self) -> Result<Plan, RpcError> {
         let _one = self.plan.refreshing.lock().unwrap();
-        let mut sessions = self.store.list_sessions().map_err(store_err)?;
-        sessions.sort_by(|a, b| (a.created_at, &a.id).cmp(&(b.created_at, &b.id)));
+        let seen = self.plan_observed()?;
         let now = self.now();
         let mut kept = self.plan.kept.lock().unwrap();
-        let mut groups: Vec<PlanGroup> = sessions
+        let mut groups: Vec<PlanGroup> = seen
             .iter()
-            .filter_map(|s| Some(stated_groups(s, kept.stated.get(&s.id)?)))
+            .filter_map(|a| Some(stated_groups(&a.session, kept.stated.get(&a.session.id)?)))
             .flatten()
             .collect();
+        groups.extend(derived_groups(
+            seen.iter()
+                .filter(|a| !kept.stated.contains_key(&a.session.id)),
+        ));
 
-        let mut marks = BTreeMap::new();
+        let mut marks = kept.marks.clone();
+        let mut moved = false;
+        let mut present = HashSet::new();
         for goal in groups.iter_mut().flat_map(|g| &mut g.goals) {
             for step in &mut goal.steps {
                 let key = key(&goal.id, step);
-                let mark = match kept.marks.get(&key) {
-                    Some(mark) if mark.state == step.state => *mark,
-                    _ => Mark {
-                        state: step.state,
-                        since: now,
-                    },
+                let since = match marks.get(&key) {
+                    Some(mark) if mark.state == step.state => mark.since,
+                    _ => {
+                        // A subagent tells when it began and ended.
+                        let since = step.since.unwrap_or(now);
+                        let state = step.state;
+                        marks.insert(key.clone(), Mark { state, since });
+                        moved = true;
+                        since
+                    }
                 };
-                step.since = Some(mark.since);
-                marks.insert(key, mark);
+                step.since = Some(since);
+                present.insert(key);
             }
             let done = goal.steps.iter().filter(|s| s.state == PlanState::Done);
             goal.done = done.count() as u32;
             goal.total = goal.steps.len() as u32;
+            goal.folded = goal.total > 0
+                && goal.done == goal.total
+                && goal
+                    .steps
+                    .iter()
+                    .all(|s| s.since.is_some_and(|at| now - at >= FOLDS_AFTER));
         }
-        let moved = marks.len() != kept.marks.len()
-            || marks.iter().any(|(key, mark)| {
-                kept.marks.get(key).map(|m| (m.state, m.since)) != Some((mark.state, mark.since))
-            });
+        // What is not seen for a moment keeps its mark while its agent is there: a pull request
+        // that is read again after a restart has not just been merged.
+        let before = marks.len();
+        marks.retain(|key, _| {
+            present.contains(key)
+                || seen.iter().any(|a| {
+                    key.split('\n')
+                        .next()
+                        .is_some_and(|k| k.ends_with(&a.session.id))
+                })
+        });
+        moved |= marks.len() != before;
         kept.marks = marks;
         drop(kept);
         if moved {
@@ -212,12 +386,68 @@ impl Engine {
         }
         Ok(Plan {
             counts: counts(&groups),
+            waits: waits(&seen, &groups, now),
             groups,
             ..Plan::default()
         })
     }
 
+    /// Reads who works inside the agents, off the path of the caller: only while somebody looks.
+    fn plan_read_workers(&self) {
+        if self.plan.reading_workers.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let engine = self.arc();
+        tokio::spawn(async move {
+            engine.plan_workers().await;
+            engine.plan.reading_workers.store(false, Ordering::SeqCst);
+        });
+    }
+
+    async fn plan_workers(&self) {
+        let Ok(sessions) = self.store.list_sessions() else {
+            return;
+        };
+        for session in sessions {
+            let live = matches!(
+                session.terminal,
+                TerminalStatus::Live | TerminalStatus::Elsewhere
+            );
+            let known = self.plan.workers.lock().unwrap().contains_key(&session.id);
+            // One that ended is read once.
+            if (!live && known) || session.path.is_empty() {
+                continue;
+            }
+            if session.host != LOCAL_HOST && self.host_needs_update(&session.host) {
+                continue;
+            }
+            let Ok(ws) = self.workspace(&session.host) else {
+                continue;
+            };
+            let ask = self.workers_ask(&session);
+            let since = ask.since;
+            let Ok(mut found) = ws.workers(ask).await else {
+                continue;
+            };
+            // Those that ended before this run began are of the last one.
+            found.workers.retain(|w| match (since, w.ended_at) {
+                (Some(since), Some(ended)) => ended >= since,
+                _ => true,
+            });
+            self.plan_saw_workers(&session.id, found.workers);
+        }
+    }
+
+    pub(super) fn plan_saw_workers(&self, session: &str, workers: Vec<Worker>) {
+        let mut all = self.plan.workers.lock().unwrap();
+        if all.get(session) != Some(&workers) {
+            all.insert(session.to_string(), workers);
+            self.plan.touch();
+        }
+    }
+
     pub(super) fn plan_get(&self) -> ApiResult {
+        self.plan_read_workers();
         to_value(&self.plan_refresh()?)
     }
 
