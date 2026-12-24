@@ -13,10 +13,12 @@ use switchyard_proto::{
 };
 use switchyard_runner::logs::{PartRead, Written};
 use switchyard_runner::ops::{Op, NEEDS_UPDATE};
-use switchyard_workspace::logread::{Logs, Refusal, Selection, NOT_OPEN, OPEN};
+use switchyard_workspace::logread::{asks_nothing, Logs, Refusal, Selection, NOT_OPEN, OPEN};
 
 /// How often an open log is asked how far it is: the events come at most twice a second.
 const POLL: Duration = Duration::from_millis(500);
+/// How long another computer has to answer: whoever looks at its log is waiting.
+const ANSWERS: Duration = Duration::from_secs(12);
 
 #[derive(Clone)]
 struct Open {
@@ -85,7 +87,18 @@ impl Engine {
         host: &str,
         op: Op,
     ) -> Result<Result<T, Refusal>, RpcError> {
-        self.log_host(host)?.log(op).await.map_err(|e| {
+        let workspace = self.log_host(host)?;
+        let asked = workspace.log(op);
+        let answer = match host {
+            LOCAL_HOST => asked.await,
+            _ => tokio::time::timeout(ANSWERS, asked).await.map_err(|_| {
+                rpc(
+                    error_code::CONNECTOR_UNREACHABLE,
+                    format!("{host} did not answer."),
+                )
+            })?,
+        };
+        answer.map_err(|e| {
             if e.0 == NEEDS_UPDATE {
                 old(host)
             } else if host == LOCAL_HOST {
@@ -211,11 +224,13 @@ impl Engine {
         }
     }
 
-    async fn close_log(&self, id: &str, host: &str) {
-        // A computer that is away forgets it with its next start, or when more are opened.
-        let _ = self
-            .log_op::<Value>(host, Op::LogClose { id: id.into() })
-            .await;
+    /// Tells its computer, without making the caller wait for one that does not answer.
+    fn close_log(&self, id: String, host: String) {
+        let engine = self.arc();
+        tokio::spawn(async move {
+            // A computer that is away forgets it with its next start, or when more are opened.
+            let _ = engine.log_op::<Value>(&host, Op::LogClose { id }).await;
+        });
     }
 
     pub(super) async fn logs_open(&self, p: LogsOpen) -> ApiResult {
@@ -254,7 +269,7 @@ impl Engine {
             closed
         };
         for (id, entry) in closed {
-            self.close_log(&id, &entry.host).await;
+            self.close_log(id, entry.host);
         }
         let engine = self.arc();
         tokio::spawn(async move { engine.follow_log(id).await });
@@ -291,7 +306,8 @@ impl Engine {
             })
             .await?;
         if let Some(entry) = self.logs.open.lock().unwrap().get_mut(&p.id) {
-            entry.filter = Some((filter_id, p));
+            // A filter of nothing only ends the one before: there is nothing to follow.
+            entry.filter = (!asks_nothing(&p)).then_some((filter_id, p));
             entry.found = Some(found.clone());
         }
         to_value(&found)
@@ -306,7 +322,7 @@ impl Engine {
     pub(super) async fn logs_close(&self, p: LogRef) -> ApiResult {
         let entry = self.logs.open.lock().unwrap().remove(&p.id);
         if let Some(entry) = entry {
-            self.close_log(&p.id, &entry.host).await;
+            self.close_log(p.id, entry.host);
         }
         Ok(json!({}))
     }

@@ -747,3 +747,14 @@ fn a_filter_of_nothing_ends_the_search_without_reading_the_file() {
         assert!(rig.logs.now("l", Some(filter_id)).unwrap().filter.is_none());
     }
 }
+
+#[test]
+fn json_of_other_loggers_has_its_time_and_level() {
+    let rig = Rig::new();
+    rig.read(b"{\"@t\":\"2026-03-01T10:11:12Z\",\"@l\":\"Error\"}\n{\"levelname\":\"WARNING\",\"asctime\":\"2026-03-01 10:11:13,000\"}\n");
+    let lines = rig.lines(1, 2, None);
+    assert_eq!(lines[0].at, Some(time("2026-03-01T10:11:12Z")));
+    assert_eq!(lines[0].level, Some(LogLevel::Error));
+    assert_eq!(lines[1].at, Some(time("2026-03-01T10:11:13Z")));
+    assert_eq!(lines[1].level, Some(LogLevel::Warning));
+}

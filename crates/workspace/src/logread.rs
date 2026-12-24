@@ -391,7 +391,9 @@ fn classify(head: &[u8], length: u64, entry: &mut Entry, now: DateTime<Utc>) -> 
         ]
         .into_iter()
         .flatten()
-        .find_map(|value| json_time(value, now)),
+        .find_map(|value| json_time(value, now))
+        // The names that other loggers give it.
+        .or_else(|| written_time(looked, now).map(|(t, kind)| (t.timestamp_millis(), kind))),
         None if goes_on => None,
         None => written_time(looked, now).map(|(t, kind)| (t.timestamp_millis(), kind)),
     };
