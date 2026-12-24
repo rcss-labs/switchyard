@@ -39,16 +39,29 @@ pub enum StopError {
     Refused(String),
 }
 
-/// Ends exactly this process: TERM, or KILL with `force`.
+/// Ends exactly this process: TERM, or KILL with `force`. One of another user is refused in the
+/// system's words; pid 1 is never signalled.
 pub fn stop(pid: u32, start: u64, force: bool) -> Result<(), StopError> {
     let signal = if force { libc::SIGKILL } else { libc::SIGTERM };
-    if pid <= 1 || pid == std::process::id() {
+    if pid == 0 || pid == std::process::id() {
         return Err(StopError::Gone);
     }
-    match signal_if_same(pid, start, signal) {
-        None => Err(StopError::Gone),
+    let same = (pid > 1).then(|| signal_if_same(pid, start, signal));
+    match same.flatten() {
+        None => Err(foreign(pid).map_or(StopError::Gone, StopError::Refused)),
         Some(result) => result.map_err(|e| StopError::Refused(e.to_string())),
     }
+}
+
+/// The system's words, when the pid is a process that this user may not signal.
+fn foreign(pid: u32) -> Option<String> {
+    let pid = i32::try_from(pid).ok()?;
+    // SAFETY: signal 0 only asks; nothing is sent.
+    if unsafe { libc::kill(pid, 0) } == 0 {
+        return None;
+    }
+    let why = std::io::Error::last_os_error();
+    (why.raw_os_error() == Some(libc::EPERM)).then(|| why.to_string())
 }
 
 /// A folder that says whose a process is. The computer's root and the home folder hold too much

@@ -14,13 +14,16 @@ export PATH MARK_OF_OWNER=MARKERVALUE77"#;
 
 const PROGRAMS: &[(&str, &str)] = &[
     ("node", "echo v20.1.0"),
-    ("yarn", "echo \"in $(basename \"$PWD\")\""),
+    (
+        "yarn",
+        "case \"$PWD\" in */scratch/*) echo 1.0.1 ;; *) echo 1.0.0 ;; esac",
+    ),
     ("uv", "sleep 30"),
     (
         "helm",
         "echo \"helm 3 $API_TOKEN ghp_MARKERTOKEN01234567890\"",
     ),
-    ("mytool", "echo mytool 9"),
+    ("mytool", "echo mytool, version 9.1"),
 ];
 
 async fn agent(rig: &mut Rig) -> String {
@@ -83,23 +86,13 @@ async fn the_tools_of_the_agent_are_compared_with_those_of_the_terminal() {
 
     let node = tool(&t, "node");
     assert_eq!(node["differs"], true, "{node}");
-    assert_eq!(node["agent"]["version"], "v20.1.0");
-    assert_eq!(node["terminal"]["version"], "v22.0.0");
+    assert_eq!(node["agent"]["version"], "node 20.1.0");
+    assert_eq!(node["terminal"]["version"], "node 22.0.0");
     let pnpm = tool(&t, "pnpm");
     assert_eq!(
         (&pnpm["agent"], &pnpm["differs"]),
         (&Value::Null, &json!(true))
     );
-    // Asked in the agent's folder.
-    let scratch = rig.ok("sessions.get", json!({"id": id})).await;
-    let folder = scratch["path"]
-        .as_str()
-        .unwrap()
-        .rsplit('/')
-        .next()
-        .unwrap();
-    assert_eq!(tool(&t, "yarn")["agent"]["version"], format!("in {folder}"));
-    assert_eq!(tool(&t, "uv")["agent"]["problem"], "no answer in 5 seconds");
     assert!(t["path"]["terminal"][0]
         .as_str()
         .unwrap()
@@ -120,19 +113,145 @@ async fn the_tools_of_the_agent_are_compared_with_those_of_the_terminal() {
 }
 
 #[tokio::test]
-async fn no_value_of_a_variable_is_in_any_answer_or_file() {
-    let shell = "export API_TOKEN=MARKERSECRET99 PLAIN=MARKERVALUE77";
-    let mut rig = computer(shell, PROGRAMS).await;
+async fn versions_are_asked_in_the_agents_folder() {
+    let mut rig = computer("", PROGRAMS).await;
     let id = agent(&mut rig).await;
     let t = read(&mut rig, &id, false).await;
-    assert!(tool(&t, "helm")["agent"]["version"]
-        .as_str()
-        .unwrap()
-        .starts_with("helm 3 "));
-    let all = format!("{t}{}", all_text(&rig.cfg.data_dir));
-    for secret in ["MARKERSECRET99", "MARKERVALUE77", "MARKERTOKEN"] {
+    assert_eq!(tool(&t, "yarn")["agent"]["version"], "yarn 1.0.1", "{t}");
+}
+
+#[tokio::test]
+async fn a_hanging_tool_is_no_answer() {
+    let mut rig = computer("", PROGRAMS).await;
+    let id = agent(&mut rig).await;
+    let t = read(&mut rig, &id, false).await;
+    assert_eq!(tool(&t, "uv")["agent"]["problem"], "no answer in 5 seconds");
+}
+
+#[derive(Clone, Default)]
+struct Log(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Programs that print the value of a variable where their version belongs.
+const TALKATIVE: &[(&str, &str)] = &[
+    ("node", "echo \"v20.1.0 $DATABASE_URL\""),
+    ("npm", "echo \"$SENTRY_DSN 10.2.3\""),
+    ("pnpm", "echo \"$SHORT\""),
+    ("yarn", "echo \"$NPM_AUTH\" >&2"),
+    ("gcloud", "echo \"1.1.0-$SHORT\""),
+    ("go", "echo \"go version go1.22.1 $PLAIN\""),
+    ("uv", "echo \"uv:$PLAIN\""),
+    (
+        "helm",
+        "echo \"helm 3.14.0 $API_TOKEN ghp_MARKERTOKEN01234567890\"",
+    ),
+    ("jq", "echo \"$PLAIN\" >&2; echo jq-1.7"),
+    ("rg", "echo \"$ADDRESS\""),
+    ("make", "echo \"$NUMBER\""),
+];
+
+#[tokio::test]
+async fn no_value_of_a_variable_is_in_any_answer_log_or_file() {
+    let log = Log::default();
+    let into = log.clone();
+    let _ = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::TRACE)
+        .with_writer(move || into.clone())
+        .try_init();
+    let shell = "export API_TOKEN=MARKERSECRET99 PLAIN=MARKERVALUE77 SHORT=MRKQ \
+                 DATABASE_URL=postgres://u:MARKERDBPASS@10.9.8.7/db \
+                 SENTRY_DSN=https://MARKERDSN@sentry.example/1 NPM_AUTH=MARKERAUTH44 \
+                 ADDRESS=redis://10.9.8.7:6379 NUMBER=48151.62342";
+    let mut rig = computer(shell, TALKATIVE).await;
+    let id = agent(&mut rig).await;
+    let t = read(&mut rig, &id, false).await;
+    let version = |name: &str| tool(&t, name)["agent"]["version"].clone();
+    assert_eq!(version("node"), "node 20.1.0", "{t}");
+    assert_eq!(version("go"), "go 1.22.1");
+    assert_eq!(version("helm"), "helm 3.14.0");
+    assert_eq!(version("jq"), "jq 1.7");
+    assert_eq!(version("gcloud"), "gcloud 1.1.0");
+    for silent in ["pnpm", "yarn", "uv", "rg", "make"] {
+        assert_eq!(version(silent), Value::Null, "{silent}");
+        assert_eq!(
+            tool(&t, silent)["agent"]["problem"],
+            "answered, no version",
+            "{silent}"
+        );
+    }
+    let log = String::from_utf8_lossy(&log.0.lock().unwrap()).into_owned();
+    let all = format!("{t}{}{log}", all_text(&rig.cfg.data_dir));
+    for secret in [
+        "MARKERSECRET99",
+        "MARKERVALUE77",
+        "MARKERTOKEN",
+        "MRKQ",
+        "MARKERDBPASS",
+        "MARKERDSN",
+        "MARKERAUTH44",
+        "10.9.8.7",
+        "48151",
+    ] {
         assert!(!all.contains(secret), "{secret} got out");
     }
+}
+
+#[tokio::test]
+async fn after_a_restart_it_says_what_a_start_would_get_and_writes_nothing() {
+    let mut rig = computer("", PROGRAMS).await;
+    rig.ok(
+        "credentials.save",
+        json!({"binding": {"name": "ops", "kind": "aws_role", "ttl_seconds": 900,
+            "reference": "arn:aws:iam::123456789012:role/ops",
+            "aws_source_profile": "base", "aws_region": "eu-west-1"}}),
+    )
+    .await;
+    let id = agent(&mut rig).await;
+    let before = read(&mut rig, &id, false).await;
+    assert_eq!(before["notes"], Value::Null, "{before}");
+    let written = aws_configs(&rig.cfg.data_dir);
+    assert!(!written.is_empty(), "the start writes the file");
+    rig.stop_core().await;
+    rig.start_core().await;
+    for file in &written {
+        std::fs::remove_file(file).unwrap();
+    }
+    let after = read(&mut rig, &id, false).await;
+    assert!(
+        after["notes"].to_string().contains("would get now"),
+        "{after}"
+    );
+    assert_eq!(
+        aws_configs(&rig.cfg.data_dir),
+        Vec::<std::path::PathBuf>::new()
+    );
+    assert!(after["variables"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v["name"] == "AWS_CONFIG_FILE"));
+}
+
+fn aws_configs(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut all = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        match entry.file_type() {
+            Ok(t) if t.is_dir() => all.extend(aws_configs(&path)),
+            _ if entry.file_name() == "aws-config" => all.push(path),
+            _ => {}
+        }
+    }
+    all
 }
 
 #[tokio::test]
@@ -156,6 +275,6 @@ async fn the_owners_names_are_asked_too_and_one_with_a_slash_is_refused() {
     )
     .await;
     let after = read(&mut rig, &id, true).await;
-    assert_eq!(tool(&after, "mytool")["agent"]["version"], "mytool 9");
+    assert_eq!(tool(&after, "mytool")["agent"]["version"], "mytool 9.1");
     rig.ok("agents.refresh_path", json!({})).await;
 }

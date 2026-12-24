@@ -6,7 +6,7 @@ use super::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeSet, HashSet};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{Duration, Instant};
 use switchyard_proto::{
     Against, AgentKind, HookEvent, SeenCounts, SeenFile, SeenFiles, SeenMore, SessionFiles,
@@ -28,6 +28,8 @@ pub(crate) struct FilesSeen(Mutex<HashMap<String, Held>>);
 struct Held {
     record: Record,
     written: Option<Instant>,
+    /// Said with the next answer, once: the file that was kept could not be read.
+    note: Option<String>,
 }
 
 /// `files.json` of a session.
@@ -69,12 +71,18 @@ impl Record {
 
     fn note(&mut self, kind: Kind, path: String, worker: Option<&str>, now: DateTime<Utc>) {
         self.since.get_or_insert(now);
+        // What the agent made stays one entry, in "created", when it changes it.
+        let kind = match kind {
+            Kind::Changed if self.created.iter().any(|f| f.path == path) => Kind::Created,
+            kind => kind,
+        };
         if matches!(kind, Kind::Changed)
             && !self.has_read(&path)
-            && !self.created.iter().any(|f| f.path == path)
             && !self.unread_changed.contains(&path)
         {
             self.unread_changed.push(path.clone());
+            let over = self.unread_changed.len().saturating_sub(KEPT);
+            self.unread_changed.drain(..over);
         }
         let (list, partial) = match kind {
             Kind::Read { partial } => (&mut self.read, partial),
@@ -137,9 +145,31 @@ impl Record {
     }
 }
 
+/// One way to write a path: without `.`, and with `..` taking the name before it, so that one
+/// file is one entry. By the words alone: the disk may be on another computer.
+fn plain_path(path: &str) -> String {
+    let mut plain = PathBuf::new();
+    for part in Path::new(path).components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => match plain.components().next_back() {
+                Some(Component::Normal(_)) => {
+                    plain.pop();
+                }
+                Some(Component::RootDir) => {}
+                _ => plain.push(".."),
+            },
+            part => plain.push(part),
+        }
+    }
+    plain.to_string_lossy().into_owned()
+}
+
 /// A path as it is shown: relative to the agent's folder when it is inside, and without control
 /// characters.
 fn shown_path(path: &str, folders: &[PathBuf]) -> Option<String> {
+    let path = plain_path(path);
+    let path = path.as_str();
     let inside = folders
         .iter()
         .find_map(|folder| Path::new(path).strip_prefix(folder).ok());
@@ -247,9 +277,16 @@ impl Engine {
 
     fn with_files<T>(&self, id: &str, run: impl FnOnce(&mut Held) -> T) -> T {
         let mut all = self.files_seen.lock();
-        let held = all.entry(id.to_string()).or_insert_with(|| Held {
-            record: own_file::read(&self.files_file(id)),
-            written: None,
+        let held = all.entry(id.to_string()).or_insert_with(|| {
+            let (record, problem) = own_file::read_or_say(&self.files_file(id));
+            let note = problem.map(|_| {
+                "The kept list of files could not be read and was set aside: it counts anew.".into()
+            });
+            Held {
+                record,
+                written: None,
+                note,
+            }
         });
         run(held)
     }
@@ -315,15 +352,19 @@ impl Engine {
 
     pub(crate) async fn sessions_files(&self, p: SessionFiles) -> ApiResult {
         let session = self.session(&p.id)?;
-        let mut record = self.with_files(&p.id, |held| held.record.clone());
-        let ws = self.workspace(&session.host)?;
-        let has_folder = !session.path.is_empty();
+        let (mut record, note) =
+            self.with_files(&p.id, |held| (held.record.clone(), held.note.take()));
+        // A host that is not connected: what was kept is still to be shown.
+        let ws = self.workspace(&session.host).ok();
+        let folder = (!session.path.is_empty())
+            .then_some(&ws)
+            .and_then(Option::as_ref);
 
         // What git sees changed and no tool call names.
         let base = session.base_branch.as_deref().unwrap_or("HEAD");
-        let changes = match has_folder {
-            true => ws.changed_lines(&session.path, base).await.ok().flatten(),
-            false => None,
+        let changes = match folder {
+            Some(ws) => ws.changed_lines(&session.path, base).await.ok().flatten(),
+            None => None,
         };
         let named: HashSet<&str> = record
             .changed
@@ -352,15 +393,15 @@ impl Engine {
             .chain(&record.created)
             .map(|f| f.path.as_str())
             .collect();
-        let compared: Vec<String> = match (p.against, has_folder) {
-            (_, false) => Vec::new(),
-            (Against::All, true) => ws
+        // `None`: it cannot be told which files there are.
+        let compared: Option<Vec<String>> = match (p.against, folder) {
+            (_, None) => None,
+            (Against::All, Some(ws)) => ws
                 .tracked_files(&session.path, Vec::new())
                 .await
                 .ok()
-                .flatten()
-                .unwrap_or_default(),
-            (Against::Near, true) => {
+                .flatten(),
+            (Against::Near, Some(ws)) => {
                 let near: BTreeSet<String> = seen
                     .iter()
                     .filter(|path| !path.starts_with('/'))
@@ -370,26 +411,30 @@ impl Engine {
                     })
                     .collect();
                 match near.is_empty() {
-                    true => Vec::new(),
+                    true => Some(Vec::new()),
                     false => ws
                         .tracked_files(&session.path, near.into_iter().collect())
                         .await
                         .ok()
-                        .flatten()
-                        .unwrap_or_default(),
+                        .flatten(),
                 }
             }
-            (Against::Given, true) => {
+            (Against::Given, Some(ws)) => {
                 let mut given = record.given.clone().unwrap_or_default();
-                let attached = ws.attachments(&session.path).await.unwrap_or_default();
+                let attached = ws.attachments(&session.path).await;
+                // The first message of an agent of another computer is not looked into.
+                let known = session.host == LOCAL_HOST && attached.is_ok();
                 given.extend(
                     attached
+                        .unwrap_or_default()
                         .into_iter()
                         .map(|name| format!(".switchyard/attachments/{name}")),
                 );
-                given
+                known.then_some(given)
             }
         };
+        let never_known = compared.is_some();
+        let compared = compared.unwrap_or_default();
         let query = p.query.unwrap_or_default().to_lowercase();
         let never: BTreeSet<String> = compared
             .iter()
@@ -410,8 +455,12 @@ impl Engine {
             never: never_total.saturating_sub(SENT as u32),
         };
         let mut unread_changed = record.unread_changed;
-        unread_changed.retain(|p| reads_known && p.to_lowercase().contains(&query));
-        unread_changed.truncate(SENT);
+        // A file that is gone again is nothing to look at. Only this computer's disk is asked.
+        let folder = Path::new(&session.path);
+        let gone = |p: &str| session.host == LOCAL_HOST && !folder.join(p).exists();
+        unread_changed.retain(|p| reads_known && p.to_lowercase().contains(&query) && !gone(p));
+        let over = unread_changed.len().saturating_sub(SENT);
+        unread_changed.drain(..over);
         to_value(&SeenFiles {
             tool: session.agent,
             reads_known,
@@ -422,6 +471,8 @@ impl Engine {
             unread_changed,
             never: never.into_iter().take(SENT).collect(),
             never_total,
+            never_known,
+            notes: note.into_iter().collect(),
             more: (more != SeenMore::default()).then_some(more),
         })
     }

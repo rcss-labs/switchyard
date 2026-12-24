@@ -443,9 +443,9 @@ BranchRow {session_id, branch?, head?, ahead?, behind?, unpushed?, has_remote, c
            in_progress?, last_commit?: {subject, at}, same_branch_as?: string[], merged_by?, pull?: {number, state, url}}
 ```
 
-- Read when asked and then every 30 seconds while a client keeps asking; nothing is read while nobody looks. `branches_changed {}` at most once in 2 seconds.
-- `base` is absent for a scratch folder: only branch and changes are told. A worktree that does not answer has only `session_id` and `has_remote`.
-- `has_remote: false`: the branch is not pushed at all. No `branch`: a detached head, at `head`. `merged_by`: the agent whose pull request already merged this branch.
+- `branches.list` answers at once with what is kept (empty at the first call) and reads in the background when that is 25 seconds old; `branches_changed {}` follows the first read and every change, at most once in 2 seconds. Nothing is read while nobody looks. A read ends within 10 seconds.
+- `base` is absent for a scratch folder: only branch and changes are told. A worktree that does not answer or is gone has only `session_id` and `has_remote`.
+- `has_remote: false`: no branch of this name on the remote (an upstream of another name, such as `origin/main`, does not count). No `branch`: a detached head, at `head`; during a rebase it is the branch being rebased. `merged_by`: the agent whose pull request already merged this branch.
 - `fetched_at` is the last fetch; Core never fetches by itself. `not_listed`: hosts whose Runner is too old or not connected.
 - Errors: -32005 a fetch already runs or the host is not connected; -32001 an unknown repository.
 
@@ -454,11 +454,13 @@ BranchRow {session_id, branch?, head?, ahead?, behind?, unpushed?, has_remote, c
 ```
 sessions.files {id, against?: "near" | "given" | "all", query?} -> SeenFiles
 SeenFiles {tool, reads_known, since?, read: SeenFile[], changed: SeenFile[], created: SeenFile[],
-           unread_changed: string[], never: string[], never_total, more?: {read?, changed?, created?, never?}}
+           unread_changed: string[], never: string[], never_total, never_known?, notes?: string[],
+           more?: {read?, changed?, created?, never?}}
 SeenFile  {path, times, partial?, first_at?, last_at?, workers?: string[], by_command?}
 Session.files?  {read, changed}
 ```
 
+- `never_known: false`: which files were never opened cannot be told (no git folder, too many files, a host that does not answer). `notes`: sentences for the owner, each sent once.
 - `reads_known: false` (Codex): `read` is empty because it cannot be told, not because nothing was read.
 - Paths are relative to the agent's folder; an absolute path is outside it. `by_command`: git sees a change that no tool call names; it has no times.
 - `since`: the list counts from here. `more`: how many entries are not sent. At most 500 of each list.
@@ -474,8 +476,10 @@ agents.refresh_path {host?} -> {}
 settings: toolbox_names: string[]                   (at most 50, [A-Za-z0-9._+-] only)
 ```
 
-- Only names of variables are sent, never a value.
-- `problem`: why there is no version, for example "no answer in 5 seconds".
+- Only names of variables are sent, never a value. `version` is the tool's name and a number (`node 20.1.0`), never a text of the program.
+- A host that is not connected: `state: "not_known"` with the last answer, its `read_at` and a note.
+- After a restart of Core the environment is what a start would get now, and a note says so; a look reads no stored credential and writes no file.
+- `problem`: why there is no version: "no answer in 5 seconds", "answered, no version", "it did not say its version".
 - -32602 for a name of `toolbox_names` with another character.
 
 ### Left running
@@ -491,9 +495,9 @@ Session.running?   (rows with ports; left out when 0)
 ```
 
 - Read every 10 seconds while a client asks. TCP only. Command lines are never sent.
-- `running.stop` ends exactly the row: that one process (not its parent or children), or that one container. `can_force`: it was asked to stop 5 seconds ago and is still there; `force: true` kills it.
+- `running.stop` looks the row up again (-32001 when it is not one now) and ends exactly it: that one process (not its parent or children), or that one container. `can_force`: it was asked to stop 5 seconds ago and is still there; `force: true` kills it.
 - No `session_name` with a `session_id`: the agent was removed.
-- Errors: -32001 it already ended; -32005 the system refused the signal (its words); -32012 the host is not connected.
+- Errors: -32001 it already ended or is no row; -32005 the system refused the signal, or the process is another user's (the system's words); -32012 the host is not connected.
 - Core changes a container only for this method, on the owner's click.
 
 ### Log bundles
@@ -532,14 +536,16 @@ Bundle {id, name, path, state, reason?, done?, total?, files, bytes, from?, to?,
 Session.account?  Account
 sessions.account {id, refresh?: bool, ask_aws?: bool} -> Account
 accounts.preview {repo?, host?, ask_aws?: bool} -> Account
-Account {read_at, aws?: {state, account?, principal?, region?, profile?, source?}, kube?: {context, cluster?, namespace?},
+Account {read_at, aws?: {state, account?, principal?, region?, profile?, source?, asked_at?}, kube?: {context, cluster?, namespace?},
          github?: {login, host, source?}, git?: {name?, email?}, docker_context?, computer, notes?: string[]}
 settings: ask_aws_identity: bool (true), account_marks: [{kind, value, name, colour}]
 ```
 
 - `aws.state`: `known`, `not_asked`, `expired` (say `aws sso login --profile PROFILE`), `no_credentials`, `no_answer`, `no_tool`.
 - AWS is asked (`sts get-caller-identity`) once when an agent starts or is continued, only when its environment names AWS and `ask_aws_identity` is on, and on `ask_aws: true`.
+- The questions have no terminal and `BROWSER=/usr/bin/false`, which on macOS does not stop a browser (Python falls through to the system's, helpers call `open`). So an AWS profile whose own `credential_process` opens a browser (granted, aws-vault) can open one when the question is sent at a start, for at most 10 seconds. `ask_aws_identity: false` switches the question off.
 - `account_marks.kind`: `aws_account`, `kube_context`, `github_login`; `colour` is a project colour.
+- `sessions.account` and `accounts.preview` end within 12 seconds. A host that is not connected, or an answer that does not come in time, is not an error: the last answer with its `read_at` and a note.
 - This is what the agent starts with; a command may choose another profile or context.
 
 ## Suggested repository

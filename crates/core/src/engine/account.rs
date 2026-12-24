@@ -12,12 +12,41 @@ use switchyard_runner::ask::{Ask, AskEnv, Question};
 /// How long what was read of the files stays good.
 const FRESH: Duration = Duration::from_secs(60);
 
+/// How long an answer about an account may take.
+const ANSWER_LIMIT: Duration = Duration::from_millis(11_500);
+
+fn place(host: &str) -> &str {
+    match host {
+        LOCAL_HOST => "This computer",
+        host => host,
+    }
+}
+
+/// An account of which nothing is known.
+fn empty_account(host: &str) -> Account {
+    Account {
+        read_at: Utc::now(),
+        aws: None,
+        kube: None,
+        github: None,
+        git: None,
+        docker_context: None,
+        computer: match host {
+            LOCAL_HOST => "this computer".to_string(),
+            host => host.to_string(),
+        },
+        notes: Vec::new(),
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Accounts(Mutex<HashMap<String, Kept>>);
 
 #[derive(Clone, Default)]
 struct Kept {
     account: Option<Account>,
+    /// Said with the next answer, once: the file that was kept could not be read.
+    note: Option<String>,
     /// When the files were last read, not only AWS asked.
     read: Option<Instant>,
 }
@@ -41,6 +70,7 @@ fn keep_answer(new: &mut Account, old: Option<&Account>) {
         new.state = old.state;
         new.account = old.account.clone();
         new.principal = old.principal.clone();
+        new.asked_at = old.asked_at;
     }
 }
 
@@ -57,9 +87,15 @@ impl Engine {
         self.accounts
             .lock()
             .entry(id.to_string())
-            .or_insert_with(|| Kept {
-                account: own_file::read(&self.account_file(id)),
-                read: None,
+            .or_insert_with(|| {
+                let (account, problem) = own_file::read_or_say(&self.account_file(id));
+                Kept {
+                    account,
+                    note: problem.map(|_| {
+                        "What was kept of the account could not be read and was set aside.".into()
+                    }),
+                    read: None,
+                }
             })
             .clone()
     }
@@ -82,13 +118,49 @@ impl Engine {
         });
     }
 
+    /// Ends within [`ANSWER_LIMIT`]: a read that takes longer goes on and is kept for later.
     pub(crate) async fn sessions_account(&self, p: SessionAccount) -> ApiResult {
         let kept = self.kept_account(&p.id);
         let fresh = kept.read.is_some_and(|at| at.elapsed() < FRESH);
-        match kept.account {
-            Some(account) if fresh && !p.refresh && !p.ask_aws => to_value(&account),
-            _ => to_value(&self.read_account(&p.id, true, p.ask_aws).await?),
-        }
+        let mut answer = match kept.account {
+            Some(account) if fresh && !p.refresh && !p.ask_aws => account,
+            _ => {
+                let host = self.session(&p.id)?.host;
+                let (engine, id) = (self.arc(), p.id.clone());
+                let read =
+                    tokio::spawn(async move { engine.read_account(&id, true, p.ask_aws).await });
+                match tokio::time::timeout(ANSWER_LIMIT, read).await {
+                    Ok(read) => match read.map_err(internal)? {
+                        Ok(account) => account,
+                        Err(e) if e.code == error_code::CONNECTOR_UNREACHABLE => {
+                            self.last_account(&p.id, &host, "is not connected")
+                        }
+                        Err(e) => return Err(e),
+                    },
+                    Err(_) => self.last_account(&p.id, &host, "did not answer in time"),
+                }
+            }
+        };
+        let note = self
+            .accounts
+            .lock()
+            .get_mut(&p.id)
+            .and_then(|k| k.note.take());
+        answer.notes.extend(note);
+        to_value(&answer)
+    }
+
+    /// What was last read, with its time, and why it is not newer.
+    fn last_account(&self, id: &str, host: &str, why: &str) -> Account {
+        let mut account = self
+            .kept_account(id)
+            .account
+            .unwrap_or_else(|| empty_account(host));
+        account.notes.push(format!(
+            "{} {why}; this is what was last read.",
+            place(host)
+        ));
+        account
     }
 
     async fn read_account(&self, id: &str, local: bool, sts: bool) -> Result<Account, RpcError> {
@@ -110,6 +182,13 @@ impl Engine {
         let mut account = self
             .ask_account(&ws, &session.host, ask, &env.roles)
             .await?;
+        if env.now {
+            account.notes.push(
+                "Switchyard was restarted: this is what a start would get now. Stored \
+                 credentials are not read again for a look."
+                    .into(),
+            );
+        }
         let kept = self.kept_account(id);
         keep_answer(&mut account, kept.account.as_ref());
         // The question at the start reads AWS alone: what was read of the rest stays.
@@ -123,12 +202,14 @@ impl Engine {
         if !local && account.aws.is_none() {
             return Ok(account);
         }
+        let note = self.accounts.lock().get(id).and_then(|k| k.note.clone());
         // An agent that was removed meanwhile has no folder of its own any more.
         if self.session(id).is_ok() {
             self.accounts.lock().insert(
                 id.to_string(),
                 Kept {
                     account: Some(account.clone()),
+                    note,
                     read: local.then(Instant::now).or(kept.read),
                 },
             );
@@ -165,24 +246,13 @@ impl Engine {
             .ask(ask)
             .await
             .map_err(|e| rpc(error_code::CONNECTOR_UNREACHABLE, e.0))?;
-        let computer = match host {
-            LOCAL_HOST => "this computer".to_string(),
-            host => host.to_string(),
-        };
         let Some(answer) = answer else {
-            return Ok(Account {
-                read_at: Utc::now(),
-                aws: None,
-                kube: None,
-                github: None,
-                git: None,
-                docker_context: None,
-                notes: vec![format!("Update Switchyard on {host} to see its accounts.")],
-                computer,
-            });
+            let mut account = empty_account(host);
+            account.notes = vec![format!("Update Switchyard on {host} to see its accounts.")];
+            return Ok(account);
         };
         let mut account: Account = serde_json::from_value(answer).map_err(internal)?;
-        account.computer = computer;
+        account.computer = empty_account(host).computer;
         if let Some(aws) = &mut account.aws {
             aws.source = Some(match &aws.profile {
                 Some(profile) if roles.contains(profile) => {
@@ -202,8 +272,24 @@ impl Engine {
 
     /// What an agent for this repository on this computer would work as, before it is started.
     pub(crate) async fn accounts_preview(&self, p: AccountsPreview) -> ApiResult {
-        let host = p.host.unwrap_or_else(|| LOCAL_HOST.into());
-        let ws = self.workspace(&host)?;
+        let host = p.host.clone().unwrap_or_else(|| LOCAL_HOST.into());
+        match tokio::time::timeout(ANSWER_LIMIT, self.preview(&host, p)).await {
+            Ok(Err(e)) if e.code != error_code::CONNECTOR_UNREACHABLE => Err(e),
+            Ok(Ok(account)) => to_value(&account),
+            other => {
+                let why = match other {
+                    Ok(_) => "is not connected",
+                    Err(_) => "did not answer in time",
+                };
+                let mut account = empty_account(&host);
+                account.notes = vec![format!("{} {why}.", place(&host))];
+                to_value(&account)
+            }
+        }
+    }
+
+    async fn preview(&self, host: &str, p: AccountsPreview) -> Result<Account, RpcError> {
+        let ws = self.workspace(host)?;
         let cwd = match p.repo.filter(|r| !r.is_empty()) {
             Some(repo) => repo,
             None if host == LOCAL_HOST => self.cfg.home.to_string_lossy().into_owned(),
@@ -225,6 +311,6 @@ impl Engine {
                 roles: Vec::new(),
             },
         };
-        to_value(&self.ask_account(&ws, &host, ask, &[]).await?)
+        self.ask_account(&ws, host, ask, &[]).await
     }
 }
