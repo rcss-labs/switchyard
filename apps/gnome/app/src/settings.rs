@@ -41,6 +41,7 @@ pub struct SettingsView {
     /// The connector cards of the page shown, which follow Core without a rebuild.
     cards: RefCell<Vec<Rc<CardView>>>,
     sources_live: RefCell<Option<SourcesLive>>,
+    limits_live: RefCell<Option<LimitsLive>>,
     /// The Templates page is built once: it has its own two columns and keeps its place.
     templates: Rc<crate::templates_page::TemplatesPage>,
 }
@@ -84,6 +85,36 @@ impl SourcesLive {
             self.jql.set_text(&now.jira_jql);
             base.jira_jql = now.jira_jql.clone();
         }
+    }
+}
+
+/// The switches of General that the card of the limits saves too.
+struct LimitsLive {
+    keep_going: adw::SwitchRow,
+    suggest: adw::SwitchRow,
+    base: Rc<RefCell<Settings>>,
+}
+
+impl LimitsLive {
+    /// As `SourcesLive::follow`.
+    fn follow(&self, now: &Settings) {
+        let mut base = self.base.borrow_mut();
+        let follow = |row: &adw::SwitchRow, was: &mut bool, is: bool| {
+            if *was != is && row.is_active() == *was {
+                row.set_active(is);
+                *was = is;
+            }
+        };
+        follow(
+            &self.keep_going,
+            &mut base.continue_after_limit,
+            now.continue_after_limit,
+        );
+        follow(
+            &self.suggest,
+            &mut base.suggest_agent_by_limits,
+            now.suggest_agent_by_limits,
+        );
     }
 }
 
@@ -264,6 +295,7 @@ impl SettingsView {
             programs_group: RefCell::new(None),
             cards: RefCell::new(vec![]),
             sources_live: RefCell::new(None),
+            limits_live: RefCell::new(None),
             templates,
         });
         for (page, button) in view.tab_buttons.iter() {
@@ -328,6 +360,7 @@ impl SettingsView {
         let page = self.current.get();
         self.cards.borrow_mut().clear();
         self.sources_live.borrow_mut().take();
+        self.limits_live.borrow_mut().take();
         if page == SettingsPage::Templates {
             self.templates.refresh(&state);
             self.stack.set_visible_child_name("templates");
@@ -400,6 +433,10 @@ impl SettingsView {
             if let Some(settings) = &state.settings {
                 live.follow(settings);
             }
+        }
+        if let (Some(live), Some(settings)) = (self.limits_live.borrow().as_ref(), &state.settings)
+        {
+            live.follow(settings);
         }
         let live = self.live_signature(state);
         if live != 0 && live != self.page_signature.get() {
@@ -592,6 +629,43 @@ impl SettingsView {
         suggestion.add(&suggest_workspace);
         main.append(&suggestion);
 
+        // Only for a Core that has the settings.
+        let circles = state
+            .capabilities
+            .iter()
+            .any(|c| c == switchyard_proto::CAPABILITY_CIRCLES)
+            .then(|| {
+                let row = switch_row(
+                    "Notify when an agent seems to go in circles",
+                    "Off: the bar is shown all the same. Nothing ever stops an agent.",
+                    s.notice_circles,
+                );
+                let watched = group("Watched", "");
+                watched.add(&row);
+                main.append(&watched);
+                row
+            });
+        let limits = app_core::limits::supported(state).then(|| {
+            let notices = switch_row("Notify about the limits of the plans", "", s.limit_notices);
+            let keep_going = switch_row(
+                app_core::limits::CONTINUE_SWITCH,
+                "Types \u{201c}Continue where you stopped.\u{201d} Never into a terminal you typed \
+                 in since the agent's last message.",
+                s.continue_after_limit,
+            );
+            let suggest = switch_row(
+                app_core::limits::SUGGEST_SWITCH,
+                "",
+                s.suggest_agent_by_limits,
+            );
+            let rows = group("Limits of the plans", "");
+            rows.add(&notices);
+            rows.add(&keep_going);
+            rows.add(&suggest);
+            main.append(&rows);
+            (notices, keep_going, suggest)
+        });
+
         let folders = group("Folders", "");
         let scratch = entry_row("Scratch agents live in", &s.scratch_root);
         add_folder_button(&scratch, &self.root);
@@ -603,7 +677,21 @@ impl SettingsView {
         column.append(&two_columns(&main, &side, 900.0, 440));
 
         let base = Rc::new(RefCell::new(s.clone()));
+        *self.limits_live.borrow_mut() =
+            limits.as_ref().map(|(_, keep_going, suggest)| LimitsLive {
+                keep_going: keep_going.clone(),
+                suggest: suggest.clone(),
+                base: base.clone(),
+            });
         self.save_settings_bar(&column, base, move |s| {
+            if let Some(row) = &circles {
+                s.notice_circles = row.is_active();
+            }
+            if let Some((notices, keep_going, suggest)) = &limits {
+                s.limit_notices = notices.is_active();
+                s.continue_after_limit = keep_going.is_active();
+                s.suggest_agent_by_limits = suggest.is_active();
+            }
             s.default_agent = AGENTS[agent.selected() as usize % 2];
             s.poll_interval_seconds = poll.value() as u64;
             if let Some(row) = &remote_control {

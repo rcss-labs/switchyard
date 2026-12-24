@@ -7,6 +7,7 @@ use crate::ctx::Ctx;
 use crate::graph::{
     model_css, set_share_bar, set_trend, share_bar, sparkline_area, BarChart, Fill,
 };
+use crate::limits_view::LimitsCard;
 use crate::util::*;
 use adw::prelude::*;
 use app_core::api_types::UsageHistory;
@@ -26,6 +27,9 @@ pub struct UsageView {
     pub root: gtk::Box,
     ctx: Rc<Ctx>,
     stack: gtk::Stack,
+    limits: Rc<LimitsCard>,
+    alone: Rc<LimitsCard>,
+    plans: gtk::ScrolledWindow,
     /// Says the figures shown are old when the newest request failed.
     stale: adw::Banner,
     status: adw::StatusPage,
@@ -699,6 +703,9 @@ impl UsageView {
         page.set_margin_bottom(16);
         page.set_margin_start(16);
         page.set_margin_end(16);
+        let limits = LimitsCard::new(ctx.clone());
+        limits.root.set_visible(false);
+        page.append(&limits.root);
         page.append(&figures);
         let columns = two_columns(&main, &side, 1100.0, 380);
         page.append(&columns);
@@ -725,12 +732,27 @@ impl UsageView {
         let stale = adw::Banner::new("");
         stale.set_use_markup(false);
         root.append(&stale);
+        // Where there are no figures the card stands alone; with them it scrolls with the page.
+        let alone = LimitsCard::new(ctx.clone());
+        alone.root.set_margin_start(18);
+        alone.root.set_margin_end(18);
+        alone.root.set_margin_top(12);
+        let plans = gtk::ScrolledWindow::new();
+        plans.set_child(Some(&clamped(&alone.root, 900)));
+        plans.set_hscrollbar_policy(gtk::PolicyType::Never);
+        plans.set_propagate_natural_height(true);
+        plans.set_max_content_height(480);
+        plans.set_visible(false);
+        root.append(&plans);
         root.append(&stack);
 
         let view = Rc::new(UsageView {
             root,
             ctx,
             stack,
+            limits,
+            alone,
+            plans,
             stale,
             status,
             figures,
@@ -886,6 +908,18 @@ impl UsageView {
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        self.draw_history(state);
+        let told = app_core::limits::supported(state) && state.limits.is_some();
+        let figures = self.stack.visible_child_name().as_deref() == Some("content");
+        self.limits.root.set_visible(told && figures);
+        self.plans.set_visible(told && !figures);
+        if told {
+            let card = if figures { &self.limits } else { &self.alone };
+            card.refresh(state);
+        }
+    }
+
+    fn draw_history(self: &Rc<Self>, state: &AppState) {
         self.set_stale(state.history.stale_reason());
         let history = match &state.history {
             Remote::NotAsked => {

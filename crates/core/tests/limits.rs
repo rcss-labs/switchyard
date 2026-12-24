@@ -354,6 +354,17 @@ async fn a_nearly_full_window_is_said_once_and_the_other_tool_suggested() {
     rig.ok("settings.save", settings).await;
     let limits = rig.ok("limits.get", Value::Null).await;
     assert_eq!(limits["suggested_agent"], "codex", "{limits}");
+    // The apps hear of it at once, or the switch would seem to do nothing.
+    let changed_to = |wanted: Value| {
+        move |line: &Value| {
+            line["params"]["type"] == "limits_changed"
+                && line["params"]["data"]["suggested_agent"] == wanted
+        }
+    };
+    next_of(&mut listener, changed_to(json!("codex"))).await;
+    let settings = json!({"settings": {"suggest_agent_by_limits": false}});
+    rig.ok("settings.save", settings).await;
+    next_of(&mut listener, changed_to(Value::Null)).await;
 }
 
 /// Codex has no hook for a turn that a limit ends; its log says it.

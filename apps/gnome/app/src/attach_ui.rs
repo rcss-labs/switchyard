@@ -533,6 +533,7 @@ pub fn give(ctx: &Rc<Ctx>, terminals: &Rc<Terminals>, id: &str, given: Given) {
         terminals.sync_files(id);
         return;
     }
+    terminals.owner_gave(id);
     ctx.giving.borrow_mut().begin(id);
     terminals.sync_files(id);
     let to = To {

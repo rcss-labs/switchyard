@@ -17,6 +17,10 @@ fn session(
 ) -> Session {
     Session {
         progress: None,
+        circles: None,
+        circles_quiet: false,
+        collisions: 0,
+        limit_stop: None,
         id: id.into(),
         name: name.into(),
         source_item_id: source.map(str::to_string),

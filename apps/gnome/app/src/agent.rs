@@ -12,6 +12,7 @@ use crate::steps_view::StepsView;
 use crate::terminal::Terminals;
 use crate::theme::state_css;
 use crate::util::*;
+use crate::watch::Watch;
 use crate::workers_panel::WorkersPane;
 use adw::prelude::*;
 use app_core::api_types::{DiffResult, ExportResult, MarkdownResult};
@@ -88,6 +89,7 @@ pub struct AgentView {
     banner_sig: Cell<u64>,
     info_sig: Cell<u64>,
     data_sig: Cell<u64>,
+    watch: Rc<Watch>,
     notes: RefCell<Vec<Note>>,
     /// None until Core answered; an error is shown as one, never as "None".
     seen_extensions: RefCell<Option<Result<Vec<Extension>, String>>>,
@@ -119,6 +121,8 @@ impl AgentView {
         let question = QuestionView::new(answering.clone());
         root.append(&question.bar);
 
+        let watch_slot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        root.append(&watch_slot);
         let divider = gtk::Separator::new(gtk::Orientation::Horizontal);
         root.append(&divider);
 
@@ -161,6 +165,7 @@ impl AgentView {
         column.append(&info);
         let info_scroller = scrolled(&clamped(&column, 760));
         let workers = WorkersPane::new(ctx.clone());
+        let watch = Watch::new(ctx.clone(), answering.clone());
         let pull = PullPane::new(ctx.clone(), answering);
         let panels = PanelHost::new(
             &question.area,
@@ -175,6 +180,7 @@ impl AgentView {
         );
         root.append(&panels.root);
 
+        watch_slot.append(&watch.root);
         panels.set_offered(Panel::PullRequest, false);
         let view = Rc::new(AgentView {
             root,
@@ -189,6 +195,7 @@ impl AgentView {
             panels,
             workers,
             pull,
+            watch,
             pull_address: RefCell::default(),
             question,
             divider,
@@ -252,6 +259,11 @@ impl AgentView {
         view
     }
 
+    #[cfg(test)]
+    pub(crate) fn watch(&self) -> &Rc<Watch> {
+        &self.watch
+    }
+
     pub fn current_id(&self) -> Option<String> {
         self.current.borrow().clone()
     }
@@ -282,15 +294,19 @@ impl AgentView {
             // Whatever was open belonged to the agent before.
             self.panels.set_open(None);
             self.pull.set_agent(id);
+            self.watch.set_agent(id);
             self.pull_address.borrow_mut().take();
         }
         self.panels.set_open(panel);
         self.refresh(state);
         if panel.is_none() {
             if let Some(session) = self.session(state) {
-                self.terminals.show(&session, true);
+                // A field that has the keyboard keeps it.
+                self.terminals.show(&session, !self.watch.typing());
             }
         }
+        // A field that was asked for keeps the keyboard over the terminal.
+        self.watch.take_focus();
     }
 
     fn session(&self, state: &AppState) -> Option<Session> {
@@ -306,6 +322,7 @@ impl AgentView {
         self.terminals.prune(&live);
         self.refresh_header(state, &session);
         self.refresh_folder_note(&session);
+        self.watch.refresh(state);
         self.refresh_banner(&session);
         self.question.refresh();
         self.refresh_pull(state, &session);
@@ -400,6 +417,11 @@ impl AgentView {
     /// For screenshots: the first answer of the open dropdown.
     pub fn answer_question(&self) {
         self.question.answer_first();
+    }
+
+    /// For screenshots: see `Watch::screen`.
+    pub fn watch_screen(&self, what: &str) {
+        self.watch.screen(what);
     }
 
     /// For screenshots: `filled`, `fit` or the id of a box of the Workers panel.
@@ -1053,7 +1075,7 @@ impl AgentView {
 
 use std::rc::Weak;
 
-fn continue_agent(ctx: &Rc<Ctx>, id: &str) {
+pub(crate) fn continue_agent(ctx: &Rc<Ctx>, id: &str) {
     let ctx2 = ctx.clone();
     let controller = ctx.controller.clone();
     let id_owned = id.to_string();
