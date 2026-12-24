@@ -696,6 +696,99 @@ mod tests {
         }
     }
 
+    /// `<dir>/upstream`: a module's repository with a tag, and history around it.
+    fn upstream(dir: &Path) -> String {
+        let up = dir.join("upstream");
+        fs::create_dir(&up).unwrap();
+        run(&up, &["init", "-q", "--initial-branch=main"]);
+        commit(&up, "main.tf");
+        commit(&up, "variables.tf");
+        run(&up, &["tag", "-a", "v1.2.3", "-m", "v1.2.3"]);
+        run(&up, &["tag", "light"]);
+        commit(&up, "later.tf");
+        format!("file://{}", up.display())
+    }
+
+    /// One of the ways a module is cloned: at a tag without history, at a lightweight one,
+    /// whole and then checked out, and fetched into an empty repository.
+    fn module(url: &str, into: &Path, way: usize) -> PathBuf {
+        let name = ["shallow", "light", "whole", "fetched"][way];
+        fs::create_dir_all(into).unwrap();
+        let at = into.join(name);
+        match way {
+            0 | 1 => {
+                let tag = ["v1.2.3", "light"][way];
+                run(
+                    into,
+                    &["clone", "-q", "--depth", "1", "--branch", tag, url, name],
+                );
+            }
+            2 => {
+                run(into, &["clone", "-q", url, name]);
+                run(&at, &["checkout", "-q", "v1.2.3"]);
+            }
+            _ => {
+                fs::create_dir(&at).unwrap();
+                run(&at, &["init", "-q"]);
+                run(&at, &["remote", "add", "origin", url]);
+                run(&at, &["fetch", "-q", "--depth", "1", "origin", "v1.2.3"]);
+                run(&at, &["reset", "-q", "--hard", "FETCH_HEAD"]);
+            }
+        }
+        at
+    }
+
+    #[test]
+    fn module_clones_that_hold_nothing_of_their_own_do_not_keep_a_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, ".terraform/\n.build/\n");
+        let url = upstream(tmp.path());
+        for way in 0..4 {
+            module(&url, &wt.join(".terraform/modules"), way);
+        }
+        module(&url, &wt.join(".build/checkouts"), 0);
+        git().remove_worktree(&repo, &wt, false).unwrap();
+        assert!(!wt.exists());
+    }
+
+    #[test]
+    fn a_module_clone_with_work_of_its_own_keeps_the_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, ".terraform/\n");
+        let url = upstream(tmp.path());
+        type Work = fn(&Path);
+        let works: [(&str, Work); 7] = [
+            ("a commit", |at| commit(at, "mine.tf")),
+            ("a commit that was left", |at| {
+                commit(at, "mine.tf");
+                run(at, &["reset", "-q", "--hard", "HEAD~1"]);
+            }),
+            ("a tagged commit", |at| {
+                commit(at, "mine.tf");
+                run(at, &["tag", "mine"]);
+            }),
+            ("a changed file", |at| put(at, "main.tf", "mine")),
+            ("a new file", |at| put(at, "new.tf", "mine")),
+            ("an ignored file", |at| {
+                put(at, ".git/info/exclude", "*.tfvars\n");
+                put(at, "my.tfvars", "mine");
+            }),
+            ("a stash", |at| {
+                put(at, "main.tf", "mine");
+                run(at, &["stash", "-q"]);
+            }),
+        ];
+        for (what, work) in works {
+            // Each way of cloning on its own, so that one does not keep it for another.
+            for way in 0..4 {
+                let at = module(&url, &wt.join(".terraform/modules"), way);
+                work(&at);
+                assert!(kept(&repo, &wt).contains(".terraform/"), "{what} in {at:?}");
+                fs::remove_dir_all(wt.join(".terraform")).unwrap();
+            }
+        }
+    }
+
     /// `git commit` of one new file.
     fn commit(dir: &Path, file: &str) {
         put(dir, file, file);

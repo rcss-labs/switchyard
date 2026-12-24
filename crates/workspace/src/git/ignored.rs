@@ -6,7 +6,7 @@
 use super::{Git, QUICK};
 use crate::{Result, WorkspaceError};
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Names of ignored folders and files that a build makes again, and Switchyard's own folder.
 const BUILD_NAMES: [&str; 22] = [
@@ -33,6 +33,8 @@ const BUILD_NAMES: [&str; 22] = [
     ".DS_Store",
     ".switchyard",
 ];
+/// How many repositories in one build folder are looked into.
+const REPOSITORIES: usize = 300;
 /// How many names are said.
 pub const NAMES: usize = 20;
 
@@ -72,7 +74,7 @@ struct Ignored<'a> {
     /// `None`: not ignored. `Some(true)`: ignored for its own name, or a cache that ignores
     /// itself; `Some(false)`: ignored by a rule that does not name it.
     asked: HashMap<String, Option<bool>>,
-    /// Whether a folder with a build name holds a repository.
+    /// Whether a folder with a build name holds a repository with work of its own.
     repositories: HashMap<String, bool>,
 }
 
@@ -140,15 +142,16 @@ impl<'a> Ignored<'a> {
             if let Some(by_name) = self.folder_or_file(&path[..end])? {
                 return Ok(by_name
                     && is_build_name(name, extra)
-                    && !self.holds_repository(&path[..end])?);
+                    && !self.holds_work(&path[..end])?);
             }
             end += 1;
         }
         Ok(false)
     }
 
-    /// Links are not followed.
-    fn holds_repository(&mut self, path: &str) -> Result<bool> {
+    /// Whether a repository below this folder holds anything that exists only in it. Stops at
+    /// the first one; links are not followed.
+    fn holds_work(&mut self, path: &str) -> Result<bool> {
         if let Some(known) = self.repositories.get(path) {
             return Ok(*known);
         }
@@ -157,17 +160,24 @@ impl<'a> Ignored<'a> {
         if std::fs::symlink_metadata(&start)?.is_dir() {
             folders.push(start);
         }
-        let mut holds = false;
+        let (mut holds, mut repositories) = (false, 0);
         while let Some(folder) = folders.pop() {
-            for entry in std::fs::read_dir(folder)? {
+            let mut own = false;
+            for entry in std::fs::read_dir(&folder)? {
                 let entry = entry?;
-                holds |= entry.file_name() == ".git";
-                if entry.file_type()?.is_dir() {
+                if entry.file_name() == ".git" {
+                    own = true;
+                } else if entry.file_type()?.is_dir() {
                     folders.push(entry.path());
                 }
             }
-            if holds {
-                break;
+            if own {
+                repositories += 1;
+                // What cannot be told is work, and so is more than can be looked at.
+                holds = repositories > REPOSITORIES || self.git.only_in(&folder).unwrap_or(true);
+                if holds {
+                    break;
+                }
             }
         }
         self.repositories.insert(path.to_string(), holds);
@@ -218,7 +228,7 @@ impl Git {
                 continue;
             }
             let name = entry.trim_end_matches('/').rsplit('/').next();
-            // A folder that would be build output but for its repository is one thing.
+            // A folder that would be build output but for a repository in it is one thing.
             let repository = name.is_some_and(|n| is_build_name(n, extra))
                 && ignored.folder_or_file(entry.trim_end_matches('/'))? == Some(true);
             if !entry.ends_with('/') || repository {
@@ -237,6 +247,87 @@ impl Git {
             }
         }
         Ok(found)
+    }
+
+    /// Whether a repository that lies in a build folder holds anything that is only there: a
+    /// changed, new or ignored file, a stash, or a commit that no remote of it gave it.
+    fn only_in(&self, top: &Path) -> Result<bool> {
+        // A broken `.git` would let git answer for the repository around it.
+        let shown = self.run(top, &["rev-parse", "--show-toplevel"])?;
+        if std::fs::canonicalize(shown)? != std::fs::canonicalize(top)? {
+            return Ok(true);
+        }
+        let status = [
+            "-c",
+            "core.fsmonitor=false",
+            "--no-optional-locks",
+            "status",
+            "--porcelain",
+            "-z",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+        ];
+        if !self.listing(top, &status)?.is_empty()
+            || self.hidden_changes(top)?.files > 0
+            || self.ignored_work(top, &[])?.files > 0
+            || self.commit_of(top, "refs/stash").is_some()
+        {
+            return Ok(true);
+        }
+        // Worktrees of it elsewhere would be left without it.
+        let git_dir = PathBuf::from(self.run(top, &["rev-parse", "--absolute-git-dir"])?);
+        if std::fs::read_dir(git_dir.join("worktrees")).is_ok_and(|mut d| d.next().is_some()) {
+            return Ok(true);
+        }
+
+        // What the clone or a fetch brought is on the remote, also where no branch of the
+        // remote says so: a shallow clone of a tag has none.
+        let of_all = [
+            "log",
+            "-g",
+            "-z",
+            "--format=%H %gs",
+            "HEAD",
+            "--branches",
+            "--",
+        ];
+        let log = self.listing(top, &of_all)?;
+        let (mut made_here, mut brought) = (Vec::new(), Vec::new());
+        for line in &log {
+            let (sha, said) = line.split_once(' ').unwrap_or((line, ""));
+            if said.starts_with("clone:") {
+                brought.push(sha.to_string());
+            } else if made(said) {
+                made_here.push(sha.to_string());
+            }
+        }
+        match std::fs::read_to_string(git_dir.join("FETCH_HEAD")) {
+            Ok(text) => brought.extend(
+                text.lines()
+                    .filter_map(|line| line.split_whitespace().next())
+                    .filter_map(|sha| self.commit_of(top, sha)),
+            ),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        // Tags that came with a clone are packed; one made here is not.
+        if made_here.is_empty() {
+            match std::fs::read_to_string(git_dir.join("packed-refs")) {
+                Ok(text) => brought.extend(
+                    text.lines()
+                        .filter_map(|line| line.split_once(" refs/tags/"))
+                        .filter_map(|(sha, _)| self.commit_of(top, sha)),
+                ),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+        // A commit that was made and left again is in no ref and only in the log.
+        let mut args = vec!["rev-list", "--max-count=1", "HEAD", "--branches", "--tags"];
+        args.extend(made_here.iter().map(String::as_str));
+        args.extend(["--not", "--remotes"]);
+        args.extend(brought.iter().map(String::as_str));
+        Ok(!self.run(top, &args)?.is_empty())
     }
 
     /// Commits that only this worktree holds and that go with it: those made while HEAD was on
