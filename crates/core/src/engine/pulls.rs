@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 use switchyard_intake::pulls::{GithubPulls, PullRead, PullRef, Seen};
 use switchyard_intake::{IntakeError, Token};
 use switchyard_proto::*;
+use switchyard_workspace::branch::plain_base;
 
 /// How often the loop looks for work.
 const TICK: Duration = Duration::from_secs(5);
@@ -341,7 +342,7 @@ impl Engine {
             return false;
         };
         // The branch it started from has its own pull request, which is not the agent's.
-        if session.base_branch.as_deref() == Some(branch.as_str()) {
+        if session.base_branch.as_deref().map(plain_base) == Some(branch.as_str()) {
             return false;
         }
         let Some(repo) = github_repo(&origin) else {

@@ -714,7 +714,8 @@ impl Git {
             .filter(|sha| self.commit_of(path, sha).is_some());
         let base = ask
             .base
-            .clone()
+            .as_deref()
+            .map(|base| crate::branch::plain_base(base).to_string())
             .or_else(|| self.base_of(repo).map(|b| b.name));
         let local = base
             .as_ref()
@@ -1169,6 +1170,10 @@ mod tests {
         let now = facts(&ask);
         assert_eq!(now.merged, MergedState::Merged);
         assert!(now.merged_at.is_some() && now.removable());
+        // An agent may have started from the branch as the remote has it.
+        let mut from_remote = w.ask(&path);
+        from_remote.base = Some("origin/main".into());
+        assert_eq!(facts(&from_remote).merged, MergedState::Merged);
     }
 
     #[test]

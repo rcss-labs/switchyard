@@ -12,6 +12,7 @@ use switchyard_proto::{
 };
 use switchyard_runner::ops::CodexConversation;
 use switchyard_runner::workers::WorkersAsk;
+use switchyard_workspace::branch::plain_base;
 use switchyard_workspace::launch::{self, LaunchSpec};
 use switchyard_workspace::{expand_tilde, git, reporting};
 
@@ -210,10 +211,20 @@ impl Engine {
                 base_branch,
             } => {
                 let repo_cfg = self.store.get_repo(repo_path).ok().flatten();
-                let base = base_branch
-                    .clone()
-                    .or_else(|| repo_cfg.as_ref().map(|r| r.default_base_branch.clone()))
-                    .unwrap_or_else(|| "main".into());
+                let configured = repo_cfg
+                    .as_ref()
+                    .map_or("main", |r| r.default_base_branch.as_str());
+                let base = match base_branch {
+                    // Chosen for this agent: when it is not there, the owner is told.
+                    Some(chosen) if chosen != configured => chosen.clone(),
+                    // A Runner of an earlier version does not know this question.
+                    _ => ws
+                        .base_or_default(repo_path, configured)
+                        .await
+                        .ok()
+                        .flatten()
+                        .unwrap_or_else(|| configured.to_string()),
+                };
                 // Git cannot add two worktrees of a repository at once, and two branches named
                 // after the same day must not get the same number.
                 // One repository can be written in several ways. Links on another computer
@@ -973,7 +984,8 @@ impl Engine {
             body: source
                 .map(|s| format!("Source: {}", s.url))
                 .unwrap_or_default(),
-            base_branch: base,
+            // GitHub knows the branch by its name there.
+            base_branch: plain_base(&base).to_string(),
             head_branch: branch,
         };
         tokio::task::spawn_blocking(move || {
