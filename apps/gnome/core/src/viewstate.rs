@@ -24,6 +24,7 @@ pub enum SavedSelection {
     Usage,
     Machine,
     Search,
+    Branches,
 }
 
 /// The colour scheme the owner chose. Kept by the client, not by Core, and applied at once.

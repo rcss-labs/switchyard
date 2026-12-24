@@ -63,6 +63,7 @@ pub struct MainWindow {
     usage: Rc<UsageView>,
     machine: Rc<MachineView>,
     search: Rc<SearchPage>,
+    branches: Rc<crate::branches_page::BranchesPage>,
     sidebar_page: adw::NavigationPage,
     agent: Rc<AgentView>,
     settings: Rc<SettingsView>,
@@ -185,6 +186,8 @@ impl MainWindow {
         stack.add_named(&usage.root, Some("usage"));
         stack.add_named(&machine.root, Some("machine"));
         stack.add_named(&search.root, Some("search"));
+        let branches = crate::branches_page::BranchesPage::new(ctx.clone());
+        stack.add_named(&branches.root, Some("branches"));
 
         let window_title = adw::WindowTitle::new("Inbox", "");
         let title_stack = gtk::Stack::new();
@@ -300,6 +303,7 @@ impl MainWindow {
             usage,
             machine,
             search,
+            branches,
             sidebar_page,
             agent,
             settings,
@@ -391,6 +395,9 @@ impl MainWindow {
                     Change::TerminalType(request) => {
                         crate::limit_typing::type_after(&win.answering, request)
                     }
+                    Change::TellBundle { session_id, id } => {
+                        crate::bundle_tell::tell(&win.ctx, &win.terminals, &session_id, &id)
+                    }
                 }
             }
         });
@@ -453,6 +460,7 @@ impl MainWindow {
             }
             UiCommand::OpenUsage => self.select(Selection::Usage, None),
             UiCommand::OpenMachine => self.select(Selection::Machine, None),
+            UiCommand::OpenBranches => self.select(Selection::Branches, None),
             UiCommand::OpenSearch => {
                 self.select(Selection::Search, None);
                 self.search.focus_words();
@@ -520,6 +528,7 @@ impl MainWindow {
             Selection::Usage => SavedSelection::Usage,
             Selection::Machine => SavedSelection::Machine,
             Selection::Search => SavedSelection::Search,
+            Selection::Branches => SavedSelection::Branches,
             Selection::Settings(page) => SavedSelection::Settings {
                 page: page.name().to_string(),
             },
@@ -563,6 +572,7 @@ impl MainWindow {
             }
             JumpAction::Teach(project) => self.command(UiCommand::Teach(project)),
             JumpAction::Questions => self.command(UiCommand::OpenQuestions),
+            JumpAction::Branches => self.command(UiCommand::OpenBranches),
             JumpAction::RefreshInbox => self.inbox.check_sources(),
             JumpAction::SearchOldWork => {
                 // The list, not a conversation that was left open.
@@ -630,6 +640,7 @@ impl MainWindow {
             SavedSelection::Usage => Selection::Usage,
             SavedSelection::Machine => Selection::Machine,
             SavedSelection::Search => Selection::Search,
+            SavedSelection::Branches => Selection::Branches,
             SavedSelection::Settings { page } => {
                 Selection::Settings(SettingsPage::from_name(&page).unwrap_or(SettingsPage::General))
             }
@@ -1099,6 +1110,10 @@ impl MainWindow {
                 self.show_page("machine", "Machine", "");
             }
             Selection::Search => self.show_page("search", "Search old work", ""),
+            Selection::Branches => {
+                self.branches.refresh(&state);
+                self.show_page("branches", "Branches", "");
+            }
             Selection::Settings(page) => {
                 self.settings.refresh(&state);
                 self.show_page("settings", "Settings", page.label());

@@ -125,10 +125,7 @@ pub fn card(bundle: &Bundle) -> Card {
     sections.push(("Left out", left.collect()));
     sections.push(("Notes", bundle.notes.iter().map(|n| visible(n)).collect()));
     sections.retain(|s| !s.1.is_empty());
-    let cancel = matches!(
-        bundle.state,
-        BundleState::Unpacking | BundleState::Counting
-    );
+    let cancel = matches!(bundle.state, BundleState::Unpacking | BundleState::Counting);
     Card {
         id: bundle.id.clone(),
         title: visible(&bundle.name),

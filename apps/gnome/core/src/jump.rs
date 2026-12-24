@@ -48,6 +48,7 @@ pub enum JumpAction {
     RefreshInbox,
     CheckUpdates,
     SearchOldWork,
+    Branches,
     Finish(String),
     /// The name of a settings page.
     Settings(String),
@@ -149,6 +150,9 @@ pub fn results(
     }
     if crate::search::supported(&state.capabilities) {
         act("search", "Search old work", JumpAction::SearchOldWork);
+    }
+    if state.has(switchyard_proto::CAPABILITY_BRANCHES) {
+        act("branches", "Branches of all agents", JumpAction::Branches);
     }
     act("updates", "Check for updates", JumpAction::CheckUpdates);
 

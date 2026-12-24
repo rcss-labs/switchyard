@@ -212,14 +212,13 @@ pub fn view(state: &AppState, now: DateTime<Utc>, sort: Sort) -> Vec<RepoView> {
                     None => name,
                 },
                 fetched: match repo.fetched_at {
-                    Some(at) => format!(
-                        "Remote as of the last fetch, {}.",
-                        relative_time(at, now)
-                    ),
+                    Some(at) => format!("Remote as of the last fetch, {}.", relative_time(at, now)),
                     None => "The remote was never fetched here.".into(),
                 },
                 fetching: repo.fetching,
-                error: problem.cloned().or_else(|| repo.error.as_deref().map(visible)),
+                error: problem
+                    .cloned()
+                    .or_else(|| repo.error.as_deref().map(visible)),
                 rows: rows.into_iter().map(|r| r.1).collect(),
             }
         })

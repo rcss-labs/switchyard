@@ -8,10 +8,7 @@ use switchyard_proto::*;
 
 macro_rules! fixture {
     ($name:literal) => {
-        include_str!(concat!(
-            "../../../../../crates/core/tests/fixtures/",
-            $name
-        ))
+        include_str!(concat!("../../../../../crates/core/tests/fixtures/", $name))
     };
 }
 
@@ -103,11 +100,17 @@ pub(super) fn dispatch(data: &mut FakeData, name: &str, params: &Value) -> Outco
         method::BRANCHES_FETCH => {
             let repo = text(params, "repo");
             let found = fake.branches.repos.iter_mut().find(|r| r.repo == repo);
-            found.ok_or_else(|| not_found("unknown repository"))?.fetching = true;
+            found
+                .ok_or_else(|| not_found("unknown repository"))?
+                .fetching = true;
             ok(&fake.branches)
         }
         method::SESSIONS_FILES => {
-            let mut files = fake.files.get(&session).cloned().ok_or_else(|| not_found("gone"))?;
+            let mut files = fake
+                .files
+                .get(&session)
+                .cloned()
+                .ok_or_else(|| not_found("gone"))?;
             let query = text(params, "query").to_lowercase();
             for list in [&mut files.read, &mut files.changed, &mut files.created] {
                 list.retain(|f| f.path.to_lowercase().contains(&query));

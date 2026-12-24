@@ -179,7 +179,11 @@ impl Controller {
     }
 
     /// "Use my terminal's PATH from now".
-    pub fn refresh_path(&self, host: Option<&str>, done: impl FnOnce(RpcResult<()>) + Send + 'static) {
+    pub fn refresh_path(
+        &self,
+        host: Option<&str>,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
         let params = match host {
             Some(host) => json!({"host": host}),
             None => json!({}),

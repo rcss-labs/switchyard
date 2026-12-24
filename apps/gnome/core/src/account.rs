@@ -10,7 +10,11 @@ pub struct Mark {
     pub colour: Option<ProjectColor>,
 }
 
-fn named<'a>(settings: Option<&'a Settings>, kind: MarkKind, value: &str) -> Option<&'a AccountMark> {
+fn named<'a>(
+    settings: Option<&'a Settings>,
+    kind: MarkKind,
+    value: &str,
+) -> Option<&'a AccountMark> {
     settings?
         .account_marks
         .iter()
@@ -42,17 +46,30 @@ pub fn marks(account: &Account, settings: Option<&Settings>) -> Vec<Mark> {
         }
     }
     if let Some(kube) = &account.kube {
-        marks.push(mark(settings, MarkKind::KubeContext, "Kubernetes", &kube.context));
+        marks.push(mark(
+            settings,
+            MarkKind::KubeContext,
+            "Kubernetes",
+            &kube.context,
+        ));
     }
     if let Some(github) = &account.github {
-        marks.push(mark(settings, MarkKind::GithubLogin, "GitHub", &github.login));
+        marks.push(mark(
+            settings,
+            MarkKind::GithubLogin,
+            "GitHub",
+            &github.login,
+        ));
     }
     marks
 }
 
 /// The marks as one line, for the tooltip of a row.
 pub fn line(account: &Account, settings: Option<&Settings>) -> Option<String> {
-    let words: Vec<String> = marks(account, settings).into_iter().map(|m| m.words).collect();
+    let words: Vec<String> = marks(account, settings)
+        .into_iter()
+        .map(|m| m.words)
+        .collect();
     (!words.is_empty()).then(|| words.join(" \u{b7} "))
 }
 
@@ -83,13 +100,20 @@ pub fn lines(
 ) -> Vec<(&'static str, String, Option<ProjectColor>)> {
     let mut lines = vec![];
     let join = |parts: Vec<Option<String>>| {
-        parts.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
+        parts
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" \u{b7} ")
     };
     let owners = |kind, value: &str| {
         let owners = named(settings, kind, value);
         let value = visible(value);
         match owners {
-            Some(mark) => (format!("{value} ({})", visible(&mark.name)), Some(mark.colour)),
+            Some(mark) => (
+                format!("{value} ({})", visible(&mark.name)),
+                Some(mark.colour),
+            ),
             None => (value, None),
         }
     };
@@ -106,7 +130,9 @@ pub fn lines(
             id,
             aws.principal.as_deref().map(visible),
             aws.region.as_deref().map(visible),
-            aws.profile.as_ref().map(|p| format!("profile {}", visible(p))),
+            aws.profile
+                .as_ref()
+                .map(|p| format!("profile {}", visible(p))),
             from(aws.source.as_deref()),
         ]);
         lines.push(("AWS", words, colour));
@@ -115,8 +141,12 @@ pub fn lines(
         let (context, colour) = owners(MarkKind::KubeContext, &kube.context);
         let words = join(vec![
             Some(format!("context {context}")),
-            kube.cluster.as_ref().map(|c| format!("cluster {}", visible(c))),
-            kube.namespace.as_ref().map(|n| format!("namespace {}", visible(n))),
+            kube.cluster
+                .as_ref()
+                .map(|c| format!("cluster {}", visible(c))),
+            kube.namespace
+                .as_ref()
+                .map(|n| format!("namespace {}", visible(n))),
         ]);
         lines.push(("Kubernetes", words, colour));
     }

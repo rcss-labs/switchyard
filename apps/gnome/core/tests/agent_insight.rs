@@ -85,7 +85,8 @@ fn an_event_reads_again_only_what_is_shown() {
     wait_until("the tools", || {
         rig.controller.snapshot().insight.toolbox.value.is_some()
     });
-    rig.core.push_event(&Event::ToolboxChanged { session_id: id });
+    rig.core
+        .push_event(&Event::ToolboxChanged { session_id: id });
     wait_until("read again", || calls(&rig, "sessions.toolbox") == 2);
 }
 
@@ -134,7 +135,15 @@ fn stop_asks_once_then_offers_force_and_a_gone_row_says_so() {
     wait_until("what runs", || {
         rig.controller.snapshot().insight.running.value.is_some()
     });
-    let rows = || rig.controller.snapshot().insight.running.value.unwrap().rows;
+    let rows = || {
+        rig.controller
+            .snapshot()
+            .insight
+            .running
+            .value
+            .unwrap()
+            .rows
+    };
     let node = rows()[0].id.clone();
     rig.controller.stop_running(&node, false);
     wait_until("force to be offered", || rows()[0].can_force);

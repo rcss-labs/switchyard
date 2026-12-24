@@ -111,6 +111,7 @@ pub enum UiCommand {
     OpenGlobalFiles,
     OpenUsage,
     OpenMachine,
+    OpenBranches,
     UsagePeriod(u32),
     UsageMetric(app_core::usage::Metric),
     UsageSplit(app_core::modelusage::Split),

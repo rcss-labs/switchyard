@@ -30,6 +30,7 @@ pub enum Selection {
     Usage,
     Machine,
     Search,
+    Branches,
     Settings(SettingsPage),
 }
 
@@ -38,6 +39,7 @@ pub struct Sidebar {
     pub search: gtk::SearchEntry,
     list: gtk::ListBox,
     footer: gtk::ListBox,
+    branches_row: gtk::ListBoxRow,
     /// "Limits  Claude 78% · Codex 21%", with the card behind it.
     limits_foot: gtk::MenuButton,
     limits_words: gtk::Label,
@@ -64,6 +66,7 @@ fn row_name(selection: &Selection) -> String {
         Selection::Usage => "usage".into(),
         Selection::Machine => "machine".into(),
         Selection::Search => "search".into(),
+        Selection::Branches => "branches".into(),
         Selection::Settings(SettingsPage::Hosts) => "hosts".into(),
         Selection::Settings(_) => "settings".into(),
     }
@@ -122,6 +125,10 @@ impl Sidebar {
             0,
         ));
         footer.append(&nav_row("machine", "computer-symbolic", "Machine", 0));
+        let branches_row = nav_row("branches", "view-continuous-symbolic", "Branches", 0);
+        branches_row.set_visible(false);
+        footer.append(&branches_row);
+        let branches_row_kept = branches_row.clone();
         footer.append(&nav_row(
             "extensions",
             "application-x-addon-symbolic",
@@ -167,6 +174,7 @@ impl Sidebar {
             search,
             list,
             footer,
+            branches_row: branches_row_kept,
             limits_foot,
             limits_words,
             limits,
@@ -275,6 +283,7 @@ impl Sidebar {
             "extensions" => UiCommand::OpenExtensions,
             "usage" => UiCommand::OpenUsage,
             "machine" => UiCommand::OpenMachine,
+            "branches" => UiCommand::OpenBranches,
             "search" => UiCommand::OpenSearch,
             "hosts" => UiCommand::OpenSettings(SettingsPage::Hosts),
             "settings" => UiCommand::OpenSettings(SettingsPage::General),
@@ -342,6 +351,8 @@ impl Sidebar {
 
     pub fn refresh(&self, state: &AppState) {
         self.refresh_limits(state);
+        self.branches_row
+            .set_visible(state.has(switchyard_proto::CAPABILITY_BRANCHES));
         let search = self.search_text();
         let grouping = self.ctx.view.borrow().grouping();
         let groups = sections(state, &search, grouping);
@@ -466,6 +477,14 @@ impl Sidebar {
             else {
                 continue;
             };
+            let account = agent
+                .account
+                .as_ref()
+                .filter(|_| state.has(switchyard_proto::CAPABILITY_ACCOUNT))
+                .and_then(|a| app_core::account::line(a, state.settings.as_ref()));
+            if widget.tooltip_text().as_deref() != account.as_deref() {
+                widget.set_tooltip_text(account.as_deref());
+            }
             let holder = widget
                 .downcast_ref::<gtk::ListBoxRow>()
                 .and_then(|row| row.child())
@@ -894,7 +913,10 @@ fn row_detail(agent: &Session) -> String {
         }
         _ => state_label(agent.state).to_string(),
     };
-    format!("{} · {what}", agent_kind_label(agent.agent))
+    let servers = app_core::running::count(agent.running)
+        .map(|servers| format!(" · {servers}"))
+        .unwrap_or_default();
+    format!("{} · {what}{servers}", agent_kind_label(agent.agent))
 }
 
 fn circles_offered(state: &AppState) -> bool {

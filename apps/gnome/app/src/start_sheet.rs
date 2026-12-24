@@ -511,6 +511,7 @@ impl Sheet {
         for mut work in work {
             if let Some(files) = &self.files {
                 work.request.attachments = files.take_paths();
+                work.request.bundles = files.bundle_paths();
             }
             // The files stay until every start that names them has its answer.
             let files = self.files.clone();
