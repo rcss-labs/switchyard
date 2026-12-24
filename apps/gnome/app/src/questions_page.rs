@@ -53,6 +53,12 @@ pub struct QuestionsPage {
 }
 
 impl QuestionsPage {
+    /// The owner typed a key just now.
+    #[cfg(test)]
+    pub(crate) fn typed_now(&self) {
+        self.screen.borrow_mut().typed(Instant::now());
+    }
+
     pub fn new(ctx: Rc<Ctx>, answering: Rc<Answering>) -> Rc<QuestionsPage> {
         let column = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
