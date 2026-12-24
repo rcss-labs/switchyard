@@ -32,6 +32,10 @@ struct TermPage {
     ended_bar: gtk::Box,
     ended_text: gtk::Label,
     ended_button: gtk::Button,
+    /// "Copying the files…", or why nothing was pasted.
+    files_bar: gtk::Box,
+    files_text: gtk::Label,
+    files_close: gtk::Button,
     /// What the page shows now (None before the first time), for the banner above.
     view: RefCell<Option<TerminalView>>,
     status: adw::StatusPage,
@@ -227,7 +231,12 @@ pub(crate) fn context_menu(terminal: &vte::Terminal) -> gtk::PopoverMenu {
     copy.connect_activate(move |_, _| target.copy_clipboard_format(vte::Format::Text));
     let paste = gio::SimpleAction::new("paste", None);
     let target = terminal.clone();
-    paste.connect_activate(move |_, _| target.paste_clipboard());
+    // With pictures and files where the terminal has that.
+    paste.connect_activate(move |_, _| {
+        if target.activate_action("files.paste", None).is_err() {
+            target.paste_clipboard();
+        }
+    });
     actions.add_action(&copy);
     actions.add_action(&paste);
     terminal.insert_action_group("term", Some(&actions));
@@ -354,9 +363,22 @@ impl Terminals {
         ended_button.set_valign(gtk::Align::Center);
         ended_bar.append(&ended_text);
         ended_bar.append(&ended_button);
+        let files_bar = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        files_bar.set_widget_name("sy-files-bar");
+        files_bar.add_css_class("toolbar");
+        files_bar.set_visible(false);
+        let files_text = gtk::Label::new(None);
+        files_text.set_wrap(true);
+        files_text.set_xalign(0.0);
+        files_text.set_hexpand(true);
+        let files_close = crate::util::icon_button("window-close-symbolic", "Close");
+        files_close.add_css_class("flat");
+        files_bar.append(&files_text);
+        files_bar.append(&files_close);
         let outer = gtk::Box::new(gtk::Orientation::Vertical, 0);
         stack.set_vexpand(true);
         outer.append(&stack);
+        outer.append(&files_bar);
         outer.append(&ended_bar);
         let page = Rc::new(TermPage {
             outer,
@@ -364,6 +386,9 @@ impl Terminals {
             ended_bar,
             ended_text,
             ended_button,
+            files_bar,
+            files_text,
+            files_close,
             view: RefCell::new(None),
             status,
             retry,
@@ -383,6 +408,13 @@ impl Terminals {
                 this.run_action(&agent_id, action);
             }
         });
+        let (this, agent_id) = (Rc::downgrade(self), id.to_string());
+        page.files_close.connect_clicked(move |_| {
+            if let Some(this) = this.upgrade() {
+                this.ctx.giving.borrow_mut().dismiss(&agent_id);
+                this.sync_files(&agent_id);
+            }
+        });
         let (this, agent_id, bar_page) = (Rc::downgrade(self), id.to_string(), page.clone());
         page.ended_button.connect_clicked(move |_| {
             let Some(this) = this.upgrade() else { return };
@@ -391,6 +423,20 @@ impl Terminals {
             }
         });
         page
+    }
+
+    /// The line below the terminal about files that were dropped or pasted on it.
+    pub fn sync_files(&self, id: &str) {
+        let Some(page) = self.pages.borrow().get(id).cloned() else {
+            return;
+        };
+        let (busy, problem) = {
+            let giving = self.ctx.giving.borrow();
+            (giving.is_busy(id), giving.problem(id).map(str::to_string))
+        };
+        let words = problem.or_else(|| busy.then(|| "Copying the files\u{2026}".to_string()));
+        page.files_bar.set_visible(words.is_some());
+        page.files_text.set_text(words.as_deref().unwrap_or(""));
     }
 
     pub fn set_covered(&self, covered: bool) {
@@ -614,6 +660,7 @@ impl Terminals {
         prepare(&terminal);
         clipboard_keys(&terminal);
         context_menu(&terminal);
+        crate::attach_ui::accept_on_terminal(&self.ctx, self, id, &terminal);
         self.owner_keys(id, &terminal);
         self.follow_input(id, &terminal);
         let holder = gtk::ScrolledWindow::new();

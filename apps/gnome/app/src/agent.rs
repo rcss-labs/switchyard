@@ -8,6 +8,7 @@ use crate::dialogs;
 use crate::panel::PanelHost;
 use crate::pull_panel::PullPane;
 use crate::question::QuestionView;
+use crate::steps_view::StepsView;
 use crate::terminal::Terminals;
 use crate::theme::state_css;
 use crate::util::*;
@@ -78,6 +79,8 @@ pub struct AgentView {
     diff_view: gtk::TextView,
     rules: gtk::Box,
     info: gtk::Box,
+    /// Above the facts, and drawn apart from them.
+    steps: Rc<StepsView>,
     info_scroller: gtk::ScrolledWindow,
     current: RefCell<Option<String>>,
     generation: Cell<u64>,
@@ -152,7 +155,11 @@ impl AgentView {
         let rules = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let info = gtk::Box::new(gtk::Orientation::Vertical, 18);
 
-        let info_scroller = scrolled(&clamped(&info, 760));
+        let steps = StepsView::new(ctx.clone());
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        column.append(&steps.root);
+        column.append(&info);
+        let info_scroller = scrolled(&clamped(&column, 760));
         let workers = WorkersPane::new(ctx.clone());
         let pull = PullPane::new(ctx.clone(), answering);
         let panels = PanelHost::new(
@@ -190,6 +197,7 @@ impl AgentView {
             diff_view,
             rules,
             info,
+            steps,
             info_scroller,
             current: RefCell::new(None),
             generation: Cell::new(0),
@@ -332,6 +340,7 @@ impl AgentView {
             self.info_sig.set(usage_sig);
             self.rebuild_info(state, &session);
         }
+        self.steps.watch(Some(&session));
         self.terminals.show(&session, false);
     }
 

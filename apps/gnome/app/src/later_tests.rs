@@ -1,0 +1,356 @@
+//! Progress, the ticket check, what agents should know and attachments on screen, against the
+//! fake Core. Called from the one test that owns GTK (`runterm::tests`).
+
+use crate::item_actions_tests::Screen;
+use crate::panel_tests::{all, named, running_terminal, Page};
+use crate::runterm::tests::{pump_until, pump_until_idle, rig_with_agent};
+use crate::teach_dialog::TeachDialog;
+use adw::prelude::*;
+use app_core::panel::Panel;
+use app_core::testing::FakeData;
+use chrono::Utc;
+use gtk::{gdk, gio, glib};
+use switchyard_proto::*;
+use vte::prelude::*;
+
+const JIRA: &str = "item-do-4710";
+const OTHER: &str = "item-gh-240";
+
+fn texts(root: &impl IsA<gtk::Widget>) -> Vec<String> {
+    all(root.upcast_ref(), &|w| {
+        w.is::<gtk::Label>() && w.is_mapped()
+    })
+    .into_iter()
+    .filter_map(|w| w.downcast::<gtk::Label>().ok())
+    .map(|l| l.text().to_string())
+    .collect()
+}
+
+fn says(root: &impl IsA<gtk::Widget>, text: &str) -> bool {
+    texts(root).iter().any(|t| t.contains(text))
+}
+
+fn there(root: &impl IsA<gtk::Widget>, name: &str) -> bool {
+    !all(root.upcast_ref(), &|w| {
+        w.widget_name() == name && w.is_mapped()
+    })
+    .is_empty()
+}
+
+fn button(root: &impl IsA<gtk::Widget>, name: &str) -> gtk::Button {
+    named(root.upcast_ref(), name).downcast().unwrap()
+}
+
+fn sent(data: &FakeData, method: &str) -> Vec<serde_json::Value> {
+    data.requests
+        .iter()
+        .filter(|(m, _)| m == method)
+        .map(|(_, p)| p.clone())
+        .collect()
+}
+
+fn steps(data: &mut FakeData) {
+    data.later.on = true;
+    let id = data.sessions[0].id.clone();
+    let session = &mut data.sessions[0];
+    session.state = SessionState::Running;
+    session.waiting_reason = None;
+    session.question = None;
+    session.progress = Some(Progress {
+        working_since: Some(Utc::now() - chrono::TimeDelta::minutes(18)),
+        done: 1,
+        total: 3,
+        current: Some("Writing <b>the</b> test".into()),
+        activity: None,
+        activity_at: None,
+        has_list: true,
+    });
+    let step = |text: &str, state| ProgressStep {
+        text: text.into(),
+        state,
+    };
+    data.later.progress.insert(
+        id,
+        SessionProgress {
+            lists: vec![ProgressList {
+                worker: "main".into(),
+                role: None,
+                steps: vec![
+                    step("Read the code", StepState::Done),
+                    step("Writing <b>the</b> test", StepState::InProgress),
+                    step("Run it", StepState::Pending),
+                ],
+                updated_at: Utc::now(),
+            }],
+            activity: None,
+        },
+    );
+}
+
+fn the_row_and_info_say_how_far_an_agent_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, controller, ctx, id) = rig_with_agent(dir.path(), steps);
+    let sidebar = crate::sidebar::Sidebar::new(ctx);
+    let window = gtk::Window::new();
+    window.set_default_size(320, 700);
+    window.set_child(Some(&sidebar.root));
+    window.present();
+    pump_until("the row", || {
+        sidebar.refresh(&controller.snapshot());
+        there(&sidebar.root, "sy-progress-count")
+    });
+    // Outside text stays plain text.
+    assert!(says(&sidebar.root, "18 min \u{b7} Writing <b>the</b> test"));
+    assert!(says(&sidebar.root, "1 of 3"));
+    window.destroy();
+    controller.stop();
+    drop(core);
+
+    let page = Page::new(1100, steps);
+    let show = || {
+        page.view
+            .select(&id, Some(Panel::Info), &page.controller.snapshot())
+    };
+    show();
+    pump_until("the steps", || {
+        page.view.refresh(&page.controller.snapshot());
+        says(&page.view.root, "Run it")
+    });
+    let shown = texts(&page.view.root);
+    let at = |text: &str| shown.iter().position(|t| t.contains(text));
+    assert!(at("Read the code") < at("Run it"));
+    assert!(at("Run it") < at("Host"), "the steps come first");
+    page.close();
+}
+
+fn check(id: &str) -> TicketCheck {
+    TicketCheck {
+        item_id: id.into(),
+        state: ReadyState::Ready,
+        found: vec!["Steps to reproduce".into()],
+        missing: vec!["The region".into()],
+        question: Some("Which region?".into()),
+        ask: Some(ReadyAsk {
+            whom: Some("Dana".into()),
+            action: Some("comment".into()),
+            blocked: None,
+        }),
+        asked_at: None,
+        checked_at: None,
+        problem: None,
+    }
+}
+
+fn a_question_to_a_ticket_stays_with_it_and_is_sent_once() {
+    let screen = Screen::new(Default::default(), |data| {
+        data.later.on = true;
+        data.later.checks.insert(JIRA.into(), check(JIRA));
+        data.tickets.act_delay = std::time::Duration::from_millis(300);
+    });
+    screen.open(JIRA);
+    screen.until("the card", |s| there(&s.root(), "sy-ready"));
+    assert!(says(&screen.root(), "1 thing missing"));
+    let text: gtk::TextView = named(&screen.root(), "sy-ready-text").downcast().unwrap();
+    text.buffer().set_text("Which region, please?");
+    pump_until_idle();
+    assert!(crate::leaving::unsaved(&screen.ctx)
+        .iter()
+        .any(|s| s.contains("question for a ticket")));
+    screen.open(OTHER);
+    screen.settle();
+    assert!(
+        !there(&screen.root(), "sy-ready"),
+        "no card of another ticket"
+    );
+    screen.open(JIRA);
+    screen.settle();
+    assert_eq!(crate::util::text_of(&text), "Which region, please?");
+    let ask = screen.button("sy-ready-ask");
+    ask.emit_clicked();
+    ask.emit_clicked();
+    screen.until("the question to be asked", |s| says(&s.root(), "Asked on"));
+    let acts = screen.sent("inbox.act");
+    assert_eq!(acts.len(), 1);
+    assert_eq!(acts[0]["value"], "Which region, please?");
+    assert_eq!(acts[0]["asks"], true);
+    assert!(!ask.is_sensitive());
+    assert!(crate::leaving::unsaved(&screen.ctx).is_empty());
+    screen.close();
+}
+
+fn view() -> TeachView {
+    TeachView {
+        project: "/p".into(),
+        state: TeachState::Idle,
+        looked_at: Some(Utc::now()),
+        days: 30,
+        problem: None,
+        notes: vec![],
+        entries: vec![TeachEntry {
+            id: "e1".into(),
+            said: "use the <i>dev</i> profile".into(),
+            conversations: 4,
+            line: "Use --profile dev.".into(),
+            state: TeachEntryState::Open,
+            files: vec![],
+            branch: None,
+            pull_url: None,
+        }],
+    }
+}
+
+fn what_agents_should_know_is_changed_added_and_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let (core, controller, ctx, _) = rig_with_agent(dir.path(), |data| {
+        data.later.on = true;
+        data.later.teach.insert("/p".into(), view());
+    });
+    let window = gtk::Window::new();
+    window.set_default_size(900, 800);
+    window.present();
+    let teach = TeachDialog::open(&ctx, &window, "/p");
+    let shows = |what: &str, done: &dyn Fn(&adw::Dialog) -> bool| {
+        pump_until(what, || {
+            teach.sync(&controller.snapshot());
+            done(&teach.dialog)
+        });
+        pump_until_idle();
+    };
+    shows("the entry", &|d| there(d, "sy-teach-entry-e1"));
+    assert!(says(&teach.dialog, "use the <i>dev</i> profile"));
+    assert!(says(&teach.dialog, "4 agents"));
+    button(&teach.dialog, "sy-teach-edit-e1").emit_clicked();
+    pump_until_idle();
+    let line: gtk::Entry = named(teach.dialog.upcast_ref(), "sy-teach-line-e1")
+        .downcast()
+        .unwrap();
+    line.set_text("Always --profile dev.");
+    assert!(crate::leaving::unsaved(&ctx)
+        .iter()
+        .any(|s| s.contains("line you changed")));
+    let add = button(&teach.dialog, "sy-teach-add-e1");
+    add.emit_clicked();
+    add.emit_clicked();
+    shows("the branch", &|d| says(d, "merge it"));
+    assert_eq!(sent(&core.data(), "teach.add").len(), 1);
+    assert_eq!(
+        sent(&core.data(), "teach.add")[0]["line"],
+        "Always --profile dev."
+    );
+    assert!(crate::leaving::unsaved(&ctx).is_empty());
+
+    core.data().later.teach.insert("/p".into(), view());
+    button(&teach.dialog, "sy-teach-look").emit_clicked();
+    shows("the entry again", &|d| there(d, "sy-teach-no-e1"));
+    core.data().later.teach.get_mut("/p").unwrap().state = TeachState::Idle;
+    button(&teach.dialog, "sy-teach-no-e1").emit_clicked();
+    shows("it to go", &|d| !there(d, "sy-teach-entry-e1"));
+    button(&teach.dialog, "sy-teach-refused").emit_clicked();
+    shows("the refused", &|d| there(d, "sy-teach-again-e1"));
+    button(&teach.dialog, "sy-teach-again-e1").emit_clicked();
+    shows("it to come back", &|d| there(d, "sy-teach-entry-e1"));
+    teach.dialog.force_close();
+    window.destroy();
+    controller.stop();
+}
+
+fn copy(widget: &impl IsA<gtk::Widget>, paths: &[&std::path::Path]) {
+    let files: Vec<gio::File> = paths.iter().map(gio::File::for_path).collect();
+    let value = gdk::FileList::from_array(&files).to_value();
+    widget
+        .clipboard()
+        .set_content(Some(&gdk::ContentProvider::for_value(&value)))
+        .unwrap();
+}
+
+/// Ctrl+V as the form's own key controller gets it.
+fn press_paste(form: &impl IsA<gtk::Widget>) {
+    let controllers = form.observe_controllers();
+    let took = (0..controllers.n_items())
+        .filter_map(|i| controllers.item(i))
+        .filter_map(|c| c.downcast::<gtk::EventControllerKey>().ok())
+        .any(|keys| {
+            keys.emit_by_name::<bool>(
+                "key-pressed",
+                &[
+                    &glib::translate::IntoGlib::into_glib(gdk::Key::v),
+                    &0u32,
+                    &gdk::ModifierType::CONTROL_MASK,
+                ],
+            )
+        });
+    assert!(took, "the form takes a paste of files");
+}
+
+fn files_go_with_a_new_agent_and_an_old_runner_is_asked_about() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, "one\ntwo\n").unwrap();
+    let (core, controller, ctx, _) = rig_with_agent(dir.path(), |data| {
+        data.later.on = true;
+        data.later.attach_failure = Some((-32005, "Update Switchyard on builder".into()));
+    });
+    let window = gtk::Window::new();
+    window.set_default_size(900, 800);
+    window.present();
+    let dialog = crate::dialogs::new_agent(&ctx, &window, "Look at this", None);
+    pump_until_idle();
+    let workspace = all(dialog.upcast_ref(), &|w| w.is::<adw::ComboRow>());
+    workspace[0]
+        .downcast_ref::<adw::ComboRow>()
+        .unwrap()
+        .set_selected(2);
+    copy(&window, &[&file]);
+    press_paste(&dialog);
+    pump_until("the chip", || there(&dialog, "sy-file"));
+    assert!(says(&dialog, "notes.txt") && says(&dialog, "2 lines"));
+    assert!(crate::leaving::unsaved(&ctx)
+        .iter()
+        .any(|s| s.contains("Files you added")));
+    button(&dialog, "sy-start").emit_clicked();
+    pump_until("the refusal", || there(&dialog, "sy-files-without"));
+    assert!(there(&dialog, "sy-file"), "the files are kept");
+    button(&dialog, "sy-files-without").emit_clicked();
+    pump_until("the agent", || {
+        sent(&core.data(), "sessions.create").len() == 2
+    });
+    pump_until_idle();
+    let creates = sent(&core.data(), "sessions.create");
+    assert_eq!(creates[0]["attachments"][0], file.to_str().unwrap());
+    assert!(creates[1]["attachments"]
+        .as_array()
+        .is_none_or(|a| a.is_empty()));
+    assert!(crate::leaving::unsaved(&ctx).is_empty());
+    window.destroy();
+    controller.stop();
+}
+
+fn what_is_pasted_on_a_terminal_is_copied_and_typed_without_return() {
+    let page = Page::new(1100, |data| data.later.on = true);
+    let terminal = running_terminal(&page);
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("shot.png");
+    std::fs::write(&file, "x").unwrap();
+    copy(&terminal, &[&file]);
+    terminal.activate_action("files.paste", None).unwrap();
+    pump_until("the path in the terminal", || {
+        terminal
+            .text_format(vte::Format::Text)
+            .is_some_and(|t| t.contains("'/work/.switchyard/attachments/shot.png'"))
+    });
+    assert!(!there(&page.root(), "sy-files-bar"));
+
+    page._core.data().later.attach_failure = Some((-32602, "shot.png: too large".into()));
+    terminal.activate_action("files.paste", None).unwrap();
+    pump_until("the reason", || says(&page.root(), "shot.png: too large"));
+    assert_eq!(sent(&page._core.data(), "sessions.attach").len(), 2);
+    page.close();
+}
+
+pub(crate) fn progress_tickets_lessons_and_files() {
+    the_row_and_info_say_how_far_an_agent_is();
+    a_question_to_a_ticket_stays_with_it_and_is_sent_once();
+    what_agents_should_know_is_changed_added_and_refused();
+    files_go_with_a_new_agent_and_an_old_runner_is_asked_about();
+    what_is_pasted_on_a_terminal_is_copied_and_typed_without_return();
+}

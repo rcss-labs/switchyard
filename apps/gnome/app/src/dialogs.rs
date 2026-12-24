@@ -1,5 +1,6 @@
 //! Sheets and confirmations: new agent, send to agent, finish, graduate, discard and link to ticket.
 
+use crate::attach_ui::FilesPart;
 use crate::ctx::on_main;
 use crate::ctx::{Ctx, UiCommand};
 use crate::suggest_ui::SuggestUi;
@@ -142,6 +143,15 @@ fn follow_branch(entry: &adw::EntryRow, auto: &RefCell<String>, next: Option<Str
     *auto.borrow_mut() = next;
 }
 
+/// Pictures and files for the new agent; none for a Core that cannot take them.
+fn files_group(ctx: &Rc<Ctx>, content: &gtk::Box) -> Option<Rc<FilesPart>> {
+    let files = FilesPart::new(ctx)?;
+    let holder = group("Pictures and files", "");
+    holder.add(&files.root);
+    content.append(&holder);
+    Some(files)
+}
+
 pub fn new_agent(
     ctx: &Rc<Ctx>,
     parent: &impl IsA<gtk::Widget>,
@@ -231,6 +241,7 @@ pub fn new_agent(
         setup.add(row);
     }
     content.append(&setup);
+    let files = files_group(ctx, &content);
     suggest.set_agent_source(&agent);
     // Typing that pauses is sent for a suggestion; the owner's own choices always win.
     prompt.buffer().connect_changed({
@@ -432,6 +443,16 @@ pub fn new_agent(
     let dlg = dialog.dialog.clone();
     let primary = dialog.primary.clone();
     let error = dialog.error.clone();
+    if let Some(files) = &files {
+        files.accept_on(&dialog.dialog);
+        files.start_without(&dialog.primary);
+        let weak = Rc::downgrade(files);
+        dialog.dialog.connect_closed(move |_| {
+            if let Some(files) = weak.upgrade() {
+                files.closed();
+            }
+        });
+    }
     dialog.dialog.connect_closed({
         let suggest = suggest.clone();
         move |_| suggest.close()
@@ -461,7 +482,7 @@ pub fn new_agent(
                 first_prompt: fill.map_or_else(|| text_of(&prompt), |f| f.message()),
                 remote_control: remote_control.as_ref().map(|row| row.is_active()),
             };
-            let request = match form.to_request() {
+            let mut request = match form.to_request() {
                 Ok(r) => r,
                 Err(message) => {
                     error.set_text(&message);
@@ -471,6 +492,10 @@ pub fn new_agent(
             };
             error.set_visible(false);
             button.set_sensitive(false);
+            if let Some(files) = &files {
+                request.attachments = files.take_paths();
+            }
+            let files = files.clone();
             let (dlg, error, button, ctx2) =
                 (dlg.clone(), error.clone(), button.clone(), ctx.clone());
             ctx.call::<Session>(
@@ -478,6 +503,9 @@ pub fn new_agent(
                 serde_json::to_value(&request).unwrap_or(Value::Null),
                 move |result| {
                     button.set_sensitive(true);
+                    if let Some(files) = &files {
+                        files.sent(result.as_ref().err());
+                    }
                     match result {
                         Ok(session) => {
                             dlg.close();
@@ -554,6 +582,7 @@ pub fn send_to_agent(
         setup.add(row);
     }
     content.append(&setup);
+    let files = files_group(ctx, &content);
     suggest.set_agent_source(&agent);
     host.connect_selected_notify({
         let (suggest, hosts) = (suggest.clone(), hosts.clone());
@@ -598,6 +627,16 @@ pub fn send_to_agent(
     let (dlg, error) = (dialog.dialog.clone(), dialog.error.clone());
     let ctx = ctx.clone();
     let source_item_id = item.id.clone();
+    if let Some(files) = &files {
+        files.accept_on(&dialog.dialog);
+        files.start_without(&dialog.primary);
+        let weak = Rc::downgrade(files);
+        dialog.dialog.connect_closed(move |_| {
+            if let Some(files) = weak.upgrade() {
+                files.closed();
+            }
+        });
+    }
     dialog.dialog.connect_closed({
         let suggest = suggest.clone();
         move |_| suggest.close()
@@ -703,7 +742,7 @@ pub fn send_to_agent(
             return;
         }
         let branch_name = form.branch.clone();
-        let request = match form.to_request() {
+        let mut request = match form.to_request() {
             Ok(mut r) => {
                 if let Some(fill) = &fill {
                     r.first_prompt = Some(fill.message()).filter(|m| !m.trim().is_empty());
@@ -725,12 +764,19 @@ pub fn send_to_agent(
         };
         error.set_visible(false);
         button.set_sensitive(false);
+        if let Some(files) = &files {
+            request.attachments = files.take_paths();
+        }
+        let files = files.clone();
         let (dlg, error, button, ctx2) = (dlg.clone(), error.clone(), button.clone(), ctx.clone());
         ctx.call::<Session>(
             method::SESSIONS_CREATE,
             serde_json::to_value(&request).unwrap_or(Value::Null),
             move |result| {
                 button.set_sensitive(true);
+                if let Some(files) = &files {
+                    files.sent(result.as_ref().err());
+                }
                 match result {
                     Ok(session) => {
                         dlg.close();

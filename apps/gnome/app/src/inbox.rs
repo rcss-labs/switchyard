@@ -574,6 +574,7 @@ impl InboxView {
         let reading = state.readings.get(id);
         self.detail.set_reading(reading.is_some_and(|r| r.opening));
         self.detail.sync_actions();
+        self.detail.sync_ready(&item, state, false);
         let jira_base = state.settings.as_ref().map(|s| &s.jira_base_url);
         // Being seen and being read change nothing on the page.
         let mut drawn = item.clone();
@@ -629,6 +630,11 @@ impl InboxView {
         if (new || state.is_stale(&id)) && state.is_connected() {
             *self.opened.borrow_mut() = Some(id.clone());
             self.ctx.controller.open_item(&id);
+        }
+        if self.opened.borrow().as_deref() == Some(id.as_str()) {
+            if let Some(item) = state.shown_item(&id) {
+                self.detail.sync_ready(&item, &state, true);
+            }
         }
     }
 
