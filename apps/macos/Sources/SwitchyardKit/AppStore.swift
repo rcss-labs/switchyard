@@ -1059,6 +1059,7 @@ public final class AppStore {
         case .planChanged: Task { await plan.load() }
         case .limitsChanged(let new): limits.take(new)
         case .branchesChanged: branches.changed()
+        case .runningChanged: running.changed()
         case .toolboxChanged(let id): toolbox.changed(id)
         case .bundleChanged(let id, let bundle): bundles.take(id, bundle)
         case .terminalType(let request): typeAfterLimit(request)
