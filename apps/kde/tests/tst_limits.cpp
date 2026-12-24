@@ -161,6 +161,20 @@ private slots:
         QVERIFY(t.terminals.typed.isEmpty());
     }
 
+    // The path of an attached file that arrives before Return would be sent along with the line.
+    void aPasteOfTheAppBetweenTheLineAndReturnHoldsReturnBack()
+    {
+        Typing t;
+        bool attached = false;
+        t.terminals.onType = [&t, &attached](const QString &bytes) {
+            if (attached || !bytes.contains("Continue")) return;
+            attached = true;
+            QTimer::singleShot(0, [&t] { t.terminals.type("s3", "\x1b[200~/tmp/a.png \x1b[201~"); });
+        };
+        QCOMPARE(t.ask(), QString("owner_input"));
+        QVERIFY(!t.terminals.all().contains('\r'));
+    }
+
     void aKeyBetweenTheLineAndReturnHoldsReturnBack()
     {
         Typing t;
