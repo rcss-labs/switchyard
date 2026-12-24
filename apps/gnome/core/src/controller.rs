@@ -116,8 +116,8 @@ struct Inner {
     plan_paused: std::sync::atomic::AtomicBool,
     plan_mark: Mutex<plan::Mark>,
     /// Numbers the questions for the plan, and the newest answered one.
-    /// A `plan.seen` that did not reach Core.
-    seen_owed: std::sync::atomic::AtomicBool,
+    /// The last reading for the screen was answered: it shows what there is.
+    plan_looked: std::sync::atomic::AtomicBool,
     plan_asked: AtomicU64,
     plan_taken: AtomicU64,
     /// The `terminal_type` requests that were taken up; a repeated one is ignored.
@@ -184,7 +184,7 @@ impl Controller {
                 plan_shown: Default::default(),
                 plan_paused: Default::default(),
                 plan_mark: Default::default(),
-                seen_owed: Default::default(),
+                plan_looked: Default::default(),
                 plan_asked: AtomicU64::new(0),
                 plan_taken: AtomicU64::new(0),
                 typed_ids: Mutex::default(),
