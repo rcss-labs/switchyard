@@ -121,6 +121,37 @@ fn a_remote_agents_work_is_pushed_by_its_computer_and_the_pull_request_is_opened
         ] {
             assert!(asked.lines().any(|l| l == word), "{word} in {asked}");
         }
+
+        // The default branch is only on `origin` there: GitHub is told its name.
+        git(
+            &github,
+            &[
+                "init",
+                "-q",
+                "--bare",
+                github.join("acme/two.git").to_str().unwrap(),
+            ],
+        );
+        let repo = host.home.join("two");
+        std::fs::create_dir_all(&repo).unwrap();
+        git(&repo, &["init", "-q", "-b", "feat/open"]);
+        git(&repo, &["commit", "-q", "--allow-empty", "-m", "one"]);
+        git(
+            &repo,
+            &["remote", "add", "origin", "git@github.com:acme/two.git"],
+        );
+        let there = "refs/remotes/origin/dev";
+        git(&repo, &["update-ref", there, "HEAD"]);
+        git(&repo, &["symbolic-ref", "refs/remotes/origin/HEAD", there]);
+        let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "feat/y"});
+        let session = rig
+            .create(workspace, json!({"host": "box", "first_prompt": "x"}))
+            .await;
+        assert_eq!(session["base_branch"], "origin/dev", "{session}");
+        let done = finish(&mut rig, &id_of(&session)).await;
+        assert_eq!(done["warnings"], json!([]), "{done}");
+        let asked = std::fs::read_to_string(&gh_log).unwrap();
+        assert!(asked.lines().any(|l| l == "--base=dev"), "{asked}");
         let pushes_seen = std::fs::read_to_string(&pushes).unwrap();
 
         // A repository that is not on GitHub: nothing is pushed and nothing is opened.

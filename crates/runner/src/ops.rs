@@ -84,6 +84,11 @@ pub enum Op {
     AgentSocket,
     /// Absolute path of the `yard` executable on that host.
     YardPath,
+    /// The configured base branch, or the default branch of a repository that lacks it.
+    BaseOrDefault {
+        repo: String,
+        configured: String,
+    },
     CreateWorktree {
         repo: String,
         root: String,
@@ -492,6 +497,9 @@ impl LocalBackend {
             Op::Home => json!(self.home.to_string_lossy()),
             Op::AgentSocket => json!(self.agent_socket.to_string_lossy()),
             Op::YardPath => json!(self.yard.to_string_lossy()),
+            Op::BaseOrDefault { repo, configured } => {
+                json!(self.git().base_or_default(&p(&repo), &configured))
+            }
             Op::CreateWorktree {
                 repo,
                 root,
@@ -846,6 +854,13 @@ impl Workspace {
     }
     pub async fn yard_path(&self) -> OpResult<String> {
         self.typed(Op::YardPath).await
+    }
+    pub async fn base_or_default(&self, repo: &str, configured: &str) -> OpResult<Option<String>> {
+        self.typed(Op::BaseOrDefault {
+            repo: repo.into(),
+            configured: configured.into(),
+        })
+        .await
     }
     pub async fn create_worktree(
         &self,
