@@ -9,7 +9,15 @@ fn file(dir: &Path, name: &str, content: &[u8]) -> PathBuf {
 
 #[test]
 fn files_win_and_a_picture_wins_over_a_web_address() {
-    let local = vec![PathBuf::from("/tmp/a.png")];
+    let dir = tempfile::tempdir().unwrap();
+    let local = vec![file(dir.path(), "a.png", b"x")];
+    // A folder, or anything that is no file, stays what the terminal makes of it.
+    let mixed = vec![local[0].clone(), dir.path().to_path_buf()];
+    assert_eq!(offer(mixed, false, None), Offer::Nothing);
+    assert_eq!(
+        offer(vec![dir.path().join("gone")], true, None),
+        Offer::Nothing
+    );
     assert_eq!(offer(local.clone(), true, Some("x")), Offer::Files(local));
     assert_eq!(offer(vec![], true, None), Offer::Picture);
     assert_eq!(
@@ -126,11 +134,14 @@ fn only_pastes_are_typed_and_a_reason_is_said_when_nothing_is() {
         Step::Key("enter".into()),
     ]);
     assert_eq!(
-        giving.finish("a", Ok(&answer), true).as_deref(),
+        giving.finish("a", Ok(&answer), None).as_deref(),
         Some("'/w/a.png'")
     );
     assert!(giving.is_busy("a"), "one is still on its way");
-    assert_eq!(giving.finish("a", Ok(&answer), false), None);
+    assert_eq!(
+        giving.finish("a", Ok(&answer), Some(TERMINAL_CHANGED)),
+        None
+    );
     assert_eq!(
         giving.problem("a"),
         Some("The terminal changed while the file was copied: nothing was pasted.")
@@ -142,8 +153,24 @@ fn only_pastes_are_typed_and_a_reason_is_said_when_nothing_is() {
         code: error_code::INVALID_PARAMS,
         message: "/x/big.mov: too large".into(),
     };
-    assert_eq!(giving.finish("a", Err(&refused), true), None);
+    assert_eq!(giving.finish("a", Err(&refused), None), None);
     assert_eq!(giving.problem("a"), Some("/x/big.mov: too large"));
     giving.dismiss("a");
     assert_eq!(giving.problem("a"), None);
+}
+
+#[test]
+fn nothing_is_pasted_while_the_agent_shows_a_dialog() {
+    let mut session = crate::testing::sample_data().sessions.remove(0);
+    session.state = switchyard_proto::SessionState::WaitingOnMe;
+    session.waiting_reason = Some(switchyard_proto::WaitingReason::Terminal);
+    session.question = None;
+    assert_eq!(block(&session), Some(ANSWER_FIRST));
+    session.state = switchyard_proto::SessionState::Running;
+    session.waiting_reason = None;
+    assert_eq!(block(&session), None);
+    let mut giving = Giving::default();
+    giving.refuse("a", ANSWER_FIRST);
+    assert_eq!(giving.problem("a"), Some(ANSWER_FIRST));
+    assert!(!giving.is_busy("a"));
 }

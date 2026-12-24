@@ -43,6 +43,143 @@ fn param<'a>(params: &'a Value, name: &str) -> &'a str {
     params[name].as_str().unwrap_or_default()
 }
 
+/// Invented progress, a ticket check and what was said twice, for the pictures.
+pub fn sample_later(data: &mut FakeData) {
+    data.later.on = true;
+    let step = |text: &str, state| ProgressStep {
+        text: text.into(),
+        state,
+    };
+    let done = [
+        "Read the Terraform module",
+        "Find who connects to Mongo",
+        "Write the DocumentDB module",
+        "Add the parameter group",
+        "Run terraform validate",
+        "Write the copy script",
+        "Try the copy on a sample",
+        "Check the indexes",
+        "Update the connection strings",
+    ];
+    let mut steps: Vec<ProgressStep> = done.map(|t| step(t, StepState::Done)).to_vec();
+    steps.push(step("Writing the cut-over plan", StepState::InProgress));
+    for text in [
+        "Open the pull request",
+        "Ask for a review",
+        "Note what is left",
+    ] {
+        steps.push(step(text, StepState::Pending));
+    }
+    let review = vec![
+        step("Read the diff", StepState::Done),
+        step("Check the security group rules", StepState::InProgress),
+    ];
+    let list = |worker: &str, role: Option<&str>, steps: Vec<ProgressStep>| ProgressList {
+        worker: worker.into(),
+        role: role.map(Into::into),
+        steps,
+        updated_at: Utc::now(),
+    };
+    data.later.progress.insert(
+        "ag-docdb".into(),
+        SessionProgress {
+            lists: vec![
+                list("main", None, steps),
+                list("a1", Some("code-reviewer"), review),
+            ],
+            activity: None,
+        },
+    );
+    let progress = |minutes, done, total, current: &str, has_list: bool| Progress {
+        working_since: Some(Utc::now() - chrono::Duration::minutes(minutes)),
+        done,
+        total,
+        current: has_list.then(|| current.into()),
+        activity: (!has_list).then(|| current.into()),
+        activity_at: Some(Utc::now()),
+        has_list,
+    };
+    for session in &mut data.sessions {
+        session.progress = match session.id.as_str() {
+            "ag-docdb" => {
+                session.state = SessionState::Running;
+                session.waiting_reason = None;
+                session.question = None;
+                Some(progress(18, 9, 13, "Writing the cut-over plan", true))
+            }
+            "ag-certs" => Some(progress(65, 4, 7, "Rotating the second agent", true)),
+            "ag-scratch" => Some(progress(2, 0, 0, "Runs: cargo test upload", false)),
+            _ => None,
+        };
+    }
+    for item in ["item-do-4702", "item-do-4710"] {
+        data.later.checks.insert(
+            item.into(),
+            TicketCheck {
+                item_id: item.into(),
+                state: ReadyState::Ready,
+                found: vec![
+                    "What should change".into(),
+                    "How to tell that it is done".into(),
+                ],
+                missing: vec!["Which environment".into(), "Who approves the change".into()],
+                question: Some(
+                    "Two things before this can be started: which environment is it for, and \
+                     who approves the change?"
+                        .into(),
+                ),
+                ask: Some(ReadyAsk {
+                    whom: Some("Dana".into()),
+                    action: Some("comment".into()),
+                    blocked: None,
+                }),
+                asked_at: None,
+                checked_at: Some(Utc::now()),
+                problem: None,
+            },
+        );
+    }
+    let entry = |id: &str, said: &str, conversations, line: &str, state| TeachEntry {
+        id: id.into(),
+        said: said.into(),
+        conversations,
+        line: line.into(),
+        state,
+        files: vec!["CLAUDE.md".into(), "AGENTS.md".into()],
+        branch: Some("switchyard/agents-know".into()),
+        pull_url: (state != TeachEntryState::Open)
+            .then(|| "https://github.com/acme/infra/pull/77".into()),
+    };
+    let project = "/home/dev/IdeaProjects/infra";
+    data.later.teach.insert(
+        project.into(),
+        TeachView {
+            project: project.into(),
+            state: TeachState::Idle,
+            looked_at: Some(Utc::now()),
+            days: 30,
+            problem: None,
+            notes: vec![],
+            entries: vec![
+                entry(
+                    "e1",
+                    "don't run terraform apply here, the pipeline does that",
+                    4,
+                    "Never run terraform apply locally: the pipeline applies after the merge.",
+                    TeachEntryState::Open,
+                ),
+                entry(
+                    "e2",
+                    "use the dev profile for aws",
+                    3,
+                    "Pass --profile dev to every AWS command in this repository.",
+                    TeachEntryState::PullRequest,
+                ),
+            ],
+        },
+    );
+}
+
 pub(super) fn dispatch(
     data: &mut FakeData,
     name: &str,

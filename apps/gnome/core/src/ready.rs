@@ -1,6 +1,7 @@
 //! "Ready for an agent?" of an inbox item (docs/api.md, "Ticket check"): the card, and what the
 //! owner types into its question. Every text is plain text, never markup.
 
+use crate::state::AppState;
 use crate::RpcError;
 use chrono::{DateTime, Utc};
 use std::collections::{BTreeMap, BTreeSet};
@@ -147,9 +148,16 @@ impl Asks {
     }
 
     /// A question was changed and can still be sent: it counts when the app quits.
-    pub fn has_typed_text(&self, checks: &BTreeMap<String, TicketCheck>) -> bool {
+    pub fn has_typed_text(&self, state: &AppState) -> bool {
+        // With the card off, or its item gone, there is nothing to send it from.
+        let offered = state.has(CAPABILITY_TICKET_CHECK)
+            && state.settings.as_ref().is_some_and(|s| s.ticket_check);
+        let listed = |id: &str| state.inbox.iter().any(|i| i.id == id && !i.dismissed);
+        let checks = &state.ticket_checks;
         self.texts.iter().any(|(id, text)| {
-            !text.trim().is_empty()
+            offered
+                && listed(id)
+                && !text.trim().is_empty()
                 && !self.sending.contains(id)
                 && checks.get(id).is_none_or(|check| {
                     check.asked_at.is_none()

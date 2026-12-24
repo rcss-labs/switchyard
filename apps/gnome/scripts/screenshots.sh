@@ -231,5 +231,13 @@ for scheme in ${SCHEMES:-light dark}; do
     GROUPING=project shot sidebar-project "$scheme" "agent:ag-docdb" --projects
     GROUPING=computer shot sidebar-computer "$scheme" "agent:ag-docdb" --projects
     NO_CORE=1 WAIT=3 shot disconnected "$scheme" inbox
+    # Progress, the ticket check, what agents should know, pictures and files.
+    printf 'one\ntwo\n' >"$work/notes.txt"
+    WAIT=7 shot later-progress "$scheme" "agent:ag-docdb:info" --later
+    WAIT=7 GROUPING=project shot later-sidebar "$scheme" "agent:ag-certs" --later --projects
+    WAIT=7 shot later-ready "$scheme" "inbox:item-do-4702" --later
+    WAIT=7 shot later-teach "$scheme" "teach:/home/dev/IdeaProjects/infra" --later --projects
+    WAIT=7 shot later-new-agent "$scheme" "new-agent::$work/notes.txt" --later
+    WAIT=7 shot later-settings "$scheme" "settings:agents" --later
 done
 echo "screenshots in $out"

@@ -12,7 +12,7 @@ mod questions_sample;
 mod sample;
 mod workers_sample;
 
-pub use fake_012::FakeLater;
+pub use fake_012::{sample_later, FakeLater};
 pub use fake_core::{
     FakeCore, FakeData, FakeDocker, FakeSuggest, FakeUpdate, Insight, InstallOutcome,
 };

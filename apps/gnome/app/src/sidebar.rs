@@ -838,7 +838,9 @@ fn add_progress(row: &gtk::ListBoxRow, agent: &Session) {
     }
     if let Some((done, total)) = bar {
         let count = gtk::Box::new(gtk::Orientation::Horizontal, 8);
-        count.append(&small(&format!("{done} of {total}"), "sy-progress-count"));
+        let words = small(&format!("{done} of {total}"), "sy-progress-count");
+        words.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        count.append(&words);
         let bar = gtk::ProgressBar::new();
         bar.set_fraction(f64::from(done.min(total)) / f64::from(total));
         bar.set_hexpand(true);

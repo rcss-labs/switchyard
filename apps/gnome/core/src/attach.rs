@@ -1,11 +1,15 @@
 //! Pictures and files for an agent (docs/api.md, "Attachments"). Core copies them; the app gives
 //! paths and, for a running agent, pastes what Core says into its terminal, without Return.
 
+use crate::questions::{AgentAsk, AskKind};
 use crate::RpcError;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use switchyard_proto::{Attached, Step};
+use switchyard_proto::{Attached, Session, Step};
 
+pub const ANSWER_FIRST: &str = "The agent asks something. Answer that first.";
+pub const TERMINAL_CHANGED: &str =
+    "The terminal changed while the file was copied: nothing was pasted.";
 pub const MAX_FILES: usize = 20;
 pub const MAX_FILE: u64 = 25 * 1024 * 1024;
 pub const MAX_TOTAL: u64 = 200 * 1024 * 1024;
@@ -20,10 +24,18 @@ pub enum Offer {
     Nothing,
 }
 
+/// Only regular files are taken: a folder dropped on a terminal stays what the terminal makes of it.
+pub fn all_files(paths: &[PathBuf]) -> bool {
+    !paths.is_empty() && paths.iter().all(|p| p.is_file())
+}
+
 /// Files of this computer come first; a picture wins over a web address; other text stays text.
 pub fn offer(local_files: Vec<PathBuf>, has_picture: bool, text: Option<&str>) -> Offer {
     if !local_files.is_empty() {
-        return Offer::Files(local_files);
+        return match all_files(&local_files) {
+            true => Offer::Files(local_files),
+            false => Offer::Nothing,
+        };
     }
     let address = |text: &str| {
         let text = text.trim();
@@ -167,6 +179,13 @@ fn describe(path: &Path, bytes: u64, picture: Option<(i32, i32)>) -> String {
     }
 }
 
+/// Why nothing may be pasted for this agent now.
+pub fn block(session: &Session) -> Option<&'static str> {
+    AgentAsk::of(session)
+        .is_some_and(|ask| ask.kind != AskKind::Finished)
+        .then_some(ANSWER_FIRST)
+}
+
 /// Files on their way into running agents, by agent.
 #[derive(Debug, Default)]
 pub struct Giving {
@@ -175,18 +194,22 @@ pub struct Giving {
 }
 
 impl Giving {
+    /// Nothing is copied, and why.
+    pub fn refuse(&mut self, agent: &str, why: &str) {
+        self.problems.insert(agent.to_string(), why.to_string());
+    }
+
     pub fn begin(&mut self, agent: &str) {
         self.problems.remove(agent);
         *self.busy.entry(agent.to_string()).or_default() += 1;
     }
 
-    /// What to paste, or nothing with the reason kept. `same_terminal`: the terminal the files were
-    /// dropped on is still there.
+    /// What to paste, or nothing with the reason kept. `blocked`: why it may not be typed any more.
     pub fn finish(
         &mut self,
         agent: &str,
         result: Result<&Attached, &RpcError>,
-        same_terminal: bool,
+        blocked: Option<&str>,
     ) -> Option<String> {
         if let Some(count) = self.busy.get_mut(agent) {
             *count -= 1;
@@ -196,9 +219,7 @@ impl Giving {
         }
         let problem = match result {
             Err(error) => error.to_string(),
-            Ok(_) if !same_terminal => {
-                "The terminal changed while the file was copied: nothing was pasted.".to_string()
-            }
+            Ok(_) if blocked.is_some() => blocked.unwrap_or_default().to_string(),
             Ok(attached) => {
                 // Only pastes: nothing here presses a key.
                 let paste: String = attached

@@ -239,6 +239,28 @@ fn what_agents_should_know_is_changed_added_and_refused() {
     );
     assert!(crate::leaving::unsaved(&ctx).is_empty());
 
+    // A branch that could not be pushed is added again.
+    core.data().later.teach.insert("/p".into(), view());
+    button(&teach.dialog, "sy-teach-look").emit_clicked();
+    shows("the entry back", &|d| there(d, "sy-teach-add-e1"));
+    core.data().later.teach_failure = Some((-32012, "GitHub is not reachable.".into()));
+    button(&teach.dialog, "sy-teach-add-e1").emit_clicked();
+    shows("the reason", &|d| says(d, "GitHub is not reachable."));
+    {
+        let mut data = core.data();
+        data.later.teach_failure = None;
+        data.later.teach.get_mut("/p").unwrap().entries[0].state = TeachEntryState::Branch;
+    }
+    core.push_event(&Event::TeachChanged {
+        project: "/p".into(),
+        open: 0,
+    });
+    shows("to push it again", &|d| there(d, "sy-teach-push-e1"));
+    button(&teach.dialog, "sy-teach-push-e1").emit_clicked();
+    shows("it to be pushed", &|d| {
+        !there(d, "sy-teach-push-e1") && !says(d, "not reachable")
+    });
+
     core.data().later.teach.insert("/p".into(), view());
     button(&teach.dialog, "sy-teach-look").emit_clicked();
     shows("the entry again", &|d| there(d, "sy-teach-no-e1"));
@@ -340,9 +362,34 @@ fn what_is_pasted_on_a_terminal_is_copied_and_typed_without_return() {
     });
     assert!(!there(&page.root(), "sy-files-bar"));
 
+    // A folder is pasted as the terminal pastes it: nothing is copied.
+    copy(&terminal, &[dir.path()]);
+    terminal.activate_action("files.paste", None).unwrap();
+    pump_until_idle();
+    assert_eq!(sent(&page._core.data(), "sessions.attach").len(), 1);
+
+    copy(&terminal, &[&file]);
     page._core.data().later.attach_failure = Some((-32602, "shot.png: too large".into()));
     terminal.activate_action("files.paste", None).unwrap();
     pump_until("the reason", || says(&page.root(), "shot.png: too large"));
+    assert_eq!(sent(&page._core.data(), "sessions.attach").len(), 2);
+
+    // The agent shows a dialog: what is pasted would answer it.
+    {
+        let mut data = page._core.data();
+        data.later.attach_failure = None;
+        let session = data.sessions.iter_mut().find(|s| s.id == page.id).unwrap();
+        session.state = SessionState::WaitingOnMe;
+        session.waiting_reason = Some(WaitingReason::Terminal);
+        let session = session.clone();
+        drop(data);
+        page._core.push_event(&Event::SessionChanged(session));
+    }
+    pump_until("the dialog to be known", || {
+        page.controller.snapshot().agents[&page.id].state == SessionState::WaitingOnMe
+    });
+    terminal.activate_action("files.paste", None).unwrap();
+    pump_until("to be told", || says(&page.root(), "Answer that first."));
     assert_eq!(sent(&page._core.data(), "sessions.attach").len(), 2);
     page.close();
 }

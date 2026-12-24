@@ -141,6 +141,8 @@ pub struct Ctx {
     pub teach: RefCell<app_core::teach::Drafts>,
     /// The files of every open form that starts an agent.
     pub files: RefCell<Vec<std::rc::Weak<RefCell<app_core::attach::FileSet>>>>,
+    /// Files the next form starts with, for screenshots.
+    pub screen_files: RefCell<Vec<PathBuf>>,
     /// Files on their way into running agents.
     pub giving: RefCell<app_core::attach::Giving>,
 }
@@ -167,6 +169,7 @@ impl Ctx {
             asks: RefCell::default(),
             teach: RefCell::default(),
             files: RefCell::default(),
+            screen_files: RefCell::default(),
             giving: RefCell::default(),
         }
     }

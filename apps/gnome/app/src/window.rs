@@ -776,9 +776,21 @@ impl MainWindow {
                 later(1500, move || win.tickets_screen(&what, &ids, &then));
             }
             // `new-agent[:TEMPLATE]`
+            // `teach:PATH`: "What agents should know" of a project.
+            Some("teach") => {
+                self.select(Selection::Inbox, None);
+                let project = parts.next().unwrap_or_default().to_string();
+                self.handle(UiCommand::Teach(project));
+            }
             Some("new-agent") => {
                 self.select(Selection::Inbox, None);
-                match parts.next() {
+                // `new-agent::PATH`: with that file chosen.
+                let parts: Vec<&str> = parts.collect();
+                if let ["", file] = parts[..] {
+                    self.ctx.screen_files.borrow_mut().push(file.into());
+                }
+                let mut parts = parts.into_iter().filter(|p| !p.is_empty()).take(1);
+                match parts.next().filter(|p| !p.starts_with('/')) {
                     Some(id) => self.handle(UiCommand::NewAgentFromTemplate(id.to_string())),
                     None => self.handle(UiCommand::NewAgent),
                 }

@@ -7,7 +7,7 @@ use crate::ctx::Ctx;
 use crate::terminal::Terminals;
 use crate::util::*;
 use adw::prelude::*;
-use app_core::attach::{offer, FileSet, Offer};
+use app_core::attach::{all_files, block, offer, FileSet, Offer, TERMINAL_CHANGED};
 use app_core::{RpcError, RpcResult};
 use gtk::{gdk, gio, glib, pango};
 use serde_json::json;
@@ -141,6 +141,7 @@ impl FilesPart {
             return None;
         }
         let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        root.add_css_class("sy-files");
         let list = gtk::ListBox::new();
         list.add_css_class("boxed-list");
         list.set_selection_mode(gtk::SelectionMode::None);
@@ -182,6 +183,10 @@ impl FilesPart {
                 part.take(Given::Files(paths));
             });
         });
+        let given = ctx.screen_files.take();
+        if !given.is_empty() {
+            part.take(Given::Files(given));
+        }
         Some(part)
     }
 
@@ -237,8 +242,7 @@ impl FilesPart {
             let Some(part) = weak.upgrade() else {
                 return false;
             };
-            part.take(given);
-            true
+            part.take(given)
         });
         let keys = gtk::EventControllerKey::new();
         keys.set_propagation_phase(gtk::PropagationPhase::Capture);
@@ -271,23 +275,26 @@ impl FilesPart {
         form.add_controller(keys);
     }
 
-    pub fn take(self: &Rc<Self>, given: Given) {
+    /// Whether something was added: only then was a drop taken.
+    pub fn take(self: &Rc<Self>, given: Given) -> bool {
+        let mut added = false;
         match given {
             Given::Files(paths) => {
                 for path in paths {
                     let size = gtk::gdk_pixbuf::Pixbuf::file_info(&path).map(|(_, w, h)| (w, h));
-                    self.set.borrow_mut().add(&path, size, false);
+                    added |= self.set.borrow_mut().add(&path, size, false);
                 }
             }
             Given::Picture(texture) => match write_picture(&texture) {
                 Ok(path) => {
                     let size = (texture.width(), texture.height());
-                    self.set.borrow_mut().add(&path, Some(size), true);
+                    added |= self.set.borrow_mut().add(&path, Some(size), true);
                 }
                 Err(e) => self.ctx.toast(&format!("Could not keep the picture: {e}")),
             },
         }
         self.draw();
+        added
     }
 
     fn draw(self: &Rc<Self>) {
@@ -341,11 +348,12 @@ pub fn accept_on_terminal(
     let taker = {
         let (ctx, terminals, id) = (ctx.clone(), Rc::downgrade(terminals), id.to_string());
         move |given| match terminals.upgrade() {
-            Some(terminals) => {
+            // A folder, or anything that is no file, is left to the terminal.
+            Some(terminals) if !matches!(&given, Given::Files(paths) if !all_files(paths)) => {
                 give(&ctx, &terminals, &id, given);
                 true
             }
-            None => false,
+            _ => false,
         }
     };
     let taker: Rc<dyn Fn(Given) -> bool> = Rc::new(taker);
@@ -399,6 +407,16 @@ pub fn give(ctx: &Rc<Ctx>, terminals: &Rc<Terminals>, id: &str, given: Given) {
         ctx.toast("There is no terminal to paste into: nothing was copied.");
         return;
     };
+    let blocked = |ctx: &Ctx, id: &str| {
+        let state = ctx.controller.snapshot();
+        state.agents.get(id).and_then(block)
+    };
+    // A dialog on the agent's screen would take what is pasted: nothing is copied for it.
+    if let Some(why) = blocked(ctx, id) {
+        ctx.giving.borrow_mut().refuse(id, why);
+        terminals.sync_files(id);
+        return;
+    }
     // Removes a picture of this app's own when it goes, after the call.
     let mut files = FileSet::default();
     let paths = match given {
@@ -434,7 +452,11 @@ pub fn give(ctx: &Rc<Ctx>, terminals: &Rc<Terminals>, id: &str, given: Given) {
                 .upgrade()
                 .and_then(|t| t.typable(&id2))
                 .is_some_and(|now| now == terminal);
-            let text = ctx2.giving.borrow_mut().finish(&id2, result.as_ref(), same);
+            let why = match same {
+                true => blocked(&ctx2, &id2),
+                false => Some(TERMINAL_CHANGED),
+            };
+            let text = ctx2.giving.borrow_mut().finish(&id2, result.as_ref(), why);
             if let Some(text) = text {
                 terminal.paste_text(&text);
                 terminal.grab_focus();

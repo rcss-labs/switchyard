@@ -55,6 +55,34 @@ fn an_item_is_looked_at_once_until_it_changes() {
     assert!(asks.should_look(&slack));
 }
 
+/// The app with this check, the item still in the inbox.
+fn state(check: &TicketCheck) -> AppState {
+    let mut state = AppState {
+        capabilities: vec!["ticket_check".into()],
+        settings: Some(Settings::default()),
+        ..AppState::default()
+    };
+    state.inbox = vec![item(&check.item_id)];
+    state
+        .ticket_checks
+        .insert(check.item_id.clone(), check.clone());
+    state
+}
+
+#[test]
+fn a_question_that_has_no_card_any_more_does_not_count() {
+    let mut asks = Asks::default();
+    let c = check("a");
+    asks.set_text(&c, "Which region?");
+    assert!(asks.has_typed_text(&state(&c)));
+    let mut off = state(&c);
+    off.settings.as_mut().unwrap().ticket_check = false;
+    assert!(!asks.has_typed_text(&off), "the setting is off");
+    let mut gone = state(&c);
+    gone.inbox = vec![];
+    assert!(!asks.has_typed_text(&gone), "the item left the inbox");
+}
+
 #[test]
 fn the_headline_counts_what_is_missing() {
     let asks = Asks::default();
@@ -84,10 +112,9 @@ fn the_headline_counts_what_is_missing() {
 fn a_question_is_sent_once_with_the_changed_words_and_kept_when_it_fails() {
     let mut asks = Asks::default();
     let c = check("a");
-    let checks = BTreeMap::from([("a".to_string(), c.clone())]);
-    assert!(!asks.has_typed_text(&checks));
+    assert!(!asks.has_typed_text(&state(&c)));
     asks.set_text(&c, "Which region?");
-    assert!(asks.has_typed_text(&checks));
+    assert!(asks.has_typed_text(&state(&c)));
     let sent = asks.begin(&c).unwrap();
     assert_eq!(
         (
@@ -119,7 +146,7 @@ fn a_question_is_sent_once_with_the_changed_words_and_kept_when_it_fails() {
         .starts_with("Not sure"));
     asks.begin(&c);
     asks.sent("a", Ok(()));
-    assert!(!asks.has_typed_text(&checks));
+    assert!(!asks.has_typed_text(&state(&c)));
 }
 
 #[test]
@@ -132,7 +159,7 @@ fn what_cannot_be_sent_any_more_does_not_count() {
     let card = asks.card(Some(&asked)).unwrap();
     assert!(!card.can_ask);
     assert_eq!(asks.begin(&asked), None);
-    assert!(!asks.has_typed_text(&BTreeMap::from([("a".to_string(), asked)])));
+    assert!(!asks.has_typed_text(&state(&asked)));
     let mut no_write = c.clone();
     no_write.ask.as_mut().unwrap().action = None;
     no_write.ask.as_mut().unwrap().blocked = Some("The token may only read.".into());
@@ -141,7 +168,7 @@ fn what_cannot_be_sent_any_more_does_not_count() {
         (card.can_ask, card.blocked.as_deref()),
         (false, Some("The token may only read."))
     );
-    assert!(!asks.has_typed_text(&BTreeMap::from([("a".to_string(), no_write)])));
+    assert!(!asks.has_typed_text(&state(&no_write)));
     // Another ticket's card shows its own question.
     assert_eq!(
         asks.card(Some(&check("b"))).unwrap().text.as_deref(),

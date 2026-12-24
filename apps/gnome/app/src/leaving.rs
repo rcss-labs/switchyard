@@ -26,7 +26,7 @@ pub fn unsaved(ctx: &Ctx) -> Vec<String> {
         lost.push("An address of a pull request you typed is not followed.".to_string());
     }
     let state = ctx.controller.snapshot();
-    if ctx.asks.borrow().has_typed_text(&state.ticket_checks) {
+    if ctx.asks.borrow().has_typed_text(&state) {
         lost.push("A question for a ticket is not sent.".to_string());
     }
     if ctx.teach.borrow().has_typed_text(&state.teach) {

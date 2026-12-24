@@ -105,6 +105,8 @@ impl TeachDialog {
         ));
         title.set_widget_name("sy-teach-title");
         title.add_css_class("title-4");
+        // Selectable text takes the keyboard when the dialog opens, and shows as selected.
+        title.set_selectable(false);
         title.set_hexpand(true);
         head.append(&title);
         let looking = view.is_some_and(|v| v.state == TeachState::Looking);
@@ -262,6 +264,8 @@ impl TeachDialog {
         ) {
             card.append(&quiet("Agents started after the merge know the line."));
         }
+        // The commit is there and the push or the pull request is not: adding again does those.
+        let unpushed = entry.state == TeachEntryState::Branch && error.is_some();
         if let Some(error) = error {
             let line = words(&error);
             line.add_css_class("error");
@@ -269,7 +273,18 @@ impl TeachDialog {
         }
 
         let buttons = wrap_box(8, 8);
-        // A branch that could not be pushed can be added again.
+        if unpushed {
+            let push = gtk::Button::with_label("Push and open a pull request");
+            push.set_widget_name(&format!("sy-teach-push-{}", entry.id));
+            push.set_sensitive(!busy);
+            let (weak, of) = (Rc::downgrade(self), entry.clone());
+            push.connect_clicked(move |_| {
+                if let Some(teach) = weak.upgrade() {
+                    teach.add(&of);
+                }
+            });
+            buttons.append(&push);
+        }
         if open {
             let (weak, of) = (Rc::downgrade(self), entry.clone());
             add.connect_clicked(move |_| {

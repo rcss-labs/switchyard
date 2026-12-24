@@ -177,6 +177,7 @@ pub fn new_agent(
     prompt.buffer().set_text(task);
     prompt_group.add(&prompt_frame);
     content.append(&prompt_group);
+    let files = files_group(ctx, &content);
     let basics = group("", BLANK_AGENT);
     let name = entry_row("Name (default: Untitled agent)", "");
     name.set_widget_name("sy-new-name");
@@ -241,7 +242,6 @@ pub fn new_agent(
         setup.add(row);
     }
     content.append(&setup);
-    let files = files_group(ctx, &content);
     suggest.set_agent_source(&agent);
     // Typing that pauses is sent for a suggestion; the owner's own choices always win.
     prompt.buffer().connect_changed({
