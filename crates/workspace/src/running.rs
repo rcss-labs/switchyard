@@ -61,7 +61,7 @@ fn foreign(pid: u32) -> Option<String> {
         return None;
     }
     let why = std::io::Error::last_os_error();
-    (why.raw_os_error() == Some(libc::EPERM)).then(|| why.to_string())
+    (why.raw_os_error() == Some(libc::EPERM)).then(|| format!("It belongs to another user. {why}"))
 }
 
 /// A folder that says whose a process is. The computer's root and the home folder hold too much

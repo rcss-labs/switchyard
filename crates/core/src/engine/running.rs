@@ -3,16 +3,35 @@
 
 use super::*;
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use switchyard_proto::{
     error_code, Running, RunningBy, RunningContainer, RunningKind, RunningRow, RunningStop,
     LOCAL_HOST,
 };
 use switchyard_workspace::running::{Found, StopError};
+use tokio::sync::watch;
 
 /// How long a process has to end before "Stop by force" is offered.
 const FORCE_AFTER: chrono::TimeDelta = chrono::TimeDelta::seconds(5);
 const CONTAINER: &str = "container:";
+/// What `running.list` waits for the computers.
+const LIST_WAIT: Duration = Duration::from_millis(2_800);
+/// What a stop waits for the one computer it is about.
+const STOP_WAIT: Duration = Duration::from_secs(10);
+/// An answer of another computer is shown this long without asking again.
+const HOST_FRESH: Duration = Duration::from_secs(5);
+
+/// The last look at one computer.
+#[derive(Default)]
+struct Look {
+    /// `Some(None)`: it cannot be listed. `None`: no answer yet.
+    found: Option<Option<Vec<Found>>>,
+    at: Option<Instant>,
+    /// Becomes true when the look that runs now is over.
+    running: Option<watch::Receiver<bool>>,
+    /// A list was answered without it.
+    late: bool,
+}
 
 #[derive(Default)]
 pub(crate) struct RunningState {
@@ -20,6 +39,7 @@ pub(crate) struct RunningState {
     asked: Mutex<HashMap<String, DateTime<Utc>>>,
     /// Rows with ports of each agent, as of the last reading.
     counts: Mutex<HashMap<String, u32>>,
+    hosts: Mutex<HashMap<String, Look>>,
 }
 
 impl RunningState {
@@ -45,7 +65,7 @@ pub(super) async fn running_loop(engine: Arc<Engine>) {
             .list_sessions()
             .is_ok_and(|sessions| !sessions.is_empty())
         {
-            engine.read_running().await;
+            engine.read_running(LIST_WAIT, None).await;
         }
     }
 }
@@ -143,8 +163,57 @@ impl Engine {
             .collect()
     }
 
-    /// Looks at this computer and every host, and keeps the counts of the agents.
-    async fn read_running(&self) -> Running {
+    /// Starts a look at a computer, or joins the one that runs at another computer. `None` when
+    /// the last answer is new enough.
+    fn look_at(
+        &self,
+        host: &str,
+        sessions: &HashMap<String, Session>,
+        fresh: bool,
+    ) -> Option<watch::Receiver<bool>> {
+        let mut hosts = self.running.hosts.lock().unwrap();
+        let look = hosts.entry(host.to_string()).or_default();
+        if host != LOCAL_HOST {
+            if let Some(running) = &look.running {
+                return Some(running.clone());
+            }
+            if !fresh && look.at.is_some_and(|at| at.elapsed() < HOST_FRESH) {
+                return None;
+            }
+        }
+        let folders: Vec<(String, String)> = sessions
+            .values()
+            .filter(|s| s.host == host && !s.path.is_empty())
+            .map(|s| (s.id.clone(), s.path.clone()))
+            .collect();
+        let ws = self.workspace(host);
+        let (over, running) = watch::channel(false);
+        look.running = Some(running.clone());
+        let (engine, host) = (self.arc(), host.to_string());
+        tokio::spawn(async move {
+            let found = match ws {
+                Ok(ws) => ws.running(folders).await.ok().flatten(),
+                Err(_) => None,
+            };
+            let late = {
+                let mut hosts = engine.running.hosts.lock().unwrap();
+                let look = hosts.entry(host).or_default();
+                look.found = Some(found);
+                look.at = Some(Instant::now());
+                look.running = None;
+                std::mem::take(&mut look.late)
+            };
+            let _ = over.send(true);
+            if late {
+                engine.bus.publish(&Event::RunningChanged {});
+            }
+        });
+        Some(running)
+    }
+
+    /// Looks at this computer and every host, or at `only` one, and keeps the counts of the
+    /// agents. What has not answered within `wait` is shown as last read, and said.
+    async fn read_running(&self, wait: Duration, only: Option<&str>) -> Running {
         let sessions: HashMap<String, Session> = self
             .store
             .list_sessions()
@@ -160,38 +229,48 @@ impl Engine {
                 .into_iter()
                 .map(|h| h.name),
         );
-        // Every host at once: one that is slow must not hold up the others.
-        let mut looks = tokio::task::JoinSet::new();
-        for host in hosts {
-            let folders: Vec<(String, String)> = sessions
-                .values()
-                .filter(|s| s.host == host && !s.path.is_empty())
-                .map(|s| (s.id.clone(), s.path.clone()))
-                .collect();
-            let ws = self.workspace(&host);
-            looks.spawn(async move {
-                let found = match ws {
-                    Ok(ws) => ws.running(folders).await.ok().flatten(),
-                    Err(_) => None,
-                };
-                (host, found)
-            });
+        // Every computer at once, and one that is slow holds up none of the others.
+        let looks: Vec<(&String, watch::Receiver<bool>)> = hosts
+            .iter()
+            .filter(|host| only.is_none_or(|only| only == host.as_str()))
+            .filter_map(|host| Some((host, self.look_at(host, &sessions, only.is_some())?)))
+            .collect();
+        let until = tokio::time::Instant::now() + wait;
+        for (host, mut running) in looks {
+            let over = tokio::time::timeout_at(until, running.wait_for(|over| *over)).await;
+            if over.is_err() {
+                let mut hosts = self.running.hosts.lock().unwrap();
+                if let Some(look) = hosts.get_mut(host) {
+                    look.late = look.running.is_some();
+                }
+            }
         }
         let mut running = Running {
             rows: Vec::new(),
             not_listed: Vec::new(),
+            notes: Vec::new(),
         };
-        while let Some(looked) = looks.join_next().await {
-            let Ok((host, found)) = looked else { continue };
-            let Some(found) = found else {
-                running.not_listed.push(host);
-                continue;
+        for host in &hosts {
+            let (found, late) = {
+                let hosts = self.running.hosts.lock().unwrap();
+                let look = hosts.get(host);
+                (
+                    look.and_then(|l| l.found.clone()),
+                    look.is_some_and(|l| l.late),
+                )
             };
-            running.rows.extend(
-                found
-                    .into_iter()
-                    .filter_map(|found| self.process_row(&host, found, &sessions)),
-            );
+            if late {
+                running.notes.push(format!("{host} has not answered."));
+            }
+            match found {
+                Some(Some(found)) => running.rows.extend(
+                    found
+                        .into_iter()
+                        .filter_map(|found| self.process_row(host, found, &sessions)),
+                ),
+                Some(None) => running.not_listed.push(host.clone()),
+                None => {}
+            }
         }
         running.not_listed.sort();
         running
@@ -232,11 +311,11 @@ impl Engine {
     pub(crate) async fn running_list(&self) -> ApiResult {
         // Docker is looked at only while somebody does.
         self.machine.docker.looked_at();
-        to_value(&self.read_running().await)
+        to_value(&self.read_running(LIST_WAIT, None).await)
     }
 
     async fn stop_container(&self, id: &str) -> Result<(), RpcError> {
-        let running = self.read_running().await;
+        let running = self.read_running(LIST_WAIT, Some(LOCAL_HOST)).await;
         if !running
             .rows
             .iter()
@@ -266,9 +345,12 @@ impl Engine {
         let ws = self.workspace(host)?;
         // Only what is a row now is signalled. For the rest, a start time that no process has
         // leaves the Runner only to say whether it may be signalled at all.
-        let listed = self
-            .read_running()
-            .await
+        let now = self.read_running(STOP_WAIT, Some(host)).await;
+        let silent = format!("{host} has not answered.");
+        if now.notes.contains(&silent) {
+            return Err(rpc(error_code::CONNECTOR_UNREACHABLE, silent));
+        }
+        let listed = now
             .rows
             .iter()
             .any(|r| r.kind == RunningKind::Process && r.id == id);
@@ -289,14 +371,19 @@ impl Engine {
     }
 
     pub(crate) async fn running_stop(&self, p: RunningStop) -> ApiResult {
-        match p.id.starts_with(CONTAINER) {
-            true => self.stop_container(&p.id).await?,
+        // Only the computer the row is on is looked at; the others are shown as last read.
+        let host = match p.id.starts_with(CONTAINER) {
+            true => {
+                self.stop_container(&p.id).await?;
+                LOCAL_HOST
+            }
             false => {
                 self.stop_process(&p.id, p.force).await?;
                 // Most programs are gone by now, and the answer shows it.
                 tokio::time::sleep(Duration::from_millis(300)).await;
+                p.id.rsplitn(3, ':').nth(2).unwrap_or(LOCAL_HOST)
             }
-        }
-        to_value(&self.read_running().await)
+        };
+        to_value(&self.read_running(LIST_WAIT, Some(host)).await)
     }
 }
