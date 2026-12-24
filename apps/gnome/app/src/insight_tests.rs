@@ -6,7 +6,7 @@ use crate::runterm::tests::{pump_until, pump_until_idle};
 use adw::prelude::*;
 use app_core::panel::Panel;
 use app_core::testing::enable_insight;
-use switchyard_proto::{SessionState, SourceKind};
+use switchyard_proto::{SessionState, SourceItem, SourceKind};
 use vte::prelude::*;
 
 pub fn the_instruments_on_agents() {
@@ -18,6 +18,7 @@ pub fn the_instruments_on_agents() {
     the_branches_page();
     a_ticket_gives_its_bundle();
     a_new_agent_gets_the_bundles();
+    several_starts_show_the_account_and_take_bundles();
     everything_fits_a_narrow_window();
 }
 
@@ -365,4 +366,52 @@ fn a_new_agent_gets_the_bundles() {
     assert_eq!(files.bundle_paths(), [paths[0].to_string_lossy()]);
     assert_eq!(files.take_paths(), [paths[1].to_string_lossy()]);
     page.close();
+}
+
+fn several_starts_show_the_account_and_take_bundles() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("node.tgz");
+    std::fs::write(&archive, b"x").unwrap();
+    let screen = crate::item_actions_tests::Screen::new(Default::default(), |data| {
+        enable_insight(data);
+        app_core::testing::sample_later(data);
+        for item in &mut data.inbox {
+            item.session_id = None;
+        }
+    });
+    screen.until("the templates", |s| {
+        s.controller.snapshot().templates.loaded().is_some()
+    });
+    let state = screen.controller.snapshot();
+    let items: Vec<SourceItem> = ["item-do-4710", "item-gh-231"]
+        .iter()
+        .filter_map(|id| crate::tickets::shown_item(&state, id))
+        .collect();
+    screen.ctx.screen_files.borrow_mut().push(archive.clone());
+    let sheet = crate::start_sheet::open(&screen.ctx, &screen.window, items, |_| {});
+    let root: gtk::Widget = sheet.clone().upcast();
+    pump_until("the account", || {
+        words(&root).contains("will work as AWS production")
+    });
+    let start = named(&root, "sy-start-all")
+        .downcast::<gtk::Button>()
+        .unwrap();
+    pump_until("the repositories", || start.is_sensitive());
+    pump_until_idle();
+    // Drawn again and again, asked once for each place.
+    let asked = screen.sent("accounts.preview").len();
+    for _ in 0..5 {
+        pump_until_idle();
+    }
+    assert_eq!(screen.sent("accounts.preview").len(), asked);
+    start.emit_clicked();
+    pump_until("both agents", || screen.sent("sessions.create").len() == 2);
+    for create in screen.sent("sessions.create") {
+        assert_eq!(create["bundles"][0], archive.to_string_lossy().as_ref());
+        assert!(create["attachments"]
+            .as_array()
+            .is_none_or(|a| a.is_empty()));
+    }
+    sheet.force_close();
+    screen.close();
 }

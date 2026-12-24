@@ -59,6 +59,144 @@ pub fn update(button: &gtk::Button, state: &AppState, session: &Session) {
     button.set_child(Some(&row));
 }
 
+/// Asks what account an agent would have there, and writes it into `words`.
+fn ask_preview(
+    ctx: &Rc<Ctx>,
+    params: serde_json::Value,
+    words: &gtk::Label,
+    who: &str,
+    current: impl FnOnce() -> bool + 'static,
+) {
+    let (words, state, who) = (words.downgrade(), Rc::downgrade(ctx), who.to_string());
+    ctx.call::<Account>(method::ACCOUNTS_PREVIEW, params, move |result| {
+        let (Some(words), Some(ctx)) = (words.upgrade(), state.upgrade()) else {
+            return;
+        };
+        if !current() {
+            return;
+        }
+        let said = match result {
+            Ok(found) => {
+                let settings = ctx.controller.snapshot().settings;
+                match account::line(&found, settings.as_ref()) {
+                    Some(line) => format!("{who} will work as {line}"),
+                    None => format!("{who} will have no account of AWS, Kubernetes or GitHub."),
+                }
+            }
+            Err(e) => format!("Account not known: {}", e.user_message()),
+        };
+        words.set_text(&said);
+    });
+}
+
+/// The same line on the sheet that starts several: one for each repository and computer of its
+/// lines.
+pub struct StartAccounts {
+    pub root: gtk::Box,
+    ctx: std::rc::Weak<Ctx>,
+    lines: gtk::Box,
+    /// (repository, host) and its label, as last asked.
+    places: RefCell<Vec<((String, String), gtk::Label)>>,
+}
+
+impl StartAccounts {
+    pub fn new(ctx: &Rc<Ctx>) -> Option<Rc<StartAccounts>> {
+        if !ctx.controller.snapshot().has(CAPABILITY_ACCOUNT) {
+            return None;
+        }
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        root.set_widget_name("sy-start-accounts");
+        let lines = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        root.append(&lines);
+        let this = Rc::new(StartAccounts {
+            root,
+            ctx: Rc::downgrade(ctx),
+            lines,
+            places: RefCell::default(),
+        });
+        let weak = Rc::downgrade(&this);
+        this.root
+            .append(&crate::insight_ui::buttons([crate::insight_ui::button(
+                "Ask AWS",
+                "sy-ask-aws",
+                move |_| {
+                    if let Some(this) = weak.upgrade() {
+                        let count = this.places.borrow().len();
+                        for (place, words) in this.places.borrow().clone() {
+                            this.ask(&place, &words, true, count);
+                        }
+                    }
+                },
+            )]));
+        Some(this)
+    }
+
+    /// Only a place that is new is asked about.
+    pub fn set(&self, places: Vec<(String, String)>) {
+        let old = self.places.borrow().clone();
+        if old.iter().map(|p| &p.0).eq(places.iter()) {
+            return;
+        }
+        clear_box(&self.lines);
+        let several = places.len() > 1;
+        let count = places.len();
+        let now: Vec<((String, String), gtk::Label)> = places
+            .into_iter()
+            .map(|place| {
+                let kept = old.iter().find(|(p, _)| *p == place);
+                let words = match kept {
+                    // Said again when it was one of one and is now one of several.
+                    Some((_, words)) if (old.len() > 1) == several => words.clone(),
+                    _ => {
+                        let words = crate::insight_ui::text("", "caption dim-label");
+                        self.ask(&place, &words, false, count);
+                        words
+                    }
+                };
+                self.lines.append(&words);
+                (place, words)
+            })
+            .collect();
+        self.places.replace(now);
+    }
+
+    fn ask(
+        &self,
+        (repo, host): &(String, String),
+        words: &gtk::Label,
+        ask_aws: bool,
+        count: usize,
+    ) {
+        let Some(ctx) = self.ctx.upgrade() else {
+            return;
+        };
+        let mut params = serde_json::json!({});
+        if !repo.is_empty() {
+            params["repo"] = repo.as_str().into();
+        }
+        let elsewhere = !host.is_empty() && host != LOCAL_HOST;
+        if elsewhere {
+            params["host"] = host.as_str().into();
+        }
+        if ask_aws {
+            params["ask_aws"] = true.into();
+        }
+        let who = match count {
+            0 | 1 => "These agents".to_string(),
+            _ => {
+                let name = repo.trim_end_matches('/').rsplit('/').next();
+                let name = name.filter(|n| !n.is_empty()).unwrap_or("no repository");
+                let on = match elsewhere {
+                    true => format!(" on {host}"),
+                    false => String::new(),
+                };
+                app_core::copies::visible(&format!("In {name}{on}, an agent"))
+            }
+        };
+        ask_preview(&ctx, params, words, &who, || true);
+    }
+}
+
 /// "This agent will work as ..." on the sheet of a new agent. AWS is asked only on the button.
 pub fn preview(
     ctx: &Rc<Ctx>,
@@ -97,27 +235,13 @@ pub fn preview(
             }
             let number = asked.get() + 1;
             asked.set(number);
-            let (asked, words, state) = (asked.clone(), words.clone(), Rc::downgrade(&ctx));
-            ctx.call::<Account>(method::ACCOUNTS_PREVIEW, params, move |result| {
-                let (Some(words), Some(ctx)) = (words.upgrade(), state.upgrade()) else {
-                    return;
-                };
+            let asked = asked.clone();
+            let Some(words) = words.upgrade() else {
+                return;
+            };
+            ask_preview(&ctx, params, &words, "This agent", move || {
                 // An older answer is about another folder.
-                if asked.get() != number {
-                    return;
-                }
-                let said = match result {
-                    Ok(found) => {
-                        let settings = ctx.controller.snapshot().settings;
-                        let lines: Vec<String> = account::lines(&found, settings.as_ref())
-                            .into_iter()
-                            .map(|(heading, words, _)| format!("{heading}: {words}"))
-                            .collect();
-                        format!("This agent will work as\n{}", lines.join("\n"))
-                    }
-                    Err(e) => format!("Account not known: {}", e.user_message()),
-                };
-                words.set_text(&said);
+                asked.get() == number
             });
         }
     });
