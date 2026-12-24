@@ -169,6 +169,11 @@ fn looks_like_a_token(word: &str) -> bool {
             && word.bytes().any(|b| b.is_ascii_alphabetic())
 }
 
+/// A line with what looks like a token left out.
+pub fn without_tokens(text: &str) -> String {
+    shown(text, &Default::default(), 1000)
+}
+
 /// A text of a program as it may be shown: its first line, without control characters, without the
 /// secrets of the environment or what looks like a token, and not long.
 fn shown(text: &str, env: &Env, most: usize) -> String {

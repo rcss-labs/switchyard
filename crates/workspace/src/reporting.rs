@@ -29,6 +29,9 @@ const CLAUDE_EVENTS: &[(&str, bool)] = &[
     ("StopFailure", false),
     ("Interrupt", false),
     ("SessionEnd", false),
+    // Only the time of each is kept, for the timeline.
+    ("SubagentStart", false),
+    ("SubagentStop", false),
     // They confirm a step of the agent's task list.
     ("TaskCreated", false),
     ("TaskCompleted", false),

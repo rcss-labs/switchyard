@@ -39,6 +39,7 @@ mod teach;
 mod teach_files;
 mod tell;
 mod templates;
+mod timeline_log;
 mod tool_files;
 mod toolbox;
 pub mod updates;
@@ -120,6 +121,7 @@ pub struct Engine {
     branches: branches::BranchesState,
     files_seen: files_seen::FilesSeen,
     running: running::RunningState,
+    timeline: timeline_log::TimelineLog,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
@@ -225,6 +227,7 @@ impl Engine {
             branches: Default::default(),
             files_seen: Default::default(),
             running: Default::default(),
+            timeline: timeline_log::TimelineLog::new(&cfg.data_dir),
             attaching: Mutex::default(),
             pulls,
             search,
@@ -319,6 +322,7 @@ impl Engine {
         self.recover().await;
         self.recovered.send_replace(true);
         self.settle_removals();
+        self.timeline.trim(self.now());
         let mut tasks = self.tasks.lock().unwrap();
         tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
@@ -372,6 +376,7 @@ impl Engine {
     /// not announced yet. Gives the session as it was told.
     pub(crate) fn emit_session(&self, session: &Session) -> Session {
         let shown = self.shown(session.clone());
+        self.timeline.observe(&shown, self.now());
         self.bus.publish(&Event::SessionChanged(shown.clone()));
         if shown.state == SessionState::WaitingOnMe {
             if let Some(question) = &shown.question {
