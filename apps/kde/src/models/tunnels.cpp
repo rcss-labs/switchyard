@@ -82,7 +82,9 @@ void TunnelsController::take(const QJsonObject &answer)
             const QJsonObject t = value.toObject();
             const QString id = t.value("id").toString(), state = t.value("state").toString();
             const int local = t.value("local_port").toInt(), port = t.value("target_port").toInt();
-            const QString route = (local ? addressOf(t) + " \u2192 " : QString()) + line(t.value("target_host")) + ':' + QString::number(port)
+            // Core may still pick another local port until it is open.
+            const bool live = !earlier && state == "open";
+            const QString route = (live && local ? addressOf(t) + " \u2192 " : QString()) + line(t.value("target_host")) + ':' + QString::number(port)
                                   + " through " + line(t.value("host"));
             QString words = state;
             const QDateTime since = QDateTime::fromString(t.value("since").toString(), Qt::ISODateWithMs);
@@ -95,8 +97,8 @@ void TunnelsController::take(const QJsonObject &answer)
             if (const QString reason = line(t.value("reason")); !reason.isEmpty() && state != "open") under << reason;
             if (!also.isEmpty()) under << "your SSH configuration also forwards " + also.join(", ") + " for this host";
             rows << PlanRows::Row{id, {{"id", id}, {"name", nameOf(t)}, {"route", route}, {"state", state}, {"words", words},
-                                       {"under", under.join('\n')}, {"earlier", earlier}, {"live", !earlier && state == "open"},
-                                       {"web", !earlier && state == "open" && web(port)}, {"first", false}}};
+                                       {"under", under.join('\n')}, {"earlier", earlier}, {"live", live},
+                                       {"web", live && web(port)}, {"first", false}}};
         }
     }
     for (auto &row : rows)
@@ -172,7 +174,7 @@ void TunnelsController::openWeb(const QString &id)
 void TunnelsController::copy(const QString &id)
 {
     const QJsonObject t = byId(id);
-    if (!t.value("local_port").toInt()) return;
+    if (t.value("state").toString() != "open" || !t.value("local_port").toInt()) return;
     emit copyRequested(addressOf(t));
     say(QStringLiteral("Copied ") + addressOf(t) + '.');
 }
@@ -180,14 +182,19 @@ void TunnelsController::copy(const QString &id)
 void TunnelsController::tell(const QString &id, const QString &session)
 {
     const QJsonObject t = byId(id);
-    if (!t.value("local_port").toInt()) return;
+    if (t.value("state").toString() != "open" || !t.value("local_port").toInt()) return;
+    if (m_terminals->lineStands(session)) {
+        say(QuestionsController::lineStandsText());
+        return;
+    }
+    const quint64 seen = m_terminals->inputsOf(session);
     const quint64 terminal = m_terminals->reserve(session);
     if (terminal == 0) {
         say(QStringLiteral("This agent's terminal cannot be typed into now. Nothing was sent."));
         return;
     }
     const QString text = nameOf(t) + " is reachable at " + addressOf(t) + '.';
-    m_terminals->typeSteps(session, terminal, {{TerminalStep::Type::Paste, text}}, [this](const QString &problem) {
+    m_terminals->typeMessage(session, terminal, {{TerminalStep::Type::Paste, text}}, seen, [this](const QString &problem) {
         say(problem.isEmpty() ? QStringLiteral("Put into the agent's message field. You send it.") : problem);
     });
 }

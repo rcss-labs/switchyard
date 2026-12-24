@@ -24,6 +24,13 @@ Kirigami.Page {
         if (level === "warning") return dark ? "#FFA14D" : Brand.orangeText
         return Kirigami.Theme.textColor
     }
+    // The next log starts without a filter, and the controls say so.
+    onOpenedChanged: {
+        if (opened) return
+        words.text = ""
+        pattern.checked = false
+        for (let i = 0; i < toggles.count; ++i) toggles.itemAt(i).checked = false
+    }
     function levels() { return ["error", "warning", "info", "debug", "other"].filter((l, i) => toggles.itemAt(i).checked) }
     function search() { reader.filter(words.text, pattern.checked, levels()) }
     function openTyped() { reader.open(path.text, at.currentIndex > 0 ? at.currentText : "") }
@@ -111,11 +118,11 @@ Kirigami.Page {
             }
             Flow {
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
+                spacing: Kirigami.Units.largeSpacing
                 Repeater {
                     id: toggles
                     model: ["error", "warning", "info", "debug", "other"]
-                    QQC2.Button { required property string modelData; objectName: "level_" + modelData; text: modelData; checkable: true; onToggled: page.search() }
+                    QQC2.CheckBox { required property string modelData; objectName: "level_" + modelData; text: modelData; onToggled: page.search() }
                 }
                 QQC2.Button { text: "All times"; flat: true; onClicked: page.reader.clearSpan() }
                 Plain { objectName: "logMatches"; visible: text !== ""; height: Kirigami.Units.gridUnit * 2; verticalAlignment: Text.AlignVCenter; text: page.reader.matches }

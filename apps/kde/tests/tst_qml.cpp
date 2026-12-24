@@ -5992,6 +5992,19 @@ void theMachineScreenHasTheTunnels()
     s.openMachine();
     QTRY_VERIFY(shown(s, "tunnel_t1"));
     s.scrollTo("tunnelsCard");
+    // A name is cut only when there is no room for it.
+    for (auto *item : visualItems(s.itemNamed("tunnel_t2")))
+        if (item->property("elide").isValid() && item->property("text").toString() == "127.0.0.1:3000") QVERIFY(!item->property("truncated").toBool());
+    // Framed like its neighbours, and a tunnel is as high as its text: the buttons stand at its right.
+    auto *card = s.itemNamed("tunnelsCard");
+    QVERIFY(card->property("border").isValid() || card->metaObject()->indexOfProperty("trailing") >= 0);
+    auto *row = s.itemNamed("tunnel_t1");
+    auto *close = within(row, "tunnelClose");
+    auto *route = within(row, "tunnelRoute");
+    QVERIFY(close && route);
+    QVERIFY(sceneRect(close).left() > sceneRect(route).right() - 1);
+    QVERIFY(sceneRect(close).top() < sceneRect(route).bottom());
+    QVERIFY(!within(s.itemNamed("tunnel_t3"), "tunnelCopy"));
     s.shot("tunnels");
     click(s, "tunnelNew");
     QTRY_VERIFY(shown(s, "tunnelOpenNew"));
@@ -6023,8 +6036,13 @@ void theLogReaderScrollsTenMillionLines()
     QVERIFY(s.controller.logReader()->lines()->rowCount() > 5);
     s.controller.logReader()->scrollTo(1);
     s.settle(300);
+    // A level that is chosen looks chosen.
+    auto *level = s.itemNamed("level_error");
+    QVERIFY(level && level->property("indicator").value<QQuickItem *>());
     s.controller.logReader()->filter("timeout", false, {});
     QTRY_VERIFY(shown(s, "logGiveAll"));
+    click(s, "level_error");
+    QTRY_VERIFY(s.itemNamed("level_error")->property("checked").toBool());
     s.settle(300);
     s.shot("log-filtered");
     s.smallestWindow();

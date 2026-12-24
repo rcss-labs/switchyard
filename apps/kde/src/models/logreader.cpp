@@ -505,6 +505,12 @@ void LogReaderController::give(const QString &session, bool everything)
         params.insert("from_line", std::min(m_anchor, m_point));
         params.insert("to_line", std::max(m_anchor, m_point));
     }
+    // Nothing is put into a line the owner has not sent.
+    if (m_terminals->lineStands(session)) {
+        say(QuestionsController::lineStandsText());
+        return;
+    }
+    const quint64 seen = m_terminals->inputsOf(session);
     const quint64 terminal = m_terminals->reserve(session);
     if (terminal == 0) {
         say(QStringLiteral("This agent's terminal cannot be typed into now. Nothing was given."));
@@ -512,7 +518,7 @@ void LogReaderController::give(const QString &session, bool everything)
     }
     say(QStringLiteral("Writing the file\u2026"));
     const int log = m_log;
-    m_rpc(QStringLiteral("logs.give"), params, [this, session, terminal, log](const RpcResult &r) {
+    m_rpc(QStringLiteral("logs.give"), params, [this, session, terminal, seen, log](const RpcResult &r) {
         const auto steps = r.ok ? stepsFromJson(r.result.toObject().value("type").toArray()) : std::nullopt;
         if (!steps) {
             m_terminals->typeSteps(session, terminal, {}, [](const QString &) {}); // gives the terminal back
@@ -520,7 +526,7 @@ void LogReaderController::give(const QString &session, bool everything)
             return;
         }
         const bool cut = r.result.toObject().value("cut").toBool();
-        m_terminals->typeSteps(session, terminal, *steps, [this, cut, log](const QString &problem) {
+        m_terminals->typeMessage(session, terminal, *steps, seen, [this, cut, log](const QString &problem) {
             if (log != m_log) return;
             say(!problem.isEmpty() ? problem : cut ? QStringLiteral("Only the first 25 MB were given. The path is in the message field.")
                                                    : QStringLiteral("Given. The path is in the agent's message field; you send it."));

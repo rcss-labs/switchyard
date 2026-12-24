@@ -4,19 +4,16 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
 /// Tunnels: a local port that reaches a port through a host (docs/api.md, "Tunnels"). Read while the Machine screen is.
-ColumnLayout {
+Panel {
     id: card
     objectName: "tunnelsCard"
     visible: app.tunnels.supported
-    spacing: Kirigami.Units.smallSpacing
+    title: "Tunnels"
+    trailing: QQC2.Button { objectName: "tunnelNew"; text: card.adding ? "Cancel" : "New tunnel\u2026"; onClicked: card.adding = !card.adding }
     readonly property var tunnels: app.tunnels
     property bool adding: false
     component Plain: QQC2.Label { textFormat: Text.PlainText; wrapMode: Text.Wrap }
 
-    RowLayout {
-        Kirigami.Heading { level: 4; text: "Tunnels"; Layout.fillWidth: true }
-        QQC2.Button { objectName: "tunnelNew"; text: card.adding ? "Cancel" : "New tunnel\u2026"; onClicked: card.adding = !card.adding }
-    }
     Repeater {
         model: card.tunnels.notes
         Plain { required property string modelData; Layout.fillWidth: true; opacity: 0.7; text: modelData }
@@ -54,28 +51,42 @@ ColumnLayout {
             objectName: "tunnel_" + key
             Layout.fillWidth: true
             spacing: 0
-            Plain { visible: tunnel.row.first; text: "Earlier"; font.bold: true; opacity: 0.7; Layout.topMargin: Kirigami.Units.largeSpacing }
-            RowLayout {
+            Plain { visible: tunnel.row.first; text: "Earlier"; font.bold: true; opacity: 0.7; Layout.topMargin: Kirigami.Units.smallSpacing }
+            Kirigami.Separator { Layout.fillWidth: true; visible: !tunnel.row.first; opacity: 0.5 }
+            // The buttons stand beside the text; a narrow card puts them under it.
+            GridLayout {
                 Layout.fillWidth: true
-                Rectangle {
-                    visible: !tunnel.row.earlier
-                    implicitWidth: Kirigami.Units.gridUnit * 0.55; implicitHeight: implicitWidth; radius: width / 2
-                    color: tunnel.row.state === "open" ? "#22A355" : tunnel.row.state === "lost" ? "#D23C32" : Brand.signalOrange
+                columns: card.width >= Kirigami.Units.gridUnit * 36 ? 2 : 1
+                columnSpacing: Kirigami.Units.largeSpacing
+                rowSpacing: 0
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    Layout.preferredWidth: 0
+                    spacing: 0
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Rectangle {
+                            visible: !tunnel.row.earlier
+                            implicitWidth: Kirigami.Units.gridUnit * 0.55; implicitHeight: implicitWidth; radius: width / 2
+                            color: tunnel.row.state === "open" ? "#22A355" : tunnel.row.state === "lost" ? "#D23C32" : Brand.signalOrange
+                        }
+                        Plain { Layout.fillWidth: true; Layout.preferredWidth: Math.ceil(implicitWidth); Layout.maximumWidth: Math.ceil(implicitWidth); wrapMode: Text.NoWrap; elide: Text.ElideRight; font.bold: true; text: tunnel.row.name }
+                        Plain { objectName: "tunnelState"; wrapMode: Text.NoWrap; opacity: 0.7; text: tunnel.row.words }
+                        Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
+                    }
+                    Plain { objectName: "tunnelRoute"; Layout.fillWidth: true; opacity: 0.8; text: tunnel.row.route }
+                    Plain { Layout.fillWidth: true; visible: text !== ""; opacity: 0.7; font: Kirigami.Theme.smallFont; text: tunnel.row.under }
                 }
-                Plain { Layout.fillWidth: true; Layout.preferredWidth: 0; wrapMode: Text.NoWrap; elide: Text.ElideRight; font.bold: true; text: tunnel.row.name }
-                Plain { objectName: "tunnelState"; wrapMode: Text.NoWrap; opacity: 0.8; text: tunnel.row.words }
-            }
-            Plain { Layout.fillWidth: true; opacity: 0.8; text: tunnel.row.route }
-            Plain { Layout.fillWidth: true; visible: text !== ""; opacity: 0.7; font: Kirigami.Theme.smallFont; text: tunnel.row.under }
-            Flow {
-                Layout.fillWidth: true
-                spacing: Kirigami.Units.smallSpacing
-                QQC2.Button { objectName: "tunnelWeb"; visible: tunnel.row.web; text: "Open"; Accessible.name: "Open " + tunnel.row.name + " in the browser"; onClicked: card.tunnels.openWeb(tunnel.key) }
-                QQC2.Button { objectName: "tunnelCopy"; visible: !tunnel.row.earlier; text: "Copy address"; Accessible.name: "Copy the address of " + tunnel.row.name; onClicked: card.tunnels.copy(tunnel.key) }
-                QQC2.Button { objectName: "tunnelTell"; visible: tunnel.row.live; text: "Tell an agent\u2026"; Accessible.name: "Tell an agent about " + tunnel.row.name; onClicked: picker.ask((session) => card.tunnels.tell(tunnel.key, session)) }
-                QQC2.Button { objectName: "tunnelClose"; visible: !tunnel.row.earlier; text: "Close"; Accessible.name: "Close " + tunnel.row.name; onClicked: card.tunnels.close(tunnel.key) }
-                QQC2.Button { objectName: "tunnelAgain"; visible: tunnel.row.earlier || tunnel.row.state === "lost"; text: "Open again"; Accessible.name: "Open " + tunnel.row.name + " again"; onClicked: card.tunnels.reopen(tunnel.key) }
-                QQC2.Button { objectName: "tunnelForget"; visible: tunnel.row.earlier; text: "Forget"; Accessible.name: "Forget " + tunnel.row.name; onClicked: card.tunnels.forget(tunnel.key) }
+                RowLayout {
+                    Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                    spacing: Kirigami.Units.smallSpacing
+                    QQC2.Button { objectName: "tunnelWeb"; visible: tunnel.row.web; text: "Open"; Accessible.name: "Open " + tunnel.row.name + " in the browser"; onClicked: card.tunnels.openWeb(tunnel.key) }
+                    QQC2.Button { objectName: "tunnelCopy"; visible: tunnel.row.live; text: "Copy address"; Accessible.name: "Copy the address of " + tunnel.row.name; onClicked: card.tunnels.copy(tunnel.key) }
+                    QQC2.Button { objectName: "tunnelTell"; visible: tunnel.row.live; text: "Tell an agent\u2026"; Accessible.name: "Tell an agent about " + tunnel.row.name; onClicked: picker.ask((session) => card.tunnels.tell(tunnel.key, session)) }
+                    QQC2.Button { objectName: "tunnelAgain"; visible: tunnel.row.earlier || tunnel.row.state === "lost"; text: "Open again"; Accessible.name: "Open " + tunnel.row.name + " again"; onClicked: card.tunnels.reopen(tunnel.key) }
+                    QQC2.Button { objectName: "tunnelClose"; visible: !tunnel.row.earlier; text: "Close"; Accessible.name: "Close " + tunnel.row.name; onClicked: card.tunnels.close(tunnel.key) }
+                    QQC2.Button { objectName: "tunnelForget"; visible: tunnel.row.earlier; text: "Forget"; Accessible.name: "Forget " + tunnel.row.name; onClicked: card.tunnels.forget(tunnel.key) }
+                }
             }
         }
     }

@@ -196,6 +196,19 @@ private slots:
         QTRY_COMPARE(copied.size(), 1);
         QCOMPARE(copied.at(0).at(0).toString().split('\n').size(), 3);
         const QString agent = e.env.controller.liveAgents().first().toMap().value("id").toString();
+        // A half-typed line: Core is not asked to write anything, and what is typed meanwhile stops the paste.
+        terminals.used.inputAt = QDateTime::currentDateTimeUtc();
+        e.log->give(agent, false);
+        QCOMPARE(e.log->said(), QString("There is a line in its terminal. Nothing was sent."));
+        QCOMPARE(e.env.server.countOf("logs.give"), 0);
+        terminals.used = {};
+        e.log->give(agent, false);
+        terminals.used.inputAt = QDateTime::currentDateTimeUtc();
+        ++terminals.used.inputs;
+        QTRY_COMPARE(e.env.server.countOf("logs.give"), 1);
+        QTRY_COMPARE(e.log->said(), QString("There is a line in its terminal. Nothing was sent."));
+        QCOMPARE(terminals.all(), QString());
+        terminals.used = {};
         e.log->give(agent, false);
         QTRY_VERIFY(terminals.all().contains("api-lines.log"));
         QCOMPARE(e.last("logs.give").value("from_line").toInt(), 5000001);

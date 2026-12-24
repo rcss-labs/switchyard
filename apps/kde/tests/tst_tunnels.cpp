@@ -33,6 +33,12 @@ private slots:
         QCOMPARE(e.row("t3").value("words").toString(), QString("reconnecting, try 2"));
         QCOMPARE(e.row("t4").value("words").toString(), QString("lost"));
         QVERIFY(e.row("t4").value("under").toString().contains("Operation timed out"));
+        // The local port is final only once it is open: until then no address is given.
+        QCOMPARE(e.row("t3").value("route").toString(), QString("grafana.internal:443 through gpu-box"));
+        QCOMPARE(e.row("t0").value("route").toString(), QString("cache.internal:6379 through build-box"));
+        QSignalSpy copied(e.tunnels, &TunnelsController::copyRequested);
+        e.tunnels->copy("t3");
+        QCOMPARE(copied.size(), 0);
         QVERIFY(e.row("t0").value("earlier").toBool() && e.row("t0").value("first").toBool());
         QCOMPARE(e.tunnels->notes().size(), 1);
     }
@@ -84,6 +90,12 @@ private slots:
         e.tunnels->openWeb("t3"); // not open yet
         QCOMPARE(link.size(), 0);
         const QString agent = e.env.controller.liveAgents().first().toMap().value("id").toString();
+        // A half-typed line of the owner: nothing is typed into it.
+        terminals.used.inputAt = QDateTime::currentDateTimeUtc();
+        e.tunnels->tell("t1", agent);
+        QCOMPARE(e.tunnels->said(), QString("There is a line in its terminal. Nothing was sent."));
+        QCOMPARE(terminals.all(), QString());
+        terminals.used = {};
         e.tunnels->tell("t1", agent);
         QTRY_VERIFY(terminals.all().contains("orders db is reachable at 127.0.0.1:15432."));
         QVERIFY(!terminals.all().contains('\r'));
