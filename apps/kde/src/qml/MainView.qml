@@ -157,6 +157,7 @@ Item {
         else if (entry.kind === "refresh") app.refreshInbox()
         else if (entry.kind === "update") app.checkForUpdates()
         else if (entry.kind === "settings") openSettings(entry.id)
+        else if (entry.kind === "disk") openSettings("disk")
         else if (entry.kind === "finish") { openAgentPage(entry.id); Qt.callLater(() => agentPage.finish()) }
     }
 

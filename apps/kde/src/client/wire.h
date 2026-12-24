@@ -152,6 +152,7 @@ struct Session {
     QDateTime lastEventAt;
     std::optional<Question> question;  // what the agent asks; none from a Core that does not say
     QStringList otherAgents;          // other running agents that already had this agent's folder; information only
+    QDateTime copyRemovedAt; ///< its copy of the code was freed
     bool pinned = false;              // pinned by the owner (sessions.pin)
     std::optional<RunProgress> progress; // none from a Core without the capability
     static std::optional<Session> fromJson(const QJsonObject &o);
@@ -480,7 +481,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CopiesChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged
@@ -491,7 +492,7 @@ struct Event {
     QString connector;              // a connector_refused notice; an older Core sends none
     QString questionId;             // a waiting_on_you notice while a question is open
     UpdateStatus update; // UpdateChanged
-    QJsonObject data;    // PullRequestChanged (`PullView`), SearchIndexChanged, TicketCheckChanged, TeachChanged
+    QJsonObject data;    // PullRequestChanged (`PullView`), SearchIndexChanged, TicketCheckChanged, TeachChanged, CopiesChanged
     static std::optional<Event> fromJson(const QJsonObject &o);
 };
 

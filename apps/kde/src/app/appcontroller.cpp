@@ -73,6 +73,8 @@ AppController::AppController(QObject *parent)
                       return running;
                   },
                   [this] { return !m_settings.received.value("step_lists").toBool(true); }}),
+      m_copies([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+               [this](const QString &id) { return m_agents.find(id); }),
       m_teach([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
       m_attachments([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                     [this](const QString &id) { return sy::hasDialog(session(id)); }),
@@ -148,6 +150,7 @@ AppController::AppController(QObject *parent)
             m_installingWhileConnected = false;
             setRestarting(true);
         }
+        if (m_client.state() != CoreClient::State::Connected) m_copies.connectionLost();
         Q_EMIT connectionStateChanged();
         Q_EMIT updateChanged(); // the banner is only for a connected Core
     });
@@ -159,6 +162,7 @@ AppController::AppController(QObject *parent)
         m_progress.setSupported(m_client.hasCapability(QStringLiteral("progress")));
         m_ticketCheck.setSupported(m_client.hasCapability(QStringLiteral("ticket_check")));
         m_teach.setSupported(m_client.hasCapability(QStringLiteral("teach")));
+        m_copies.setSupported(m_client.hasCapability(QStringLiteral("copies")));
         m_attachments.setSupported(m_client.hasCapability(QStringLiteral("attachments")));
     });
     // The pull request panel asks only while somebody can see it.
@@ -558,6 +562,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
         for (const QString &path : std::as_const(projects))
             add("Do", "teach", path, QStringLiteral("What agents should know: %1").arg(path.section('/', -1))).note = path;
     }
+    if (m_copies.supported()) action("disk", "Free disk space");
     action("refresh", "Refresh Inbox");
     if (m_search.supported()) action("search", "Search old work");
     if (m_updateSupported) action("update", "Check for updates");
@@ -627,6 +632,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::TicketCheckChanged:
         m_ticketCheck.take(event.data);
+        break;
+    case Event::Type::CopiesChanged:
+        m_copies.take(event.data);
         break;
     case Event::Type::TeachChanged:
         m_teach.projectChanged(event.data.value("project").toString(), event.data.value("open").toInt());

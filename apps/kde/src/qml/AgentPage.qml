@@ -64,6 +64,10 @@ Item {
             Layout.fillWidth: true
             agent: page.agent
         }
+        CopyRemovedBar {
+            Layout.fillWidth: true
+            agent: page.agent
+        }
 
         // The whole reason a failed agent gave, selectable, with Retry.
         Rectangle {

@@ -5172,6 +5172,173 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // ---- "Free disk space" (0.1.14) -----------------------------------------------------------------------------------
+
+    static bool openDisk(Harness &s)
+    {
+        s.daemon.seedCopies();
+        if (!s.waitConnected()) return false;
+        s.openSettings("disk");
+        return QTest::qWaitFor([&] { return shown(s, "copyRow_a"); }, 5000);
+    }
+    static QStringList freedIds(Harness &s, int call)
+    {
+        QStringList out;
+        for (const auto &id : s.daemon.copyFrees.value(call).value("ids").toArray()) out << id.toString();
+        return out;
+    }
+
+    void foldersGoOnlyByAClickOnTheConfirmationNeverByReturn()
+    {
+        Harness s;
+        QVERIFY(openDisk(s));
+        QVERIFY(!shown(s, "copyRow_g")); // three rows, the rest on request
+        s.settle(400);
+        s.shot("disk");
+        click(s, "copiesMore");
+        QTRY_VERIFY(shown(s, "copyRow_g"));
+        click(s, "copiesFree");
+        QTRY_VERIFY(shown(s, "copiesConfirmFree"));
+        QCOMPARE(::textOf(s, "confirmPath_a"), QString("/home/sam/switchyard/worktrees/infra/DO-4501-eks-addons"));
+        s.settle(400);
+        s.shot("confirmation");
+        QQuickWindow *window = s.window->quickWidget()->quickWindow();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Enter);
+        s.itemNamed("copiesConfirmFree")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Enter);
+        s.settle(300);
+        QCOMPARE(s.daemon.copyFrees.size(), 0);
+        click(s, "confirmTick_b");
+        s.shot("confirmation-one-taken-out");
+        env_changes(s);
+        QTRY_VERIFY(shown(s, "copiesNewList"));
+        QVERIFY(!s.itemNamed("copiesConfirmFree")->isEnabled());
+        s.settle(300);
+        s.shot("confirmation-list-changed");
+        click(s, "copiesNewList");
+        click(s, "copiesConfirmFree");
+        QTRY_COMPARE(s.daemon.copyFrees.size(), 1);
+        QCOMPARE(freedIds(s, 0), (QStringList{"a", "d", "f", "e"}));
+        QTRY_VERIFY(shown(s, "copiesStop"));
+        s.settle(400);
+        s.shot("removing");
+        s.daemon.moveJob("a", "removed");
+        s.daemon.moveJob("d", "kept", "1 new file");
+        s.daemon.moveJob("f", "removed");
+        s.daemon.moveJob("e", "removed");
+        s.daemon.endJob(19'200'000'000);
+        s.daemon.pushCopies();
+        QTRY_VERIFY(shown(s, "copiesResult"));
+        s.settle(400);
+        s.shot("result");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+    /// Under the open question a copy starts to finish an agent.
+    static void env_changes(Harness &s)
+    {
+        s.daemon.copies[0].insert("finishes_agent", true);
+        s.daemon.pushCopies();
+    }
+
+    void aRowsMenuActsOnThatCopyWhereverTheRowMovesTo()
+    {
+        Harness s;
+        QVERIFY(openDisk(s));
+        s.settle(400);
+        click(s, "copyMenu_b");
+        QTRY_VERIFY(shown(s, "copyFreeOne"));
+        s.daemon.copies[2].insert("bytes", 90'000'000'000LL); // another copy is now the largest
+        s.daemon.pushCopies();
+        s.settle(400);
+        click(s, "copyFreeOne");
+        QTRY_VERIFY(shown(s, "confirmPath_b"));
+        QVERIFY(!shown(s, "confirmPath_a"));
+        s.settle(300);
+        s.shot("confirmation-one-copy");
+        click(s, "copiesConfirmFree");
+        QTRY_COMPARE(s.daemon.copyFrees.size(), 1);
+        QCOMPARE(freedIds(s, 0), QStringList{"b"});
+        s.daemon.moveJob("b", "not_known", "studio did not answer");
+        QJsonObject entry = s.daemon.removedCopies[0];
+        entry.insert("id", "b");
+        entry.insert("branch", "fix-uploads");
+        entry.insert("not_known", true);
+        s.daemon.removedCopies << entry;
+        s.daemon.endJob(0);
+        s.daemon.pushCopies();
+        QTRY_VERIFY(shown(s, "removedUnknown_b"));
+        QVERIFY(!shown(s, "copyBringBack_b"));
+        QVERIFY(shown(s, "copyBringBack_z"));
+        s.settle(400);
+        s.shot("outcome-not-known");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theSmallestWindowHoldsTheWholeDiskPage()
+    {
+        Harness s;
+        QVERIFY(openDisk(s));
+        s.smallestWindow();
+        for (const char *name : {"settingsTab-general", "settingsTab-disk", "copiesMeasure", "copyMenu_a", "copiesFree"}) {
+            QQuickItem *item = s.itemNamed(name);
+            QVERIFY2(item && item->isVisible(), name);
+            const QRect at = sceneRect(item);
+            QVERIFY2(at.left() >= 0 && at.right() < s.window->quickWidget()->width(), name);
+        }
+    }
+
+    void theAgentPageSaysItsCopyWasRemovedAndBringsItBack()
+    {
+        Harness s;
+        s.daemon.seedCopies();
+        s.daemon.removedCopies[0].insert("session_id", "s1");
+        s.daemon.sessions["s1"].copyRemovedAt = QDateTime::currentDateTimeUtc().addDays(-1);
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "copyRemovedRestore"));
+        s.settle(600);
+        s.shot("agent-copy-removed");
+        click(s, "copyRemovedRestore");
+        QTRY_COMPARE(s.daemon.copyRestores.size(), 1);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void diskIsOfferedOnlyWithACoreThatCanDoIt()
+    {
+        auto offered = [](AppController &c) {
+            for (const QVariant &e : c.jump("Free disk", {}))
+                if (e.toMap().value("kind").toString() == "disk") return true;
+            return false;
+        };
+        { // one app at a time
+            Harness older;
+            QVERIFY(older.waitConnected());
+            older.openSettings("disk");
+            QVERIFY(!shown(older, "settingsTab-disk"));
+            QVERIFY(!shown(older, "copiesPane"));
+            QVERIFY(!offered(older.controller));
+        }
+        Harness s;
+        s.daemon.seedCopies();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(offered(s.controller));
+        s.openSettings("general");
+        QVERIFY(shown(s, "settingsTab-disk"));
+        QCOMPARE(s.daemon.copyLists.size(), 0); // another tab measures nothing
+        QObject *jump = s.window->quickWidget()->rootObject()->findChild<QObject *>("jumpField");
+        QVERIFY(jump);
+        QMetaObject::invokeMethod(jump, "open");
+        QTRY_VERIFY(jump->property("opened").toBool());
+        QTest::keyClicks(s.window->quickWidget(), "free disk");
+        QTRY_VERIFY(shown(s, "jump_disk_"));
+        s.settle(300);
+        s.shot("jump");
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        QTRY_VERIFY(shown(s, "copyRow_a"));
+    }
+
     static QQuickItem *openSheetFor(Harness &s, const QString &item)
     {
         s.daemon.seedCare();

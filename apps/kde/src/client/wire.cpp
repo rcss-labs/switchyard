@@ -210,6 +210,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.lastEventAt = parseTime(o.value("last_event_at"));
     s.otherAgents = stringList(o, "other_agents");
     s.pinned = flag(o, "pinned", false);
+    s.copyRemovedAt = parseTime(o.value("copy_removed_at"));
     if (const auto q = o.value("question"); q.isObject()) s.question = Question::fromJson(q.toObject());
     return s;
 }
@@ -238,6 +239,7 @@ QJsonObject Session::toJson() const
     if (!otherAgents.isEmpty()) o.insert("other_agents", QJsonArray::fromStringList(otherAgents));
     if (question) o.insert("question", question->toJson());
     if (pinned) o.insert("pinned", true);
+    if (copyRemovedAt.isValid()) o.insert("copy_removed_at", formatTime(copyRemovedAt));
     return o;
 }
 
@@ -483,6 +485,9 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
         e.data = data;
     } else if (type == QLatin1String("teach_changed")) {
         e.type = Type::TeachChanged;
+        e.data = data;
+    } else if (type == QLatin1String("copies_changed")) {
+        e.type = Type::CopiesChanged;
         e.data = data;
     } else if (type == QLatin1String("templates_changed")) {
         e.type = Type::TemplatesChanged;

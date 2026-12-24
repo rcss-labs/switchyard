@@ -16,6 +16,7 @@
 #include "client/links.h"
 #include "models/attachments.h"
 #include "models/progress.h"
+#include "models/copies.h"
 #include "models/teach.h"
 #include "models/ticketcheck.h"
 #include "models/inboxreader.h"
@@ -337,6 +338,8 @@ public:
     sy::ProgressController *progress() { return &m_progress; }
     Q_PROPERTY(sy::AttachmentsController *attachments READ attachments CONSTANT)
     sy::AttachmentsController *attachments() { return &m_attachments; }
+    Q_PROPERTY(sy::CopiesController *copies READ copies CONSTANT)
+    sy::CopiesController *copies() { return &m_copies; }
     Q_PROPERTY(sy::TeachController *teach READ teach CONSTANT)
     sy::TeachController *teach() { return &m_teach; }
     Q_PROPERTY(sy::TicketCheckController *ticketCheck READ ticketCheck CONSTANT)
@@ -427,6 +430,7 @@ private:
     sy::TemplatesController m_templates;
     sy::StartPlan m_startPlan;
     sy::ProgressController m_progress;
+    sy::CopiesController m_copies;
     sy::TeachController m_teach;
     sy::AttachmentsController m_attachments;
     sy::PullsController m_pulls;
