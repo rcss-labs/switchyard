@@ -153,13 +153,14 @@ pub enum Event {
     PlanChanged {},
     /// A tunnel changed; at most once a second.
     TunnelsChanged {},
-    /// An open log was read further or changed; at most twice a second.
+    /// An open log was read further or changed; at most twice a second, and once at the end.
     LogChanged {
-        id: String,
+        file: Box<crate::logs::LogFile>,
     },
+    /// The same for the search of a filter.
     LogFilterChanged {
         id: String,
-        filter_id: String,
+        filter: Box<crate::logs::LogFilter>,
     },
     /// The old copies changed; without `copies` only the job moved.
     CopiesChanged(Box<crate::copies::Copies>),
@@ -285,6 +286,7 @@ pub mod method {
     pub const TUNNELS_FORGET: &str = "tunnels.forget";
 
     pub const LOGS_OPEN: &str = "logs.open";
+    pub const LOGS_GET: &str = "logs.get";
     pub const LOGS_LINES: &str = "logs.lines";
     pub const LOGS_FILTER: &str = "logs.filter";
     pub const LOGS_AT: &str = "logs.at";

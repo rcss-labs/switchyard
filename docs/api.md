@@ -673,9 +673,10 @@ Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, 
 Capability `logs`. A reader for big logs, on this computer or a host.
 
 ```
-logs.open {path, host?} -> LogFile                    (at once; event `log_changed {id}` at most twice a second)
+logs.open {path, host?} -> LogFile                    (at once; then the event `log_changed {file: LogFile}`)
+logs.get {id, filter_id?} -> {file: LogFile, filter?: LogFilter}
 logs.lines {id, from_line, count, filter_id?} -> {lines: LogLine[], first, total?}
-logs.filter {id, words?, pattern?, levels?: string[], from?, to?} -> LogFilter      (event `log_filter_changed {id, filter_id}`)
+logs.filter {id, words?, pattern?, levels?: string[], from?, to?} -> LogFilter      (then the event `log_filter_changed {id, filter: LogFilter}`)
 logs.at {id, time, filter_id?} -> {line}
 logs.give {id, session_id, from_line?, to_line?, filter_id?} -> {file: AttachedFile, cut?: bool, type: Step[]}
 logs.close {id} -> {}
@@ -687,6 +688,8 @@ LogFilter {filter_id, state, matches, matched_bytes, searched_bytes, buckets?}
 
 - **Times** (`at`, `from`, `to`, `buckets.start`, `time`) are the clock as the log wrote it, encoded as if it were UTC: an offset written in the log is not applied and no zone is guessed. A client formats them in UTC, and so shows what the log says.
 - `state` of a file: `reading`, `ready`, `failed` (`notes` says why). Of a filter: `searching`, `ready`, `too_many` (the first 1,000,000 matches are kept).
+- The events `log_changed` and `log_filter_changed` carry the whole object, at most twice a second for each, and always once at the end of a reading or a search. `logs.get` answers the same, for a client that reconnected; `filter` is absent without `filter_id`, or when another filter has replaced it. -32001 for a log that is closed.
+- Every `logs.open` gives an id of its own, also for a path that is open already, and `logs.close` ends only that one. An open log belongs to no app: after a reconnect the app goes on with its id.
 - `level`: `error`, `warning`, `info`, `debug`, `other` (the line names none). `levels` empty or absent is every level. `format.time`: `iso`, `syslog`, `common_log`, `epoch`; `format.level`: `word`, `field`.
 - Lines and matches are numbered from 1. `from_line` of `logs.lines` is a line number, or with `filter_id` the number of a match; `first` is the number `lines[0]` answers, `total` how many there are. `n` is always the line number in the file.
 - `logs.lines`: at most 500 lines and 512 KB an answer.
