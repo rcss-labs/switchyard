@@ -59,6 +59,9 @@ public:
     double selectedFrom() const { return double(std::min(m_anchor, m_point)); }
     double selectedTo() const { return double(std::max(m_anchor, m_point)); }
 
+    /// How often a followed file is asked about.
+    void setEvery(int ms) { m_poll.setInterval(ms); }
+
     Q_INVOKABLE void open(const QString &path, const QString &host = {});
     Q_INVOKABLE void close();
     Q_INVOKABLE void setVisibleLines(int count);
@@ -83,6 +86,8 @@ signals:
 
 private:
     void reread();
+    void watch();
+    void poll();
     void reopen();
     /// Puts what is held of the lines on screen there; false when not all of them are.
     bool put();
@@ -108,6 +113,7 @@ private:
     QJsonArray m_cache;          ///< the lines around those on screen
     qint64 m_cacheFirst = 0, m_cacheTotal = -1;
     PlanRows m_lines;
+    QTimer m_poll;
 };
 
 } // namespace sy

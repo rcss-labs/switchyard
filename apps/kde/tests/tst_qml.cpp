@@ -5951,6 +5951,23 @@ void theTimelineShowsWhoWaited()
     QVERIFY(::textOf(s, "timelineSentence").startsWith("Agents waited for you"));
     auto *lane = s.itemNamed("lane_s-retry");
     QVERIFY(within(lane, "piece_waited") && within(lane, "gap") && within(lane, "mark_subagent"));
+    // The axis, the ticks and the lanes are one column: a time is at one place in all three.
+    auto *strip = s.itemNamed("timelineStrip");
+    auto *scale = s.itemNamed("timelineScale");
+    auto *bar = within(lane, "laneBar");
+    QVERIFY(strip && scale && bar);
+    for (auto *item : {scale, bar}) {
+        QVERIFY2(qAbs(sceneRect(item).left() - sceneRect(strip).left()) <= 1 && qAbs(sceneRect(item).width() - sceneRect(strip).width()) <= 1,
+                 qPrintable(QString("%1 %2 / %3 %4").arg(sceneRect(item).left()).arg(sceneRect(item).width()).arg(sceneRect(strip).left()).arg(sceneRect(strip).width())));
+    }
+    QVERIFY(sceneRect(strip).width() > sceneRect(lane).width() / 3);
+    QList<int> ticks;
+    for (auto *item : visualItems(scale))
+        if (item->objectName() == "tick") ticks << sceneRect(item).left();
+    QCOMPARE(ticks.size(), 5);
+    std::sort(ticks.begin(), ticks.end());
+    for (int i = 1; i < ticks.size(); ++i) QVERIFY(ticks[i] - ticks[i - 1] > 40);
+    QVERIFY(ticks.first() >= sceneRect(strip).left() - 1 && ticks.last() < sceneRect(strip).right());
     s.shot("timeline");
     auto *piece = within(lane, "piece_waited");
     QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, sceneRect(piece).center());

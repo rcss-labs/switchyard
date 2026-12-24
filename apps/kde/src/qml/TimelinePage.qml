@@ -12,7 +12,8 @@ Kirigami.Page {
     readonly property bool dark: Kirigami.Theme.backgroundColor.hslLightness < 0.5
     readonly property real nameWidth: Math.min(Kirigami.Units.gridUnit * 12, width * 0.24)
     readonly property real sumWidth: Math.min(Kirigami.Units.gridUnit * 11, width * 0.22)
-    readonly property real axisWidth: Math.max(50, list.width - nameWidth - sumWidth - Kirigami.Units.largeSpacing * 2)
+    // The three rows have the same columns, so what is left for the time axis is the strip's width.
+    readonly property real axisWidth: Math.max(50, strip.width)
     onAxisWidthChanged: timeline.setWidth(Math.round(axisWidth))
     Component.onCompleted: timeline.setWidth(Math.round(axisWidth))
     Kirigami.Theme.colorSet: Kirigami.Theme.View
@@ -94,11 +95,11 @@ Kirigami.Page {
         // Above the lanes: how many worked and how many waited at each moment. A drag over it keeps that span.
         RowLayout {
             spacing: Kirigami.Units.largeSpacing
-            QQC2.Label { text: "At once"; opacity: 0.7; Layout.preferredWidth: page.nameWidth }
+            QQC2.Label { text: "At once"; opacity: 0.7; elide: Text.ElideRight; Layout.preferredWidth: page.nameWidth; Layout.minimumWidth: page.nameWidth; Layout.maximumWidth: page.nameWidth }
             Item {
                 id: strip
                 objectName: "timelineStrip"
-                Layout.preferredWidth: page.axisWidth
+                Layout.fillWidth: true
                 Layout.preferredHeight: Kirigami.Units.gridUnit * 2.5
                 Repeater {
                     model: page.timeline.axis.atOnce || []
@@ -120,23 +121,27 @@ Kirigami.Page {
                     onReleased: (mouse) => { if (Math.abs(mouse.x - from) > 5) page.timeline.zoom(from / width, mouse.x / width) }
                 }
             }
+            Item { Layout.preferredWidth: page.sumWidth; Layout.minimumWidth: page.sumWidth; Layout.maximumWidth: page.sumWidth }
         }
         RowLayout {
             spacing: Kirigami.Units.largeSpacing
-            Item { Layout.preferredWidth: page.nameWidth }
+            Item { Layout.preferredWidth: page.nameWidth; Layout.minimumWidth: page.nameWidth; Layout.maximumWidth: page.nameWidth }
             Item {
-                id: scale
-                Layout.preferredWidth: page.axisWidth
+                id: tickLine
+                objectName: "timelineScale"
+                Layout.fillWidth: true
                 Layout.preferredHeight: Kirigami.Units.gridUnit
                 Repeater {
                     model: page.timeline.axis.ticks || []
                     QQC2.Label {
+                        objectName: "tick"
                         required property var modelData
-                        x: Math.max(0, Math.min(scale.width - width, modelData.x * scale.width - width / 2))
+                        x: Math.max(0, Math.min(tickLine.width - width, modelData.x * tickLine.width - width / 2))
                         textFormat: Text.PlainText; text: modelData.text; opacity: 0.7; font: Kirigami.Theme.smallFont
                     }
                 }
             }
+            Item { Layout.preferredWidth: page.sumWidth; Layout.minimumWidth: page.sumWidth; Layout.maximumWidth: page.sumWidth }
         }
         Kirigami.Separator { Layout.fillWidth: true }
 
@@ -163,6 +168,7 @@ Kirigami.Page {
                     spacing: Kirigami.Units.largeSpacing
                     ColumnLayout {
                         Layout.preferredWidth: page.nameWidth
+                        Layout.minimumWidth: page.nameWidth
                         Layout.maximumWidth: page.nameWidth
                         spacing: 0
                         opacity: lane.row.removed ? 0.55 : 1
@@ -171,7 +177,8 @@ Kirigami.Page {
                     }
                     Item {
                         id: bar
-                        Layout.preferredWidth: page.axisWidth
+                        objectName: "laneBar"
+                        Layout.fillWidth: true
                         Layout.fillHeight: true
                         opacity: lane.row.removed ? 0.55 : 1
                         Repeater {
@@ -212,6 +219,7 @@ Kirigami.Page {
                     }
                     ColumnLayout {
                         Layout.preferredWidth: page.sumWidth
+                        Layout.minimumWidth: page.sumWidth
                         Layout.maximumWidth: page.sumWidth
                         spacing: 0
                         QQC2.Label { objectName: "laneWaited"; textFormat: Text.PlainText; text: lane.row.waited; font.bold: lane.row.waitedAny; color: lane.row.waitedAny ? (page.dark ? "#FFA14D" : Brand.orangeText) : Kirigami.Theme.textColor; opacity: lane.row.waitedAny ? 1 : 0.6 }

@@ -119,6 +119,23 @@ private slots:
         QCOMPARE(e.log->total(), 10000100.0);
     }
 
+    // Core looks at a growing file only while the reader asks.
+    void followingAsksWhileOnScreen()
+    {
+        Env e;
+        e.log->setEvery(20);
+        e.open();
+        QTest::qWait(100);
+        QCOMPARE(e.env.server.countOf("logs.get"), 0);
+        e.log->setFollow(true);
+        QTRY_VERIFY(e.env.server.countOf("logs.get") >= 3);
+        e.env.controller.setSection("inbox");
+        QTest::qWait(50);
+        const int asked = e.env.server.countOf("logs.get");
+        QTest::qWait(100);
+        QCOMPARE(e.env.server.countOf("logs.get"), asked);
+    }
+
     void matchesCountWhileSearchingAndTheEventEndsIt()
     {
         Env e;

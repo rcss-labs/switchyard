@@ -30,7 +30,37 @@ QString grouped(qint64 n) { return QLocale(QLocale::English).toString(n); }
 }
 
 LogReaderController::LogReaderController(RpcFunction rpc, QuestionsController *terminals, QObject *parent)
-    : QObject(parent), m_rpc(std::move(rpc)), m_terminals(terminals), m_lines(this) {}
+    : QObject(parent), m_rpc(std::move(rpc)), m_terminals(terminals), m_lines(this)
+{
+    m_poll.setInterval(2000); // Core looks at a growing file only while the reader asks
+    connect(&m_poll, &QTimer::timeout, this, &LogReaderController::poll);
+}
+
+void LogReaderController::watch()
+{
+    if (m_follow && m_shown && !m_file.isEmpty()) {
+        if (!m_poll.isActive()) m_poll.start();
+    } else {
+        m_poll.stop();
+    }
+}
+
+void LogReaderController::poll()
+{
+    QJsonObject params{{"id", m_file.value("id")}};
+    if (!m_filter.isEmpty()) params.insert("filter_id", m_filter.value("filter_id"));
+    const int log = m_log;
+    m_rpc(QStringLiteral("logs.get"), params, [this, log](const RpcResult &r) {
+        if (log != m_log) return;
+        if (!r.ok) {
+            if (r.errorCode == -32001) reopen();
+            return;
+        }
+        const QJsonObject o = r.result.toObject();
+        logChanged(o.value("file").toObject());
+        if (o.contains("filter")) filterChanged(m_file.value("id").toString(), o.value("filter").toObject());
+    });
+}
 
 void LogReaderController::setSupported(bool on)
 {
@@ -45,6 +75,7 @@ void LogReaderController::setShown(bool shown)
 {
     if (shown == m_shown) return;
     m_shown = shown;
+    watch();
     if (shown && m_stale) reread();
 }
 
@@ -132,6 +163,7 @@ void LogReaderController::close()
     m_problem.clear();
     m_said.clear();
     m_follow = m_stale = false;
+    m_poll.stop();
     m_first = 1;
     m_anchor = m_point = 0;
     dropCache();
@@ -270,6 +302,7 @@ void LogReaderController::setFollow(bool on)
 {
     if (on == m_follow) return;
     m_follow = on;
+    watch();
     if (on) scrollTo(total());
     emit changed();
 }
