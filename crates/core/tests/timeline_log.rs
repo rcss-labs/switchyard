@@ -130,3 +130,36 @@ async fn a_wait_says_its_kind() {
     expected.push((json!("interrupted"), false));
     assert_eq!(waits, expected, "{:?}", lines(&rig));
 }
+
+#[tokio::test]
+async fn a_question_in_place_of_a_terminal_one_has_lines_of_its_own() {
+    let mut rig = rig().await;
+    let folder = rig.root.join("home/shop");
+    std::fs::create_dir_all(&folder).unwrap();
+    let session = rig
+        .create(
+            json!({"kind": "folder", "path": folder}),
+            json!({"first_prompt": "x", "agent": "claude"}),
+        )
+        .await;
+    let id = id_of(&session);
+    let notice = json!({"notification_type": "permission_prompt"});
+    rig.event(&id, "Notification", notice).await;
+    let call = json!({"tool_name": "Bash", "tool_input": {"command": "ls"}});
+    rig.event(&id, "PermissionRequest", call).await;
+    let waits: Vec<(Value, bool, bool)> = lines(&rig)
+        .iter()
+        .filter(|l| l["kind"] == "question")
+        .map(|l| (l["wait"].clone(), l["end"] == true, l["text"].is_string()))
+        .collect();
+    assert_eq!(
+        waits,
+        [
+            (json!("terminal"), false, false),
+            (json!("terminal"), true, false),
+            (json!("question"), false, true),
+        ],
+        "{:?}",
+        lines(&rig)
+    );
+}

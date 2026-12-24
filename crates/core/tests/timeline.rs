@@ -404,6 +404,12 @@ async fn without_the_log_of_questions_a_wait_is_your_turn_and_the_answer_says_so
             && note.ends_with(" Switchyard did not record whether an agent asked or had finished."),
         "{got}"
     );
+    // The log began inside what was asked for: from which hour is known.
+    let hour = after(50)
+        .with_timezone(&chrono::Local)
+        .format("%H:%M")
+        .to_string();
+    assert!(note.contains(&hour), "{got}");
 }
 
 #[tokio::test]
@@ -762,4 +768,48 @@ async fn working_time_is_never_drawn_as_waiting_to_make_an_answer_smaller() {
         assert_eq!(drawn, 250 * 60);
         assert_eq!(lane["waited_seconds"], 250 * 60);
     }
+}
+
+#[tokio::test]
+async fn short_pieces_with_only_a_wait_beside_them_are_not_drawn_as_waiting() {
+    let mut rig = rig().await;
+    // A start of short pieces, then a wait.
+    record(&rig, "one", "running", after(0));
+    record(&rig, "one", "done", after(1));
+    record(&rig, "one", "waiting_on_me", after(2));
+    record(&rig, "one", "done", after(100));
+    // Work, a stop of Core, a moment of work, then a wait.
+    record(&rig, "two", "running", after(150));
+    record(&rig, "two", "waiting_on_me", after(203));
+    record(&rig, "two", "done", after(300));
+    let minute = Duration::minutes(1);
+    let store = rig.store();
+    store.note_core_alive(after(198), minute).unwrap();
+    store.note_core_alive(after(200), minute).unwrap();
+    store
+        .note_core_alive(Utc::now(), Duration::days(1))
+        .unwrap();
+    details(
+        &rig,
+        &[
+            asked("one", 2, 100, "question"),
+            asked("two", 203, 300, "question"),
+        ]
+        .concat(),
+    );
+    let got = timeline(&mut rig, json!({"resolution_seconds": 600})).await;
+    assert_eq!(
+        pieces(&got, "one")[..2],
+        [piece("mixed", 0, 2), piece("waited", 2, 100)],
+        "{got}"
+    );
+    assert_eq!(
+        pieces(&got, "two")[..3],
+        [
+            piece("worked", 150, 198),
+            piece("worked", 200, 203),
+            piece("waited", 203, 300)
+        ],
+        "{got}"
+    );
 }
