@@ -107,7 +107,10 @@ pub fn row_text(line: &LogLine) -> String {
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
     match line.cut {
-        Some(all) => format!("{flat} \u{2026} (cut, {} in all)", size(all).replace(".3 MB", ".2 MB")),
+        Some(all) => format!(
+            "{flat} \u{2026} (cut, {} in all)",
+            size(all).replace(".3 MB", ".2 MB")
+        ),
         None if line.text.chars().nth(ROW_CHARS).is_some() => format!("{flat} \u{2026}"),
         None => flat,
     }
@@ -123,7 +126,9 @@ pub fn whole_text(line: &LogLine) -> String {
             .iter()
             .map(|key| {
                 let value = &fields[*key];
-                let value = value.as_str().map_or_else(|| value.to_string(), str::to_string);
+                let value = value
+                    .as_str()
+                    .map_or_else(|| value.to_string(), str::to_string);
                 format!("{}: {}", plain(key, 80), plain(&value, 4000))
             })
             .collect();
@@ -160,9 +165,8 @@ pub fn bucket_span(buckets: &LogBuckets, a: f64, b: f64) -> (DateTime<Utc>, Date
     let n = buckets.counts.len().max(1);
     let at = |part: f64| ((part.clamp(0.0, 1.0) * n as f64) as usize).min(n - 1);
     let (first, last) = (at(a.min(b)), at(a.max(b)));
-    let slice = |i: usize| {
-        buckets.start + chrono::Duration::seconds((buckets.seconds * i as u64) as i64)
-    };
+    let slice =
+        |i: usize| buckets.start + chrono::Duration::seconds((buckets.seconds * i as u64) as i64);
     (slice(first), slice(last + 1))
 }
 

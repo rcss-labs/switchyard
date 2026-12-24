@@ -39,8 +39,14 @@ fn a_row_says_where_it_leads_and_how_it_is() {
         t.state_words(&t.open[3], now()),
         "lost \u{b7} ssh: connect to host gpu-box port 22: Operation timed out"
     );
-    assert_eq!(tunnels::also_words(db), Some("Your SSH configuration also forwards 5432 for this host.".into()));
-    assert_eq!(tunnels::name(&t.open[1]), "127.0.0.1:3000 through build-box");
+    assert_eq!(
+        tunnels::also_words(db),
+        Some("Your SSH configuration also forwards 5432 for this host.".into())
+    );
+    assert_eq!(
+        tunnels::name(&t.open[1]),
+        "127.0.0.1:3000 through build-box"
+    );
 }
 
 #[test]
@@ -50,11 +56,20 @@ fn open_is_for_web_ports_and_the_agent_is_told_the_address() {
     assert_eq!(tunnels::web_url(&t.open[1]), None, "not open yet");
     let mut web = t.open[1].clone();
     web.state = switchyard_proto::tunnels::TunnelState::Open;
-    assert_eq!(tunnels::web_url(&web).as_deref(), Some("http://127.0.0.1:3000/"));
+    assert_eq!(
+        tunnels::web_url(&web).as_deref(),
+        Some("http://127.0.0.1:3000/")
+    );
     web.target_port = 443;
     web.local_port = Some(8443);
-    assert_eq!(tunnels::web_url(&web).as_deref(), Some("https://127.0.0.1:8443/"));
-    assert_eq!(tunnels::address(&t.open[0]).as_deref(), Some("127.0.0.1:15432"));
+    assert_eq!(
+        tunnels::web_url(&web).as_deref(),
+        Some("https://127.0.0.1:8443/")
+    );
+    assert_eq!(
+        tunnels::address(&t.open[0]).as_deref(),
+        Some("127.0.0.1:15432")
+    );
     assert_eq!(
         tunnels::telling(&t.open[0]).as_deref(),
         Some("orders db is reachable at 127.0.0.1:15432.")
@@ -68,7 +83,10 @@ fn a_new_tunnel_is_checked_as_core_checks_it() {
     assert_eq!((open.target_port, open.local_port), (5432, None));
     assert_eq!(open.name.as_deref(), Some("orders"));
     let at = tunnels::check("build-box", "", "80", "8080", "").unwrap();
-    assert_eq!((at.target_host, at.local_port, at.name), (None, Some(8080), None));
+    assert_eq!(
+        (at.target_host, at.local_port, at.name),
+        (None, Some(8080), None)
+    );
     for (host, target, port, local) in [
         ("", "x", "1", ""),
         ("h", "-oProxy", "1", ""),
@@ -79,7 +97,10 @@ fn a_new_tunnel_is_checked_as_core_checks_it() {
         ("h", "x", "", ""),
         ("h", "x", "1", "abc"),
     ] {
-        assert!(tunnels::check(host, target, port, local, "").is_err(), "{host} {target} {port} {local}");
+        assert!(
+            tunnels::check(host, target, port, local, "").is_err(),
+            "{host} {target} {port} {local}"
+        );
     }
 }
 

@@ -42,8 +42,8 @@ pub fn read(mut value: Value) -> Result<Read, String> {
             }
         }
     }
-    let tunnels = serde_json::from_value(value)
-        .map_err(|e| format!("The tunnels could not be read: {e}"))?;
+    let tunnels =
+        serde_json::from_value(value).map_err(|e| format!("The tunnels could not be read: {e}"))?;
     Ok(Read { tunnels, words })
 }
 

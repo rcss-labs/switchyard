@@ -50,6 +50,8 @@ pub enum JumpAction {
     SearchOldWork,
     /// The plan screen.
     Plan,
+    Timeline,
+    Logs,
     Finish(String),
     /// The name of a settings page.
     Settings(String),
@@ -154,6 +156,12 @@ pub fn results(
     }
     if crate::plan::supported(&state.capabilities) {
         act("plan", "Plan", JumpAction::Plan);
+    }
+    if crate::timeline::supported(&state.capabilities) {
+        act("timeline", "Timeline", JumpAction::Timeline);
+    }
+    if crate::logs::supported(&state.capabilities) {
+        act("logs", "Logs", JumpAction::Logs);
     }
     act("updates", "Check for updates", JumpAction::CheckUpdates);
 

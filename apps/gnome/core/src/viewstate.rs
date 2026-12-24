@@ -15,6 +15,8 @@ pub enum SavedSelection {
     Inbox,
     Questions,
     Plan,
+    Timeline,
+    Logs,
     Agent {
         id: String,
     },

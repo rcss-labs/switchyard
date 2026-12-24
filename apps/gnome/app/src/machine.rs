@@ -61,6 +61,8 @@ pub struct MachineView {
     stale: adw::Banner,
     /// Said only while an agent runs on another computer.
     others: gtk::Label,
+    /// The main column: other modules put their cards at its end.
+    main: gtk::Box,
     status: adw::StatusPage,
     cards: Vec<Rc<Card>>,
     table: Table,
@@ -795,6 +797,7 @@ impl MachineView {
             stack,
             stale,
             others,
+            main,
             status,
             cards,
             table,
@@ -961,6 +964,10 @@ impl MachineView {
                 .set_title(&app_core::viewmodel::stale_message(reason));
         }
         self.stale.set_revealed(reason.is_some());
+    }
+
+    pub fn add_card(&self, card: &impl IsA<gtk::Widget>) {
+        self.main.append(card);
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {

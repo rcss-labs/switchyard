@@ -30,6 +30,8 @@ pub enum Selection {
     Usage,
     Machine,
     Plan,
+    Timeline,
+    Logs,
     Search,
     Settings(SettingsPage),
 }
@@ -65,6 +67,8 @@ fn row_name(selection: &Selection) -> String {
         Selection::Usage => "usage".into(),
         Selection::Machine => "machine".into(),
         Selection::Plan => "plan".into(),
+        Selection::Timeline => "timeline".into(),
+        Selection::Logs => "logs".into(),
         Selection::Search => "search".into(),
         Selection::Settings(SettingsPage::Hosts) => "hosts".into(),
         Selection::Settings(_) => "settings".into(),
@@ -278,6 +282,8 @@ impl Sidebar {
             "usage" => UiCommand::OpenUsage,
             "machine" => UiCommand::OpenMachine,
             "plan" => UiCommand::OpenPlan,
+            "timeline" => UiCommand::OpenTimeline,
+            "logs" => UiCommand::OpenLogs,
             "search" => UiCommand::OpenSearch,
             "hosts" => UiCommand::OpenSettings(SettingsPage::Hosts),
             "settings" => UiCommand::OpenSettings(SettingsPage::General),
@@ -378,7 +384,12 @@ impl Sidebar {
             .then(|| app_core::plan::waits_mark(state));
         let sig = signature(&(
             (questions, listed, &shown, finished),
-            (state.inbox_unseen(), plan),
+            (
+                state.inbox_unseen(),
+                plan,
+                app_core::timeline::supported(&state.capabilities),
+                app_core::logs::supported(&state.capabilities),
+            ),
             &search,
             state.loaded_once,
             state.remove_supported,
@@ -405,6 +416,18 @@ impl Sidebar {
                 "Plan",
                 waiting,
             ));
+        }
+        if app_core::timeline::supported(&state.capabilities) {
+            self.list.append(&nav_row(
+                "timeline",
+                "x-office-calendar-symbolic",
+                "Timeline",
+                0,
+            ));
+        }
+        if app_core::logs::supported(&state.capabilities) {
+            self.list
+                .append(&nav_row("logs", "text-x-generic-symbolic", "Logs", 0));
         }
         if listed {
             self.list.append(&nav_row(

@@ -268,6 +268,10 @@ echo THE-LAST-LINE
         );
 
         // 5. An agent that slept: its page has Start, and only Start opens a terminal for it.
+        if std::env::var("SY_ONLY").is_ok() {
+            crate::tools_tests::the_timeline_the_log_reader_and_the_tunnels();
+            return;
+        }
         selecting_a_sleeping_agent_shows_start_and_start_opens_its_terminal();
 
         // 6. The real `yard run` in a real VTE that is not on screen, against the fake Core, with a
@@ -299,6 +303,7 @@ echo THE-LAST-LINE
         crate::search_tests::search_old_work();
         crate::watch_tests::circles_collisions_and_limits();
         crate::plan_tests::the_plan_screen();
+        crate::tools_tests::the_timeline_the_log_reader_and_the_tunnels();
         crate::jump_tests::the_jump_field();
         crate::item_actions_tests::changing_items();
         crate::templates_tests::templates();

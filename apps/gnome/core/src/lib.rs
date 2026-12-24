@@ -19,6 +19,7 @@ pub mod inputline;
 pub mod itemactions;
 pub mod jump;
 pub mod limits;
+pub mod logs;
 pub mod machine;
 pub mod markdown;
 pub mod modelusage;
@@ -32,9 +33,6 @@ pub mod ready;
 pub mod search;
 pub mod secret;
 pub mod startplan;
-pub mod logs;
-pub mod timeline;
-pub mod tunnels;
 pub mod state;
 pub mod suggest;
 pub mod teach;
@@ -44,7 +42,9 @@ pub mod terminalhost;
 /// Fake Core and sample data. Only for tests and screenshots; the shipped binary builds without it.
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
+pub mod timeline;
 pub mod toolfiles;
+pub mod tunnels;
 pub mod updates;
 pub mod usage;
 pub mod viewmodel;

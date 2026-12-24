@@ -93,9 +93,15 @@ fn places_and_pieces_match() {
     let (from, to) = (t.from, t.to);
     assert_eq!(timeline::x(from, from, to, 800.0), 0.0);
     assert_eq!(timeline::x(to, from, to, 800.0), 800.0);
-    assert_eq!(timeline::time_at(400.0, from, to, 800.0), at("2026-12-23T20:00:00Z"));
+    assert_eq!(
+        timeline::time_at(400.0, from, to, 800.0),
+        at("2026-12-23T20:00:00Z")
+    );
     let lane = &t.lanes[0];
-    assert_eq!(timeline::piece_at(lane, at("2026-12-23T13:30:00Z")), Some(1));
+    assert_eq!(
+        timeline::piece_at(lane, at("2026-12-23T13:30:00Z")),
+        Some(1)
+    );
     assert_eq!(timeline::piece_at(lane, at("2026-12-23T09:00:00Z")), None);
 }
 
@@ -104,7 +110,10 @@ fn a_span_ends_now_and_one_pixel_has_its_seconds() {
     let now = at("2026-12-24T08:00:00Z");
     assert_eq!(Span::Day.range(now), (at("2026-12-23T08:00:00Z"), now));
     assert_eq!(Span::Month.range(now).0, at("2026-11-24T08:00:00Z"));
-    assert_eq!(timeline::resolution(at("2026-12-23T08:00:00Z"), now, 864), 100);
+    assert_eq!(
+        timeline::resolution(at("2026-12-23T08:00:00Z"), now, 864),
+        100
+    );
     assert_eq!(timeline::resolution(now, now, 0), 1);
 }
 
@@ -116,7 +125,10 @@ fn kinds_of_a_later_core_never_break_the_timeline() {
     value["lanes"][0]["marks"][0]["kind"] = "party".into();
     value["lanes"][0]["agent"] = "another".into();
     let t = timeline::read(value).unwrap();
-    assert_eq!(t.lanes[0].pieces[0].kind, switchyard_proto::timeline::PieceKind::Mixed);
+    assert_eq!(
+        t.lanes[0].pieces[0].kind,
+        switchyard_proto::timeline::PieceKind::Mixed
+    );
     assert_eq!(t.lanes[0].pieces[1].reason, None);
     assert_eq!(t.lanes[0].marks.len(), 7);
     assert!(timeline::read(json!({"lanes": 3})).is_err());

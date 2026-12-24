@@ -54,7 +54,11 @@ fn start() -> DateTime<Utc> {
 fn line(n: u64) -> Value {
     let at = start() + Duration::milliseconds(n as i64 * 10);
     let (level, word, what) = if n % ERRORS == 0 {
-        ("error", "ERROR", format!("request {n} failed: upstream timed out"))
+        (
+            "error",
+            "ERROR",
+            format!("request {n} failed: upstream timed out"),
+        )
     } else if n % 37 == 0 {
         ("warning", "WARN", format!("request {n} is slow"))
     } else {
@@ -62,7 +66,9 @@ fn line(n: u64) -> Value {
     };
     let clock = at.format("%Y-%m-%d %H:%M:%S");
     match n % ERRORS {
-        1 if n > 1 => json!({"n": n, "text": "    at handler (server.js:12)", "level": "other", "more": true}),
+        1 if n > 1 => {
+            json!({"n": n, "text": "    at handler (server.js:12)", "level": "other", "more": true})
+        }
         _ if n == 1 => json!({"n": n, "at": at, "level": "info",
             "text": format!("{clock} INFO <b>start</b> \\x1b \u{5e9}\u{5dc}\u{5d5}\u{5dd}")}),
         2 => json!({"n": n, "at": at, "level": level, "text": "request served",
@@ -80,7 +86,11 @@ fn file(tools: &FakeTools, id: &str) -> Value {
     let counts: Vec<[u64; 3]> = (0..48)
         .map(|i| {
             let all = lines / 48;
-            let errors = if (20..24).contains(&i) { all / 10 } else { all / 100 };
+            let errors = if (20..24).contains(&i) {
+                all / 10
+            } else {
+                all / 100
+            };
             [all, errors, all / 37]
         })
         .collect();
@@ -91,7 +101,11 @@ fn file(tools: &FakeTools, id: &str) -> Value {
 }
 
 fn filter(tools: &FakeTools, filter: &FakeFilter) -> Value {
-    let matches = tools.lines.checked_div(filter.every).unwrap_or(0).min(1_000_000);
+    let matches = tools
+        .lines
+        .checked_div(filter.every)
+        .unwrap_or(0)
+        .min(1_000_000);
     json!({"filter_id": filter.filter_id, "state": "ready", "matches": matches,
         "matched_bytes": matches * LINE_BYTES, "searched_bytes": tools.lines * LINE_BYTES})
 }
@@ -210,9 +224,11 @@ pub(super) fn answer(
             };
             let bytes = (lines * LINE_BYTES).min(25_000_000);
             let path = "/home/sam/api/.switchyard/attachments/lines.log";
-            Ok(json!({"file": {"name": "lines.log", "path": path, "bytes": bytes, "kind": "file"},
+            Ok(
+                json!({"file": {"name": "lines.log", "path": path, "bytes": bytes, "kind": "file"},
                 "cut": lines * LINE_BYTES > 25_000_000,
-                "type": [{"paste": path}]}))
+                "type": [{"paste": path}]}),
+            )
         }
         _ => no(error_code::METHOD_NOT_FOUND, "method not found"),
     })

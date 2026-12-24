@@ -144,7 +144,11 @@ impl Controller {
     }
 
     /// Starts a search, which ends the one before it.
-    pub fn filter_log(&self, filter: LogsFilter, done: impl FnOnce(RpcResult<()>) + Send + 'static) {
+    pub fn filter_log(
+        &self,
+        filter: LogsFilter,
+        done: impl FnOnce(RpcResult<()>) + Send + 'static,
+    ) {
         let id = filter.id.clone();
         let params = serde_json::to_value(filter).unwrap_or_default();
         let asked = self.inner.filters_asked.fetch_add(1, Ordering::SeqCst) + 1;

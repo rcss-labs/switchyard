@@ -112,6 +112,8 @@ pub enum UiCommand {
     OpenUsage,
     OpenMachine,
     OpenPlan,
+    OpenTimeline,
+    OpenLogs,
     /// The agent with this subagent chosen in its panel.
     OpenWorker(String, String),
     UsagePeriod(u32),

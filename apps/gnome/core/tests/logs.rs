@@ -41,11 +41,19 @@ fn times_are_the_clock_as_the_log_wrote_it() {
 #[test]
 fn a_line_is_plain_text_and_says_when_it_is_cut() {
     let lines = logs::read_lines(json_of(LINES)).unwrap().lines;
-    assert_eq!(logs::row_text(&lines[0]), "2026-12-23 00:00:12 ERROR <b>request failed</b> \\x1b \u{5e9}\u{5dc}\u{5d5}\u{5dd}");
+    assert_eq!(
+        logs::row_text(&lines[0]),
+        "2026-12-23 00:00:12 ERROR <b>request failed</b> \\x1b \u{5e9}\u{5dc}\u{5d5}\u{5dd}"
+    );
     assert_eq!(logs::row_text(&lines[1]), "    at handler (server.js:12)");
-    assert_eq!(logs::row_text(&lines[3]), "2026-12-23 00:00:14 WARN payload: aaaaaaaa \u{2026} (cut, 1.2 MB in all)");
+    assert_eq!(
+        logs::row_text(&lines[3]),
+        "2026-12-23 00:00:14 WARN payload: aaaaaaaa \u{2026} (cut, 1.2 MB in all)"
+    );
     assert_eq!(logs::whole_text(&lines[2]), "request served\n\nlevel: info\nmsg: request served\nstatus: 200\ntime: 2026-12-23T00:00:13Z");
-    let long = logs::read_lines(json!({"lines": [{"n": 1, "text": "x".repeat(70_000)}], "first": 1})).unwrap();
+    let long =
+        logs::read_lines(json!({"lines": [{"n": 1, "text": "x".repeat(70_000)}], "first": 1}))
+            .unwrap();
     assert!(logs::row_text(&long.lines[0]).chars().count() < 2100);
 }
 
@@ -56,7 +64,10 @@ fn sizes_and_progress_are_in_words() {
     let file = file(21_000_000);
     assert_eq!(logs::progress(&file), Some("read 3.1 of 9.4 GB".into()));
     assert_eq!(logs::give_words(Some(310_000)), "Give to an agent");
-    assert_eq!(logs::give_words(Some(310_000_000)), "Give the first 25 MB of 310 MB");
+    assert_eq!(
+        logs::give_words(Some(310_000_000)),
+        "Give the first 25 MB of 310 MB"
+    );
     assert_eq!(logs::give_words(None), "Give to an agent");
 }
 
@@ -87,7 +98,10 @@ fn a_late_answer_never_lands_on_another_filter_or_place() {
     let (.., old) = reader.want().unwrap();
     let filter: LogFilter = logs::read_filter(json_of(FILTER)).unwrap();
     reader.set_filter(Some(filter));
-    assert!(!reader.take(old, answer(1, 30)), "of the lines before the filter");
+    assert!(
+        !reader.take(old, answer(1, 30)),
+        "of the lines before the filter"
+    );
     assert_eq!(reader.held(), 0);
     assert_eq!(reader.total(), 1240);
     let (from, _, generation) = reader.want().unwrap();
@@ -149,13 +163,21 @@ fn the_histogram_gives_times_for_places() {
     let file = file(10);
     let buckets = file.buckets.unwrap();
     let (from, to) = logs::bucket_span(&buckets, 0.6, 0.9);
-    assert_eq!((logs::clock(from), logs::clock(to)), ("2026-12-23 01:00:00".into(), "2026-12-23 02:00:00".into()));
+    assert_eq!(
+        (logs::clock(from), logs::clock(to)),
+        ("2026-12-23 01:00:00".into(), "2026-12-23 02:00:00".into())
+    );
 }
 
 #[test]
 fn levels_and_states_of_a_later_core_never_break() {
-    let lines = logs::read_lines(json!({"lines": [{"n": 1, "text": "x", "level": "fatal"}], "first": 1})).unwrap();
-    assert_eq!(lines.lines[0].level, Some(switchyard_proto::logs::LogLevel::Other));
+    let lines =
+        logs::read_lines(json!({"lines": [{"n": 1, "text": "x", "level": "fatal"}], "first": 1}))
+            .unwrap();
+    assert_eq!(
+        lines.lines[0].level,
+        Some(switchyard_proto::logs::LogLevel::Other)
+    );
     let mut value = json_of(FILES)[0].clone();
     value["state"] = "napping".into();
     assert!(logs::read_file(value).is_ok());
@@ -180,15 +202,21 @@ fn an_open_log_is_known_by_its_events_and_read_again_after_a_reconnect() {
     let r = rig(data());
     start_and_load(&r);
     let (tx, rx) = std::sync::mpsc::channel();
-    r.controller.open_log("/var/log/app/api.log", None, move |answer| {
-        let _ = tx.send(answer);
-    });
-    let id = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap().unwrap();
+    r.controller
+        .open_log("/var/log/app/api.log", None, move |answer| {
+            let _ = tx.send(answer);
+        });
+    let id = rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .unwrap()
+        .unwrap();
     wait_for_state(&r.controller, "the log", |s| s.logs.contains_key(&id));
     let mut file = (*r.controller.snapshot().logs[&id]).clone();
     file.lines += 7;
     let lines = file.lines;
-    r.core.push_event(&Event::LogChanged { file: Box::new(file) });
+    r.core.push_event(&Event::LogChanged {
+        file: Box::new(file),
+    });
     wait_for_state(&r.controller, "the event", |s| s.logs[&id].lines == lines);
 
     let before = gets(&r);

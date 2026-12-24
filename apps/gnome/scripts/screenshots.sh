@@ -269,5 +269,12 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=7 shot plan "$scheme" plan --plan
     WAIT=7 shot plan-versions "$scheme" plan --plan-versions
     WAIT=7 WINDOW=360x900 shot plan-narrow "$scheme" plan --plan
+    # The timeline, the reader for big logs and the tunnels.
+    WAIT=7 shot timeline "$scheme" timeline --tools
+    WAIT=7 shot logs "$scheme" logs:/var/log/api.log --tools
+    WAIT=8 shot logs-search "$scheme" logs:/var/log/api.log:error --tools
+    WAIT=7 shot tunnels "$scheme" machine --tools
+    WAIT=8 WINDOW=360x900 shot logs-narrow "$scheme" logs:/var/log/api.log --tools
+    WAIT=7 WINDOW=360x900 shot timeline-narrow "$scheme" timeline --tools
 done
 echo "screenshots in $out"

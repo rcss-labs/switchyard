@@ -138,8 +138,8 @@ pub fn piece_words(piece: &Piece, zone: FixedOffset) -> String {
     if let (PieceKind::Waited, Some(reason)) = (piece.kind, piece.reason) {
         what = format!("{what}: {}", reason_words(reason));
     }
-    let days = piece.from.with_timezone(&zone).date_naive()
-        != piece.to.with_timezone(&zone).date_naive();
+    let days =
+        piece.from.with_timezone(&zone).date_naive() != piece.to.with_timezone(&zone).date_naive();
     let seconds = (piece.to - piece.from).num_seconds().max(0) as u64;
     let mut parts = vec![
         what,

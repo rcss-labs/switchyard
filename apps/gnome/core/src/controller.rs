@@ -140,8 +140,8 @@ fn close(attempt: Arc<Attempt>) {
 
 mod copies;
 mod plan;
-mod tools;
 mod tickets;
+mod tools;
 
 /// A running `connectors.connect`. An older Core has nothing to cancel.
 pub struct ConnectHandle(Option<Arc<Attempt>>);

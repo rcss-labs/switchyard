@@ -197,6 +197,13 @@ button.sy-plan-earlier {{ font-weight: normal; padding: 1px 8px; min-height: 0; 
 .sy-plan-count-running, .sy-plan-yours {{ color: {accent_text}; }}
 .sy-plan-count-failed {{ color: @error_color; }}
 
+.sy-reader {{ font-family: monospace; font-size: 0.92em; }}
+.sy-reader-row {{ padding: 0 8px; }}
+.sy-reader-row.sy-reader-error {{ background: alpha(@error_bg_color, 0.20); }}
+.sy-reader-row.sy-reader-warning {{ background: alpha(@warning_bg_color, 0.20); }}
+.sy-reader-row.sy-reader-chosen {{ background: alpha(@accent_bg_color, 0.35); }}
+.sy-reader:focus-visible {{ outline: 2px solid alpha(@accent_color, 0.6); outline-offset: -2px; }}
+
 .sy-group-header {{ font-weight: 700; font-size: 0.85em; opacity: 0.8; padding: 10px 12px 2px 12px; }}
 .sy-project-bar {{ min-width: 3px; border-radius: 2px; }}
 button.sy-flush {{ padding: 0 2px; min-height: 0; margin-left: -2px; }}
