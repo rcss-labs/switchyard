@@ -26,6 +26,7 @@ struct AgentView: View {
             }
             // Its text is read in full before the page below gets its share of a small window.
             BannerRow(session: session).layoutPriority(1)
+            CopyRemovedBar(session: session).id(session.id).layoutPriority(1)
             NoticesArea(session: session).layoutPriority(1)
             // The dropdown hangs from the bar as one piece: no line between them, and the same height as the line,
             // so that the terminal keeps its size.
@@ -118,7 +119,7 @@ private struct HeaderRow: View {
 }
 
 /// At most one row, and only when something needs attention.
-private struct BannerRow: View {
+struct BannerRow: View {
     @Environment(AppStore.self) private var store
     @AppStorage("settings.pane") private var settingsPane = "General"
     @Environment(AppModel.self) private var model
@@ -150,7 +151,8 @@ private struct BannerRow: View {
                     Text("Agent failed").fontWeight(.semibold)
                     let reason = Text(session.failureReason ?? "Look at the terminal for the cause, then retry.").foregroundStyle(.secondary)
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    ViewThatFits(in: .vertical) { reason; ScrollView { reason } }.frame(maxHeight: 160)
+                    // As tall as the reason, up to a limit: a frame with only a limit would take all of it.
+                    UpTo(height: 160) { ScrollView { reason }.scrollBounceBehavior(.basedOnSize) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
