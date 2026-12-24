@@ -52,8 +52,12 @@ const TOOLS: &[&str] = &[
     "rg",
     "make",
 ];
-/// Questions that run at the same time, on the whole computer.
+/// Questions about tools that run at the same time, on the whole computer.
 const AT_ONCE: usize = 4;
+/// Questions about accounts that run at the same time: one look asks eight.
+const ACCOUNT_AT_ONCE: usize = 8;
+/// A look at an account ends by then, the waits for a free place included.
+const LOOK_LIMIT: Duration = Duration::from_millis(10_500);
 
 /// The environment an agent starts with. Its values stay where it is asked.
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -203,17 +207,46 @@ fn some(text: &str, env: &Env) -> Option<String> {
 }
 
 /// What the program printed, when it ran to a good end.
-fn good(env: &Env, cwd: &Path, name: &str, args: &[&str]) -> Option<String> {
-    match run(env, cwd, name, args, LIMIT) {
+fn good(
+    until: Option<Instant>,
+    env: &Env,
+    cwd: &Path,
+    name: &str,
+    args: &[&str],
+) -> Option<String> {
+    match account_run(until, env, cwd, name, args, LIMIT) {
         Outcome::Said(said) if said.ok => Some(said.stdout),
         _ => None,
     }
 }
 
+/// One question of a look at an account.
+fn account_run(
+    until: Option<Instant>,
+    env: &Env,
+    cwd: &Path,
+    name: &str,
+    args: &[&str],
+    limit: Duration,
+) -> Outcome {
+    static PLACES: Pool = Pool::new(ACCOUNT_AT_ONCE);
+    run_in(&PLACES, until, env, cwd, name, args, limit)
+}
+
+/// What a thread found; a panic in it goes on here.
+fn joined<T>(thread: std::thread::ScopedJoinHandle<'_, T>) -> T {
+    thread
+        .join()
+        .unwrap_or_else(|p| std::panic::resume_unwind(p))
+}
+
+/// Every question runs beside the others, so that a look takes as long as the slowest one.
 fn account(env: &Env, cwd: &Path, local: bool, sts: bool, roles: &[String]) -> Account {
+    // The question at the start of an agent has no one waiting for it.
+    let until = local.then(|| Instant::now() + LOOK_LIMIT);
     let mut account = Account {
         read_at: Utc::now(),
-        aws: aws(env, cwd, sts, roles),
+        aws: None,
         kube: None,
         github: None,
         git: None,
@@ -221,20 +254,38 @@ fn account(env: &Env, cwd: &Path, local: bool, sts: bool, roles: &[String]) -> A
         computer: String::new(),
         notes: Vec::new(),
     };
-    if local {
-        account.kube = kube(env, cwd);
-        account.github = github(env, cwd);
-        let config = |key: &str| some(&good(env, cwd, "git", &["config", key])?, env);
-        let (name, email) = (config("user.name"), config("user.email"));
-        account.git = (name.is_some() || email.is_some()).then_some(GitIdentity { name, email });
-        account.docker_context =
-            good(env, cwd, "docker", &["context", "show"]).and_then(|said| some(&said, env));
-    }
+    std::thread::scope(|scope| {
+        let aws = scope.spawn(|| aws(until, env, cwd, sts, roles));
+        if local {
+            let kube = scope.spawn(|| kube(until, env, cwd));
+            let github = scope.spawn(|| github(until, env, cwd));
+            let config = move |key: &'static str| {
+                some(&good(until, env, cwd, "git", &["config", key])?, env)
+            };
+            let name = scope.spawn(move || config("user.name"));
+            let email = scope.spawn(move || config("user.email"));
+            let docker =
+                scope.spawn(|| some(&good(until, env, cwd, "docker", &["context", "show"])?, env));
+            account.kube = joined(kube);
+            account.github = joined(github);
+            let (name, email) = (joined(name), joined(email));
+            account.git =
+                (name.is_some() || email.is_some()).then_some(GitIdentity { name, email });
+            account.docker_context = joined(docker);
+        }
+        account.aws = joined(aws);
+    });
     account
 }
 
 /// Only when the environment names AWS at all.
-fn aws(env: &Env, cwd: &Path, sts: bool, roles: &[String]) -> Option<AwsAccount> {
+fn aws(
+    until: Option<Instant>,
+    env: &Env,
+    cwd: &Path,
+    sts: bool,
+    roles: &[String],
+) -> Option<AwsAccount> {
     let named_here = [
         "AWS_PROFILE",
         "AWS_DEFAULT_PROFILE",
@@ -260,7 +311,16 @@ fn aws(env: &Env, cwd: &Path, sts: bool, roles: &[String]) -> Option<AwsAccount>
         source: None,
         asked_at: None,
     };
-    let list = match run(&env, cwd, "aws", &["configure", "list"], LIMIT) {
+    let asked = |args: &[&str], limit| account_run(until, &env, cwd, "aws", args, limit);
+    let (list, identity) = std::thread::scope(|scope| {
+        let identity = sts.then(|| {
+            let args = ["sts", "get-caller-identity", "--output", "json"];
+            scope.spawn(move || (asked(&args, STS_LIMIT), Utc::now()))
+        });
+        let list = asked(&["configure", "list"], LIMIT);
+        (list, identity.map(joined))
+    });
+    let list = match list {
         Outcome::NoTool => {
             aws.state = AwsState::NoTool;
             return Some(aws);
@@ -284,11 +344,11 @@ fn aws(env: &Env, cwd: &Path, sts: bool, roles: &[String]) -> Option<AwsAccount>
     if aws.profile.is_none() {
         aws.profile = env.get("AWS_PROFILE").and_then(|p| some(p, &env));
     }
-    if !sts {
+    let Some((identity, asked_at)) = identity else {
         return Some(aws);
-    }
-    let args = ["sts", "get-caller-identity", "--output", "json"];
-    aws.state = match run(&env, cwd, "aws", &args, STS_LIMIT) {
+    };
+    aws.asked_at = Some(asked_at);
+    aws.state = match identity {
         Outcome::NoTool => AwsState::NoTool,
         Outcome::NoAnswer => AwsState::NoAnswer,
         Outcome::Said(said) if said.ok => {
@@ -333,9 +393,9 @@ fn principal(arn: &str) -> Option<String> {
     .map(str::to_string)
 }
 
-fn kube(env: &Env, cwd: &Path) -> Option<KubeAccount> {
+fn kube(until: Option<Instant>, env: &Env, cwd: &Path) -> Option<KubeAccount> {
     let args = ["config", "view", "--minify", "-o", "json"];
-    let said: Value = serde_json::from_str(&good(env, cwd, "kubectl", &args)?).ok()?;
+    let said: Value = serde_json::from_str(&good(until, env, cwd, "kubectl", &args)?).ok()?;
     let context = &said["contexts"][0]["context"];
     let named = |v: &Value| some(v.as_str()?, env);
     Some(KubeAccount {
@@ -346,9 +406,12 @@ fn kube(env: &Env, cwd: &Path) -> Option<KubeAccount> {
 }
 
 /// The login of the host of the folder's remote, else of github.com, else the first.
-fn github(env: &Env, cwd: &Path) -> Option<GithubAccount> {
-    let logins = github_logins(env, cwd);
-    let remote = good(env, cwd, "git", &["remote", "get-url", "origin"]).unwrap_or_default();
+fn github(until: Option<Instant>, env: &Env, cwd: &Path) -> Option<GithubAccount> {
+    let (logins, remote) = std::thread::scope(|scope| {
+        let remote = scope.spawn(|| good(until, env, cwd, "git", &["remote", "get-url", "origin"]));
+        (github_logins(until, env, cwd), joined(remote))
+    });
+    let remote = remote.unwrap_or_default();
     let of = |wanted: &dyn Fn(&str) -> bool| logins.iter().find(|(host, _)| wanted(host));
     let (host, login) = of(&|host| remote.contains(host))
         .or_else(|| of(&|host| host == "github.com"))
@@ -361,9 +424,9 @@ fn github(env: &Env, cwd: &Path) -> Option<GithubAccount> {
 }
 
 /// `(host, login)` of the active login of each host.
-fn github_logins(env: &Env, cwd: &Path) -> Vec<(String, String)> {
+fn github_logins(until: Option<Instant>, env: &Env, cwd: &Path) -> Vec<(String, String)> {
     let args = ["auth", "status", "--json", "hosts"];
-    let Outcome::Said(asked) = run(env, cwd, "gh", &args, LIMIT) else {
+    let Outcome::Said(asked) = account_run(until, env, cwd, "gh", &args, LIMIT) else {
         return Vec::new();
     };
     if let Ok(json) = serde_json::from_str::<Value>(&asked.stdout) {
@@ -376,7 +439,8 @@ fn github_logins(env: &Env, cwd: &Path) -> Vec<(String, String)> {
             .collect();
     }
     // An older `gh` says it in words only. The line with the token is never taken.
-    let Outcome::Said(said) = run(env, cwd, "gh", &["auth", "status"], LIMIT) else {
+    let words = ["auth", "status"];
+    let Outcome::Said(said) = account_run(until, env, cwd, "gh", &words, LIMIT) else {
         return Vec::new();
     };
     said.stdout
@@ -403,6 +467,37 @@ fn version_args(name: &str) -> &'static [&'static str] {
     }
 }
 
+/// The version in what a tool printed, as the tool's name and a number: never a text of the
+/// program, which may hold the value of a variable.
+fn version_in(text: &str, name: &str, env: &Env) -> Option<String> {
+    let lines = text.lines().filter(|l| !l.trim().is_empty()).take(5);
+    lines
+        .flat_map(|line| line.split([' ', '\t', '(', ')', ',', '"', '\'']))
+        .find_map(|word| {
+            let at = word.find(|c: char| c.is_ascii_digit())?;
+            let (before, after) = word.split_at(at);
+            // A number on its own, after "v", or joined to the tool's name: "go1.22.1".
+            let named = before.is_empty()
+                || before == "v"
+                || !before.contains([':', '@', '=', '.'])
+                    && before
+                        .to_ascii_lowercase()
+                        .contains(&name.to_ascii_lowercase());
+            let end = after
+                .find(|c: char| !c.is_ascii_digit() && c != '.')
+                .unwrap_or(after.len());
+            let number = after[..end].trim_end_matches('.');
+            let parts: Vec<&str> = number.split('.').collect();
+            // Two or three parts: four are an address.
+            let dotted =
+                (2..=3).contains(&parts.len()) && parts.iter().all(|p| (1..=6).contains(&p.len()));
+            let a_value = env
+                .iter()
+                .any(|(of, value)| value.trim() == number && !of.contains("VERSION"));
+            (named && dotted && !a_value).then(|| format!("{name} {number}"))
+        })
+}
+
 fn tool(env: &Env, cwd: &Path, name: &str) -> Option<FoundTool> {
     let path = found(env, name)?.to_string_lossy().into_owned();
     let (version, problem) = match run(env, cwd, name, version_args(name), LIMIT) {
@@ -411,7 +506,10 @@ fn tool(env: &Env, cwd: &Path, name: &str) -> Option<FoundTool> {
                 true => &said.stderr,
                 false => &said.stdout,
             };
-            (Some(shown(text, env, 100)).filter(|v| !v.is_empty()), None)
+            match version_in(text, name, env) {
+                Some(version) => (Some(version), None),
+                None => (None, Some("answered, no version".into())),
+            }
         }
         Outcome::NoAnswer => (None, Some("no answer in 5 seconds".into())),
         _ => (None, Some("it did not say its version".into())),
@@ -524,26 +622,54 @@ enum Outcome {
     Said(Said),
 }
 
-/// One of the `AT_ONCE` places; free again when dropped.
-struct Place;
+/// Places for questions that run at the same time.
+struct Pool {
+    most: usize,
+    taken: Mutex<usize>,
+    freed: Condvar,
+}
 
-static TAKEN: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+/// A place of a pool; free again when dropped.
+struct Place(&'static Pool);
 
-impl Place {
-    fn take() -> Place {
-        let mut taken = TAKEN.0.lock().unwrap_or_else(|e| e.into_inner());
-        while *taken >= AT_ONCE {
-            taken = TAKEN.1.wait(taken).unwrap_or_else(|e| e.into_inner());
+impl Pool {
+    const fn new(most: usize) -> Pool {
+        Pool {
+            most,
+            taken: Mutex::new(0),
+            freed: Condvar::new(),
+        }
+    }
+
+    fn taken(&self) -> std::sync::MutexGuard<'_, usize> {
+        self.taken.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Nothing when none is free by `until`.
+    fn take(&'static self, until: Option<Instant>) -> Option<Place> {
+        let mut taken = self.taken();
+        while *taken >= self.most {
+            taken = match until {
+                None => self.freed.wait(taken).unwrap_or_else(|e| e.into_inner()),
+                Some(until) => {
+                    let left = until.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return None;
+                    }
+                    let waited = self.freed.wait_timeout(taken, left);
+                    waited.unwrap_or_else(|e| e.into_inner()).0
+                }
+            };
         }
         *taken += 1;
-        Place
+        Some(Place(self))
     }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
-        *TAKEN.0.lock().unwrap_or_else(|e| e.into_inner()) -= 1;
-        TAKEN.1.notify_one();
+        *self.0.taken() -= 1;
+        self.0.freed.notify_one();
     }
 }
 
@@ -556,10 +682,29 @@ fn found(env: &Env, name: &str) -> Option<std::path::PathBuf> {
 /// Runs `program` in `cwd` with exactly this environment, without a terminal, so that nothing can
 /// wait for the owner; what would open a browser is told that there is none.
 fn run(env: &Env, cwd: &Path, name: &str, args: &[&str], limit: Duration) -> Outcome {
+    static PLACES: Pool = Pool::new(AT_ONCE);
+    run_in(&PLACES, None, env, cwd, name, args, limit)
+}
+
+/// [`run`] in one of the places of `pool`, and ended by `until`.
+fn run_in(
+    pool: &'static Pool,
+    until: Option<Instant>,
+    env: &Env,
+    cwd: &Path,
+    name: &str,
+    args: &[&str],
+    limit: Duration,
+) -> Outcome {
     let Some(program) = found(env, name) else {
         return Outcome::NoTool;
     };
-    let _place = Place::take();
+    let Some(_place) = pool.take(until) else {
+        return Outcome::NoAnswer;
+    };
+    let limit = until.map_or(limit, |until| {
+        limit.min(until.saturating_duration_since(Instant::now()))
+    });
     let mut command = Command::new(program);
     command
         .args(args)
