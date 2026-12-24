@@ -262,7 +262,8 @@ impl Plan {
     /// Why "Start" cannot be pressed.
     pub fn missing(&self) -> Option<String> {
         if self.count() == 0 {
-            return Some("No ticket to start.".to_string());
+            let starting = self.lines.iter().any(|l| l.state == LineState::Starting);
+            return (!starting).then(|| "No ticket to start.".to_string());
         }
         let worktree = self
             .template
@@ -418,6 +419,25 @@ impl Plan {
             }
         }
         taken
+    }
+
+    /// Core answers a start at once and sets the agent up afterwards: a line goes on following
+    /// its agent. True: a line says something else now.
+    pub fn follow(&mut self, sessions: &[Session]) -> bool {
+        let mut changed = false;
+        for line in &mut self.lines {
+            let (id, failed) = match (&line.state, &line.retry) {
+                (LineState::Started(id), _) => (id, false),
+                (LineState::Failed(_), Some(id)) => (id, true),
+                _ => continue,
+            };
+            let session = sessions.iter().find(|s| &s.id == id);
+            if let Some(s) = session.filter(|s| (s.state == SessionState::Failed) != failed) {
+                line.became(s);
+                changed = true;
+            }
+        }
+        changed
     }
 
     fn will_start(&self, at: usize) -> bool {
@@ -603,6 +623,31 @@ mod tests {
             [("item-do-4710".to_string(), "new".to_string())]
         );
         assert_eq!(plan.lines[0].state, LineState::Started("new".into()));
+    }
+
+    #[test]
+    fn nothing_is_missing_while_the_lines_are_starting() {
+        let mut plan = plan();
+        plan.launch(&[]);
+        assert_eq!(plan.missing(), None);
+    }
+
+    #[test]
+    fn a_line_follows_its_agent_after_the_start_was_answered() {
+        let mut plan = plan();
+        plan.launch(&[]);
+        let made = session("a", "item-do-4710", SessionState::Preparing);
+        plan.answered("item-do-4710", Ok(&made));
+        assert!(!plan.follow(std::slice::from_ref(&made)));
+        let failed = session("a", "item-do-4710", SessionState::Failed);
+        assert!(plan.follow(std::slice::from_ref(&failed)));
+        assert_eq!(plan.lines[0].state, LineState::Failed("no tmux".into()));
+        assert_eq!(plan.lines[0].retry.as_deref(), Some("a"));
+        assert!(
+            plan.follow(std::slice::from_ref(&made)),
+            "retried elsewhere"
+        );
+        assert_eq!(plan.lines[0].state, LineState::Started("a".into()));
     }
 
     #[test]

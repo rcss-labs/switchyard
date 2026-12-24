@@ -289,6 +289,8 @@ pub fn new_agent(
     let width = if templates.is_some() { 640 } else { 520 };
     let dialog = form_dialog("New agent", "Start agent", &content, width, 700);
     dialog.primary.set_widget_name("sy-start");
+    // One agent for one press: nothing makes the button pressable while it is on its way.
+    let starting = Rc::new(std::cell::Cell::new(false));
     if let Some(part) = &templates {
         part.connect_picked({
             let (name, workspace, repo, folder, agent, host, hosts) = (
@@ -319,7 +321,11 @@ pub fn new_agent(
                 };
                 *base_branch.borrow_mut() = t.base_branch.clone().unwrap_or_default();
                 name.set_text(&t.name);
-                suggest.owner_chose_workspace();
+                // Only a template that says where to work is a choice of the owner's.
+                let named = t.repo_path.as_deref().is_some_and(|p| !p.is_empty());
+                if named || t.workspace != WorkspaceKind::Worktree {
+                    suggest.owner_chose_workspace();
+                }
                 workspace.set_selected(match t.workspace {
                     WorkspaceKind::Worktree => 0,
                     WorkspaceKind::Folder => 1,
@@ -346,6 +352,7 @@ pub fn new_agent(
             }
         });
         part.connect_changed({
+            let starting = starting.clone();
             let (weak, primary, branch, auto) = (
                 Rc::downgrade(part),
                 dialog.primary.clone(),
@@ -357,7 +364,7 @@ pub fn new_agent(
                     return;
                 };
                 follow_branch(&branch, &auto, part.fill().and_then(|f| f.branch()));
-                primary.set_sensitive(part.is_complete());
+                primary.set_sensitive(part.is_complete() && !starting.get());
             }
         });
     }
@@ -439,7 +446,11 @@ pub fn new_agent(
     primary.connect_clicked({
         let hosts = hosts.clone();
         let (templates, base_branch) = (templates.clone(), base_branch.clone());
+        let starting = starting.clone();
         move |button| {
+            if starting.get() {
+                return;
+            }
             let fill = templates.as_ref().and_then(|p| p.fill());
             let form = NewAgentForm {
                 name: name.text().to_string(),
@@ -470,14 +481,17 @@ pub fn new_agent(
                 }
             };
             error.set_visible(false);
+            starting.set(true);
             button.set_sensitive(false);
             let (dlg, error, button, ctx2) =
                 (dlg.clone(), error.clone(), button.clone(), ctx.clone());
+            let (starting, templates) = (starting.clone(), templates.clone());
             ctx.call::<Session>(
                 method::SESSIONS_CREATE,
                 serde_json::to_value(&request).unwrap_or(Value::Null),
                 move |result| {
-                    button.set_sensitive(true);
+                    starting.set(false);
+                    button.set_sensitive(templates.as_ref().is_none_or(|p| p.is_complete()));
                     match result {
                         Ok(session) => {
                             dlg.close();
@@ -518,6 +532,7 @@ pub fn send_to_agent(
     let target = group("", &format!("{}: {}", item_name(&item), item.title));
     let name = entry_row("Agent name", &form0.name);
     let repo = entry_row("Repository path", &form0.repo_path);
+    repo.set_widget_name("sy-send-repo");
     add_folder_button(&repo, parent);
     let picker = repo_picker(&state, &repo);
     let suggest = SuggestUi::new(ctx, SuggestionField::for_item(&item.id), &repo);
@@ -607,6 +622,8 @@ pub fn send_to_agent(
     dialog.primary.set_widget_name("sy-start");
     let base_branch = Rc::new(RefCell::new(None::<String>));
     let auto_branch = Rc::new(RefCell::new(String::new()));
+    // One agent for one press: nothing makes the button pressable while it is on its way.
+    let starting = Rc::new(std::cell::Cell::new(false));
     if let Some(part) = &templates {
         part.connect_picked({
             let (repo, picker, branch, folder, agent, host, hosts) = (
@@ -640,7 +657,11 @@ pub fn send_to_agent(
                 let Some(t) = template else {
                     return;
                 };
-                suggest.owner_chose_workspace();
+                // Only a template that says where to work is a choice of the owner's.
+                let named = t.repo_path.as_deref().is_some_and(|p| !p.is_empty());
+                if named || t.workspace != WorkspaceKind::Worktree {
+                    suggest.owner_chose_workspace();
+                }
                 if let Some(path) = t.repo_path.as_deref().filter(|p| !p.is_empty()) {
                     if kind == WorkspaceKind::Worktree {
                         repo.set_text(path);
@@ -661,6 +682,7 @@ pub fn send_to_agent(
             }
         });
         part.connect_changed({
+            let starting = starting.clone();
             let (weak, primary, branch, auto) = (
                 Rc::downgrade(part),
                 dialog.primary.clone(),
@@ -672,11 +694,14 @@ pub fn send_to_agent(
                     return;
                 };
                 follow_branch(&branch, &auto, part.fill().and_then(|f| f.branch()));
-                primary.set_sensitive(part.is_complete());
+                primary.set_sensitive(part.is_complete() && !starting.get());
             }
         });
     }
     dialog.primary.connect_clicked(move |button| {
+        if starting.get() {
+            return;
+        }
         let fill = templates.as_ref().and_then(|p| p.fill());
         let template = fill.as_ref().map(|f| &f.template);
         let worktree = template.is_none_or(|t| t.workspace == WorkspaceKind::Worktree);
@@ -724,13 +749,16 @@ pub fn send_to_agent(
             }
         };
         error.set_visible(false);
+        starting.set(true);
         button.set_sensitive(false);
         let (dlg, error, button, ctx2) = (dlg.clone(), error.clone(), button.clone(), ctx.clone());
+        let (starting, templates) = (starting.clone(), templates.clone());
         ctx.call::<Session>(
             method::SESSIONS_CREATE,
             serde_json::to_value(&request).unwrap_or(Value::Null),
             move |result| {
-                button.set_sensitive(true);
+                starting.set(false);
+                button.set_sensitive(templates.as_ref().is_none_or(|p| p.is_complete()));
                 match result {
                     Ok(session) => {
                         dlg.close();

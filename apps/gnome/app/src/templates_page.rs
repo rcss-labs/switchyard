@@ -242,6 +242,15 @@ impl TemplatesPage {
         let offered = crate::tickets::offered(state);
         self.split.set_visible(offered);
         self.older.set_visible(!offered);
+        let why = match &state.templates {
+            app_core::state::Remote::Failed(reason) => {
+                format!("The templates could not be read: {reason}")
+            }
+            _ => "This needs a newer Switchyard Core.".to_string(),
+        };
+        // The description is markup, and the reason comes from outside.
+        self.older
+            .set_description(Some(&glib::markup_escape_text(&why)));
         self.draw_with(state);
     }
 
@@ -266,9 +275,29 @@ impl TemplatesPage {
         };
         if *self.rows.borrow() != rows {
             self.selecting.set(true);
-            clear_list(&self.list);
-            for row in &rows {
-                self.list.append(&self.row(row));
+            let before = self.rows.borrow().clone();
+            let same = before
+                .iter()
+                .map(|r| &r.key)
+                .eq(rows.iter().map(|r| &r.key));
+            if same {
+                // The rows stay, and with them the keyboard: only their words change.
+                for (at, row) in rows.iter().enumerate() {
+                    let shown = self.list.row_at_index(at as i32);
+                    if let Some(shown) = shown.filter(|_| before[at] != *row) {
+                        shown.set_child(Some(&self.content(row)));
+                    }
+                }
+            } else {
+                let focused = self.list.focus_child().map(|c| c.widget_name());
+                clear_list(&self.list);
+                for row in &rows {
+                    let made = self.row(row);
+                    self.list.append(&made);
+                    if focused.as_ref() == Some(&made.widget_name()) {
+                        made.grab_focus();
+                    }
+                }
             }
             *self.rows.borrow_mut() = rows.clone();
             self.selecting.set(false);
@@ -291,7 +320,7 @@ impl TemplatesPage {
         self.save.set_sensitive(unsaved && !saving && named);
         self.revert.set_sensitive(unsaved);
         self.duplicate.set_sensitive(shown.is_some());
-        self.delete.set_sensitive(shown.is_some());
+        self.delete.set_sensitive(shown.is_some() && !saving);
         self.export
             .set_sensitive(!self.ctx.templates.borrow().list().is_empty());
         self.undo_bar.set_visible(gone.is_some());
@@ -301,7 +330,7 @@ impl TemplatesPage {
         }
     }
 
-    fn row(self: &Rc<Self>, row: &Row) -> gtk::ListBoxRow {
+    fn content(&self, row: &Row) -> gtk::Box {
         let line = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         line.append(&swatch(&format!("sy-project-{}", row.template.color)));
         let words = gtk::Box::new(gtk::Orientation::Vertical, 0);
@@ -330,8 +359,12 @@ impl TemplatesPage {
             dot.set_tooltip_text(Some("Not saved"));
             line.append(&dot);
         }
+        line
+    }
+
+    fn row(self: &Rc<Self>, row: &Row) -> gtk::ListBoxRow {
         let out = gtk::ListBoxRow::new();
-        out.set_child(Some(&line));
+        out.set_child(Some(&self.content(row)));
         out.set_widget_name(&row.key);
         // Only saved templates have a place to be moved to.
         if self
