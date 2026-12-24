@@ -133,6 +133,8 @@ pub struct AppState {
     pub connection: Connection,
     /// What Core said it can do in `system.ping`; empty for an older Core.
     pub capabilities: Vec<String>,
+    /// What the plan screen shows; read only while it is on screen.
+    pub plan: Option<std::sync::Arc<switchyard_proto::Plan>>,
     pub disk: crate::copies::Disk,
     pub agents: BTreeMap<String, Session>,
     pub inbox: Vec<SourceItem>,
@@ -248,6 +250,7 @@ impl Default for AppState {
             connection: Connection::Connecting,
             disk: Default::default(),
             capabilities: vec![],
+            plan: None,
             agents: BTreeMap::new(),
             inbox: vec![],
             readings: BTreeMap::new(),
@@ -598,6 +601,8 @@ impl AppState {
             Event::CopiesChanged(_) => None,
             // The controller lists them again.
             Event::ProjectsChanged {} | Event::CollisionsChanged {} => None,
+            // The controller reads the plan again while it is on screen.
+            Event::PlanChanged {} => None,
             // The controller hands this to the window, which owns the terminals.
             Event::TerminalType { .. } => None,
             Event::LimitsChanged(limits) => {

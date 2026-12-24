@@ -182,6 +182,13 @@ fn main() {
     if flags.iter().any(|f| f == "--later") {
         app_core::testing::sample_later(&mut data);
     }
+    // The plan screen, from the fixtures of the contract.
+    if flags.iter().any(|f| f == "--plan") {
+        app_core::testing::sample_plan(&mut data, false);
+    }
+    if flags.iter().any(|f| f == "--plan-versions") {
+        app_core::testing::sample_plan(&mut data, true);
+    }
     // Invented conversations to search.
     if flags.iter().any(|f| f == "--search") {
         data.search = Some(app_core::testing::FakeSearch::sample());

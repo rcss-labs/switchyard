@@ -29,6 +29,7 @@ pub enum Selection {
     Extensions,
     Usage,
     Machine,
+    Plan,
     Search,
     Settings(SettingsPage),
 }
@@ -63,6 +64,7 @@ fn row_name(selection: &Selection) -> String {
         Selection::Extensions => "extensions".into(),
         Selection::Usage => "usage".into(),
         Selection::Machine => "machine".into(),
+        Selection::Plan => "plan".into(),
         Selection::Search => "search".into(),
         Selection::Settings(SettingsPage::Hosts) => "hosts".into(),
         Selection::Settings(_) => "settings".into(),
@@ -275,6 +277,7 @@ impl Sidebar {
             "extensions" => UiCommand::OpenExtensions,
             "usage" => UiCommand::OpenUsage,
             "machine" => UiCommand::OpenMachine,
+            "plan" => UiCommand::OpenPlan,
             "search" => UiCommand::OpenSearch,
             "hosts" => UiCommand::OpenSettings(SettingsPage::Hosts),
             "settings" => UiCommand::OpenSettings(SettingsPage::General),
@@ -370,9 +373,12 @@ impl Sidebar {
             .collect();
         let finished = finished_agent_ids(state, &search);
         self.draw_shared_files(state);
+        // "Plan" and how many things wait for the owner there.
+        let plan = app_core::plan::supported(&state.capabilities)
+            .then(|| app_core::plan::waits_mark(state));
         let sig = signature(&(
             (questions, listed, &shown, finished),
-            state.inbox_unseen(),
+            (state.inbox_unseen(), plan),
             &search,
             state.loaded_once,
             state.remove_supported,
@@ -392,6 +398,14 @@ impl Sidebar {
         }
         self.last_signature.set(sig);
         clear_list(&self.list);
+        if let Some(waiting) = plan {
+            self.list.append(&nav_row(
+                "plan",
+                "view-list-bullet-symbolic",
+                "Plan",
+                waiting,
+            ));
+        }
         if listed {
             self.list.append(&nav_row(
                 "questions",

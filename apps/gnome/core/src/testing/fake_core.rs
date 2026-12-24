@@ -226,6 +226,8 @@ pub struct FakeData {
     pub method_delays: HashMap<String, Duration>,
     /// Circles, collisions and limits; None is an older Core.
     pub watch: Option<super::FakeWatch>,
+    /// The plan screen. `None`: a Core without it.
+    pub plan: Option<switchyard_proto::Plan>,
     /// Changing items and templates.
     pub tickets: super::FakeTickets,
     pub later: super::FakeLater,
@@ -309,6 +311,7 @@ impl Default for FakeData {
             copies: None,
             search: None,
             watch: None,
+            plan: None,
             method_delays: HashMap::new(),
             list_delay: Duration::ZERO,
             requests: vec![],
@@ -1032,7 +1035,8 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
         data.served_once.push(method_name.to_string());
     }
     let mut events = Vec::new();
-    let outcome = dispatch(data, method_name, params, &mut events);
+    let outcome = super::fake_plan::answer(data, method_name, params)
+        .unwrap_or_else(|| dispatch(data, method_name, params, &mut events));
     (outcome, events)
 }
 
@@ -1087,6 +1091,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 can.push(CAPABILITY_COPIES);
             }
             can.extend(data.later.capabilities());
+            if data.plan.is_some() {
+                can.push(switchyard_proto::CAPABILITY_PLAN);
+            }
             if !can.is_empty() {
                 ping["capabilities"] = json!(can);
             }

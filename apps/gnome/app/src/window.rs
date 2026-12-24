@@ -12,6 +12,7 @@ use crate::jump::Jump;
 use crate::leaving::Leaving;
 use crate::machine::MachineView;
 use crate::notify::{Desktop, Notifications};
+use crate::plan::PlanView;
 use crate::questions_page::QuestionsPage;
 use crate::search_page::SearchPage;
 use crate::settings::SettingsView;
@@ -57,6 +58,7 @@ pub struct MainWindow {
     actions_slot: gtk::Box,
     inbox: Rc<InboxView>,
     questions: Rc<QuestionsPage>,
+    plan: Rc<PlanView>,
     answering: Rc<Answering>,
     jump: Rc<Jump>,
     extensions: Rc<ExtensionsView>,
@@ -160,6 +162,7 @@ impl MainWindow {
         let agent = AgentView::new(ctx.clone(), answering.clone());
         let questions = QuestionsPage::new(ctx.clone(), answering.clone());
         questions.attach_keys(&window);
+        let plan = PlanView::new(ctx.clone(), answering.clone());
         let settings = SettingsView::new(ctx.clone());
         let disconnected = DisconnectedView::new(controller.socket_path());
 
@@ -180,6 +183,7 @@ impl MainWindow {
         stack.add_named(&inbox.root, Some("inbox"));
         stack.add_named(&agent.root, Some("agent"));
         stack.add_named(&questions.root, Some("questions"));
+        stack.add_named(&plan.root, Some("plan"));
         stack.add_named(&settings.root, Some("settings"));
         stack.add_named(&extensions.root, Some("extensions"));
         stack.add_named(&usage.root, Some("usage"));
@@ -294,6 +298,7 @@ impl MainWindow {
             actions_slot,
             inbox,
             questions,
+            plan,
             answering,
             jump,
             extensions,
@@ -322,6 +327,14 @@ impl MainWindow {
         });
 
         *jumping.borrow_mut() = Rc::downgrade(&win);
+
+        // A window that is closed away shows no plan; one that comes back does.
+        let weak = Rc::downgrade(&win);
+        win.window.connect_visible_notify(move |_| {
+            if let Some(win) = weak.upgrade() {
+                win.ctx.command(UiCommand::Refresh);
+            }
+        });
 
         // Remember the window and sidebar size. Closing the window hides it (see `close_action`): the agents
         // run in the app's terminals, which keep running.
@@ -409,6 +422,11 @@ impl MainWindow {
         win
     }
 
+    /// Before what a clicked notification opens.
+    pub fn notice_clicked(&self) {
+        self.plan.leaving_by_notice(self.window.is_active());
+    }
+
     pub fn present(&self) {
         self.window.present();
     }
@@ -450,6 +468,11 @@ impl MainWindow {
             UiCommand::OpenGlobalFiles => {
                 self.select(Selection::Extensions, None);
                 self.extensions.show_files();
+            }
+            UiCommand::OpenPlan => self.select(Selection::Plan, None),
+            UiCommand::OpenWorker(id, worker) => {
+                self.select(Selection::Agent(id), Some(Panel::Workers));
+                self.agent.show_worker(&worker);
             }
             UiCommand::OpenUsage => self.select(Selection::Usage, None),
             UiCommand::OpenMachine => self.select(Selection::Machine, None),
@@ -519,6 +542,7 @@ impl MainWindow {
             Selection::Extensions => SavedSelection::Extensions,
             Selection::Usage => SavedSelection::Usage,
             Selection::Machine => SavedSelection::Machine,
+            Selection::Plan => SavedSelection::Plan,
             Selection::Search => SavedSelection::Search,
             Selection::Settings(page) => SavedSelection::Settings {
                 page: page.name().to_string(),
@@ -569,6 +593,7 @@ impl MainWindow {
                 self.search.back();
                 self.command(UiCommand::OpenSearch);
             }
+            JumpAction::Plan => self.command(UiCommand::OpenPlan),
             JumpAction::CheckUpdates => crate::updates::check_now(&self.ctx, || {}),
             JumpAction::Finish(id) => {
                 let state = self.ctx.controller.snapshot();
@@ -625,6 +650,7 @@ impl MainWindow {
         match viewstate::resolve_selection(saved.as_ref(), state) {
             SavedSelection::Inbox => Selection::Inbox,
             SavedSelection::Questions => Selection::Questions,
+            SavedSelection::Plan => Selection::Plan,
             SavedSelection::Agent { id } => Selection::Agent(id),
             SavedSelection::Extensions => Selection::Extensions,
             SavedSelection::Usage => Selection::Usage,
@@ -778,6 +804,7 @@ impl MainWindow {
                 self.select(Selection::Extensions, None);
                 crate::extensions::install_dialog(&self.ctx, &self.extensions.root);
             }
+            Some("plan") => self.select(Selection::Plan, None),
             Some("settings") => {
                 let page = parts
                     .next()
@@ -1057,6 +1084,9 @@ impl MainWindow {
         }
 
         let mut selection = self.selected();
+        // The plan is read only while it is what the owner sees.
+        self.plan
+            .set_shown(selection == Selection::Plan && self.window.is_visible());
         // Core resumes the agent the owner is looking at first.
         self.ctx.controller.set_on_screen(match &selection {
             Selection::Agent(id) => Some(id.clone()),
@@ -1077,6 +1107,10 @@ impl MainWindow {
                     "Inbox",
                     &format!("{} unseen", state.inbox_unseen()),
                 );
+            }
+            Selection::Plan => {
+                self.plan.refresh(&state);
+                self.show_page("plan", "Plan", "");
             }
             Selection::Questions => {
                 self.questions.refresh(&state);
@@ -1229,6 +1263,8 @@ impl MainWindow {
     pub fn quit_app(self: &Rc<Self>) {
         self.when_quit_allowed(None, QuitReason::Quit, |win| {
             win.notifications.withdraw_questions();
+            // The screen is left with the app.
+            win.plan.set_shown(false);
             win.app.quit()
         });
     }

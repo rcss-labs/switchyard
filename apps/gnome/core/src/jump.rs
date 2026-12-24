@@ -48,6 +48,8 @@ pub enum JumpAction {
     RefreshInbox,
     CheckUpdates,
     SearchOldWork,
+    /// The plan screen.
+    Plan,
     Finish(String),
     /// The name of a settings page.
     Settings(String),
@@ -149,6 +151,9 @@ pub fn results(
     }
     if crate::search::supported(&state.capabilities) {
         act("search", "Search old work", JumpAction::SearchOldWork);
+    }
+    if crate::plan::supported(&state.capabilities) {
+        act("plan", "Plan", JumpAction::Plan);
     }
     act("updates", "Check for updates", JumpAction::CheckUpdates);
 
