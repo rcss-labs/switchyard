@@ -88,9 +88,15 @@ import FakeCoreKit
         server.broadcast(.tunnelsChanged)
         try await Task.sleep(for: .milliseconds(200))
         #expect(store.tunnels.view?.open.isEmpty == true)
-        store.tunnels.shown = true
+        // The card changes its place: the arriving one is there before the leaving one goes.
+        let leaving = UUID(), arriving = UUID()
+        store.tunnels.watch(leaving, true)
+        store.tunnels.watch(arriving, true)
+        store.tunnels.watch(leaving, false)
         server.broadcast(.tunnelsChanged)
         #expect(await waitUntil { store.tunnels.view?.open.count == 4 })
+        store.tunnels.watch(arriving, false)
+        #expect(!store.tunnels.shown)
     }
 
     @Test func tellingAnAgentPutsTheWordsInWithoutReturn() async throws {
@@ -111,5 +117,36 @@ import FakeCoreKit
         let json = #"{"id":"r","host":"box","kind":"process","name":"\#(long)","by":"tree","chain":[],"ports":[{"address":"0.0.0.0","port":5173,"open_to_network":false}]}"#
         let row = try CoreJSON.decoder.decode(RunningRow.self, from: Data(json.utf8))
         #expect(row.tunnel(to: row.ports[0])?.name == String(repeating: "n", count: 100))
+    }
+
+    @Test func aTunnelGoesThroughAnotherComputerOnly() async throws {
+        // The fake Core lists this computer as a host already, like Core.
+        let (server, store, _) = try await reachStore()
+        defer { server.stop(); store.stop() }
+        // Core lists this computer among the hosts.
+        #expect(await store.addHost(name: localHostName, sshTarget: ""))
+        #expect(await store.addHost(name: "build-box", sshTarget: "me@box"))
+        #expect(await waitUntil { store.hosts.contains { $0.name == localHostName } && store.hosts.contains { $0.name == "build-box" } })
+        #expect(!store.tunnels.hosts.contains { $0.name == localHostName })
+        #expect(store.tunnels.hosts.contains { $0.name == "build-box" })
+    }
+
+    @Test func openAgainThatFailsKeepsTheLostRow() async throws {
+        let (server, store, _, _) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.reach.changeTunnels { $0 = self.fixture }
+        await store.tunnels.load()
+        server.override = { method, _ in method == "tunnels.open" ? .failure(RPCFailure(-32012, "gpu-box is not connected")) : nil }
+        await store.tunnels.again(fixture.open[3])
+        #expect(store.toast?.message == "gpu-box is not connected")
+        #expect(!server.receivedMethods.contains("tunnels.close"))
+        #expect(store.tunnels.view?.open.contains { $0.id == "t4" } == true)
+    }
+
+    @Test func openHereOnAPortWithoutPagesSaysWhereItIs() async throws {
+        let (server, store, _, pages) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.reach.changeTunnels { $0 = self.fixture }
+        await store.tunnels.openHere(TunnelRequest(host: "build-box", targetHost: "db.internal", targetPort: 5432))
+        #expect(pages.opened.isEmpty)
+        #expect(store.toast?.message == "127.0.0.1:15432 is open.")
     }
 }

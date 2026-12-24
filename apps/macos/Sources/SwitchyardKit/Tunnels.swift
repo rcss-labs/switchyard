@@ -128,8 +128,9 @@ public final class TunnelsModel {
     public private(set) var error: String?
     /// The form for a new one is open.
     public var adding = false
-    /// The card is on screen: else a change is not read.
-    @ObservationIgnored public var shown = false
+    /// A card is on screen: else a change is not read.
+    @ObservationIgnored public private(set) var shown = false
+    @ObservationIgnored private var cards: Set<UUID> = []
     @ObservationIgnored public var openPage: @MainActor (URL) -> Void = { _ in }
     /// How long "Open here" waits for its tunnel: a browser that appears much later is a surprise.
     @ObservationIgnored public var patience = Duration.seconds(30)
@@ -138,6 +139,15 @@ public final class TunnelsModel {
     private(set) var wanted: Set<String> = []
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var taken = 0
+
+    /// The computers a tunnel can go through: not this one.
+    public var hosts: [AgentHost] { (store?.hosts ?? []).filter { $0.name != localHostName } }
+
+    /// The card changes its place on the screen: the one that leaves says nothing for the one that arrived.
+    public func watch(_ card: UUID, _ on: Bool) {
+        if on { cards.insert(card) } else { cards.remove(card) }
+        shown = !cards.isEmpty
+    }
 
     public func load() async {
         guard supported, let store else { return }
@@ -164,9 +174,15 @@ public final class TunnelsModel {
             let tunnel = new.open.first { $0.id == id }
             if let tunnel, tunnel.state == .connecting || tunnel.state == .reconnecting { continue }
             wanted.remove(id)
-            if let url = tunnel?.webPage { openPage(url) }
+            if let tunnel, tunnel.state == .open { show(tunnel) }
             else if tunnel?.state == .lost { store?.showToast("\(tunnel!.title): the tunnel did not open. \(CopyText.visible(tunnel!.reason ?? ""))", isError: true) }
         }
+    }
+
+    /// Its page, or where it is when the port has none.
+    private func show(_ tunnel: Tunnel) {
+        if let url = tunnel.webPage { openPage(url) }
+        else if let address = tunnel.address { store?.showToast("\(address) is open.", isError: false) }
     }
 
     private func call(_ operation: (CoreClient) async throws -> Tunnels) async throws -> Tunnels? {
@@ -190,7 +206,7 @@ public final class TunnelsModel {
         func match(_ t: Tunnel) -> Bool { t.host == request.host && t.targetPort == request.targetPort && t.targetHost == request.targetHost ?? "127.0.0.1" }
         await load()
         var id = view?.open.first { match($0) && $0.state != .lost }?.id
-        if let id, let url = view?.open.first(where: { $0.id == id })?.webPage { return openPage(url) }
+        if let tunnel = view?.open.first(where: { $0.id == id && $0.state == .open }) { return show(tunnel) }
         if id == nil {
             do {
                 let answer = try await call { try await $0.openTunnel(request) }
@@ -219,9 +235,8 @@ public final class TunnelsModel {
 
     public func forget(_ id: String) async { await quietly { try await $0.forgetTunnel(id) } }
 
-    /// "Open again": the lost one is closed first.
+    /// "Open again": Core replaces a lost row itself, and it stays when this fails.
     public func again(_ tunnel: Tunnel) async {
-        if tunnel.state == .lost { await close(tunnel.id) }
         let request = TunnelRequest(host: tunnel.host, targetHost: tunnel.targetHost, targetPort: tunnel.targetPort, localPort: tunnel.localPort, name: tunnel.name)
         if let why = await open(request) { store?.showToast(why, isError: true) }
     }

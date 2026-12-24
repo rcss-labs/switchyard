@@ -265,7 +265,7 @@ private struct OpenLogSheet: View {
             Form {
                 Picker("On", selection: $host) {
                     Text("This computer").tag(localHostName)
-                    ForEach(store.hosts) { Text($0.name).tag($0.name) }
+                    ForEach(store.tunnels.hosts) { Text($0.name).tag($0.name) }
                 }
                 HStack {
                     TextField("Path", text: $path, prompt: Text("/var/log/app.log"))
