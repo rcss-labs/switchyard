@@ -341,8 +341,8 @@ fn stated_groups(agent: &Observed, stated: &Stated, records: &Records) -> Vec<Pl
         .plan
         .groups
         .iter()
-        .map(|group| (group, observed::merged_in(group, agent, records)))
-        .map(|(group, merged)| PlanGroup {
+        .map(|group| (group, observed::named_in(group, agent, records)))
+        .map(|(group, named)| PlanGroup {
             id: format!("g:{id}:{}", group.id),
             title: match group.title.as_str() {
                 "" => text::cut(&session.name, stated::TITLE),
@@ -368,7 +368,7 @@ fn stated_groups(agent: &Observed, stated: &Stated, records: &Records) -> Vec<Pl
                             step.waiting_for = s.waiting_for.clone();
                             step.note = s.note.clone();
                             let said = stated.said.get(&s.id);
-                            observed::observe(&mut step, s, said, agent, records, &merged);
+                            observed::observe(&mut step, s, said, agent, records, &named);
                             tied.workers.extend(step.worker.clone());
                             step
                         })

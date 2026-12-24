@@ -90,9 +90,20 @@ pub(super) fn stated_pulls(plan: &StatedPlan) -> impl Iterator<Item = &PullRef> 
     goals.flat_map(|g| &g.steps).filter_map(|s| s.pull.as_ref())
 }
 
-/// The merged pull requests that steps of the group name: what a tag or release of it has to
-/// hold. One that is closed, not merged yet or of another group says nothing of it.
-pub(super) fn merged_in<'a>(
+/// The merged pull requests that steps of the group name, with the commit of the merge: what a
+/// tag or release of it has to hold.
+pub(super) fn merged<'a, 'b>(
+    records: &'b [&'a Record],
+) -> impl Iterator<Item = &'a Record> + use<'a, 'b> {
+    records
+        .iter()
+        .copied()
+        .filter(|r| r.pull.state == PullState::Merged && r.commit.is_some())
+}
+
+/// The pull requests that steps of the group name. Those of another group say nothing of its
+/// tags and releases.
+pub(super) fn named_in<'a>(
     group: &StatedGroup,
     agent: &'a Observed,
     records: &'a Records<'a>,
@@ -100,7 +111,6 @@ pub(super) fn merged_in<'a>(
     let goals = group.goals.iter().flat_map(|g| &g.steps);
     goals
         .filter_map(|s| records.named(s.pull.as_ref()?, agent))
-        .filter(|r| r.pull.state == PullState::Merged && r.commit.is_some())
         .collect()
 }
 
@@ -168,8 +178,8 @@ fn from_worker(step: &mut PlanStep, worker: &Worker) {
 }
 
 /// A step that names a release or a tag: done when that is there, unless a merged pull request
-/// of its group is not in it.
-fn from_tags(step: &mut PlanStep, stated: &StatedStep, agent: &Observed, merged: &[&Record]) {
+/// of its group is not in it, or none is merged and one is still open. A closed one says nothing.
+fn from_tags(step: &mut PlanStep, stated: &StatedStep, agent: &Observed, named: &[&Record]) {
     let repo = &agent.repo;
     let wanted = stated.release.as_ref().or(stated.tag.as_ref());
     let wanted = wanted.map(String::as_str).unwrap_or_default();
@@ -192,17 +202,21 @@ fn from_tags(step: &mut PlanStep, stated: &StatedStep, agent: &Observed, merged:
         None if !repo.looked.contains(wanted) => return,
         None => {}
         Some(tag) => {
-            for record in merged {
+            for record in merged(named) {
                 let commit = record.commit.as_deref().unwrap_or_default();
                 // Nothing has been read of this merge yet.
                 let Some(holding) = repo.holding.get(commit) else {
                     return;
                 };
                 if !holding.iter().any(|t| t == tag) {
-                    let number = record.pull.number;
-                    missing = Some(format!("{tag} exists but does not hold #{number}"));
+                    missing = Some(record.pull.number);
                     break;
                 }
+            }
+            if merged(named).next().is_none() {
+                let open =
+                    |r: &&&Record| matches!(r.pull.state, PullState::Draft | PullState::Open);
+                missing = named.iter().find(open).map(|r| r.pull.number);
             }
         }
     }
@@ -224,8 +238,9 @@ fn from_tags(step: &mut PlanStep, stated: &StatedStep, agent: &Observed, merged:
         step.state = PlanState::Todo;
         step.source = source;
     }
-    if let Some(missing) = missing {
-        step.note = Some(text::cut(&missing, NOTE));
+    if let (Some(number), Some(tag)) = (missing, tag) {
+        let why = format!("{tag} exists but does not hold #{number}");
+        step.note = Some(text::cut(&why, NOTE));
         step.source = source;
     }
 }
@@ -237,10 +252,10 @@ pub(super) fn observe(
     said: Option<&PlanSaid>,
     agent: &Observed,
     records: &Records,
-    merged: &[&Record],
+    named: &[&Record],
 ) {
     if stated.release.is_some() || stated.tag.is_some() {
-        from_tags(step, stated, agent, merged);
+        from_tags(step, stated, agent, named);
     } else if let Some(record) = stated.pull.as_ref().and_then(|p| records.named(p, agent)) {
         from_pull(step, agent, &record.pull);
     } else if !matches!(stated.state, PlanState::Todo | PlanState::Skipped) {
