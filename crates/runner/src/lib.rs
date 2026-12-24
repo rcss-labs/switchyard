@@ -33,6 +33,9 @@ pub const AGENT_METHODS: &[&str] = &[
     "hook.event",
     "hook.answer",
     "hook.status_line",
+    "plan.report",
+    "plan.step",
+    "plan.show",
     "creds.aws",
     "creds.git",
 ];
