@@ -29,6 +29,9 @@ const CLAUDE_EVENTS: &[(&str, bool)] = &[
     ("StopFailure", false),
     ("Interrupt", false),
     ("SessionEnd", false),
+    // Only the time of each is kept, for the timeline.
+    ("SubagentStart", false),
+    ("SubagentStop", false),
     // They confirm a step of the agent's task list.
     ("TaskCreated", false),
     ("TaskCompleted", false),
@@ -125,7 +128,7 @@ fn codex_hash(event_key: &str, per_tool: bool, command: &str, timeout: u64) -> S
     format!("sha256:{hex}")
 }
 
-fn toml_string(value: &str) -> String {
+pub(crate) fn toml_string(value: &str) -> String {
     // A JSON string is a TOML basic string too, except for DEL.
     Value::from(value).to_string().replace('\u{7f}', "\\u007f")
 }

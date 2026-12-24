@@ -151,6 +151,15 @@ public:
     QJsonObject limits;               // limits.get
     QList<QJsonObject> typedAnswers;  // terminals.typed
     bool limitsDeferred = false;
+    // 0.1.15 (fakeplan.cpp).
+    void installPlan();
+    void seedPlan(const QString &fixture); // a fixture of crates/core/tests/fixtures; adds the capability
+    void planChanged();
+    QJsonObject plan;
+    QList<QJsonObject> planAsks, planEdits;
+    std::optional<QPair<int, QString>> planAskFailure, planEditFailure;
+    bool planDeferred = false;
+    int planSeenFailures = 0;
     bool quietFails = false; // sessions.circles_quiet, collisions.quiet
     QJsonArray collisions; // collisions.list
     bool collisionsDeferred = false;

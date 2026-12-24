@@ -112,7 +112,7 @@ void BranchesController::reload()
 void BranchesController::take(const QJsonObject &o)
 {
     m_data = o;
-    m_loaded = true;
+    m_loaded = !o.value("reading").toBool(); // nothing read yet: `branches_changed` brings the rows
     m_error.clear();
     rebuild();
 }

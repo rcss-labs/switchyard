@@ -63,7 +63,7 @@ impl FirstFiles {
     }
 }
 
-fn refused(path: &str, reason: &str) -> RpcError {
+pub(super) fn refused(path: &str, reason: &str) -> RpcError {
     let mut error = invalid(format!("{path}: {reason}"));
     error.data = serde_json::to_value(AttachRefused {
         path: path.into(),
@@ -199,7 +199,7 @@ fn free_name(name: &str, taken: &HashSet<String>) -> String {
 }
 
 /// For a shell, and for the tools that read a dropped path as one does.
-fn quoted(path: &str) -> String {
+pub(super) fn quoted(path: &str) -> String {
     format!("'{}'", path.replace('\'', "'\\''"))
 }
 
@@ -267,7 +267,11 @@ impl Engine {
     }
 
     /// The computer can take files: it is connected and its Runner knows how.
-    async fn takes_files(&self, host: &str, folder: Option<&str>) -> Result<(), RpcError> {
+    pub(super) async fn takes_files(
+        &self,
+        host: &str,
+        folder: Option<&str>,
+    ) -> Result<(), RpcError> {
         if host == LOCAL_HOST {
             return Ok(());
         }

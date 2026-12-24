@@ -1,5 +1,6 @@
 // Loads every QML file and drives the whole window against the fake Core. Any QML warning (missing property,
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
+#include "models/plan.h"
 #include <QJsonDocument>
 #include <cmath>
 #include <QScrollBar>
@@ -6060,6 +6061,229 @@ private slots:
         s.settle(400);
         s.shot("new-agent-account");
     }
+
+// ---- the plan screen --------------------------------------------------------------------------------------------------
+
+/// The fixture's agents become agents of the demo: s3 runs, s1 asks.
+static void seedPlanAgents(FakeDaemon &d, const QString &fixture = "plan")
+{
+    d.seedPlan(fixture);
+    QString json = QString::fromUtf8(QJsonDocument(d.plan).toJson());
+    for (const auto &[from, to] : {std::pair{"s-release", "s3"}, {"s-upload", "s1"}, {"s-certs", "s4"}, {"s-scratch", "s5"}})
+        json.replace('"' + QString(from) + '"', '"' + QString(to) + '"');
+    d.plan = QJsonDocument::fromJson(json.toUtf8()).object();
+}
+
+/// A line of the list, scrolled to.
+static QQuickItem *planLine(Harness &s, const QString &key)
+{
+    auto *list = s.itemNamed("planList");
+    const int row = s.controller.plan()->rows()->rowOf(key);
+    if (!list || row < 0) return nullptr;
+    QMetaObject::invokeMethod(list, "positionViewAtIndex", Q_ARG(int, row), Q_ARG(int, 4 /* Contain */));
+    s.settle(100);
+    return s.itemNamed("plan_" + key);
+}
+
+static QQuickItem *within(QQuickItem *parent, const QString &name)
+{
+    if (!parent) return nullptr;
+    for (auto *item : visualItems(parent))
+        if (item->objectName() == name && item->isVisible()) return item;
+    return nullptr;
+}
+
+static QQuickItem *itemSaying(Harness &s, const QString &text)
+{
+    for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+        if (item->objectName() == "planChoice" && item->isVisible() && item->property("modelData").toMap().value("title") == text) return item;
+    return nullptr;
+}
+
+static void openPlanScreen(Harness &s)
+{
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    QTRY_VERIFY(shown(s, "planRow"));
+    click(s, "planRow");
+    QTRY_VERIFY(s.controller.plan()->looked());
+    QTRY_VERIFY(shown(s, "planList"));
+    s.settle();
+}
+
+private slots:
+    void thePlanScreenShowsWhatIsDoneRunsAndWaits()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    s.server.listen();
+    openPlanScreen(s);
+    QCOMPARE(::textOf(s, "planSummary"), QString("3 groups \u00b7 5 goals \u00b7 16 steps"));
+    QVERIFY(::textOf(s, "planSince").startsWith("Since you looked"));
+    QTRY_VERIFY(shown(s, "planWait_question"));
+    QVERIFY(shown(s, "planWait_step") && shown(s, "planWait_pull"));
+    QTRY_VERIFY(shown(s, "planWaits")); // the mark in the sidebar
+    QTRY_COMPARE(s.itemNamed("planWaits")->property("text").toString().toInt(), 3);
+    s.shot("plan");
+    // What changed and the counts are at the top when the screen opens.
+    auto *since = s.itemNamed("planSince");
+    auto *list = s.itemNamed("planList");
+    QVERIFY(since && list);
+    QTRY_VERIFY(sceneRect(list).contains(sceneRect(since).center()));
+    click(s, "planChangesButton");
+    QTRY_VERIFY(shown(s, "planChange"));
+    s.shot("plan-changes");
+    QTRY_VERIFY(within(planLine(s, "s:s:s-release:upload/tests"), "planStepText"));
+    QVERIFY(within(planLine(s, "s:s:s-release:upload/checks"), "planOpen"));
+    // Leaving it marks it seen.
+    QCOMPARE(s.server.countOf("plan.seen"), 0);
+    s.controller.openAgent("s3", "terminal");
+    QTRY_COMPARE(s.server.countOf("plan.seen"), 1);
+}
+
+void agentTextOnThePlanIsShownAsTyped()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    const QString typed = "<b>Ship</b> **now** <a href='https://example.org'>\u05e9\u05dc\u05d5\u05dd</a>";
+    QString json = QString::fromUtf8(QJsonDocument(s.daemon.plan).toJson(QJsonDocument::Compact));
+    json.replace("\"Release notes\"", '"' + typed + '"');
+    s.daemon.plan = QJsonDocument::fromJson(json.toUtf8()).object();
+    s.server.listen();
+    openPlanScreen(s);
+    auto *title = within(planLine(s, "o:o:1"), "planGoalTitle");
+    QVERIFY(title);
+    QCOMPARE(title->property("text").toString(), typed);
+    QCOMPARE(title->property("textFormat").toInt(), int(Qt::PlainText));
+}
+
+void answerOnThePlanOpensTheAgentsQuestion()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    openPlanScreen(s);
+    const QString asking = s.controller.plan()->waits().at(0).toMap().value("session").toString();
+    auto *card = s.itemNamed("planWait_question");
+    QVERIFY(card);
+    auto *answer = within(card, "planWaitDo");
+    QVERIFY(answer);
+    QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, answer->mapToScene(QPointF(answer->width() / 2, answer->height() / 2)).toPoint());
+    QTRY_COMPARE(s.controller.selectedAgentId(), asking);
+    QTRY_VERIFY(s.controller.question()->open());
+}
+
+void theOwnerAddsAGoalAndDragsAnAgentOntoIt()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    s.server.listen();
+    openPlanScreen(s);
+    click(s, "planNewGroup");
+    auto *name = s.window->quickWidget()->rootObject()->findChild<QObject *>("planName");
+    QVERIFY(name);
+    name->setProperty("text", "Next");
+    auto *dialog = s.window->quickWidget()->rootObject()->findChild<QObject *>("planNaming");
+    QMetaObject::invokeMethod(dialog, "accept");
+    QTRY_COMPARE(s.daemon.planEdits.size(), 1);
+    QCOMPARE(s.daemon.planEdits[0].value("title").toString(), QString("Next"));
+    QTRY_VERIFY(!dialog->property("visible").toBool());
+    // The goal of s1, dragged onto the owner's goal above it.
+    auto *from = within(planLine(s, "o:a:s-upload"), "planGoalTitle");
+    auto *onto = s.itemNamed("plan_o:o:1");
+    QVERIFY(from && onto);
+    const QPoint a = from->mapToScene(QPointF(10, from->height() / 2)).toPoint();
+    const QPoint b = onto->mapToScene(QPointF(60, 8)).toPoint();
+    auto *view = s.window->quickWidget();
+    QTest::mousePress(view, Qt::LeftButton, {}, a);
+    for (int i = 1; i <= 8; ++i) QTest::mouseMove(view, a + (b - a) * i / 8);
+    QTest::mouseRelease(view, Qt::LeftButton, {}, b);
+    QTRY_COMPARE(s.daemon.planEdits.size(), 2);
+    QCOMPARE(s.daemon.planEdits[1], (QJsonObject{{"op", "assign"}, {"session_id", "s1"}, {"goal", "o:1"}}));
+    // A step's state set by hand is taken back from its menu.
+    s.controller.plan()->unfold("s:s-release:upload");
+    auto *more = within(planLine(s, "s:s:s-release:upload/design"), "planMore");
+    QVERIFY(more);
+    QTest::mouseClick(view, Qt::LeftButton, {}, sceneRect(more).center());
+    QCOMPARE(s.controller.selectedAgentId(), QString()); // the button's click is not the line's
+    QTRY_VERIFY(itemSaying(s, "Back to what is known"));
+    s.settle();
+    QTest::mouseClick(view, Qt::LeftButton, {}, sceneRect(itemSaying(s, "Back to what is known")).center());
+    QTRY_COMPARE(s.daemon.planEdits.size(), 3);
+    QCOMPARE(s.daemon.planEdits[2], (QJsonObject{{"op", "set_step"}, {"goal", "s:s-release:upload"}, {"step", "design"}, {"state", QJsonValue::Null}}));
+}
+
+void theSettingsShowWhatAgentsAreTold()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.controller.setSettingsSection("general");
+    s.controller.setSection("settings");
+    QTRY_VERIFY(shown(s, "planTaughtText"));
+    QVERIFY(::textOf(s, "planTaughtText").contains("yard' plan set"));
+    QCOMPARE(s.server.countOf("plan.seen"), 0);
+    s.scrollTo("planReportsBox");
+    s.shot("plan-settings");
+}
+
+void anOlderCoreHasNoPlanScreen()
+{
+    Harness s;
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.settle();
+    QVERIFY(!shown(s, "planRow"));
+}
+
+void aLongTitleOrNameNeverPushesOutSinceWhenAndACountLeadsToItsStep()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    const QString much = QString("a very long name ").repeated(20);
+    QString json = QString::fromUtf8(QJsonDocument(s.daemon.plan).toJson(QJsonDocument::Compact));
+    json.replace("\"test writer\"", '"' + much + '"').replace("\"Tests for files over 2 GB\"", '"' + much + '"').replace("\"Upload large files in parts\"", '"' + much + '"');
+    s.daemon.plan = QJsonDocument::fromJson(json.toUtf8()).object();
+    s.server.listen();
+    openPlanScreen(s);
+    s.smallestWindow();
+    auto *line = planLine(s, "s:s:s-release:upload/tests");
+    auto *tail = within(line, "planStepTail");
+    QVERIFY(line && tail);
+    QTRY_VERIFY(tail->width() >= tail->implicitWidth() - 0.5);
+    QVERIFY(sceneRect(line).contains(sceneRect(tail)));
+    QVERIFY(within(line, "planStepTitle")->width() > 40);
+    auto *goal = planLine(s, "o:s:s-release:upload");
+    QVERIFY(goal && within(goal, "planAsk"));
+    QVERIFY(sceneRect(goal).contains(sceneRect(within(goal, "planAsk"))));
+    s.shot("plan-long-narrow");
+    auto *list = s.itemNamed("planList");
+    QMetaObject::invokeMethod(list, "positionViewAtBeginning");
+    s.settle(200);
+    click(s, "planCount_failed");
+    QCOMPARE(s.controller.plan()->marked(), QString("s:s:s-release:upload/checks"));
+    auto *failed = s.itemNamed("plan_s:s:s-release:upload/checks");
+    QVERIFY(failed && sceneRect(list).intersects(sceneRect(failed)));
+}
+
+void anAgentOpenedFromOutsideDoesNotMarkThePlanSeen()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    s.server.listen();
+    openPlanScreen(s);
+    QWidget other; // another program in front
+    other.show();
+    other.activateWindow();
+    QTRY_VERIFY(!s.window->isActiveWindow());
+    s.window->showAgent("s3", "terminal");
+    QCOMPARE(s.controller.selectedAgentId(), QString("s3"));
+    s.settle();
+    QCOMPARE(s.server.countOf("plan.seen"), 0);
+}
 };
 
 int main(int argc, char **argv)

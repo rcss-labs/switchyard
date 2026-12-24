@@ -89,6 +89,8 @@ AppController::AppController(QObject *parent)
                {[this](const QString &id) { return m_agents.find(id); }, [this] { return m_settings.received; },
                 [this](const QJsonObject &settings) { applySettings(settings); }, [this] { return m_clientId; }},
                &m_questions),
+      m_plan([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+             [this](const QString &id) { return m_agents.find(id); }, &m_questions),
       m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
               [this](const QString &id) { return m_agents.find(id); }, &m_questions),
       m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
@@ -189,6 +191,8 @@ AppController::AppController(QObject *parent)
         m_circles.setSupported(m_client.hasCapability(QStringLiteral("circles")));
         m_collisions.setSupported(m_client.hasCapability(QStringLiteral("collisions")));
         m_limits.setSupported(m_client.hasCapability(QStringLiteral("limits")));
+        m_plan.setSupported(m_client.hasCapability(QStringLiteral("plan")));
+        if (!m_plan.supported() && m_section == QLatin1String("plan")) setSection(QStringLiteral("inbox")); // an older Core has no such screen
         m_ticketCheck.setSupported(m_client.hasCapability(QStringLiteral("ticket_check")));
         m_teach.setSupported(m_client.hasCapability(QStringLiteral("teach")));
         m_copies.setSupported(m_client.hasCapability(QStringLiteral("copies")));
@@ -207,6 +211,28 @@ AppController::AppController(QObject *parent)
     // The pull request panel asks only while somebody can see it.
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
     connect(this, &AppController::countsChanged, &m_pulls, &PullsController::sessionsChanged);
+    // The plan screen: read only while it is on screen; leaving it, or hiding the window, marks it seen.
+    const auto planShown = [this] {
+        m_plan.setWindowShown(m_windowShown);
+        m_plan.setShown(m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("plan"));
+    };
+    connect(this, &AppController::windowShownChanged, this, planShown);
+    connect(this, &AppController::selectedAgentChanged, this, planShown);
+    connect(this, &AppController::viewChanged, this, planShown);
+    connect(&m_plan, &PlanController::agentRequested, this, &AppController::openAgent);
+    connect(&m_agents, &QAbstractItemModel::modelReset, &m_plan, &PlanController::agentsChanged);
+    connect(&m_agents, &QAbstractItemModel::dataChanged, &m_plan, &PlanController::agentsChanged);
+    connect(&m_agents, &QAbstractItemModel::rowsInserted, &m_plan, &PlanController::agentsChanged);
+    connect(&m_agents, &QAbstractItemModel::rowsRemoved, &m_plan, &PlanController::agentsChanged);
+    connect(&m_plan, &PlanController::answerRequested, this, [this](const QString &id) {
+        openAgent(id, QStringLiteral("terminal"));
+        if (!m_questions.open()) m_questions.toggle();
+    });
+    connect(&m_plan, &PlanController::workerRequested, this, [this](const QString &id, const QString &worker) {
+        openAgent(id, QStringLiteral("workers"));
+        m_workers.select(worker);
+    });
+    connect(&m_plan, &PlanController::linkRequested, this, [this](const QString &url) { openWebLink(url); });
     // A late answer does not take an owner who has moved on.
     connect(&m_pulls, &PullsController::urlSet, this, [this](const QString &id) {
         if (m_selected == id) return openAgent(id, QStringLiteral("pull"));
@@ -593,6 +619,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     create->id = typed;
     create->shortcut = QStringLiteral("Ctrl+N");
     action("questions", "Questions");
+    if (m_plan.supported()) action("plan", "Plan");
     if (m_teach.supported()) {
         // The projects of this computer: the repos and the folders agents came from.
         QSet<QString> projects;
@@ -679,6 +706,9 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::TicketCheckChanged:
         m_ticketCheck.take(event.data);
+        break;
+    case Event::Type::PlanChanged:
+        m_plan.planChanged();
         break;
     case Event::Type::LimitsChanged:
         m_limits.took(event.data);

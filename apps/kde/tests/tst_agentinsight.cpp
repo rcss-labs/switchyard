@@ -455,6 +455,24 @@ private slots:
         QCOMPARE(urls, (QStringList{"http://127.0.0.1:5173", "http://localhost:8000", "http://[::1]:9000", "http://192.168.1.5:3000"}));
     }
 
+    void branchesNotReadYetAreNotNoBranches()
+    {
+        CoreEnv env([](FakeDaemon &d) {
+            d.seedInsight();
+            d.branches = QJsonObject{{"repos", QJsonArray()}, {"reading", true}};
+        });
+        QVERIFY(env.connected());
+        BranchesController *c = env.controller.branches();
+        c->setShown(true);
+        QTRY_COMPARE(env.server.countOf("branches.list"), 1);
+        QTest::qWait(200);
+        QVERIFY(!c->view().value("loaded").toBool());
+        QVERIFY(!c->view().value("empty").toBool());
+        env.daemon.branches = QJsonObject{{"repos", QJsonArray()}};
+        c->reload();
+        QTRY_VERIFY(c->view().value("empty").toBool());
+    }
+
     void anArchiveDroppedOnAnAgentIsUnpackedAndNotAttached()
     {
         CoreEnv env([](FakeDaemon &d) { d.seedCare(); d.seedInsight(); });

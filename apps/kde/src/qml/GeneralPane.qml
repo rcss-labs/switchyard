@@ -22,6 +22,7 @@ SettingsPane {
         continueAfterLimit.checked = settings.continue_after_limit === true
         suggestByLimits.checked = settings.suggest_agent_by_limits === true
         insight.fill(settings)
+        planReports.checked = settings.plan_reports !== false
     }
     // A Core without remote_control is not given one: saving keeps every field Core sent.
     function collect() {
@@ -34,6 +35,7 @@ SettingsPane {
             app.circles.supported ? { notice_circles: noticeCircles.checked } : {},
             app.limits.supported ? { limit_notices: limitNotices.checked, continue_after_limit: continueAfterLimit.checked,
                                      suggest_agent_by_limits: suggestByLimits.checked } : {},
+            app.plan.supported ? { plan_reports: planReports.checked } : {},
             insight.collect())
     }
     function load() { keepingEdits(fill, collect) }
@@ -46,7 +48,7 @@ SettingsPane {
         programs = stored
     }
     // The first lookup can take seconds, so ask when the pane is shown, not at start-up.
-    onVisibleChanged: if (visible) { app.refreshPrograms(); app.search.loadStatus() }
+    onVisibleChanged: if (visible) { app.refreshPrograms(); app.search.loadStatus(); app.plan.readOnce() }
     Component.onCompleted: { load(); loadPrograms(); if (visible) app.refreshPrograms() }
     Connections { target: app; function onSettingsChanged() { pane.loadPrograms(); pane.load() } function onConfigChanged() { pane.load() } }
     onSaveRequested: saveSettings(Object.assign(collect(), { claude_path: claudeProgram.text.trim(), codex_path: codexProgram.text.trim() }))
@@ -146,6 +148,22 @@ SettingsPane {
             wrapMode: Text.Wrap
             opacity: 0.8
             text: "Sends the text of a ticket you open, with its comments, to Claude Code or Codex through your own login."
+        }
+        QQC2.CheckBox {
+            id: planReports
+            objectName: "planReportsBox"
+            visible: app.plan.supported
+            Kirigami.FormData.label: "Plan:"
+            text: "Let agents state their plan"
+        }
+        QQC2.Label {
+            objectName: "planTaughtText"
+            visible: planReports.visible && text !== ""
+            textFormat: Text.PlainText
+            Layout.maximumWidth: workspaces.noteWidth
+            wrapMode: Text.Wrap
+            opacity: 0.8
+            text: app.plan.taughtText
         }
         QQC2.CheckBox {
             id: teachSuggestions

@@ -542,6 +542,8 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
     } else if (type == QLatin1String("terminal_type")) {
         e.type = Type::TerminalType;
         e.data = data;
+    } else if (type == QLatin1String("plan_changed")) {
+        e.type = Type::PlanChanged;
     } else if (type == QLatin1String("teach_changed")) {
         e.type = Type::TeachChanged;
         e.data = data;

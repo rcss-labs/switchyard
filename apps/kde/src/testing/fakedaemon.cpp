@@ -300,6 +300,7 @@ void FakeDaemon::install()
     installFollow();
     installCare();
     installWatch();
+    installPlan();
     installCopies();
     installInsight();
     s.setHandler("system.ping", [this](const QJsonObject &) {

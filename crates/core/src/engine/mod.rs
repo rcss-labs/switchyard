@@ -1,9 +1,13 @@
 //! The orchestration engine: implements the [`Api`] over the store, workspace operations,
 //! secrets broker and intake. Split by concern; this file holds shared state and helpers.
 
+mod account;
 mod actions;
 mod admin;
+mod agent_env;
 mod attach;
+mod branches;
+mod bundles;
 mod circles;
 mod collisions;
 mod connectors;
@@ -11,6 +15,7 @@ mod copies;
 mod creds;
 mod digest;
 mod ext;
+mod files_seen;
 mod hooks;
 mod inbox;
 mod limits;
@@ -18,6 +23,7 @@ mod machine;
 mod monitor;
 mod oldtmux;
 mod own_file;
+mod plan;
 mod procs;
 mod programs;
 mod progress;
@@ -26,6 +32,7 @@ mod pulls;
 mod questions;
 mod ready;
 mod remove;
+mod running;
 pub(crate) mod runs;
 mod search;
 mod sessions;
@@ -35,7 +42,9 @@ mod teach;
 mod teach_files;
 mod tell;
 mod templates;
+mod timeline_log;
 mod tool_files;
+mod toolbox;
 pub mod updates;
 mod usage;
 mod usage_history;
@@ -108,6 +117,14 @@ fn is_over(state: SessionState) -> bool {
 type WorktreeLocks = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
 
 pub struct Engine {
+    /// What each agent was given (agent_env.rs).
+    agent_envs: agent_env::AgentEnvs,
+    accounts: account::Accounts,
+    toolboxes: toolbox::Toolboxes,
+    branches: branches::BranchesState,
+    files_seen: files_seen::FilesSeen,
+    running: running::RunningState,
+    timeline: timeline_log::TimelineLog,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
@@ -135,6 +152,7 @@ pub struct Engine {
     /// What the agents ask and the owner has not answered.
     questions: questions::Questions,
     progress: progress::Board,
+    plan: plan::Planner,
     /// What each connector's service last said.
     connectors: connectors::Connectors,
     project_colors: projects::ProjectColors,
@@ -164,6 +182,8 @@ pub struct Engine {
     copies: copies::OldCopies,
     /// One copy of attached files at a time for an agent.
     attaching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The log bundles that are unpacked now.
+    bundles: bundles::Bundles,
     /// What is known of the agents' pull requests.
     pulls: pulls::Pulls,
     /// The index of old conversations.
@@ -199,6 +219,7 @@ impl Engine {
         let search = search::Searcher::new(&cfg.data_dir);
         let project_colors = projects::ProjectColors::load(&cfg.data_dir);
         let templates = templates::Templates::load(&cfg.data_dir);
+        let plan = plan::Planner::load(&cfg.data_dir);
         let collisions = collisions::Collisions::load(&cfg.data_dir);
         let limits = limits::LimitsWatch::load(&cfg.data_dir);
         Arc::new_cyclic(|me| Engine {
@@ -210,7 +231,15 @@ impl Engine {
             checks,
             teach,
             copies,
+            agent_envs: Default::default(),
+            accounts: Default::default(),
+            toolboxes: Default::default(),
+            branches: Default::default(),
+            files_seen: Default::default(),
+            running: Default::default(),
+            timeline: timeline_log::TimelineLog::new(&cfg.data_dir),
             attaching: Mutex::default(),
+            bundles: Default::default(),
             pulls,
             search,
             workers: Arc::default(),
@@ -233,6 +262,7 @@ impl Engine {
             resume_notes: Mutex::new(HashMap::new()),
             questions: Default::default(),
             progress: Default::default(),
+            plan,
             session_lock: Mutex::new(()),
             connectors,
             project_colors,
@@ -288,6 +318,7 @@ impl Engine {
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         self.seed().map_err(store_err)?;
         self.suggest.clear_leftovers();
+        self.drop_bundle_downloads();
         self.digests.clear_leftovers();
         self.checks.headless.clear_leftovers();
         self.teach.headless.clear_leftovers();
@@ -304,12 +335,14 @@ impl Engine {
         self.recover().await;
         self.recovered.send_replace(true);
         self.settle_removals();
+        self.timeline.trim(self.now());
         let mut tasks = self.tasks.lock().unwrap();
         tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
         tasks.push(tokio::spawn(machine::machine_loop(self.clone())));
         tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
+        tasks.push(tokio::spawn(running::running_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
@@ -317,6 +350,7 @@ impl Engine {
         tasks.push(tokio::spawn(collisions::collisions_loop(self.clone())));
         tasks.push(tokio::spawn(limits::limits_loop(self.clone())));
         tasks.push(tokio::spawn(teach::weekly_loop(self.clone())));
+        tasks.push(tokio::spawn(plan::plan_loop(self.clone())));
         // A summary that the last stop cut off.
         self.summarize_waiting();
         Ok(())
@@ -356,6 +390,8 @@ impl Engine {
     /// not announced yet. Gives the session as it was told.
     pub(crate) fn emit_session(&self, session: &Session) -> Session {
         let shown = self.shown(session.clone());
+        self.timeline.observe(&shown, self.now());
+        self.plan.touch();
         self.bus.publish(&Event::SessionChanged(shown.clone()));
         if shown.state == SessionState::WaitingOnMe {
             if let Some(question) = &shown.question {
@@ -448,6 +484,13 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_TEACH,
             switchyard_proto::CAPABILITY_ATTACHMENTS,
             switchyard_proto::CAPABILITY_COPIES,
+            switchyard_proto::CAPABILITY_ACCOUNT,
+            switchyard_proto::CAPABILITY_TOOLBOX,
+            switchyard_proto::CAPABILITY_BRANCHES,
+            switchyard_proto::CAPABILITY_FILES_SEEN,
+            switchyard_proto::CAPABILITY_RUNNING,
+            switchyard_proto::CAPABILITY_PLAN,
+            switchyard_proto::CAPABILITY_BUNDLES,
         ]
         .map(str::to_string)
         .to_vec()
@@ -472,6 +515,13 @@ impl Api for Engine {
             Call::SessionsAnswer(p) => self.sessions_answer(p),
             Call::SessionsTell(p) => self.sessions_tell(&p),
             Call::LimitsGet => self.limits_get().await,
+            Call::PlanGet(p) => self.plan_get(p),
+            Call::PlanSeen => self.plan_seen(),
+            Call::PlanAsk(p) => self.plan_ask(&p.session_id).await,
+            Call::PlanEdit(p) => self.plan_edit(p),
+            Call::PlanReport(p) => self.plan_report(p),
+            Call::PlanStep(p) => self.plan_step(p),
+            Call::PlanShow(p) => self.plan_show(&p.session_id),
             Call::HookStatusLine(p) => self.limits_status_line(p),
             Call::TerminalsTyped(p) => self.terminals_typed(p),
             Call::CollisionsList => self.collisions_list(),
@@ -481,6 +531,15 @@ impl Api for Engine {
             Call::SessionsCircles(p) => self.sessions_circles(&p.id),
             Call::SessionsCirclesQuiet(p) => self.sessions_circles_quiet(&p.id, p.quiet),
             Call::SessionsProgress(p) => self.sessions_progress(&p.id),
+            Call::SessionsAccount(p) => self.sessions_account(p).await,
+            Call::AccountsPreview(p) => self.accounts_preview(p).await,
+            Call::SessionsToolbox(p) => self.sessions_toolbox(p),
+            Call::AgentsRefreshPath(p) => self.agents_refresh_path(p).await,
+            Call::BranchesList => self.branches_list().await,
+            Call::SessionsFiles(p) => self.sessions_files(p).await,
+            Call::RunningList => self.running_list().await,
+            Call::RunningStop(p) => self.running_stop(p).await,
+            Call::BranchesFetch(p) => self.branches_fetch(p).await,
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),
             Call::CopiesList(p) => self.copies_list(p.measure).await,
@@ -537,6 +596,11 @@ impl Api for Engine {
             Call::TeachAdd(p) => self.teach_add(p).await,
             Call::TeachRefuse(p) => self.teach_refuse(p),
             Call::SessionsAttach(p) => self.sessions_attach(p).await,
+            Call::BundlesAdd(p) => self.bundles_add(p).await,
+            Call::BundlesFromTicket(p) => self.bundles_from_ticket(p).await,
+            Call::BundlesList(p) => self.bundles_list(&p),
+            Call::BundlesCancel(p) | Call::BundlesRemove(p) => self.bundles_remove(&p).await,
+            Call::BundlesTold(p) => self.bundles_told(&p),
             Call::InboxOpen(p) => self.inbox_open(&p.id).await,
             Call::InboxAct(p) => self.inbox_act(p).await,
             Call::InboxPeople(p) => self.inbox_people(p).await,
@@ -639,6 +703,7 @@ impl Api for Engine {
         self.search.stop();
         self.stop_background();
         self.progress_flush();
+        self.plan_flush();
     }
 }
 

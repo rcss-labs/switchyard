@@ -249,7 +249,11 @@ impl Handler for AgentHandler {
             },
             _ => Err(rpc_error(
                 error_code::INTERNAL,
-                "Core is unreachable from this host",
+                if method.starts_with("plan.") {
+                    "not connected, try again"
+                } else {
+                    "Core is unreachable from this host"
+                },
             )),
         }
     }

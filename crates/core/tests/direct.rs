@@ -42,7 +42,14 @@ async fn claim_returns_what_launch_agent_built_and_only_once() {
             "ticket_check",
             "teach",
             "attachments",
-            "copies"
+            "copies",
+            "account",
+            "toolbox",
+            "branches",
+            "files_seen",
+            "running",
+            "plan",
+            "bundles"
         ])
     );
     let s = rig.scratch(json!({"first_prompt": "do it"})).await;

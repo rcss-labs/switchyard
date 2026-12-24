@@ -123,6 +123,7 @@ pub fn config(root: &Path) -> CoreConfig {
         copy_remove_limit: Duration::from_secs(1800),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,
+        running_interval: None,
         docker: switchyard_core::config::DockerConfig::off(),
         updates: UpdateConfig {
             first_check: Duration::from_secs(3600),

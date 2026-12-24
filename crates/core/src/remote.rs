@@ -307,6 +307,10 @@ fn op_limit(op: &str, args: &Value, remove_limit: Duration) -> Duration {
         // Longer than the Runner measures, so that a size that took all its time still arrives.
         "copy_size" => Duration::from_millis(millis.unwrap_or(0)) + Duration::from_secs(60),
         "restore_copy" => Duration::from_secs(610),
+        // Many tools, five seconds each, four at a time.
+        "ask" => Duration::from_secs(180),
+        // Longer than git is given.
+        "fetch" => Duration::from_secs(180),
         _ => Duration::from_secs(60),
     }
 }

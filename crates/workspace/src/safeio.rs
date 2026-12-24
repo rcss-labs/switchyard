@@ -48,6 +48,13 @@ fn open_at(
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+fn taken(name: &str, e: std::io::Error) -> WorkspaceError {
+    match e.kind() {
+        std::io::ErrorKind::AlreadyExists => WorkspaceError::DestinationExists(name.into()),
+        _ => e.into(),
+    }
+}
+
 /// A directory opened without following symlinks.
 pub struct Dir {
     fd: OwnedFd,
@@ -139,6 +146,38 @@ impl Dir {
                 e.into()
             }
         })?;
+        Ok(File::from(fd))
+    }
+
+    /// Another handle on the same folder.
+    pub fn try_clone(&self) -> Result<Dir> {
+        Ok(Dir {
+            fd: self.fd.try_clone()?,
+        })
+    }
+
+    /// The folder `name` inside this one, opened without following a link.
+    pub fn subdir(&self, name: &str) -> Result<Dir> {
+        let name = c_name(name)?;
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let fd = open_at(self.fd.as_raw_fd(), &name, flags, 0)?;
+        Ok(Dir { fd })
+    }
+
+    /// Makes a folder that only the owner reads; `DestinationExists` when the name is taken.
+    pub fn mkdir(&self, name: &str) -> Result<()> {
+        let cname = c_name(name)?;
+        cvt(unsafe { libc::mkdirat(self.fd.as_raw_fd(), cname.as_ptr(), 0o700) })
+            .map(|_| ())
+            .map_err(|e| taken(name, e))
+    }
+
+    /// Creates a new file that only the owner reads and writes, and nobody runs.
+    pub fn create_private(&self, name: &str) -> Result<File> {
+        let cname = c_name(name)?;
+        let flags =
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_NOCTTY;
+        let fd = open_at(self.fd.as_raw_fd(), &cname, flags, 0o600).map_err(|e| taken(name, e))?;
         Ok(File::from(fd))
     }
 
