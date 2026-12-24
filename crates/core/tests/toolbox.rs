@@ -157,6 +157,10 @@ const TALKATIVE: &[(&str, &str)] = &[
     ("jq", "echo \"$PLAIN\" >&2; echo jq-1.7"),
     ("rg", "echo \"$ADDRESS\""),
     ("make", "echo \"$NUMBER\""),
+    ("cargo", "echo \"$CODE\""),
+    ("rustc", "echo \"$BUILD\""),
+    ("gradle", "echo CODE=991.882x BUILD=v31.41.59"),
+    ("ruby", "echo 991.882x"),
 ];
 
 #[tokio::test]
@@ -170,7 +174,8 @@ async fn no_value_of_a_variable_is_in_any_answer_log_or_file() {
     let shell = "export API_TOKEN=MARKERSECRET99 PLAIN=MARKERVALUE77 SHORT=MRKQ \
                  DATABASE_URL=postgres://u:MARKERDBPASS@10.9.8.7/db \
                  SENTRY_DSN=https://MARKERDSN@sentry.example/1 NPM_AUTH=MARKERAUTH44 \
-                 ADDRESS=redis://10.9.8.7:6379 NUMBER=48151.62342";
+                 ADDRESS=redis://10.9.8.7:6379 NUMBER=48151.62342 \
+                 CODE=991.882x BUILD=v31.41.59";
     let mut rig = computer(shell, TALKATIVE).await;
     let id = agent(&mut rig).await;
     let t = read(&mut rig, &id, false).await;
@@ -180,7 +185,9 @@ async fn no_value_of_a_variable_is_in_any_answer_log_or_file() {
     assert_eq!(version("helm"), "helm 3.14.0");
     assert_eq!(version("jq"), "jq 1.7");
     assert_eq!(version("gcloud"), "gcloud 1.1.0");
-    for silent in ["pnpm", "yarn", "uv", "rg", "make"] {
+    for silent in [
+        "pnpm", "yarn", "uv", "rg", "make", "cargo", "rustc", "gradle", "ruby",
+    ] {
         assert_eq!(version(silent), Value::Null, "{silent}");
         assert_eq!(
             tool(&t, silent)["agent"]["problem"],
@@ -200,6 +207,8 @@ async fn no_value_of_a_variable_is_in_any_answer_log_or_file() {
         "MARKERAUTH44",
         "10.9.8.7",
         "48151",
+        "991.882",
+        "31.41.59",
     ] {
         assert!(!all.contains(secret), "{secret} got out");
     }

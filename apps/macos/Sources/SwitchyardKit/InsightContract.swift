@@ -300,11 +300,14 @@ public struct RunningRow: Decodable, Sendable, Equatable, Identifiable {
 public struct Running: Decodable, Sendable, Equatable {
     public var rows: [RunningRow]
     public var notListed: [String]
-    enum CodingKeys: String, CodingKey { case rows, notListed = "not_listed" }
+    /// "NAME has not answered."
+    public var notes: [String]
+    enum CodingKeys: String, CodingKey { case rows, notListed = "not_listed", notes }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         rows = try c.decode([RunningRow].self, forKey: .rows)
         notListed = try c.list(String.self, .notListed)
+        notes = try c.list(String.self, .notes)
     }
 }
 

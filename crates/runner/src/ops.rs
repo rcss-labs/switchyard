@@ -391,6 +391,41 @@ pub enum Op {
         executable: Option<String>,
         flag: String,
     },
+    // The reader for big logs (`logs.rs`).
+    LogOpen {
+        id: String,
+        path: String,
+    },
+    LogStatus {
+        id: String,
+        filter_id: Option<String>,
+    },
+    LogLines {
+        ask: switchyard_proto::LogsLines,
+    },
+    LogFilter {
+        filter_id: String,
+        ask: switchyard_proto::LogsFilter,
+    },
+    LogAt {
+        ask: switchyard_proto::LogsAt,
+    },
+    /// One part of what is given to an agent on another computer.
+    LogPart {
+        id: String,
+        selection: switchyard_workspace::logread::Selection,
+        cursor: Option<switchyard_workspace::logread::Cursor>,
+    },
+    /// Writes what is given to an agent of this computer among its attachments.
+    LogGive {
+        id: String,
+        selection: switchyard_workspace::logread::Selection,
+        folder: String,
+        name: String,
+    },
+    LogClose {
+        id: String,
+    },
 }
 
 impl Op {
@@ -489,6 +524,7 @@ pub struct LocalBackend {
     programs: Arc<ProgramFinder>,
     data_dir: PathBuf,
     workers: Arc<WorkerCache>,
+    logs: Arc<switchyard_workspace::logread::Logs>,
 }
 
 impl LocalBackend {
@@ -503,6 +539,7 @@ impl LocalBackend {
             programs: Arc::new(ProgramFinder::from_env(&home)),
             data_dir: home.join(".local/share/switchyard"),
             workers: Arc::default(),
+            logs: Arc::default(),
             home,
             agent_socket: PathBuf::new(),
             yard: PathBuf::from("yard"),
@@ -523,6 +560,12 @@ impl LocalBackend {
     /// Shares what was read of the logs, for a backend that is made anew for every operation.
     pub fn with_workers(mut self, workers: Arc<WorkerCache>) -> Self {
         self.workers = workers;
+        self
+    }
+
+    /// Shares the logs that are open, as `with_workers` does.
+    pub fn with_logs(mut self, logs: Arc<switchyard_workspace::logread::Logs>) -> Self {
+        self.logs = logs;
         self
     }
 
@@ -576,6 +619,16 @@ impl LocalBackend {
     fn execute(&self, op: Op) -> OpResult<Value> {
         let p = |s: &str| PathBuf::from(s);
         Ok(match op {
+            op @ (Op::LogOpen { .. }
+            | Op::LogStatus { .. }
+            | Op::LogLines { .. }
+            | Op::LogFilter { .. }
+            | Op::LogAt { .. }
+            | Op::LogPart { .. }
+            | Op::LogGive { .. }
+            | Op::LogClose { .. }) => {
+                crate::logs::run(&self.logs, &self.data_dir.join("log-cache"), op)?
+            }
             Op::Home => json!(self.home.to_string_lossy()),
             Op::AgentSocket => json!(self.agent_socket.to_string_lossy()),
             Op::YardPath => json!(self.yard.to_string_lossy()),
@@ -977,6 +1030,14 @@ impl Executor for OpExecutor {
 pub struct Workspace(pub Arc<dyn Backend>);
 
 impl Workspace {
+    /// An operation on a log: what it answers, or why it does not.
+    pub async fn log<T: serde::de::DeserializeOwned>(
+        &self,
+        op: Op,
+    ) -> OpResult<Result<T, switchyard_workspace::logread::Refusal>> {
+        self.typed(op).await
+    }
+
     pub(crate) async fn typed<T: serde::de::DeserializeOwned>(&self, op: Op) -> OpResult<T> {
         let value = self.0.run(op).await?;
         serde_json::from_value(value).map_err(|e| OpError(format!("unexpected result: {e}")))

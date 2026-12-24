@@ -1070,6 +1070,7 @@ public final class AppStore {
         case .logFilterChanged(let id, let filter): logReader.take(filter, of: id)
         case .limitsChanged(let new): limits.take(new)
         case .branchesChanged: branches.changed()
+        case .runningChanged: running.changed()
         case .toolboxChanged(let id): toolbox.changed(id)
         case .bundleChanged(let id, let bundle): bundles.take(id, bundle)
         case .terminalType(let request): typeAfterLimit(request)

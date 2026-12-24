@@ -20,6 +20,7 @@ struct LeftRunningCard: View {
                         RunningLine(row: row)
                     }
                 }
+                ForEach(view.notes, id: \.self) { Text(verbatim: CopyText.visible($0)).font(.caption).foregroundStyle(.secondary).padding(.top, 4) }
                 ForEach(view.notListed, id: \.self) {
                     Text(verbatim: "Not listed: \(CopyText.visible($0)).").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
                 }

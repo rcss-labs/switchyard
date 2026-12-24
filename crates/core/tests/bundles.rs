@@ -695,3 +695,111 @@ async fn an_unpacking_that_a_restart_cut_off_is_cleaned_at_the_start() {
     let listed = bundles(&mut rig, &id).await;
     assert_eq!(listed[0]["state"], "failed", "{listed:?}");
 }
+
+/// The list of an agent's bundles, made unreadable.
+fn damage(rig: &Rig, id: &str) -> PathBuf {
+    let list = rig.cfg.data_dir.join(format!("bundles/{id}.json"));
+    std::fs::write(&list, "[{\"id\": ").unwrap();
+    list
+}
+
+#[tokio::test]
+async fn a_damaged_list_is_still_made_anew_after_a_restart_before_anyone_looked() {
+    let mut rig = rig().await;
+    let file = archive(&rig.root, "dump.tar", &[("a.log", b"one\n")]);
+    let s = rig
+        .scratch(json!({"first_prompt": "x", "bundles": [file]}))
+        .await;
+    let id = id_of(&s);
+    rig.stop_core().await;
+    let list = rig.cfg.data_dir.join(format!("bundles/{id}.json"));
+    // As a Core leaves it that moved the damaged list aside and was stopped.
+    std::fs::rename(&list, list.with_extension("json.broken")).unwrap();
+    rig.start_core().await;
+    let listed = bundles(&mut rig, &id).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["path"], ".switchyard/bundles/dump");
+    // Once made, it is not made again: what is removed stays removed.
+    let left = rig
+        .ok(
+            "bundles.remove",
+            json!({"session_id": id, "id": listed[0]["id"]}),
+        )
+        .await;
+    assert_eq!(left, json!([]));
+    rig.stop_core().await;
+    rig.start_core().await;
+    assert!(bundles(&mut rig, &id).await.is_empty());
+}
+
+#[tokio::test]
+async fn the_list_made_anew_has_what_was_given_as_it_is_and_no_attachment() {
+    let mut rig = rig().await;
+    let sealed = rig.root.join("core.7z");
+    std::fs::write(&sealed, b"7z\xbc\xaf\x27\x1c rest").unwrap();
+    let note = rig.root.join("note.txt");
+    std::fs::write(&note, "n").unwrap();
+    let s = rig
+        .scratch(json!({"first_prompt": "x", "bundles": [sealed], "attachments": [note]}))
+        .await;
+    assert_eq!(s["state"], "running", "{s}");
+    let id = id_of(&s);
+    damage(&rig, &id);
+    let listed = bundles(&mut rig, &id).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["state"], "given_as_is");
+    assert_eq!(listed[0]["path"], ".switchyard/attachments/core.7z");
+}
+
+#[tokio::test]
+async fn a_bundle_that_unpacks_while_the_list_is_damaged_is_listed_when_it_ends() {
+    let mut rig = rig().await;
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = id_of(&s);
+    let file = slow_archive(&rig.root, "slow.tar");
+    let begun = rig
+        .ok("bundles.add", json!({"session_id": id, "path": file}))
+        .await;
+    assert_eq!(begun["state"], "unpacking");
+    damage(&rig, &id);
+    for _ in 0..600 {
+        let listed = bundles(&mut rig, &id).await;
+        if listed.first().is_some_and(|b| b["state"] == "ready") {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let listed = bundles(&mut rig, &id).await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["id"], begun["id"]);
+    assert_eq!(listed[0]["files"], 6000);
+}
+
+#[tokio::test]
+async fn a_terminal_for_an_agent_without_its_bundle_is_answered_at_once() {
+    let mut rig = rig().await;
+    let file = slow_archive(&rig.root, "slow.tar");
+    let s = rig
+        .scratch(json!({"first_prompt": "x", "bundles": [file]}))
+        .await;
+    let id = id_of(&s);
+    // Never started, its launch lost with Core, and the bundle not ready.
+    rig.stop_core().await;
+    let list = rig.cfg.data_dir.join(format!("bundles/{id}.json"));
+    let mut records: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+    records[0]["state"] = json!("failed");
+    std::fs::write(&list, records.to_string()).unwrap();
+    rig.start_core().await;
+    let asked = std::time::Instant::now();
+    let (code, why) = rig.claim_error(&id, json!({})).await;
+    assert!(asked.elapsed().as_secs() < 2, "{:?}", asked.elapsed());
+    assert_eq!(code, error_code::CONFLICT);
+    assert!(why.contains("log bundle"), "{why}");
+    assert_eq!(rig.session(&id).await["state"], "preparing");
+    let s = rig
+        .wait_for(&id, "started", |s| s["state"] != "preparing")
+        .await;
+    assert_eq!(s["state"], "running", "{s}");
+    let launch = rig.yard(&id).await.launch();
+    assert!(prompt_of(&launch.argv).contains("6000 files"));
+}

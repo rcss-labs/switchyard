@@ -23,6 +23,8 @@ const CORE_LIMIT: Duration = Duration::from_millis(200);
 /// left in the background may hold the pipe.
 const QUIET: Duration = Duration::from_millis(100);
 const MAX_LINE: u64 = 64 * 1024;
+/// For the one question to git.
+const GIT_LIMIT: Duration = Duration::from_secs(1);
 
 /// Where the owner's settings are.
 pub struct Places {
@@ -42,13 +44,26 @@ fn main_checkout(project: &Path) -> Option<PathBuf> {
     if !project.join(".git").is_file() {
         return None;
     }
-    let found = Command::new("git")
+    let mut git = Command::new("git")
         .args(["rev-parse", "--path-format=absolute", "--git-common-dir"])
         .current_dir(project)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .output()
+        .spawn()
         .ok()?;
-    let common = String::from_utf8(found.stdout).ok()?;
+    // The status line is drawn over and over: a git that hangs is not waited for. What it
+    // prints is one line, so it ends without being read.
+    let started = Instant::now();
+    while git.try_wait().ok()?.is_none() {
+        if started.elapsed() > GIT_LIMIT {
+            let _ = git.kill();
+            let _ = git.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let common = String::from_utf8(git.wait_with_output().ok()?.stdout).ok()?;
     Path::new(common.trim_end()).parent().map(Path::to_path_buf)
 }
 

@@ -77,6 +77,8 @@ struct World {
     nine: Option<Box<World>>,
     /// Pull requests that are not opened yet.
     unopened: Vec<u64>,
+    /// When GitHub says it was opened.
+    opened: Option<&'static str>,
 }
 
 /// The first request whose address ends like this says that it arrived, and waits to be released.
@@ -104,6 +106,7 @@ impl Default for World {
             eight: None,
             nine: None,
             unopened: Vec::new(),
+            opened: None,
         }
     }
 }
@@ -197,6 +200,7 @@ fn github(world: &World, r: &HttpRequest) -> HttpResponse {
         json!({"default_branch": "main"})
     } else if number.is_some_and(|n| url.ends_with(&format!("/pulls/{n}"))) {
         json!({"node_id": "PR_1", "number": number, "title": "Export as CSV",
+            "created_at": world.opened,
             "state": if world.state == "merged" { "closed" } else { world.state },
             "merged": world.state == "merged", "draft": world.draft,
             "merge_commit_sha": world.merged_as,
@@ -2093,4 +2097,89 @@ async fn a_pull_request_of_another_repository_says_which() {
     assert_eq!(step["link"]["text"], "acme/other#8", "{step}");
     let own = step_when(&mut rig, "own", |s| s.get("link").is_some()).await;
     assert_eq!(own["link"]["text"], "#7");
+}
+
+/// The lines of the timeline of one kind.
+fn timeline(rig: &Rig, kind: &str) -> Vec<Value> {
+    std::fs::read_to_string(rig.cfg.data_dir.join("timeline.jsonl"))
+        .unwrap_or_default()
+        .lines()
+        .map(|l| serde_json::from_str::<Value>(l).unwrap())
+        .filter(|l| l["kind"] == kind)
+        .collect()
+}
+
+#[tokio::test]
+async fn a_pull_request_line_names_it_and_tells_opened_from_seen_open() {
+    let mut rig = rig().await;
+    rig.change(|w| {
+        w.opened = Some("2026-12-20T10:00:00Z");
+        w.eight = Some(Box::new(World {
+            opened: Some("2099-01-01T00:00:00Z"),
+            ..World::default()
+        }));
+    });
+    for (id, url) in [("s1", URL.to_string()), ("s2", URL.replace("/7", "/8"))] {
+        rig.agent(id, json!({}));
+        rig.ok("pulls.set_url", json!({"id": id, "url": url})).await;
+        rig.get(id).await;
+    }
+    let lines = timeline(&rig, "pull_request");
+    let of = |id: &str| -> Vec<Value> {
+        let own = lines.iter().filter(|l| l["session_id"] == id);
+        own.map(|l| {
+            let mut l = l.clone();
+            let kept = l.as_object_mut().unwrap();
+            kept.remove("at");
+            kept.remove("session_id");
+            kept.remove("kind");
+            l
+        })
+        .collect()
+    };
+    assert_eq!(
+        of("s1"),
+        [
+            json!({"text": "checks failed", "number": 7, "repo": "acme/tool",
+            "first": "seen open", "opened_at": "2026-12-20T10:00:00Z"})
+        ],
+        "{lines:?}"
+    );
+    assert_eq!(of("s2")[0]["first"], "opened", "{lines:?}");
+    assert_eq!(of("s2")[0]["number"], 8);
+
+    // What is known is not written again, also after a restart.
+    rig.restart().await;
+    rig.change(|w| w.state = "merged");
+    rig.get("s1").await;
+    rig.get("s1").await;
+    let own: Vec<Value> = timeline(&rig, "pull_request")
+        .into_iter()
+        .filter(|l| l["session_id"] == "s1")
+        .collect();
+    assert_eq!(own.len(), 2, "{own:?}");
+    assert_eq!(own[1]["text"], "merged");
+    assert_eq!(own[1]["number"], 7);
+    assert_eq!(own[1]["first"], Value::Null);
+}
+
+#[tokio::test]
+async fn a_tag_and_a_release_that_hold_the_merge_are_each_one_line() {
+    let mut rig = rig().await;
+    rig.change(|w| w.releases = vec!["v4.14.0"]);
+    merged_and_tagged(&mut rig).await;
+    steps_with(&mut rig, "Release v4.14.0").await;
+    for _ in 0..3 {
+        rig.ok("plan.get", json!({})).await;
+    }
+    rig.restart().await;
+    steps_with(&mut rig, "Release v4.14.0").await;
+    for kind in ["tag", "release"] {
+        let lines = timeline(&rig, kind);
+        assert_eq!(lines.len(), 1, "{kind}: {lines:?}");
+        assert_eq!(lines[0]["session_id"], "s1");
+        assert_eq!(lines[0]["text"], "v4.14.0");
+        assert_eq!(lines[0]["number"], 7);
+        assert_eq!(lines[0]["repo"], "acme/tool");
+    }
 }

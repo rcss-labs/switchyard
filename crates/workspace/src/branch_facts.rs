@@ -31,6 +31,9 @@ pub struct BranchFacts {
     /// First line of its message, and when.
     pub last_commit: Option<(String, DateTime<Utc>)>,
     pub fetched_at: Option<DateTime<Utc>>,
+    /// Git did not say all of it in time.
+    #[serde(default)]
+    pub late: bool,
 }
 
 /// What `git status` says of the branch and the files.
@@ -101,7 +104,10 @@ impl Git {
         let listed = match out(&status) {
             Ok(listed) => listed,
             Err(WorkspaceError::Command { message, .. }) if message == TOOK_TOO_LONG => {
-                return Some(BranchFacts::default())
+                return Some(BranchFacts {
+                    late: true,
+                    ..Default::default()
+                })
             }
             Err(_) => return None,
         };
@@ -218,6 +224,7 @@ impl Git {
                 Some((subject.to_string(), at))
             });
         }
+        facts.late = Instant::now() >= until;
         Some(facts)
     }
 

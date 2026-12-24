@@ -923,6 +923,11 @@ async fn an_older_runner_is_said() {
 /// Puts a Runner that does not know these operations in front of the real one, as one of an
 /// earlier version: it speaks the same protocol, so it stays connected.
 fn without_ops(host: &RemoteHost, ops: &'static [&'static str]) {
+    stand_before(host, ops, None);
+}
+
+/// As [`without_ops`], or, with `late`, one that answers these that much later.
+fn stand_before(host: &RemoteHost, ops: &'static [&'static str], late: Option<Duration>) {
     let socket = host.run_dir.join("control.sock");
     let real = host.run_dir.join("real.sock");
     std::fs::rename(&socket, &real).unwrap();
@@ -931,7 +936,7 @@ fn without_ops(host: &RemoteHost, ops: &'static [&'static str]) {
         while let Ok((core, _)) = listener.accept().await {
             let runner = tokio::net::UnixStream::connect(&real).await.unwrap();
             let (from_core, to_core) = core.into_split();
-            let (mut from_runner, mut to_runner) = runner.into_split();
+            let (mut from_runner, to_runner) = runner.into_split();
             let to_core = std::sync::Arc::new(tokio::sync::Mutex::new(to_core));
             let answers = to_core.clone();
             tokio::spawn(async move {
@@ -941,12 +946,20 @@ fn without_ops(host: &RemoteHost, ops: &'static [&'static str]) {
                     let _ = answers.lock().await.write_all(line.as_bytes()).await;
                 }
             });
+            let to_runner = std::sync::Arc::new(tokio::sync::Mutex::new(to_runner));
             tokio::spawn(async move {
                 let mut lines = BufReader::new(from_core).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
                     let req: Value = serde_json::from_str(&line).unwrap();
                     let op = req["params"]["op"].as_str().unwrap_or_default();
-                    if req["method"] == "runner.exec" && ops.contains(&op) {
+                    let slow = req["method"] == "runner.exec" && ops.contains(&op);
+                    if let (true, Some(late)) = (slow, late) {
+                        let (to_runner, line) = (to_runner.clone(), format!("{line}\n"));
+                        tokio::spawn(async move {
+                            tokio::time::sleep(late).await;
+                            let _ = to_runner.lock().await.write_all(line.as_bytes()).await;
+                        });
+                    } else if slow {
                         let message = format!("bad op {op}: unknown variant `{op}`");
                         let answer = json!({"jsonrpc": "2.0", "id": req["id"],
                             "error": {"code": -32602, "message": message}});
@@ -954,7 +967,7 @@ fn without_ops(host: &RemoteHost, ops: &'static [&'static str]) {
                         let _ = to_core.lock().await.write_all(answer.as_bytes()).await;
                     } else {
                         let line = format!("{line}\n");
-                        let _ = to_runner.write_all(line.as_bytes()).await;
+                        let _ = to_runner.lock().await.write_all(line.as_bytes()).await;
                     }
                 }
             });
@@ -1298,4 +1311,115 @@ async fn an_account_of_a_host_that_is_not_connected_is_the_last_one_read() {
         preview["notes"].to_string().contains("not connected"),
         "{preview}"
     );
+}
+
+/// A host whose Runner takes `late` for these operations.
+async fn slow_remote(ops: &'static [&'static str], late: Duration) -> (Rig, RemoteHost) {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    let host = host.unwrap();
+    stand_before(&host, ops, Some(late));
+    rig.add_host("box").await;
+    (rig, host)
+}
+
+#[tokio::test]
+async fn a_silent_host_holds_up_neither_the_list_nor_a_stop_here() {
+    let (mut rig, _host) = slow_remote(&["running"], Duration::from_secs(6)).await;
+    rig.scratch(json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.send(1, "events.subscribe", json!({})).await;
+    listener.recv().await;
+
+    let started = std::time::Instant::now();
+    // Another user's process, so that the answer is known without starting one.
+    let (code, message) = rig.err("running.stop", json!({"id": "local:1:0"})).await;
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(code, error_code::CONFLICT, "{message}");
+    assert!(
+        message.starts_with("It belongs to another user. "),
+        "{message}"
+    );
+    assert!(message.contains("not permitted"), "{message}");
+
+    let started = std::time::Instant::now();
+    let list = rig.ok("running.list", json!({})).await;
+    assert!(
+        started.elapsed() < Duration::from_millis(4500),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(list["notes"], json!(["box has not answered."]), "{list}");
+    loop {
+        let line = listener.recv().await.unwrap();
+        if line["params"]["type"] == "running_changed" {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn files_and_tools_of_a_silent_host_end_with_a_note() {
+    let ops = &["ask", "changed_lines", "tracked_files", "attachments"];
+    let (mut rig, _host) = slow_remote(ops, Duration::from_secs(600)).await;
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    let id = id_of(&s);
+
+    let started = std::time::Instant::now();
+    let files = rig
+        .ok("sessions.files", json!({"id": id, "against": "all"}))
+        .await;
+    assert!(
+        started.elapsed() < Duration::from_secs(12),
+        "{:?}",
+        started.elapsed()
+    );
+    assert_eq!(files["never_known"], false, "{files}");
+    assert!(
+        files["notes"].to_string().contains("did not answer"),
+        "{files}"
+    );
+
+    let started = std::time::Instant::now();
+    let mut tools = rig.ok("sessions.toolbox", json!({"id": id})).await;
+    while tools["state"] == "reading" && started.elapsed() < Duration::from_secs(13) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        tools = rig.ok("sessions.toolbox", json!({"id": id})).await;
+    }
+    assert_eq!(tools["state"], "not_known", "{tools}");
+    assert!(
+        tools["notes"].to_string().contains("did not answer"),
+        "{tools}"
+    );
+}
+
+#[tokio::test]
+async fn a_fetch_on_a_host_that_is_not_connected_is_unreachable() {
+    let (mut rig, mut host) = remote().await;
+    rig.scratch(json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    let repo = repo_there(&host, "app");
+    rig.create(
+        json!({"kind": "folder", "path": repo}),
+        json!({"host": "box", "first_prompt": "x"}),
+    )
+    .await;
+    host.stop_runner().await;
+    rig.wait_host("box", "disconnected").await;
+    let (code, message) = rig
+        .err("branches.fetch", json!({"host": "box", "repo": repo}))
+        .await;
+    assert_eq!(code, error_code::CONNECTOR_UNREACHABLE, "{message}");
 }

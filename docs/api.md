@@ -448,8 +448,9 @@ BranchRow {session_id, branch?, head?, ahead?, behind?, unpushed?, has_remote, c
 - `reading: true`: nothing was read since Core started, so empty lists say nothing yet. It is left out from the end of the first read on, also when that found nothing or failed; `branches_changed` follows that read in every case.
 - `base` is absent for a scratch folder: only branch and changes are told. A worktree that does not answer or is gone has only `session_id` and `has_remote`.
 - `has_remote: false`: no branch of this name on the remote (an upstream of another name, such as `origin/main`, does not count). No `branch`: a detached head, at `head`; during a rebase it is the branch being rebased. `merged_by`: the agent whose pull request already merged this branch.
+- `error`: what git said at the last fetch, or that it did not answer in time in a folder. `branches.fetch` for a host that is not connected: -32012.
 - `fetched_at` is the last fetch; Core never fetches by itself. `not_listed`: hosts whose Runner is too old or not connected.
-- Errors: -32005 a fetch already runs or the host is not connected; -32001 an unknown repository.
+- Errors: -32005 a fetch already runs; -32001 an unknown repository.
 
 ### Files
 
@@ -462,6 +463,7 @@ SeenFile  {path, times, partial?, first_at?, last_at?, workers?: string[], by_co
 Session.files?  {read, changed}
 ```
 
+- A computer that does not answer within 11 seconds: what was kept is sent, with a note.
 - `never_known: false`: which files were never opened cannot be told (no git folder, too many files, a host that does not answer). `notes`: sentences for the owner, each sent once.
 - `reads_known: false` (Codex): `read` is empty because it cannot be told, not because nothing was read.
 - Paths are relative to the agent's folder; an absolute path is outside it. `by_command`: git sees a change that no tool call names; it has no times.
@@ -479,7 +481,7 @@ settings: toolbox_names: string[]                   (at most 50, [A-Za-z0-9._+-]
 ```
 
 - Only names of variables are sent, never a value. `version` is the tool's name and a number (`node 20.1.0`), never a text of the program.
-- A host that is not connected: `state: "not_known"` with the last answer, its `read_at` and a note.
+- A host that is not connected, or does not answer within 12 seconds: `state: "not_known"` with the last answer, its `read_at` and a note.
 - After a restart of Core the environment is what a start would get now, and a note says so; a look reads no stored credential and writes no file.
 - `problem`: why there is no version: "no answer in 5 seconds", "answered, no version", "it did not say its version".
 - -32602 for a name of `toolbox_names` with another character.
@@ -489,13 +491,14 @@ settings: toolbox_names: string[]                   (at most 50, [A-Za-z0-9._+-]
 ```
 running.list {} -> Running
 running.stop {id, force?} -> Running
-Running {rows: RunningRow[], not_listed?: string[]}
+Running {rows: RunningRow[], not_listed?: string[], notes?: string[]}
 RunningRow {id, host?, kind: "process" | "container", name, chain?: string[], ports: [{port, address, open_to_network?}],
             folder?, since?, memory_bytes?, session_id?, session_name?, session_state?, ended_at?,
             by: "mark" | "folder" | "container", below?, can_force?, container?: {name, image}}
 Session.running?   (rows with ports; left out when 0)
 ```
 
+- `running.list` answers within 3 seconds with what is known. A computer that has not answered is said in `notes`, with its rows as last read, and `running_changed {}` follows its answer.
 - Read every 10 seconds while a client asks. TCP only. Command lines are never sent.
 - `running.stop` looks the row up again (-32001 when it is not one now) and ends exactly it: that one process (not its parent or children), or that one container. `can_force`: it was asked to stop 5 seconds ago and is still there; `force: true` kills it.
 - No `session_name` with a `session_id`: the agent was removed.
@@ -532,7 +535,8 @@ Bundle {id, name, path, state, reason?, done?, total?, files, bytes, from?, to?,
 - Finish, removal and a start that fails take the bundles out of a folder of the owner, as attachments.
 - An unpacking that Core's or the Runner's restart interrupted is found at Core's start, cleaned, and ends as `failed` with a `notice`.
 - `sessions.retry` of an agent that never started and still has archives to unpack answers at once with `preparing`. A bundle that the owner removed is not unpacked again.
-- A list of bundles that cannot be read is kept as `.broken` and made anew from the folders that are there.
+- A list of bundles that cannot be read is kept as `.broken` and made anew from the folders that are there and the archives that were given as they are (without their size); a restart in between does not lose it.
+- `runs.claim` for an agent that never started and still has archives to unpack answers -32005 at once and unpacks as `sessions.retry` does.
 - Errors: -32602 with `{path, reason}` (not a file, too large, not enough disk); -32005 the agent is over, has no folder yet, or its Runner is too old; -32012 not connected; -32011 the Jira connector; -32001 an unknown item, attachment or bundle.
 
 ### Account
@@ -650,20 +654,32 @@ Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary ho
 
 ## Timeline
 
-Capability `timeline`. What every agent did, from the states Core recorded. No event: a client asks again every 30 seconds while the screen is visible.
+Capability `timeline`. What every agent did, from the states Core recorded and the lines of `<data>/timeline.jsonl`. No event: a client asks again every 30 seconds while the screen is visible.
 
 ```
 timeline.get {from, to, resolution_seconds?} -> Timeline
 Timeline {from, to, states_since?, details_since?, gaps: [{from, to}], lanes: Lane[], at_once: [{at, working, waiting}],
-          waited: {seconds, longest?: {session_id, from, seconds}}, more_lanes?, notes?: string[]}
+          waited: {seconds, added_seconds, longest?: {session_id, from, seconds, reason}}, more_lanes?, notes?: string[]}
 Lane     {session_id, name?, agent?, project?, host?, removed?, pieces: [{from, to, kind, reason?, step?}],
-          marks: [{at, end?, kind, text?}], worked_seconds, waited_seconds}
+          marks: [{at, end?, kind, text?, count?}], worked_seconds, waited_seconds, your_turn_seconds}
 ```
 
-- `kind` of a piece: `worked`, `waited`, `review` (done or waiting with an open pull request), `limit`, `failed`, `ended`, `mixed`. `reason` is a `WaitingReason` (`question`, `terminal`, `interrupted`); `step` is the step of the plan in progress, when known. `kind` of a mark: `subagent`, `question`, `pull_opened`, `checks_failed`, `merged`, `tag`, `circles`, `step`.
-- `states_since` is when Core began to record; absent before anything is recorded. `details_since` is when marks began; absent without them. A time in `gaps` was not recorded (Core did not run).
-- `at_once[i]` holds from its `at` to the next one's.
-- `resolution_seconds` is what one pixel stands for; shorter pieces are joined into `mixed`, so an answer has at most 2000 pieces and 500 marks a lane, and at most 200 lanes (`more_lanes` says how many are left out; the busiest are kept). `worked_seconds` and `waited_seconds` are counted before joining.
+`kind` of a piece:
+
+- `waited`: something is asked of the owner: a question, a terminal question or an interrupted run is open, whatever a pull request does. Always with `reason` (`question`, `terminal`, `interrupted`). An app's badge counts only these.
+- `your_turn`: the agent finished and it is the owner's turn: waiting, with nothing asked and no open pull request.
+- `review`: done or the owner's turn, with an open pull request.
+- `limit`: stopped by a usage limit while working or in the owner's turn. An open question wins.
+- `worked`, `failed`, `ended`, and `mixed` (several short pieces drawn as one).
+
+- `step` is the step of the plan in progress, when known. Where no lines were kept, a waiting agent is `your_turn` and `notes` says "Before DATE Switchyard did not record whether an agent asked or had finished."
+- `kind` of a mark: `subagent`, `question`, `pull_opened`, `checks_failed`, `merged`, `tag`, `circles`, `step`. A pull request's marks read "#41 opened", "#41 checks failed", "#41 merged"; a tag Core saw, not dated by the plan, reads "v2.3.0 seen". A mark has no `end` when Core did not see it.
+- `worked_seconds`, `waited_seconds` and `your_turn_seconds` are the lengths of the pieces of kind `worked`, `waited` and `your_turn`, before pieces are joined. So they differ from `usage.history`, whose `worked` also holds time at a limit, and whose `waited` holds every waiting state: asked, the owner's turn, review and limit.
+- `waited.seconds` is the time in which at least one agent was `waited`, `added_seconds` the sum of all agents' `waited_seconds`, `longest` the longest single wait. `at_once[i]` counts the agents `worked` and `waited`, and holds from its `at` to the next one's.
+- `states_since` is when Core began to record; `details_since` when marks began; each absent without them. A time in `gaps` was not recorded (Core did not run).
+- `project` is the name of the repository.
+- `resolution_seconds` is what one pixel stands for (1/2000 of the span when absent). A shorter piece joins its longer neighbour, several make one `mixed`; `waited` and `failed` pieces stay, to be drawn at least one point wide. The marks of a lane that begin within one resolution are one, with `count` and the kind and text of the most important: `checks_failed`, then `question`, `merged`, `tag`, the others.
+- An answer stays near 1 MB: when it would be larger, the resolution is raised until it fits, and waits closer to each other than that become one piece. At most 2000 pieces and 500 marks a lane, and 200 lanes (`more_lanes` says how many are left out; the busiest are kept).
 - Texts are plain, at most 120 characters. `name` of a removed agent may be absent: "Not available".
 - -32602 for a span over 31 days, or `from` after `to`.
 
@@ -682,8 +698,12 @@ Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, 
 - `state`: `connecting`, `open` (the local port answers), `reconnecting` (try `tries` of 5, 5 seconds apart), `lost` (`reason` is the last line of `ssh`), `closed` (in `earlier`).
 - `target_host` is `127.0.0.1` when absent: letters, digits, `.`, `-`, `:` and `_`, at most 253, not beginning with `-`. Ports are 1 to 65535. -32602 otherwise.
 - A tunnel listens on `127.0.0.1` only. It stays when the app closes, and ends when the owner closes it, it cannot be brought back, or Core stops. None is opened by itself.
-- `earlier` holds the last 20; `tunnels.forget` takes one out.
-- `also_forwards`: ports the owner's SSH configuration forwards for this host as well.
+- `earlier` holds the last 20; `tunnels.forget` takes one out. One whose target is open is not offered there, and to the same host, target and port there is one entry.
+- The local port: `local_port` when named (-32005 when taken), else `target_port` when free, else the next free one (below 1024 the search starts 8000 higher: 443 becomes 8443). A port Core chose may still change while `connecting`, so use the row's `local_port` once it is `open`.
+- `tunnels.open` to the host, target and port of a `lost` row replaces that row ("Open again"). Removing a host closes its tunnels.
+- `also_forwards`: ports of this computer that the owner's SSH configuration forwards for this host and that this tunnel's `ssh` holds as well. Only while `open`.
+- A forward of the owner's configuration that cannot be bound (their terminal holds it, say) does not stop the tunnel; `notes` then has "HOST: PORT from your ssh configuration is in use already."
+- When the tunnel's own port cannot be bound, a port Core chose gives way to the next one; a named one is tried again. A port that does not answer within 20 seconds ends that try. Both count as tries.
 - Event `tunnels_changed {}`, at most once a second.
 - Errors: -32005 the local port is taken (`data: {port}`), or 50 tunnels are open; -32012 the host is not connected; -32001 an unknown id or host.
 
@@ -714,10 +734,12 @@ LogFilter {filter_id, state, matches, matched_bytes, searched_bytes, buckets?}
 - `logs.lines`: at most 500 lines and 512 KB an answer.
 - `text` is plain: colour codes of terminals are taken out, other control characters shown as `\x1b`; of a JSON line it is the message, and `fields` holds the whole object. A line over 64 KB is cut: `cut` is then its whole length in bytes. `more`: the line has no time and belongs to the entry before it.
 - `buckets` has at most 600 slices.
-- `words` are found anywhere, case ignored; `pattern` is a regular expression of the `regex` library, at most 1000 characters. A new filter ends the old search.
+- `words` are found anywhere in a line, case ignored, each of them, in any order; `pattern` is a regular expression of the `regex` library, at most 1000 characters. A new filter ends the old search.
 - `logs.at` answers the first line (with `filter_id`: match) at or after `time`.
-- `logs.give` writes lines `from_line` to `to_line` (both included; with `filter_id` they count matches), or without them everything the filter matches, into the agent's attachments. `type` is the paste of its path, without Return. Over 25 MB only the first 25 MB are written and `cut` is true. `matched_bytes` says beforehand how much a filter would write.
-- At most 4 logs are open; opening a fifth closes the one not looked at longest. A file that shrinks or is replaced is read anew, and `notes` says so. `growing`: new lines were seen; Core looks every 2 seconds while the reader asks.
+- A filter looks at the first 4 MB of a line. It is filtered by the time and level of its entry, so a level keeps a stack trace with its error. `matches` counts all of them also when only the first 1,000,000 can be looked at.
+- A Runner that was started again has forgotten its logs: Core opens them again under the same id on the next call, with the filter.
+- `logs.give` writes lines `from_line` to `to_line` (both included; with `filter_id` they count matches), or without them everything the filter matches, into the agent's attachments. `type` is the paste of its path, without Return. Over 25 MB only the first 25 MB are written and `cut` is true. `matched_bytes` says beforehand how much a filter would write. The file is named after the log: `api-lines-100-250.log`, `api-filtered.log`, then `-2` and so on.
+- At most 4 logs are open; opening a fifth closes the one not looked at longest. A file that shrinks or is replaced is read anew, and `notes` says so: so is one that was emptied and filled again (logrotate's `copytruncate`), seen by its size, its first 4 KB and the last 4 KB that were read. One that is refilled between two looks with the very same bytes in both places cannot be told from a file that grew. `growing`: new lines were seen; Core looks every 2 seconds while the reader asks.
 - A `.gz` of one file is unpacked into Core's cache (at most 2 GB), and removed on close and at Core's start.
 - Errors: -32001 no such file or an unknown id; -32602 not a text file, a folder, or a pattern that does not compile or is too large (the library's message); -32005 the Runner is too old; -32012 not connected.
 
@@ -907,6 +929,7 @@ Core's own files of a session are in `<data>/sessions/<id>/.switchyard/`, on a h
 | `SWITCHYARD_DATA_DIR` | Core data directory (database, per-session files) |
 | `SWITCHYARD_CLIENT_ID` | the `client_id` a client gave `terminals.register`; set by the client in the environment of the terminal it starts, read by `yard run` (`--client-id` does the same and wins), never passed on to the agent |
 | `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX` | agent executables (for tests) |
+| `SWITCHYARD_SSH` | the `ssh` Core runs (for tests) |
 | `SWITCHYARD_RUNNER_DIR` | on a remote host, the Runner's socket directory; on the Mac or Linux client running `yard host add`, where to look first for `switchyard-runner-linux-{amd64,arm64}` (then `../Resources/runner/` beside `yard`, then `/usr/lib/switchyard/runner/`) |
 | `SWITCHYARD_SSH`, `SWITCHYARD_SCP` | override the ssh and scp programs `yard host add` runs |
 
@@ -942,6 +965,10 @@ The settings `claude_path` and `codex_path` (strings, default empty: automatic) 
 - `worked_seconds` (preparing, running) and `waited_seconds` (waiting on me) count only time inside the period. They are null when no state change was recorded for the session. `times_since` is when recording began: figures do not cover earlier time.
 - `pull_request` is true when Switchyard recorded a pull request for the session; a pull request the agent opened without Switchyard is not known and shows as false.
 - `repo` is the last path component of the repository, null for scratch folders.
+
+### A removed agent (changed in 0.1.19)
+
+The time of a removed agent counts up to the last that Core recorded of it, not up to the end of the span: what it did after that is not known.
 
 ## Machine
 

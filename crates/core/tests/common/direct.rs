@@ -118,6 +118,8 @@ pub fn config(root: &Path) -> CoreConfig {
         secret_timeout: Duration::from_millis(800),
         connector_check_timeout: Duration::from_secs(5),
         progress_interval: Duration::from_secs(2),
+        tunnel_retry: Duration::from_millis(150),
+        tunnel_wait: Duration::from_secs(20),
         monitor_interval: Duration::from_millis(150),
         copy_measure_limit: Duration::from_secs(60),
         copy_remove_limit: Duration::from_secs(1800),

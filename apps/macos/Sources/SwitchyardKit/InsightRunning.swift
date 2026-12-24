@@ -52,6 +52,7 @@ extension RunningRow {
     @ObservationIgnored weak var store: AppStore?
     public internal(set) var supported = false
     public private(set) var view: Running?
+    @ObservationIgnored private var watching = false
     public private(set) var error: String?
     /// Rows that Core said had ended already, until a list no longer has them.
     public private(set) var ended: Set<String> = []
@@ -69,6 +70,10 @@ extension RunningRow {
     public func isOver(_ id: String) -> Bool { ended.contains(id) || view?.rows.contains { $0.id == id } != true }
     /// No row moves under the pointer: new ones come at the end, and the order is settled when it has left.
     public func hold(_ on: Bool) { held = on ? held ?? view?.rows : nil }
+
+    /// The card is shown: only then is it read again for an event.
+    public func watch(_ on: Bool) { watching = on }
+    func changed() { if watching { Task { await load() } } }
 
     public func load() async {
         guard supported, let store else { return }

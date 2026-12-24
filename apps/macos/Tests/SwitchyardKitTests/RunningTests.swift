@@ -54,6 +54,20 @@ import FakeCoreKit
         #expect(shown() == ["new", before[2], before[1]])
     }
 
+    @Test func aHostThatAnswersLaterIsSaidAndReadAgainOnlyWhileShown() async throws {
+        let (server, store) = try await insightStore { $0.state.editInstruments { $0.running = FakeInstruments.json(#"{"rows":[],"notes":["build-box has not answered."]}"#) } }
+        defer { server.stop(); store.stop() }
+        await store.running.load()
+        #expect(store.running.view?.notes == ["build-box has not answered."])
+        server.broadcast(.runningChanged)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(server.calls("running.list").count == 1)
+        store.running.watch(true)
+        server.state.editInstruments { $0.running = FakeInstruments.json(#"{"rows":[]}"#) }
+        server.broadcast(.runningChanged)
+        #expect(await waitUntil { store.running.view?.notes.isEmpty == true })
+    }
+
     @Test func stopActsAtOnceOnThatRowOnlyAndOnce() async throws {
         let answer = try rows()
         let (server, store) = try await insightStore { $0.state.editInstruments { $0.running = answer } }

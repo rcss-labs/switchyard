@@ -456,7 +456,10 @@ impl Engine {
         if let Ok(read) = &read {
             self.tell(&session, read);
             let state = timeline_state(&read.pull);
-            self.timeline.pull_request(id, state, self.now());
+            let since = session.created_at;
+            let opened = read.opened_at;
+            self.timeline
+                .pull_request(id, &read.pull, state, opened, since, self.now());
             self.needs_owner(id, needs_you(&read.pull));
         }
         if changed {

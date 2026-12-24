@@ -482,7 +482,7 @@ fn version_in(text: &str, name: &str, env: &Env) -> Option<String> {
                 || !before.contains([':', '@', '=', '.'])
                     && before
                         .to_ascii_lowercase()
-                        .contains(&name.to_ascii_lowercase());
+                        .starts_with(&name.to_ascii_lowercase());
             let end = after
                 .find(|c: char| !c.is_ascii_digit() && c != '.')
                 .unwrap_or(after.len());
@@ -491,10 +491,20 @@ fn version_in(text: &str, name: &str, env: &Env) -> Option<String> {
             // Two or three parts: four are an address.
             let dotted =
                 (2..=3).contains(&parts.len()) && parts.iter().all(|p| (1..=6).contains(&p.len()));
-            let a_value = env
-                .iter()
-                .any(|(of, value)| value.trim() == number && !of.contains("VERSION"));
-            (named && dotted && !a_value).then(|| format!("{name} {number}"))
+            // "991.882x" is not a version; "1.2.0rc1" and "1.2.0-beta" are.
+            let rest = &after[end..];
+            let ends = !rest.starts_with(|c: char| c.is_ascii_alphabetic())
+                || ["rc", "a", "b"].iter().any(|pre| {
+                    rest.strip_prefix(pre)
+                        .is_some_and(|n| n.starts_with(|c: char| c.is_ascii_digit()))
+                });
+            let a_value = env.iter().any(|(of, value)| {
+                !of.contains("VERSION")
+                    && value
+                        .split_whitespace()
+                        .any(|t| t == word || t.trim_start_matches('v') == number)
+            });
+            (named && dotted && ends && !a_value).then(|| format!("{name} {number}"))
         })
 }
 

@@ -172,9 +172,9 @@ struct MachineView: View {
         .navigationTitle("Machine")
         .sheet(isPresented: Binding(get: { store.tunnels.adding }, set: { store.tunnels.adding = $0 })) { NewTunnelSheet() }
         .background(WindowVisibility { windowVisible = $0 })
-        .onAppear { if model.board == nil { Task { await model.refresh() } }; model.setVisible(windowVisible) }
-        .onChange(of: windowVisible) { _, visible in model.setVisible(visible) }
-        .onDisappear { model.setVisible(false) }
+        .onAppear { if model.board == nil { Task { await model.refresh() } }; model.setVisible(windowVisible); store.running.watch(windowVisible) }
+        .onChange(of: windowVisible) { _, visible in model.setVisible(visible); store.running.watch(visible) }
+        .onDisappear { model.setVisible(false); store.running.watch(false) }
     }
 
     private var runningFirst: Bool { store.running.supported && !store.running.shownRows.isEmpty }

@@ -256,6 +256,7 @@ impl Engine {
             .get_host(name)
             .map_err(store_err)?
             .ok_or_else(|| not_found("host"))?;
+        self.tunnels_host_removed(name).await;
         if let Some(links) = self.links() {
             links.remove(name);
         }

@@ -38,7 +38,9 @@ fn the_timeline_tunnel_and_log_fixtures_are_what_the_types_say() {
         .flat_map(|lane| lane.pieces.iter().map(|piece| piece.kind))
         .collect();
     use PieceKind::*;
-    for kind in [Worked, Waited, Review, Limit, Failed, Ended, Mixed] {
+    for kind in [
+        Worked, Waited, YourTurn, Review, Limit, Failed, Ended, Mixed,
+    ] {
         assert!(kinds.contains(&kind), "{kind:?}");
     }
     let marks: Vec<LaneMarkKind> = timeline
