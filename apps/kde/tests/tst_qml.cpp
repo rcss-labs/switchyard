@@ -5935,6 +5935,78 @@ void anAgentOpenedFromOutsideDoesNotMarkThePlanSeen()
     s.settle();
     QCOMPARE(s.server.countOf("plan.seen"), 0);
 }
+
+void theTimelineShowsWhoWaited()
+{
+    Harness s(true, false);
+    s.daemon.seedTimeline();
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.timeline()->setClock([] { return QDateTime::fromString("2026-12-24T08:00:00Z", Qt::ISODate); });
+    s.controller.selectAgent("");
+    QTRY_VERIFY(shown(s, "timelineRow"));
+    click(s, "timelineRow");
+    QTRY_VERIFY(shown(s, "lane_s-retry"));
+    s.settle(400);
+    QVERIFY(::textOf(s, "timelineSentence").startsWith("Agents waited for you"));
+    auto *lane = s.itemNamed("lane_s-retry");
+    QVERIFY(within(lane, "piece_waited") && within(lane, "gap") && within(lane, "mark_subagent"));
+    s.shot("timeline");
+    auto *piece = within(lane, "piece_waited");
+    QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, sceneRect(piece).center());
+    QTRY_VERIFY(!s.controller.timeline()->picked().isEmpty());
+    s.shot("timeline-piece");
+    s.smallestWindow();
+    s.shot("timeline-small");
+}
+
+void theMachineScreenHasTheTunnels()
+{
+    Harness s(true, false);
+    s.daemon.seedTunnels();
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.openMachine();
+    QTRY_VERIFY(shown(s, "tunnel_t1"));
+    s.scrollTo("tunnelsCard");
+    s.shot("tunnels");
+    click(s, "tunnelNew");
+    QTRY_VERIFY(shown(s, "tunnelOpenNew"));
+    s.shot("tunnels-new");
+    click(s, "tunnelNew");
+    click(s, "tunnelTell");
+    QTRY_VERIFY(shown(s, "agentChoice"));
+    s.shot("tunnels-tell");
+}
+
+void theLogReaderScrollsTenMillionLines()
+{
+    Harness s(true, false);
+    s.daemon.seedLogs();
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    QTRY_VERIFY(shown(s, "logsRow"));
+    click(s, "logsRow");
+    QTRY_VERIFY(shown(s, "logPath"));
+    s.controller.logReader()->open("/var/log/app/api.log", "build-box");
+    QTRY_VERIFY(shown(s, "logLine"));
+    s.settle(400);
+    s.shot("log");
+    s.controller.logReader()->scrollTo(10000000);
+    QTRY_COMPARE(s.controller.logReader()->lines()->at(s.controller.logReader()->lines()->rowCount() - 1).value("number").toString(), QString("10,000,000"));
+    // The last line is inside the view, not cut off under it.
+    s.settle();
+    QVERIFY(s.controller.logReader()->lines()->rowCount() > 5);
+    s.controller.logReader()->scrollTo(1);
+    s.settle(300);
+    s.controller.logReader()->filter("timeout", false, {});
+    QTRY_VERIFY(shown(s, "logGiveAll"));
+    s.settle(300);
+    s.shot("log-filtered");
+    s.smallestWindow();
+    s.shot("log-small");
+}
 };
 
 int main(int argc, char **argv)

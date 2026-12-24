@@ -1,0 +1,94 @@
+// Tunnels (spec 0.1.19): a local port that reaches a port through a host.
+#include <QSignalSpy>
+
+#include "coreenv.h"
+#include "models/tunnels.h"
+#include "stubterminals.h"
+
+using namespace sy;
+
+class TstTunnels : public QObject {
+    Q_OBJECT
+    struct Env {
+        CoreEnv env;
+        TunnelsController *tunnels;
+        explicit Env() : env([](FakeDaemon &d) { d.seedTunnels(); }), tunnels(env.controller.tunnels()) { QVERIFY(env.connected()); }
+        void show()
+        {
+            tunnels->setShown(true);
+            QTRY_COMPARE(tunnels->rows()->rowCount(), 5);
+        }
+        QVariantMap row(const QString &id) const { return tunnels->rows()->at(tunnels->rows()->rowOf(id)); }
+    };
+
+private slots:
+    void eachSaysWhereItGoesAndHowItIs()
+    {
+        Env e;
+        e.show();
+        QCOMPARE(e.row("t1").value("route").toString(), QString("127.0.0.1:15432 \u2192 db.internal:5432 through build-box"));
+        QVERIFY(e.row("t1").value("words").toString().startsWith("open since "));
+        QVERIFY(e.row("t1").value("under").toString().contains("also forwards 5432"));
+        QVERIFY(!e.row("t1").value("web").toBool());
+        QCOMPARE(e.row("t3").value("words").toString(), QString("reconnecting, try 2"));
+        QCOMPARE(e.row("t4").value("words").toString(), QString("lost"));
+        QVERIFY(e.row("t4").value("under").toString().contains("Operation timed out"));
+        QVERIFY(e.row("t0").value("earlier").toBool() && e.row("t0").value("first").toBool());
+        QCOMPARE(e.tunnels->notes().size(), 1);
+    }
+
+    void itIsReadOnlyWhileShownAndAfterAChange()
+    {
+        Env e;
+        e.env.daemon.tunnelsChanged();
+        QTest::qWait(100);
+        QCOMPARE(e.env.server.countOf("tunnels.list"), 0);
+        e.show();
+        e.env.daemon.tunnelsChanged();
+        QTRY_COMPARE(e.env.server.countOf("tunnels.list"), 2);
+        e.tunnels->setShown(false);
+        e.env.daemon.tunnelsChanged();
+        QTest::qWait(100);
+        QCOMPARE(e.env.server.countOf("tunnels.list"), 2);
+    }
+
+    void openCloseForgetAndAgain()
+    {
+        Env e;
+        e.show();
+        QVERIFY(!e.tunnels->openTunnel("build-box", "", "70000", "", ""));
+        QCOMPARE(e.env.server.countOf("tunnels.open"), 0);
+        QVERIFY(e.tunnels->openTunnel("build-box", "", "9000", "", "admin"));
+        QTRY_COMPARE(e.tunnels->rows()->rowCount(), 6);
+        const auto p = e.env.server.requests().last().second;
+        QVERIFY(!p.contains("local_port") && !p.contains("target_host"));
+        e.tunnels->close("new");
+        QTRY_COMPARE(e.tunnels->rows()->rowCount(), 5);
+        e.tunnels->forget("t0");
+        QTRY_COMPARE(e.tunnels->rows()->rowCount(), 4);
+        e.env.daemon.tunnelFailure = {-32005, QStringLiteral("local port 8080 is taken")};
+        e.tunnels->reopen("t4");
+        QTRY_COMPARE(e.tunnels->problem(), QString("local port 8080 is taken"));
+    }
+
+    void theAgentIsToldWithoutReturnAndTheAddressCopied()
+    {
+        StubTerminals terminals;
+        Env e;
+        e.env.controller.question()->setTerminals(&terminals);
+        e.show();
+        QSignalSpy copied(e.tunnels, &TunnelsController::copyRequested);
+        e.tunnels->copy("t1");
+        QCOMPARE(copied.at(0).at(0).toString(), QString("127.0.0.1:15432"));
+        QSignalSpy link(e.tunnels, &TunnelsController::linkRequested);
+        e.tunnels->openWeb("t3"); // not open yet
+        QCOMPARE(link.size(), 0);
+        const QString agent = e.env.controller.liveAgents().first().toMap().value("id").toString();
+        e.tunnels->tell("t1", agent);
+        QTRY_VERIFY(terminals.all().contains("orders db is reachable at 127.0.0.1:15432."));
+        QVERIFY(!terminals.all().contains('\r'));
+    }
+};
+
+QTEST_MAIN(TstTunnels)
+#include "tst_tunnels.moc"

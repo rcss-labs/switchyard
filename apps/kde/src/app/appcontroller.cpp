@@ -3,7 +3,9 @@
 #include <utility>
 
 #include <QCoreApplication>
+#include <QClipboard>
 #include <QDesktopServices>
+#include <QGuiApplication>
 #include <QLocale>
 #include <QVersionNumber>
 #include <QUrl>
@@ -89,6 +91,10 @@ AppController::AppController(QObject *parent)
                &m_questions),
       m_plan([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
              [this](const QString &id) { return m_agents.find(id); }, &m_questions),
+      m_timeline([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                 [this](const QString &id) { return m_agents.find(id); }),
+      m_tunnels([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_questions),
+      m_logReader([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_questions),
       m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
               [this](const QString &id) { return m_agents.find(id); }, &m_questions),
       m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
@@ -184,6 +190,11 @@ AppController::AppController(QObject *parent)
         m_collisions.setSupported(m_client.hasCapability(QStringLiteral("collisions")));
         m_limits.setSupported(m_client.hasCapability(QStringLiteral("limits")));
         m_plan.setSupported(m_client.hasCapability(QStringLiteral("plan")));
+        m_timeline.setSupported(m_client.hasCapability(QStringLiteral("timeline")));
+        m_tunnels.setSupported(m_client.hasCapability(QStringLiteral("tunnels")));
+        m_logReader.setSupported(m_client.hasCapability(QStringLiteral("logs")));
+        if ((m_section == QLatin1String("timeline") && !m_timeline.supported()) || (m_section == QLatin1String("logs") && !m_logReader.supported()))
+            setSection(QStringLiteral("inbox"));
         if (!m_plan.supported() && m_section == QLatin1String("plan")) setSection(QStringLiteral("inbox")); // an older Core has no such screen
         m_ticketCheck.setSupported(m_client.hasCapability(QStringLiteral("ticket_check")));
         m_teach.setSupported(m_client.hasCapability(QStringLiteral("teach")));
@@ -194,6 +205,19 @@ AppController::AppController(QObject *parent)
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
     connect(this, &AppController::countsChanged, &m_pulls, &PullsController::sessionsChanged);
     // The plan screen: read only while it is on screen; leaving it, or hiding the window, marks it seen.
+    // Each is read only while it is on screen.
+    const auto instrumentsShown = [this] {
+        const bool page = m_windowShown && m_selected.isEmpty();
+        m_timeline.setShown(page && m_section == QLatin1String("timeline"));
+        m_logReader.setShown(page && m_section == QLatin1String("logs"));
+    };
+    connect(this, &AppController::windowShownChanged, this, instrumentsShown);
+    connect(this, &AppController::selectedAgentChanged, this, instrumentsShown);
+    connect(this, &AppController::viewChanged, this, instrumentsShown);
+    connect(&m_timeline, &TimelineController::agentRequested, this, [this](const QString &id) { openAgent(id, QStringLiteral("terminal")); });
+    connect(&m_tunnels, &TunnelsController::linkRequested, this, [this](const QString &url) { openWebLink(url); });
+    connect(&m_tunnels, &TunnelsController::copyRequested, this, [](const QString &text) { QGuiApplication::clipboard()->setText(text); });
+    connect(&m_logReader, &LogReaderController::copyRequested, this, [](const QString &text) { QGuiApplication::clipboard()->setText(text); });
     const auto planShown = [this] {
         m_plan.setWindowShown(m_windowShown);
         m_plan.setShown(m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("plan"));
@@ -602,6 +626,8 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
     create->shortcut = QStringLiteral("Ctrl+N");
     action("questions", "Questions");
     if (m_plan.supported()) action("plan", "Plan");
+    if (m_timeline.supported()) action("timeline", "Timeline");
+    if (m_logReader.supported()) action("logs", "Open a log\u2026");
     if (m_teach.supported()) {
         // The projects of this computer: the repos and the folders agents came from.
         QSet<QString> projects;
@@ -686,6 +712,15 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::TicketCheckChanged:
         m_ticketCheck.take(event.data);
+        break;
+    case Event::Type::TunnelsChanged:
+        m_tunnels.tunnelsChanged();
+        break;
+    case Event::Type::LogChanged:
+        m_logReader.logChanged(event.data.value("file").toObject());
+        break;
+    case Event::Type::LogFilterChanged:
+        m_logReader.filterChanged(event.data.value("id").toString(), event.data.value("filter").toObject());
         break;
     case Event::Type::PlanChanged:
         m_plan.planChanged();
@@ -1566,4 +1601,13 @@ void AppController::checkForUpdates()
         m_updateLocalError = r.errorMessage;
         Q_EMIT updateChanged();
     });
+}
+
+QVariantList AppController::liveAgents() const
+{
+    QVariantList out;
+    for (const Session &s : m_agents.all())
+        if (s.state != SessionState::Done && s.state != SessionState::Failed)
+            out << QVariantMap{{"id", s.id}, {"name", s.name.simplified()}};
+    return out;
 }

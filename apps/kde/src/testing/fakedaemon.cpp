@@ -301,6 +301,7 @@ void FakeDaemon::install()
     installCare();
     installWatch();
     installPlan();
+    install019();
     installCopies();
     s.setHandler("system.ping", [this](const QJsonObject &) {
         QJsonObject out{{"version", "0.1.0-fake"}};

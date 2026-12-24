@@ -1,0 +1,113 @@
+// The reader for big logs (docs/api.md, "Logs"). It holds only the lines around those on screen, whatever the file is.
+// Times are the clock as the log wrote it: formatted in UTC, never local. A log's text is plain, never markup.
+#pragma once
+
+#include <QJsonObject>
+#include <QTimer>
+#include <QVariantMap>
+
+#include "models/plan.h" // PlanRows
+
+namespace sy {
+
+class QuestionsController;
+
+class LogReaderController : public QObject {
+    Q_OBJECT
+    Q_PROPERTY(bool supported READ supported NOTIFY changed)
+    /// {name, path, host, read, state, notes, growing}; empty while no log is open.
+    Q_PROPERTY(QVariantMap file READ file NOTIFY changed)
+    /// The lines on screen.
+    Q_PROPERTY(sy::PlanRows *lines READ lines CONSTANT)
+    /// How many there are to scroll through (lines, or matches), and the number of the first on screen, from 1.
+    Q_PROPERTY(double total READ total NOTIFY changed)
+    Q_PROPERTY(double first READ first NOTIFY moved)
+    Q_PROPERTY(bool filtered READ filtered NOTIFY changed)
+    Q_PROPERTY(QString matches READ matches NOTIFY changed)
+    /// What "give everything" would write, in words; empty without a filter.
+    Q_PROPERTY(QString matchedSize READ matchedSize NOTIFY changed)
+    /// [{total, errors, warnings, tip}], heights from 0 to 1.
+    Q_PROPERTY(QVariantList bars READ bars NOTIFY changed)
+    Q_PROPERTY(bool follow READ follow WRITE setFollow NOTIFY changed)
+    Q_PROPERTY(QString problem READ problem NOTIFY changed)
+    Q_PROPERTY(QString said READ said NOTIFY changed)
+    /// The selected lines by their place in the view; 0 when none.
+    Q_PROPERTY(double selectedFrom READ selectedFrom NOTIFY selectionChanged)
+    Q_PROPERTY(double selectedTo READ selectedTo NOTIFY selectionChanged)
+public:
+    LogReaderController(RpcFunction rpc, QuestionsController *terminals, QObject *parent = nullptr);
+
+    bool supported() const { return m_supported; }
+    void setSupported(bool on);
+    /// Nothing is read while nobody looks.
+    void setShown(bool shown);
+    void logChanged(const QJsonObject &file);
+    void filterChanged(const QString &id, const QJsonObject &filter);
+
+    QVariantMap file() const;
+    PlanRows *lines() { return &m_lines; }
+    double total() const;
+    double first() const { return double(m_first); }
+    bool filtered() const { return !m_filter.isEmpty(); }
+    QString matches() const;
+    QString matchedSize() const;
+    QVariantList bars() const;
+    bool follow() const { return m_follow; }
+    void setFollow(bool on);
+    QString problem() const { return m_problem; }
+    QString said() const { return m_said; }
+    double selectedFrom() const { return double(std::min(m_anchor, m_point)); }
+    double selectedTo() const { return double(std::max(m_anchor, m_point)); }
+
+    Q_INVOKABLE void open(const QString &path, const QString &host = {});
+    Q_INVOKABLE void close();
+    Q_INVOKABLE void setVisibleLines(int count);
+    Q_INVOKABLE void scrollTo(double first);
+    Q_INVOKABLE void scrollBy(double lines) { scrollTo(double(m_first) + lines); }
+    /// Words or a pattern, the levels that are on (none is all), and the time span of the histogram.
+    Q_INVOKABLE void filter(const QString &text, bool pattern, const QStringList &levels);
+    Q_INVOKABLE void clearSpan();
+    Q_INVOKABLE void keepSpan(int fromBar, int toBar);
+    Q_INVOKABLE void goToBar(int bar);
+    /// "14:02", "14:02:10" (of the first day) or "2026-12-23 14:02". False when it is none.
+    Q_INVOKABLE bool goToTime(const QString &time);
+    Q_INVOKABLE void select(double at, bool extend);
+    Q_INVOKABLE void give(const QString &session, bool everything);
+    Q_INVOKABLE void copySelected();
+
+signals:
+    void changed();
+    void moved();
+    void selectionChanged();
+    void copyRequested(const QString &text);
+
+private:
+    void reread();
+    void reopen();
+    /// Puts what is held of the lines on screen there; false when not all of them are.
+    bool put();
+    void show();
+    void fetch(bool exact = false);
+    void sendFilter();
+    void goTo(const QDateTime &time);
+    QJsonObject buckets() const;
+    void say(const QString &what);
+    void dropCache();
+
+    RpcFunction m_rpc;
+    QuestionsController *m_terminals;
+    bool m_supported = false, m_shown = false, m_follow = false, m_fetching = false, m_stale = false;
+    QJsonObject m_file, m_filter, m_wanted; ///< m_wanted: the parameters of the filter asked for
+    QString m_words, m_problem, m_said;
+    bool m_pattern = false;
+    QStringList m_levels;
+    QDateTime m_spanFrom, m_spanTo;
+    qint64 m_first = 1, m_anchor = 0, m_point = 0;
+    int m_visible = 30;
+    int m_log = 0, m_search = 0; ///< which log and which filter an answer belongs to
+    QJsonArray m_cache;          ///< the lines around those on screen
+    qint64 m_cacheFirst = 0, m_cacheTotal = -1;
+    PlanRows m_lines;
+};
+
+} // namespace sy

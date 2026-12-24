@@ -35,8 +35,8 @@ Kirigami.Page {
 
     // Visible means asked: leaving the screen, or hiding the window, stops the polling.
     readonly property bool shown: visible && app.windowShown && app.connectionState === "connected"
-    onShownChanged: machine.active = shown
-    Component.onCompleted: machine.active = shown
+    onShownChanged: { machine.active = shown; app.tunnels.setShown(shown) }
+    Component.onCompleted: { machine.active = shown; app.tunnels.setShown(shown) }
     Component.onDestruction: machine.active = false
 
     header: QQC2.ToolBar {
@@ -305,6 +305,7 @@ Kirigami.Page {
                             Repeater { model: page.machine.processes; FactRow { required property var modelData; name: modelData.name; value: modelData.value } }
                             QQC2.Label { visible: page.machine.processes.length === 0; text: "No process of this agent is running."; opacity: 0.7 }
                         }
+                        TunnelsCard { Layout.fillWidth: true }
                         Panel {
                             title: "This computer today"
                             Layout.fillWidth: true
