@@ -5918,6 +5918,22 @@ void aLongTitleOrNameNeverPushesOutSinceWhenAndACountLeadsToItsStep()
     auto *failed = s.itemNamed("plan_s:s:s-release:upload/checks");
     QVERIFY(failed && sceneRect(list).intersects(sceneRect(failed)));
 }
+
+void anAgentOpenedFromOutsideDoesNotMarkThePlanSeen()
+{
+    Harness s(true, false);
+    seedPlanAgents(s.daemon);
+    s.server.listen();
+    openPlanScreen(s);
+    QWidget other; // another program in front
+    other.show();
+    other.activateWindow();
+    QTRY_VERIFY(!s.window->isActiveWindow());
+    s.window->showAgent("s3", "terminal");
+    QCOMPARE(s.controller.selectedAgentId(), QString("s3"));
+    s.settle();
+    QCOMPARE(s.server.countOf("plan.seen"), 0);
+}
 };
 
 int main(int argc, char **argv)
