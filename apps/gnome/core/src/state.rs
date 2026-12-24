@@ -133,6 +133,8 @@ pub struct AppState {
     pub connection: Connection,
     /// What Core said it can do in `system.ping`; empty for an older Core.
     pub capabilities: Vec<String>,
+    /// The six instruments on agents: what is shown of them.
+    pub insight: crate::insight::Insight,
     pub disk: crate::copies::Disk,
     pub agents: BTreeMap<String, Session>,
     pub inbox: Vec<SourceItem>,
@@ -245,6 +247,7 @@ pub struct Notice {
 impl Default for AppState {
     fn default() -> Self {
         AppState {
+            insight: Default::default(),
             connection: Connection::Connecting,
             disk: Default::default(),
             capabilities: vec![],
@@ -598,6 +601,14 @@ impl AppState {
             Event::CopiesChanged(_) => None,
             // The controller lists them again.
             Event::ProjectsChanged {} | Event::CollisionsChanged {} => None,
+            // The plan screen is built beside this one.
+            Event::PlanChanged {} => None,
+            // The controller reads what is shown again.
+            Event::BranchesChanged {} | Event::ToolboxChanged { .. } => None,
+            Event::BundleChanged { session_id, bundle } => {
+                self.insight.bundle_changed(&session_id, *bundle);
+                None
+            }
             // The controller hands this to the window, which owns the terminals.
             Event::TerminalType { .. } => None,
             Event::LimitsChanged(limits) => {

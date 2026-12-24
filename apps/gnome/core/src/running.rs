@@ -1,0 +1,126 @@
+//! The words of "Left running".
+
+use crate::copies::visible;
+use crate::machine::format_bytes;
+use crate::viewmodel::{relative_time, state_label};
+use chrono::{DateTime, Utc};
+use switchyard_proto::*;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub id: String,
+    pub title: String,
+    pub facts: String,
+    pub whose: String,
+    pub session: Option<String>,
+    /// `http://localhost:PORT`, on this computer only.
+    pub open: Option<String>,
+    /// For a row of another computer: what to copy.
+    pub address: Option<String>,
+    pub force: bool,
+}
+
+fn port_words(port: &Port) -> String {
+    match port.open_to_network {
+        true => format!(
+            "port {}, all addresses: reachable from the network",
+            port.port
+        ),
+        false => format!("{}:{}", visible(&port.address), port.port),
+    }
+}
+
+fn whose(row: &RunningRow, now: DateTime<Utc>) -> String {
+    let who = match (&row.session_id, &row.session_name) {
+        (None, _) => return "no agent".into(),
+        (Some(_), None) => "an agent that was removed".into(),
+        (Some(_), Some(name)) => {
+            let state = row
+                .session_state
+                .map(|s| format!(", {}", state_label(s).to_lowercase()));
+            format!("{}{}", visible(name), state.unwrap_or_default())
+        }
+    };
+    let who = match row.ended_at {
+        Some(at) => format!("{who} \u{b7} it ended {}", relative_time(at, now)),
+        None => who,
+    };
+    match row.by {
+        // Without the mark, the folder is all that says so.
+        RunningBy::Folder => format!("stands in the folder of {who}"),
+        _ => who,
+    }
+}
+
+pub fn rows(running: &Running, now: DateTime<Utc>) -> Vec<Row> {
+    running
+        .rows
+        .iter()
+        .map(|row| {
+            let mut title = vec![visible(&row.name)];
+            title.extend(row.ports.iter().map(port_words));
+            if row.ports.is_empty() {
+                title.push("no port".into());
+            }
+            let mut facts = vec![];
+            if let Some(host) = &row.host {
+                facts.push(format!("on {}", visible(host)));
+            }
+            if let Some(container) = &row.container {
+                facts.push(format!("container of {}", visible(&container.image)));
+            }
+            if !row.chain.is_empty() {
+                let chain: Vec<String> = row.chain.iter().map(|c| visible(c)).collect();
+                facts.push(chain.join(" > "));
+            }
+            if let Some(since) = row.since {
+                facts.push(format!("started {}", relative_time(since, now)));
+            }
+            if let Some(bytes) = row.memory_bytes {
+                facts.push(format_bytes(bytes as f64));
+            }
+            match row.below {
+                Some(1) => facts.push("1 process below it will go on".into()),
+                Some(n) if n > 1 => facts.push(format!("{n} processes below it will go on")),
+                _ => {}
+            }
+            let port = row.ports.first();
+            let local = row.host.is_none();
+            Row {
+                id: row.id.clone(),
+                title: title.join(" \u{b7} "),
+                facts: facts.join(" \u{b7} "),
+                whose: whose(row, now),
+                session: row
+                    .session_name
+                    .is_some()
+                    .then(|| row.session_id.clone())
+                    .flatten(),
+                open: port
+                    .filter(|_| local)
+                    .map(|p| format!("http://localhost:{}", p.port)),
+                address: port
+                    .filter(|_| !local)
+                    .map(|p| format!("{}:{}", visible(&p.address), p.port)),
+                force: row.can_force,
+            }
+        })
+        .collect()
+}
+
+/// What an agent's row says of its servers.
+pub fn count(running: u32) -> Option<String> {
+    match running {
+        0 => None,
+        1 => Some("1 server".into()),
+        n => Some(format!("{n} servers")),
+    }
+}
+
+pub fn not_listed(running: &Running) -> Vec<String> {
+    running
+        .not_listed
+        .iter()
+        .map(|h| format!("Not listed: {}. Update Switchyard there.", visible(h)))
+        .collect()
+}

@@ -1,0 +1,158 @@
+//! What is held of the six instruments on agents (docs/api.md, "Instruments on agents"). Each part
+//! is read only while something shows it.
+
+use crate::copies::visible;
+use crate::files_seen::FilesKey;
+use crate::RpcError;
+use std::collections::{BTreeMap, BTreeSet};
+use switchyard_proto::*;
+
+/// One answer of Core about `K`, read while it is shown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Watched<K, T> {
+    shown: Option<K>,
+    /// What `value` belongs to: it stays when the page goes, until another is asked for.
+    of: Option<K>,
+    pub value: Option<T>,
+    pub error: Option<String>,
+    asked: u64,
+    taken: u64,
+}
+
+impl<K, T> Default for Watched<K, T> {
+    fn default() -> Self {
+        Watched {
+            shown: None,
+            of: None,
+            value: None,
+            error: None,
+            asked: 0,
+            taken: 0,
+        }
+    }
+}
+
+impl<K: Clone + PartialEq, T> Watched<K, T> {
+    /// What is on screen now. True when it has to be read: it came, or another came.
+    pub fn show(&mut self, key: Option<K>) -> bool {
+        let came = key.is_some() && key != self.shown;
+        if let Some(key) = &key {
+            if self.of.as_ref() != Some(key) {
+                self.of = Some(key.clone());
+                self.value = None;
+                self.error = None;
+                // What is on its way was asked about something else.
+                self.taken = self.asked;
+            }
+        }
+        self.shown = key;
+        came
+    }
+
+    pub fn shown(&self) -> Option<&K> {
+        self.shown.as_ref()
+    }
+
+    pub fn of(&self) -> Option<&K> {
+        self.of.as_ref()
+    }
+
+    /// The call to make, when something is shown: its key and number.
+    pub fn begin(&mut self) -> Option<(K, u64)> {
+        let key = self.shown.clone()?;
+        self.asked += 1;
+        Some((key, self.asked))
+    }
+
+    /// The answer of call `number`; an older one than what is held is left out.
+    pub fn take(&mut self, number: u64, key: &K, result: Result<T, RpcError>) {
+        if number <= self.taken || self.of.as_ref() != Some(key) {
+            return;
+        }
+        match result {
+            Ok(value) => {
+                self.taken = number;
+                self.value = Some(value);
+                self.error = None;
+            }
+            // It is read again after the reconnect.
+            Err(RpcError::Disconnected) => {}
+            Err(error) => {
+                self.taken = number;
+                self.error = Some(visible(&error.user_message()));
+            }
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Insight {
+    pub branches: Watched<(), Branches>,
+    pub running: Watched<(), Running>,
+    pub files: Watched<FilesKey, SeenFiles>,
+    pub toolbox: Watched<String, Toolbox>,
+    pub account: Watched<String, Account>,
+    pub bundles: Watched<String, Vec<Bundle>>,
+    /// Why "Stop" did not do it, by row.
+    stop_notes: BTreeMap<String, String>,
+    /// Why a fetch did not start, by repository and host.
+    pub fetch_problems: BTreeMap<(String, Option<String>), String>,
+    /// Why a bundle was not taken, by agent.
+    bundle_problems: BTreeMap<String, String>,
+    /// Bundles this app added to running agents, which are told when they are ready.
+    to_tell: BTreeSet<(String, String)>,
+}
+
+impl Insight {
+    pub fn stop_note(&self, id: &str) -> Option<&str> {
+        self.stop_notes.get(id).map(String::as_str)
+    }
+
+    pub fn set_stop_note(&mut self, id: &str, note: Option<String>) {
+        match note {
+            Some(note) => self.stop_notes.insert(id.into(), note),
+            None => self.stop_notes.remove(id),
+        };
+    }
+
+    pub fn bundle_problem(&self, session: &str) -> Option<&str> {
+        self.bundle_problems.get(session).map(String::as_str)
+    }
+
+    pub fn set_bundle_problem(&mut self, session: &str, problem: Option<String>) {
+        match problem {
+            Some(problem) => self.bundle_problems.insert(session.into(), problem),
+            None => self.bundle_problems.remove(session),
+        };
+    }
+
+    /// A bundle this app added to a running agent: it is told once it is ready.
+    pub fn tell_later(&mut self, session: &str, id: &str) {
+        self.to_tell.insert((session.into(), id.into()));
+    }
+
+    /// True once, when a bundle that is to be told can be.
+    pub fn take_tell(&mut self, session: &str, bundle: &Bundle) -> bool {
+        let key = (session.to_string(), bundle.id.clone());
+        match bundle.state {
+            BundleState::Ready | BundleState::GivenAsIs => self.to_tell.remove(&key),
+            BundleState::Failed | BundleState::Cancelled => {
+                self.to_tell.remove(&key);
+                false
+            }
+            BundleState::Unpacking | BundleState::Counting => false,
+        }
+    }
+
+    /// `bundle_changed`, and the answer of `bundles.add`.
+    pub fn bundle_changed(&mut self, session: &str, bundle: Bundle) {
+        if self.bundles.of().map(String::as_str) != Some(session) {
+            return;
+        }
+        let list = self.bundles.value.get_or_insert_with(Vec::new);
+        match list.iter_mut().find(|b| b.id == bundle.id) {
+            Some(slot) => *slot = bundle,
+            None => list.push(bundle),
+        }
+    }
+}

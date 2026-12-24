@@ -31,6 +31,11 @@ pub enum Change {
     TerminalWanted(String),
     /// Core asks this app to type the line after a limit reset, and to say what it did.
     TerminalType(crate::limits::TypeRequest),
+    /// A bundle this app added to a running agent is ready: the agent is told (`bundles.told`).
+    TellBundle {
+        session_id: String,
+        id: String,
+    },
 }
 
 /// How `runs.stop_all` ended, from the app's side.
@@ -123,6 +128,7 @@ fn close(attempt: Arc<Attempt>) {
 }
 
 mod copies;
+mod insight;
 mod tickets;
 
 /// A running `connectors.connect`. An older Core has nothing to cancel.
@@ -329,6 +335,7 @@ impl Controller {
                 self.register_terminals();
                 self.load_all();
                 self.read_copies_again();
+                self.read_insight_again();
                 self.probe_answer_support();
                 self.probe_connect_support();
                 self.load_projects();
@@ -371,6 +378,14 @@ impl Controller {
                     }
                     return;
                 }
+                let reload_branches = matches!(event, Event::BranchesChanged {});
+                let tools_of = match &event {
+                    Event::ToolboxChanged { session_id } => Some(session_id.clone()),
+                    _ => None,
+                };
+                if let Event::BundleChanged { session_id, bundle } = &event {
+                    self.bundle_event(session_id, bundle);
+                }
                 let reload_collisions = matches!(event, Event::CollisionsChanged {});
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 // A project that was opened is listed again.
@@ -396,6 +411,14 @@ impl Controller {
                 }
                 if reload_inbox {
                     self.load_inbox();
+                }
+                if reload_branches {
+                    self.load_branches();
+                }
+                if tools_of.is_some()
+                    && self.inner.state.lock().unwrap().insight.toolbox.shown() == tools_of.as_ref()
+                {
+                    self.load_toolbox(false);
                 }
                 if reload_collisions {
                     self.load_collisions();

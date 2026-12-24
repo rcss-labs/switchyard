@@ -49,3 +49,12 @@ pub mod workers;
 
 pub use error::{RpcError, RpcResult};
 pub use secret::Secret;
+pub mod account;
+pub mod branches;
+pub mod bundles;
+pub mod files_seen;
+pub mod insight;
+pub mod running;
+pub mod toolbox;
+#[cfg(test)]
+mod insight_words_tests;

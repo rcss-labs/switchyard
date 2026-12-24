@@ -64,6 +64,9 @@ fn session(
             unpriced_models: vec![],
         },
         copy_removed_at: Default::default(),
+        files: None,
+        running: 0,
+        account: None,
     }
 }
 

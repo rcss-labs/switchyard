@@ -180,7 +180,7 @@ fn an_update_available_notice_reaches_the_listener() {
             .expect("a notice")
         {
             Change::Notice(n) => break n,
-            Change::State | Change::TerminalWanted(_) | Change::TerminalType(_) => {}
+            _ => {}
         }
     };
     assert_eq!(notice.kind, NoticeKind::UpdateAvailable);
