@@ -149,6 +149,8 @@ pub enum Event {
     SearchIndexChanged(crate::search::SearchStatus),
     /// The check of an inbox item moved on.
     TicketCheckChanged(Box<crate::ready::TicketCheck>),
+    /// At most once in 2 seconds; a client then calls `plan.get`.
+    PlanChanged {},
     /// The old copies changed; without `copies` only the job moved.
     CopiesChanged(Box<crate::copies::Copies>),
     /// The list of a project changed; clients that show it re-list with `teach.list`.
@@ -240,6 +242,9 @@ pub const CAPABILITY_ATTACHMENTS: &str = "attachments";
 /// `copies.*`, the event `copies_changed` and `Session.copy_removed_at`.
 pub const CAPABILITY_COPIES: &str = "copies";
 
+/// `plan.*`, the event `plan_changed` and the setting `plan_reports`.
+pub const CAPABILITY_PLAN: &str = "plan";
+
 // The six instruments of 0.1.15 on what an agent has, sees and leaves behind.
 /// `branches.*` and the event `branches_changed`.
 pub const CAPABILITY_BRANCHES: &str = "branches";
@@ -286,6 +291,17 @@ pub mod method {
     pub const COLLISIONS_QUIET: &str = "collisions.quiet";
     pub const COLLISIONS_NOTES: &str = "collisions.notes";
     pub const LIMITS_GET: &str = "limits.get";
+
+    pub const PLAN_GET: &str = "plan.get";
+    /// "Mark as seen", and when the screen is left.
+    pub const PLAN_SEEN: &str = "plan.seen";
+    /// What `yard plan set` calls.
+    pub const PLAN_REPORT: &str = "plan.report";
+    pub const PLAN_STEP: &str = "plan.step";
+    /// The message that asks an agent for its plan.
+    pub const PLAN_ASK: &str = "plan.ask";
+    pub const PLAN_EDIT: &str = "plan.edit";
+
     pub const SESSIONS_ANSWER: &str = "sessions.answer";
     pub const CREDS_AWS: &str = "creds.aws";
     pub const CREDS_GIT: &str = "creds.git";
@@ -709,6 +725,12 @@ mod tests {
         assert!(stored_before.teach_suggestions);
         let off: Settings = serde_json::from_value(json!({"step_lists": false})).unwrap();
         assert!(!off.step_lists);
+    }
+
+    #[test]
+    fn plan_reports_is_on_at_first() {
+        let stored_before: Settings = serde_json::from_value(json!({})).unwrap();
+        assert!(stored_before.plan_reports);
     }
 
     #[test]

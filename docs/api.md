@@ -139,7 +139,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `plan_changed {}`, `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -551,6 +551,57 @@ What is sent to the AI provider (Anthropic for Claude Code, OpenAI for Codex, th
 - Codex: nothing of the owner's folders, `AGENTS.md`, skills or time zone (see above). Its own tool and instruction text is sent, as for any Codex call.
 
 Neither CLI keeps a conversation (`--no-session-persistence`, `--ephemeral`).
+
+## Plan
+
+Capability `plan`: every agent's goals and steps on one screen. It only shows; nothing here holds back or checks what an agent does.
+
+```
+plan.get    {} -> Plan
+plan.seen   {} -> Plan                        "Mark as seen", and when the screen is left
+plan.report {session_id, plan} -> {steps}     what `yard plan set` calls
+plan.step   {session_id, id, state, note?, waiting_for?} -> {}
+plan.ask    {session_id} -> {type: Step[]}    the message that asks an agent for its plan; type it
+plan.edit   {op, ...} -> Plan                 the owner's additions
+
+Plan       {groups: PlanGroup[], counts, seen_at?, changes: PlanChange[], waits: PlanWait[], notes?, taught_text?}
+PlanGroup  {id, title, source, goals: PlanGoal[]}
+PlanGoal   {id, title, source, session_ids: string[], done, total, steps: PlanStep[], stated_at?, hidden?, folded?}
+PlanStep   {id, title, state, source, session_id?, worker?, by?, since?, waiting_for?, note?, said?: {state, at}, stale?, link?: {kind, text, url?}}
+PlanCounts {done, running, waiting, failed, todo, skipped}
+PlanChange {at, group, goal, step, title, from?, to}
+PlanWait   {kind, session_id, title, text?, since, question_id?, url?, goal?, step?}
+```
+
+- `state`: `todo`, `running`, `waiting`, `done`, `failed`, `skipped`. `source` of a step: `stated`, `list`, `worker`, `session`, `pull`, `check`, `tag`, `release`, `owner`; of a group or goal: `stated`, `project`, `owner`. `link.kind`: `pull`, `check`, `tag`, `release`. `PlanWait.kind`: `question`, `step` (with `goal` and `step`), `pull`.
+- Group and goal ids are Core's and opaque. A step id is unique within its goal: address a step by both.
+- `said` is the agent's word when what is observed differs. `stale`: stated as running or waiting, and its agent does not work. `folded`: all done for a day. `stated_at`: when its agent last stated the goal.
+- `changes`: what changed since `seen_at`, newest first, at most 200. `from` is absent for a new step.
+- `taught_text`: what agents are told while the setting `plan_reports` ("Let agents state their plan", on unless switched off) is on; Settings shows it.
+- `plan_changed {}` follows a change, at most once in 2 seconds; then call `plan.get`. While the screen is visible, also call it every 10 seconds: that keeps Core reading the subagents of all agents.
+- `plan.edit` ops: `add_group {title}`, `add_goal {group, title}`, `rename {id, title}`, `move {id, group?, before?}`, `assign {session_id, goal}`, `unassign {session_id}`, `hide {id}`, `show {id}`, `set_step {goal, step, state}` (`state: null` takes it back), `delete {id}`.
+- Errors: -32001 an unknown session, goal or step; -32602 a plan that does not fit, `data` `{path, reason}`; -32005 an edit of what the owner did not make.
+- Without the capability an app shows no Plan entry.
+
+### How an agent states its plan
+
+```
+yard plan set          the whole plan as JSON on stdin; replaces the agent's earlier one
+yard plan step ID STATE [--note TEXT] [--waiting-for TEXT]
+yard plan show         what Switchyard holds for this agent, as JSON
+```
+
+```json
+{"groups":[{"id":"4.14","title":"Version 4.14","goals":[
+  {"id":"upload","title":"Upload large files in parts","steps":[
+    {"id":"tests","title":"Tests for files over 2 GB","state":"running","by":"test writer"},
+    {"id":"pr","title":"Pull request","state":"todo","pull":415},
+    {"id":"tag","title":"Release tag","state":"todo","tag":"v4.14.0"}]}]}]}
+```
+
+- `by` names the subagent that does it. `pull` (number or address), `tag` and `release` tie a step to what Core observes.
+- At most 256 KB, 20 groups, 200 goals, 2000 steps, 200 characters a title, 500 a note. Over a limit, an unknown state or no JSON: nothing is taken, the reason and the place are printed, and `yard` ends with 2. Step ids are the agent's own, unique in its plan; a step that keeps its id keeps its history. A subagent states its parent's plan.
+- Against a Core without the capability, `yard plan` says so and ends with 0.
 
 ## Updates
 

@@ -938,6 +938,9 @@ pub struct Settings {
     /// Agents that Switchyard starts or continues keep a list of their steps, unless the owner's
     /// own setting of the tool says otherwise.
     pub step_lists: bool,
+    /// "Let agents state their plan": an agent that Switchyard starts or continues is told the
+    /// command `yard plan`.
+    pub plan_reports: bool,
     /// An opened ticket is checked for what an agent would miss (`inbox.ready`). Off: nothing is
     /// sent anywhere.
     pub ticket_check: bool,
@@ -974,6 +977,7 @@ impl Default for Settings {
             continue_after_limit: false,
             suggest_agent_by_limits: false,
             step_lists: true,
+            plan_reports: true,
             ticket_check: true,
             teach_suggestions: true,
             toolbox_names: Vec::new(),
