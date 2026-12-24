@@ -9,6 +9,8 @@ use app_core::state::AppState;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+const READS: &str = "The agent can read everything in this bundle.";
+
 pub struct BundlesTab {
     pub root: gtk::Box,
     ctx: Rc<Ctx>,
@@ -99,9 +101,14 @@ impl BundlesTab {
             (None, Some(list)) if list.is_empty() => {
                 "Drop a .zip, .tar, .tar.gz, .tgz, .gz or .log file on the agent's terminal.".into()
             }
-            (None, Some(_)) => "The agent can read everything in these bundles.".into(),
+            // Said once: Core may say it among a bundle's notes.
+            (None, Some(list)) if list.iter().any(|b| b.notes.iter().any(|n| n == READS)) => {
+                String::new()
+            }
+            (None, Some(_)) => READS.into(),
         };
         self.status.set_text(&status);
+        self.status.set_visible(!status.is_empty());
         let cards: Vec<(String, Card)> = list
             .into_iter()
             .flatten()

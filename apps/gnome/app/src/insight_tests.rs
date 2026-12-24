@@ -1,0 +1,368 @@
+//! The screens of the six instruments on agents against the fake Core. Called from the one test
+//! that owns GTK (`runterm::tests`).
+
+use crate::panel_tests::{all, named, running_terminal, Page};
+use crate::runterm::tests::{pump_until, pump_until_idle};
+use adw::prelude::*;
+use app_core::panel::Panel;
+use app_core::testing::enable_insight;
+use switchyard_proto::{SessionState, SourceKind};
+use vte::prelude::*;
+
+pub fn the_instruments_on_agents() {
+    an_older_core_shows_nothing_of_it();
+    the_files_panel();
+    the_environment_panel_and_the_marks();
+    a_dropped_archive_becomes_a_bundle();
+    what_was_left_running();
+    the_branches_page();
+    a_ticket_gives_its_bundle();
+    a_new_agent_gets_the_bundles();
+    everything_fits_a_narrow_window();
+}
+
+fn with_it(width: i32) -> Page {
+    Page::new(width, enable_insight)
+}
+
+/// The words of every label on screen under `root`.
+fn words(root: &gtk::Widget) -> String {
+    all(root, &|w| w.is::<gtk::Label>() && w.is_mapped())
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::Label>().ok())
+        .map(|l| l.text().to_string())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn until(page: &Page, what: &str, mut done: impl FnMut(&gtk::Widget) -> bool) {
+    let root = page.root();
+    pump_until(what, || {
+        page.view.refresh(&page.controller.snapshot());
+        done(&root)
+    });
+}
+
+fn open(page: &Page, panel: Panel) {
+    page.view
+        .select(&page.id, Some(panel), &page.controller.snapshot());
+    pump_until_idle();
+}
+
+fn calls(page: &Page, method: &str) -> usize {
+    let methods = page._core.methods_called();
+    methods.iter().filter(|m| *m == method).count()
+}
+
+fn click(root: &gtk::Widget, name: &str) {
+    named(root, name)
+        .downcast::<gtk::Button>()
+        .expect("a button")
+        .emit_clicked();
+    pump_until_idle();
+}
+
+fn narrow(what: &str, widget: &impl IsA<gtk::Widget>) {
+    let (min, ..) = widget.measure(gtk::Orientation::Horizontal, -1);
+    if min > 360 {
+        for w in all(widget.upcast_ref(), &|w| {
+            w.is_visible() && w.measure(gtk::Orientation::Horizontal, -1).0 > 360
+        }) {
+            eprintln!(
+                "{} {} {}",
+                w.type_(),
+                w.widget_name(),
+                w.measure(gtk::Orientation::Horizontal, -1).0
+            );
+        }
+    }
+    assert!(min <= 360, "{what} needs {min} pixels");
+}
+
+fn an_older_core_shows_nothing_of_it() {
+    let page = Page::new(1000, |_| {});
+    for panel in ["files", "environment", "bundles"] {
+        let button = named(&page.root(), &format!("sy-panel-{panel}"));
+        assert!(!button.is_visible(), "{panel}");
+    }
+    assert!(!named(&page.root(), "sy-account-marks").is_visible());
+    page.close();
+}
+
+fn the_files_panel() {
+    let page = with_it(1000);
+    until(&page, "the icon", |root| {
+        named(root, "sy-panel-files").is_visible()
+    });
+    assert_eq!(calls(&page, "sessions.files"), 0, "nothing shows them");
+    open(&page, Panel::Files);
+    until(&page, "the files", |root| {
+        words(root).contains("src/pay.rs")
+    });
+    let said = words(&page.root());
+    for wanted in [
+        "Reads through shell commands are not seen.",
+        "in part",
+        "Explore",
+    ] {
+        assert!(said.contains(wanted), "{wanted}: {said}");
+    }
+    let never = named(&page.root(), "sy-files-list-4")
+        .downcast::<gtk::ToggleButton>()
+        .unwrap();
+    never.set_active(true);
+    until(&page, "the files it never opened", |root| {
+        words(root).contains("src/refund.rs")
+    });
+    click(&page.root(), "sy-file-tell");
+    until(&page, "the sentence in the field", |root| {
+        all(root, &|w| {
+            w.widget_name() == "sy-tell-text" && w.is_mapped()
+        })
+        .into_iter()
+        .filter_map(|w| w.downcast::<gtk::TextView>().ok())
+        .any(|view| crate::util::text_of(&view) == "Read src/refund.rs before you go on.")
+    });
+    assert_eq!(calls(&page, "sessions.tell"), 0, "the owner sends it");
+    let search = named(&page.root(), "sy-files-search")
+        .downcast::<gtk::SearchEntry>()
+        .unwrap();
+    search.set_text("refund");
+    pump_until("the search to be asked", || {
+        let sent = page._core.last_params("sessions.files");
+        sent.is_some_and(|p| p["query"] == "refund")
+    });
+    narrow("the files", &named(&page.root(), "sy-files"));
+    page.close();
+}
+
+fn the_environment_panel_and_the_marks() {
+    let page = with_it(1000);
+    until(&page, "the marks", |root| {
+        let marks = named(root, "sy-account-marks");
+        marks.is_visible() && words(root).contains("AWS production")
+    });
+    click(&page.root(), "sy-account-marks");
+    until(&page, "the environment", |root| {
+        words(root).contains("the agent does not find it")
+    });
+    let said = words(&page.root());
+    for wanted in [
+        "123456789012 (production)",
+        "ops-readonly",
+        "A command may choose another profile",
+        "AWS_PROFILE",
+        "differs from your terminal",
+        "only in your terminal",
+    ] {
+        assert!(said.contains(wanted), "{wanted}: {said}");
+    }
+    assert_eq!(
+        said.matches("This is what the agent starts with").count(),
+        1
+    );
+    click(&page.root(), "sy-look-again");
+    pump_until("to be asked again, AWS too", || {
+        let sent = page._core.last_params("sessions.account");
+        sent.is_some_and(|p| p["ask_aws"] == true)
+    });
+    click(&page.root(), "sy-use-path");
+    pump_until("the PATH", || calls(&page, "agents.refresh_path") == 1);
+    narrow("the environment", &named(&page.root(), "sy-environment"));
+    page.close();
+}
+
+fn a_dropped_archive_becomes_a_bundle() {
+    // Nothing is pasted into a question; this agent is at work.
+    let page = Page::new(1000, |data| {
+        enable_insight(data);
+        data.sessions[0].state = SessionState::Running;
+        data.sessions[0].waiting_reason = None;
+        data.sessions[0].question = None;
+    });
+    let terminal = running_terminal(&page);
+    until(&page, "the icon", |root| {
+        named(root, "sy-panel-bundles").is_visible()
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let archive = dir.path().join("node-3.tar.gz");
+    std::fs::write(&archive, b"x").unwrap();
+    crate::attach_ui::give(
+        &page.ctx,
+        &page.terminals,
+        &page.id,
+        crate::attach_ui::Given::Files(vec![archive]),
+    );
+    pump_until("the bundle to be added", || {
+        calls(&page, "bundles.add") == 1
+    });
+    assert_eq!(calls(&page, "sessions.attach"), 0);
+    open(&page, Panel::Bundles);
+    until(&page, "the cards", |root| {
+        let said = words(root);
+        said.contains("node-3.tar.gz") && said.contains("would leave the folder")
+    });
+    narrow("the bundles", &named(&page.root(), "sy-bundles"));
+    crate::bundle_tell::tell(&page.ctx, &page.terminals, &page.id, "node-3");
+    pump_until("the agent to be told", || {
+        let screen = terminal.text_format(vte::Format::Text).unwrap_or_default();
+        screen.replace('\n', "").contains("A log bundle is in")
+    });
+    let first = all(&page.root(), &|w| w.widget_name() == "sy-bundle-drop").len();
+    click(&page.root(), "sy-bundle-drop");
+    until(&page, "a card to go", |root| {
+        all(root, &|w| w.widget_name() == "sy-bundle-drop").len() == first - 1
+    });
+    page.close();
+}
+
+fn alone(page: &Page, child: &impl IsA<gtk::Widget>, width: i32) -> gtk::Window {
+    let window = gtk::Window::new();
+    window.set_default_size(width, 700);
+    window.set_child(Some(child));
+    window.present();
+    pump_until_idle();
+    let _ = page;
+    window
+}
+
+fn what_was_left_running() {
+    let page = with_it(1000);
+    let card = crate::running_card::RunningCard::new(page.ctx.clone());
+    let window = alone(&page, &card.root, 360);
+    card.refresh(&page.controller.snapshot());
+    pump_until("what runs", || {
+        card.refresh(&page.controller.snapshot());
+        words(card.root.upcast_ref()).contains("npm > node")
+    });
+    narrow("left running", &card.root);
+    let root: gtk::Widget = card.root.clone().upcast();
+    let stops = || all(&root, &|w| w.widget_name() == "sy-running-stop");
+    let rows = stops().len();
+    // The second row is not touched by what happens to the first.
+    let other = stops()[1].clone();
+    click(&root, "sy-running-stop");
+    pump_until("force to be offered", || {
+        card.refresh(&page.controller.snapshot());
+        words(&root).contains("5173")
+            && stops()[0]
+                .downcast_ref::<gtk::Button>()
+                .is_some_and(|b| b.label().as_deref() == Some("Stop by force"))
+    });
+    assert_eq!(stops()[1], other, "kept by id");
+    click(&root, "sy-running-stop");
+    pump_until("it to go", || {
+        card.refresh(&page.controller.snapshot());
+        stops().len() == rows - 1
+    });
+    window.set_child(None::<&gtk::Widget>);
+    pump_until_idle();
+    assert!(page.controller.snapshot().insight.running.shown().is_none());
+    window.destroy();
+    page.close();
+}
+
+fn the_branches_page() {
+    let page = with_it(1000);
+    let branches = crate::branches_page::BranchesPage::new(page.ctx.clone());
+    assert_eq!(calls(&page, "branches.list"), 0);
+    let window = alone(&page, &branches.root, 360);
+    let root: gtk::Widget = branches.root.clone().upcast();
+    pump_until("the branches", || {
+        branches.refresh(&page.controller.snapshot());
+        words(&root).contains("4 ahead, 12 behind main")
+    });
+    assert!(words(&root).contains("not pushed at all"));
+    narrow("the branches", &branches.root);
+    let kept = named(&root, &format!("sy-branch-{}", page.id));
+    click(&root, "sy-fetch");
+    pump_until("the fetch", || {
+        branches.refresh(&page.controller.snapshot());
+        calls(&page, "branches.fetch") == 1
+    });
+    assert_eq!(named(&root, &format!("sy-branch-{}", page.id)), kept);
+    click(&root, "sy-sort-Agent");
+    window.destroy();
+    page.close();
+}
+
+fn everything_fits_a_narrow_window() {
+    let page = with_it(360);
+    until(&page, "the marks", |root| {
+        words(root).contains("AWS production")
+    });
+    narrow("the marks", &named(&page.root(), "sy-account-marks"));
+    for (panel, name) in [
+        (Panel::Files, "sy-files"),
+        (Panel::Environment, "sy-environment"),
+        (Panel::Bundles, "sy-bundles"),
+    ] {
+        open(&page, panel);
+        until(&page, "the panel", |root| named(root, name).is_mapped());
+        narrow(panel.title(), &named(&page.root(), name));
+    }
+    let settings = crate::settings::SettingsView::new(page.ctx.clone());
+    let window = alone(&page, &settings.root, 360);
+    settings.show_page(crate::ctx::SettingsPage::General);
+    pump_until("the settings", || {
+        settings.refresh(&page.controller.snapshot());
+        !all(settings.root.upcast_ref(), &|w| {
+            w.widget_name() == "sy-mark"
+        })
+        .is_empty()
+    });
+    narrow("the settings", &settings.root);
+    window.destroy();
+    page.close();
+}
+
+fn a_ticket_gives_its_bundle() {
+    let page = with_it(1000);
+    let view = crate::item_view::ItemView::new(page.ctx.clone());
+    let state = page.controller.snapshot();
+    let mut item = state.inbox[0].clone();
+    item.source = SourceKind::Jira;
+    item.detail = serde_json::from_value(serde_json::json!({
+        "type_label": "Bug", "chips": [], "facts": [],
+        "sections": [{"title": "Attachments", "collapsed": false, "links": [
+            {"title": "support-bundle.zip", "attachment_id": "77"},
+            {"title": "screen.png", "attachment_id": "78"}]}]
+    }))
+    .unwrap();
+    view.show(&item, None, state.settings.as_ref());
+    pump_until_idle();
+    let buttons = all(view.root.upcast_ref(), &|w| {
+        w.widget_name() == "sy-give-bundle"
+    });
+    assert_eq!(buttons.len(), 1, "for the archive alone");
+    let button = buttons[0].clone().downcast::<gtk::MenuButton>().unwrap();
+    let window = alone(&page, &view.root, 1000);
+    button.popup();
+    pump_until_idle();
+    let popover = button.popover().unwrap();
+    click(popover.upcast_ref(), &format!("sy-give-{}", page.id));
+    pump_until("the attachment to be given", || {
+        let sent = page._core.last_params("bundles.from_ticket");
+        sent.is_some_and(|p| p["attachment_id"] == "77")
+    });
+    window.destroy();
+    page.close();
+}
+
+fn a_new_agent_gets_the_bundles() {
+    let page = Page::new(1000, |data| {
+        enable_insight(data);
+        app_core::testing::sample_later(data);
+    });
+    let files = crate::attach_ui::FilesPart::new(&page.ctx).expect("files");
+    let dir = tempfile::tempdir().unwrap();
+    let paths = ["node.tgz", "notes.txt"].map(|name| {
+        let path = dir.path().join(name);
+        std::fs::write(&path, b"x").unwrap();
+        path
+    });
+    assert!(files.take(crate::attach_ui::Given::Files(paths.to_vec())));
+    assert_eq!(files.bundle_paths(), [paths[0].to_string_lossy()]);
+    assert_eq!(files.take_paths(), [paths[1].to_string_lossy()]);
+    page.close();
+}

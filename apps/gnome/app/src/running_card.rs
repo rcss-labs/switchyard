@@ -112,6 +112,8 @@ impl RunningCard {
             "sy-running-stop",
             move |_| controller.stop_running(&id, force),
         );
+        // A flat button would draw the white words of this class on the page itself.
+        stop.remove_css_class("flat");
         stop.add_css_class("destructive-action");
         actions.push(stop);
         card.append(&buttons(actions));

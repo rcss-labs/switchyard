@@ -25,6 +25,8 @@ mod fit;
 mod graph;
 mod icon_count;
 mod inbox;
+#[cfg(test)]
+mod insight_tests;
 mod insight_ui;
 mod item_actions;
 #[cfg(test)]

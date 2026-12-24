@@ -39,7 +39,7 @@ pub fn tell(ctx: &Rc<Ctx>, terminals: &Rc<Terminals>, session: &str, id: &str) {
                 terminals.owner_gave(&session);
                 terminals.paste_path(&session, &terminal, &words);
             }
-            None => ctx.toast("The bundle is ready. The agent was not told: its terminal does not take words now."),
+            None => ctx.toast("The bundle is ready. The agent was not told: its terminal takes no words now. The path is on the card of the bundle."),
         }
     });
 }

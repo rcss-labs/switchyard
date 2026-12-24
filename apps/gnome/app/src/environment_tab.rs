@@ -15,6 +15,9 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use switchyard_proto::*;
 
+const STARTS_WITH: &str =
+    "This is what the agent starts with. A command may choose another profile or context.";
+
 #[derive(Debug)]
 enum Item {
     Heading(&'static str),
@@ -116,11 +119,10 @@ impl EnvironmentTab {
                 "caption dim-label",
             ));
         }
-        items.push(Item::Words(
-            "This is what the agent starts with. A command may choose another profile or context."
-                .into(),
-            "caption dim-label",
-        ));
+        // Said once: Core may say it among its notes.
+        if !found.notes.iter().any(|note| note == STARTS_WITH) {
+            items.push(Item::Words(STARTS_WITH.into(), "caption dim-label"));
+        }
     }
 
     fn build(&self, item: &Item) -> gtk::Widget {

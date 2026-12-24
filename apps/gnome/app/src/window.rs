@@ -729,6 +729,7 @@ impl MainWindow {
                 }
             }
             Some("usage") => self.select(Selection::Usage, None),
+            Some("branches") => self.select(Selection::Branches, None),
             Some("collisions") => self.handle(UiCommand::OpenCollisions),
             Some("limits") => {
                 self.select(Selection::Inbox, None);
