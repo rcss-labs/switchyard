@@ -74,7 +74,8 @@ AppController::AppController(QObject *parent)
                   },
                   [this] { return !m_settings.received.value("step_lists").toBool(true); }}),
       m_teach([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
-      m_attachments([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_attachments([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+                    [this](const QString &id) { return sy::hasDialog(session(id)); }),
       m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
               [this](const QString &id) { return m_agents.find(id); }, &m_questions),
       m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
@@ -1311,6 +1312,8 @@ QString AppController::unsavedWork() const
     QStringList what;
     if (m_templates.hasUnsaved()) what << QStringLiteral("A template is not saved.");
     if (m_itemActions.hasDrafts()) what << QStringLiteral("A comment you typed was not sent.");
+    if (m_ticketCheck.hasUnsaved()) what << QStringLiteral("A question for a ticket you changed was not posted.");
+    if (m_teach.hasUnsaved()) what << QStringLiteral("A line for agents you changed was not added.");
     return what.join(' ');
 }
 

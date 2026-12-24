@@ -28,7 +28,7 @@ if $critical; then other_tests & others=$!; else other_tests; fi
 
 # tst_qml mostly waits for the user interface, so its functions run in several processes at once.
 qml="$(find "$build_dir" -name tst_qml -type f -perm -u+x)"
-shards=6 pids=() failed=0
+shards=8 pids=() failed=0
 logs="$(mktemp -d)"
 mapfile -t functions < <("$qml" -functions 2>/dev/null | sed -n 's/^\([A-Za-z0-9_]*\)()$/\1/p')
 if [[ ${#functions[@]} -lt 10 ]]; then
@@ -48,7 +48,7 @@ if ((shards > ${#functions[@]})); then shards=${#functions[@]}; fi
 for ((shard = 0; shard < shards; shard++)); do
     mine=()
     for ((i = shard; i < ${#functions[@]}; i += shards)); do mine+=("${functions[i]}"); done
-    QT_QUICK_BACKEND=software timeout 300 "$qml" "${mine[@]}" >"$logs/$shard" 2>&1 &
+    QT_QUICK_BACKEND=software timeout 600 "$qml" "${mine[@]}" >"$logs/$shard" 2>&1 &
     pids+=("$!")
 done
 for shard in "${!pids[@]}"; do

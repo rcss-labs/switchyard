@@ -26,6 +26,8 @@ public:
     bool supported() const { return m_supported; }
     void setSupported(bool on);
     QVariantMap card() const;
+    /// A question the owner changed and could still post.
+    bool hasUnsaved() const;
 
     /// The shown item changed: an opened ticket is asked about, once for each state of it.
     void look();

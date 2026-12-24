@@ -83,7 +83,7 @@ SyDialog {
         app.createAgent(request, function(ok, r, m) {
             sheet.busy = false
             if (!ok) {
-                error.text = m
+                error.text = app.plainText(m)
                 sheet.offerWithout = !!request.attachments && m.indexOf("Update Switchyard on") >= 0
                 return
             }
@@ -251,20 +251,14 @@ SyDialog {
                 Layout.fillWidth: true
                 rows: 5
                 placeholderText: "Leave it empty to start at a blank terminal."
-                DropArea {
-                    anchors.fill: parent
-                    enabled: app.attachments.supported
-                    keys: ["text/uri-list"]
-                    onDropped: (drop) => { if (chips.files.addUrls(drop.urls)) drop.accept() }
-                }
             }
             AttachmentChips {
                 id: chips
                 Kirigami.FormData.label: "Files:"
                 Layout.fillWidth: true
-                DropArea {
-                    parent: chips.parent
-                    x: chips.x; y: chips.y; width: chips.width; height: chips.height
+                DropArea { // over the whole sheet: inside the form, the layout would size it
+                    parent: sheet.contentItem
+                    anchors.fill: parent
                     enabled: chips.visible
                     keys: ["text/uri-list"]
                     onDropped: (drop) => { if (chips.files.addUrls(drop.urls)) drop.accept() }
@@ -403,7 +397,7 @@ SyDialog {
             flat: true
             onClicked: sheet.saveAsTemplate(sheet.asTemplate())
         }
-        Kirigami.InlineMessage { id: error; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
+        Kirigami.InlineMessage { id: error; objectName: "sheetError"; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
         QQC2.Button { objectName: "startWithoutFiles"; visible: sheet.offerWithout && error.text !== ""; enabled: !sheet.busy; text: "Start without the files"; onClicked: sheet.send(false) }
     }
 

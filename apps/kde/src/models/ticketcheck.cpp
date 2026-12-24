@@ -115,6 +115,18 @@ void TicketCheckController::ask()
     });
 }
 
+bool TicketCheckController::hasUnsaved() const
+{
+    for (auto text = m_texts.constBegin(); text != m_texts.constEnd(); ++text) {
+        const QJsonObject check = m_checks.value(text.key());
+        if (check.value("state").toString() == "ready" && check.value("asked_at").toString().isEmpty() && !m_sending.contains(text.key())
+            && !check.value("ask").toObject().value("action").toString().isEmpty() && !text->trimmed().isEmpty()
+            && *text != check.value("question").toString())
+            return true;
+    }
+    return false;
+}
+
 QVariantMap TicketCheckController::card() const
 {
     const QJsonObject check = m_checks.value(m_id);
