@@ -1,0 +1,62 @@
+import QtQuick
+import QtQuick.Controls as QQC2
+import QtQuick.Layouts
+import org.kde.kirigami as Kirigami
+
+/// What agents left running: servers and containers (app.running). Stop ends exactly its row, on the click.
+Panel {
+    id: card
+    objectName: "leftRunning"
+    title: "Left running"
+    visible: app.running.supported
+    /// The screen it lies on is looked at.
+    property bool looked: false
+    onLookedChanged: app.running.setShown(looked)
+    Component.onCompleted: app.running.setShown(looked)
+    Component.onDestruction: app.running.setShown(false)
+    readonly property var view: app.running.revision >= 0 ? app.running.view : ({})
+
+    PlainLine { Layout.fillWidth: true; color: Kirigami.Theme.negativeTextColor; text: card.view.error || "" }
+    PlainLine { Layout.fillWidth: true; opacity: 0.7; text: card.view.empty ? "Nothing of an agent is listening." : card.view.loaded || card.view.error ? "" : "Looking\u2026" }
+    Repeater {
+        model: app.running.rowIds
+        ColumnLayout {
+            id: delegate
+            required property string copyId
+            readonly property var row: app.running.revision >= 0 ? app.running.item(copyId) : ({})
+            objectName: "running_" + copyId
+            Layout.fillWidth: true
+            spacing: 0
+            Kirigami.Separator { Layout.fillWidth: true }
+            PlainLine {
+                Layout.fillWidth: true
+                font.bold: true
+                text: (delegate.row.name || "") + (delegate.row.host ? " on " + delegate.row.host : "") + (delegate.row.container ? " \u00b7 container " + delegate.row.image : "")
+            }
+            Repeater {
+                model: delegate.row.where || []
+                PlainLine { required property string modelData; Layout.fillWidth: true; font.family: "monospace"; text: modelData }
+            }
+            PlainLine { Layout.fillWidth: true; opacity: delegate.row.byFolder ? 0.6 : 1; text: delegate.row.owner || "" }
+            PlainLine {
+                Layout.fillWidth: true
+                opacity: 0.7
+                font: Kirigami.Theme.smallFont
+                text: [delegate.row.chain || "", delegate.row.since || "", delegate.row.container ? "" : (delegate.row.memory || ""), delegate.row.folder || ""].filter(t => t !== "").join(" \u00b7 ")
+            }
+            PlainLine { Layout.fillWidth: true; font: Kirigami.Theme.smallFont; text: delegate.row.below || "" }
+            PlainLine { objectName: "runningProblem_" + delegate.copyId; Layout.fillWidth: true; color: Kirigami.Theme.neutralTextColor; text: delegate.row.problem || "" }
+            Flow {
+                Layout.fillWidth: true
+                spacing: Kirigami.Units.smallSpacing
+                visible: !delegate.row.ended
+                QQC2.Button { objectName: "runningOpen_" + delegate.copyId; visible: !!delegate.row.url; text: "Open"; icon.name: "internet-services"; onClicked: app.openLink(delegate.row.url) }
+                QQC2.Button { objectName: "runningCopy_" + delegate.copyId; visible: !!delegate.row.address; text: "Copy address"; icon.name: "edit-copy"; onClicked: app.running.copyAddress(delegate.copyId) }
+                QQC2.Button { objectName: "runningStop_" + delegate.copyId; enabled: !delegate.row.stopping; text: delegate.row.stopping ? "Stopping\u2026" : "Stop"; icon.name: "process-stop"; onClicked: app.running.stop(delegate.copyId) }
+                QQC2.Button { objectName: "runningForce_" + delegate.copyId; visible: delegate.row.canForce === true; enabled: !delegate.row.stopping; text: "Stop by force"; onClicked: app.running.stop(delegate.copyId, true) }
+            }
+        }
+    }
+    PlainLine { Layout.fillWidth: true; font: Kirigami.Theme.smallFont; text: card.view.notListed || "" }
+    PlainLine { Layout.fillWidth: true; opacity: 0.7; font: Kirigami.Theme.smallFont; text: app.hostCount > 0 ? "Containers on hosts are not listed." : "" }
+}

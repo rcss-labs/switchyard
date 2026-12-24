@@ -89,6 +89,11 @@ Kirigami.Page {
                     Kirigami.Action { id: retry; text: "Try again"; icon.name: "view-refresh"; onTriggered: page.machine.refresh() }
                 }
 
+                LeftRunning {
+                    Layout.fillWidth: true
+                    looked: page.shown
+                }
+
                 GridLayout {
                     visible: page.machine.state === "ready"
                     Layout.fillWidth: true

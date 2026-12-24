@@ -27,6 +27,7 @@ add_library(switchyard_client STATIC
     models/attachments.cpp models/attachments.h
     models/teach.cpp models/teach.h
     models/copies.cpp models/copies.h
+    models/instruments.cpp models/instruments.h
     models/ticketcheck.cpp models/ticketcheck.h
     models/markdownblocks.cpp models/markdownblocks.h models/inboxreader.cpp models/inboxreader.h
     models/connectors.cpp models/connectors.h models/connectorscontroller.cpp models/connectorscontroller.h
@@ -38,8 +39,9 @@ set_target_properties(switchyard_client PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 if(BUILD_TESTING)
     # In-process fake of Switchyard Core for tests, screenshots and the `switchyard-fake-core` tool.
-    add_library(switchyard_testing STATIC testing/fakeserver.cpp testing/fakeserver.h testing/fakedaemon.cpp testing/fakedaemon.h testing/fakeinbox.cpp testing/fakefollow.cpp testing/fake012.cpp testing/fake013.cpp testing/fakecopies.cpp)
+    add_library(switchyard_testing STATIC testing/fakeserver.cpp testing/fakeserver.h testing/fakedaemon.cpp testing/fakedaemon.h testing/fakeinbox.cpp testing/fakefollow.cpp testing/fake012.cpp testing/fake013.cpp testing/fakecopies.cpp testing/fake015.cpp)
     target_link_libraries(switchyard_testing PUBLIC switchyard_client)
+    target_compile_definitions(switchyard_testing PRIVATE SY_FIXTURES="${CMAKE_CURRENT_SOURCE_DIR}/../../../crates/core/tests/fixtures")
     add_executable(switchyard-fake-core testing/fakecore_main.cpp)
     target_link_libraries(switchyard-fake-core PRIVATE switchyard_testing Qt6::Core)
 endif()
@@ -116,6 +118,7 @@ qt_add_qml_module(switchyard_ui
         qml/ItemComment.qml
         qml/PullTab.qml qml/ProgressBar.qml qml/ProgressList.qml qml/ReadyCard.qml qml/AttachmentChips.qml qml/TeachPage.qml qml/TellField.qml qml/CirclesBar.qml qml/AgentNotices.qml qml/CircleTries.qml qml/CollisionCard.qml qml/CollisionsPanel.qml qml/CollisionDiff.qml qml/LimitSwitch.qml qml/LimitsCard.qml
         qml/CopiesPane.qml qml/CopiesConfirmDialog.qml qml/CopyRemovedBar.qml
+        qml/AccountMarks.qml qml/PlainLine.qml qml/FilesTab.qml qml/EnvironmentTab.qml qml/BundlesTab.qml qml/BranchesPage.qml qml/LeftRunning.qml qml/InsightSettings.qml
         qml/ContinueButtons.qml
         qml/SearchIndexDialog.qml
         qml/SearchPage.qml

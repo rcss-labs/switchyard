@@ -8,6 +8,7 @@ Rectangle {
     property string section: "inbox"
     signal inboxRequested()
     signal questionsRequested()
+    signal branchesRequested()
     signal skillsRequested()
     signal usageRequested()
     signal machineRequested()
@@ -71,6 +72,19 @@ Rectangle {
                 Kirigami.Icon { source: "mail-folder-inbox"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Inbox"; Layout.fillWidth: true; font.bold: app.inboxUnseen > 0 }
                 Badge { visible: app.inboxUnseen > 0; text: app.inboxUnseen }
+            }
+        }
+
+        QQC2.ItemDelegate {
+            objectName: "branchesRow"
+            visible: app.branches.supported
+            font: Kirigami.Theme.defaultFont
+            Layout.fillWidth: true
+            highlighted: sidebar.section === "branches" && app.selectedAgentId === ""
+            onClicked: sidebar.branchesRequested()
+            contentItem: RowLayout {
+                Kirigami.Icon { source: "vcs-branch"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                QQC2.Label { text: "Branches"; Layout.fillWidth: true; elide: Text.ElideRight }
             }
         }
 
@@ -226,6 +240,18 @@ Rectangle {
                 required property int progressTotal
                 required property double workingSince
                 required property bool circling
+                required property var account
+                required property int running
+                required property var filesSeen
+                // The whole account line and the counts of files, on hover.
+                readonly property string facts: [
+                    (app.account.supported && app.account.revision >= 0 && account.computer !== undefined
+                        ? app.account.marks(account, app.settings.account_marks || []).map(m => (m.name ? m.name + ": " : "") + m.text).join("\n") : ""),
+                    app.files.supported && filesSeen.read !== undefined ? filesSeen.read + " files read, " + filesSeen.changed + " changed" : ""
+                ].filter(t => t !== "").join("\n")
+                QQC2.ToolTip.visible: hovered && facts !== ""
+                QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
+                QQC2.ToolTip.text: facts
                 readonly property bool reports: app.progress.supported && (state === "running" || (state === "waiting_on_me" && !finishedTurn))
                 objectName: "row_" + agentId
                 width: ListView.view.width
@@ -326,6 +352,15 @@ Rectangle {
                                 + (row.state === "failed" ? " - Failed" : row.state === "preparing" ? " - Preparing" : "")
                                 + (row.waitingWords ? " - " + row.waitingWords : "")
                         }
+                        QQC2.Label {
+                            objectName: "runningCount_" + row.agentId
+                            visible: app.running.supported && row.running > 0
+                            textFormat: Text.PlainText
+                            text: row.running === 1 ? "1 server" : row.running + " servers"
+                            font: Kirigami.Theme.smallFont
+                            opacity: 0.7
+                        }
+                        AccountMarks { Layout.fillWidth: true; account: row.account; namedOnly: true; prefix: "rowMark_" + row.agentId + "_" }
                         // One that waits shows its question in the line above instead.
                         QQC2.Label {
                             objectName: "progressLine_" + row.agentId

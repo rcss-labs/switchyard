@@ -405,13 +405,45 @@ Item {
                 id: titleLabel
                 x: block.step * 3 + (keyLabel.visible ? keyLabel.width + block.step * 3 : 0)
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - x - (chipItem.visible ? chipItem.width + block.step * 4 : block.step * 3)
+                width: parent.width - x - (chipItem.visible ? chipItem.width + block.step * 4 : block.step * 3) - (give.visible ? give.width + block.step * 2 : 0)
                 wrapMode: Text.Wrap
                 maximumLineCount: 3
                 elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: block.row.title
                 color: block.row.url !== "" ? Kirigami.Theme.linkColor : Kirigami.Theme.textColor
+            }
+            // A ticket's file can be unpacked for an agent.
+            QQC2.ToolButton {
+                id: give
+                objectName: "giveBundle"
+                visible: app.bundles.supported && !!block.row.attachmentId
+                anchors { right: chipItem.visible ? chipItem.left : parent.right; rightMargin: block.step * 2; verticalCenter: parent.verticalCenter }
+                text: "Give its bundle"
+                onClicked: {
+                    receivers.model = app.bundleReceivers(app.reader.item.id)
+                    receivers.open()
+                }
+                QQC2.Menu {
+                    id: receivers
+                    property var model: []
+                    y: give.height
+                    QQC2.MenuItem { enabled: false; visible: receivers.model.length === 0; height: visible ? implicitHeight : 0; text: "No agent is at work" }
+                    Instantiator {
+                        model: receivers.model
+                        delegate: QQC2.MenuItem {
+                            required property var modelData
+                            objectName: "giveTo_" + modelData.id
+                            text: modelData.name.replace(/&/g, "&&")
+                            onTriggered: {
+                                app.bundles.fromTicket(modelData.id, app.reader.item.id, block.row.attachmentId)
+                                app.openAgent(modelData.id, "bundles")
+                            }
+                        }
+                        onObjectAdded: (index, object) => receivers.insertItem(index, object)
+                        onObjectRemoved: (index, object) => receivers.removeItem(object)
+                    }
+                }
             }
             ToneChip {
                 id: chipItem

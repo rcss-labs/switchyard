@@ -1,4 +1,5 @@
 #include "models/attachments.h"
+#include "models/instruments.h" // which names are bundles
 
 #include <QClipboard>
 #include <QDir>
@@ -88,7 +89,7 @@ void AttachmentSet::append(const QString &path, bool copy)
     if (!info.isFile()) return;
     for (const File &f : std::as_const(m_files))
         if (f.path == info.absoluteFilePath()) return;
-    m_files << File{info.absoluteFilePath(), describe(info.absoluteFilePath(), info.size()), info.size(), copy, info.size() > kFileBytes};
+    m_files << File{info.absoluteFilePath(), describe(info.absoluteFilePath(), info.size()), info.size(), copy, info.size() > kFileBytes && !(m_bundlesAllowed && BundlesController::isBundle(path))};
 }
 
 void AttachmentSet::add(const QStringList &paths)
@@ -141,7 +142,8 @@ QStringList AttachmentSet::problems() const
     qint64 total = 0;
     for (const File &f : m_files) {
         QString problem;
-        if (f.tooLarge) problem = QStringLiteral("Too large: 25 MB a file");
+        if (m_bundlesAllowed && BundlesController::isBundle(f.path)) problem.clear(); // outside the limits of attachments
+        else if (f.tooLarge) problem = QStringLiteral("Too large: 25 MB a file");
         else if (count == kFiles) problem = QStringLiteral("Only 20 files go with one message");
         else if (total + f.bytes > kAgentBytes) problem = QStringLiteral("More than 200 MB for one agent");
         else ++count, total += f.bytes;
@@ -166,7 +168,15 @@ QStringList AttachmentSet::paths() const
     const QStringList why = problems();
     QStringList out;
     for (int i = 0; i < m_files.size(); ++i)
-        if (why.at(i).isEmpty()) out << m_files.at(i).path;
+        if (why.at(i).isEmpty() && !(m_bundlesAllowed && BundlesController::isBundle(m_files.at(i).path))) out << m_files.at(i).path;
+    return out;
+}
+
+QStringList AttachmentSet::bundlePaths() const
+{
+    QStringList out;
+    for (const File &f : m_files)
+        if (m_bundlesAllowed && BundlesController::isBundle(f.path)) out << f.path;
     return out;
 }
 
@@ -204,6 +214,14 @@ void AttachmentsController::give(const QString &agent, const QMimeData *data)
         copy = writePicture(qvariant_cast<QImage>(data->imageData()));
         if (copy.isEmpty()) return;
         paths << copy;
+    }
+    if (m_bundling) {
+        // Archives are unpacked by Core; the rest goes as before.
+        for (qsizetype i = paths.size() - 1; i >= 0; --i) {
+            if (!BundlesController::isBundle(paths.at(i))) continue;
+            m_bundle(agent, paths.takeAt(i));
+        }
+        if (paths.isEmpty()) return;
     }
     const quint64 terminal = m_terminals->typable(agent);
     m_problems.remove(agent);

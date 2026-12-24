@@ -5711,6 +5711,115 @@ private slots:
         s.window->showAgent("s4", "terminal"); // a notification is activated
         QTRY_VERIFY(!dialog->property("visible").toBool());
     }
+
+    // ---- instruments on agents (0.1.15) -------------------------------------------------------------------------------
+
+    void partsOfAnAgentAppearOnlyWithTheirCapability()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "panelButton-info"));
+        for (const char *name : {"panelButton-files", "panelButton-environment", "panelButton-bundles", "branchesRow", "agentAccount"})
+            QVERIFY2(!shown(s, name), name);
+    }
+
+    void theAgentsPanelsShowFilesEnvironmentAndBundles()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        // Words from outside that would be markup, two lines or right to left.
+        QJsonArray never{QString("src/<b>x</b>\n\u05e9\u05dc\u05d5\u05dd.rs"), "src/refund.rs"};
+        s.daemon.seenFiles.insert("never", never);
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "panelButton-files"));
+        QTRY_VERIFY(shown(s, "cardMark_aws") || shown(s, "accountMark_aws"));
+        s.settle(400);
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filePath_read:src/pay.rs"));
+        const QString odd = "filePath_never:src/<b>x</b>\n\u05e9\u05dc\u05d5\u05dd.rs";
+        auto *path = s.itemNamed(odd);
+        QVERIFY(path);
+        QCOMPARE(path->property("textFormat").toInt(), int(Qt::PlainText));
+        QVERIFY(path->property("text").toString().contains("<b>x</b>\\n"));
+        s.settle(400);
+        s.shot("files");
+        QMetaObject::invokeMethod(s.itemNamed("filesList"), "positionViewAtEnd"); // a small window shows the end only when asked
+        QTRY_VERIFY(shown(s, "fileTell_never:src/refund.rs"));
+        s.settle(300);
+        click(s, "fileTell_never:src/refund.rs");
+        QTRY_VERIFY(shown(s, "filesTell"));
+        QCOMPARE(s.itemNamed("filesTell")->property("text").toString(), QString("Read src/refund.rs before you go on."));
+        QCOMPARE(s.daemon.tells.size(), 0); // the owner sends it, or does not
+        click(s, "panelButton-environment");
+        QTRY_VERIFY(shown(s, "variable_GH_TOKEN"));
+        s.settle(400);
+        s.shot("environment");
+        click(s, "panelButton-bundles");
+        QTRY_VERIFY(shown(s, "bundle_b1"));
+        s.settle(400);
+        s.shot("bundles");
+    }
+
+    void branchesAndLeftRunningStopOnTheClick()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "branchesRow"));
+        QTRY_VERIFY(shown(s, "runningCount_s1"));
+        s.settle(400);
+        click(s, "branchesRow");
+        QTRY_VERIFY(shown(s, "branchFacts_row:|/home/sam/code/shop|s1"));
+        s.settle(400);
+        s.shot("branches");
+        s.controller.setSection("machine");
+        const QString node = "runningStop_local:4021:1735030000";
+        QTRY_VERIFY(s.itemNamed(node));
+        s.scrollTo("leftRunning");
+        s.settle(400);
+        s.shot("left-running");
+        click(s, node);
+        QTRY_COMPARE(s.daemon.stops.size(), 1);
+        QCOMPARE(s.daemon.stops[0].value("id").toString(), QString("local:4021:1735030000"));
+    }
+
+    void anAccountIsNamedInSettingsAndShownWhereTheAgentIs()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(shown(s, "markAdd"));
+        s.scrollTo("markAdd");
+        s.settle(400);
+        click(s, "markAdd");
+        QTRY_VERIFY(s.itemNamed("markValue_0"));
+        for (const auto &[name, text] : {std::pair{"markValue_0", "123456789012"}, std::pair{"markName_0", "production"}}) {
+            s.itemNamed(name)->forceActiveFocus();
+            for (const char c : QByteArray(text)) QTest::keyClick(s.window->quickWidget(), c);
+        }
+        s.scrollTo("toolboxNames");
+        s.shot("settings-accounts");
+        click(s, "generalSave");
+        QTRY_VERIFY(shown(s, "rowMark_s1_aws"));
+        QVERIFY(::textOf(s, "rowMark_s1_aws").startsWith("production"));
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "inboxRow_i1"));
+        s.settle(400);
+        click(s, "inboxRow_i1");
+        QTRY_VERIFY(s.itemNamed("giveBundle"));
+        s.scrollTo("giveBundle");
+        s.settle(400);
+        s.shot("ticket-bundle");
+        s.newAgent();
+        QTRY_VERIFY(shown(s, "worksAs"));
+        QTRY_VERIFY(shown(s, "sheetMark_aws"));
+        s.settle(400);
+        s.shot("new-agent-account");
+    }
 };
 
 int main(int argc, char **argv)

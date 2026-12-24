@@ -15,7 +15,16 @@ Item {
     /// What the strip offers, top to bottom. A new panel is one entry here; `fills` adds a button that widens it to
     /// the whole terminal area.
     readonly property bool hasPull: app.pulls.revision >= 0 && app.pulls.has(agent.id || "")
-    readonly property var panels: basePanels.concat(hasPull ? [{ name: "pull", title: "Pull request", icon: "vcs-merge-request", width: Kirigami.Units.gridUnit * 30, content: pullPanel, fills: true }] : [])
+    // Each part only with its capability.
+    readonly property var insightPanels: [
+        { name: "files", title: "Files", icon: "document-multiple", width: Kirigami.Units.gridUnit * 30, content: filesPanel, fills: true, shown: app.files.supported },
+        { name: "environment", title: "Environment", icon: "utilities-terminal", width: Kirigami.Units.gridUnit * 30, content: environmentPanel, fills: true, shown: app.toolbox.supported || app.account.supported },
+        { name: "bundles", title: "Log bundles", icon: "package-x-generic", width: Kirigami.Units.gridUnit * 28, content: bundlesPanel, fills: true, shown: app.bundles.supported }
+    ].filter(p => p.shown)
+    Component { id: filesPanel; FilesTab { agent: page.agent } }
+    Component { id: environmentPanel; EnvironmentTab { agent: page.agent } }
+    Component { id: bundlesPanel; BundlesTab { agent: page.agent } }
+    readonly property var panels: basePanels.concat(insightPanels, hasPull ? [{ name: "pull", title: "Pull request", icon: "vcs-merge-request", width: Kirigami.Units.gridUnit * 30, content: pullPanel, fills: true }] : [])
     Component { id: pullPanel; PullTab { agent: page.agent; onFinishRequested: { app.closePanel(); page.finish() } } }
     readonly property var basePanels: [
         { name: "brief", title: "Brief", icon: "view-list-text", width: Kirigami.Units.gridUnit * 24, content: briefPanel },
@@ -45,6 +54,14 @@ Item {
             onLinkRequested: page.linkRequested()
         }
         Kirigami.Separator { Layout.fillWidth: true }
+        AccountMarks {
+            objectName: "agentAccount"
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Layout.topMargin: Kirigami.Units.smallSpacing
+            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            account: page.agent.account || ({})
+        }
         // One quiet line when other agents already work in this agent's folder. Nothing is blocked.
         QQC2.Label {
             objectName: "otherAgentsNote"
