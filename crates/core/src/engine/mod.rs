@@ -30,6 +30,7 @@ mod pulls;
 mod questions;
 mod ready;
 mod remove;
+mod running;
 pub(crate) mod runs;
 mod search;
 mod sessions;
@@ -118,6 +119,7 @@ pub struct Engine {
     toolboxes: toolbox::Toolboxes,
     branches: branches::BranchesState,
     files_seen: files_seen::FilesSeen,
+    running: running::RunningState,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
@@ -222,6 +224,7 @@ impl Engine {
             toolboxes: Default::default(),
             branches: Default::default(),
             files_seen: Default::default(),
+            running: Default::default(),
             attaching: Mutex::default(),
             pulls,
             search,
@@ -322,6 +325,7 @@ impl Engine {
         tasks.push(tokio::spawn(usage::usage_loop(self.clone())));
         tasks.push(tokio::spawn(machine::machine_loop(self.clone())));
         tasks.push(tokio::spawn(machine::docker_loop(self.clone())));
+        tasks.push(tokio::spawn(running::running_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
@@ -464,6 +468,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_TOOLBOX,
             switchyard_proto::CAPABILITY_BRANCHES,
             switchyard_proto::CAPABILITY_FILES_SEEN,
+            switchyard_proto::CAPABILITY_RUNNING,
         ]
         .map(str::to_string)
         .to_vec()
@@ -503,6 +508,8 @@ impl Api for Engine {
             Call::AgentsRefreshPath(p) => self.agents_refresh_path(p).await,
             Call::BranchesList => self.branches_list().await,
             Call::SessionsFiles(p) => self.sessions_files(p).await,
+            Call::RunningList => self.running_list().await,
+            Call::RunningStop(p) => self.running_stop(p).await,
             Call::BranchesFetch(p) => self.branches_fetch(p).await,
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),

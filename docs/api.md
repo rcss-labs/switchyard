@@ -857,7 +857,7 @@ Core samples this computer every 10 seconds and keeps the last hour in full and 
    "started_at":"...","restarts":3}]}
 ```
 
-- Core only reads from Docker, over the local socket. It never starts, stops or changes a container, and never reports environment variables or the command line, which can hold secrets.
+- Core only reads from Docker, over the local socket. It changes a container only for `running.stop`, on the owner's click, never starts one, and never reports environment variables or the command line, which can hold secrets.
 - `relation`: `own_folder` when the Compose folder or a mounted folder is the agent's folder or inside it; `repository` when it is only inside the repository the agent works in (the owner may have started it); else `none`. The most exact folder wins. It is never guessed from names.
 - `cpu_percent` is a share of the whole computer, although Docker itself counts per core. `cpu_history` has one entry for each point of `history`.
 - `health` is `healthy`, `starting`, `unhealthy` or `none` (no health check).

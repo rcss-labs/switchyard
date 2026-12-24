@@ -11,6 +11,7 @@ pub mod git;
 pub mod launch;
 pub mod reporting;
 pub mod rules;
+pub mod running;
 pub mod safeio;
 
 use std::path::PathBuf;

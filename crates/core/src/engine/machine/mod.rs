@@ -54,13 +54,13 @@ struct Inner {
 /// Everything `machine.status` keeps between samples.
 pub(crate) struct MachineState {
     inner: Mutex<Inner>,
-    docker: docker::DockerWatch,
+    pub(super) docker: Arc<docker::DockerWatch>,
 }
 
 impl MachineState {
     pub(crate) fn new(interval: Option<Duration>, docker: crate::config::DockerConfig) -> Self {
         Self {
-            docker: docker::DockerWatch::new(docker),
+            docker: Arc::new(docker::DockerWatch::new(docker)),
             inner: Mutex::new(Inner {
                 sampler: Sampler::new(interval.unwrap_or(DEFAULT_INTERVAL), Utc::now()),
                 folders: HashMap::new(),

@@ -136,6 +136,7 @@ impl Engine {
         self.accounts.forget(&session.id);
         self.toolboxes.forget(&session.id);
         self.files_seen.forget(&session.id);
+        self.running.forget(&session.id);
         let id = session.id.as_str();
         self.last_events.lock().unwrap().remove(id);
         self.resume_log.lock().unwrap().remove(id);

@@ -1,7 +1,8 @@
-//! A GET-only client for the Docker Engine API on a local unix socket.
+//! A client for the Docker Engine API on a local unix socket.
 //!
-//! There is no function here that sends anything but a GET, and the path of a request comes from
-//! [`Endpoint`], not from a string: Core can read from Docker and cannot change anything in it.
+//! It reads, with one exception: [`DockerSocket::stop_container`], for the owner's "Stop" on one
+//! container. The path of a request comes from [`Endpoint`] or a checked container id, never
+//! from any other string.
 
 use std::io::{Read, Write};
 use std::os::unix::ffi::OsStrExt;
@@ -20,10 +21,12 @@ pub enum Endpoint<'a> {
     DiskUsage,
 }
 
+fn id_ok(id: &str) -> bool {
+    (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 impl Endpoint<'_> {
     fn path(&self) -> Option<String> {
-        let id_ok =
-            |id: &str| (1..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_hexdigit());
         match *self {
             Endpoint::Version => Some("/version".into()),
             Endpoint::Info => Some("/info".into()),
@@ -79,11 +82,24 @@ impl DockerSocket {
 
     pub fn get(&self, what: Endpoint<'_>, limits: Limits) -> Result<Vec<u8>, GetError> {
         let path = what.path().ok_or(GetError::Garbage)?;
+        self.send("GET", &path, limits)
+    }
+
+    /// Docker's own stop: a signal, and after its grace period a kill.
+    pub fn stop_container(&self, id: &str, limits: Limits) -> Result<(), GetError> {
+        if !id_ok(id) {
+            return Err(GetError::Garbage);
+        }
+        self.send("POST", &format!("/containers/{id}/stop"), limits)
+            .map(|_| ())
+    }
+
+    fn send(&self, method: &str, path: &str, limits: Limits) -> Result<Vec<u8>, GetError> {
         let deadline = Instant::now() + limits.time;
         let mut stream = connect(&self.path).map_err(connect_error)?;
         let request = format!(
-            "GET {path} HTTP/1.1\r\nHost: docker\r\nUser-Agent: switchyard-core\r\n\
-             Accept: application/json\r\nConnection: close\r\n\r\n"
+            "{method} {path} HTTP/1.1\r\nHost: docker\r\nUser-Agent: switchyard-core\r\n\
+             Content-Length: 0\r\nAccept: application/json\r\nConnection: close\r\n\r\n"
         );
         // macOS refuses a timeout on a socket whose peer has gone: then nothing blocks anyway
         let _ = stream.set_write_timeout(Some(left(deadline)?));

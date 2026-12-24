@@ -356,6 +356,30 @@ impl Handle {
     }
 }
 
+/// The processes of this user, each with its parent and its start as the system counts it.
+pub fn own_processes() -> Vec<(u32, u32, u64)> {
+    sys::list_pids()
+        .into_iter()
+        .filter_map(|pid| {
+            let id = sys::identity(pid).filter(|i| i.ours)?;
+            Some((pid, id.ppid, id.start))
+        })
+        .collect()
+}
+
+/// Signals the process only while the one that started at `start` has the pid. `None` when it
+/// does not: it has ended. The error is the system's refusal.
+pub fn signal_if_same(pid: u32, start: u64, sig: i32) -> Option<std::io::Result<()>> {
+    let handle = Handle::open(pid).filter(|h| h.start == start)?;
+    match handle.signal(sig) {
+        true => Some(Ok(())),
+        false => {
+            let why = std::io::Error::last_os_error();
+            handle.is_there().then_some(Err(why))
+        }
+    }
+}
+
 /// The path with every link resolved. A socket file may be gone already, so when the path itself
 /// does not resolve its parent directory is resolved and the name put back.
 pub(crate) fn resolve(path: &Path) -> Option<PathBuf> {

@@ -20,16 +20,22 @@ use super::super::Engine;
 use crate::config::{DockerConfig, DockerSocketChoice};
 use chrono::{DateTime, Utc};
 use collect::{Collector, Inputs, Shared};
+use http::{DockerSocket, Endpoint, GetError, Limits};
 use locate::{Env, Located};
 use relate::AgentFolder;
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use switchyard_proto::{DockerState, DockerStatus, MachinePeriod, LOCAL_HOST};
+use switchyard_proto::{
+    ContainerRelation, DockerState, DockerStatus, MachineContainer, MachinePeriod, Port, LOCAL_HOST,
+};
 use tokio::sync::Notify;
 
 /// A second reading this soon after the first gives the rates of new containers.
 const SOON: Duration = Duration::from_secs(2);
+/// Docker gives a container ten seconds before it kills it.
+const STOP_LIMIT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Phase {
@@ -150,6 +156,80 @@ impl DockerWatch {
         tokio::select! {
             _ = tokio::time::sleep(how_long) => {}
             _ = self.wake.notified() => {}
+        }
+    }
+}
+
+/// A running container that stands in an agent's folder, with the ports it publishes.
+pub(in super::super) struct OwnContainer {
+    pub container: MachineContainer,
+    pub ports: Vec<Port>,
+}
+
+impl DockerWatch {
+    /// The containers of agents' folders as of the last look. Asks Docker for the addresses of
+    /// their ports only when there is such a container. Blocking.
+    pub(in super::super) fn own_containers(&self, home: &Path) -> Vec<OwnContainer> {
+        let own: Vec<MachineContainer> = self
+            .shared
+            .lock()
+            .unwrap()
+            .status
+            .iter()
+            .flat_map(|s| &s.containers)
+            .filter(|c| c.relation == ContainerRelation::OwnFolder)
+            .cloned()
+            .collect();
+        let Located::Socket(path) = self.located(home) else {
+            return Vec::new();
+        };
+        if own.is_empty() {
+            return Vec::new();
+        }
+        let Some(list) = DockerSocket::new(path)
+            .get(Endpoint::Containers, Limits::QUICK)
+            .ok()
+            .and_then(|body| serde_json::from_slice::<Vec<read::ListItem>>(&body).ok())
+        else {
+            return Vec::new();
+        };
+        own.into_iter()
+            .filter_map(|container| {
+                // Not in the list: it has stopped since the last look.
+                let item = list.iter().find(|i| i.id.starts_with(&container.id))?;
+                let mut ports: Vec<Port> = item
+                    .ports
+                    .iter()
+                    .filter(|p| p.kind != "udp")
+                    .filter_map(|p| {
+                        let address: IpAddr = p.ip.as_deref()?.parse().ok()?;
+                        Some(Port {
+                            port: u16::try_from(p.public_port?).ok()?,
+                            address: address.to_string(),
+                            open_to_network: !address.is_loopback(),
+                        })
+                    })
+                    .collect();
+                ports.sort_by(|a, b| (a.port, &a.address).cmp(&(b.port, &b.address)));
+                Some(OwnContainer { container, ports })
+            })
+            .collect()
+    }
+
+    /// The owner's "Stop". `Ok(false)`: it was not running any more. Blocking.
+    pub(in super::super) fn stop_container(&self, home: &Path, id: &str) -> Result<bool, String> {
+        let Located::Socket(path) = self.located(home) else {
+            return Err("Docker is not reachable".into());
+        };
+        let limits = Limits {
+            time: STOP_LIMIT,
+            ..Limits::QUICK
+        };
+        match DockerSocket::new(path).stop_container(id, limits) {
+            Ok(()) => Ok(true),
+            Err(GetError::Status(304 | 404)) => Ok(false),
+            Err(GetError::Status(code)) => Err(format!("Docker answered with status {code}")),
+            Err(e) => Err(format!("Docker did not stop it: {e:?}")),
         }
     }
 }

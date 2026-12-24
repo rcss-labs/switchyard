@@ -24,6 +24,7 @@ use switchyard_workspace::copies::{
 use switchyard_workspace::git::Changes;
 use switchyard_workspace::git::{self, Git};
 use switchyard_workspace::rules;
+use switchyard_workspace::running::{Found, StopError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError(pub String);
@@ -270,6 +271,17 @@ pub enum Op {
     /// The owner's button in "Branches".
     Fetch {
         repo: String,
+    },
+    /// Processes of agents, by their mark or their folder (`running.list`).
+    Running {
+        /// Session id and its folder.
+        folders: Vec<(String, String)>,
+    },
+    /// The owner's "Stop" on one process.
+    StopRunning {
+        pid: u32,
+        start: u64,
+        force: bool,
     },
     /// What an agent gets: questions run in its folder (`ask.rs`).
     Ask {
@@ -755,6 +767,13 @@ impl LocalBackend {
                 Ok(()) => Value::Null,
                 Err(why) => json!(why),
             },
+            Op::Running { folders } => {
+                let folders: Vec<_> = folders.into_iter().map(|(s, f)| (s, p(&f))).collect();
+                json!(switchyard_workspace::running::running(&folders))
+            }
+            Op::StopRunning { pid, start, force } => {
+                json!(switchyard_workspace::running::stop(pid, start, force).err())
+            }
             Op::Ask { ask } => {
                 crate::ask::answer(&ask, &self.programs).map_err(|e| OpError(e.to_string()))?
             }
@@ -1155,6 +1174,22 @@ impl Workspace {
             with_base,
         })
         .await
+    }
+    /// `None`: a Runner too old to look.
+    pub async fn running(&self, folders: Vec<(String, String)>) -> OpResult<Option<Vec<Found>>> {
+        match self.typed(Op::Running { folders }).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(None),
+            found => found.map(Some),
+        }
+    }
+    /// What kept the process from being signalled, if anything.
+    pub async fn stop_running(
+        &self,
+        pid: u32,
+        start: u64,
+        force: bool,
+    ) -> OpResult<Option<StopError>> {
+        self.typed(Op::StopRunning { pid, start, force }).await
     }
     /// `None`: not a folder of git, or too many files to list, or a Runner too old to say.
     pub async fn tracked_files(
