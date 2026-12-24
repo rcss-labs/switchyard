@@ -69,6 +69,10 @@ void FakeDaemon::install019()
     m_server.setHandler("tunnels.open", [this](const QJsonObject &p) {
         if (tunnelFailure) return FakeReply::error(tunnelFailure->first, tunnelFailure->second);
         QJsonArray open = tunnels.value("open").toArray();
+        for (const auto &t : std::as_const(open)) // a target that has a row already gets no new one
+            if (t.toObject().value("host") == p.value("host") && t.toObject().value("target_port") == p.value("target_port")
+                && t.toObject().value("target_host").toString() == p.value("target_host").toString("127.0.0.1"))
+                return FakeReply::ok(tunnels);
         const int port = p.value("local_port").toInt(p.value("target_port").toInt());
         open << QJsonObject{{"id", "new"}, {"host", p.value("host")}, {"target_host", p.value("target_host").toString("127.0.0.1")},
                             {"target_port", p.value("target_port")}, {"local_port", port}, {"state", "connecting"}};

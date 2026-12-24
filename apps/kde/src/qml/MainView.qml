@@ -23,6 +23,8 @@ Item {
     function openPlan() { leave(function() { app.selectAgent(""); app.section = "plan" }) }
     function openTimeline() { leave(function() { app.selectAgent(""); app.section = "timeline" }) }
     function openLogs() { leave(function() { app.selectAgent(""); app.section = "logs" }) }
+    function readLog(path, host) { leave(function() { app.selectAgent(""); app.section = "logs"; app.logReader.open(path, host) }) }
+    Connections { target: app; function onReadRequested(path, host) { view.readLog(path, host) } }
     function openSkills() { leave(function() { app.selectAgent(""); app.section = "skills" }) }
     function openUsage() { leave(function() { app.selectAgent(""); app.section = "usage" }) }
     function openTeach(project) { leave(function() { app.selectAgent(""); app.section = "teach"; app.teach.open(project) }) }

@@ -35,6 +35,8 @@ public:
     /// `target` empty is 127.0.0.1 there; `local` 0 lets Core pick. False, with the reason in `problem`, when a port is none.
     Q_INVOKABLE bool openTunnel(const QString &host, const QString &target, const QString &port, const QString &local, const QString &name);
     Q_INVOKABLE void reopen(const QString &id);
+    /// "Open here" on a server of a host: a tunnel to it, and the browser once it is open.
+    Q_INVOKABLE void openHere(const QString &host, const QString &target, int port);
     Q_INVOKABLE void close(const QString &id);
     Q_INVOKABLE void forget(const QString &id);
     Q_INVOKABLE void openWeb(const QString &id);
@@ -53,6 +55,8 @@ private:
     void take(const QJsonObject &answer);
     QJsonObject byId(const QString &id) const;
     void say(const QString &what);
+    void settle();
+    QString idOf(const QString &host, const QString &target, int port) const;
 
     RpcFunction m_rpc;
     QuestionsController *m_terminals;
@@ -61,6 +65,9 @@ private:
     QJsonObject m_answer;
     QString m_problem, m_said;
     PlanRows m_rows;
+    int m_visit = 0;                          ///< counts how often the card was left
+    QString m_wantHost, m_wantTarget;         ///< the server whose browser page is waited for
+    int m_wantPort = 0;
 };
 
 } // namespace sy

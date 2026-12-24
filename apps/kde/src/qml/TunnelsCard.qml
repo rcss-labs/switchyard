@@ -31,7 +31,7 @@ Panel {
         Plain { text: "Local port" }
         QQC2.TextField { id: local; objectName: "tunnelLocal"; Layout.fillWidth: true; placeholderText: "the same when free" }
         Plain { text: "Name" }
-        QQC2.TextField { id: name; objectName: "tunnelName"; Layout.fillWidth: true }
+        QQC2.TextField { id: name; objectName: "tunnelName"; Layout.fillWidth: true; maximumLength: 100 }
         Item { implicitWidth: 1 }
         QQC2.Button {
             objectName: "tunnelOpenNew"

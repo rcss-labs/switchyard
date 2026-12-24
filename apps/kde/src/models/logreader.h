@@ -70,6 +70,8 @@ public:
     /// Words or a pattern, the levels that are on (none is all), and the time span of the histogram.
     Q_INVOKABLE void filter(const QString &text, bool pattern, const QStringList &levels);
     Q_INVOKABLE void clearSpan();
+    /// No filter at all: the search ends.
+    Q_INVOKABLE void clearFilter();
     Q_INVOKABLE void keepSpan(int fromBar, int toBar);
     Q_INVOKABLE void goToBar(int bar);
     /// "14:02", "14:02:10" (of the first day) or "2026-12-23 14:02". False when it is none.

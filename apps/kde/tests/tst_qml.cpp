@@ -5969,6 +5969,7 @@ private slots:
     {
         Harness s;
         s.daemon.seedInsight();
+        s.daemon.seenFiles.insert("never_known", true); // the fixture says it is not
         // Words from outside that would be markup, two lines or right to left.
         QJsonArray never{QString("src/<b>x</b>\n\u05e9\u05dc\u05d5\u05dd.rs"), "src/refund.rs"};
         s.daemon.seenFiles.insert("never", never);
@@ -6407,6 +6408,44 @@ void theLogReaderScrollsTenMillionLines()
     s.shot("log-filtered");
     s.smallestWindow();
     s.shot("log-small");
+}
+
+void leftRunningAndTunnelsStandFirstAndHostServersAndTextFilesOpen()
+{
+    Harness s(true, false);
+    s.daemon.seedInsight();
+    s.daemon.seedTunnels();
+    s.daemon.seedLogs();
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.openMachine();
+    const QString here = "runningHere_build-box:881:1735020000";
+    QTRY_VERIFY(shown(s, here.toUtf8().constData()));
+    QTRY_VERIFY(shown(s, "tunnel_t1"));
+    auto top = [&s](const char *name) { return sceneRect(s.itemNamed(name)).top(); };
+    QTRY_VERIFY(top("leftRunning") < top("tunnelsCard"));
+    QTRY_VERIFY(top("tunnelsCard") < top("machineGraphs"));
+    s.shot("machine-running");
+    s.scrollTo(here);
+    click(s, here.toUtf8().constData());
+    QTRY_COMPARE(s.server.countOf("tunnels.open"), 1);
+    // With nothing left running the tunnels come first.
+    s.daemon.running.insert("rows", QJsonArray{});
+    s.controller.running()->setShown(false);
+    s.controller.running()->setShown(true);
+    QTRY_VERIFY(top("tunnelsCard") < top("leftRunning"));
+    // Read, on a text file of a bundle, opens the reader on it.
+    s.controller.openAgent("s1", "bundles");
+    QTRY_VERIFY(shown(s, "bundleRead_b1"));
+    s.shot("bundles-read");
+    click(s, "bundleRead_b1");
+    QTRY_COMPARE(s.controller.section(), QString("logs"));
+    QTRY_COMPARE(s.server.countOf("logs.open"), 1);
+    QTRY_VERIFY(shown(s, "logLine"));
+    s.controller.logReader()->filter("timeout", false, {});
+    QTRY_VERIFY(shown(s, "logClear"));
+    click(s, "logClear");
+    QTRY_VERIFY(!s.controller.logReader()->filtered());
 }
 };
 

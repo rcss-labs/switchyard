@@ -92,9 +92,24 @@ Kirigami.Page {
                     Kirigami.Action { id: retry; text: "Try again"; icon.name: "view-refresh"; onTriggered: page.machine.refresh() }
                 }
 
-                LeftRunning {
+                // Left running comes first while it has rows; then the tunnels.
+                GridLayout {
+                    id: instruments
                     Layout.fillWidth: true
-                    looked: page.shown
+                    columns: 1
+                    rowSpacing: Kirigami.Units.largeSpacing
+                    readonly property bool hasLeft: app.running.revision >= 0 && app.running.rowIds.rowCount() > 0
+                    LeftRunning {
+                        Layout.row: instruments.hasLeft ? 0 : 1
+                        Layout.column: 0
+                        Layout.fillWidth: true
+                        looked: page.shown
+                    }
+                    TunnelsCard {
+                        Layout.row: instruments.hasLeft ? 1 : 0
+                        Layout.column: 0
+                        Layout.fillWidth: true
+                    }
                 }
 
                 GridLayout {
@@ -110,6 +125,7 @@ Kirigami.Page {
                         Layout.preferredWidth: 2
                         spacing: Kirigami.Units.largeSpacing
                         GridLayout {
+                            objectName: "machineGraphs"
                             Layout.fillWidth: true
                             columns: page.graphColumns
                             columnSpacing: Kirigami.Units.largeSpacing
@@ -313,7 +329,6 @@ Kirigami.Page {
                             Repeater { model: page.machine.processes; FactRow { required property var modelData; name: modelData.name; value: modelData.value } }
                             QQC2.Label { visible: page.machine.processes.length === 0; text: "No process of this agent is running."; opacity: 0.7 }
                         }
-                        TunnelsCard { Layout.fillWidth: true }
                         Panel {
                             title: "This computer today"
                             Layout.fillWidth: true

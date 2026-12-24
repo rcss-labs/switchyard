@@ -28,7 +28,7 @@ private slots:
         e.show();
         QCOMPARE(e.row("t1").value("route").toString(), QString("127.0.0.1:15432 \u2192 db.internal:5432 through build-box"));
         QVERIFY(e.row("t1").value("words").toString().startsWith("open since "));
-        QVERIFY(e.row("t1").value("under").toString().contains("also forwards 5432"));
+        QCOMPARE(e.row("t1").value("under").toString(), QString());
         QVERIFY(!e.row("t1").value("web").toBool());
         QCOMPARE(e.row("t3").value("words").toString(), QString("reconnecting, try 2"));
         QCOMPARE(e.row("t4").value("words").toString(), QString("lost"));
@@ -41,6 +41,58 @@ private slots:
         QCOMPARE(copied.size(), 0);
         QVERIFY(e.row("t0").value("earlier").toBool() && e.row("t0").value("first").toBool());
         QCOMPARE(e.tunnels->notes().size(), 1);
+    }
+
+    void anOpenRowSaysWhatTheFarEndDidNotTakeAndAWaitingOneSaysForWhat()
+    {
+        Env e;
+        QJsonArray open = e.env.daemon.tunnels.value("open").toArray();
+        QJsonObject first = open.at(0).toObject(), third = open.at(2).toObject();
+        first.insert("reason", "db.internal:5432 refused the connection at 14:02");
+        third.remove("tries");
+        open.replace(0, first);
+        open.replace(2, third);
+        e.env.daemon.tunnels.insert("open", open);
+        e.show();
+        QCOMPARE(e.row("t1").value("under").toString(), QString("db.internal:5432 refused the connection at 14:02"));
+        QCOMPARE(e.row("t3").value("words").toString(), QString("waits for the connection to gpu-box"));
+    }
+
+    // One click on a server of a host: the browser opens once the tunnel is open, and only while the owner waits.
+    void openHereOpensTheBrowserOnceItIsOpen()
+    {
+        Env e;
+        e.show();
+        QSignalSpy link(e.tunnels, &TunnelsController::linkRequested);
+        const auto set = [&e](int at, const char *state) {
+            QJsonArray open = e.env.daemon.tunnels.value("open").toArray();
+            QJsonObject row = open.at(at).toObject();
+            row.insert("state", state);
+            open.replace(at, row);
+            e.env.daemon.tunnels.insert("open", open);
+            e.env.daemon.tunnelsChanged();
+        };
+        e.tunnels->openHere("build-box", "127.0.0.1", 3000); // its tunnel is there already, still connecting
+        QTRY_COMPARE(e.env.server.countOf("tunnels.open"), 1);
+        QTest::qWait(100);
+        QCOMPARE(link.size(), 0);
+        set(1, "open");
+        QTRY_COMPARE(link.size(), 1);
+        QCOMPARE(link.at(0).at(0).toString(), QString("http://127.0.0.1:3000"));
+        set(1, "open");
+        QTest::qWait(100);
+        QCOMPARE(link.size(), 1);
+        e.tunnels->openHere("gpu-box", "127.0.0.1", 8080); // lost: it says why
+        set(3, "lost");
+        QTRY_VERIFY(e.tunnels->problem().contains("Operation timed out"));
+        // Leaving the screen ends the wish.
+        set(1, "connecting");
+        e.tunnels->openHere("build-box", "127.0.0.1", 3000);
+        e.tunnels->setShown(false);
+        set(1, "open");
+        e.tunnels->setShown(true);
+        QTest::qWait(150);
+        QCOMPARE(link.size(), 1);
     }
 
     void itIsReadOnlyWhileShownAndAfterAChange()

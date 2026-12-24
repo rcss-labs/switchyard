@@ -369,6 +369,8 @@ public:
     sy::LogReaderController *logReader() { return &m_logReader; }
     /// [{id, name}] of the agents that run: what can be typed into.
     Q_INVOKABLE QVariantList liveAgents() const;
+    /// "Read": a file of this agent's folder, on the agent's computer, in the log reader.
+    Q_INVOKABLE void readFile(const QString &session, const QString &path);
     Q_PROPERTY(sy::TellController *tell READ tell CONSTANT)
     sy::TellController *tell() { return &m_tell; }
     Q_PROPERTY(sy::AttachmentsController *attachments READ attachments CONSTANT)
@@ -398,6 +400,7 @@ public:
     Q_INVOKABLE QString formatTokens(double count) const;
 
 Q_SIGNALS:
+    void readRequested(const QString &path, const QString &host);
     void connectionStateChanged();
     void countsChanged();
     void selectedAgentChanged();

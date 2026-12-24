@@ -35,8 +35,14 @@ void TunnelsController::setShown(bool shown)
 {
     if (shown == m_shown) return;
     m_shown = shown;
-    if (shown) read();
-    else m_problem.clear(), m_said.clear();
+    if (shown) {
+        read();
+        return;
+    }
+    ++m_visit; // nothing opens a browser after the owner has gone
+    m_wantPort = 0;
+    m_problem.clear();
+    m_said.clear();
 }
 
 void TunnelsController::read()
@@ -89,15 +95,15 @@ void TunnelsController::take(const QJsonObject &answer)
             QString words = state;
             const QDateTime since = QDateTime::fromString(t.value("since").toString(), Qt::ISODateWithMs);
             if (state == "open" && since.isValid()) words = "open since " + since.toLocalTime().toString(QStringLiteral("HH:mm"));
-            if (state == "reconnecting") words = QStringLiteral("reconnecting, try %1").arg(t.value("tries").toInt());
+            // No count while the host is away: nothing is tried then.
+            if (state == "reconnecting")
+                words = t.contains("tries") ? QStringLiteral("reconnecting, try %1").arg(t.value("tries").toInt())
+                                            : "waits for the connection to " + line(t.value("host"));
             if (earlier) words.clear();
-            QStringList also;
-            for (const auto &p : t.value("also_forwards").toArray()) also << QString::number(p.toInt());
-            QStringList under;
-            if (const QString reason = line(t.value("reason")); !reason.isEmpty() && state != "open") under << reason;
-            if (!also.isEmpty()) under << "your SSH configuration also forwards " + also.join(", ") + " for this host";
+            // On an open one, the last connection the far end did not take.
+            const QString under = line(t.value("reason"));
             rows << PlanRows::Row{id, {{"id", id}, {"name", nameOf(t)}, {"route", route}, {"state", state}, {"words", words},
-                                       {"under", under.join('\n')}, {"earlier", earlier}, {"live", live},
+                                       {"under", under}, {"earlier", earlier}, {"live", live},
                                        {"web", live && web(port)}, {"first", false}}};
         }
     }
@@ -108,6 +114,54 @@ void TunnelsController::take(const QJsonObject &answer)
         }
     m_rows.set(rows);
     emit changed();
+    settle();
+}
+
+QString TunnelsController::idOf(const QString &host, const QString &target, int port) const
+{
+    for (const auto &value : m_answer.value("open").toArray()) {
+        const QJsonObject t = value.toObject();
+        if (t.value("host").toString() == host && t.value("target_host").toString() == target && t.value("target_port").toInt() == port)
+            return t.value("id").toString();
+    }
+    return {};
+}
+
+// The server waited for: its page once the tunnel is open, or why it is not.
+void TunnelsController::settle()
+{
+    if (!m_wantPort) return;
+    const QString id = idOf(m_wantHost, m_wantTarget, m_wantPort);
+    const QString state = byId(id).value("state").toString();
+    if (state == "open") {
+        m_wantPort = 0;
+        openWeb(id);
+    } else if (state == "lost") {
+        m_wantPort = 0;
+        m_problem = line(byId(id).value("reason"));
+        emit changed();
+    }
+}
+
+void TunnelsController::openHere(const QString &host, const QString &target, int port)
+{
+    m_problem.clear();
+    m_said.clear();
+    m_wantPort = 0;
+    emit changed();
+    const int asked = ++m_asked;
+    m_rpc(QStringLiteral("tunnels.open"), {{"host", host}, {"target_host", target}, {"target_port", port}},
+          [this, asked, visit = m_visit, host, target, port](const RpcResult &r) {
+        if (!r.ok) {
+            m_problem = r.errorMessage;
+            emit changed();
+            return;
+        }
+        if (visit == m_visit) m_wantHost = host, m_wantTarget = target, m_wantPort = port;
+        if (asked <= m_taken) return settle();
+        m_taken = asked;
+        take(r.result.toObject());
+    });
 }
 
 QJsonObject TunnelsController::byId(const QString &id) const
@@ -148,7 +202,10 @@ bool TunnelsController::openTunnel(const QString &host, const QString &target, c
     if (!target.trimmed().isEmpty()) params.insert("target_host", target.trimmed());
     if (from) params.insert("local_port", from);
     if (!name.trimmed().isEmpty()) params.insert("name", name.trimmed());
+    // Core gives a target that has a tunnel no second one.
+    const QString there = from ? QString() : idOf(host, params.value("target_host").toString("127.0.0.1"), to);
     send(QStringLiteral("tunnels.open"), params);
+    if (!there.isEmpty() && byId(there).value("state").toString() != "lost") say(nameOf(byId(there)) + " is there already.");
     return true;
 }
 

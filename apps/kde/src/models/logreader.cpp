@@ -326,6 +326,7 @@ void LogReaderController::sendFilter()
         params.insert("to", m_spanTo.toUTC().toString(Qt::ISODate));
     }
     if (params == m_wanted) return;
+    const bool searching = m_wanted.size() > 1;
     m_wanted = params;
     const int log = m_log, search = ++m_search;
     m_problem.clear();
@@ -338,6 +339,9 @@ void LogReaderController::sendFilter()
         emit selectionChanged();
     };
     if (params.size() == 1) { // nothing to filter by: every line again
+        // A filter with nothing set is how Core is told to end the search.
+        if (searching || !m_filter.isEmpty()) m_rpc(QStringLiteral("logs.filter"), params, [](const RpcResult &) {});
+        m_fetching = false;
         m_filter = {};
         restart();
         show();
@@ -437,6 +441,14 @@ void LogReaderController::keepSpan(int fromBar, int toBar)
 
 void LogReaderController::clearSpan()
 {
+    m_spanFrom = m_spanTo = {};
+    sendFilter();
+}
+
+void LogReaderController::clearFilter()
+{
+    m_words.clear();
+    m_levels.clear();
     m_spanFrom = m_spanTo = {};
     sendFilter();
 }

@@ -1666,6 +1666,12 @@ void AppController::checkForUpdates()
     });
 }
 
+void AppController::readFile(const QString &session, const QString &path)
+{
+    const auto s = m_agents.find(session);
+    if (s && !path.isEmpty()) emit readRequested(path, s->host == QLatin1String("local") ? QString() : s->host);
+}
+
 QVariantList AppController::liveAgents() const
 {
     QVariantList out;

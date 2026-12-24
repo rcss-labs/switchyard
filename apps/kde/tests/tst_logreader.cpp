@@ -160,6 +160,19 @@ private slots:
         QVERIFY(!e.log->filtered());
     }
 
+    void clearSendsAFilterWithNothingSetWhichEndsTheSearch()
+    {
+        Env e;
+        e.open();
+        e.log->filter("timeout", false, {"error"});
+        QTRY_VERIFY(e.log->filtered());
+        e.log->clearFilter();
+        QTRY_COMPARE(e.env.server.countOf("logs.filter"), 2);
+        QCOMPARE(e.last("logs.filter").keys(), QStringList{"id"});
+        QVERIFY(!e.log->filtered());
+        QCOMPARE(e.log->total(), 10000000.0);
+    }
+
     void afterAReconnectTheAppGoesOnWithItsId()
     {
         Env e;

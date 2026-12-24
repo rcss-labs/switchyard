@@ -25,8 +25,8 @@ Kirigami.Page {
         return Kirigami.Theme.textColor
     }
     // The next log starts without a filter, and the controls say so.
-    onOpenedChanged: {
-        if (opened) return
+    onOpenedChanged: if (!opened) resetControls()
+    function resetControls() {
         words.text = ""
         pattern.checked = false
         for (let i = 0; i < toggles.count; ++i) toggles.itemAt(i).checked = false
@@ -125,6 +125,7 @@ Kirigami.Page {
                     QQC2.CheckBox { required property string modelData; objectName: "level_" + modelData; text: modelData; onToggled: page.search() }
                 }
                 QQC2.Button { text: "All times"; flat: true; onClicked: page.reader.clearSpan() }
+                QQC2.Button { objectName: "logClear"; visible: page.reader.filtered; text: "Clear"; flat: true; onClicked: { page.resetControls(); page.reader.clearFilter() } }
                 Plain { objectName: "logMatches"; visible: text !== ""; height: Kirigami.Units.gridUnit * 2; verticalAlignment: Text.AlignVCenter; text: page.reader.matches }
             }
 
