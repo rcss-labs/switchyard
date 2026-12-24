@@ -16,8 +16,43 @@ public enum CoreJSON {
     private static let lock = NSLock()
 
     public static func parseDate(_ s: String) -> Date? {
+        if let date = plainDate(s) { return date }
         lock.lock(); defer { lock.unlock() }
         return fractional.date(from: s) ?? whole.date(from: s)
+    }
+
+    /// The form Core writes, `2026-12-24T07:40:00.123Z`, read by hand: the formatter takes 30 µs and a lock,
+    /// and one timeline holds hundreds of thousands of times. nil for any other form, which the formatter reads.
+    private static func plainDate(_ s: String) -> Date? {
+        var text = s
+        return text.withUTF8 { c -> Date? in
+            guard c.count >= 20, c[4] == 45, c[7] == 45, c[10] == 84, c[13] == 58, c[16] == 58, c[c.count - 1] == 90 else { return nil }
+            func number(_ from: Int, _ length: Int) -> Int? {
+                var value = 0
+                for i in from..<from + length {
+                    let digit = Int(c[i]) - 48
+                    guard digit >= 0, digit <= 9 else { return nil }
+                    value = value * 10 + digit
+                }
+                return value
+            }
+            guard let year = number(0, 4), let month = number(5, 2), let day = number(8, 2), let hour = number(11, 2),
+                  let minute = number(14, 2), let second = number(17, 2),
+                  year >= 1970, (1...12).contains(month), day >= 1, hour < 24, minute < 60, second < 60 else { return nil }
+            let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+            let days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+            guard day <= days[month - 1] else { return nil }
+            var fraction = 0.0
+            if c.count > 20 {
+                guard c[19] == 46, c.count > 21, c.count <= 30, let digits = number(20, c.count - 21) else { return nil }
+                fraction = Double(digits)
+                for _ in 0..<c.count - 21 { fraction /= 10 }
+            }
+            // Days since 1970, counting years from March so that the leap day comes last.
+            let y = month > 2 ? year : year - 1, m = month > 2 ? month - 3 : month + 9
+            let since = 365 * y + y / 4 - y / 100 + y / 400 + (153 * m + 2) / 5 + day - 1 - 719_468
+            return Date(timeIntervalSince1970: Double(since * 86400 + hour * 3600 + minute * 60 + second) + fraction)
+        }
     }
 
     public static func formatDate(_ d: Date) -> String {

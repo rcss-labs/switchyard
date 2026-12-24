@@ -34,10 +34,10 @@ import Observation
 
     public var matchWords: String? {
         guard let filter else { return nil }
-        let count = filter.matches == 1 ? "1 match" : "\(filter.matches) matches"
+        let count = filter.matches == 1 ? "1 match" : "\(filter.matches.formatted()) matches"
         return switch filter.state {
         case .searching: "\(count), searching \(CopyFigures.size(filter.searchedBytes))…"
-        case .tooMany: "The first \(filter.matches) matches are kept."
+        case .tooMany: "The first \(filter.matches.formatted()) matches are kept."
         case .ready, .unknown: count
         }
     }
@@ -318,11 +318,13 @@ import Observation
     public func give(_ tab: LogTab, to session: String) async {
         guard let store, let agent = store.session(session), tab.selection != nil || tab.filter != nil else { return }
         let name = store.title(for: agent)
+        // Looked at before anything is written; the paste looks again.
         guard let terminal = store.questions.terminal?(session), terminal.canType else {
             return store.showToast("\(name): its terminal is not open in this app. Nothing was written.", isError: true)
         }
+        guard terminal.lineClear else { return store.showToast("\(name): \(AppStore.lineInTheWay)", isError: true) }
         guard let given = await store.run({ try await store.client.giveLog(tab.file.id, to: session, lines: tab.selection, filter: tab.filter?.filterId) }) else { return }
-        if let why = await store.type(given.type, into: terminal, session: session) {
+        if let why = await store.paste(given.type, into: session) {
             store.showToast("\(name): the lines are in \(given.file.path), but not pasted. \(why)", isError: true, copy: given.file.path)
         } else {
             let cut = given.cut == true ? " Over 25 MB: only the first 25 MB were written." : ""
@@ -356,5 +358,16 @@ extension AppStore {
     public func openLog(_ path: String, host: String?) {
         route = .logs
         Task { if let why = await logReader.open(path, host: host) { showToast(why, isError: true) } }
+    }
+}
+
+extension LogBundle {
+    /// Archives, pictures and programs' files: the reader has nothing to show of them. One `.gz` file it unpacks.
+    private static let notText: Set<String> = ["zip", "tar", "tgz", "7z", "rar", "xz", "bz2", "zst", "png", "jpg", "jpeg", "gif", "webp", "pdf",
+                                               "bin", "so", "dylib", "dll", "exe", "class", "jar", "o", "a", "hprof", "pcap", "pcapng", "db", "sqlite"]
+
+    public static func offersRead(_ path: String) -> Bool {
+        let name = (path as NSString).lastPathComponent.lowercased()
+        return !notText.contains((name as NSString).pathExtension) && !name.hasSuffix(".tar.gz")
     }
 }

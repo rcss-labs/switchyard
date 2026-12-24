@@ -90,5 +90,11 @@ import FakeCoreKit
         let agent = try #require(store.sessions.first { $0.question == nil })
         await store.tunnels.tell(agent.id, about: fixture.open[0])
         #expect(terminal.typed == [.paste("orders db is reachable at 127.0.0.1:15432.")])
+        // The owner's half-typed line stays theirs.
+        terminal.typed = []
+        terminal.lineClear = false
+        await store.tunnels.tell(agent.id, about: fixture.open[0])
+        #expect(terminal.typed.isEmpty)
+        #expect(store.toast?.message.hasSuffix("There is a line in its terminal. Nothing was sent.") == true)
     }
 }

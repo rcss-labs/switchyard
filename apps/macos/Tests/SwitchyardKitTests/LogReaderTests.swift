@@ -129,6 +129,14 @@ import FakeCoreKit
         #expect(asked["from_line"] == .number(3) && asked["to_line"] == .number(5))
         #expect(await store.logReader.copyText(tab) == (3...5).map { FakeReach.line($0).text }.joined(separator: "\n"))
 
+        // With a half-typed line nothing is even written.
+        terminal.typed = []
+        terminal.lineClear = false
+        await store.logReader.give(tab, to: agent.id)
+        #expect(terminal.typed.isEmpty && server.state.reach.called("logs.give").count == 1)
+        #expect(store.toast?.message.hasSuffix("There is a line in its terminal. Nothing was sent.") == true)
+        terminal.lineClear = true
+
         var query = LogQuery(); query.text = "line"
         await store.logReader.apply(query, to: tab)
         tab.filter?.matchedBytes = 40 * 1024 * 1024

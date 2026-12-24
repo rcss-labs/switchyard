@@ -31,7 +31,12 @@ import FakeCoreKit
         let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
         await store.timeline.load()
         let at = LimitClock.text(fixture.waited.longest!.from, now: Date())
-        #expect(store.timeline.sentence == "Agents waited for you 48 min in this span; the longest was 48 min (retry-api, \(at)).")
+        #expect(store.timeline.sentence == "Agents waited for you 48 min in this span, added up over all of them; the longest was 48 min (retry-api, \(at)).")
+        var two = fixture
+        two.waited.seconds = 5760
+        server.state.reach.timeline = two
+        await store.timeline.load()
+        #expect(store.timeline.sentence == "Agents waited for you 1 h 36 min in this span, added up over all of them; the longest was 48 min (retry-api, \(at)).")
         #expect(store.timeline.name(of: "s-gone") == "Not available")
         var none = fixture
         none.waited = TimelineWaited(seconds: 0)
@@ -58,6 +63,17 @@ import FakeCoreKit
         #expect(hit.piece == lane.pieces[1])
         #expect(hit.marks.map(\.kind) == ["question"])
         #expect(TimelineModel.hit(lane, at: lane.pieces[0].from - 3600, slack: 30).piece == nil)
+    }
+
+    /// Only what shows the hovered piece is drawn again: the pointer is kept apart from the reading.
+    @Test func thePointerNamesWhatIsUnderIt() async throws {
+        let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
+        await store.timeline.load()
+        let lane = fixture.lanes[0]
+        store.timeline.point(lane, at: lane.pieces[1].from + 10, slack: 30)
+        #expect(store.timeline.under == .init(sessionId: "s-retry", piece: lane.pieces[1], marks: [lane.marks[1]]))
+        store.timeline.point(lane, at: lane.pieces[0].from - 3600, slack: 30)
+        #expect(store.timeline.under == nil)
     }
 
     @Test func aLateAnswerForAnotherSpanIsDropped() async throws {

@@ -231,10 +231,7 @@ public final class TunnelsModel {
     public func tell(_ session: String, about tunnel: Tunnel) async {
         guard let store, let agent = store.session(session), let text = tunnel.told else { return }
         let name = store.title(for: agent)
-        guard let terminal = store.questions.terminal?(session), terminal.canType else {
-            return store.showToast("\(name): its terminal is not open in this app. Nothing was sent.", isError: true)
-        }
-        if let why = await store.type([.paste(text)], into: terminal, session: session) { store.showToast("\(name): \(why)", isError: true) }
+        if let why = await store.paste(text, into: session) { store.showToast("\(name): \(why)", isError: true) }
         else { store.showToast("Put into the input of \(name). Send it there.", isError: false) }
     }
 }

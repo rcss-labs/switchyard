@@ -41,8 +41,6 @@ private func hatch(_ context: GraphicsContext, _ rect: CGRect) {
 struct AgentTimelineView: View {
     @Environment(AppStore.self) private var store
     @State private var shown = true
-    /// What is under the pointer.
-    @State private var under: String?
     @State private var drag: ClosedRange<CGFloat>?
 
     var body: some View {
@@ -68,7 +66,7 @@ struct AgentTimelineView: View {
                 try? await Task.sleep(for: .seconds(30))
             }
         }
-        .onDisappear { model.hold(false) }
+        .onDisappear { model.pointerLeft() }
     }
 
     private func head(_ model: TimelineModel) -> some View {
@@ -76,21 +74,20 @@ struct AgentTimelineView: View {
         return HStack(spacing: 10) {
             ForEach(TimelineSpan.choices, id: \.hours) { choice in
                 Button(choice.title) { Task { await model.choose(.hours(choice.hours)) } }
-                    .buttonStyle(.bordered)
-                    .tint(model.span == .hours(choice.hours) ? Color.accentColor : nil)
+                    .buttonStyle(ChoiceButtonStyle(chosen: model.span == .hours(choice.hours)))
                     .accessibilityAddTraits(model.span == .hours(choice.hours) ? .isSelected : [])
             }
             if case .between(let from, let to) = model.span {
                 Text(verbatim: "\(LimitClock.text(from, now: Date())) to \(LimitClock.text(to, now: Date()))").font(.callout.weight(.medium)).lineLimit(1)
             }
             Spacer(minLength: 8)
-            Toggle("Only agents that waited for you", isOn: $model.onlyWaited).toggleStyle(.checkbox)
+            Toggle("Only agents that waited for you", isOn: $model.onlyWaited).toggleStyle(ChoiceToggleStyle())
         }
     }
 
     @ViewBuilder private func board(_ model: TimelineModel, _ data: Timeline) -> some View {
         if let sentence = model.sentence { Text(verbatim: CopyText.visible(sentence)).font(.title3.weight(.semibold)).accessibilityAddTraits(.isHeader) }
-        detail(model)
+        TimelineDetail()
         legend
         HStack(spacing: 8) {
             Text("At once").font(.caption).foregroundStyle(.secondary).frame(width: nameWidth, alignment: .leading)
@@ -117,36 +114,6 @@ struct AgentTimelineView: View {
                 .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
             }
         }
-    }
-
-    /// Always of the same height: nothing moves when the pointer moves.
-    private func detail(_ model: TimelineModel) -> some View {
-        let selected = model.selected
-        let text = under ?? selected.map { words(model, $0.sessionId, $0.piece, marks: []) } ?? "Point at a lane to see what happened; click a piece to keep it here."
-        return HStack(spacing: 10) {
-            Text(verbatim: CopyText.visible(text)).font(.callout).lineLimit(2).help(CopyText.visible(text))
-                .foregroundStyle(under == nil && selected == nil ? .secondary : .primary)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            if under == nil, let selected {
-                if store.session(selected.sessionId) != nil {
-                    Button("Open the agent") { store.open(agent: selected.sessionId) }.accessibilityLabel("Open \(model.name(of: selected.sessionId))")
-                } else {
-                    Text("This agent was removed.").font(.caption).foregroundStyle(.secondary)
-                }
-            }
-        }
-        .frame(height: 36)
-    }
-
-    private func words(_ model: TimelineModel, _ id: String, _ piece: TimelinePiece?, marks: [TimelineMark]) -> String {
-        var parts = [model.name(of: id)]
-        if let piece {
-            parts.append(piece.reasonWords.map { "\(piece.kind.word): \($0)" } ?? piece.kind.word)
-            parts.append("\(LimitClock.text(piece.from, now: Date())) to \(LimitClock.text(piece.to, now: Date())), \(TimelineWords.duration(Int(piece.to.timeIntervalSince(piece.from))))")
-            if let step = piece.step { parts.append("step: \(step)") }
-        }
-        parts += marks.prefix(4).map { mark in mark.text.map { "\(mark.word): \($0)" } ?? mark.word }
-        return parts.joined(separator: " · ")
     }
 
     private var legend: some View {
@@ -223,7 +190,8 @@ struct AgentTimelineView: View {
 
     private func row(_ model: TimelineModel, _ data: Timeline, _ lane: TimelineLane) -> some View {
         let name = model.name(of: lane.sessionId)
-        let waits = lane.pieces.filter { $0.kind == .waited }
+        // The longest few: each is put into words, for every lane that is drawn.
+        let waits = lane.pieces.filter { $0.kind == .waited }.sorted { $0.to.timeIntervalSince($0.from) > $1.to.timeIntervalSince($1.from) }.prefix(3)
         return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 0) {
                 Text(verbatim: CopyText.visible(name)).font(.callout.weight(.medium)).lineLimit(1).truncationMode(.tail)
@@ -245,7 +213,7 @@ struct AgentTimelineView: View {
         .opacity(lane.removed == true ? 0.55 : 1)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(name): waited for you \(TimelineWords.duration(lane.waitedSeconds)), worked \(TimelineWords.duration(lane.workedSeconds))")
-        .accessibilityValue(waits.map { "from \(LimitClock.text($0.from, now: Date())) to \(LimitClock.text($0.to, now: Date()))" }.joined(separator: ", "))
+        .accessibilityValue(waits.map { "waited from \(LimitClock.text($0.from, now: Date())) to \(LimitClock.text($0.to, now: Date()))" }.joined(separator: ", "))
         .accessibilityAction(named: "Open \(name)") { if store.session(lane.sessionId) != nil { store.open(agent: lane.sessionId) } }
     }
 
@@ -257,25 +225,39 @@ struct AgentTimelineView: View {
                 CGRect(x: axis.x(from), y: inset, width: max(1, axis.x(to) - axis.x(from)), height: size.height - 2 * inset)
             }
             for gap in data.notRecorded { hatch(context, rect(gap.from, gap.to, inset: 4)) }
+            var areas: [PieceKind: Path] = [:]
+            var long: [(TimelinePiece, CGRect)] = []
             for piece in lane.pieces {
                 // A wait stands out: it fills the lane.
                 let area = rect(piece.from, piece.to, inset: piece.kind == .waited ? 1 : 7)
-                context.fill(Path(area), with: .color(color(piece.kind)))
-                if piece.kind == .waited, area.width > 54 {
-                    context.draw(Text(TimelineWords.duration(Int(piece.to.timeIntervalSince(piece.from)))).font(.caption2.weight(.bold)).foregroundStyle(.black),
-                                 at: CGPoint(x: area.midX, y: area.midY))
-                }
-                if piece == selected { context.stroke(Path(area), with: .color(.primary), lineWidth: 1.5) }
+                areas[piece.kind, default: Path()].addRect(area)
+                if piece.kind == .waited, area.width > 54 { long.append((piece, area)) }
             }
+            // Waits last: a short one is never covered by the minimum width of its neighbour.
+            for kind in PieceKind.allCases.sorted(by: { $1 == .waited && $0 != .waited }) {
+                if let path = areas[kind] { context.fill(path, with: .color(color(kind))) }
+            }
+            for (piece, area) in long {
+                context.draw(Text(TimelineWords.duration(Int(piece.to.timeIntervalSince(piece.from)))).font(.caption2.weight(.bold)).foregroundStyle(.black),
+                             at: CGPoint(x: area.midX, y: area.midY))
+            }
+            if let selected { context.stroke(Path(rect(selected.from, selected.to, inset: selected.kind == .waited ? 1 : 7)), with: .color(.primary), lineWidth: 1.5) }
+            var under = Path(), dots = Path(), failed = Path(), merged = Path()
             for mark in lane.marks {
+                let x = axis.x(mark.at)
                 if mark.kind == "subagent" {
-                    context.fill(Path(CGRect(x: axis.x(mark.at), y: size.height - 3, width: max(2, axis.x(mark.end ?? mark.at) - axis.x(mark.at)), height: 2)),
-                                 with: .color(.primary.opacity(0.55)))
-                } else {
-                    let tint: Color = mark.kind == "checks_failed" ? .red : mark.kind == "merged" ? .purple : .primary.opacity(0.7)
-                    context.fill(Path(ellipseIn: CGRect(x: axis.x(mark.at) - 2.5, y: 0, width: 5, height: 5)), with: .color(tint))
+                    under.addRect(CGRect(x: x, y: size.height - 3, width: max(2, axis.x(mark.end ?? mark.at) - x), height: 2))
+                    continue
                 }
+                let dot = CGRect(x: x - 2.5, y: 0, width: 5, height: 5)
+                if mark.kind == "checks_failed" { failed.addEllipse(in: dot) }
+                else if mark.kind == "merged" { merged.addEllipse(in: dot) }
+                else { dots.addEllipse(in: dot) }
             }
+            context.fill(under, with: .color(.primary.opacity(0.55)))
+            context.fill(dots, with: .color(.primary.opacity(0.7)))
+            context.fill(failed, with: .color(.red))
+            context.fill(merged, with: .color(.purple))
             if let drag { context.fill(Path(CGRect(x: drag.lowerBound, y: 0, width: drag.upperBound - drag.lowerBound, height: size.height)), with: .color(.accentColor.opacity(0.2))) }
         }
         .frame(height: 26)
@@ -287,21 +269,53 @@ struct AgentTimelineView: View {
                     .onContinuousHover { phase in
                         switch phase {
                         case .active(let point):
-                            model.hold(true)
-                            let hit = TimelineModel.hit(lane, at: axis.date(point.x), slack: data.to.timeIntervalSince(data.from) / Double(max(1, area.size.width)) * 4)
-                            under = hit.piece == nil && hit.marks.isEmpty ? nil : words(model, lane.sessionId, hit.piece, marks: hit.marks)
+                            model.point(lane, at: axis.date(point.x), slack: data.to.timeIntervalSince(data.from) / Double(max(1, area.size.width)) * 4)
                         case .ended:
-                            under = nil
-                            model.hold(false)
+                            model.pointerLeft()
                         }
                     }
                     .gesture(choosing(model, data, width: area.size.width))
                     .onTapGesture { point in
                         let hit = TimelineModel.hit(lane, at: axis.date(point.x), slack: 0)
                         model.selected = hit.piece.map { .init(sessionId: lane.sessionId, piece: $0) }
-                        under = nil
+                        model.pointerLeft()
                     }
             }
         }
+    }
+}
+
+@MainActor private func words(_ model: TimelineModel, _ id: String, _ piece: TimelinePiece?, marks: [TimelineMark]) -> String {
+    var parts = [model.name(of: id)]
+    if let piece {
+        parts.append(piece.reasonWords.map { "\(piece.kind.word): \($0)" } ?? piece.kind.word)
+        parts.append("\(LimitClock.text(piece.from, now: Date())) to \(LimitClock.text(piece.to, now: Date())), \(TimelineWords.duration(Int(piece.to.timeIntervalSince(piece.from))))")
+        if let step = piece.step { parts.append("step: \(step)") }
+    }
+    parts += marks.prefix(4).map { mark in mark.text.map { "\(mark.word): \($0)" } ?? mark.word }
+    return parts.joined(separator: " · ")
+}
+
+/// What is under the pointer, or what was clicked. Always of the same height: nothing moves when the pointer moves.
+private struct TimelineDetail: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let model = store.timeline, under = model.under, selected = model.selected
+        let text = under.map { words(model, $0.sessionId, $0.piece, marks: $0.marks) }
+            ?? selected.map { words(model, $0.sessionId, $0.piece, marks: []) } ?? "Point at a lane to see what happened; click a piece to keep it here."
+        HStack(spacing: 10) {
+            Text(verbatim: CopyText.visible(text)).font(.callout).lineLimit(2).help(CopyText.visible(text))
+                .foregroundStyle(under == nil && selected == nil ? .secondary : .primary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if under == nil, let selected {
+                if store.session(selected.sessionId) != nil {
+                    Button("Open the agent") { store.open(agent: selected.sessionId) }.accessibilityLabel("Open \(model.name(of: selected.sessionId))")
+                } else {
+                    Text("This agent was removed.").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .frame(height: 36)
     }
 }

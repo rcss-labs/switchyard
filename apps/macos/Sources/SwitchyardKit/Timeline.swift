@@ -184,6 +184,8 @@ public final class TimelineModel {
     public var onlyWaited = false
     /// The piece that was clicked.
     public var selected: Selected?
+    /// What is under the pointer. Read only by the line that shows it, so that a move draws no lane again.
+    public private(set) var under: Hover?
     /// The pixels across a lane: shorter pieces come joined.
     @ObservationIgnored public var width = 800
     @ObservationIgnored public var now: @MainActor () -> Date = { Date() }
@@ -199,6 +201,25 @@ public final class TimelineModel {
         public var sessionId: String
         public var piece: TimelinePiece
         public init(sessionId: String, piece: TimelinePiece) { self.sessionId = sessionId; self.piece = piece }
+    }
+
+    public struct Hover: Equatable, Sendable {
+        public var sessionId: String
+        public var piece: TimelinePiece?
+        public var marks: [TimelineMark]
+        public init(sessionId: String, piece: TimelinePiece?, marks: [TimelineMark]) { self.sessionId = sessionId; self.piece = piece; self.marks = marks }
+    }
+
+    public func point(_ lane: TimelineLane, at time: Date, slack: TimeInterval) {
+        hold(true)
+        let hit = Self.hit(lane, at: time, slack: slack)
+        let new = hit.piece == nil && hit.marks.isEmpty ? nil : Hover(sessionId: lane.sessionId, piece: hit.piece, marks: hit.marks)
+        if new != under { under = new }
+    }
+
+    public func pointerLeft() {
+        if under != nil { under = nil }
+        hold(false)
     }
 
     public func load() async {
@@ -255,7 +276,8 @@ public final class TimelineModel {
     public var sentence: String? {
         guard let data else { return nil }
         guard data.waited.seconds > 0 else { return "No agent waited for you in this span." }
-        var text = "Agents waited for you \(TimelineWords.duration(data.waited.seconds)) in this span"
+        // Core's figure is the sum of every agent's waits: two that waited at once count twice.
+        var text = "Agents waited for you \(TimelineWords.duration(data.waited.seconds)) in this span, added up over all of them"
         if let longest = data.waited.longest {
             text += "; the longest was \(TimelineWords.duration(longest.seconds)) (\(name(of: longest.sessionId)), \(LimitClock.text(longest.from, now: now())))"
         }

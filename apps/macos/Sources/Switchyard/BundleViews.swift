@@ -41,6 +41,10 @@ private struct BundleCard: View {
                 }
                 if let reason = bundle.reason { plain(reason) }
                 if !bundle.path.isEmpty { plain(bundle.path, mono: true) }
+                // Given as it is: the path is the one file.
+                if bundle.state == .givenAsIs, store.logReader.supported, !bundle.path.isEmpty, LogBundle.offersRead(bundle.path) {
+                    Button("Read") { openInReader("") }.controlSize(.mini).accessibilityLabel("Read \(CopyText.visible(bundle.name)) in the log reader")
+                }
                 if let times = bundle.timeWords { plain(times) }
                 if let stopped = bundle.stopped { plain(stopped, color: ItemTone.attention.ink) }
                 list("Folders", (bundle.folders ?? []).map { ($0.path, "\($0.files) files · \(CopyFigures.size($0.bytes))") })
@@ -78,7 +82,7 @@ private struct BundleCard: View {
     /// A file of the bundle, by its whole path.
     private func openInReader(_ file: String) {
         let folder = bundle.path.hasPrefix("/") ? bundle.path : (WorkspaceAction.folderPath(of: session) as NSString).appendingPathComponent(bundle.path)
-        store.openLog((folder as NSString).appendingPathComponent(file), host: session.host)
+        store.openLog(file.isEmpty ? folder : (folder as NSString).appendingPathComponent(file), host: session.host)
     }
 
     @ViewBuilder private func list(_ title: String, _ rows: [(String, String)], files: Bool = false) -> some View {
@@ -89,7 +93,7 @@ private struct BundleCard: View {
                     Text(verbatim: CopyText.visible(row.0)).font(.system(size: 11, design: .monospaced)).lineLimit(1).truncationMode(.middle).help(CopyText.visible(row.0))
                     Spacer(minLength: 8)
                     Text(verbatim: row.1).font(.caption).foregroundStyle(.secondary).monospacedDigit().fixedSize()
-                    if files, store.logReader.supported {
+                    if files, store.logReader.supported, LogBundle.offersRead(row.0) {
                         Button("Read") { openInReader(row.0) }.controlSize(.mini).fixedSize().accessibilityLabel("Read \(CopyText.visible(row.0)) in the log reader")
                     }
                 }

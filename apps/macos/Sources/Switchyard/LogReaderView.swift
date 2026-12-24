@@ -155,14 +155,14 @@ private struct LogPage: View {
             TextField(query.pattern ? "Pattern" : "Words", text: $query.text)
                 .textFieldStyle(.roundedBorder).frame(minWidth: 140)
                 .onSubmit { Task { await model.apply(query, to: tab) } }
-            Toggle("pattern", isOn: $query.pattern).toggleStyle(.checkbox)
+            Toggle("pattern", isOn: $query.pattern).toggleStyle(ChoiceToggleStyle())
                 .onChange(of: query.pattern) { if !query.text.isEmpty, query.pattern != tab.query.pattern { Task { await model.apply(query, to: tab) } } }
             ForEach(LogLevel.allCases, id: \.self) { level in
                 Toggle(level.title, isOn: Binding(get: { query.levels.contains(level) }, set: { on in
                     if on { query.levels.insert(level) } else { query.levels.remove(level) }
                     Task { await model.apply(query, to: tab) }
                 }))
-                .toggleStyle(.button).controlSize(.small).fixedSize()
+                .toggleStyle(ChoiceToggleStyle()).fixedSize()
             }
             if let from = query.from, let to = query.to {
                 Button { query.from = nil; query.to = nil; Task { await model.apply(query, to: tab) } } label: {
@@ -175,7 +175,7 @@ private struct LogPage: View {
             Spacer(minLength: 0)
             TextField("Go to time", text: $time).textFieldStyle(.roundedBorder).frame(width: 110)
                 .onSubmit { Task { await model.jump(to: time, in: tab) } }
-            Toggle("Follow", isOn: Binding(get: { tab.follow }, set: { model.setFollow($0, of: tab) })).toggleStyle(.checkbox).fixedSize()
+            Toggle("Follow", isOn: Binding(get: { tab.follow }, set: { model.setFollow($0, of: tab) })).toggleStyle(ChoiceToggleStyle()).fixedSize()
         }
     }
 
