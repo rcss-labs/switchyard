@@ -298,3 +298,23 @@ async fn a_hanging_git_holds_up_neither_the_answer_nor_the_others() {
         .unwrap();
     assert!(left.stdout.is_empty(), "git is left hanging");
 }
+
+#[tokio::test]
+async fn the_first_answer_says_that_it_is_still_reading() {
+    let mut rig = rig().await;
+    let mut listener = Client::connect(&rig.cfg.socket_path).await;
+    listener.send(1, "events.subscribe", json!({})).await;
+    listener.recv().await;
+    // No agent: nothing will be found.
+    let first = rig.ok("branches.list", json!({})).await;
+    assert_eq!(first["reading"], true, "{first}");
+    loop {
+        let line = listener.recv().await.unwrap();
+        if line["params"]["type"] == "branches_changed" {
+            break;
+        }
+    }
+    let read = rig.ok("branches.list", json!({})).await;
+    assert_eq!(read["reading"], Value::Null, "{read}");
+    assert_eq!(read["repos"], json!([]), "{read}");
+}
