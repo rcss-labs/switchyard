@@ -14,6 +14,7 @@ use crate::state::{AppState, Area, Connection, Connectors, Notice, Programs, Rem
 use crate::updates;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
@@ -28,6 +29,8 @@ pub enum Change {
     Notice(Notice),
     /// Core asks this app for a terminal for the agent (shown or not), and to run `yard run` in it.
     TerminalWanted(String),
+    /// Core asks this app to type the line after a limit reset, and to say what it did.
+    TerminalType(crate::limits::TypeRequest),
 }
 
 /// How `runs.stop_all` ended, from the app's side.
@@ -100,6 +103,10 @@ struct Inner {
     connectors_asked: AtomicU64,
     /// Numbers the `inbox.list` calls.
     lists_asked: AtomicU64,
+    /// Numbers the `collisions.list` calls.
+    collisions_asked: AtomicU64,
+    /// The `terminal_type` requests that were taken up; a repeated one is ignored.
+    typed_ids: Mutex<HashSet<String>>,
 }
 
 type Done = Box<dyn FnOnce(RpcResult<()>) + Send>;
@@ -155,6 +162,8 @@ impl Controller {
                 write_timeout: Mutex::new(Duration::from_secs(90)),
                 connectors_asked: AtomicU64::new(0),
                 lists_asked: AtomicU64::new(0),
+                collisions_asked: AtomicU64::new(0),
+                typed_ids: Mutex::default(),
             }
         });
         Controller { inner }
@@ -163,6 +172,16 @@ impl Controller {
     /// The id this app gave `terminals.register`; `yard run` reads it from `SWITCHYARD_CLIENT_ID`.
     pub fn client_id(&self) -> String {
         self.inner.client_id.clone()
+    }
+
+    /// What became of a `terminal_type`.
+    pub fn typed(&self, type_id: &str, result: Result<(), crate::limits::NotTyped>) {
+        let mut params = json!({"type_id": type_id, "typed": result.is_ok()});
+        if let Err(why) = result {
+            params["reason"] = why.word().into();
+        }
+        // Core has its own limit on the wait: nothing is done with its answer.
+        self.request::<Value>(method::TERMINALS_TYPED, params, |_| {});
     }
 
     /// The agent the owner is looking at, told to Core so it is resumed first.
@@ -322,6 +341,29 @@ impl Controller {
                     self.emit(Change::TerminalWanted(session_id.clone()));
                     return;
                 }
+                if let Event::TerminalType {
+                    type_id,
+                    submitted_at,
+                    session_id,
+                    client_id,
+                    steps,
+                    reason,
+                } = event
+                {
+                    // Another app's request is not answered, and a reason this app does not
+                    // know is not typed.
+                    let own = client_id == self.inner.client_id && reason == TYPE_LIMIT_RESET;
+                    if own && self.inner.typed_ids.lock().unwrap().insert(type_id.clone()) {
+                        self.emit(Change::TerminalType(crate::limits::TypeRequest {
+                            type_id,
+                            session_id,
+                            steps,
+                            submitted_at,
+                        }));
+                    }
+                    return;
+                }
+                let reload_collisions = matches!(event, Event::CollisionsChanged {});
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 let reload_extensions = matches!(event, Event::ExtensionsChanged {});
                 let reload_connectors = matches!(event, Event::ConnectorsChanged {});
@@ -339,6 +381,9 @@ impl Controller {
                 }
                 if reload_inbox {
                     self.load_inbox();
+                }
+                if reload_collisions {
+                    self.load_collisions();
                 }
                 if reload_projects {
                     self.load_projects();
@@ -1185,6 +1230,30 @@ impl Controller {
         self.load_extensions();
         self.load_update_status();
         self.probe_remove_support();
+        self.load_watch();
+    }
+
+    /// The cards of two agents and the limits, from a Core that has them.
+    fn load_watch(&self) {
+        let state = self.snapshot();
+        if crate::limits::supported(&state) {
+            self.request::<Value>(method::LIMITS_GET, json!({}), |_| {});
+        } else {
+            self.update(|s| s.limits = None);
+        }
+        if crate::collisions::supported(&state) {
+            self.load_collisions();
+        } else {
+            self.update(|s| {
+                s.collisions.clear();
+                s.collision_notes.clear();
+            });
+        }
+    }
+
+    fn load_collisions(&self) {
+        self.request::<Value>(method::COLLISIONS_LIST, json!({}), |_| {});
+        self.request::<Value>(method::COLLISIONS_NOTES, json!({}), |_| {});
     }
 
     /// Older Cores answer -32601; a current one refuses an empty list with -32602, so asking with
@@ -1273,6 +1342,10 @@ impl Controller {
             match method {
                 method::PULLS_GET => key.as_deref().map_or(0, |id| state.pull_version(id)),
                 method::SEARCH_STATUS => state.search_version(),
+                method::LIMITS_GET => state.limits_version,
+                method::COLLISIONS_LIST | method::COLLISIONS_QUIET => {
+                    self.inner.collisions_asked.fetch_add(1, Ordering::SeqCst) + 1
+                }
                 _ => 0,
             }
         };
@@ -1307,10 +1380,36 @@ impl Controller {
         use method::*;
         let decode = |v: &Value| v.clone();
         self.update(|s| match method_name {
-            SESSIONS_RETRY | SESSIONS_GRADUATE | SESSIONS_LINK_SOURCE | SESSIONS_CREATE
-            | SESSIONS_PIN | SEARCH_CONTINUE => {
+            SESSIONS_RETRY
+            | SESSIONS_GRADUATE
+            | SESSIONS_LINK_SOURCE
+            | SESSIONS_CREATE
+            | SESSIONS_PIN
+            | SEARCH_CONTINUE
+            | SESSIONS_CIRCLES_QUIET => {
                 if let Ok(session) = serde_json::from_value::<Session>(decode(value)) {
                     s.agents.insert(session.id.clone(), session);
+                }
+            }
+            LIMITS_GET => {
+                if let Ok(limits) = serde_json::from_value::<Limits>(decode(value)) {
+                    // An event said something newer while this was on its way.
+                    if asked == s.limits_version {
+                        s.limits = Some(limits);
+                    }
+                }
+            }
+            COLLISIONS_LIST | COLLISIONS_QUIET => {
+                if let Ok(list) = serde_json::from_value::<Vec<Collision>>(decode(value)) {
+                    if asked > s.collisions_at {
+                        s.collisions_at = asked;
+                        s.collisions = list;
+                    }
+                }
+            }
+            COLLISIONS_NOTES => {
+                if let Ok(notes) = serde_json::from_value::<Vec<String>>(decode(value)) {
+                    s.collision_notes = notes;
                 }
             }
             PULLS_GET => {

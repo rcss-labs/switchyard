@@ -381,6 +381,7 @@ impl MainWindow {
                     Change::State => win.refresh(),
                     Change::Notice(notice) => win.on_notice(&notice),
                     Change::TerminalWanted(id) => win.terminals.wanted(&id),
+                    Change::TerminalType(_) => {}
                 }
             }
         });
