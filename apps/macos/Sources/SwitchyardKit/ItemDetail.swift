@@ -40,6 +40,9 @@ public struct ItemLink: Codable, Sendable, Equatable, Hashable {
     public var title: String
     public var chip: ItemChip?
     public var url: String?
+    /// A file of a Jira ticket, which can be given to the agent as a bundle.
+    public var attachmentId: String?
+    enum CodingKeys: String, CodingKey { case key, title, chip, url, attachmentId = "attachment_id" }
     public init(_ title: String, key: String? = nil, chip: ItemChip? = nil, url: String? = nil) {
         self.title = title; self.key = key; self.chip = chip; self.url = url
     }
@@ -49,6 +52,7 @@ public struct ItemLink: Codable, Sendable, Equatable, Hashable {
         title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
         chip = try c.decodeIfPresent(ItemChip.self, forKey: .chip)
         url = try c.decodeIfPresent(String.self, forKey: .url)
+        attachmentId = try c.decodeIfPresent(String.self, forKey: .attachmentId)
     }
 }
 

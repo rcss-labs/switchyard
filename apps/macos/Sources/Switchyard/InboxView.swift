@@ -323,6 +323,7 @@ struct SendToAgentSheet: View {
                 AttachmentsField(files: files)
                 if let message = files.askWithoutFiles { WithoutFilesNote(message: message) { Task { await create(withoutFiles: true) } } }
             }
+            AccountPreviewLine(repo: needsRepo ? (repoPath.isEmpty ? nil : repoPath) : (folder.isEmpty ? nil : folder), host: host)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
@@ -335,6 +336,7 @@ struct SendToAgentSheet: View {
         .padding(20).frame(width: 520)
         .countsAsUnsaved(hasTyped ? "An agent for a ticket is not started." : nil)
         .takesFiles(store.attachmentsSupported ? files : nil)
+        .task(id: store.bundles.supported) { files.takesBundles = store.bundles.supported }
         .onDisappear { files.discard() }
         .onAppear { prefill(); startSuggesting() }
         .onDisappear { suggester?.close() }
@@ -457,7 +459,7 @@ struct NewAgentSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("New agent").font(.title3.weight(.semibold)).onAppear(perform: takeTask)
-            SheetBody(height: offersTemplates ? (store.attachmentsSupported ? 524 : 480) : nil) {
+            SheetBody(height: offersTemplates ? (store.attachmentsSupported ? 524 : 480) - (store.accounts.supported ? 28 : 0) : nil) {
             if offersTemplates {
                 TemplateCards(templates: store.templates.list, selected: fill?.template.id) { use($0) }
             }
@@ -507,6 +509,7 @@ struct NewAgentSheet: View {
             .fixedSize(horizontal: false, vertical: offersTemplates)
             }
             if let message = files.askWithoutFiles { WithoutFilesNote(message: message) { Task { await create(withoutFiles: true) } } }
+            AccountPreviewLine(repo: kind == .worktree ? (repoPath.isEmpty ? nil : repoPath) : kind == .folder ? (folder.isEmpty ? nil : folder) : nil, host: host)
             HStack {
                 if store.templates.supported == true {
                     Button("Save as template…") { saving = asTemplate() }
@@ -522,6 +525,7 @@ struct NewAgentSheet: View {
         .padding(16).frame(width: offersTemplates ? 620 : 540)
         .countsAsUnsaved(hasTyped ? "A new agent is not started." : nil)
         .takesFiles(store.attachmentsSupported ? files : nil)
+        .task(id: store.bundles.supported) { files.takesBundles = store.bundles.supported }
         .onDisappear { files.discard() }
         .sheet(item: $saving) { SaveTemplateSheet(template: $0) }
         .onAppear {

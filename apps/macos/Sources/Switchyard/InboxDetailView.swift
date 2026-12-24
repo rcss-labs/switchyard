@@ -200,7 +200,7 @@ private struct InboxSection: View {
             .accessibilityValue(open ? "Open" : "Closed")
             if open {
                 if let markdown = section.markdown { MarkdownView(text: markdown) }
-                if !section.links.isEmpty { InboxLinks(source: item.source, links: section.links) }
+                if !section.links.isEmpty { InboxLinks(item: item, links: section.links) }
                 if !section.comments.isEmpty { InboxComments(comments: section.comments) }
                 if let note = section.note { Text(note).font(.caption).foregroundStyle(.secondary) }
             }
@@ -211,8 +211,9 @@ private struct InboxSection: View {
 /// Subtasks, linked issues, checks and attachments: one row each, in columns.
 private struct InboxLinks: View {
     @Environment(AppStore.self) private var store
-    let source: SourceKind
+    let item: SourceItem
     let links: [ItemLink]
+    private var source: SourceKind { item.source }
 
     var body: some View {
         let keyed = links.contains { $0.key != nil }
@@ -223,7 +224,10 @@ private struct InboxLinks: View {
                     if keyed {
                         Text(link.key ?? "").font(.system(size: 11.5, design: .monospaced)).foregroundStyle(.secondary).textSelection(.enabled)
                     }
-                    title(link).frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(spacing: 8) {
+                        title(link).frame(maxWidth: .infinity, alignment: .leading)
+                        GiveBundleButton(item: item, link: link)
+                    }
                     if let chip = link.chip { ToneChip(chip: chip).gridColumnAlignment(.trailing) } else { Color.clear.frame(width: 0, height: 0) }
                 }
             }

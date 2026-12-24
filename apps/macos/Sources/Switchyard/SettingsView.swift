@@ -256,6 +256,7 @@ private struct AgentsPane: View {
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                AccountSettings(draft: draft)
                 Section("Programs") {
                     ProgramRow(agent: .claude, path: draft.claudePath)
                     ProgramRow(agent: .codex, path: draft.codexPath)

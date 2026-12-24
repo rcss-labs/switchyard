@@ -47,11 +47,14 @@ struct AttachmentsField: View {
     let files: AttachedFiles
     var caption = "Drop files here, paste a picture, or use the paper clip."
 
+    /// An archive that Core unpacks goes too.
+    private var sent: Int { files.paths.count + files.bundlePaths.count }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button { choose() } label: { Label("Attach files", systemImage: "paperclip") }.controlSize(.small)
-                Text(files.chips.isEmpty ? caption : files.paths.count == 1 ? "1 file goes with the message." : "\(files.paths.count) files go with the message.")
+                Text(files.chips.isEmpty ? caption : sent == 1 ? "1 file goes with the message." : "\(sent) files go with the message.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             if !files.chips.isEmpty {

@@ -151,6 +151,7 @@ struct DetailView: View {
                 else { EmptyState(title: "Agent not found", symbol: "questionmark.folder", message: "It may have been discarded.") }
             case .usage: UsageView()
             case .machine: MachineView()
+            case .branches: BranchesView()
             case .extensions: ExtensionsView()
             case .hosts: HostsView()
             case .search: SearchView()
@@ -301,6 +302,7 @@ struct SidebarView: View {
             }
 
             Section {
+                if store.branches.supported { Label("Branches", systemImage: "arrow.triangle.branch").tag(Route.branches) }
                 Label("Usage", systemImage: "chart.bar").tag(Route.usage)
                 Label("Machine", systemImage: "cpu").tag(Route.machine)
                 Label("Skills & Plugins", systemImage: "puzzlepiece.extension").tag(Route.extensions)
@@ -417,8 +419,14 @@ private struct AgentRow: View {
                 Text(store.key(for: session)).font(.caption2.monospaced())
                 Text("·")
                 Text(verbatim: session.state == .waitingOnMe ? AgentAsk.words(for: session) : session.state.label)
+                if store.running.supported, let servers = session.running, servers > 0 {
+                    Text(servers == 1 ? "· 1 server" : "· \(servers) servers")
+                }
             }
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+            // Only what the owner named: "production" must be seen from the list.
+            let marked = store.accountParts(of: session).filter { $0.colour != nil }
+            if !marked.isEmpty { HStack(spacing: 4) { ForEach(marked) { AccountChip(part: $0) } } }
             RowProgress(session: session)
             if let stop = session.limitStop {
                 TimelineView(.everyMinute) { time in
@@ -435,7 +443,7 @@ private struct AgentRow: View {
         .padding(.vertical, 1)
         .frame(maxWidth: .infinity, alignment: .leading)
         .projectBar(session, inset: -7)
-        .help(store.ask(for: session.id)?.summary ?? store.title(for: session))
+        .help(([store.ask(for: session.id)?.summary ?? store.title(for: session)] + store.accountParts(of: session).map(\.text)).joined(separator: "\n"))
         .contextMenu {
             if store.projectsSupported == true {
                 Button(session.pinned ? "Unpin" : "Pin") { Task { await store.setPinned(session.id, !session.pinned) } }

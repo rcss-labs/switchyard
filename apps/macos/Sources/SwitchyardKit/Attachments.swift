@@ -64,13 +64,26 @@ public final class AttachedFiles {
         public var detail: String
         /// Why it is not sent.
         public var problem: String?
+        /// An archive that Core unpacks, not a file that is copied.
+        public var isBundle = false
     }
 
     public static let maxFiles = 20
+    public static let maxBundleBytes = 1_073_741_824
     public static let maxFileBytes = 25 * 1_048_576
     public static let maxTotalBytes = 200 * 1_048_576
 
     public private(set) var chips: [Chip] = []
+    /// Core can unpack log bundles: archives and logs go that way.
+    public var takesBundles = false {
+        didSet {
+            guard takesBundles != oldValue else { return }
+            // What was added before Core said so is looked at again: an archive is not a file that is copied.
+            let paths = chips.map(\.path)
+            chips = []
+            add(paths)
+        }
+    }
     /// Core asks: this computer's Core cannot take files. The words to show with "Start without the files".
     public var askWithoutFiles: String?
 
@@ -98,7 +111,8 @@ public final class AttachedFiles {
         }
     }
 
-    public var paths: [String] { chips.filter { $0.problem == nil }.map(\.path) }
+    public var paths: [String] { chips.filter { $0.problem == nil && !$0.isBundle }.map(\.path) }
+    public var bundlePaths: [String] { chips.filter { $0.problem == nil && $0.isBundle }.map(\.path) }
 
     public func add(_ paths: [String]) {
         for path in paths where !chips.contains(where: { $0.path == path }) {
@@ -106,16 +120,18 @@ public final class AttachedFiles {
             var isFolder: ObjCBool = false
             let exists = FileManager.default.fileExists(atPath: path, isDirectory: &isFolder)
             let bytes = (try? FileManager.default.attributesOfItem(atPath: path)[.size] as? Int) ?? 0
-            let taken = chips.filter { $0.problem == nil }
+            let bundle = takesBundles && exists && !isFolder.boolValue && LogBundle.takes(path)
+            let taken = chips.filter { $0.problem == nil && !$0.isBundle }
             let total = taken.reduce(0) { $0 + (sizes[$1.path] ?? 0) }
             let problem: String? = if !exists { "There is no such file." }
                 else if isFolder.boolValue { "A folder cannot be attached." }
+                else if bundle { bytes > Self.maxBundleBytes ? "Larger than 1 GB." : nil }
                 else if bytes > Self.maxFileBytes { "Larger than 25 MB." }
                 else if taken.count >= Self.maxFiles { "At most 20 files with a message." }
                 else if total + bytes > Self.maxTotalBytes { "Over 200 MB together." }
                 else { nil }
             sizes[path] = bytes
-            chips.append(Chip(path: path, name: url.lastPathComponent, detail: isFolder.boolValue ? "folder" : Self.detail(url, bytes: bytes), problem: problem))
+            chips.append(Chip(path: path, name: url.lastPathComponent, detail: isFolder.boolValue ? "folder" : bundle ? "bundle, \(CopyFigures.size(bytes))" : Self.detail(url, bytes: bytes), problem: problem, isBundle: bundle))
         }
     }
 
@@ -174,10 +190,19 @@ public final class AttachedFiles {
 }
 
 extension AppStore {
+    public func newFiles() -> AttachedFiles {
+        let files = AttachedFiles()
+        files.takesBundles = bundles.supported
+        return files
+    }
+
     /// "Start agent" with files. True when the agent was made.
     public func startAgent(_ request: CreateSession, with files: AttachedFiles, withoutThem: Bool = false) async -> Bool {
         var request = request
+        // The form may have been made before Core said what it can.
+        if instrumentsKnown { files.takesBundles = bundles.supported }
         request.attachments = withoutThem || !attachmentsSupported || files.paths.isEmpty ? nil : files.paths
+        request.bundles = withoutThem || !bundles.supported || files.bundlePaths.isEmpty ? nil : files.bundlePaths
         files.askWithoutFiles = nil
         return await files.sending {
             do {
@@ -201,6 +226,7 @@ extension AppStore {
     /// What was dropped or pasted on an agent's terminal. A pasted picture is written for this call only.
     public func give(_ content: PasteContent, to id: String, cache: URL? = nil) async {
         let files = cache.map { AttachedFiles(cache: $0) } ?? AttachedFiles()
+        files.takesBundles = bundles.supported
         switch content {
         case .files(let paths): files.add(paths)
         case .picture(let png): files.addPicture(png)
@@ -209,6 +235,7 @@ extension AppStore {
         if let chip = files.chips.first(where: { $0.problem != nil }), let problem = chip.problem {
             showToast("\(chip.name): \(problem)", isError: true)
         }
+        await bundles.add(files.bundlePaths, to: id)
         await files.sending { await attach(files.paths, to: id) }
         files.discard()
     }

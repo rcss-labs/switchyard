@@ -118,10 +118,12 @@ struct StartAgentsSheet: View {
                         }
                     }
                 }
-                .frame(height: min(CGFloat(plan.lines.count) * 62, plan.blanks.isEmpty ? (plan.needsFolder ? 310 : 372) : 248))
+                .frame(height: min(CGFloat(plan.lines.count) * 62, (plan.blanks.isEmpty ? (plan.needsFolder ? 310 : 372) : 248)
+                    - (store.accounts.supported && !plan.done ? min(CGFloat(plan.accountChoices.count), 3) * (AccountLine.height + 4) + 12 : 0)))
             }
             .padding(.horizontal, 10)
             .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.035)))
+            if store.accounts.supported && !plan.done { accounts }
             if store.attachmentsSupported && !plan.done { AttachmentsField(files: plan.files, caption: "Files here go to every agent.") }
             HStack {
                 Text("Each agent gets its ticket as a brief and, in a repository, a worktree of its own.")
@@ -143,8 +145,26 @@ struct StartAgentsSheet: View {
         .countsAsUnsaved(plan.hasTyped ? "The agents you set up are not started." : nil)
         .takesFiles(store.attachmentsSupported && !plan.done ? plan.files : nil)
         .task { await plan.suggest() }
+        .task(id: store.bundles.supported) { if store.instrumentsKnown { plan.files.takesBundles = store.bundles.supported } }
         .onDisappear { plan.close() }
         .onChange(of: store.sessions.map(\.id)) { plan.settle() }
+    }
+
+    /// One line for every repository and computer the tickets go to.
+    @ViewBuilder private var accounts: some View {
+        let choices = plan.accountChoices
+        let several = choices.count > 1
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: 4) {
+                ForEach(choices) { choice in
+                    let place = [choice.repo.map { ($0 as NSString).lastPathComponent }, choice.host].compactMap(\.self).map(CopyText.visible).joined(separator: " on ")
+                    let tickets = choice.lines.compactMap { id in plan.lines.first { $0.id == id }.map { $0.item.shortNumber ?? $0.item.title } }.joined(separator: ", ")
+                    AccountPreviewLine(repo: choice.repo, host: choice.host ?? localHostName,
+                                       lead: several ? "\(tickets)\(place.isEmpty ? "" : " in \(place)") will work as" : "These agents will work as")
+                }
+            }
+        }
+        .frame(height: min(CGFloat(choices.count), 3) * (AccountLine.height + 4))
     }
 
     private var header: some View {

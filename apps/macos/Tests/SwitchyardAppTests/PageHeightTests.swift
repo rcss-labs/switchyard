@@ -8,9 +8,9 @@ import FakeCoreKit
 /// A page that asks for more height than the window has pushes everything out under the toolbar. Measured in a view
 /// that is in no window, at the smallest size the window can have.
 @MainActor @Suite(.serialized) struct PageHeightTests {
-    private static let smallest = NSSize(width: 960, height: 600)
+    fileprivate static let smallest = NSSize(width: 960, height: 600)
 
-    private func height(of model: AppModel) async throws -> CGFloat {
+    fileprivate func height(of model: AppModel) async throws -> CGFloat {
         let root = RootView().environment(model.store).environment(model).frame(minWidth: Self.smallest.width, minHeight: Self.smallest.height)
         let view = NSHostingView(rootView: root)
         view.appearance = NSAppearance(named: .aqua)
@@ -21,7 +21,7 @@ import FakeCoreKit
         return try #require(view.subviews.map(\.frame.height).max())
     }
 
-    private func withModel(prepare: (FakeCoreState) -> Void = { _ in }, _ body: @MainActor (AppModel) async throws -> Void) async throws {
+    fileprivate func withModel(prepare: (FakeCoreState) -> Void = { _ in }, _ body: @MainActor (AppModel) async throws -> Void) async throws {
         let server = FakeCoreServer(socketPath: "/tmp/sy-height-\(getpid()).sock", state: .sample(moreCases: true))
         server.state.enableDirectTerminals()
         prepare(server.state)
@@ -295,3 +295,36 @@ import FakeCoreKit
 }
 
 private struct NoNotifier: Notifying { func post(kind: NoticeKind, title: String, body: String, sessionId: String?, connector: String?) {} }
+
+extension PageHeightTests {
+    /// 0.1.15: the branches, what was left running (also while the graphs still collect), and each new panel.
+    @Test func theInstrumentsFitTheSmallestWindow() async throws {
+        try await withModel(prepare: { $0.enableInstruments() }) { model in
+            let store = model.store
+            for _ in 0..<100 where !store.instrumentsKnown { try await Task.sleep(for: .milliseconds(50)) }
+            for route in [Route.branches, .machine] {
+                store.route = route
+                #expect(try await height(of: model) == Self.smallest.height, "\(route)")
+            }
+            for panel in [AgentPanel.files, .environment, .bundles] {
+                store.open(agent: "s1", panel: panel)
+                #expect(try await height(of: model) == Self.smallest.height, "\(panel)")
+            }
+        }
+    }
+}
+
+extension PageHeightTests {
+    /// With the account lines the sheet for several tickets still fits.
+    @Test func startingSeveralTicketsFitsTheSmallestWindow() async throws {
+        try await withModel(prepare: { $0.enableInstruments(); $0.attachmentsEnabled = true }) { model in
+            let store = model.store
+            for _ in 0..<100 where store.inbox.isEmpty || !store.accounts.supported { try await Task.sleep(for: .milliseconds(50)) }
+            let plan = store.makeStartPlan(store.inbox.prefix(8).map(\.id))
+            for line in plan.lines { plan.setIncluded(true, for: line.id) }
+            for (n, line) in plan.lines.enumerated() { plan.setHost("box\(n % 4)", for: line.id) }
+            let view = NSHostingView(rootView: StartAgentsSheet(plan: plan).environment(store).environment(model))
+            #expect(view.fittingSize.height <= Self.smallest.height, "the sheet is \(view.fittingSize.height) high")
+        }
+    }
+}
