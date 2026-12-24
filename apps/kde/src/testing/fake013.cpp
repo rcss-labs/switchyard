@@ -64,6 +64,14 @@ void FakeDaemon::installWatch()
         m_server.pushEvent({{"type", "collisions_changed"}, {"data", QJsonObject{}}});
         return FakeReply::ok(collisions);
     });
+    m_server.setHandler("limits.get", [this](const QJsonObject &) {
+        if (limitsDeferred) return FakeReply::defer();
+        return FakeReply::ok(limits);
+    });
+    m_server.setHandler("terminals.typed", [this](const QJsonObject &p) {
+        typedAnswers << p;
+        return FakeReply::ok(QJsonObject{});
+    });
     m_server.setHandler("sessions.circles_quiet", [this](const QJsonObject &p) {
         Session s = sessions.value(p.value("id").toString());
         s.circlesQuiet = p.value("quiet").toBool();
@@ -85,6 +93,23 @@ void FakeDaemon::seedCollisions()
                               {"sides", QJsonArray{side("s1", "Retry the upload", "review", 40, 62, "https://github.com/o/r/pull/7"),
                                                    side("s3", "Jenkins agent image", "running", 55, 55, {})}},
                               {"second", "s3"}, {"found_at", "2026-12-24T03:00:00Z"}, {"quiet", false}}};
+}
+
+void FakeDaemon::seedLimits()
+{
+    capabilities << "limits";
+    const auto now = QDateTime::currentDateTimeUtc();
+    const auto at = [&now](int seconds) { return now.addSecs(seconds).toString(Qt::ISODate); };
+    const QJsonObject claude{{"agent", "claude"}, {"source", "status_line"}, {"continues_itself", false},
+        {"windows", QJsonArray{
+            QJsonObject{{"id", "five_hours"}, {"minutes", 300}, {"used_percent", 78}, {"resets_at", at(7200)}, {"as_of", at(0)},
+                        {"full_at", at(2400)}, {"outlook", "full_before_reset"}, {"reached", false}},
+            QJsonObject{{"id", "week"}, {"minutes", 10080}, {"used_percent", 41}, {"resets_at", at(3 * 86400)}, {"as_of", at(-900)},
+                        {"outlook", "enough"}, {"reached", false}}}}};
+    const QJsonObject codex{{"agent", "codex"}, {"source", "none"}, {"credits", true}, {"windows", QJsonArray{}}};
+    limits = {{"tools", QJsonArray{claude, codex}},
+              {"waiting", QJsonArray{QJsonObject{{"session_id", "s3"}, {"continues_at", at(7200)}}}},
+              {"suggested_agent", "codex"}};
 }
 
 QJsonObject FakeDaemon::told(const QString &text) const

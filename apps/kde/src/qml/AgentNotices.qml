@@ -29,6 +29,15 @@ QQC2.ScrollView {
         id: column
         width: notices.availableWidth
         spacing: 0
+        QQC2.Label {
+            objectName: "agentLimitLine"
+            Layout.fillWidth: true
+            Layout.margins: Kirigami.Units.largeSpacing
+            visible: text !== ""
+            wrapMode: Text.Wrap
+            textFormat: Text.PlainText
+            text: app.limits.revision >= 0 && notices.agent.id ? app.limits.stopLine(notices.agent.id) : ""
+        }
         CirclesBar {
             id: circles
             Layout.fillWidth: true

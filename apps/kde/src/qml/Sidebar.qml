@@ -347,6 +347,15 @@ Rectangle {
                             rightPadding: Kirigami.Units.smallSpacing
                             background: Rectangle { radius: 4; color: Qt.rgba(0.95, 0.75, 0.05, 0.28) }
                         }
+                        QQC2.Label {
+                            objectName: "limitStop_" + row.agentId
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            text: app.limits.revision >= 0 ? app.limits.stopLine(row.agentId) : ""
+                            font: Kirigami.Theme.smallFont
+                        }
                         ProgressBar {
                             objectName: "progressBar_" + row.agentId
                             countName: "progressCount_" + row.agentId
@@ -410,6 +419,18 @@ Rectangle {
             opacity: 0.7
         }
         Kirigami.Separator { Layout.fillWidth: true }
+        QQC2.ItemDelegate {
+            id: limitsRow
+            objectName: "limitsRow"
+            readonly property string figures: app.limits.revision >= 0 ? app.limits.summary(app.limits.now) : ""
+            Layout.fillWidth: true
+            visible: app.limits.supported && figures !== ""
+            onClicked: sidebar.usageRequested()
+            contentItem: RowLayout {
+                QQC2.Label { text: "Limits" }
+                QQC2.Label { objectName: "limitsSummary"; Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight; textFormat: Text.PlainText; text: limitsRow.figures; opacity: 0.8 }
+            }
+        }
         QQC2.ItemDelegate {
             objectName: "usageRow"
             font: Kirigami.Theme.defaultFont

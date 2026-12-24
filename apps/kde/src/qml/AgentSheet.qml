@@ -120,6 +120,8 @@ SyDialog {
         return "scratch/" + d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2) + "-1"
     }
     function repoByPath(path) { for (const r of app.repos) if (r.path === path) return r; return null }
+    /// The tool with more left when the form opened; empty when the owner asked for no suggestion.
+    property string limitSuggestion: ""
     function applyRepoDefaults() {
         const r = repoByPath(repo.editText)
         if (!r) return
@@ -157,7 +159,9 @@ SyDialog {
         repo.currentIndex = app.repos.length > 0 ? 0 : -1
         if (app.repos.length === 0) repo.editText = ""
         repo.kept = repo.editText
-        agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(app.settings.default_agent || "claude"))
+        // Decided when the form opens: a figure that arrives later does not change the choice.
+        limitSuggestion = app.limits.suggested()
+        agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(limitSuggestion || app.settings.default_agent || "claude"))
         hostBox.currentIndex = 0
         app.suggest.setHost("local")
         remoteOn = app.settings.remote_control !== false
@@ -361,6 +365,13 @@ SyDialog {
             }
 
             QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
+            QQC2.Label {
+                objectName: "agentLimitHint"
+                visible: sheet.limitSuggestion !== "" && sheet.agentName === sheet.limitSuggestion
+                textFormat: Text.PlainText
+                opacity: 0.8
+                text: app.limits.toolName(sheet.limitSuggestion) + " has more left"
+            }
             QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: sheet.hostChoices.map(h => app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h) }
 
             ColumnLayout {

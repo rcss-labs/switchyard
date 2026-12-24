@@ -146,6 +146,10 @@ public:
     bool tellDeferred = false, triesDeferred = false;
     QMap<QString, QJsonArray> circleTries;
     void seedCollisions();
+    void seedLimits();
+    QJsonObject limits;               // limits.get
+    QList<QJsonObject> typedAnswers;  // terminals.typed
+    bool limitsDeferred = false;
     QJsonArray collisions; // collisions.list
     bool collisionsDeferred = false;
     QMap<QString, QJsonObject> checks; // item id -> TicketCheck

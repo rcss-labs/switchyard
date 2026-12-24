@@ -5315,6 +5315,52 @@ private slots:
         QTRY_VERIFY(!shown(s, "collisionNotice_0"));
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
+
+    // ---- 0.1.13: limits ----
+
+    void theLimitsStandInTheSidebarAndOnUsageAndTheirSwitchesAreSaved()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.seedLimits();
+        s.daemon.repos.clear(); // a repository's own agent would win over the suggestion
+        s.daemon.sessions["s3"].limitStop = sy::LimitStop{"claude", "five_hours", QDateTime::currentDateTimeUtc().addSecs(7200), 0};
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(shown(s, "limitsRow") && shown(s, "agentLimitLine") && shown(s, "limitStop_s3"));
+        QVERIFY(::textOf(s, "agentLimitLine").startsWith("Limit reached, new at "));
+        QCOMPARE(::textOf(s, "limitsSummary"), QString::fromUtf8("Claude 78% \u00b7 Codex ?"));
+        click(s, "limitsRow");
+        QTRY_VERIFY(shown(s, "continueSwitch"));
+        QVERIFY(shown(s, "limitBar_0_0"));
+        QCOMPARE(::textOf(s, "limitNotTold_1"), QString("Codex does not tell how much is left"));
+        QVERIFY(!s.itemNamed("continueSwitch")->property("checked").toBool()); // off in a new installation
+        QVERIFY(!s.itemNamed("suggestSwitch")->property("checked").toBool());
+        s.settle(500);
+        s.shot("limits");
+        click(s, "continueSwitch");
+        click(s, "suggestSwitch");
+        QTRY_VERIFY(s.daemon.settings.received.value("continue_after_limit").toBool() && s.daemon.settings.received.value("suggest_agent_by_limits").toBool());
+        QTRY_COMPARE(::textOf(s, "limitSuggestion"), QString("now: Codex"));
+        QVERIFY(s.itemNamed("continueSwitch")->property("checked").toBool());
+        QVERIFY(::textOf(s, "limitWaiting").startsWith("1 agent goes on at "));
+        s.settle(400);
+        s.shot("limits-on");
+        s.newAgent();
+        QTRY_VERIFY(shown(s, "agentLimitHint"));
+        QCOMPARE(s.itemNamed("agentBox")->property("currentIndex").toInt(), 1);
+        QCOMPARE(::textOf(s, "agentLimitHint"), QString("Codex has more left"));
+        s.settle(400);
+        s.shot("limits-new-agent");
+        s.closeSheets();
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QString("general")));
+        QTRY_VERIFY(shown(s, "noticeCirclesBox") || s.daemon.capabilities.indexOf("circles") < 0);
+        QTRY_VERIFY(shown(s, "continueAfterLimitBox"));
+        QVERIFY(s.itemNamed("continueAfterLimitBox")->property("checked").toBool()); // what Usage saved
+        s.settle(400);
+        s.shot("limits-settings");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
 };
 
 int main(int argc, char **argv)

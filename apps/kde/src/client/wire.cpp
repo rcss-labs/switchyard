@@ -201,6 +201,20 @@ QJsonObject Circles::toJson() const
     return o;
 }
 
+LimitStop LimitStop::fromJson(const QJsonObject &o)
+{
+    return {o.value("agent").toString(), o.value("window").toString(),
+            QDateTime::fromString(o.value("resets_at").toString(), Qt::ISODateWithMs), o.value("continued").toInt()};
+}
+
+QJsonObject LimitStop::toJson() const
+{
+    QJsonObject o{{"agent", agent}, {"continued", continued}};
+    if (!window.isEmpty()) o.insert("window", window);
+    if (resetsAt.isValid()) o.insert("resets_at", resetsAt.toString(Qt::ISODateWithMs));
+    return o;
+}
+
 std::optional<Session> Session::fromJson(const QJsonObject &o)
 {
     if (str(o, "id").isEmpty()) return std::nullopt;
@@ -224,6 +238,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     if (const auto circles = o.value("circles"); circles.isObject()) s.circles = Circles::fromJson(circles.toObject());
     s.circlesQuiet = o.value("circles_quiet").toBool();
     s.collisions = o.value("collisions").toInt();
+    if (const auto stop = o.value("limit_stop"); stop.isObject()) s.limitStop = LimitStop::fromJson(stop.toObject());
     s.createdAt = parseTime(o.value("created_at"));
     s.endedAt = parseTime(o.value("ended_at"));
     s.usage = TokenUsage::fromJson(o.value("usage").toObject());
@@ -256,6 +271,7 @@ QJsonObject Session::toJson() const
     if (circles) o.insert("circles", circles->toJson());
     if (circlesQuiet) o.insert("circles_quiet", true);
     if (collisions) o.insert("collisions", collisions);
+    if (limitStop) o.insert("limit_stop", limitStop->toJson());
     if (waitingReason) o.insert("waiting_reason", toWire(*waitingReason));
     putTime(o, "created_at", createdAt);
     putTime(o, "ended_at", endedAt);
@@ -512,6 +528,12 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
         e.data = data;
     } else if (type == QLatin1String("collisions_changed")) {
         e.type = Type::CollisionsChanged;
+    } else if (type == QLatin1String("limits_changed")) {
+        e.type = Type::LimitsChanged;
+        e.data = data;
+    } else if (type == QLatin1String("terminal_type")) {
+        e.type = Type::TerminalType;
+        e.data = data;
     } else if (type == QLatin1String("teach_changed")) {
         e.type = Type::TeachChanged;
         e.data = data;

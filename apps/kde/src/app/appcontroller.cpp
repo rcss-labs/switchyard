@@ -80,6 +80,10 @@ AppController::AppController(QObject *parent)
       m_tell([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_questions),
       m_collisions([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
                    [this](const QString &id) { return m_agents.find(id); }),
+      m_limits([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
+               {[this](const QString &id) { return m_agents.find(id); }, [this] { return m_settings.received; },
+                [this](const QJsonObject &settings) { applySettings(settings); }, [this] { return m_clientId; }},
+               &m_questions),
       m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
               [this](const QString &id) { return m_agents.find(id); }, &m_questions),
       m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
@@ -91,6 +95,7 @@ AppController::AppController(QObject *parent)
     });
     connect(&m_collisions, &CollisionsController::gone, this, [this](const QString &id) { m_tell.tidy("collision:" + id + ':'); });
     connect(this, &AppController::countsChanged, &m_progress, &ProgressController::refresh);
+    connect(this, &AppController::settingsChanged, &m_limits, &LimitsController::settingsChanged);
     connect(this, &AppController::settingsChanged, &m_progress, &ProgressController::refresh);
     connect(this, &AppController::settingsChanged, this, [this] { m_ticketCheck.settingChanged(m_settings.received.value("ticket_check").toBool(true)); });
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.
@@ -169,6 +174,7 @@ AppController::AppController(QObject *parent)
         m_progress.setSupported(m_client.hasCapability(QStringLiteral("progress")));
         m_circles.setSupported(m_client.hasCapability(QStringLiteral("circles")));
         m_collisions.setSupported(m_client.hasCapability(QStringLiteral("collisions")));
+        m_limits.setSupported(m_client.hasCapability(QStringLiteral("limits")));
         m_ticketCheck.setSupported(m_client.hasCapability(QStringLiteral("ticket_check")));
         m_teach.setSupported(m_client.hasCapability(QStringLiteral("teach")));
         m_attachments.setSupported(m_client.hasCapability(QStringLiteral("attachments")));
@@ -626,6 +632,7 @@ void AppController::onEvent(const Event &event)
         m_progress.took(event.session);
         m_circles.took(event.session);
         m_collisions.took(event.session);
+        m_limits.sessionChanged(event.session);
         if (onlyProgress) {
             m_progress.refresh();
             break;
@@ -644,6 +651,12 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::TicketCheckChanged:
         m_ticketCheck.take(event.data);
+        break;
+    case Event::Type::LimitsChanged:
+        m_limits.took(event.data);
+        break;
+    case Event::Type::TerminalType:
+        m_limits.typeRequested(event.data);
         break;
     case Event::Type::CollisionsChanged:
         m_collisions.refresh();

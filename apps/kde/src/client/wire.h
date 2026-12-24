@@ -144,6 +144,16 @@ struct Circles {
     bool operator==(const Circles &) const = default;
 };
 
+/// `Session.limit_stop`: the plan's limit stopped the agent.
+struct LimitStop {
+    QString agent, window;
+    QDateTime resetsAt;
+    int continued = 0;
+    static LimitStop fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+    bool operator==(const LimitStop &) const = default;
+};
+
 struct Session {
     QString id, name, sourceItemId;
     AgentKind agent = AgentKind::Claude;
@@ -168,6 +178,7 @@ struct Session {
     std::optional<Circles> circles;      // the agent seems to go in circles
     bool circlesQuiet = false;           // "It is fine"
     int collisions = 0;                  // cards of two agents on one file that are not quiet
+    std::optional<LimitStop> limitStop;
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -417,6 +428,8 @@ inline constexpr auto SessionsProgress = "sessions.progress";
 inline constexpr auto SessionsTell = "sessions.tell";
 inline constexpr auto SessionsCircles = "sessions.circles";
 inline constexpr auto SessionsCirclesQuiet = "sessions.circles_quiet";
+inline constexpr auto LimitsGet = "limits.get";
+inline constexpr auto TerminalsTyped = "terminals.typed";
 inline constexpr auto CollisionsList = "collisions.list";
 inline constexpr auto CollisionsNotes = "collisions.notes";
 inline constexpr auto CollisionsDiff = "collisions.diff";
@@ -501,7 +514,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CollisionsChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CollisionsChanged, LimitsChanged, TerminalType };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged
