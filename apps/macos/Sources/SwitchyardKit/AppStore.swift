@@ -223,6 +223,13 @@ public final class AppStore {
     public let ticketChecks = TicketChecks()
     public let teach = TeachModel()
     public internal(set) var attachmentsSupported = false
+    public internal(set) var circlesSupported = false
+    public let tells = TellModel()
+    public let collisions = CollisionsModel()
+    public let limits = LimitsModel()
+    /// The agents into which the words after a reset are being typed now, and the requests taken up.
+    @ObservationIgnored var typingAfterLimit: Set<String> = []
+    @ObservationIgnored var limitRequests: Set<String> = []
     /// The agents to which files are being copied.
     public internal(set) var attaching: Set<String> = []
     @ObservationIgnored var attachingNow: Set<String> = []
@@ -352,6 +359,11 @@ public final class AppStore {
         ticketChecks.supported = caps.contains(Capabilities.ticketCheck)
         teach.supported = caps.contains(Capabilities.teach)
         attachmentsSupported = caps.contains(Capabilities.attachments)
+        circlesSupported = caps.contains(Capabilities.circles)
+        collisions.supported = caps.contains(Capabilities.collisions)
+        if collisions.supported { Task { await collisions.load() } }
+        limits.supported = caps.contains(Capabilities.limits)
+        if limits.supported { Task { await limits.load() } }
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -485,6 +497,9 @@ public final class AppStore {
         templates.store = self
         ticketChecks.store = self
         teach.store = self
+        tells.store = self
+        collisions.store = self
+        limits.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -613,6 +628,7 @@ public final class AppStore {
         }
         if itemActions.hasTypedText { out.append("A comment you typed is not sent.") }
         if ticketChecks.typed.contains(where: { sourceItem($0) != nil }) { out.append("A question for a ticket is not sent.") }
+        if tells.hasTyped { out.append("Words for an agent are not sent.") }
         if teach.hasTypedLines { out.append("A line for your agents is not added.") }
         out += Set(sheetWork.values).sorted()
         return out
@@ -981,6 +997,9 @@ public final class AppStore {
             withdrawPullNotices(view.sessionId)
         case .searchIndexChanged(let status): searchIndexChanged(status)
         case .templatesChanged: Task { await templates.reload() }
+        case .collisionsChanged: Task { await collisions.load() }
+        case .limitsChanged(let new): limits.take(new)
+        case .terminalType(let request): typeAfterLimit(request)
         case .ticketCheckChanged(let check): ticketChecks.take(check)
         case .teachChanged(let project, let open): teach.changed(project, open: open)
         case .connectorsChanged: Task { await reloadConnectors(); await reloadSettings() }

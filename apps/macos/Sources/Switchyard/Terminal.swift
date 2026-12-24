@@ -47,6 +47,7 @@ final class AgentTerminal: AnswerTerminal {
     var canType: Bool { !exited && failure == nil && view.canType }
     func press(_ key: TerminalKey) { view.press(key) }
     func paste(_ text: String) { view.pasteAnswer(text) }
+    var inputAt: Date? { view.inputAt }
 
     /// Types text into the program.
     func send(_ text: String) { view.type(text) }
