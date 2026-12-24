@@ -570,7 +570,6 @@ pub fn splice_rows<T: PartialEq + 'static>(store: &gtk::gio::ListStore, rows: Ve
 #[cfg(test)]
 mod splice_tests {
     use super::*;
-    use gtk::prelude::*;
 
     /// A row that is built again loses what it was scrolled to and what was selected in it.
     #[test]

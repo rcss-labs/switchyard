@@ -296,7 +296,7 @@ echo THE-LAST-LINE
         crate::questions_page_tests::the_questions_page();
         crate::notify_tests::the_notifications_of_questions();
         crate::pull_tests::the_pull_request_panel();
-        crate::pull_tests::the_pull_request_panel();
+        crate::search_tests::search_old_work();
         crate::jump_tests::the_jump_field();
         crate::item_actions_tests::changing_items();
         crate::templates_tests::templates();
