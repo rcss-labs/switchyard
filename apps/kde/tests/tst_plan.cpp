@@ -1,8 +1,10 @@
 // The plan screen (spec 0.1.15): every step and where it stands.
+#include <QJsonDocument>
 #include <QSignalSpy>
 
 #include "coreenv.h"
 #include "models/plan.h"
+#include "models/tell.h"
 #include "stubterminals.h"
 
 using namespace sy;
@@ -223,13 +225,133 @@ private slots:
         QCOMPARE(link.size(), 3);
     }
 
-    void aSeenThatFailedIsSentAgain()
+    // A "seen" sent later would mark changes the owner never saw.
+    void aSeenThatFailedIsNotSentAgain()
     {
         Env e;
-        e.plan->setRetry(50);
         e.env.daemon.planSeenFailures = 1;
         e.env.controller.setSection("usage");
-        QTRY_COMPARE(e.env.server.countOf("plan.seen"), 2);
+        QTRY_COMPARE(e.env.server.countOf("plan.seen"), 1);
+        QTest::qWait(300);
+        QCOMPARE(e.env.server.countOf("plan.seen"), 1);
+    }
+
+    void nothingIsSeenWhenTheLastReadingFailed()
+    {
+        Env e;
+        e.env.daemon.plan = QJsonObject{}; // what comes now cannot be read
+        e.env.daemon.planChanged();
+        QTRY_VERIFY(!e.plan->problem().isEmpty());
+        e.env.controller.setSection("usage");
+        QTest::qWait(150);
+        QCOMPARE(e.env.server.countOf("plan.seen"), 0);
+    }
+
+    // What stands in the prompt line would be sent along with the Return.
+    void nothingIsTypedOntoTheOwnersHalfTypedLine()
+    {
+        StubTerminals terminals;
+        Env e;
+        e.env.controller.question()->setTerminals(&terminals);
+        terminals.used.inputAt = QDateTime::currentDateTimeUtc();
+        const QString line = "There is a line in its terminal. Nothing was sent.";
+        e.plan->ask("s3");
+        QCOMPARE(e.plan->askState("s3"), line);
+        QCOMPARE(e.env.daemon.planAsks.size(), 0);
+        e.env.controller.tell()->send("s3", "bar:s3", "hello");
+        QCOMPARE(e.env.controller.tell()->problem("bar:s3"), line);
+        QCOMPARE(e.env.daemon.tells.size(), 0);
+        // Typed while Core answers.
+        terminals.used = {};
+        e.plan->ask("s3");
+        terminals.used.inputAt = QDateTime::currentDateTimeUtc();
+        ++terminals.used.inputs;
+        QTRY_COMPARE(e.plan->askState("s3"), line);
+        terminals.used = {};
+        e.env.controller.tell()->send("s3", "bar:s3", "hello");
+        terminals.used.inputAt = QDateTime::currentDateTimeUtc();
+        ++terminals.used.inputs;
+        QTRY_COMPARE(e.env.controller.tell()->problem("bar:s3"), line);
+        QCOMPARE(terminals.all(), QString());
+        e.env.controller.question()->setTerminals(nullptr);
+    }
+
+    void aReportOfAnAgentRebuildsOnlyWhatItChanges()
+    {
+        Env e;
+        int reads = 0;
+        e.plan->setClock([&reads] {
+            ++reads;
+            return QDateTime::fromString("2026-12-24T09:54:00Z", Qt::ISODate);
+        });
+        QJsonObject plan = e.env.daemon.plan;
+        QString json = QString::fromUtf8(QJsonDocument(plan).toJson());
+        json.replace("\"s-release\"", "\"s3\""); // its steps are those of an agent of the demo
+        e.env.daemon.plan = QJsonDocument::fromJson(json.toUtf8()).object();
+        e.env.daemon.planChanged();
+        e.plan->unfold("s:s-release:upload");
+        QTRY_COMPARE(e.text("tests"), QString("running \u00b7 test writer \u00b7 42 min"));
+        QTest::qWait(250);
+        Session s = e.env.daemon.sessions.value("s3");
+        reads = 0;
+        s.lastMessage = "still at it";
+        e.env.daemon.pushSession(s);
+        QTest::qWait(150);
+        QTest::qWait(250);
+        QCOMPARE(reads, 0);
+        s.name = "renamed";
+        e.env.daemon.pushSession(s);
+        QTRY_COMPARE(e.row("o:s:s-release:upload").value("sessions").toList().value(0).toMap().value("name").toString(), QString("renamed"));
+        QVERIFY2(reads < 12, qPrintable(QString::number(reads))); // its own lines and what stands above, not all 16
+    }
+
+    void aFinishedVersionStaysAsOneLine()
+    {
+        Env e("plan_versions");
+        QVERIFY(e.keys().contains("g:g4.12"));
+        QCOMPARE(e.row("g:g4.12").value("title").toString(), QString("Version 4.12"));
+        QCOMPARE(e.row("g:g4.12").value("note").toString(), QString("done"));
+        QVERIFY(!e.keys().contains("o:s:s-release:search"));
+    }
+
+    void answerOnlyWhileTheAgentAsks()
+    {
+        Env e;
+        QJsonObject plan = e.env.daemon.plan;
+        plan.insert("waits", QJsonArray{QJsonObject{{"kind", "question"}, {"session_id", "s3"}, {"text", "Which one?"}}});
+        e.env.daemon.plan = plan;
+        e.env.daemon.planChanged();
+        QTRY_COMPARE(e.plan->waits().size(), 1);
+        const QVariantMap wait = e.plan->waits().first().toMap();
+        QCOMPARE(wait.value("action").toString(), QString());
+        QCOMPARE(wait.value("why").toString(), QString("already answered"));
+        QCOMPARE(wait.value("since").toString(), QString()); // Core said no time
+        Question q;
+        q.id = "q1";
+        q.kind = "choice";
+        e.env.daemon.ask("s3", q);
+        QTRY_COMPARE(e.plan->waits().first().toMap().value("action").toString(), QString("Answer"));
+    }
+
+    void marksTimesRunnersAndUnknownCounts()
+    {
+        Env e;
+        const auto step = [](const QString &id, const QString &source, const QString &state) {
+            return QJsonObject{{"id", id}, {"title", "a\u202Eb"}, {"state", state}, {"source", source}, {"session_id", "s3"},
+                               {"said", QJsonObject{{"state", "done"}}}};
+        };
+        QJsonArray steps{step("c", "check", "running"), step("p", "pull", "running"), step("t", "tag", "running"), step("x", "stated", "running")};
+        e.env.daemon.plan = {{"counts", QJsonObject{{"skipped", 1}, {"blocked", 2}}},
+                             {"groups", QJsonArray{QJsonObject{{"id", "g"}, {"title", "G"},
+                                                              {"goals", QJsonArray{QJsonObject{{"id", "o"}, {"title", "O"}, {"total", 4}, {"done", 0},
+                                                                                               {"steps", steps}}}}}}}};
+        e.env.daemon.planChanged();
+        QTRY_VERIFY(e.plan->rows()->rowOf("s:o/c") >= 0);
+        for (const char *id : {"c", "p", "t"}) QCOMPARE(e.row(QString("s:o/") + id).value("who").toString(), QString());
+        QVERIFY(e.row("s:o/x").value("who").toString().startsWith("agent "));
+        QCOMPARE(e.row("s:o/c").value("title").toString(), QString("a\\u{202e}b"));
+        QCOMPARE(e.row("s:o/c").value("said").toString(), QString("the agent said done"));
+        QCOMPARE(e.plan->otherCounts(), QString("1 skipped \u00b7 2 blocked"));
     }
 
     void aPageChangeThatIsNotTheOwnersIsNotSeen()
