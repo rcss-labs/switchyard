@@ -705,6 +705,7 @@ impl Api for Engine {
         self.stop_background();
         self.progress_flush();
         self.plan_flush();
+        self.files_flush();
     }
 }
 

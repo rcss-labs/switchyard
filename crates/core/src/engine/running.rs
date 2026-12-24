@@ -94,6 +94,10 @@ impl Engine {
         sessions: &HashMap<String, Session>,
     ) -> Option<RunningRow> {
         let session = sessions.get(&found.session_id);
+        // A mark that this Core never gave, as that of another Switchyard, is not its business.
+        if session.is_none() && !self.store.knows_session(&found.session_id).unwrap_or(false) {
+            return None;
+        }
         let over = session.is_none_or(|s| !super::runs::is_live(s.state));
         // Without a port only what an agent that is over left behind: nobody expects it.
         // One that was asked to end stays until it has, for "Stop by force".
