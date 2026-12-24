@@ -201,8 +201,8 @@ mod tests {
 
     /// The control socket's folder may be linked to another disk, as before 0.1.19: an update
     /// must not stop Core's or the Runner's start.
-    #[test]
-    fn a_control_socket_folder_may_be_a_link() {
+    #[tokio::test]
+    async fn a_control_socket_folder_may_be_a_link() {
         let dir = private_dir();
         let real = dir.path().join("real");
         fs::DirBuilder::new().mode(0o700).create(&real).unwrap();
