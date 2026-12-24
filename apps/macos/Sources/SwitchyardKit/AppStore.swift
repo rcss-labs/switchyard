@@ -72,7 +72,7 @@ public enum ToolsSection: String, CaseIterable, Identifiable, Sendable {
 
 /// What can be opened in a panel over an agent's terminal.
 public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
-    case brief, diff, rules, info, workers, pull
+    case brief, diff, rules, info, workers, pull, files, environment, bundles
     public var id: String { rawValue }
     public var title: String { self == .pull ? "Pull request" : rawValue.capitalized }
     /// The SF Symbol of its icon in the strip.
@@ -84,12 +84,15 @@ public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
         case .info: return "info.circle"
         case .workers: return "point.3.connected.trianglepath.dotted"
         case .pull: return "arrow.triangle.pull"
+        case .files: return "doc.on.doc"
+        case .environment: return "wrench.and.screwdriver"
+        case .bundles: return "shippingbox"
         }
     }
 
     /// 440 points, 720 for a diff or the workers, and never more than the terminal area it covers. Filled, all of it.
     public static func width(for panel: AgentPanel, available: CGFloat, filled: Bool = false) -> CGFloat {
-        max(0, filled ? available : min(panel == .diff || panel == .workers ? 720 : panel == .pull ? 560 : 440, available))
+        max(0, filled ? available : min(panel == .diff || panel == .workers ? 720 : panel == .pull || panel == .environment || panel == .files ? 560 : 440, available))
     }
 
     /// How far a card on the terminal area moves aside for the open panel. It stays put when what would be left
@@ -228,6 +231,15 @@ public final class AppStore {
     public let collisions = CollisionsModel()
     public let limits = LimitsModel()
     public let copies = CopiesModel()
+    // Instruments on agents (docs/api.md).
+    public let branches = BranchesModel()
+    public let seen = SeenFilesModel()
+    public let toolbox = ToolboxModel()
+    public let running = RunningModel()
+    public let bundles = BundlesModel()
+    public let accounts = AccountsModel()
+    /// Core said what it can do, since this connection.
+    public private(set) var instrumentsKnown = false
     /// The agents into which the words after a reset are being typed now, and the requests taken up.
     @ObservationIgnored var typingAfterLimit: Set<String> = []
     @ObservationIgnored var limitRequests: Set<String> = []
@@ -364,6 +376,7 @@ public final class AppStore {
         collisions.supported = caps.contains(Capabilities.collisions)
         if collisions.supported { Task { await collisions.load() } }
         copies.supported = caps.contains(Capabilities.copies)
+        takeInstruments(caps)
         limits.supported = caps.contains(Capabilities.limits)
         if limits.supported { Task { await limits.load() } }
         coreIsTooOld = !directTerminal
@@ -377,6 +390,16 @@ public final class AppStore {
                 self.pumpTerminalStarts()
             }
         }
+    }
+
+    private func takeInstruments(_ caps: some Collection<String>) {
+        branches.supported = caps.contains(Capabilities.branches)
+        seen.supported = caps.contains(Capabilities.filesSeen)
+        toolbox.supported = caps.contains(Capabilities.toolbox)
+        running.supported = caps.contains(Capabilities.running)
+        bundles.supported = caps.contains(Capabilities.bundles)
+        accounts.supported = caps.contains(Capabilities.account)
+        instrumentsKnown = true
     }
 
     private func routeChanged() {
@@ -503,6 +526,12 @@ public final class AppStore {
         collisions.store = self
         limits.store = self
         copies.store = self
+        branches.store = self
+        seen.store = self
+        toolbox.store = self
+        running.store = self
+        bundles.store = self
+        accounts.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -579,7 +608,7 @@ public final class AppStore {
                 guard let self else { return }
                 self.connection = state
                 if state == .connected { self.openSupported = true; self.endRestartWait(); await self.reloadAll() }
-                else { self.copies.connectionLost(); self.beginRestartWaitIfInstalling() }
+                else { self.instrumentsKnown = false; self.copies.connectionLost(); self.beginRestartWaitIfInstalling() }
             }
         })
         tasks.append(Task { [weak self] in
@@ -1003,6 +1032,9 @@ public final class AppStore {
         case .copiesChanged(let new): copies.take(new)
         case .collisionsChanged: Task { await collisions.load() }
         case .limitsChanged(let new): limits.take(new)
+        case .branchesChanged: branches.changed()
+        case .toolboxChanged(let id): toolbox.changed(id)
+        case .bundleChanged(let id, let bundle): bundles.take(id, bundle)
         case .terminalType(let request): typeAfterLimit(request)
         case .ticketCheckChanged(let check): ticketChecks.take(check)
         case .teachChanged(let project, let open): teach.changed(project, open: open)

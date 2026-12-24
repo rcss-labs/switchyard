@@ -86,6 +86,7 @@ public final class FakeCoreState: @unchecked Sendable {
     public var collisionDiffs: [String: CollisionDiff] = [:]
     /// `copies.*`, offered when set.
     public var copiesEnabled = false
+    var instruments = FakeInstruments()
     public var copies = Copies([])
     /// The params of the calls that change something, as "free a,b", "restore a", "build_names project a,b".
     public var copyCalls: [String] = []
@@ -369,6 +370,7 @@ public final class FakeCoreState: @unchecked Sendable {
             if pulls.enabled { capabilities.append(.string(Capabilities.pulls)) }
             if search.enabled { capabilities.append(.string(Capabilities.search)) }
             if copiesEnabled { capabilities.append(.string(Capabilities.copies)) }
+            capabilities += lock.withLock { instruments.offered.sorted() }.map(JSONValue.string)
             if limitsEnabled { capabilities.append(.string(Capabilities.limits)) }
             if collisionsEnabled { capabilities.append(.string(Capabilities.collisions)) }
             if circlesEnabled { capabilities.append(.string(Capabilities.circles)) }
@@ -446,6 +448,8 @@ public final class FakeCoreState: @unchecked Sendable {
             if case .array(let list)? = params["attachments"] { files = list.compactMap(\.stringValue) }
             lock.withLock { createdAttachments.append(files) }
             return try create(try dec("workspace", WorkspaceRequest.self), params: params)
+        case let m where Self.instrumentMethods.contains(m):
+            return try handleInstrument(method: method, params: params)
         case "copies.list", "copies.free", "copies.stop", "copies.restore", "copies.build_names":
             return try handleCopies(method: method, params: params)
         case "sessions.tell", "sessions.circles", "sessions.circles_quiet", "collisions.list", "collisions.notes", "collisions.diff", "collisions.quiet", "limits.get", "terminals.typed":

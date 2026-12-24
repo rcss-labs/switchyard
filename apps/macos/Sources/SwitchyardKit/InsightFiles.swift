@@ -1,0 +1,95 @@
+import Foundation
+import Observation
+
+// docs/api.md, "Files": which files an agent read and changed.
+
+extension SeenFile {
+    public var isOutside: Bool { path.hasPrefix("/") || path.hasPrefix("~") }
+
+    public var detail: String {
+        var parts: [String] = []
+        if times > 0 { parts.append(times == 1 ? "once" : "\(times) times") }
+        if partial { parts.append("in part") }
+        if !workers.isEmpty { parts.append("by " + workers.map(CopyText.visible).joined(separator: ", ")) }
+        if byCommand { parts.append("changed by a command") }
+        return parts.joined(separator: " · ")
+    }
+}
+
+extension SeenFiles {
+    /// Why there is no list of reads: not the same as "nothing was read".
+    public var noReadList: String? {
+        guard !readsKnown else { return nil }
+        return tool == .codex ? "Codex reads through shell commands; Switchyard cannot see which files." : "Switchyard cannot see which files this agent reads."
+    }
+}
+
+@MainActor @Observable public final class SeenFilesModel {
+    @ObservationIgnored weak var store: AppStore?
+    public internal(set) var supported = false
+    private struct Choice: Equatable { var against = FilesAgainst.near; var query = "" }
+    private var choices: [String: Choice] = [:]
+    private var lists: [String: SeenFiles] = [:]
+    public private(set) var errors: [String: String] = [:]
+    @ObservationIgnored private var reading: Set<String> = []
+    @ObservationIgnored private var again: Set<String> = []
+    @ObservationIgnored private var telling: Set<String> = []
+
+    public func shown(_ id: String) -> SeenFiles? { lists[id] }
+    public func against(_ id: String) -> FilesAgainst { choices[id]?.against ?? .near }
+    public func query(_ id: String) -> String { choices[id]?.query ?? "" }
+
+    public func setAgainst(_ against: FilesAgainst, for id: String) {
+        guard against != self.against(id) else { return }
+        choices[id, default: Choice()].against = against
+        Task { await load(id) }
+    }
+
+    public func setQuery(_ query: String, for id: String) {
+        guard query != self.query(id) else { return }
+        choices[id, default: Choice()].query = query
+        Task { await load(id) }
+    }
+
+    /// One read at a time for an agent; what was asked for meanwhile is one more read after it.
+    public func load(_ id: String) async {
+        guard supported, let store else { return }
+        guard reading.insert(id).inserted else { again.insert(id); return }
+        defer { reading.remove(id) }
+        repeat {
+            again.remove(id)
+            let choice = choices[id] ?? Choice()
+            do {
+                let seen = try await store.client.seenFiles(id, against: choice.against, query: choice.query)
+                if choice == choices[id] ?? Choice() { lists[id] = seen; errors[id] = nil }
+                else { again.insert(id) }
+            } catch {
+                errors[id] = error.localizedDescription
+            }
+        } while again.contains(id)
+    }
+
+    /// Puts the sentence into the agent's input; the owner sends it or not.
+    public func tell(_ id: String, toRead path: String) async {
+        guard let store, telling.insert(id).inserted else { return }
+        defer { telling.remove(id) }
+        // A newline in a path would send what stands before it.
+        if let why = await store.paste("Read \(CopyText.visible(path)) before you go on.", into: id) {
+            store.showToast("Nothing was typed. \(why)", isError: true)
+        }
+    }
+}
+
+extension AppStore {
+    /// A paste without Return into an agent's terminal. nil when it was typed, else why not.
+    func paste(_ text: String, into id: String) async -> String? {
+        await paste([.paste(text)], into: id)
+    }
+
+    func paste(_ steps: [TerminalStep], into id: String) async -> String? {
+        guard let terminal = questions.terminal?(id), terminal.canType else { return "This agent's terminal is not open here." }
+        // Nothing is pasted into a dialog.
+        if session(id)?.question?.kind.isDialog == true { return "Answer the agent's question first." }
+        return await type(steps.filter { if case .paste = $0 { true } else { false } }, into: terminal, session: id)
+    }
+}

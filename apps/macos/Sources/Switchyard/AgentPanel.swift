@@ -126,6 +126,9 @@ private struct PanelCard: View {
         case .info: InfoTab(session: session)
         case .workers: WorkersTab(session: session)
         case .pull: PullTab(session: session)
+        case .files: EmptyView()
+        case .environment: EmptyView()
+        case .bundles: EmptyView()
         }
     }
 }

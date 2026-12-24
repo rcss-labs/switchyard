@@ -1,0 +1,64 @@
+import Foundation
+import Testing
+import FakeCoreKit
+@testable import SwitchyardKit
+
+/// docs/api.md, "Left running".
+@MainActor @Suite(.serialized) struct RunningTests {
+    private func rows() throws -> JSONValue {
+        let running: JSONValue = try contract("running")
+        return running
+    }
+
+    @Test func whoseARowIsAndWhereItListens() throws {
+        let running: Running = try contract("running")
+        let mine = running.rows[0], left = running.rows[1], box = running.rows[2]
+        #expect(mine.owner { _ in nil } == "Checkout timeout · Running")
+        #expect(mine.belowWords == "2 processes below it will go on")
+        #expect(mine.portWords == ["127.0.0.1:5173"])
+        #expect(left.owner { _ in nil } == "an agent that was removed")
+        #expect(left.portWords == ["all addresses, port 8000: reachable from the network"])
+        #expect(left.address?.copy == "build-box:8000")
+        #expect(left.address?.open == nil)
+        #expect(mine.address?.open?.absoluteString == "http://localhost:5173")
+        #expect(box.name == "shop-db")
+        var folder = mine; folder.by = "folder"
+        #expect(folder.owner { _ in nil } == "stands in the folder of Checkout timeout")
+        var ended = left; ended.sessionName = "Search"
+        #expect(ended.owner { _ in nil }.hasPrefix("Search, ended on "))
+    }
+
+    @Test func stopActsAtOnceOnThatRowOnlyAndOnce() async throws {
+        let answer = try rows()
+        let (server, store) = try await insightStore { $0.state.editInstruments { $0.running = answer } }
+        defer { server.stop(); store.stop() }
+        await store.running.load()
+        let row = try #require(store.running.view?.rows.first)
+        server.delays = ["running.stop": .milliseconds(200)]
+        async let one: Void = store.running.stop(row)
+        async let two: Void = store.running.stop(row)
+        _ = await (one, two)
+        #expect(server.calls("running.stop") == ["running.stop id=local:4021:1735030000 force=false"])
+        #expect(store.running.view?.rows.map(\.id) == ["build-box:881:1735020000", "container:5be21c"])
+    }
+
+    @Test func aRowThatIsGoneSaysSoAndARefusalStandsOnItsRow() async throws {
+        let answer = try rows()
+        let (server, store) = try await insightStore { $0.state.editInstruments { $0.running = answer; $0.stopRefusal = (-32001, "It already ended.") } }
+        defer { server.stop(); store.stop() }
+        await store.running.load()
+        let row = try #require(store.running.view?.rows.first)
+        await store.running.stop(row)
+        #expect(store.running.ended == [row.id])
+        #expect(store.running.problems[row.id] == "It already ended.")
+        server.state.editInstruments { $0.stopRefusal = (-32005, "Operation not permitted") }
+        let other = try #require(store.running.view?.rows.last)
+        await store.running.stop(other)
+        #expect(store.running.problems[other.id] == "Operation not permitted")
+        #expect(!store.running.ended.contains(other.id))
+        // The note goes with its row.
+        server.state.editInstruments { $0.running = FakeInstruments.json(#"{"rows":[]}"#) }
+        await store.running.load()
+        #expect(store.running.problems.isEmpty && store.running.ended.isEmpty)
+    }
+}
