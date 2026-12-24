@@ -16,6 +16,7 @@ fn session(
     age_minutes: i64,
 ) -> Session {
     Session {
+        progress: None,
         id: id.into(),
         name: name.into(),
         source_item_id: source.map(str::to_string),
