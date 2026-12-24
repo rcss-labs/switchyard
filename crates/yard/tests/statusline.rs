@@ -193,3 +193,39 @@ fn a_silent_core_does_not_hold_the_line_back() {
     let took = started.elapsed();
     assert!(took < std::time::Duration::from_millis(900), "{took:?}");
 }
+
+#[test]
+fn a_git_that_hangs_does_not_hold_the_status_line() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("tree");
+    let bin = dir.path().join("bin");
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    // As in a worktree, where git is asked for the main checkout.
+    std::fs::write(project.join(".git"), "gitdir: /nowhere").unwrap();
+    std::fs::write(bin.join("git"), "#!/bin/sh\nexec sleep 30\n").unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
+    std::fs::set_permissions(bin.join("git"), mode).unwrap();
+    settings(&project, "settings.local.json", "echo mine");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_yard"))
+        .args(["statusline", "--session", "s-1", "--socket"])
+        .arg(dir.path().join("no.sock"))
+        .env_clear()
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("HOME", dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let input = serde_json::json!({"workspace": {"project_dir": project}}).to_string();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let started = std::time::Instant::now();
+    let done = child.wait_with_output().unwrap();
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    assert_eq!(String::from_utf8_lossy(&done.stdout), "mine\n");
+}
