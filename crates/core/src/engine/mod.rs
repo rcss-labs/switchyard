@@ -187,6 +187,8 @@ pub struct Engine {
     attaching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// The log bundles that are unpacked now.
     bundles: bundles::Bundles,
+    /// The big logs that are open.
+    logs: logs::State,
     /// What is known of the agents' pull requests.
     pulls: pulls::Pulls,
     /// The index of old conversations.
@@ -243,6 +245,7 @@ impl Engine {
             timeline: timeline_log::TimelineLog::new(&cfg.data_dir),
             attaching: Mutex::default(),
             bundles: Default::default(),
+            logs: Default::default(),
             pulls,
             search,
             workers: Arc::default(),
@@ -322,6 +325,7 @@ impl Engine {
         self.seed().map_err(store_err)?;
         self.suggest.clear_leftovers();
         self.drop_bundle_downloads();
+        logs::clear_cache(&self.cfg.data_dir);
         self.digests.clear_leftovers();
         self.checks.headless.clear_leftovers();
         self.teach.headless.clear_leftovers();
@@ -449,6 +453,7 @@ impl Engine {
             let backend = LocalBackend::new(self.cfg.home.clone())
                 .with_data_dir(self.cfg.data_dir.clone())
                 .with_workers(self.workers.clone())
+                .with_logs(self.logs.reader.clone())
                 .with_programs(self.cfg.programs.clone())
                 .with_agent_socket(self.cfg.socket_path.clone())
                 .with_yard(self.cfg.yard_binary.clone());
@@ -494,6 +499,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_RUNNING,
             switchyard_proto::CAPABILITY_PLAN,
             switchyard_proto::CAPABILITY_BUNDLES,
+            switchyard_proto::CAPABILITY_LOGS,
         ]
         .map(str::to_string)
         .to_vec()
@@ -604,6 +610,13 @@ impl Api for Engine {
             Call::BundlesList(p) => self.bundles_list(&p),
             Call::BundlesCancel(p) | Call::BundlesRemove(p) => self.bundles_remove(&p).await,
             Call::BundlesTold(p) => self.bundles_told(&p),
+            Call::LogsOpen(p) => self.logs_open(p).await,
+            Call::LogsGet(p) => self.logs_get(p).await,
+            Call::LogsLines(p) => self.logs_lines(p).await,
+            Call::LogsFilter(p) => self.logs_filter(p).await,
+            Call::LogsAt(p) => self.logs_at(p).await,
+            Call::LogsGive(p) => self.logs_give(p).await,
+            Call::LogsClose(p) => self.logs_close(p).await,
             Call::InboxOpen(p) => self.inbox_open(&p.id).await,
             Call::InboxAct(p) => self.inbox_act(p).await,
             Call::InboxPeople(p) => self.inbox_people(p).await,

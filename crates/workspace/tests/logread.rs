@@ -1,0 +1,479 @@
+//! The reader for big logs (docs/api.md, "Logs").
+
+use std::io::{Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use switchyard_proto::{
+    LogFile, LogFilter, LogFilterState, LogLevel, LogLine, LogState, LogsAt, LogsFilter, LogsLines,
+};
+use switchyard_workspace::logread::{Logs, Refusal, Selection};
+
+struct Rig {
+    dir: tempfile::TempDir,
+    logs: Logs,
+}
+
+impl Rig {
+    fn new() -> Rig {
+        Rig {
+            dir: tempfile::tempdir().unwrap(),
+            logs: Logs::default(),
+        }
+    }
+
+    fn cache(&self) -> PathBuf {
+        self.dir.path().join("cache")
+    }
+
+    fn file(&self, name: &str, content: &[u8]) -> PathBuf {
+        let path = self.dir.path().join(name);
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+
+    fn open(&self, path: &Path) -> LogFile {
+        self.logs
+            .open("l", path.to_str().unwrap(), &self.cache())
+            .unwrap()
+    }
+
+    /// Opens and waits until all of it is read.
+    fn read(&self, content: &[u8]) -> LogFile {
+        self.open(&self.file("app.log", content));
+        self.wait(|f| f.state != LogState::Reading)
+    }
+
+    fn wait(&self, done: impl Fn(&LogFile) -> bool) -> LogFile {
+        let until = Instant::now() + Duration::from_secs(300);
+        loop {
+            let file = self.logs.now("l", None).unwrap().file;
+            if done(&file) {
+                return file;
+            }
+            assert!(Instant::now() < until, "{file:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn lines(&self, from_line: u64, count: u32, filter_id: Option<&str>) -> Vec<LogLine> {
+        let ask = LogsLines {
+            id: "l".into(),
+            from_line,
+            count,
+            filter_id: filter_id.map(Into::into),
+        };
+        self.logs.lines(&ask).unwrap().lines
+    }
+
+    fn start_filter(&self, filter_id: &str, query: LogsFilter) -> Result<LogFilter, Refusal> {
+        self.logs.filter(filter_id, &query)
+    }
+
+    /// Searches to the end.
+    fn filter(&self, query: LogsFilter) -> LogFilter {
+        self.start_filter("f", query).unwrap();
+        self.searched("f")
+    }
+
+    fn searched(&self, filter_id: &str) -> LogFilter {
+        let until = Instant::now() + Duration::from_secs(300);
+        loop {
+            let filter = self.logs.now("l", Some(filter_id)).unwrap().filter.unwrap();
+            if filter.state != LogFilterState::Searching {
+                return filter;
+            }
+            assert!(Instant::now() < until, "{filter:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn given(&self, selection: Selection) -> (Vec<u8>, bool) {
+        let (mut all, mut cursor) = (Vec::new(), None);
+        loop {
+            let part = self.logs.part("l", &selection, cursor, 512 * 1024).unwrap();
+            assert!(part.data.len() <= 512 * 1024);
+            all.extend(part.data);
+            match part.next {
+                Some(next) => cursor = Some(next),
+                None => return (all, part.cut),
+            }
+        }
+    }
+}
+
+fn query() -> LogsFilter {
+    LogsFilter {
+        id: "l".into(),
+        words: None,
+        pattern: None,
+        levels: Vec::new(),
+        from: None,
+        to: None,
+    }
+}
+
+fn words(text: &str) -> LogsFilter {
+    LogsFilter {
+        words: Some(text.into()),
+        ..query()
+    }
+}
+
+fn pattern(text: &str) -> LogsFilter {
+    LogsFilter {
+        pattern: Some(text.into()),
+        ..query()
+    }
+}
+
+fn texts(lines: &[LogLine]) -> Vec<&str> {
+    lines.iter().map(|l| l.text.as_str()).collect()
+}
+
+fn time(text: &str) -> chrono::DateTime<chrono::Utc> {
+    text.parse().unwrap()
+}
+
+#[test]
+fn a_line_far_into_a_big_file_is_found_by_its_number() {
+    let rig = Rig::new();
+    let path = rig.dir.path().join("big.log");
+    let mut file = std::fs::File::create(&path).unwrap();
+    for n in 1..=1000 {
+        writeln!(file, "2026-12-23 00:00:00 INFO early {n}").unwrap();
+    }
+    // A hole of more than 4 GB, which is one line.
+    file.seek(SeekFrom::Start(4_400_000_000)).unwrap();
+    file.write_all(b"\n").unwrap();
+    for n in 1002..=3000 {
+        writeln!(file, "2026-12-23 01:00:00 INFO late {n}").unwrap();
+    }
+    drop(file);
+    rig.open(&path);
+    let read = rig.wait(|f| f.state != LogState::Reading);
+    assert_eq!(read.state, LogState::Ready, "{read:?}");
+    assert!(read.bytes > 4_400_000_000);
+    assert_eq!(read.lines, 3000);
+    let asked = Instant::now();
+    assert_eq!(
+        texts(&rig.lines(2500, 2, None)),
+        [
+            "2026-12-23 01:00:00 INFO late 2500",
+            "2026-12-23 01:00:00 INFO late 2501"
+        ]
+    );
+    // The huge line is not read again for it, nor to show its beginning.
+    let hole = rig.lines(1001, 2, None);
+    assert!(hole[0].cut.unwrap() > 4_000_000_000);
+    assert_eq!(hole[1].text, "2026-12-23 01:00:00 INFO late 1002");
+    assert!(
+        asked.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        asked.elapsed()
+    );
+}
+
+#[test]
+fn a_file_that_is_one_endless_line_answers_at_once() {
+    let rig = Rig::new();
+    let path = rig.file("one.log", "x".repeat(16 * 1024).as_bytes());
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(4_400_000_000).unwrap();
+    rig.open(&path);
+    let read = rig.wait(|f| f.state != LogState::Reading);
+    assert_eq!(read.lines, 1);
+    let asked = Instant::now();
+    let line = &rig.lines(1, 10, None)[0];
+    assert_eq!(line.cut, Some(4_400_000_000));
+    assert!(
+        asked.elapsed() < Duration::from_millis(500),
+        "{:?}",
+        asked.elapsed()
+    );
+}
+
+#[test]
+fn a_line_without_a_time_belongs_to_the_entry_before() {
+    let rig = Rig::new();
+    rig.read(
+        b"2026-12-23T10:00:00+02:00 ERROR request failed\n    at handler (a.js:1)\nCaused by: x\n2026-12-23T10:00:01+02:00 INFO ok\n",
+    );
+    let lines = rig.lines(1, 10, None);
+    assert_eq!(
+        lines.iter().map(|l| l.more).collect::<Vec<_>>(),
+        [false, true, true, false]
+    );
+    // The clock as the log wrote it: the offset is not applied.
+    assert_eq!(lines[0].at, Some(time("2026-12-23T10:00:00Z")));
+    assert_eq!(lines[1].at, None);
+    assert_eq!(lines[0].level, Some(LogLevel::Error));
+    // A level filter keeps the whole entry.
+    let filter = rig.filter(LogsFilter {
+        levels: vec![LogLevel::Error],
+        ..query()
+    });
+    assert_eq!(filter.matches, 3);
+    assert_eq!(rig.lines(1, 10, Some("f")).last().unwrap().n, 3);
+}
+
+#[test]
+fn the_histogram_counts_errors_apart() {
+    let rig = Rig::new();
+    let file = rig.read(
+        b"2026-12-23 10:00:00 INFO a\n2026-12-23 10:00:00 ERROR b\n  trace\n2026-12-23 10:00:01 WARN c\n2026-12-23 12:00:00 FATAL d",
+    );
+    let buckets = file.buckets.unwrap();
+    assert!(buckets.counts.len() <= 600);
+    assert!(buckets.start <= time("2026-12-23T10:00:00Z"));
+    let sum = |at: usize| buckets.counts.iter().map(|c| c[at]).sum::<u64>();
+    assert_eq!([sum(0), sum(1), sum(2)], [5, 2, 1]);
+    assert_eq!(file.from, Some(time("2026-12-23T10:00:00Z")));
+    assert_eq!(file.to, Some(time("2026-12-23T12:00:00Z")));
+    assert_eq!(file.format.time.as_deref(), Some("iso"));
+    assert_eq!(file.format.level.as_deref(), Some("word"));
+    // A click jumps there.
+    let at = |t: &str| {
+        let ask = LogsAt {
+            id: "l".into(),
+            time: time(t),
+            filter_id: None,
+        };
+        rig.logs.at(&ask).unwrap().line
+    };
+    assert_eq!(at("2026-12-23T10:00:01Z"), 4);
+    assert_eq!(at("2026-12-23T11:00:00Z"), 5);
+    assert_eq!(at("2027-01-01T00:00:00Z"), 5);
+    // Drag across it to keep only that time.
+    let span = rig.filter(LogsFilter {
+        from: Some(time("2026-12-23T10:00:01Z")),
+        to: Some(time("2026-12-23T11:00:00Z")),
+        ..query()
+    });
+    assert_eq!(span.matches, 1);
+}
+
+#[test]
+fn words_are_found_whatever_their_case() {
+    let rig = Rig::new();
+    rig.read(
+        "Timeout talking to DB\nנכשל: Время вышло\nfine\n\x1b[31mti\x1b[0mmeout db\n".as_bytes(),
+    );
+    let found = rig.filter(words("db TIMEOUT"));
+    assert_eq!(found.matches, 2);
+    assert_eq!(
+        rig.lines(1, 10, Some("f"))
+            .iter()
+            .map(|l| l.n)
+            .collect::<Vec<_>>(),
+        [1, 4]
+    );
+    assert_eq!(rig.lines(2, 10, Some("f"))[0].n, 4);
+    assert!(found.matched_bytes > 20);
+    assert_eq!(rig.filter(words("время")).matches, 1);
+    assert_eq!(rig.filter(words("(")).matches, 0);
+    assert_eq!(rig.filter(pattern(r"^fin.$")).matches, 1);
+}
+
+#[test]
+fn a_pattern_too_large_is_refused() {
+    let rig = Rig::new();
+    rig.read(format!("{}b\n", "a".repeat(1_000_000)).as_bytes());
+    for bad in [r"\w{1000}{1000}".to_string(), "x".repeat(1001), "(".into()] {
+        match rig.start_filter("f", pattern(&bad)) {
+            Err(Refusal::Refused(why)) => assert!(!why.is_empty()),
+            other => panic!("{bad}: {other:?}"),
+        }
+    }
+    // Nor does a pattern that backtracking libraries choke on take long.
+    assert_eq!(rig.filter(pattern("(a*)*b")).matches, 1);
+}
+
+#[test]
+fn a_new_filter_ends_the_old_search() {
+    let rig = Rig::new();
+    let text = "one two\n".repeat(400_000);
+    rig.read(text.as_bytes());
+    rig.start_filter("old", words("one")).unwrap();
+    rig.start_filter("new", words("absent")).unwrap();
+    assert!(matches!(
+        rig.logs.now("l", Some("old")),
+        Ok(now) if now.filter.is_none()
+    ));
+    let ask = LogsLines {
+        id: "l".into(),
+        from_line: 1,
+        count: 1,
+        filter_id: Some("old".into()),
+    };
+    assert!(matches!(rig.logs.lines(&ask), Err(Refusal::Missing(_))));
+    assert_eq!(rig.searched("new").matches, 0);
+}
+
+#[test]
+fn more_than_a_million_matches_keep_the_first() {
+    let rig = Rig::new();
+    let text: String = (1..=1_200_000).map(|n| format!("row {n}\n")).collect();
+    rig.read(text.as_bytes());
+    let found = rig.filter(words("row"));
+    assert_eq!(found.state, LogFilterState::TooMany);
+    assert_eq!(found.matches, 1_200_000);
+    assert_eq!(texts(&rig.lines(1_000_000, 10, Some("f"))), ["row 1000000"]);
+    assert_eq!(texts(&rig.lines(1, 1, Some("f"))), ["row 1"]);
+}
+
+#[test]
+fn a_line_of_two_megabytes_is_cut_on_screen_and_whole_when_given() {
+    let rig = Rig::new();
+    let long = format!("start {} needle", "x".repeat(2 * 1024 * 1024));
+    rig.read(format!("before\n{long}\nafter\n").as_bytes());
+    let line = &rig.lines(2, 1, None)[0];
+    assert_eq!(line.text.len(), 64 * 1024);
+    assert_eq!(line.cut, Some(long.len() as u64));
+    // The words at its end are found.
+    assert_eq!(rig.filter(words("needle")).matches, 1);
+    let (given, cut) = rig.given(Selection {
+        from_line: Some(2),
+        to_line: Some(3),
+        filter_id: None,
+    });
+    assert!(!cut);
+    assert_eq!(given, format!("{long}\nafter\n").into_bytes());
+    let (matches, _) = rig.given(Selection {
+        filter_id: Some("f".into()),
+        ..Default::default()
+    });
+    assert_eq!(matches, format!("{long}\n").into_bytes());
+}
+
+#[test]
+fn colour_codes_are_taken_out_and_other_control_characters_shown() {
+    let rig = Rig::new();
+    rig.read(b"\x1b[1;31mERROR\x1b[0m <b>a\tb</b> \x07 \x1b]0;title\x07end\r\n\xff\xfe bad\n");
+    let lines = rig.lines(1, 2, None);
+    assert_eq!(lines[0].text, "ERROR <b>a\tb</b> \\x07 end");
+    assert_eq!(lines[0].level, Some(LogLevel::Error));
+    assert_eq!(lines[1].text, "\u{fffd}\u{fffd} bad");
+}
+
+#[test]
+fn a_json_line_shows_its_message_and_all_fields() {
+    let rig = Rig::new();
+    let file = rig.read(
+        b"{\"ts\":\"2026-12-23T10:00:00Z\",\"level\":\"warn\",\"msg\":\"slow\",\"ms\":900}\n{\"time\":1766484001000,\"level\":30,\"message\":\"ok\"}\n",
+    );
+    assert!(file.format.json);
+    assert_eq!(file.format.level.as_deref(), Some("field"));
+    let lines = rig.lines(1, 2, None);
+    assert_eq!(texts(&lines), ["slow", "ok"]);
+    assert_eq!(lines[0].level, Some(LogLevel::Warning));
+    assert_eq!(lines[1].level, Some(LogLevel::Info));
+    assert_eq!(lines[0].at, Some(time("2026-12-23T10:00:00Z")));
+    assert_eq!(lines[1].at, Some(time("2025-12-23T10:00:01Z")));
+    assert_eq!(lines[0].fields.as_ref().unwrap()["ms"], 900);
+}
+
+#[test]
+fn an_answer_of_lines_stays_under_half_a_megabyte() {
+    let rig = Rig::new();
+    let line = format!("{}\n", "\u{1}".repeat(3000));
+    rig.read(line.repeat(600).as_bytes());
+    let ask = LogsLines {
+        id: "l".into(),
+        from_line: 1,
+        count: 5000,
+        filter_id: None,
+    };
+    let answer = rig.logs.lines(&ask).unwrap();
+    assert!(serde_json::to_vec(&answer).unwrap().len() <= 512 * 1024);
+    assert!(!answer.lines.is_empty() && answer.lines.len() < 600);
+    assert_eq!(answer.total, Some(600));
+}
+
+#[test]
+fn a_file_with_a_zero_byte_is_refused() {
+    let rig = Rig::new();
+    let open = |path: &Path| rig.logs.open("l", path.to_str().unwrap(), &rig.cache());
+    assert!(matches!(
+        open(&rig.file("a.bin", b"ab\0cd")),
+        Err(Refusal::Refused(_))
+    ));
+    assert!(matches!(open(rig.dir.path()), Err(Refusal::Refused(_))));
+    assert!(matches!(
+        open(Path::new("/no/such.log")),
+        Err(Refusal::Missing(_))
+    ));
+}
+
+#[test]
+fn a_growing_file_gets_its_new_lines() {
+    let rig = Rig::new();
+    rig.read(b"one\nhal");
+    assert_eq!(texts(&rig.lines(1, 10, None)), ["one", "hal"]);
+    rig.filter(words("half"));
+    let path = rig.dir.path().join("app.log");
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(b"f\nthree half\n").unwrap();
+    let grown = rig.wait(|f| f.lines == 3);
+    assert!(grown.growing);
+    assert_eq!(texts(&rig.lines(2, 10, None)), ["half", "three half"]);
+    // The filter goes on with them.
+    let until = Instant::now() + Duration::from_secs(30);
+    while rig.searched("f").matches != 2 {
+        assert!(Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+#[test]
+fn a_replaced_file_is_read_anew() {
+    let rig = Rig::new();
+    rig.read(b"old one\nold two\n");
+    let new = rig.file("new.log", b"new one\nnew two\nnew three\n");
+    std::fs::rename(new, rig.dir.path().join("app.log")).unwrap();
+    let again = rig.wait(|f| f.lines == 3 && f.state == LogState::Ready);
+    assert!(again.notes.iter().any(|n| n.contains("read anew")));
+    assert_eq!(texts(&rig.lines(1, 1, None)), ["new one"]);
+}
+
+#[test]
+fn a_gz_is_unpacked_into_the_cache_and_removed_on_close() {
+    let rig = Rig::new();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    gz.write_all(b"one\ntwo\n").unwrap();
+    rig.open(&rig.file("app.log.gz", &gz.finish().unwrap()));
+    let read = rig.wait(|f| f.state != LogState::Reading);
+    assert_eq!(
+        (read.state, read.lines, read.bytes),
+        (LogState::Ready, 2, 8)
+    );
+    assert_eq!(texts(&rig.lines(1, 5, None)), ["one", "two"]);
+    assert_eq!(std::fs::read_dir(rig.cache()).unwrap().count(), 1);
+    rig.logs.close("l");
+    assert_eq!(std::fs::read_dir(rig.cache()).unwrap().count(), 0);
+    assert!(matches!(rig.logs.now("l", None), Err(Refusal::Missing(_))));
+}
+
+#[test]
+fn a_fifth_log_of_a_computer_closes_the_one_not_looked_at_longest() {
+    let rig = Rig::new();
+    let path = rig.file("a.log", b"one\n");
+    let open = |id: &str| {
+        rig.logs
+            .open(id, path.to_str().unwrap(), &rig.cache())
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    for id in ["a", "b", "c", "d"] {
+        open(id);
+    }
+    let ask = LogsLines {
+        id: "a".into(),
+        from_line: 1,
+        count: 1,
+        filter_id: None,
+    };
+    rig.logs.lines(&ask).unwrap();
+    open("e");
+    assert!(rig.logs.now("b", None).is_err());
+    assert!(rig.logs.now("a", None).is_ok());
+}

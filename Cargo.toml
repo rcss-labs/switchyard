@@ -51,3 +51,13 @@ strip = "none"
 
 [profile.release.build-override]
 strip = "none"
+
+# The log reader reads gigabytes, in tests too; without these a test build is far too slow.
+[profile.dev.package.memchr]
+opt-level = 3
+[profile.dev.package.aho-corasick]
+opt-level = 3
+[profile.dev.package.regex-automata]
+opt-level = 3
+[profile.dev.package.regex-syntax]
+opt-level = 3

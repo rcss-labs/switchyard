@@ -693,9 +693,11 @@ LogFilter {filter_id, state, matches, matched_bytes, searched_bytes, buckets?}
 - `logs.lines`: at most 500 lines and 512 KB an answer.
 - `text` is plain: colour codes of terminals are taken out, other control characters shown as `\x1b`; of a JSON line it is the message, and `fields` holds the whole object. A line over 64 KB is cut: `cut` is then its whole length in bytes. `more`: the line has no time and belongs to the entry before it.
 - `buckets` has at most 600 slices.
-- `words` are found anywhere, case ignored; `pattern` is a regular expression of the `regex` library, at most 1000 characters. A new filter ends the old search.
+- `words` are found anywhere in a line, case ignored, each of them, in any order; `pattern` is a regular expression of the `regex` library, at most 1000 characters. A new filter ends the old search.
 - `logs.at` answers the first line (with `filter_id`: match) at or after `time`.
-- `logs.give` writes lines `from_line` to `to_line` (both included; with `filter_id` they count matches), or without them everything the filter matches, into the agent's attachments. `type` is the paste of its path, without Return. Over 25 MB only the first 25 MB are written and `cut` is true. `matched_bytes` says beforehand how much a filter would write.
+- A filter looks at the first 4 MB of a line. It is filtered by the time and level of its entry, so a level keeps a stack trace with its error. `matches` counts all of them also when only the first 1,000,000 can be looked at.
+- A Runner that was started again has forgotten its logs: Core opens them again under the same id on the next call, with the filter.
+- `logs.give` writes lines `from_line` to `to_line` (both included; with `filter_id` they count matches), or without them everything the filter matches, into the agent's attachments. `type` is the paste of its path, without Return. Over 25 MB only the first 25 MB are written and `cut` is true. `matched_bytes` says beforehand how much a filter would write. The file is named after the log: `api-lines-100-250.log`, `api-filtered.log`, then `-2` and so on.
 - At most 4 logs are open; opening a fifth closes the one not looked at longest. A file that shrinks or is replaced is read anew, and `notes` says so. `growing`: new lines were seen; Core looks every 2 seconds while the reader asks.
 - A `.gz` of one file is unpacked into Core's cache (at most 2 GB), and removed on close and at Core's start.
 - Errors: -32001 no such file or an unknown id; -32602 not a text file, a folder, or a pattern that does not compile or is too large (the library's message); -32005 the Runner is too old; -32012 not connected.
