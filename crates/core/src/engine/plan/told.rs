@@ -61,3 +61,18 @@ impl Engine {
         to_value(&PlanAsked { steps })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_with_a_space_stays_one_word_for_the_shell() {
+        let text = plan_text("/Applications/My Apps/yard");
+        assert!(
+            text.contains("`'/Applications/My Apps/yard' plan set`"),
+            "{text}"
+        );
+        assert!(plan_text("/usr/bin/yard").contains("`/usr/bin/yard plan set`"));
+    }
+}
