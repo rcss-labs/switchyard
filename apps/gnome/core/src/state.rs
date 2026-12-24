@@ -133,6 +133,8 @@ pub struct AppState {
     pub connection: Connection,
     /// What Core said it can do in `system.ping`; empty for an older Core.
     pub capabilities: Vec<String>,
+    /// The six instruments on agents: what is shown of them.
+    pub insight: crate::insight::Insight,
     /// What the plan screen shows; read only while it is on screen.
     pub plan: Option<std::sync::Arc<crate::plan::Read>>,
     /// Why the plan could not be read; its screen says it.
@@ -249,6 +251,7 @@ pub struct Notice {
 impl Default for AppState {
     fn default() -> Self {
         AppState {
+            insight: Default::default(),
             connection: Connection::Connecting,
             disk: Default::default(),
             capabilities: vec![],
@@ -606,6 +609,14 @@ impl AppState {
             Event::ProjectsChanged {} | Event::CollisionsChanged {} => None,
             // The controller reads the plan again while it is on screen.
             Event::PlanChanged {} => None,
+            // The controller reads what is shown again.
+            Event::BranchesChanged {} | Event::RunningChanged {} | Event::ToolboxChanged { .. } => {
+                None
+            }
+            Event::BundleChanged { session_id, bundle } => {
+                self.insight.bundle_event(&session_id, *bundle);
+                None
+            }
             // The controller hands this to the window, which owns the terminals.
             Event::TerminalType { .. } => None,
             Event::LimitsChanged(limits) => {

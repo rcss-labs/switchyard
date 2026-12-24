@@ -260,6 +260,9 @@ pub fn new_agent(
     if let Some(row) = &remote_control {
         setup.add(row);
     }
+    if let Some(preview) = crate::account_marks::preview(ctx, &repo, &host, hosts.clone()) {
+        setup.add(&preview);
+    }
     content.append(&setup);
     suggest.set_agent_source(&agent);
     // Typing that pauses is sent for a suggestion; the owner's own choices always win.
@@ -525,6 +528,7 @@ pub fn new_agent(
             button.set_sensitive(false);
             if let Some(files) = &files {
                 request.attachments = files.take_paths();
+                request.bundles = files.bundle_paths();
             }
             let files = files.clone();
             let (dlg, error, button, ctx2) =
@@ -617,6 +621,9 @@ pub fn send_to_agent(
     let remote_control = remote_control_row(&state, &agent);
     if let Some(row) = &remote_control {
         setup.add(row);
+    }
+    if let Some(preview) = crate::account_marks::preview(ctx, &repo, &host, hosts.clone()) {
+        setup.add(&preview);
     }
     content.append(&setup);
     let files = files_group(ctx, &content);
@@ -814,6 +821,7 @@ pub fn send_to_agent(
         button.set_sensitive(false);
         if let Some(files) = &files {
             request.attachments = files.take_paths();
+            request.bundles = files.bundle_paths();
         }
         let files = files.clone();
         let (dlg, error, button, ctx2) = (dlg.clone(), error.clone(), button.clone(), ctx.clone());
