@@ -55,6 +55,7 @@ void FakeDaemon::installWatch()
         return FakeReply::error(-32001, "this card is gone");
     });
     m_server.setHandler("collisions.quiet", [this](const QJsonObject &p) {
+        if (quietFails) return FakeReply::error(-32000, "it could not be kept");
         for (int i = 0; i < collisions.size(); ++i) {
             QJsonObject card = collisions.at(i).toObject();
             if (card.value("id") != p.value("id")) continue;
@@ -73,6 +74,7 @@ void FakeDaemon::installWatch()
         return FakeReply::ok(QJsonObject{});
     });
     m_server.setHandler("sessions.circles_quiet", [this](const QJsonObject &p) {
+        if (quietFails) return FakeReply::error(-32000, "it could not be kept");
         Session s = sessions.value(p.value("id").toString());
         s.circlesQuiet = p.value("quiet").toBool();
         pushSession(s);

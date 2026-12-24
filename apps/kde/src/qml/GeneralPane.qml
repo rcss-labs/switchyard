@@ -97,6 +97,10 @@ SettingsPane {
             }
             Panel {
                 title: "Workspaces and agents"
+                objectName: "workspacesPanel"
+                id: workspaces
+                /// What an explanation may take: the panel is narrower than a comfortable line between one and two columns.
+                readonly property real noteWidth: Math.min(Kirigami.Units.gridUnit * 30, width - Kirigami.Units.largeSpacing * 4)
                 Layout.fillWidth: true
                 Kirigami.FormLayout {
                     Layout.fillWidth: true
@@ -119,7 +123,7 @@ SettingsPane {
         QQC2.Label {
             objectName: "suggestWorkspaceNote"
             textFormat: Text.PlainText
-            Layout.maximumWidth: Kirigami.Units.gridUnit * 30
+            Layout.maximumWidth: workspaces.noteWidth
             wrapMode: Text.Wrap
             opacity: 0.8
             text: "Sends the ticket's text and the names, origins and short descriptions of your repositories to Claude Code or Codex"
@@ -132,9 +136,10 @@ SettingsPane {
             text: "Check whether a ticket is ready for an agent"
         }
         QQC2.Label {
+            objectName: "ticketCheckNote"
             visible: ticketCheck.visible
             textFormat: Text.PlainText
-            Layout.maximumWidth: Kirigami.Units.gridUnit * 30
+            Layout.maximumWidth: workspaces.noteWidth
             wrapMode: Text.Wrap
             opacity: 0.8
             text: "Sends the text of a ticket you open, with its comments, to Claude Code or Codex through your own login."
@@ -153,10 +158,10 @@ SettingsPane {
             text: "Notify when an agent seems to go in circles"
             Accessible.description: "Off: the bar is shown all the same. Nothing ever stops an agent."
         }
-        QQC2.Label { visible: noticeCircles.visible; textFormat: Text.PlainText; Layout.maximumWidth: Kirigami.Units.gridUnit * 30; wrapMode: Text.Wrap; opacity: 0.8; text: "Off: the bar is shown all the same. Nothing ever stops an agent." }
+        QQC2.Label { objectName: "noticeCirclesNote"; visible: noticeCircles.visible; textFormat: Text.PlainText; Layout.maximumWidth: workspaces.noteWidth; wrapMode: Text.Wrap; opacity: 0.8; text: "Off: the bar is shown all the same. Nothing ever stops an agent." }
         QQC2.CheckBox { id: limitNotices; objectName: "limitNoticesBox"; visible: app.limits.supported; text: "Notify about the limits of the plans" }
         QQC2.CheckBox { id: continueAfterLimit; objectName: "continueAfterLimitBox"; visible: app.limits.supported; text: "Continue by itself when the limit resets" }
-        QQC2.Label { visible: continueAfterLimit.visible; textFormat: Text.PlainText; Layout.maximumWidth: Kirigami.Units.gridUnit * 30; wrapMode: Text.Wrap; opacity: 0.8; text: "Types \"Continue where you stopped.\" into the agents that a limit stopped. Claude Code is left to continue on its own first. A terminal you typed in since the agent's last message gets nothing." }
+        QQC2.Label { objectName: "continueAfterLimitNote"; visible: continueAfterLimit.visible; textFormat: Text.PlainText; Layout.maximumWidth: workspaces.noteWidth; wrapMode: Text.Wrap; opacity: 0.8; text: "Types \"Continue where you stopped.\" into the agents that a limit stopped. Claude Code is left to continue on its own first. A terminal you typed in since the agent's last message gets nothing." }
         QQC2.CheckBox { id: suggestByLimits; objectName: "suggestByLimitsBox"; visible: app.limits.supported; text: "Suggest the tool with more left for new agents" }
         QQC2.TextField { id: scratch; objectName: "scratchFolders"; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }

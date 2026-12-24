@@ -45,7 +45,10 @@ Rectangle {
                 objectName: "collisionTell"
                 visible: box.card.action === "tell" && !box.writing && !box.card.quiet
                 text: "Tell the second one"
-                onClicked: box.telling = true
+                onClicked: {
+                    box.telling = true
+                    Qt.callLater(field.take)
+                }
             }
             QQC2.Button {
                 objectName: "collisionContinue"
@@ -76,6 +79,7 @@ Rectangle {
             }
         }
         TellField {
+            id: field
             visible: box.writing && box.card.action === "tell"
             Layout.fillWidth: true
             key: box.key

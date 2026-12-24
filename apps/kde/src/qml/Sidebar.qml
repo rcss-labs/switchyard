@@ -353,7 +353,7 @@ Rectangle {
                             visible: text !== ""
                             wrapMode: Text.Wrap
                             textFormat: Text.PlainText
-                            text: app.limits.revision >= 0 ? app.limits.stopLine(row.agentId) : ""
+                            text: app.limits.revision >= 0 ? app.limits.stopLine(row.agentId, app.limits.now) : ""
                             font: Kirigami.Theme.smallFont
                         }
                         ProgressBar {

@@ -46,6 +46,8 @@ public:
     void removed(const QString &id);
 
 signals:
+    /// A choice of the owner that Core could not keep.
+    void failed(const QString &message);
     void changed();
     void triesChanged();
     /// The sign of this agent is over.

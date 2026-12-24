@@ -102,7 +102,7 @@ bool TerminalHost::takeFiles(QObject *watched, QEvent *event)
 
 void TerminalHost::noteInput(QObject *watched, QEvent *event)
 {
-    bool sentTheLine = false;
+    bool isReturn = false, plain = false, backslash = false;
     switch (event->type()) {
     case QEvent::KeyPress:
     case QEvent::ShortcutOverride: {
@@ -110,12 +110,15 @@ void TerminalHost::noteInput(QObject *watched, QEvent *event)
         const int k = key->key();
         if (k == Qt::Key_Shift || k == Qt::Key_Control || k == Qt::Key_Alt || k == Qt::Key_AltGr || k == Qt::Key_Meta || k == Qt::Key_CapsLock) return;
         // With a modifier, Return is a new line in the prompt.
-        sentTheLine = (k == Qt::Key_Return || k == Qt::Key_Enter) && !(key->modifiers() & ~Qt::KeypadModifier);
+        isReturn = k == Qt::Key_Return || k == Qt::Key_Enter;
+        plain = !(key->modifiers() & ~Qt::KeypadModifier);
+        backslash = key->text() == QLatin1String("\\");
         break;
     }
     case QEvent::InputMethod: {
         const auto *input = static_cast<QInputMethodEvent *>(event);
         if (input->commitString().isEmpty() && input->preeditString().isEmpty()) return;
+        backslash = input->commitString().endsWith(QLatin1Char('\\'));
         break;
     }
     case QEvent::MouseButtonPress: {
@@ -138,7 +141,10 @@ void TerminalHost::noteInput(QObject *watched, QEvent *event)
         if (bar && bar->maximum() > 0) return;
         ++it->use.inputs;
         it->use.inputAt = QDateTime::currentDateTimeUtc();
-        it->use.lastWasReturn = sentTheLine;
+        it->use.lastWasReturn = isReturn && plain && !it->backslash && !(asks && asks(it.key()));
+        it->pasted = false;
+        // A Return leaves it: the same key arrives more than once, and after a new line nothing is certain.
+        if (!isReturn) it->backslash = backslash;
         return;
     }
 }
@@ -271,12 +277,17 @@ bool TerminalHost::sendInput(const QString &agentId, const QString &text)
     if (!terminal) return false;
     terminal->sendInput(text);
     // Text the app puts into the line stands there until a Return. Its other keys answer dialogs.
-    sy::TerminalUse &use = m_terminals[agentId].use;
-    if (text.startsWith(QLatin1String("\x1b[200~"))) {
-        use.inputAt = QDateTime::currentDateTimeUtc();
-        use.lastWasReturn = false;
-    } else if (text == QLatin1String("\r") && use.inputAt.isValid()) {
-        use.lastWasReturn = true;
+    Terminal &t = m_terminals[agentId];
+    const QLatin1String start("\x1b[200~"), end("\x1b[201~");
+    if (text.startsWith(start)) {
+        t.use.inputAt = QDateTime::currentDateTimeUtc();
+        t.use.lastWasReturn = false;
+        t.pasted = true;
+        t.backslash = (text.endsWith(end) ? text.chopped(end.size()) : text).endsWith(QLatin1Char('\\'));
+    } else {
+        // Only the Return after the app's own paste sends a line; without one it answers what is asked.
+        if (text == QLatin1String("\r") && t.pasted && !t.backslash && !(asks && asks(agentId))) t.use.lastWasReturn = true;
+        t.pasted = false;
     }
     return true;
 }

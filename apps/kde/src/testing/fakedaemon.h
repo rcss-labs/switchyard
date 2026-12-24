@@ -151,6 +151,7 @@ public:
     QJsonObject limits;               // limits.get
     QList<QJsonObject> typedAnswers;  // terminals.typed
     bool limitsDeferred = false;
+    bool quietFails = false; // sessions.circles_quiet, collisions.quiet
     QJsonArray collisions; // collisions.list
     bool collisionsDeferred = false;
     QMap<QString, QJsonObject> checks; // item id -> TicketCheck
