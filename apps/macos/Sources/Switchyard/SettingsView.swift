@@ -191,7 +191,7 @@ private struct SourcesPane: View {
             ConnectorCardSection(service: .github, draft: $draft) {}
             ConnectorCardSection(service: .slack, draft: $draft) {
                 TextField("Trigger emoji", text: $draft.slackTriggerEmoji, prompt: Text("robot_face"))
-                Text("React to a Slack message with this emoji and it appears in the Inbox, with a summary of the conversation that \(draft.defaultAgent.label) writes.")
+                Text("React to a Slack message with this emoji and it appears in the Inbox, with a summary of the conversation that \(draft.defaultAgent.label) writes. Messages you marked before Slack was connected, or before you changed the emoji, stay out.")
                     .font(.caption).foregroundStyle(Brand.quietInk)
             }
         }

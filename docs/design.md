@@ -241,7 +241,7 @@ Each step is optional, with defaults in settings:
 - The daemon polls each source on an interval (default 2 min **(call)**) into the **Inbox**. Nothing starts automatically; I pick what goes to an agent.
 - **Jira:** open issues assigned to me (JQL editable in settings, default `assignee = currentUser() AND statusCategory != Done`).
 - **GitHub:** PRs requesting my review; my PRs with failing checks or new review comments; issues assigned to me.
-- **Slack:** messages mentioning me; my saved items; any message I react to with a trigger emoji (default `:robot_face:`).
+- **Slack:** any message I react to with a trigger emoji (default `:robot_face:`) from the first poll on.
 - Intake uses direct APIs with my tokens (Jira API token, GitHub token, Slack user token) stored in Keychain / KWallet.
 - Agents use MCP servers (Atlassian, GitHub, Slack) for lookups while they work.
 - Inbox items show what changed since I last saw them and whether an agent is already working on them.
