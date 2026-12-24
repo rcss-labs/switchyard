@@ -76,7 +76,7 @@ private struct RunningLine: View {
     }
 
     private var facts: String {
-        var parts = [row.owner { id in store.session(id).map { store.title(for: $0) } }]
+        var parts = [row.owner({ id in store.session(id).map { store.title(for: $0) } }, ended: { store.lastActivity(of: $0) })]
         if let since = row.since { parts.append("since \(since.formatted(date: .abbreviated, time: .shortened))") }
         if let bytes = row.memoryBytes { parts.append(Figures.binary(Double(bytes))) }
         return parts.joined(separator: " · ")

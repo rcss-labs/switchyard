@@ -10,11 +10,14 @@ public struct RunningAddress: Equatable, Sendable {
 }
 
 extension RunningRow {
-    public func owner(_ name: (String) -> String?) -> String {
+    public func owner(_ name: (String) -> String?, ended: (String) -> Date? = { _ in nil }) -> String {
         guard let sessionId else { return "no agent is known" }
-        guard let known = name(sessionId) ?? sessionName else { return "an agent that was removed" }
+        guard let known = name(sessionId) ?? sessionName else {
+            return "an agent that was removed" + (endedAt.map { ", ended on \($0.formatted(.dateTime.day().month(.abbreviated)))" } ?? "")
+        }
         let who = CopyText.visible(known)
-        if let endedAt { return "\(who), ended on \(endedAt.formatted(.dateTime.day().month(.abbreviated)))" }
+        let over = sessionState == .done || sessionState == .failed
+        if let date = endedAt ?? (over ? ended(sessionId) : nil) { return "\(who), ended on \(date.formatted(.dateTime.day().month(.abbreviated)))" }
         if by == "folder" { return "stands in the folder of \(who)" }
         return sessionState.map { "\(who) · \($0 == .waitingOnMe ? "Waiting for you" : $0.title)" } ?? who
     }
@@ -74,6 +77,8 @@ extension RunningRow {
         ended.formIntersection(there)
         problems = problems.filter { there.contains($0.key) }
     }
+
+    func forgetProblems() { if !problems.isEmpty { problems = [:] }; error = nil }
 
     /// Ends that row and nothing else, at once.
     public func stop(_ row: RunningRow, force: Bool = false) async {

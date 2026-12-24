@@ -313,3 +313,18 @@ extension PageHeightTests {
         }
     }
 }
+
+extension PageHeightTests {
+    /// With the account lines the sheet for several tickets still fits.
+    @Test func startingSeveralTicketsFitsTheSmallestWindow() async throws {
+        try await withModel(prepare: { $0.enableInstruments(); $0.attachmentsEnabled = true }) { model in
+            let store = model.store
+            for _ in 0..<100 where store.inbox.isEmpty || !store.accounts.supported { try await Task.sleep(for: .milliseconds(50)) }
+            let plan = store.makeStartPlan(store.inbox.prefix(8).map(\.id))
+            for line in plan.lines { plan.setIncluded(true, for: line.id) }
+            for (n, line) in plan.lines.enumerated() { plan.setHost("box\(n % 4)", for: line.id) }
+            let view = NSHostingView(rootView: StartAgentsSheet(plan: plan).environment(store).environment(model))
+            #expect(view.fittingSize.height <= Self.smallest.height, "the sheet is \(view.fittingSize.height) high")
+        }
+    }
+}

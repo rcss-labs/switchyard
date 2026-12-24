@@ -38,7 +38,7 @@ struct EnvironmentTab: View {
             if let error = model.errors[id] { Text(verbatim: CopyText.visible(error)).font(.callout).foregroundStyle(ItemTone.bad.ink) }
             if box?.state == .notKnown { Text("Tools and versions are not known.").foregroundStyle(.secondary) }
             if let at = box?.readAt { Text("Asked \(at.formatted(date: .omitted, time: .shortened))").font(.caption).foregroundStyle(.secondary) }
-            ForEach(box?.tools ?? []) { ToolLine(row: $0) }
+            ForEach(box?.shownTools ?? []) { ToolLine(row: $0) }
         }
         if let box, !box.path.agent.isEmpty || !box.path.terminal.isEmpty { paths(box) }
         if let box, !box.variables.isEmpty { variables(box) }

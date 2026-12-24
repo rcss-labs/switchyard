@@ -57,11 +57,12 @@ extension Account {
     public private(set) var errors: [String: String] = [:]
     private var reading: Set<String> = []
     private var asking: Set<String> = []
-    /// What the new agent's sheet shows, and for which choice.
-    public private(set) var previewed: Account?
-    public private(set) var previewKey = ""
-    public private(set) var previewAsking = false
-    @ObservationIgnored private var previews = 0
+    /// What the sheets that start agents show, by repository and computer.
+    private var previews: [String: Account] = [:]
+    private var asksAws: Set<String> = []
+    @ObservationIgnored private var previewNumbers: [String: Int] = [:]
+
+    private static func previewKey(_ repo: String?, _ host: String?) -> String { "\(repo ?? "")\n\(host ?? "")" }
 
     /// The newer of what the session carries and what was read here.
     public func account(of session: Session) -> Account? {
@@ -87,16 +88,21 @@ extension Account {
         }
     }
 
+    public func previewed(repo: String?, host: String?) -> Account? { previews[Self.previewKey(repo, host)] }
+    public func isAskingPreview(repo: String?, host: String?) -> Bool { asksAws.contains(Self.previewKey(repo, host)) }
+
     public func preview(repo: String?, host: String?, askAws: Bool = false) async {
         guard supported, let store else { return }
-        let key = "\(repo ?? "")\n\(host ?? "")"
-        if key != previewKey { previewKey = key; previewed = nil }
-        previews += 1
-        let number = previews
-        previewAsking = askAws
+        let key = Self.previewKey(repo, host)
+        if askAws { guard asksAws.insert(key).inserted else { return } }
+        defer { if askAws { asksAws.remove(key) } }
+        previewNumbers[key, default: 0] += 1
+        let number = previewNumbers[key, default: 0]
         let new = try? await store.client.accountPreview(repo: repo, host: host, askAws: askAws)
-        guard number == previews else { return }
-        previewed = new
-        previewAsking = false
+        guard number == previewNumbers[key] else { return }
+        previews[key] = new
     }
+
+    /// The panel was closed or another one opened: what went wrong there is over.
+    func forgetProblems() { if !errors.isEmpty { errors = [:] } }
 }

@@ -66,6 +66,20 @@ enum InsightTour {
         store.route = .inbox
         store.inboxSelection = "i1"
         await shot("ticket-attachment")
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("switchyard-tour-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let logs = folder.appendingPathComponent("gateway logs.zip")
+        try? Data("invented".utf8).write(to: logs)
+        func several() -> StartPlan {
+            let plan = store.makeStartPlan(["i6", "i7", "i10"])
+            for line in plan.lines { plan.setRepo(store.repos.first?.path ?? "", for: line.id); plan.setIncluded(true, for: line.id) }
+            plan.setHost("buildbox", for: "i10")
+            plan.files.takesBundles = true
+            plan.files.add([logs.path])
+            return plan
+        }
+        await sheet("start-several", StartAgentsSheet(plan: several()))
         await sheet("new-agent", NewAgentSheet())
         UserDefaults.standard.set("Agents", forKey: "settings.pane")
         store.route = .settings
@@ -73,6 +87,7 @@ enum InsightTour {
         window.setContentSize(NSSize(width: 960, height: 600))
         store.route = .inbox
         await sheet("small-new-agent", NewAgentSheet())
+        await sheet("small-start-several", StartAgentsSheet(plan: several()))
         UserDefaults.standard.set("General", forKey: "settings.pane")
         await model.terminals.endAll()
         exit(0)

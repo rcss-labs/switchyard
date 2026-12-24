@@ -16,6 +16,7 @@ struct AccountChip: View {
 }
 
 struct AccountLine: View {
+    static let height: CGFloat = 20
     let parts: [AccountPart]
     var body: some View {
         HStack(spacing: 6) { ForEach(parts) { AccountChip(part: $0) } }
@@ -31,11 +32,12 @@ extension AppStore {
     }
 }
 
-/// In the new agent's sheet: the same line, before the agent is there. AWS is asked only on the click.
+/// In the sheets that start agents: the same line, before the agent is there. AWS is asked only on the click.
 struct AccountPreviewLine: View {
     @Environment(AppStore.self) private var store
     let repo: String?
     let host: String
+    var lead = "This agent will work as"
 
     private var there: String? { host == localHostName ? nil : host }
 
@@ -43,20 +45,21 @@ struct AccountPreviewLine: View {
         let model = store.accounts
         if model.supported {
             HStack(spacing: 8) {
-                if let account = model.previewed {
-                    Text("This agent will work as").font(.caption).foregroundStyle(.secondary).fixedSize()
+                if let account = model.previewed(repo: repo, host: there) {
+                    Text(verbatim: lead).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle).help(lead)
                     let parts = account.parts(store.settings.accountMarks ?? [])
                     if parts.isEmpty { Text("nothing it needs an account for").font(.caption).foregroundStyle(.secondary) }
                     else { AccountLine(parts: parts) }
                     if account.aws?.state == "not_asked" {
                         Button("Ask AWS") { Task { await model.preview(repo: repo, host: there, askAws: true) } }
-                            .controlSize(.small).disabled(model.previewAsking).fixedSize()
+                            .controlSize(.small).disabled(model.isAskingPreview(repo: repo, host: there)).fixedSize()
                     }
                 } else {
-                    Text("Which account this agent will work as is not known yet.").font(.caption).foregroundStyle(.secondary)
+                    Text("Which account this agent will work as is not known yet.").font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
+            .frame(height: AccountLine.height)
             .task(id: "\(repo ?? "")\n\(host)\n\(store.connection == .connected)") { await model.preview(repo: repo, host: there) }
         }
     }

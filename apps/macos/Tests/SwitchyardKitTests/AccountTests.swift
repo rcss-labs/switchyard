@@ -42,17 +42,34 @@ import FakeCoreKit
         #expect(server.calls("sessions.account").last == "sessions.account id=s1 refresh=true ask_aws=true")
     }
 
-    @Test func aPreviewForAnotherRepositoryIsNotShown() async throws {
-        let (server, store) = try await insightStore(); defer { server.stop(); store.stop() }
+    @Test func aPreviewIsKeptForItsOwnChoiceAndAnOlderAnswerDoesNotReplaceANewer() async throws {
+        let (server, store) = try await insightStore { $0.state.editInstruments { $0.preview = self.account(at: 1) } }
+        defer { server.stop(); store.stop() }
         server.lateDelays = ["accounts.preview": .milliseconds(300)]
         let slow = Task { await store.accounts.preview(repo: "/p/a", host: nil) }
         #expect(await waitUntil { server.calls("accounts.preview").count == 1 })
         server.lateDelays = [:]
-        await store.accounts.preview(repo: "/p/b", host: nil)
-        let second = store.accounts.previewed
+        await store.accounts.preview(repo: "/p/a", host: nil, askAws: true)
+        await store.accounts.preview(repo: "/p/b", host: "box")
         await slow.value
-        #expect(store.accounts.previewKey == "/p/b\n")
-        #expect(store.accounts.previewed == second)
-        #expect(!server.calls("accounts.preview").contains { $0.contains("ask_aws=true") })
+        #expect(store.accounts.previewed(repo: "/p/a", host: nil)?.aws?.state == "known")
+        #expect(store.accounts.previewed(repo: "/p/b", host: "box")?.aws?.state == "not_asked")
+        #expect(store.accounts.previewed(repo: "/p/b", host: nil) == nil)
+        #expect(server.calls("accounts.preview").filter { $0.contains("ask_aws=true") }.count == 1)
+    }
+
+    @Test func severalTicketsAreSaidOnceForEveryChoiceOfRepositoryAndComputer() async throws {
+        let (server, store) = try await insightStore(); defer { server.stop(); store.stop() }
+        #expect(await waitUntil { !store.repos.isEmpty && !store.inbox.isEmpty })
+        let plan = store.makeStartPlan(["i1", "i2"])
+        plan.setIncluded(true, for: "i1")
+        plan.setIncluded(true, for: "i2")
+        #expect(plan.accountChoices.map(\.lines) == [["i1", "i2"]])
+        #expect(plan.accountChoices.first?.repo == store.repos.first?.path)
+        #expect(plan.accountChoices.first?.host == nil)
+        plan.setHost("box", for: "i2")
+        #expect(plan.accountChoices.map(\.host) == [nil, "box"])
+        plan.setIncluded(false, for: "i1")
+        #expect(plan.accountChoices.map(\.lines) == [["i2"]])
     }
 }

@@ -78,6 +78,8 @@ extension RepoBranches {
     @ObservationIgnored private var taken = 0
 
     public func watch(_ on: Bool) { watching = on }
+    func forgetProblems() { if !problems.isEmpty { problems = [:] }; error = nil }
+
     public func isFetching(_ repo: RepoBranches) -> Bool { repo.fetching || fetchingNow.contains(repo.id) }
 
     func changed() { if watching { Task { await load() } } }

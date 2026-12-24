@@ -74,6 +74,8 @@ public final class FakeCoreState: @unchecked Sendable {
     public var attachmentsEnabled = false
     /// The files of every `sessions.create`.
     public private(set) var createdAttachments: [[String]] = []
+    /// The bundles of every `sessions.create`.
+    public private(set) var createdBundles: [[String]] = []
     /// Circles and `sessions.tell`, offered when set.
     public var circlesEnabled = false {
         didSet { if circlesEnabled { settings.noticeCircles = true } }
@@ -446,7 +448,9 @@ public final class FakeCoreState: @unchecked Sendable {
         case "sessions.create":
             var files: [String] = []
             if case .array(let list)? = params["attachments"] { files = list.compactMap(\.stringValue) }
-            lock.withLock { createdAttachments.append(files) }
+            var bundles: [String] = []
+            if case .array(let list)? = params["bundles"] { bundles = list.compactMap(\.stringValue) }
+            lock.withLock { createdAttachments.append(files); createdBundles.append(bundles) }
             return try create(try dec("workspace", WorkspaceRequest.self), params: params)
         case let m where Self.instrumentMethods.contains(m):
             return try handleInstrument(method: method, params: params)

@@ -50,6 +50,48 @@ import FakeCoreKit
         #expect(before.chips.first?.problem == "Larger than 25 MB.")
     }
 
+    @Test func anArchiveDroppedBeforeCoreSaidWhatItCanStillGoesAsABundle() async throws {
+        let archive = try file("logs.zip", bytes: AttachedFiles.maxFileBytes + 1)
+        let (server, store) = try await insightStore { $0.state.attachmentsEnabled = true }
+        defer { server.stop(); store.stop() }
+        #expect(await waitUntil { store.attachmentsSupported })
+        let files = AttachedFiles()
+        files.add([archive])
+        #expect(await store.startAgent(CreateSession(workspace: .scratch), with: files))
+        #expect(server.state.createdBundles == [[archive]])
+        #expect(server.state.createdAttachments == [[]])
+    }
+
+    @Test func anEventThatIsQuickerThanTheAnswerIsStillToldOnce() async throws {
+        let (server, store) = try await insightStore(); defer { server.stop(); store.stop() }
+        let terminal = RecordingTerminal()
+        store.questions.terminal = { _ in terminal }
+        server.lateDelays = ["bundles.add": .milliseconds(300)]
+        let adding = Task { await store.bundles.add([try file("logs.zip")], to: "s1") }
+        #expect(await waitUntil { server.calls("bundles.add").count == 1 })
+        server.state.setBundle("s1", ready())
+        store.bundles.take("s1", try CoreJSON.decoder.decode(LogBundle.self, from: CoreJSON.encoder.encode(ready())))
+        _ = await adding.result
+        #expect(await waitUntil { !terminal.typed.isEmpty })
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(server.calls("bundles.told").count == 1)
+        #expect(store.bundles.list("s1").map(\.state) == [.ready])
+    }
+
+    @Test func ticketsStartedTogetherEachGetTheBundle() async throws {
+        let archive = try file("logs.zip")
+        let (server, store) = try await insightStore { $0.state.attachmentsEnabled = true }
+        defer { server.stop(); store.stop() }
+        #expect(await waitUntil { store.attachmentsSupported && !store.repos.isEmpty && !store.inbox.isEmpty })
+        let plan = store.makeStartPlan(["i1", "i2"])
+        plan.setIncluded(true, for: "i1")
+        plan.setIncluded(true, for: "i2")
+        plan.files.add([archive])
+        #expect(plan.files.bundlePaths == [archive])
+        await plan.start()
+        #expect(server.state.createdBundles == [[archive], [archive]])
+    }
+
     @Test func aDropOnARunningAgentIsUnpackedAndToldOnce() async throws {
         let archive = try file("logs.zip")
         let (server, store) = try await insightStore { $0.state.attachmentsEnabled = true }

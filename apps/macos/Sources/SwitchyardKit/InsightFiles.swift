@@ -51,6 +51,12 @@ extension SeenFiles {
         Task { await load(id) }
     }
 
+    /// The panel was left: no list stays filtered by words that are not on screen.
+    func leave() {
+        for (id, choice) in choices where !choice.query.isEmpty { choices[id]?.query = ""; lists[id] = nil }
+        if !errors.isEmpty { errors = [:] }
+    }
+
     /// One read at a time for an agent; what was asked for meanwhile is one more read after it.
     public func load(_ id: String) async {
         guard supported, let store else { return }

@@ -39,6 +39,22 @@ import FakeCoreKit
         #expect(server.calls("sessions.files").last == "sessions.files id=s1 against=all query=retry")
     }
 
+    @Test func closingThePanelOrGoingElsewhereClearsTheSearch() async throws {
+        let (server, store) = try await insightStore { $0.state.editInstruments { $0.files["s1"] = self.files(#"{"path":"a.rs","times":1}"#) } }
+        defer { server.stop(); store.stop() }
+        store.open(agent: "s1", panel: .files)
+        store.seen.setQuery("retry", for: "s1")
+        #expect(await waitUntil { store.seen.shown("s1") != nil })
+        store.closePanel()
+        #expect(store.seen.query("s1") == "")
+        // What was filtered is not shown as the whole list.
+        #expect(store.seen.shown("s1") == nil)
+        store.open(agent: "s1", panel: .files)
+        store.seen.setQuery("again", for: "s1")
+        store.open(agent: "s2", panel: .files)
+        #expect(store.seen.query("s1") == "")
+    }
+
     @Test func manyChangesOfTheAgentMakeOneMoreReadNotFifty() async throws {
         let (server, store) = try await insightStore { $0.state.editInstruments { $0.files["s1"] = self.files("") } }
         defer { server.stop(); store.stop() }

@@ -16,7 +16,6 @@ import FakeCoreKit
         #expect(mine.owner { _ in nil } == "Checkout timeout · Running")
         #expect(mine.belowWords == "2 processes below it will go on")
         #expect(mine.portWords == ["127.0.0.1:5173"])
-        #expect(left.owner { _ in nil } == "an agent that was removed")
         #expect(left.portWords == ["all addresses, port 8000: reachable from the network"])
         #expect(left.address?.copy == "build-box:8000")
         #expect(left.address?.open == nil)
@@ -26,6 +25,10 @@ import FakeCoreKit
         #expect(folder.owner { _ in nil } == "stands in the folder of Checkout timeout")
         var ended = left; ended.sessionName = "Search"
         #expect(ended.owner { _ in nil }.hasPrefix("Search, ended on "))
+        #expect(left.owner { _ in nil }.hasPrefix("an agent that was removed, ended on "))
+        // Core did not say when: the app knows it from the agent.
+        var over = mine; over.sessionState = .done
+        #expect(over.owner({ _ in "Checkout" }, ended: { _ in Date() }).hasPrefix("Checkout, ended on "))
     }
 
     @Test func stopActsAtOnceOnThatRowOnlyAndOnce() async throws {

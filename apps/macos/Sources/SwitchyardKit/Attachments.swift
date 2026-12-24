@@ -75,7 +75,15 @@ public final class AttachedFiles {
 
     public private(set) var chips: [Chip] = []
     /// Core can unpack log bundles: archives and logs go that way.
-    public var takesBundles = false
+    public var takesBundles = false {
+        didSet {
+            guard takesBundles != oldValue else { return }
+            // What was added before Core said so is looked at again: an archive is not a file that is copied.
+            let paths = chips.map(\.path)
+            chips = []
+            add(paths)
+        }
+    }
     /// Core asks: this computer's Core cannot take files. The words to show with "Start without the files".
     public var askWithoutFiles: String?
 
@@ -191,6 +199,8 @@ extension AppStore {
     /// "Start agent" with files. True when the agent was made.
     public func startAgent(_ request: CreateSession, with files: AttachedFiles, withoutThem: Bool = false) async -> Bool {
         var request = request
+        // The form may have been made before Core said what it can.
+        if instrumentsKnown { files.takesBundles = bundles.supported }
         request.attachments = withoutThem || !attachmentsSupported || files.paths.isEmpty ? nil : files.paths
         request.bundles = withoutThem || !bundles.supported || files.bundlePaths.isEmpty ? nil : files.bundlePaths
         files.askWithoutFiles = nil

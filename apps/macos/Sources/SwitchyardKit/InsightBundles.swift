@@ -60,6 +60,8 @@ extension LeftOut {
     @ObservationIgnored private var stamps: [String: Int] = [:]
     @ObservationIgnored private var adding: Set<String> = []
 
+    func forgetProblems() { if !problems.isEmpty { problems = [:] } }
+
     private static func key(_ id: String, _ bundle: String) -> String { "\(id)\n\(bundle)" }
 
     public func list(_ id: String) -> [LogBundle] { lists[id] ?? [] }

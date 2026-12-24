@@ -203,7 +203,7 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() } }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() } }; if case .agent(let id) = route { used(id) }; leftInstruments(); branches.forgetProblems(); running.forgetProblems(); persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
@@ -213,6 +213,7 @@ public final class AppStore {
             questions.closedByItself = nil
             panelFilled = false
             if oldValue == .workers { workers.select(nil) }
+            leftInstruments()
         }
     }
     /// The open panel fills the terminal area.
@@ -392,6 +393,13 @@ public final class AppStore {
                 self.pumpTerminalStarts()
             }
         }
+    }
+
+    private func leftInstruments() {
+        seen.leave()
+        toolbox.forgetProblems()
+        accounts.forgetProblems()
+        bundles.forgetProblems()
     }
 
     private func takeInstruments(_ caps: some Collection<String>) {

@@ -18,9 +18,11 @@ struct AgentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
                     .accessibilityLabel(line)
             }
-            let parts = store.accountParts(of: session)
-            if !parts.isEmpty {
-                AccountLine(parts: parts).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
+            // Its height is kept from the start: what arrives later never changes the size of the terminal.
+            if store.accounts.supported {
+                AccountLine(parts: store.accountParts(of: session))
+                    .frame(maxWidth: .infinity, alignment: .leading).frame(height: AccountLine.height).clipped()
+                    .padding(.horizontal, 12).padding(.bottom, 4)
             }
             if let stop = session.limitStop {
                 TimelineView(.everyMinute) { time in

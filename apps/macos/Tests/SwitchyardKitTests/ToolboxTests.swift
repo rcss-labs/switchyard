@@ -19,6 +19,24 @@ import FakeCoreKit
         #expect(box.variables.map(\.words) == ["from your shell · differs from your terminal", "credential github · only the agent has it", ""])
     }
 
+    @Test func theToolsThatDifferComeFirst() throws {
+        let box: Toolbox = try contract("toolbox")
+        #expect(box.shownTools.map(\.name) == ["node", "terraform", "helm", "git"])
+    }
+
+    @Test func aProblemLineGoesOnASwitch() async throws {
+        let (server, store) = try await insightStore { $0.state.editInstruments { $0.toolbox["s1"] = self.box("ready") } }
+        defer { server.stop(); store.stop() }
+        store.open(agent: "s1", panel: .environment)
+        server.override = { method, _ in ["sessions.toolbox", "sessions.account", "sessions.files", "branches.fetch"].contains(method) ? .failure(RPCFailure(-32005, "no")) : nil }
+        await store.toolbox.load("s1")
+        await store.accounts.read("s1")
+        await store.seen.load("s1")
+        #expect(store.toolbox.errors["s1"] != nil && store.accounts.errors["s1"] != nil && store.seen.errors["s1"] != nil)
+        store.closePanel()
+        #expect(store.toolbox.errors.isEmpty && store.accounts.errors.isEmpty && store.seen.errors.isEmpty)
+    }
+
     @Test func noValueOfAVariableIsKept() throws {
         let read = try CoreJSON.decoder.decode(Toolbox.self, from: CoreJSON.encoder.encode(box("ready")))
         #expect(!String(describing: read).contains("secret-value"))

@@ -26,6 +26,7 @@ extension ToolboxPath {
 }
 
 extension Toolbox {
+    public var shownTools: [ToolRow] { tools.filter(\.differs) + tools.filter { !$0.differs } }
     public var pathDiffers: Bool { !agent.isEmpty && !path.terminal.isEmpty && path.agent != path.terminal }
     private var agent: [String] { path.agent }
 }
@@ -69,6 +70,8 @@ extension VariableRow {
             next = again.removeValue(forKey: id)
         }
     }
+
+    func forgetProblems() { if !errors.isEmpty { errors = [:] }; if !notes.isEmpty { notes = [:] } }
 
     public func useTerminalPath(_ id: String, host: String?) async {
         guard supported, let store, refreshingPath.insert(id).inserted else { return }
