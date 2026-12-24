@@ -108,6 +108,8 @@ struct Inner {
     /// The plan screen is on show.
     plan_shown: std::sync::atomic::AtomicBool,
     /// Numbers the questions for the plan, and the newest answered one.
+    /// A `plan.seen` that did not reach Core.
+    seen_owed: std::sync::atomic::AtomicBool,
     plan_asked: AtomicU64,
     plan_taken: AtomicU64,
     /// The `terminal_type` requests that were taken up; a repeated one is ignored.
@@ -171,6 +173,7 @@ impl Controller {
                 lists_asked: AtomicU64::new(0),
                 collisions_asked: AtomicU64::new(0),
                 plan_shown: Default::default(),
+                seen_owed: Default::default(),
                 plan_asked: AtomicU64::new(0),
                 plan_taken: AtomicU64::new(0),
                 typed_ids: Mutex::default(),

@@ -91,6 +91,9 @@ fn every_state_is_said_in_words() {
     );
     assert_eq!(line("tag", SessionState::Running), "to come");
     assert_eq!(line("docs", SessionState::Running), "skipped");
+    // The word of the source says it: not twice.
+    let written = &p.groups[0].goals[1].steps[0];
+    assert_eq!(plan::step_detail(written, None, now()), "done 06:00");
 
     let certs = &p.groups[1].goals[1].steps[0];
     let stale = |agent| plan::step_detail(certs, Some(("Certs", agent)), now());
@@ -130,27 +133,108 @@ fn what_changed_since_the_look_is_counted() {
 #[test]
 fn a_step_opens_what_it_stands_for() {
     let p = data().plan.unwrap();
-    let step = |g: usize, goal: usize, id: &str| {
+    let step = |g: usize, goal: usize, id: &str, held: Option<&str>| {
         plan::opens(
             p.groups[g].goals[goal]
                 .steps
                 .iter()
                 .find(|s| s.id == id)
                 .unwrap(),
+            held,
         )
     };
     let release = "s-release".to_string();
     assert_eq!(
-        step(0, 0, "tests"),
+        step(0, 0, "tests", None),
         Opens::Worker(release.clone(), "a-12".into())
     );
-    assert_eq!(step(0, 0, "checks"), Opens::Pull(release.clone()));
-    assert_eq!(step(0, 0, "design"), Opens::Agent(release));
+    // The panel opens only when it holds that same pull request.
+    let held = Some("https://github.com/acme/shop-api/pull/415");
+    assert_eq!(step(0, 0, "checks", held), Opens::Pull(release.clone()));
+    assert_eq!(step(0, 0, "pr", held), Opens::Pull(release.clone()));
+    let later = Some("https://github.com/acme/shop-api/pull/41");
     assert_eq!(
-        step(1, 1, "rel"),
+        step(0, 0, "checks", later),
+        Opens::Url("https://github.com/acme/shop-api/pull/415/checks".into())
+    );
+    assert_eq!(
+        step(0, 0, "pr", None),
+        Opens::Url("https://github.com/acme/shop-api/pull/415".into())
+    );
+    assert_eq!(step(0, 0, "design", None), Opens::Agent(release));
+    assert_eq!(
+        step(1, 1, "rel", None),
         Opens::Url("https://github.com/acme/shop-api/releases/tag/v4.13.0".into())
     );
-    assert_eq!(step(0, 1, "write"), Opens::Nothing);
+    assert_eq!(step(0, 1, "write", None), Opens::Nothing);
+}
+
+#[test]
+fn counts_of_a_later_core_and_a_missing_one() {
+    let plan = plan::read(serde_json::json!({
+        "groups": [], "changes": [], "waits": [],
+        "counts": {"done": 2, "stale": 1}
+    }))
+    .unwrap();
+    let c = plan.counts;
+    assert_eq!((c.done, c.running, c.stale), (2, 0, 1));
+    let none = plan::read(serde_json::json!({
+        "groups": [], "changes": [], "waits": [], "counts": {}
+    }))
+    .unwrap();
+    assert_eq!(none.counts.stale, 0);
+    assert_eq!(plan::stale_words(0), None);
+    assert_eq!(
+        plan::stale_words(1).unwrap(),
+        "1 said running, its agent stopped"
+    );
+    assert_eq!(
+        plan::stale_words(3).unwrap(),
+        "3 said running, their agents stopped"
+    );
+}
+
+#[test]
+fn a_stale_wait_keeps_what_it_waits_for_and_a_moment_is_just_now() {
+    let mut p = data().plan.unwrap();
+    let mut step = p.groups[0].goals[0].steps[3].clone();
+    step.stale = true;
+    step.waiting_for = Some("review".into());
+    assert_eq!(
+        plan::step_detail(&step, Some(("x", SessionState::Review)), now()),
+        "said waiting for review at 09:30; the agent ended"
+    );
+    let mut running = p.groups[0].goals[0].steps[1].clone();
+    running.since = Some(now().to_utc());
+    assert_eq!(
+        plan::step_detail(&running, None, now()),
+        "running \u{b7} test writer \u{b7} just now"
+    );
+    p.seen_at = Some(now().to_utc());
+    p.changes.clear();
+    assert_eq!(
+        plan::since_line(&p, now()).unwrap(),
+        "Nothing changed since you looked just now."
+    );
+}
+
+#[test]
+fn a_count_leads_through_its_steps_and_a_closed_goal_says_what_is_wrong() {
+    let p = data().plan.unwrap();
+    let next = |state, after: Option<&(String, String)>| plan::next_step(&p, state, after);
+    let first = next(PlanState::Running, None).unwrap();
+    assert_eq!(first, ("s:s-release:upload".into(), "tests".into()));
+    let second = next(PlanState::Running, Some(&first)).unwrap();
+    assert_eq!(second, ("a:s-upload".into(), "work".into()));
+    // Round again after the last, and a stale step is not running.
+    let third = next(PlanState::Running, Some(&second)).unwrap();
+    assert_eq!(third.1, "w:a-3");
+    assert_eq!(next(PlanState::Running, Some(&third)).unwrap(), first);
+    assert_eq!(
+        plan::closed_words(&p.groups[0].goals[0]),
+        "1 failed \u{b7} 1 waits for you"
+    );
+    assert_eq!(plan::closed_words(&p.groups[0].goals[1]), "");
 }
 
 #[test]
@@ -192,7 +276,7 @@ fn the_tiles_are_counts_of_steps_and_a_goal_says_how_many_are_done() {
         tiles,
         [
             ("done", 8),
-            ("running", 4),
+            ("running", 3),
             ("waiting", 1),
             ("failed", 1),
             ("to come", 1)
@@ -219,4 +303,34 @@ fn the_mark_counts_open_questions_and_the_other_waits() {
     wait_for_state(&r.controller, "plan", |s| s.plan.is_some());
     // The fixture has a step and a pull request that wait, besides a question.
     assert_eq!(plan::waits_mark(&r.controller.snapshot()), questions + 2);
+}
+
+#[test]
+fn a_look_that_could_not_be_told_is_told_again_but_not_while_looking() {
+    let mut data = data();
+    data.failing_methods.push("plan.seen".into());
+    let r = rig(data);
+    start_and_load(&r);
+    r.controller.plan_show();
+    wait_for_state(&r.controller, "plan", |s| s.plan.is_some());
+    r.controller.plan_hide();
+    wait_until("the first try", || gets(&r, "plan.seen") == 1);
+    std::thread::sleep(Duration::from_millis(100));
+    r.core.data().failing_methods.clear();
+    r.controller.resend_seen();
+    wait_until("the second try", || gets(&r, "plan.seen") == 2);
+    std::thread::sleep(Duration::from_millis(100));
+    r.controller.resend_seen();
+    assert_eq!(gets(&r, "plan.seen"), 2, "told once");
+}
+
+#[test]
+fn leaving_without_having_looked_tells_nothing() {
+    let r = rig(data());
+    start_and_load(&r);
+    r.controller.plan_show();
+    wait_for_state(&r.controller, "plan", |s| s.plan.is_some());
+    r.controller.plan_close();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(gets(&r, "plan.seen"), 0);
 }

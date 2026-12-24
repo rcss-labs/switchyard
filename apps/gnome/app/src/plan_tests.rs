@@ -193,7 +193,12 @@ fn what_is_unchanged_stays_where_it_is() {
 }
 
 fn a_click_leads_to_what_it_stands_for() {
-    let s = screen(1100, |_| {});
+    let s = screen(1100, |data| {
+        data.pulls = Some(app_core::testing::FakePulls::default());
+        for session in &mut data.sessions {
+            session.pr_url = Some("https://github.com/acme/shop-api/pull/415".into());
+        }
+    });
     let click = |goal: &str, step: &str| {
         named(&s.step(goal, step), "sy-plan-open")
             .downcast::<gtk::Button>()
@@ -288,6 +293,128 @@ fn the_owners_word_about_a_step_is_set_from_its_menu() {
     assert_eq!(s.edited()["goal"], UPLOAD);
     assert_eq!(s.edited()["step"], "design");
     assert_eq!(s.edited()["state"], "failed");
+    s.close();
+}
+
+fn a_count_leads_to_its_steps() {
+    let s = screen(1100, |_| {});
+    assert!(s.says("1 said running, its agent stopped"));
+    s.click(&format!("sy-plan-toggle:{UPLOAD}"));
+    assert!(s.says("1 failed \u{b7} 1 waits for you"));
+    s.window.present();
+    s.click("sy-plan-count:failed");
+    let row = s.step(UPLOAD, "checks");
+    assert!(row.is_mapped(), "its goal is opened");
+    assert!(row.has_css_class("sy-plan-marked"));
+    let focus = gtk::prelude::GtkWindowExt::focus(&s.window).expect("the keyboard");
+    assert!(focus.is_ancestor(&row));
+    pump_until("the mark to go", || !row.has_css_class("sy-plan-marked"));
+    // Again and again goes on to the next.
+    s.click("sy-plan-count:running");
+    assert!(s.step(UPLOAD, "tests").has_css_class("sy-plan-marked"));
+    s.click("sy-plan-count:running");
+    assert!(s.step("a:s-upload", "work").has_css_class("sy-plan-marked"));
+    s.click("sy-plan-stale");
+    assert!(s
+        .step("a:s-certs", "list-1")
+        .has_css_class("sy-plan-marked"));
+    for name in ["sy-plan-count:failed", "sy-plan-stale"] {
+        assert!(named_for_readers(&named(&s.root(), name)), "{name}");
+    }
+    assert!(named_for_readers(&named(
+        &s.step(UPLOAD, "checks"),
+        "sy-plan-action"
+    )));
+    assert!(named_for_readers(&named(
+        &s.root(),
+        "sy-plan-wait:question:s-upload"
+    )));
+    s.close();
+}
+
+fn named_for_readers(widget: &gtk::Widget) -> bool {
+    gtk::test_accessible_has_property(widget, gtk::AccessibleProperty::Label)
+}
+
+fn long_names_never_push_out_who_since_when_and_why() {
+    for width in [1100, 360] {
+        let s = screen(width, |data| {
+            let steps = &mut data.plan.as_mut().unwrap().groups[0].goals[0].steps;
+            steps[1].title = "w".repeat(200);
+            steps[1].by = Some("n".repeat(200));
+            steps[5].title = "t ".repeat(100);
+        });
+        pump_until_idle();
+        for (step, words) in [
+            ("tests", " \u{b7} "),
+            ("checks", "unit tests (linux) failed"),
+        ] {
+            let row = s.step(UPLOAD, step);
+            let detail = all(&row, &|w| {
+                w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text().contains(words))
+            })
+            .remove(0)
+            .downcast::<gtk::Label>()
+            .unwrap();
+            assert!(detail.is_mapped(), "{width}: {step}");
+            assert_eq!(detail.ellipsize(), gtk::pango::EllipsizeMode::None);
+            let at = detail.compute_bounds(&s.plan.root).unwrap();
+            assert!(at.width() >= 80.0, "{width}: {step} is {} wide", at.width());
+            assert!(at.x() + at.width() <= width as f32, "{width}: {step}");
+        }
+        s.close();
+    }
+}
+
+fn what_leads_nowhere_has_no_button_and_a_hidden_goal_is_shown() {
+    let s = screen(1100, |data| {
+        let plan = data.plan.as_mut().unwrap();
+        plan.groups[0].goals[0].hidden = true;
+        let mut gone = plan.waits[1].clone();
+        gone.step = Some("gone".into());
+        gone.session_id = "nobody".into();
+        plan.waits.push(gone);
+        plan.changes[0].step = "gone".into();
+    });
+    assert!(s.all("sy-plan-wait:step:nobody").is_empty());
+    s.click("sy-plan-since");
+    assert_eq!(s.all("sy-plan-change").len(), 1);
+    s.click("sy-plan-wait:step:s-release");
+    let row = s.step(UPLOAD, "review");
+    assert!(row.is_mapped() && row.has_css_class("sy-plan-marked"));
+    s.close();
+}
+
+fn another_pull_request_opens_in_the_browser() {
+    let s = screen(1100, |data| {
+        data.pulls = Some(app_core::testing::FakePulls::default());
+        for session in &mut data.sessions {
+            session.pr_url = Some("https://github.com/acme/shop-api/pull/500".into());
+        }
+    });
+    named(&s.step(UPLOAD, "checks"), "sy-plan-open")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    s.click("sy-plan-wait:pull:s-release");
+    assert!(s.commanded("url https://github.com/acme/shop-api/pull/415/checks"));
+    assert!(s.commanded("url https://github.com/acme/shop-api/pull/415"));
+    s.close();
+}
+
+fn a_notice_clicked_elsewhere_does_not_mark_it_seen() {
+    let s = screen(1100, |_| {});
+    s.plan.leaving_by_notice(false);
+    s.plan.set_shown(false);
+    pump_until_idle();
+    pump_until_idle();
+    assert!(!s
+        .page
+        ._core
+        .methods_called()
+        .iter()
+        .any(|m| m == method::PLAN_SEEN));
     s.close();
 }
 
@@ -393,6 +520,11 @@ pub(crate) fn the_plan_screen() {
     the_owner_adds_a_goal_gives_it_an_agent_and_undoes_both();
     the_owners_word_about_a_step_is_set_from_its_menu();
     asking_for_a_plan_types_the_text();
+    a_count_leads_to_its_steps();
+    long_names_never_push_out_who_since_when_and_why();
+    what_leads_nowhere_has_no_button_and_a_hidden_goal_is_shown();
+    another_pull_request_opens_in_the_browser();
+    a_notice_clicked_elsewhere_does_not_mark_it_seen();
     leaving_the_screen_marks_it_seen();
     the_screen_fits_a_narrow_window_and_shows_what_waits_first();
     a_long_plan_is_drawn_once_and_then_only_what_changes();

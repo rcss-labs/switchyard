@@ -422,6 +422,11 @@ impl MainWindow {
         win
     }
 
+    /// Before what a clicked notification opens.
+    pub fn notice_clicked(&self) {
+        self.plan.leaving_by_notice(self.window.is_active());
+    }
+
     pub fn present(&self) {
         self.window.present();
     }

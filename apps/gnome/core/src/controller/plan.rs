@@ -6,11 +6,13 @@ use crate::error::{RpcError, RpcResult};
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use switchyard_proto::{method, Plan, PlanEdit};
+use switchyard_proto::{method, PlanEdit};
 
 impl Controller {
     pub fn plan_show(&self) {
         self.inner.plan_shown.store(true, Ordering::SeqCst);
+        // The owner is looking again: the next leave tells of it.
+        self.inner.seen_owed.store(false, Ordering::SeqCst);
         self.load_plan();
     }
 
@@ -20,6 +22,11 @@ impl Controller {
         if was && self.snapshot().plan.is_some() {
             self.mark_plan_seen();
         }
+    }
+
+    /// Off the screen without the owner having left it: "seen" stays where it was.
+    pub fn plan_close(&self) {
+        self.inner.plan_shown.store(false, Ordering::SeqCst);
     }
 
     pub(super) fn plan_changed(&self) {
@@ -32,6 +39,7 @@ impl Controller {
     pub(super) fn plan_after_connect(&self) {
         if crate::plan::supported(&self.snapshot().capabilities) {
             self.plan_changed();
+            self.resend_seen();
         } else {
             self.update(|s| s.plan = None);
         }
@@ -42,7 +50,22 @@ impl Controller {
     }
 
     pub fn mark_plan_seen(&self) {
-        self.take_plan(method::PLAN_SEEN, json!({}), |_| {});
+        let supported = crate::plan::supported(&self.snapshot().capabilities);
+        self.inner.seen_owed.store(!supported, Ordering::SeqCst);
+        let this = self.clone();
+        self.take_plan(method::PLAN_SEEN, json!({}), move |answer| {
+            if answer.is_err() {
+                this.inner.seen_owed.store(true, Ordering::SeqCst);
+            }
+        });
+    }
+
+    /// Tells Core of a look that it could not be told of, unless the owner is looking again.
+    pub fn resend_seen(&self) {
+        let shown = self.inner.plan_shown.load(Ordering::SeqCst);
+        if !shown && self.inner.seen_owed.swap(false, Ordering::SeqCst) {
+            self.mark_plan_seen();
+        }
     }
 
     pub fn edit_plan(&self, edit: PlanEdit, done: impl FnOnce(RpcResult<()>) + Send + 'static) {
@@ -64,7 +87,8 @@ impl Controller {
         }
         let asked = self.inner.plan_asked.fetch_add(1, Ordering::SeqCst) + 1;
         let this = self.clone();
-        self.request::<Plan>(method, params, move |answer| {
+        self.request::<Value>(method, params, move |answer| {
+            let answer = answer.and_then(|v| crate::plan::read(v).map_err(RpcError::Local));
             done(answer.map(|plan| {
                 if this.inner.plan_taken.fetch_max(asked, Ordering::SeqCst) < asked {
                     this.update(|s| s.plan = Some(Arc::new(plan)));

@@ -190,6 +190,7 @@ fn stylesheet(dark: bool) -> String {
 .sy-plan-dot.state-skipped {{ border-color: alpha(currentColor, 0.2); }}
 button.sy-plan-step {{ font-weight: normal; padding: 3px 8px; }}
 .sy-plan-source {{ font-style: italic; }}
+.sy-plan-marked {{ background: alpha({SIGNAL_ORANGE}, 0.18); border-radius: 8px; }}
 .sy-plan-count-done {{ color: @success_color; }}
 .sy-plan-count-running, .sy-plan-yours {{ color: {accent_text}; }}
 .sy-plan-count-failed {{ color: @error_color; }}

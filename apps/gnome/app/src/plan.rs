@@ -152,6 +152,8 @@ struct GoalRow {
     toggle: gtk::Button,
     title: gtk::Label,
     badge: gtk::Label,
+    wrong: gtk::Label,
+    menu: gtk::MenuButton,
     stated: gtk::Label,
     ask: gtk::Button,
     ask_whom: Rc<RefCell<String>>,
@@ -199,7 +201,14 @@ pub struct PlanView {
     waiting: gtk::Label,
     body: gtk::Box,
     totals: gtk::Label,
-    tiles: [(gtk::Box, gtk::Label); 5],
+    tiles: [(gtk::Button, gtk::Label); 5],
+    stale: gtk::Button,
+    /// Where a count led last, by its word.
+    led: RefCell<HashMap<&'static str, (String, String)>>,
+    /// The screen is left by a notification while the window was behind: not the owner's look.
+    keep_unseen: Cell<bool>,
+    marks: Cell<u64>,
+    marked: RefCell<HashMap<String, u64>>,
     since: gtk::Box,
     since_words: gtk::Label,
     since_button: gtk::Button,
@@ -239,6 +248,20 @@ fn column(spacing: i32) -> gtk::Box {
 
 fn line(spacing: i32) -> gtk::Box {
     gtk::Box::new(gtk::Orientation::Horizontal, spacing)
+}
+
+fn name_for_readers(widget: &impl IsA<gtk::Accessible>, name: &str) {
+    widget.update_property(&[gtk::accessible::Property::Label(name)]);
+}
+
+/// The pull request that the panel of this agent holds.
+fn held_pull(state: &AppState, id: &str) -> Option<String> {
+    if !state.has(switchyard_proto::CAPABILITY_PULLS) {
+        return None;
+    }
+    let read = state.pulls.get(id).and_then(|view| view.pull.as_ref());
+    read.map(|pull| pull.url.clone())
+        .or_else(|| state.agents.get(id)?.pr_url.clone())
 }
 
 /// A button beside text, in a box of its own: GTK adds the baselines of neighbours to a height
@@ -343,7 +366,11 @@ impl PlanView {
 
         let tile_row = wrap_box(8, 8);
         let tiles = ["done", "running", "waiting", "failed", "to come"].map(|word| {
-            let tile = column(0);
+            let inside = column(0);
+            let tile = gtk::Button::new();
+            tile.set_widget_name(&format!("sy-plan-count:{word}"));
+            tile.set_child(Some(&inside));
+            tile.add_css_class("flat");
             tile.add_css_class("card");
             tile.add_css_class("sy-plan-tile");
             tile.set_size_request(100, -1);
@@ -353,11 +380,11 @@ impl PlanView {
             number.add_css_class("numeric");
             number.set_margin_start(10);
             number.set_margin_top(6);
-            tile.append(&number);
+            inside.append(&number);
             let name = dim_label(word);
             name.set_margin_start(10);
             name.set_margin_bottom(6);
-            tile.append(&name);
+            inside.append(&name);
             if word != "to come" {
                 number.add_css_class(&format!("sy-plan-count-{word}"));
             }
@@ -365,6 +392,9 @@ impl PlanView {
             (tile, number)
         });
         body.append(&tile_row);
+        let stale = flat("", "sy-plan-stale");
+        stale.set_halign(gtk::Align::Start);
+        body.append(&stale);
 
         let since = column(4);
         since.add_css_class("card");
@@ -437,6 +467,11 @@ impl PlanView {
             body,
             totals,
             tiles,
+            stale,
+            led: RefCell::default(),
+            keep_unseen: Cell::new(false),
+            marks: Cell::new(0),
+            marked: RefCell::default(),
             since,
             since_words,
             since_button,
@@ -499,6 +534,23 @@ impl PlanView {
                 view.redraw();
             }
         });
+        let states = [
+            ("done", Some(PlanState::Done)),
+            ("running", Some(PlanState::Running)),
+            ("waiting", Some(PlanState::Waiting)),
+            ("failed", Some(PlanState::Failed)),
+            ("to come", Some(PlanState::Todo)),
+            ("stale", None),
+        ];
+        let buttons = view.tiles.iter().map(|t| &t.0).chain([&view.stale]);
+        for (button, (word, state)) in buttons.zip(states) {
+            let weak = view.me.clone();
+            button.connect_clicked(move |_| {
+                if let Some(view) = weak.upgrade() {
+                    view.lead(word, state);
+                }
+            });
+        }
         let ctx = view.ctx.clone();
         seen.connect_clicked(move |_| ctx.controller.mark_plan_seen());
         let weak = view.me.clone();
@@ -527,6 +579,8 @@ impl PlanView {
             Some(view) => {
                 if view.shown.get() {
                     view.ctx.controller.load_plan();
+                } else {
+                    view.ctx.controller.resend_seen();
                 }
                 glib::ControlFlow::Continue
             }
@@ -541,10 +595,46 @@ impl PlanView {
             return;
         }
         if shown {
+            self.keep_unseen.set(false);
             self.ctx.controller.plan_show();
+        } else if self.keep_unseen.replace(false) {
+            self.ctx.controller.plan_close();
         } else {
             self.ctx.controller.plan_hide();
         }
+    }
+
+    /// A notification was clicked. When the window was not in front, the owner did not leave the
+    /// plan: what changed there meanwhile is not seen.
+    pub fn leaving_by_notice(&self, in_front: bool) {
+        if self.shown.get() && !in_front {
+            self.keep_unseen.set(true);
+        }
+    }
+
+    /// The next step of a count: its goal opened, scrolled there and marked.
+    fn lead(&self, word: &'static str, state: Option<PlanState>) {
+        let Some(plan) = self.ctx.controller.snapshot().plan else {
+            return;
+        };
+        let after = self.led.borrow().get(word).cloned();
+        let next = match state {
+            Some(state) => plan::next_step(&plan, state, after.as_ref()),
+            None => plan::next_stale(&plan, after.as_ref()),
+        };
+        if let Some((goal, step)) = next {
+            self.led
+                .borrow_mut()
+                .insert(word, (goal.clone(), step.clone()));
+            self.reveal(&goal, &step);
+        }
+    }
+
+    fn open_url(&self, url: &str) {
+        #[cfg(test)]
+        self.ctx.commanded.borrow_mut().push(format!("url {url}"));
+        #[cfg(not(test))]
+        open_uri(url);
     }
 
     #[cfg(test)]
@@ -625,9 +715,16 @@ impl PlanView {
         self.waiting.set_visible(false);
         self.body.set_visible(true);
         self.totals.set_text(&plan::totals(plan));
-        for ((tile, number), (_, n)) in self.tiles.iter().zip(plan::tiles(plan)) {
+        for ((tile, number), (word, n)) in self.tiles.iter().zip(plan::tiles(plan)) {
             number.set_text(&n.to_string());
-            tile.set_opacity(if n == 0 { 0.6 } else { 1.0 });
+            tile.set_sensitive(n > 0);
+            name_for_readers(tile, &format!("{n} {word}. Go to the next one"));
+        }
+        let stale = plan::stale_words(plan.counts.stale);
+        self.stale.set_visible(stale.is_some());
+        if let Some(words) = stale {
+            self.stale.set_label(&words);
+            name_for_readers(&self.stale, &format!("{words}. Go to the next one"));
         }
         self.draw_changes(&draw);
         self.notes.set_visible(!plan.notes.is_empty());
@@ -668,7 +765,11 @@ impl PlanView {
                 row
             },
             |row, change| {
-                row.of.title.set_text(&plan::plain(&change.title, 120));
+                let title = plan::plain(&change.title, 120);
+                let there = plan::has_step(draw.plan, &change.goal, &change.step);
+                row.of.button.set_visible(there);
+                name_for_readers(&row.of.button, &format!("Show: {title}"));
+                row.of.title.set_text(&title);
                 row.of
                     .detail
                     .set_text(&plan::change_detail(draw.plan, change, draw.now));
@@ -684,8 +785,8 @@ impl PlanView {
             .iter()
             .map(|w| {
                 let id = format!(
-                    "{:?}\u{1}{}\u{1}{:?}\u{1}{:?}\u{1}{:?}",
-                    w.kind, w.session_id, w.goal, w.step, w.question_id
+                    "{:?}\u{1}{}\u{1}{:?}\u{1}{:?}\u{1}{:?}\u{1}{:?}",
+                    w.kind, w.session_id, w.goal, w.step, w.question_id, w.url
                 );
                 (id, w)
             })
@@ -695,7 +796,19 @@ impl PlanView {
             wanted,
             |wait| self.wait_row(wait),
             |row, wait| {
-                row.of.title.set_text(&plan::plain(&wait.title, 120));
+                let title = plan::plain(&wait.title, 120);
+                let agent = draw.state.agents.contains_key(&wait.session_id);
+                let leads = match (wait.kind, &wait.goal, &wait.step) {
+                    (PlanWaitKind::Step, Some(goal), Some(step)) => {
+                        plan::has_step(draw.plan, goal, step)
+                    }
+                    (PlanWaitKind::Pull, ..) => agent || wait.url.is_some(),
+                    _ => agent,
+                };
+                row.of.button.set_visible(leads);
+                let what = row.of.button.label().unwrap_or_default();
+                name_for_readers(&row.of.button, &format!("{what}: {title}"));
+                row.of.title.set_text(&title);
                 let whom = wait
                     .text
                     .clone()
@@ -729,9 +842,20 @@ impl PlanView {
                 (PlanWaitKind::Question, ..) => view.ctx.command(UiCommand::AskAgent(session)),
                 (PlanWaitKind::Step, Some(goal), Some(step)) => view.reveal(goal, step),
                 (PlanWaitKind::Step, ..) => view.ctx.command(UiCommand::OpenAgent(session, None)),
-                (PlanWaitKind::Pull, ..) => view
-                    .ctx
-                    .command(UiCommand::OpenAgent(session, Some(Panel::PullRequest))),
+                (PlanWaitKind::Pull, ..) => {
+                    let held = held_pull(&view.ctx.controller.snapshot(), &session);
+                    let same = match (&wait.url, &held) {
+                        (Some(url), Some(held)) => plan::same_pull(url, held),
+                        (None, held) => held.is_some(),
+                        _ => false,
+                    };
+                    match &wait.url {
+                        Some(url) if !same => view.open_url(url),
+                        _ => view
+                            .ctx
+                            .command(UiCommand::OpenAgent(session, Some(Panel::PullRequest))),
+                    }
+                }
             }
         });
         row
@@ -780,9 +904,10 @@ impl PlanView {
             "Show hidden"
         });
         // A group whose goals are all finished comes after those with work.
-        let mut groups: Vec<&PlanGroup> = draw.plan.groups.iter().collect();
-        groups.sort_by_key(|g| !g.goals.is_empty() && g.goals.iter().all(|g| g.folded));
-        let wanted = groups.into_iter().map(|g| (g.id.clone(), g)).collect();
+        let wanted = plan::ordered_groups(draw.plan)
+            .into_iter()
+            .map(|g| (g.id.clone(), g))
+            .collect();
         self.groups.sync(
             &self.groups_box,
             wanted,
@@ -827,14 +952,11 @@ impl PlanView {
         of.title.set_text(&plan::plain(&group.title, 120));
         of.badge.set_text(&plan::group_badge(group));
         let show_hidden = self.show_hidden.get();
-        let mut goals: Vec<&PlanGoal> = group
-            .goals
-            .iter()
+        let wanted = plan::ordered_goals(group)
+            .into_iter()
             .filter(|g| show_hidden || !g.hidden)
+            .map(|g| (g.id.clone(), g))
             .collect();
-        // The present work before what is finished.
-        goals.sort_by_key(|g| g.folded);
-        let wanted = goals.into_iter().map(|g| (g.id.clone(), g)).collect();
         of.goals.sync(
             &of.goals_box,
             wanted,
@@ -854,7 +976,12 @@ impl PlanView {
         let inside = line(8);
         let title = words(&["heading"]);
         title.set_hexpand(true);
-        inside.append(&title);
+        let texts = column(2);
+        texts.set_hexpand(true);
+        texts.append(&title);
+        let wrong = words(&["caption", "sy-plan-yours"]);
+        texts.append(&wrong);
+        inside.append(&texts);
         let badge = chip("", "dim-label");
         badge.set_valign(gtk::Align::Center);
         inside.append(&badge);
@@ -911,6 +1038,8 @@ impl PlanView {
                 toggle,
                 title,
                 badge,
+                wrong,
+                menu,
                 stated,
                 ask,
                 ask_whom,
@@ -962,6 +1091,9 @@ impl PlanView {
         *of.id.borrow_mut() = goal.id.clone();
         of.title.set_text(&plan::plain(&goal.title, 200));
         of.badge.set_text(&plan::goal_badge(goal));
+        let title = plan::plain(&goal.title, 120);
+        name_for_readers(&of.menu, &format!("Menu of {title}"));
+        name_for_readers(&of.ask, &format!("Ask for its plan: {title}"));
         row.root.set_opacity(if goal.hidden { 0.6 } else { 1.0 });
         let agents: Vec<(&String, String)> = goal
             .session_ids
@@ -985,6 +1117,9 @@ impl PlanView {
             under.set_visible(of.stated.is_visible() || of.ask.is_visible());
         }
         let open = self.goal_open(goal);
+        let wrong = plan::closed_words(goal);
+        of.wrong.set_visible(!open && !wrong.is_empty());
+        of.wrong.set_text(&wrong);
         of.toggle.set_tooltip_text(Some(if open {
             "Fold this goal"
         } else {
@@ -1176,6 +1311,13 @@ impl PlanView {
         } else {
             gtk::Orientation::Horizontal
         });
+        // The dot stands beside the title, also when the facts are below it.
+        of.dot.set_valign(if narrow {
+            gtk::Align::Start
+        } else {
+            gtk::Align::Center
+        });
+        of.dot.set_margin_top(if narrow { 5 } else { 0 });
         let title = plan::plain(&step.title, 200);
         if step.state == PlanState::Skipped {
             let strike = pango::AttrList::new();
@@ -1223,6 +1365,9 @@ impl PlanView {
             ))]);
         of.action.set_visible(action.is_some());
         of.action.set_label(action.unwrap_or_default());
+        if let Some(action) = action {
+            name_for_readers(&of.action, &format!("{action}: {title}"));
+        }
         if action == Some("Answer") {
             of.action.add_css_class("suggested-action");
         } else {
@@ -1231,20 +1376,28 @@ impl PlanView {
     }
 
     fn open_step(&self, step: &PlanStep) {
-        match plan::opens(step) {
+        let state = self.ctx.controller.snapshot();
+        let held = step
+            .session_id
+            .as_deref()
+            .and_then(|id| held_pull(&state, id));
+        match plan::opens(step, held.as_deref()) {
             Opens::Nothing => {}
             Opens::Agent(id) => self.ctx.command(UiCommand::OpenAgent(id, None)),
             Opens::Worker(id, worker) => self.ctx.command(UiCommand::OpenWorker(id, worker)),
             Opens::Pull(id) => self
                 .ctx
                 .command(UiCommand::OpenAgent(id, Some(Panel::PullRequest))),
-            Opens::Url(url) => open_uri(&url),
+            Opens::Url(url) => self.open_url(&url),
         }
     }
 
     /// Shows the step: its goal open, and the keyboard on it, which scrolls there.
     fn reveal(&self, goal: &str, step: &str) {
         self.opened.borrow_mut().insert(goal.to_string(), true);
+        if self.state_goal(goal).is_some_and(|g| g.hidden) {
+            self.show_hidden.set(true);
+        }
         self.redraw();
         let found = self
             .groups
@@ -1254,6 +1407,22 @@ impl PlanView {
             .find_map(|g| g.of.goals.get(goal));
         let row = found.and_then(|goal| goal.of.steps.get(step));
         if let Some(row) = row {
+            let marked = row.0.root.clone();
+            marked.add_css_class("sy-plan-marked");
+            // Only the newest mark of a row ends it.
+            let mark = self.marks.get() + 1;
+            self.marks.set(mark);
+            self.marked
+                .borrow_mut()
+                .insert(marked.widget_name().into(), mark);
+            let view = self.me.clone();
+            glib::timeout_add_local_once(std::time::Duration::from_millis(1800), move || {
+                let Some(view) = view.upgrade() else { return };
+                let name = marked.widget_name().to_string();
+                if view.marked.borrow().get(&name) == Some(&mark) {
+                    marked.remove_css_class("sy-plan-marked");
+                }
+            });
             // Once the row has its place.
             let open = row.of.open.clone();
             open.grab_focus();

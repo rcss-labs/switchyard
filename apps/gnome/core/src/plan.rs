@@ -5,6 +5,7 @@
 use crate::questions::screen::open_questions;
 use crate::state::AppState;
 use chrono::{DateTime, Duration, FixedOffset, Utc};
+use serde_json::json;
 use switchyard_proto::{
     Plan, PlanChange, PlanEdit, PlanGoal, PlanGroup, PlanLinkKind, PlanSource, PlanState, PlanStep,
     PlanWaitKind, SessionState, StepSource, CAPABILITY_PLAN,
@@ -65,9 +66,12 @@ pub fn when(at: DateTime<Utc>, now: Now) -> String {
     }
 }
 
-/// How long since then: "12 min", "3 h", "2 days".
+/// How long since then: "just now", "12 min", "3 h", "2 days".
 pub fn ago(at: DateTime<Utc>, now: Now) -> String {
     let passed = now.with_timezone(&Utc) - at;
+    if passed.num_minutes() < 1 {
+        return "just now".into();
+    }
     match (
         passed.num_minutes().max(0),
         passed.num_hours(),
@@ -117,7 +121,10 @@ pub fn step_detail(step: &PlanStep, agent: Option<(&str, SessionState)>, now: No
     let mut note = step.note.as_deref();
     if step.stale {
         // Nothing is assumed about a step whose agent no longer works on it.
-        let said = state_word(step.state);
+        let mut said = state_word(step.state).to_string();
+        if let (PlanState::Waiting, Some(what)) = (step.state, step.waiting_for.as_deref()) {
+            said = format!("{said} for {}", plain(what, 80));
+        }
         let but = match agent.map(|a| a.1) {
             Some(SessionState::WaitingOnMe) => "the agent waits for you",
             Some(SessionState::Review | SessionState::Done) => "the agent ended",
@@ -162,7 +169,8 @@ pub fn step_detail(step: &PlanStep, agent: Option<(&str, SessionState)>, now: No
             }),
         }
     }
-    if let Some(note) = note {
+    // The word of the step's source says that already.
+    if let Some(note) = note.filter(|note| *note != source_word(step.source)) {
         parts.push(plain(note, 120));
     }
     if let Some(said) = &step.said {
@@ -189,11 +197,13 @@ fn counted(n: usize, one: &str) -> String {
 
 pub fn totals(plan: &Plan) -> String {
     let goals: Vec<&PlanGoal> = plan.groups.iter().flat_map(|g| &g.goals).collect();
+    // The steps of a hidden goal are not counted, as in the counts of Core.
+    let steps = goals.iter().filter(|g| !g.hidden).map(|g| g.steps.len());
     format!(
         "{} \u{b7} {} \u{b7} {}",
         counted(plan.groups.len(), "group"),
         counted(goals.len(), "goal"),
-        counted(goals.iter().map(|g| g.steps.len()).sum(), "step"),
+        counted(steps.sum(), "step"),
     )
 }
 
@@ -246,9 +256,12 @@ fn for_you(plan: &Plan, change: &PlanChange) -> bool {
 
 /// The one line under the counts. Nothing before the owner has looked once.
 pub fn since_line(plan: &Plan, now: Now) -> Option<String> {
-    let looked = ago(plan.seen_at?, now);
+    let looked = match ago(plan.seen_at?, now) {
+        moment if moment == "just now" => moment,
+        passed => format!("{passed} ago"),
+    };
     if plan.changes.is_empty() {
-        return Some(format!("Nothing changed since you looked {looked} ago."));
+        return Some(format!("Nothing changed since you looked {looked}."));
     }
     let count = |to: PlanState, yours: Option<bool>| {
         plan.changes
@@ -298,7 +311,7 @@ pub fn since_line(plan: &Plan, now: Now) -> Option<String> {
         ""
     };
     Some(format!(
-        "Since you looked {looked} ago: {}.{more}",
+        "Since you looked {looked}: {}.{more}",
         parts.join(", ")
     ))
 }
@@ -322,18 +335,24 @@ pub fn change_detail(plan: &Plan, change: &PlanChange, now: Now) -> String {
     parts.join(" \u{b7} ")
 }
 
-pub fn opens(step: &PlanStep) -> Opens {
+/// `held`: the pull request that the panel of the step's agent holds.
+pub fn opens(step: &PlanStep, held: Option<&str>) -> Opens {
     let agent = step.session_id.clone();
     if let (Some(agent), Some(worker)) = (&agent, &step.worker) {
         return Opens::Worker(agent.clone(), worker.clone());
     }
     if let Some(link) = &step.link {
         let url = link.url.clone().filter(|u| u.starts_with("https://"));
-        match (link.kind, &agent, url) {
-            (PlanLinkKind::Pull | PlanLinkKind::Check, Some(agent), _) => {
-                return Opens::Pull(agent.clone())
-            }
-            (_, _, Some(url)) => return Opens::Url(url),
+        let pull = matches!(link.kind, PlanLinkKind::Pull | PlanLinkKind::Check);
+        // One agent has several pull requests over time: the panel shows only one.
+        let in_panel = pull
+            && match (&url, held) {
+                (Some(url), Some(held)) => same_pull(url, held),
+                _ => false,
+            };
+        match (&agent, url) {
+            (Some(agent), _) if in_panel => return Opens::Pull(agent.clone()),
+            (_, Some(url)) => return Opens::Url(url),
             _ => {}
         }
     }
@@ -417,4 +436,110 @@ pub fn waits_mark(state: &AppState) -> usize {
         waits.filter(|w| w.kind != PlanWaitKind::Question).count()
     });
     open_questions(state).len() + others
+}
+
+/// The answer of `plan.*`. A count that is not there is 0.
+pub fn read(mut value: serde_json::Value) -> Result<Plan, String> {
+    if let Some(plan) = value.as_object_mut() {
+        let counts = plan.entry("counts").or_insert_with(|| json!({}));
+        if let Some(counts) = counts.as_object_mut() {
+            for key in ["done", "running", "waiting", "failed", "todo", "skipped"] {
+                counts.entry(key).or_insert(json!(0));
+            }
+        }
+    }
+    serde_json::from_value(value).map_err(|e| format!("The plan could not be read: {e}"))
+}
+
+/// What the counts leave out: said to run or wait, by an agent that does not work.
+pub fn stale_words(stale: u32) -> Option<String> {
+    match stale {
+        0 => None,
+        1 => Some("1 said running, its agent stopped".into()),
+        n => Some(format!("{n} said running, their agents stopped")),
+    }
+}
+
+/// The groups as the screen lists them: those that are all finished come last.
+pub fn ordered_groups(plan: &Plan) -> Vec<&PlanGroup> {
+    let mut groups: Vec<&PlanGroup> = plan.groups.iter().collect();
+    groups.sort_by_key(|g| !g.goals.is_empty() && g.goals.iter().all(|g| g.folded));
+    groups
+}
+
+/// The goals of a group as the screen lists them: the present work before what is finished.
+pub fn ordered_goals(group: &PlanGroup) -> Vec<&PlanGoal> {
+    let mut goals: Vec<&PlanGoal> = group.goals.iter().collect();
+    goals.sort_by_key(|g| g.folded);
+    goals
+}
+
+/// The step a count leads to: the first of that state after `after`, round again at the end.
+/// What a stale step said does not count.
+pub fn next_step(
+    plan: &Plan,
+    state: PlanState,
+    after: Option<&(String, String)>,
+) -> Option<(String, String)> {
+    next_where(plan, |step| step.state == state && !step.stale, after)
+}
+
+/// The same for the steps whose agent stopped.
+pub fn next_stale(plan: &Plan, after: Option<&(String, String)>) -> Option<(String, String)> {
+    next_where(plan, |step| step.stale, after)
+}
+
+/// Hidden goals count only when there is no other.
+fn next_where(
+    plan: &Plan,
+    is: impl Fn(&PlanStep) -> bool,
+    after: Option<&(String, String)>,
+) -> Option<(String, String)> {
+    let steps = |hidden: bool| -> Vec<(&PlanGoal, &PlanStep)> {
+        ordered_groups(plan)
+            .into_iter()
+            .flat_map(ordered_goals)
+            .filter(|g| hidden || !g.hidden)
+            .flat_map(|g| g.steps.iter().map(move |s| (g, s)))
+            .collect()
+    };
+    let mut all = steps(false);
+    if !all.iter().any(|(_, s)| is(s)) {
+        all = steps(true);
+    }
+    let start = after
+        .and_then(|(goal, step)| all.iter().position(|(g, s)| g.id == *goal && s.id == *step))
+        .map_or(0, |at| at + 1);
+    let mut round = all.iter().cycle().skip(start).take(all.len());
+    let found = round.find(|(_, s)| is(s));
+    found.map(|(g, s)| (g.id.clone(), s.id.clone()))
+}
+
+pub fn has_step(plan: &Plan, goal_id: &str, step: &str) -> bool {
+    goal(plan, goal_id).is_some_and(|(_, g)| g.steps.iter().any(|s| s.id == step))
+}
+
+/// What a closed goal says beside "1 of 3".
+pub fn closed_words(goal: &PlanGoal) -> String {
+    let count = |wanted: fn(&PlanStep) -> bool| goal.steps.iter().filter(|s| wanted(s)).count();
+    let failed = count(|s| s.state == PlanState::Failed);
+    let yours = count(|s| {
+        s.state == PlanState::Waiting && !s.stale && s.waiting_for.as_deref() == Some("you")
+    });
+    let mut parts = vec![];
+    if failed > 0 {
+        parts.push(format!("{failed} failed"));
+    }
+    if yours > 0 {
+        let wait = if yours == 1 { "waits" } else { "wait" };
+        parts.push(format!("{yours} {wait} for you"));
+    }
+    parts.join(" \u{b7} ")
+}
+
+/// Whether `url` is of the pull request at `held`, or of a page of it.
+pub fn same_pull(url: &str, held: &str) -> bool {
+    let held = held.trim_end_matches('/');
+    url.strip_prefix(held)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/') || rest.starts_with('#'))
 }
