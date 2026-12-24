@@ -4,6 +4,7 @@
 use crate::error::IntakeError;
 use async_trait::async_trait;
 use std::fmt;
+use std::io::Write;
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -131,6 +132,38 @@ pub(crate) fn percent_encode(text: &str) -> String {
 #[async_trait]
 pub trait HttpClient: Send + Sync {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError>;
+
+    /// Like `send`, but the body of a success goes to `to`, at most `max` bytes, and is not in
+    /// the answer.
+    async fn download(
+        &self,
+        request: HttpRequest,
+        to: &mut (dyn Write + Send),
+        max: u64,
+    ) -> Result<HttpResponse, IntakeError> {
+        let mut response = self.send(request).await?;
+        if (200..300).contains(&response.status) {
+            take(to, &response.body, &mut 0, max)?;
+            response.body.clear();
+        }
+        Ok(response)
+    }
+}
+
+/// Writes a part of a download, unless it would be more than `max` bytes in all.
+fn take(
+    to: &mut (dyn Write + Send),
+    part: &[u8],
+    written: &mut u64,
+    max: u64,
+) -> Result<(), IntakeError> {
+    *written += part.len() as u64;
+    if *written > max {
+        return Err(IntakeError::Declined(
+            "the file is larger than Switchyard takes".into(),
+        ));
+    }
+    Ok(to.write_all(part)?)
 }
 
 /// Production client on reqwest with rustls.
@@ -170,9 +203,8 @@ fn same_origin() -> reqwest::redirect::Policy {
     })
 }
 
-#[async_trait]
-impl HttpClient for ReqwestClient {
-    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
+impl ReqwestClient {
+    fn builder(&self, request: HttpRequest) -> reqwest::RequestBuilder {
         let mut builder = match request.method {
             Method::Get => self.inner.get(&request.url),
             Method::Post => self.inner.post(&request.url),
@@ -185,7 +217,42 @@ impl HttpClient for ReqwestClient {
         if let Some(body) = request.body {
             builder = builder.body(body);
         }
-        if request.keep_tail.is_some() {
+        builder
+    }
+}
+
+#[async_trait]
+impl HttpClient for ReqwestClient {
+    async fn download(
+        &self,
+        request: HttpRequest,
+        to: &mut (dyn Write + Send),
+        max: u64,
+    ) -> Result<HttpResponse, IntakeError> {
+        let failed = |e: reqwest::Error| IntakeError::Transport(e.without_url().to_string());
+        // An archive takes longer than any answer.
+        let builder = self.builder(request).timeout(Duration::from_secs(3600));
+        let mut response = builder.send().await.map_err(failed)?;
+        let mut answer = HttpResponse {
+            status: response.status().as_u16(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        if !response.status().is_success() {
+            answer.body = read_body(response, Some(64 * 1024)).await?;
+            return Ok(answer);
+        }
+        let mut written = 0;
+        while let Some(chunk) = response.chunk().await.map_err(failed)? {
+            take(to, &chunk, &mut written, max)?;
+        }
+        Ok(answer)
+    }
+
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
+        let keep_tail = request.keep_tail;
+        let mut builder = self.builder(request);
+        if keep_tail.is_some() {
             // A log of hundreds of megabytes takes longer than any other answer.
             builder = builder.timeout(Duration::from_secs(600));
         }
@@ -199,7 +266,7 @@ impl HttpClient for ReqwestClient {
             .iter()
             .filter_map(|(n, v)| Some((n.to_string(), v.to_str().ok()?.to_string())))
             .collect();
-        let body = read_body(response, request.keep_tail).await?;
+        let body = read_body(response, keep_tail).await?;
         Ok(HttpResponse {
             status,
             headers,
@@ -416,6 +483,49 @@ impl HttpClient for FakeHttp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A server on this computer that answers one request with `body`, in two chunks.
+    fn serve(status: &'static str, body: &'static str) -> String {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut client, _) = listener.accept().unwrap();
+            let _ = client.read(&mut [0; 4096]);
+            let (a, b) = body.split_at(body.len() / 2);
+            let _ = write!(
+                client,
+                "HTTP/1.1 {status}\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n\
+                 {:x}\r\n{a}\r\n{:x}\r\n{b}\r\n0\r\n\r\n",
+                a.len(),
+                b.len()
+            );
+        });
+        url
+    }
+
+    #[tokio::test]
+    async fn a_download_is_written_as_it_arrives_and_stops_at_its_limit() {
+        let client = ReqwestClient::new().unwrap();
+        let get = |url: String| HttpRequest::get(url);
+        let mut file = Vec::new();
+        let answer = client
+            .download(get(serve("200 OK", "0123456789")), &mut file, 10)
+            .await
+            .unwrap();
+        assert_eq!((answer.status, answer.body.len()), (200, 0));
+        assert_eq!(file, b"0123456789");
+        let mut file = Vec::new();
+        let url = serve("200 OK", "0123456789");
+        assert!(client.download(get(url), &mut file, 7).await.is_err());
+        assert!(file.len() <= 7);
+        // What a refusal says is in the answer, not in the file.
+        let mut file = Vec::new();
+        let url = serve("404 Not Found", "no such file");
+        let answer = client.download(get(url), &mut file, 100).await.unwrap();
+        assert_eq!((answer.status, file.len()), (404, 0));
+        assert_eq!(answer.body, b"no such file");
+    }
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
 
