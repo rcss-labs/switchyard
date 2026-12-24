@@ -206,3 +206,12 @@ fn what_began_before_the_span_and_what_ended_before_it() {
     assert_eq!(spans(lane), [(at(8, 0), at(9, 0), Running)]);
     assert!(!lane.changed);
 }
+
+#[test]
+fn a_removed_agent_ends_at_the_time_of_the_removal() {
+    let store = Store::open_in_memory().unwrap();
+    record(&store, "a", Running, at(8, 0));
+    store.delete_session_at("a", at(9, 0)).unwrap();
+    let recorded = store.timeline(at(0, 0), at(12, 0), at(12, 0)).unwrap();
+    assert_eq!(lane(&recorded, "a").worked_seconds, 3600);
+}

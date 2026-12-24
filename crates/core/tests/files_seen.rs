@@ -300,3 +300,41 @@ async fn a_broken_kept_list_is_said_once() {
     let second = files(&mut rig, &id, json!({})).await;
     assert_eq!(second["notes"], Value::Null, "{second}");
 }
+
+/// The paths that are in `files.json` now.
+fn kept(rig: &Rig, id: &str) -> Vec<String> {
+    let file = rig
+        .cfg
+        .data_dir
+        .join("sessions")
+        .join(id)
+        .join("files.json");
+    let text = std::fs::read_to_string(file).unwrap_or_default();
+    let record: Value = serde_json::from_str(&text).unwrap_or_default();
+    record["read"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| f["path"].as_str().map(str::to_string))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_last_hook_is_written_without_a_later_one() {
+    let mut rig = rig().await;
+    let (id, folder) = agent(&mut rig, "claude").await;
+    read(&mut rig, &id, &folder.join("readme.md")).await;
+    read(&mut rig, &id, &folder.join("src/pay.rs")).await;
+    tokio::time::sleep(std::time::Duration::from_millis(2600)).await;
+    assert_eq!(kept(&rig, &id), ["readme.md", "src/pay.rs"]);
+}
+
+#[tokio::test]
+async fn what_was_read_is_written_when_core_stops() {
+    let mut rig = rig().await;
+    let (id, folder) = agent(&mut rig, "claude").await;
+    read(&mut rig, &id, &folder.join("readme.md")).await;
+    read(&mut rig, &id, &folder.join("src/pay.rs")).await;
+    rig.stop_core().await;
+    assert_eq!(kept(&rig, &id), ["readme.md", "src/pay.rs"]);
+}

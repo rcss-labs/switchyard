@@ -79,7 +79,7 @@ impl Engine {
         {
             let _guard = self.session_lock.lock().unwrap();
             self.store
-                .delete_session(id)
+                .delete_session_at(id, self.now())
                 .map_err(|e| format!("it could not be removed: {e}"))?;
         }
         // The usage history keeps what it needs: the store's delete_session sees to that.
@@ -102,7 +102,7 @@ impl Engine {
             let id = session.id.clone();
             {
                 let _guard = self.session_lock.lock().unwrap();
-                if self.store.delete_session(&id).is_err() {
+                if self.store.delete_session_at(&id, self.now()).is_err() {
                     continue;
                 }
             }

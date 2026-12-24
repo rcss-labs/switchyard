@@ -213,7 +213,10 @@ impl TimelineLog {
                     };
                     let ((was, old), (is, new)) = (parts(&before), parts(&which));
                     let another = !old.is_empty() && !new.is_empty() && old != new
-                        || was != is && [&was, &is].iter().any(|w| *w == "interrupted");
+                        || was != is && [&was, &is].iter().any(|w| *w == "interrupted")
+                        // A question in place of one only the terminal showed: from now it
+                        // has a reason and words of its own.
+                        || was == "terminal" && is == "question";
                     if another {
                         self.write(line(&before, true, None));
                         self.write(line(&which, false, text));
