@@ -395,6 +395,9 @@ pub enum Op {
     LogOpen {
         id: String,
         path: String,
+        /// The generation it begins with; 0 is 1.
+        #[serde(default)]
+        generation: u64,
     },
     LogStatus {
         id: String,

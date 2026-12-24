@@ -3,6 +3,7 @@
     "id": "l1",
     "path": "/var/log/app/api.log",
     "host": "build-box",
+    "generation": 1,
     "bytes": 9400000000,
     "read_bytes": 3100000000,
     "state": "reading",
@@ -15,6 +16,7 @@
   {
     "id": "l2",
     "path": "/Users/dev/.switchyard/attachments/events.jsonl",
+    "generation": 3,
     "bytes": 48211,
     "read_bytes": 48211,
     "state": "ready",

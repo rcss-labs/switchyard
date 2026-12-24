@@ -73,6 +73,8 @@ pub enum Refusal {
     Missing(String),
     /// The file or the request cannot be taken.
     Refused(String),
+    /// The line numbers belong to a generation of the file that is over.
+    Replaced,
 }
 
 fn refused(why: impl Into<String>) -> Refusal {
@@ -96,6 +98,9 @@ pub struct Selection {
     pub from_line: Option<u64>,
     pub to_line: Option<u64>,
     pub filter_id: Option<String>,
+    /// The generation the numbers belong to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<u64>,
 }
 
 /// Where the next part of a selection begins.
@@ -781,7 +786,7 @@ impl View {
         }
     }
 
-    fn answer(&self) -> LogFilter {
+    fn answer(&self, generation: u64) -> LogFilter {
         let tail = self.tail.map_or((0, 0), |t| (1, t.1));
         let found = self.found + tail.0;
         let mut histogram = self.histogram.clone();
@@ -791,6 +796,7 @@ impl View {
         let buckets = histogram.buckets().0;
         LogFilter {
             filter_id: self.id.clone(),
+            generation,
             state: match (self.done, found > MATCHES) {
                 (false, _) => LogFilterState::Searching,
                 (true, true) => LogFilterState::TooMany,
@@ -864,6 +870,33 @@ impl Query {
     }
 }
 
+/// Enough of a file to see that it is still the same content.
+#[derive(Default)]
+struct Mark {
+    identity: (u64, u64),
+    /// Its start, and the last bytes that were read.
+    head: Vec<u8>,
+    last: Vec<u8>,
+}
+
+/// Whether `file`, now at the path, is what was read: the same file, not shorter, and saying the
+/// same at its start and where it was read. With it, the start and length it has now.
+fn still_same(file: &File, state: &State) -> (bool, Vec<u8>, u64) {
+    let Ok(meta) = file.metadata() else {
+        return (true, state.mark.head.clone(), state.bytes);
+    };
+    let head = read_at(file, 0, HEAD).unwrap_or_default();
+    let mark = &state.mark;
+    // A file that was emptied and filled again, as logrotate's copytruncate does, is the same
+    // file: it is shorter than it was, or says something else where it was read.
+    let end = state.read.saturating_sub(mark.last.len() as u64);
+    let same = identity(file) == mark.identity
+        && meta.len() >= state.bytes
+        && head.starts_with(&mark.head)
+        && read_at(file, end, mark.last.len()).is_ok_and(|now| now == mark.last);
+    (same, head, meta.len())
+}
+
 struct State {
     file: Arc<File>,
     bytes: u64,
@@ -872,6 +905,10 @@ struct State {
     index: Index,
     /// Grows when the file is read anew.
     generation: u64,
+    /// What the file at the path was when it was last read.
+    mark: Mark,
+    /// Whether it is to be looked at now.
+    look: bool,
     growing: bool,
     notes: Vec<String>,
     view: Option<View>,
@@ -930,6 +967,7 @@ impl Log {
         }
         LogFile {
             id: self.id.clone(),
+            generation: state.generation,
             path: self.path.clone(),
             host: None,
             bytes: state.bytes,
@@ -951,10 +989,6 @@ struct Worker {
     log: Arc<Log>,
     /// The file that is read: the log, or its unpacked copy.
     source: PathBuf,
-    identity: (u64, u64),
-    head: Vec<u8>,
-    /// The last bytes that were read: they end where `lines` goes on.
-    last: Vec<u8>,
     lines: Splitter,
     search: Option<Search>,
     now: DateTime<Utc>,
@@ -1139,7 +1173,6 @@ impl Worker {
                     state.notes.extend(note);
                     state.bytes = file.metadata().map_or(0, |m| m.len());
                     state.read = 0;
-                    self.identity = identity(&file);
                     state.file = Arc::new(file);
                     self.source = cache;
                 }
@@ -1172,7 +1205,8 @@ impl Worker {
                     return;
                 }
             }
-            if self.looked.elapsed() >= GROWTH {
+            let asked = std::mem::take(&mut self.log.state().look);
+            if asked || self.looked.elapsed() >= GROWTH {
                 self.look();
             }
         }
@@ -1203,9 +1237,9 @@ impl Worker {
             state.bytes = position;
         }
         if !part.is_empty() {
-            self.last
-                .extend_from_slice(&part[part.len().saturating_sub(HEAD)..]);
-            self.last.drain(..self.last.len().saturating_sub(HEAD));
+            let last = &mut state.mark.last;
+            last.extend_from_slice(&part[part.len().saturating_sub(HEAD)..]);
+            last.drain(..last.len().saturating_sub(HEAD));
             state.index.tail = None;
             let (index, now) = (&mut state.index, self.now);
             self.lines.feed(part, |start, len, head| {
@@ -1323,31 +1357,22 @@ impl Worker {
                 return;
             }
         };
-        let Ok(meta) = file.metadata() else { return };
-        let head = read_at(&file, 0, HEAD).unwrap_or_default();
         let mut state = self.log.state();
         state.notes.retain(|n| n != DELETED);
-        // A file that was emptied and filled again, as logrotate's copytruncate does, is the
-        // same file: it is shorter than it was, or says something else where it was read.
-        let end = self.lines.position() - self.last.len() as u64;
-        let same = identity(&file) == self.identity
-            && meta.len() >= state.bytes
-            && head.starts_with(&self.head)
-            && read_at(&file, end, self.last.len()).is_ok_and(|now| now == self.last);
+        let (same, head, bytes) = still_same(&file, &state);
+        state.mark.head = head;
         if same {
-            self.head = head;
-            if meta.len() > state.bytes {
-                state.bytes = meta.len();
+            if bytes > state.bytes {
+                state.bytes = bytes;
                 state.growing = true;
             }
             return;
         }
-        self.identity = identity(&file);
-        self.head = head;
-        self.last.clear();
+        state.mark.identity = identity(&file);
+        state.mark.last.clear();
         self.lines = Splitter::new(0, SHOWN);
         state.file = Arc::new(file);
-        state.bytes = meta.len();
+        state.bytes = bytes;
         state.read = 0;
         state.phase = LogState::Reading;
         state.index = Index::default();
@@ -1562,8 +1587,43 @@ impl Logs {
         Ok(log)
     }
 
+    /// Has a file that changed where it lies read anew before anything is answered from it.
+    fn current(log: &Log) {
+        if log.cache.is_some() {
+            return;
+        }
+        // One that is gone is still what was read of it.
+        let Ok(file) = File::open(&log.path) else {
+            return;
+        };
+        let generation = {
+            let mut state = log.state();
+            if state.phase == LogState::Failed || still_same(&file, &state).0 {
+                return;
+            }
+            state.look = true;
+            state.generation
+        };
+        log.wake.notify_all();
+        let until = Instant::now() + Duration::from_secs(3);
+        while log.state().generation == generation && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// Opens a log under an id the caller chose, and starts to read it.
     pub fn open(&self, id: &str, path: &str, cache: &Path) -> Result<LogFile, Refusal> {
+        self.open_at(id, path, cache, 1)
+    }
+
+    /// Opens it as that generation: a log that was open before goes on from where it was.
+    pub fn open_at(
+        &self,
+        id: &str,
+        path: &str,
+        cache: &Path,
+        generation: u64,
+    ) -> Result<LogFile, Refusal> {
         let cannot = |e: std::io::Error| match e.kind() {
             std::io::ErrorKind::NotFound => Refusal::Missing("there is no such file".into()),
             _ => refused(format!("it cannot be read: {e}")),
@@ -1614,7 +1674,13 @@ impl Logs {
                 read: 0,
                 phase: LogState::Reading,
                 index: Index::default(),
-                generation: 0,
+                generation: generation.max(1),
+                mark: Mark {
+                    identity: identity(&file),
+                    head,
+                    last: Vec::new(),
+                },
+                look: false,
                 growing: false,
                 notes: match wide {
                     true => vec![AS_OPENED.into()],
@@ -1630,9 +1696,6 @@ impl Logs {
         let worker = Worker {
             log: log.clone(),
             source: path.into(),
-            identity: identity(&file),
-            head,
-            last: Vec::new(),
             lines: Splitter::new(0, SHOWN),
             search: None,
             now: Utc::now(),
@@ -1666,7 +1729,7 @@ impl Logs {
             .view
             .as_ref()
             .filter(|v| Some(v.id.as_str()) == filter_id)
-            .map(View::answer);
+            .map(|v| v.answer(state.generation));
         Ok(LogNow {
             file: log.answer(&state),
             filter,
@@ -1692,7 +1755,12 @@ impl Logs {
             lines.push(line);
             true
         };
+        Self::current(&log);
         let state = log.state();
+        let generation = state.generation;
+        if ask.generation.is_some_and(|asked| asked != generation) {
+            return Err(Refusal::Replaced);
+        }
         let reader = Lines::of(&state);
         let total = match &ask.filter_id {
             Some(filter_id) => {
@@ -1752,7 +1820,15 @@ impl Logs {
                 total
             }
         };
+        // Changed while they were read: they may not be the lines that were asked for.
+        if ask.generation.is_some() {
+            Self::current(&log);
+            if log.state().generation != generation {
+                return Err(Refusal::Replaced);
+            }
+        }
         Ok(LogLines {
+            generation,
             lines,
             first: from,
             total: Some(total),
@@ -1767,14 +1843,15 @@ impl Logs {
             state.asked = Some(None);
             drop(state);
             log.wake.notify_all();
-            let mut answer = View::new(filter_id).answer();
+            let generation = log.state().generation;
+            let mut answer = View::new(filter_id).answer(generation);
             answer.state = LogFilterState::Ready;
             return Ok(answer);
         }
         let query = Query::compile(filter_id, ask)?;
         let mut state = log.state();
         let view = View::new(filter_id);
-        let answer = view.answer();
+        let answer = view.answer(state.generation);
         state.view = Some(view);
         state.asked = Some(Some(query));
         drop(state);
@@ -1840,6 +1917,29 @@ impl Logs {
         max: usize,
     ) -> Result<Part, Refusal> {
         let log = self.looked_at(id)?;
+        Self::current(&log);
+        let before = log.state().generation;
+        let asked = cursor.map(|c| c.generation).or(selection.generation);
+        if asked.is_some_and(|asked| asked != before) {
+            return Err(Refusal::Replaced);
+        }
+        let part = self.part_of(&log, selection, cursor, max);
+        // Changed while it was read: nothing of it is given.
+        Self::current(&log);
+        let unchanged = log.state().generation == before;
+        match unchanged {
+            true => part,
+            false => Err(Refusal::Replaced),
+        }
+    }
+
+    fn part_of(
+        &self,
+        log: &Log,
+        selection: &Selection,
+        cursor: Option<Cursor>,
+        max: usize,
+    ) -> Result<Part, Refusal> {
         let failed = |e: std::io::Error| refused(format!("it cannot be read: {e}"));
         let state = log.state();
         let view = match &selection.filter_id {
@@ -1853,9 +1953,7 @@ impl Logs {
         let generation = state.generation;
         let total = view.map_or(state.index.total(), View::kept);
         let mut cursor = match cursor {
-            Some(cursor) if cursor.generation != generation => {
-                return Err(refused("the file was replaced meanwhile"))
-            }
+            Some(cursor) if cursor.generation != generation => return Err(Refusal::Replaced),
             Some(cursor) => cursor,
             None => {
                 let item = selection.from_line.unwrap_or(1).max(1);
@@ -1883,7 +1981,7 @@ impl Logs {
                     }
                 };
                 let cut = selection.to_line.is_none()
-                    && view.is_some_and(|v| v.answer().matches > MATCHES);
+                    && view.is_some_and(|v| v.answer(generation).matches > MATCHES);
                 Cursor {
                     item,
                     last,

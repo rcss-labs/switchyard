@@ -305,3 +305,49 @@ async fn a_silent_host_is_given_up_on_and_closing_waits_for_nobody() {
     );
     host.silent(false);
 }
+
+#[tokio::test]
+async fn an_old_generation_is_refused_and_nothing_is_given() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    rig.add_host("box").await;
+    let mut host = host.unwrap();
+    let dir = rig.root.join("picked");
+    let path = write(&dir, "a.log", "one\n");
+    let s = rig.scratch(json!({"first_prompt": "x"})).await;
+    let id = open(&mut rig, &path, None).await;
+    let file = rig.ok("logs.get", json!({"id": id})).await["file"].clone();
+    assert_eq!(file["generation"], 1);
+    write(&dir, "a.log", "two\nthree\n");
+    let old = json!({"id": id, "session_id": id_of(&s), "generation": 1});
+    let (code, message) = rig.err("logs.give", old).await;
+    assert_eq!(code, error_code::LOG_REPLACED, "{message}");
+    let given = folder(&s).join(".switchyard/attachments");
+    let count = std::fs::read_dir(given).map_or(0, |d| d.count());
+    assert_eq!(count, 0, "nothing is given");
+    let old = json!({"id": id, "from_line": 1, "count": 1, "generation": 1});
+    let (code, message) = rig.err("logs.lines", old).await;
+    assert_eq!(code, error_code::LOG_REPLACED, "{message}");
+
+    // A Runner that was started again reads the file anew: the number only goes up.
+    let there = write(&host.home, "b.log", "one\n");
+    let id = open(&mut rig, &there, Some("box")).await;
+    host.stop_runner().await;
+    host.start_runner();
+    rig.wait_host("box", "connected").await;
+    let ask = json!({"id": id, "from_line": 1, "count": 1});
+    let mut lines = Value::Null;
+    for _ in 0..200 {
+        lines = rig.client.call(1, "logs.lines", ask.clone()).await["result"].clone();
+        if lines["generation"] == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(lines["generation"], 2, "{lines}");
+}
