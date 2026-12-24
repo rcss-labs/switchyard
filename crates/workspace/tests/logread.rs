@@ -538,3 +538,212 @@ fn a_fifth_log_of_a_computer_closes_the_one_not_looked_at_longest() {
     assert!(rig.logs.now("b", None).is_err());
     assert!(rig.logs.now("a", None).is_ok());
 }
+
+fn jump(rig: &Rig, to: &str, filter_id: Option<&str>) -> u64 {
+    let ask = LogsAt {
+        id: "l".into(),
+        time: time(to),
+        filter_id: filter_id.map(Into::into),
+    };
+    rig.logs.at(&ask).unwrap().line
+}
+
+#[test]
+fn a_line_with_its_own_level_is_an_entry_of_its_own() {
+    let rig = Rig::new();
+    rig.read(
+        b"2026-12-23 10:00:00 INFO start\nERROR no time here\n  at a (x.js:1)\nat b (x.js:2)\nCaused by: ERROR inner\nplain text\nWARN again\n",
+    );
+    let lines = rig.lines(1, 10, None);
+    assert_eq!(
+        lines.iter().map(|l| l.more).collect::<Vec<_>>(),
+        [false, false, true, true, true, true, false]
+    );
+    assert_eq!(lines[1].level, Some(LogLevel::Error));
+    assert_eq!(lines[1].at, None);
+    assert_eq!(lines[6].level, Some(LogLevel::Warning));
+    let errors = rig.filter(LogsFilter {
+        levels: vec![LogLevel::Error],
+        ..query()
+    });
+    assert_eq!(errors.matches, 5);
+    // It happened after the entry before it: a time filter keeps it.
+    let timed = rig.filter(LogsFilter {
+        from: Some(time("2026-12-23T10:00:00Z")),
+        ..query()
+    });
+    assert_eq!(timed.matches, 7);
+}
+
+#[test]
+fn one_odd_time_spoils_neither_the_chart_nor_the_jump() {
+    let rig = Rig::new();
+    let mut content = String::new();
+    for n in 0..1000 {
+        match n {
+            2 => content.push_str("1970-01-01 00:00:05 INFO odd\n"),
+            4 => content.push_str("9999-12-31 23:59:59 INFO odd\n"),
+            _ => content.push_str(&format!(
+                "2026-03-01 10:{:02}:{:02} INFO line\n",
+                n / 60,
+                n % 60
+            )),
+        }
+    }
+    let file = rig.read(content.as_bytes());
+    let buckets = file.buckets.unwrap();
+    assert!(buckets.seconds <= 30, "{}", buckets.seconds);
+    assert_eq!(buckets.counts.iter().map(|c| c[0]).sum::<u64>(), 998);
+    assert!(
+        file.notes
+            .iter()
+            .any(|n| n.contains("2 lines") && n.contains("chart")),
+        "{:?}",
+        file.notes
+    );
+    assert_eq!(jump(&rig, "2026-03-01T10:10:00Z", None), 601);
+    assert_eq!(jump(&rig, "2026-03-01T10:00:00Z", None), 1);
+    assert_eq!(jump(&rig, "2027-01-01T00:00:00Z", None), 1000);
+    rig.filter(words("line"));
+    assert_eq!(jump(&rig, "2026-03-01T10:10:00Z", Some("f")), 599);
+    rig.filter(words("INFO"));
+    assert_eq!(jump(&rig, "2026-03-01T10:10:00Z", Some("f")), 601);
+}
+
+#[test]
+fn a_byte_order_mark_is_no_text() {
+    let rig = Rig::new();
+    rig.read("\u{feff}2026-03-01T10:00:00Z ERROR first\n".as_bytes());
+    let line = &rig.lines(1, 1, None)[0];
+    assert_eq!(line.text, "2026-03-01T10:00:00Z ERROR first");
+    assert_eq!(rig.filter(pattern("^2026")).matches, 1);
+    let rig = Rig::new();
+    rig.read("\u{feff}{\"level\":\"error\",\"msg\":\"m\"}\n".as_bytes());
+    assert_eq!(rig.lines(1, 1, None)[0].text, "m");
+}
+
+#[test]
+fn utf_16_with_a_byte_order_mark_is_read() {
+    let text = "2026-03-01T10:00:00Z ERROR שלום 😀\r\nsecond\r\n";
+    for big in [false, true] {
+        let rig = Rig::new();
+        let bytes: Vec<u8> = std::iter::once(0xfeff)
+            .chain(text.encode_utf16())
+            .flat_map(|unit: u16| match big {
+                true => unit.to_be_bytes(),
+                false => unit.to_le_bytes(),
+            })
+            .collect();
+        rig.open(&rig.file("win.log", &bytes));
+        let file = rig.wait(|f| f.state != LogState::Reading);
+        assert_eq!((file.state, file.lines), (LogState::Ready, 2), "{file:?}");
+        assert_eq!(
+            rig.lines(1, 1, None)[0].text,
+            &text[..text.find('\r').unwrap()]
+        );
+        let (given, _) = rig.given(Selection::default());
+        assert_eq!(given, text.as_bytes());
+    }
+}
+
+#[test]
+fn a_deleted_file_is_said() {
+    let rig = Rig::new();
+    rig.read(b"one\ntwo\n");
+    let path = rig.dir.path().join("app.log");
+    std::fs::remove_file(&path).unwrap();
+    rig.wait(|f| f.notes.iter().any(|n| n.contains("no longer there")));
+    assert_eq!(texts(&rig.lines(1, 5, None)), ["one", "two"]);
+    std::fs::write(&path, b"new\n").unwrap();
+    let file = rig.wait(|f| f.state == LogState::Ready && f.lines == 1);
+    assert!(
+        !file.notes.iter().any(|n| n.contains("no longer there")),
+        "{:?}",
+        file.notes
+    );
+}
+
+#[test]
+fn a_damaged_gz_shows_what_could_be_read() {
+    let content: String = (0..20_000)
+        .map(|n| format!("line {n} {}\n", n * 7919 % 10007))
+        .collect();
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(content.as_bytes()).unwrap();
+    let whole = gz.finish().unwrap();
+    let cut = whole[..whole.len() / 2].to_vec();
+    let mut junk = whole.clone();
+    junk.extend_from_slice(b"not a gz at all, just junk after it");
+    for (bytes, at_least) in [(cut, 1000), (junk, 20_000)] {
+        let rig = Rig::new();
+        rig.open(&rig.file("app.log.gz", &bytes));
+        let file = rig.wait(|f| f.state != LogState::Reading);
+        assert_eq!(file.state, LogState::Ready, "{file:?}");
+        assert!(file.lines >= at_least, "{file:?}");
+        assert!(file.notes.iter().any(|n| n.contains("damaged")), "{file:?}");
+        assert_eq!(rig.lines(1, 1, None)[0].text, "line 0 0");
+    }
+}
+
+#[test]
+fn a_year_the_log_does_not_write_is_said() {
+    let rig = Rig::new();
+    let file = rig.read(b"Jan  1 10:00:00 host app: up\n");
+    assert!(file.notes.iter().any(|n| n.contains("no year")), "{file:?}");
+    let rig = Rig::new();
+    let file = rig.read(b"2026-01-01 10:00:00 up\n");
+    assert!(
+        !file.notes.iter().any(|n| n.contains("no year")),
+        "{file:?}"
+    );
+}
+
+#[test]
+fn a_huge_line_is_cut_when_given_and_the_lines_after_it_follow() {
+    let rig = Rig::new();
+    let huge = "x".repeat(30 * 1024 * 1024);
+    rig.read(format!("before\n{huge}\nafter\nlast\n").as_bytes());
+    let (given, cut) = rig.given(Selection::default());
+    assert!(cut);
+    let given = String::from_utf8(given).unwrap();
+    let lines: Vec<&str> = given.lines().collect();
+    assert_eq!(lines.len(), 4);
+    assert_eq!([lines[0], lines[2], lines[3]], ["before", "after", "last"]);
+    assert!(lines[1].len() < 70_000, "{}", lines[1].len());
+    let tail = &lines[1][lines[1].len() - 80..];
+    assert!(
+        tail.contains("line cut") && tail.contains("31457280"),
+        "{tail}"
+    );
+}
+
+#[test]
+fn a_filter_of_nothing_ends_the_search_without_reading_the_file() {
+    let rig = Rig::new();
+    rig.read(b"one\ntwo\n");
+    assert_eq!(rig.filter(words("one")).matches, 1);
+    let none = rig
+        .start_filter(
+            "g",
+            LogsFilter {
+                words: Some("  ".into()),
+                pattern: Some(String::new()),
+                ..query()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        (none.state, none.matches, none.searched_bytes, none.buckets),
+        (LogFilterState::Ready, 0, 0, None)
+    );
+    for filter_id in ["f", "g"] {
+        let ask = LogsLines {
+            id: "l".into(),
+            from_line: 1,
+            count: 1,
+            filter_id: Some(filter_id.into()),
+        };
+        assert!(matches!(rig.logs.lines(&ask), Err(Refusal::Missing(_))));
+        assert!(rig.logs.now("l", Some(filter_id)).unwrap().filter.is_none());
+    }
+}
