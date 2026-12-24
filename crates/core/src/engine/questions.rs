@@ -428,6 +428,7 @@ impl Engine {
         self.count_collisions_on(&mut session);
         self.show_limit_stop_on(&mut session);
         session.progress = self.progress_shown(&session);
+        session.copy_removed_at = self.copies.removed_at(&session.id);
         session
     }
 

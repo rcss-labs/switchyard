@@ -49,6 +49,11 @@ pub struct CoreConfig {
     /// How long one check of a connector's login may take.
     pub connector_check_timeout: Duration,
     pub monitor_interval: Duration,
+    /// How long one old copy is measured before it shows as "more than".
+    pub copy_measure_limit: Duration,
+    /// How long the removal of a copy on a host is waited for before its outcome counts as
+    /// unknown and is looked for again.
+    pub copy_remove_limit: Duration,
     /// At most one `session_changed` for a change of progress in this time, for each session.
     pub progress_interval: Duration,
     pub usage_interval: Duration,
@@ -146,6 +151,8 @@ impl CoreConfig {
             secret_timeout: std::time::Duration::from_secs(20),
             connector_check_timeout: Duration::from_secs(20),
             monitor_interval: Duration::from_secs(2),
+            copy_measure_limit: Duration::from_secs(60),
+            copy_remove_limit: Duration::from_secs(1800),
             progress_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),
             machine_interval: Some(Duration::from_secs(10)),

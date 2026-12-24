@@ -1,45 +1,13 @@
 //! The size of a session's folder: allocated blocks, symlinks not followed, bounded in time.
 
-use std::collections::HashSet;
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// How much of a folder is allocated on disk, or `None` when it could not be counted within
 /// `limit` (a huge tree must not keep Core busy).
 pub fn folder_bytes(root: &Path, limit: Duration) -> Option<u64> {
-    let deadline = Instant::now() + limit;
-    let mut total = 0u64;
-    let mut linked: HashSet<(u64, u64)> = HashSet::new();
-    let mut stack = vec![root.to_path_buf()];
-    let mut seen = 0u32;
-    let top = std::fs::symlink_metadata(root).ok()?;
-    if !top.is_dir() {
-        return None;
-    }
-    total += top.blocks() * 512;
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries.flatten() {
-            seen += 1;
-            if seen & 255 == 0 && Instant::now() > deadline {
-                return None;
-            }
-            let Ok(meta) = std::fs::symlink_metadata(entry.path()) else {
-                continue;
-            };
-            if meta.nlink() > 1 && !meta.is_dir() && !linked.insert((meta.dev(), meta.ino())) {
-                continue;
-            }
-            total += meta.blocks() * 512;
-            if meta.is_dir() {
-                stack.push(entry.path());
-            }
-        }
-    }
-    (Instant::now() <= deadline).then_some(total)
+    let size = switchyard_workspace::copies::folder_size(root, limit)?;
+    size.complete.then_some(size.bytes)
 }
 
 #[cfg(test)]

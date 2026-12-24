@@ -293,6 +293,22 @@ impl HostLinks {
 pub struct HostCaller {
     links: Arc<HostLinks>,
     host: String,
+    /// For what takes as long as a copy is big.
+    remove_limit: Duration,
+}
+
+/// How long one operation of a host is waited for.
+fn op_limit(op: &str, args: &Value, remove_limit: Duration) -> Duration {
+    let millis = args.get("limit_millis").and_then(Value::as_u64);
+    match op {
+        // The Runner gives a push ten minutes, as Core does on its own computer.
+        "push_branch" => Duration::from_secs(610),
+        "remove_copy" | "copy_there" => remove_limit,
+        // Longer than the Runner measures, so that a size that took all its time still arrives.
+        "copy_size" => Duration::from_millis(millis.unwrap_or(0)) + Duration::from_secs(60),
+        "restore_copy" => Duration::from_secs(610),
+        _ => Duration::from_secs(60),
+    }
 }
 
 impl HostCaller {
@@ -300,17 +316,37 @@ impl HostCaller {
         Self {
             links,
             host: host.to_string(),
+            remove_limit: Duration::from_secs(60),
         }
+    }
+
+    pub fn with_remove_limit(mut self, limit: Duration) -> Self {
+        self.remove_limit = limit;
+        self
     }
 }
 
 #[async_trait::async_trait]
 impl switchyard_runner::ops::OpCaller for HostCaller {
     async fn exec(&self, op: &str, args: Value) -> Result<Value, RpcError> {
-        // The Runner gives a push ten minutes, as Core does on its own computer.
-        let limit = if op == "push_branch" { 610 } else { 60 };
-        self.links
-            .exec(&self.host, op, args, Duration::from_secs(limit))
-            .await
+        let limit = op_limit(op, &args, self.remove_limit);
+        self.links.exec(&self.host, op, args, limit).await
+    }
+}
+
+#[cfg(test)]
+mod limit_tests {
+    use super::*;
+
+    #[test]
+    fn a_size_is_waited_for_longer_than_it_is_measured() {
+        for millis in [60_000u64, 600_000] {
+            let args = json!({"path": "/x", "limit_millis": millis});
+            let waited = op_limit("copy_size", &args, Duration::from_secs(1));
+            assert!(
+                waited >= Duration::from_millis(millis) + Duration::from_secs(30),
+                "{waited:?}"
+            );
+        }
     }
 }

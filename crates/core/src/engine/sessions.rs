@@ -145,6 +145,7 @@ impl Engine {
             created_at: self.now(),
             ended_at: None,
             progress: None,
+            copy_removed_at: None,
             usage: Default::default(),
         };
         self.stage_attachments(&id, picked)?;
@@ -235,20 +236,8 @@ impl Engine {
                             .map_err(|e| e.0)?
                     }
                 };
-                let root = match repo_cfg
-                    .as_ref()
-                    .map(|r| r.worktree_root.clone())
-                    .filter(|r| !r.is_empty())
-                {
-                    Some(r) => expand_tilde(&r, home_path).to_string_lossy().into_owned(),
-                    None => {
-                        let repo_name = Path::new(repo_path)
-                            .file_name()
-                            .map(|n| n.to_string_lossy().into_owned())
-                            .unwrap_or_default();
-                        format!("{home}/switchyard/worktrees/{repo_name}")
-                    }
-                };
+                let configured = repo_cfg.as_ref().map(|r| r.worktree_root.as_str());
+                let root = super::copies::worktree_root(configured, repo_path, &home);
                 let path = ws
                     .create_worktree(repo_path, &root, &branch, &base)
                     .await
@@ -605,7 +594,7 @@ impl Engine {
         to_value(&ws.worker(ask, worker).await.map_err(|e| internal(e.0))?)
     }
 
-    fn host_needs_update(&self, host: &str) -> bool {
+    pub(super) fn host_needs_update(&self, host: &str) -> bool {
         let hosts = self.links().map(|l| l.hosts()).unwrap_or_default();
         hosts
             .iter()
@@ -897,7 +886,9 @@ impl Engine {
         }
         if steps.remove_worktree && has_branch {
             if let Some(repo) = &session.repo_path {
-                if let Err(e) = ws.remove_worktree(repo, &session.path, false).await {
+                let build_names = self.copy_build_names(repo);
+                let removed = ws.remove_clean_worktree(repo, &session.path, build_names);
+                if let Err(e) = removed.await {
                     warnings.push(format!("worktree kept: {}", e.0));
                 }
             }

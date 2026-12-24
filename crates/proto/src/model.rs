@@ -565,6 +565,9 @@ pub struct Session {
     /// How far the agent is. Core keeps it apart from the stored session.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<crate::progress::Progress>,
+    /// When its copy of the code was freed, while it is not brought back. Core keeps it apart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy_removed_at: Option<DateTime<Utc>>,
 }
 
 fn is_zero(n: &u32) -> bool {

@@ -249,6 +249,37 @@ impl Git {
         Ok(found)
     }
 
+    /// Deletes the ignored folders and files of `top` that are build output. Links are
+    /// removed, never followed.
+    pub(crate) fn delete_build_output(&self, top: &Path, extra: &[String]) -> Result<()> {
+        let args = [
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+        ];
+        let mut ignored = Ignored::new(self, top);
+        for entry in self.listing(top, &args)? {
+            if !ignored.build_output(&entry, extra)? {
+                continue;
+            }
+            // Without the slash, which would follow a link.
+            let path = top.join(entry.trim_end_matches('/'));
+            let removed = match std::fs::symlink_metadata(&path) {
+                Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&path),
+                Ok(_) => std::fs::remove_file(&path),
+                Err(e) => Err(e),
+            };
+            match removed {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
     /// Whether a repository that lies in a build folder holds anything that is only there: a
     /// changed, new or ignored file, a stash, or a commit that no remote of it gave it.
     fn only_in(&self, top: &Path) -> Result<bool> {

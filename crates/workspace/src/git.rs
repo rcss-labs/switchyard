@@ -22,9 +22,9 @@ mod watch;
 pub use watch::{ChangedFile, Changes};
 
 const EXCLUDE_LINE: &str = ".switchyard/";
-const QUICK: Duration = Duration::from_secs(60);
+pub(crate) const QUICK: Duration = Duration::from_secs(60);
 /// For what copies files or talks to another computer.
-const LONG: Duration = Duration::from_secs(600);
+pub(crate) const LONG: Duration = Duration::from_secs(600);
 const MAX_OUTPUT: usize = 16 * 1024 * 1024;
 /// Untracked files larger than this are listed, not diffed.
 const MAX_UNTRACKED_FILE: u64 = 1024 * 1024;
@@ -239,15 +239,30 @@ impl Git {
     /// ignored files that are not build output, or with commits that only it holds is only
     /// removed with `force`.
     pub fn remove_worktree(&self, repo: &Path, path: &Path, force: bool) -> Result<()> {
-        if !force && path.exists() && self.is_dirty(path)? {
+        if !force {
+            return self.remove_clean_worktree(repo, path, &[]);
+        }
+        self.run_remove(repo, path, force)
+    }
+
+    /// Removes a worktree that holds nothing to lose; `build_names` are what else counts as
+    /// build output.
+    pub fn remove_clean_worktree(
+        &self,
+        repo: &Path,
+        path: &Path,
+        build_names: &[String],
+    ) -> Result<()> {
+        if path.exists() && self.is_dirty(path)? {
             return Err(WorkspaceError::Dirty(path.to_path_buf()));
         }
-        if !force && path.exists() {
+        if path.exists() {
+            crate::copies::only_one_disk(path)?;
             let changed = self.hidden_changes(path)?;
             if changed.files > 0 {
                 return Err(WorkspaceError::Keeps(changed.said("changed")));
             }
-            let ignored = self.ignored_work(path, &[])?;
+            let ignored = self.ignored_work(path, build_names)?;
             if ignored.files > 0 {
                 return Err(WorkspaceError::Keeps(ignored.said("git ignores")));
             }
@@ -262,6 +277,10 @@ impl Git {
                 return Err(WorkspaceError::Keeps(why));
             }
         }
+        self.run_remove(repo, path, false)
+    }
+
+    fn run_remove(&self, repo: &Path, path: &Path, force: bool) -> Result<()> {
         let shown = path.to_string_lossy();
         let mut args = vec!["worktree", "remove"];
         if force {

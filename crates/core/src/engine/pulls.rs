@@ -161,6 +161,13 @@ impl Pulls {
     }
 }
 
+impl Engine {
+    /// The pull request of an agent as it was last read.
+    pub(super) fn pull_known(&self, id: &str) -> Option<switchyard_proto::PullRequest> {
+        self.pulls.view(id).pull
+    }
+}
+
 pub(crate) async fn follow_loop(engine: Arc<Engine>) {
     let mut stop = engine.stop.subscribe();
     loop {
