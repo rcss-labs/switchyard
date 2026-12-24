@@ -231,6 +231,14 @@ pub enum Op {
         zone: String,
         days: DayTable,
     },
+    /// The tags of a repository: those that hold `commit`, and which of `names` there are.
+    TagsWith {
+        repo: String,
+        #[serde(default)]
+        commit: Option<String>,
+        #[serde(default)]
+        names: Vec<String>,
+    },
     /// The agent's subagents and background commands, from the CLI's logs.
     Workers {
         ask: WorkersAsk,
@@ -686,6 +694,13 @@ impl LocalBackend {
                     |ask| usage::read(&claude_home, &codex_home, &self.data_dir, ask, &zone, &days);
                 json!(sessions.iter().filter_map(read).collect::<Vec<_>>())
             }
+            Op::TagsWith {
+                repo,
+                commit,
+                names,
+            } => json!(self
+                .git()
+                .tags_with(Path::new(&repo), commit.as_deref(), &names)?),
             Op::Workers { ask } => json!(self.workers.workers(
                 &self.programs.claude_home(&self.home),
                 &self.programs.codex_home(&self.home),
@@ -1095,6 +1110,23 @@ impl Workspace {
             days,
         })
         .await
+    }
+    pub async fn tags_with(
+        &self,
+        repo: &str,
+        commit: Option<String>,
+        names: Vec<String>,
+    ) -> OpResult<switchyard_proto::TagsFound> {
+        let op = Op::TagsWith {
+            repo: repo.into(),
+            commit,
+            names,
+        };
+        match self.typed(op).await {
+            // One that is too old tells of no tag.
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(Default::default()),
+            found => found,
+        }
     }
     /// A Runner that is too old to read them is like logs that are not understood.
     pub async fn workers(&self, ask: WorkersAsk) -> OpResult<Workers> {

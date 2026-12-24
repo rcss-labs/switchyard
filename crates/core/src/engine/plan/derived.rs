@@ -2,6 +2,7 @@
 //! subagents, and what happens to its work afterwards. A step still to come is shown only when it
 //! is certain to come.
 
+use super::after::{After, Release};
 use super::{step, text, ENDED};
 use chrono::{DateTime, Utc};
 use switchyard_proto::{
@@ -21,6 +22,7 @@ pub(super) struct Observed {
     /// As they were last read.
     pub workers: Vec<Worker>,
     pub pull: Option<PullRequest>,
+    pub after: Option<After>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -214,6 +216,40 @@ fn after_the_work(seen: &Observed, steps: &mut Vec<PlanStep>) {
         merge.waiting_for = Some("you".into());
     }
     steps.push(merge);
+    if pull.state == PullState::Merged {
+        tagged(seen, steps);
+    }
+}
+
+pub(super) fn release_link(release: &Release) -> PlanLink {
+    PlanLink {
+        kind: PlanLinkKind::Release,
+        text: release.tag.clone(),
+        url: Some(release.url.clone()),
+    }
+}
+
+/// The first tag that holds the merge, and its release.
+fn tagged(seen: &Observed, steps: &mut Vec<PlanStep>) {
+    let Some(after) = &seen.after else { return };
+    let Some(tag) = after.holding.first() else {
+        return;
+    };
+    let title = format!("Tag {tag}");
+    let mut step = own(seen, "tag".into(), &title, PlanState::Done, StepSource::Tag);
+    step.link = Some(PlanLink {
+        kind: PlanLinkKind::Tag,
+        text: text::cut(tag, TITLE),
+        url: None,
+    });
+    steps.push(step);
+    if let Some(release) = after.releases.iter().find(|r| r.tag == *tag) {
+        let title = format!("Release {tag}");
+        let state = PlanState::Done;
+        let mut step = own(seen, "release".into(), &title, state, StepSource::Release);
+        step.link = Some(release_link(release));
+        steps.push(step);
+    }
 }
 
 /// The steps of an agent that stated nothing.

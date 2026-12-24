@@ -1,6 +1,7 @@
 //! The plan screen (docs/api.md, "Plan"): what the agents stated and what Core sees of them, put
 //! together. It shows and nothing more: nothing here holds back or checks what an agent does.
 
+mod after;
 mod derived;
 mod observed;
 mod stated;
@@ -37,7 +38,9 @@ pub(super) struct Planner {
     disk: Mutex<()>,
     /// What was last read of who works inside each agent.
     workers: Mutex<HashMap<String, Vec<Worker>>>,
-    reading_workers: AtomicBool,
+    reading: AtomicBool,
+    /// When each agent's tags and releases were last asked about.
+    asked: Mutex<HashMap<String, after::Asked>>,
 }
 
 /// `plan.json`.
@@ -46,6 +49,8 @@ pub(super) struct Planner {
 struct Kept {
     /// By session.
     stated: BTreeMap<String, Stated>,
+    /// By session: the tags and releases of its work.
+    after: BTreeMap<String, after::After>,
     /// The state each step was last seen in, and since when.
     marks: BTreeMap<String, Mark>,
 }
@@ -318,6 +323,7 @@ impl Engine {
                     activity: progress.activity,
                     workers: workers.get(&session.id).cloned().unwrap_or_default(),
                     pull: self.pull_known(&session.id),
+                    after: None,
                     session,
                 }
             })
@@ -327,9 +333,12 @@ impl Engine {
     /// The plan as it stands, compared with how it stood.
     fn plan_refresh(&self) -> Result<Plan, RpcError> {
         let _one = self.plan.refreshing.lock().unwrap();
-        let seen = self.plan_observed()?;
+        let mut seen = self.plan_observed()?;
         let now = self.now();
         let mut kept = self.plan.kept.lock().unwrap();
+        for agent in &mut seen {
+            agent.after = kept.after.get(&agent.session.id).cloned();
+        }
         let mut groups: Vec<PlanGroup> = seen
             .iter()
             .filter_map(|a| Some(stated_groups(a, kept.stated.get(&a.session.id)?, &seen)))
@@ -384,6 +393,11 @@ impl Engine {
         moved |= marks.len() != before;
         kept.marks = marks;
         drop(kept);
+        let mut notes: Vec<String> = seen
+            .iter()
+            .filter_map(|a| a.after.as_ref()?.problem.clone())
+            .collect();
+        notes.dedup();
         if moved {
             self.plan_keep();
         }
@@ -391,19 +405,22 @@ impl Engine {
             counts: counts(&groups),
             waits: waits(&seen, &groups, now),
             groups,
+            notes,
             ..Plan::default()
         })
     }
 
-    /// Reads who works inside the agents, off the path of the caller: only while somebody looks.
-    fn plan_read_workers(&self) {
-        if self.plan.reading_workers.swap(true, Ordering::SeqCst) {
+    /// Reads who works inside the agents and what became of their work, off the path of the
+    /// caller: only while somebody looks.
+    fn plan_look(&self) {
+        if self.plan.reading.swap(true, Ordering::SeqCst) {
             return;
         }
         let engine = self.arc();
         tokio::spawn(async move {
             engine.plan_workers().await;
-            engine.plan.reading_workers.store(false, Ordering::SeqCst);
+            engine.plan_after().await;
+            engine.plan.reading.store(false, Ordering::SeqCst);
         });
     }
 
@@ -450,7 +467,7 @@ impl Engine {
     }
 
     pub(super) fn plan_get(&self) -> ApiResult {
-        self.plan_read_workers();
+        self.plan_look();
         to_value(&self.plan_refresh()?)
     }
 

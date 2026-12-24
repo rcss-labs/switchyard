@@ -4,8 +4,8 @@
 use super::derived::{doing, pull_link, Doing, Observed};
 use super::{derived, text};
 use switchyard_proto::{
-    MergeState, PlanSaid, PlanState, PlanStep, PullRef, PullRequest, PullState, StatedStep,
-    StepSource, Worker, WorkerKind, WorkerState,
+    MergeState, PlanLink, PlanLinkKind, PlanSaid, PlanState, PlanStep, PullRef, PullRequest,
+    PullState, StatedStep, StepSource, Worker, WorkerKind, WorkerState,
 };
 
 const NOTE: usize = 500;
@@ -101,6 +101,40 @@ fn from_worker(step: &mut PlanStep, worker: &Worker) {
     }
 }
 
+/// A step that names a release or a tag. A tag made before the agent's merge does not do.
+fn from_tags(step: &mut PlanStep, stated: &StatedStep, agent: &Observed) {
+    let Some(after) = &agent.after else { return };
+    let (found, source) = if let Some(wanted) = &stated.release {
+        let release = after
+            .releases
+            .iter()
+            .find(|r| r.tag == *wanted || r.name == *wanted);
+        step.link = release.map(derived::release_link);
+        (release.is_some(), StepSource::Release)
+    } else {
+        let wanted = stated.tag.as_deref().unwrap_or_default();
+        let there = match after.commit {
+            Some(_) => &after.holding,
+            None => &after.present,
+        };
+        let found = there.iter().any(|t| t == wanted);
+        step.link = found.then(|| PlanLink {
+            kind: PlanLinkKind::Tag,
+            text: wanted.to_string(),
+            url: None,
+        });
+        (found, StepSource::Tag)
+    };
+    if found {
+        step.state = PlanState::Done;
+        step.source = source;
+    } else if step.state == PlanState::Done {
+        // Said to be done, and it is not there.
+        step.state = PlanState::Todo;
+        step.source = source;
+    }
+}
+
 /// Puts what is seen beside what `stated` says.
 pub(super) fn observe(
     step: &mut PlanStep,
@@ -109,7 +143,9 @@ pub(super) fn observe(
     agent: &Observed,
     all: &[Observed],
 ) {
-    if let Some((of, pull)) = stated.pull.as_ref().and_then(|p| named(p, agent, all)) {
+    if stated.release.is_some() || stated.tag.is_some() {
+        from_tags(step, stated, agent);
+    } else if let Some((of, pull)) = stated.pull.as_ref().and_then(|p| named(p, agent, all)) {
         from_pull(step, of, pull);
     } else if !matches!(stated.state, PlanState::Todo | PlanState::Skipped) {
         // One still to come is not the earlier work of a subagent of that name.

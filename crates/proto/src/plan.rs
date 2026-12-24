@@ -282,6 +282,17 @@ pub struct PlanStepSet {
     pub waiting_for: Option<String>,
 }
 
+/// What the tags of a repository say, as a Runner reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagsFound {
+    /// The tags that hold the merged commit, the oldest first.
+    #[serde(default)]
+    pub holding: Vec<String>,
+    /// Those of the named tags that there are.
+    #[serde(default)]
+    pub present: Vec<String>,
+}
+
 /// `plan.show`: the answer is `{plan: StatedPlan?}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanShow {
