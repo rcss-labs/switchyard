@@ -82,6 +82,19 @@ fn clock(text: &[u8], at: usize, day: NaiveDate) -> Option<(NaiveDateTime, usize
     Some((day.and_hms_opt(hour, minute, second)?, end))
 }
 
+/// The offset at `at`, or after one blank there.
+fn zone_after(text: &[u8], at: usize) -> (chrono::Duration, usize) {
+    if text.get(at) == Some(&b' ') && matches!(text.get(at + 1), Some(b'+' | b'-')) {
+        let (offset, end) = zone(text, at + 1);
+        // "-1234 items" is none.
+        if end > at + 1 && matches!(text.get(end), None | Some(b' ' | b'\t' | b']' | b')')) {
+            return (offset, end);
+        }
+        return (chrono::Duration::zero(), at);
+    }
+    zone(text, at)
+}
+
 /// "Z", "+02:00" or "+0200" at `at`: the offset and where it ends. Without one, none.
 fn zone(text: &[u8], at: usize) -> (chrono::Duration, usize) {
     let none = chrono::Duration::zero();
@@ -159,7 +172,7 @@ fn iso(line: &[u8], at: usize) -> Option<Stamp> {
     let year = digits(t, 0, 4)? as i32;
     let day = NaiveDate::from_ymd_opt(year, digits(t, 5, 2)?, digits(t, 8, 2)?)?;
     let (local, end) = clock(t, 11, day)?;
-    let (offset, end) = zone(t, end);
+    let (offset, end) = zone_after(t, end);
     Some(Stamp {
         local,
         offset,
@@ -224,16 +237,21 @@ fn apache(line: &[u8], at: usize) -> Option<Stamp> {
     Some(stamped(local, "apache", at + after + 5))
 }
 
-/// "01 Mar 2026 10:11:12.123" of Redis.
+/// "01 Mar 2026 10:11:12.123" of Redis, "01-Mar-2026 10:11:12.123" of Tomcat: the month's name
+/// makes the date certain.
 fn redis(line: &[u8], at: usize) -> Option<Stamp> {
     let t = line.get(at..)?;
-    if t.len() < 20 || t[2] != b' ' || t[6] != b' ' || t[11] != b' ' {
+    if t.len() < 20 || !matches!(t[2], b' ' | b'-') || t[6] != t[2] || t[11] != b' ' {
         return None;
     }
     let year = digits(t, 7, 4)? as i32;
     let day = NaiveDate::from_ymd_opt(year, month(&t[3..6])?, digits(t, 0, 2)?)?;
     let (local, end) = clock(t, 12, day)?;
-    Some(stamped(local, "redis", at + end))
+    let kind = match t[2] {
+        b' ' => "redis",
+        _ => "day_month",
+    };
+    Some(stamped(local, kind, at + end))
 }
 
 /// The "E0301 10:11:12.123456" of klog: the severity, and the time without a year.
@@ -286,11 +304,25 @@ fn epoch_number(text: &[u8]) -> Option<(NaiveDateTime, usize)> {
     Some((time.naive_utc(), end))
 }
 
+/// A year in which a number without a fraction or brackets is taken for a time: from 2015 to one
+/// year from now. "1234567890" is an order number.
+fn plausible(time: NaiveDateTime, now: DateTime<Utc>) -> bool {
+    (2015..=now.year() + 1).contains(&time.year())
+}
+
 /// A number at the start of a line is a time when it stands alone: not "1712345678 items".
-fn epoch(line: &[u8], at: usize) -> Option<Stamp> {
+fn epoch(line: &[u8], at: usize, now: DateTime<Utc>) -> Option<Stamp> {
+    if line.get(at) == Some(&b'[') {
+        let (local, end) = epoch_number(line.get(at + 1..)?)?;
+        let closed = line.get(at + 1 + end) == Some(&b']');
+        return closed.then(|| stamped(local, "epoch", at + 1 + end));
+    }
     let text = line.get(at..)?;
     let (local, end) = epoch_number(text)?;
     let fraction = text[..end].contains(&b'.');
+    if end == 10 && !plausible(local, now) {
+        return None;
+    }
     let alone = match text.get(end) {
         None | Some(b'.') => true,
         // With a fraction, or with 13 digits, it counts nothing.
@@ -361,10 +393,27 @@ fn after_container(line: &[u8], at: usize) -> usize {
     }
 }
 
+/// The "E, [" that Ruby's logger begins with: its level.
+fn ruby_level(line: &[u8]) -> Option<Level> {
+    if line.get(1..4) != Some(b", [") {
+        return None;
+    }
+    match line[0] {
+        b'E' | b'F' => Some(Level::Error),
+        b'W' => Some(Level::Warning),
+        b'I' => Some(Level::Info),
+        b'D' => Some(Level::Debug),
+        _ => None,
+    }
+}
+
 /// The time at the start of a line, after at most one level or host.
 fn leading_time(line: &[u8], now: DateTime<Utc>) -> Option<Stamp> {
-    let start = after_container(line, priority(line).1);
-    if let Some(found) = epoch(line, start).or_else(|| time_at(line, start, now)) {
+    let mut start = after_container(line, priority(line).1);
+    if ruby_level(line).is_some() {
+        start = 3;
+    }
+    if let Some(found) = epoch(line, start, now).or_else(|| time_at(line, start, now)) {
         return Some(found);
     }
     let first = token(line, start)?;
@@ -434,9 +483,22 @@ fn value_time(value: &[u8], now: DateTime<Utc>) -> Option<Stamp> {
 }
 
 fn json_time(value: &serde_json::Value, now: DateTime<Utc>) -> Option<Stamp> {
-    let value = ["time", "ts", "timestamp", "@timestamp", "date"]
-        .iter()
-        .find_map(|name| value.get(*name))?;
+    // journald writes microseconds.
+    if let Some(micros) = value.get("__REALTIME_TIMESTAMP").and_then(|v| v.as_str()) {
+        let time = DateTime::from_timestamp_micros(micros.parse().ok()?)?;
+        return Some(stamped(time.naive_utc(), "epoch", 0));
+    }
+    let value = [
+        "time",
+        "ts",
+        "timestamp",
+        "@timestamp",
+        "date",
+        "@t",
+        "asctime",
+    ]
+    .iter()
+    .find_map(|name| value.get(*name))?;
     if let Some(text) = value.as_str() {
         return value_time(text.as_bytes(), now);
     }
@@ -453,6 +515,21 @@ fn json_time(value: &serde_json::Value, now: DateTime<Utc>) -> Option<Stamp> {
     Some(stamped(time.naive_utc(), "epoch", 0))
 }
 
+/// The JSON that a container's prefix stands before: "<time> stdout F {…}", "web-1  | {…}".
+fn json_after(line: &[u8], from: usize) -> Option<serde_json::Value> {
+    let mut at = from;
+    loop {
+        let part = token(line, at)?;
+        if part.text.first() == Some(&b'{') {
+            return json_of(&line[part.end - part.text.len()..]);
+        }
+        if ![&b"stdout"[..], b"stderr", b"F", b"P"].contains(&part.text) {
+            return None;
+        }
+        at = part.end;
+    }
+}
+
 fn json_of(line: &[u8]) -> Option<serde_json::Value> {
     if line.first() != Some(&b'{') {
         return None;
@@ -467,6 +544,7 @@ fn stamp(line: &[u8], now: DateTime<Utc>) -> Option<Stamp> {
     }
     leading_time(line, now)
         .or_else(|| access_time(line))
+        .or_else(|| json_time(&json_after(line, after_container(line, 0))?, now))
         .or_else(|| {
             let value = field(line, &["time", "ts", "timestamp", "@timestamp", "date"])?;
             value_time(value, now)
@@ -482,6 +560,18 @@ fn time_of(line: &[u8], now: DateTime<Utc>) -> Option<(DateTime<Utc>, bool)> {
         Utc.from_utc_datetime(&(found.local - found.offset)),
         guessed,
     ))
+}
+
+/// A number that alone would not be taken for a time, when the next line of the file begins
+/// with one near it: an old log whose lines begin with their times.
+fn in_series(line: &[u8], next: &[u8], now: DateTime<Utc>) -> Option<(DateTime<Utc>, bool)> {
+    let number = |line: &[u8]| {
+        let (time, end) = epoch_number(line)?;
+        matches!(line.get(end), None | Some(b' ' | b'\t' | b'\r' | b'\n')).then_some(time)
+    };
+    let (time, next) = (number(line)?, number(next)?);
+    let near = (next - time).num_seconds().abs() <= 86400 && !plausible(time, now);
+    near.then(|| (Utc.from_utc_datetime(&time), false))
 }
 
 /// Takes the colour and title codes of terminals out.
@@ -538,12 +628,16 @@ fn level_word(word: &[u8]) -> Option<Level> {
         (
             &[
                 "error", "err", "severe", "fatal", "critical", "crit", "emerg", "alert", "panic",
+                "ftl",
             ],
             Level::Error,
         ),
-        (&["warn", "warning"], Level::Warning),
-        (&["info", "notice"], Level::Info),
-        (&["debug", "trace", "fine"], Level::Debug),
+        (&["warn", "warning", "wrn"], Level::Warning),
+        (&["info", "information", "inf", "notice"], Level::Info),
+        (
+            &["debug", "trace", "fine", "dbg", "vrb", "verbose"],
+            Level::Debug,
+        ),
     ];
     WORDS.iter().find_map(|(words, level)| {
         words
@@ -588,11 +682,16 @@ fn token(line: &[u8], at: usize) -> Option<Token<'_>> {
     };
     let closed = closing.and_then(|c| rest.iter().take(80).position(|&b| b == c));
     let from = closed.map_or(0, |n| n + 1);
-    let length = from
-        + rest[from..]
-            .iter()
-            .take_while(|&&c| c != b' ' && c != b'\t')
-            .count();
+    // "[time][ERROR][name]": the next bracket is a part of its own.
+    let length = match closed.is_some() && matches!(rest.get(from), Some(b'[' | b'(')) {
+        true => from,
+        false => {
+            from + rest[from..]
+                .iter()
+                .take_while(|&&c| c != b' ' && c != b'\t')
+                .count()
+        }
+    };
     let end = start + length;
     Some(Token {
         text: &line[start..end],
@@ -628,6 +727,12 @@ fn level_token(text: &[u8], direct: bool, tabbed: bool) -> Option<Level> {
         // "production.ERROR:" of Laravel.
         word = word.rsplit(|&c| c == b'.').next().unwrap_or(word);
     }
+    // "ERROR/ForkPoolWorker-1" of Celery.
+    if let Some((first, _)) = split_once(word, b'/') {
+        if level_word(first).is_some() && first.iter().all(u8::is_ascii_uppercase) {
+            word = first;
+        }
+    }
     // PostgreSQL's own.
     if word == b"LOG" && colon {
         return Some(Level::Info);
@@ -642,6 +747,35 @@ fn level_token(text: &[u8], direct: bool, tabbed: bool) -> Option<Level> {
     (shouted || bracketed || colon || ((direct || tabbed) && common)).then_some(level)
 }
 
+fn split_once(text: &[u8], at: u8) -> Option<(&[u8], &[u8])> {
+    let n = text.iter().position(|&c| c == at)?;
+    Some((&text[..n], &text[n + 1..]))
+}
+
+/// The marks of some tools, which stand where a level stands.
+fn marked(text: &[u8]) -> Option<Level> {
+    if text.starts_with(b"##[error]") {
+        return Some(Level::Error);
+    }
+    if text.starts_with(b"##[warning]") {
+        return Some(Level::Warning);
+    }
+    match text {
+        // .NET's console.
+        b"fail:" => Some(Level::Error),
+        b"dbug:" | b"trce:" => Some(Level::Debug),
+        _ => None,
+    }
+}
+
+/// "Error handling is described": a word that begins a sentence, not a level.
+fn prose(line: &[u8], word: Token) -> bool {
+    let capital = word.text.first().is_some_and(u8::is_ascii_uppercase)
+        && word.text[1..].iter().all(u8::is_ascii_lowercase);
+    let rest = &line[word.end..];
+    capital && rest.first() == Some(&b' ') && rest.get(1).is_some_and(u8::is_ascii_lowercase)
+}
+
 /// What may stand between a time and the level: a thread, a process, a host, an id.
 fn between(line: &[u8], part: Token, before: &[u8]) -> bool {
     let text = part.text;
@@ -649,7 +783,15 @@ fn between(line: &[u8], part: Token, before: &[u8]) -> bool {
     let name = text
         .iter()
         .all(|c| c.is_ascii_alphanumeric() || b"-_.$".contains(c));
-    matches!(text.first(), Some(b'[' | b'(' | b'<' | b'+'))
+    // "app.py:12".
+    let place = text.contains(&b'.')
+        && split_once(text, b':')
+            .is_some_and(|(_, n)| !n.is_empty() && n.iter().all(u8::is_ascii_digit));
+    // The stream of `aws logs tail`.
+    let stream = text.len() >= 16 && text.contains(&b'/') && text.first() != Some(&b'/');
+    place
+        || stream
+        || matches!(text.first(), Some(b'[' | b'(' | b'<' | b'+' | b'#'))
         || text.iter().all(u8::is_ascii_digit)
         || [&b"-"[..], b"--", b"---", b"|", b":", b"stdout", b"stderr", b"F", b"P"].contains(&text)
         // A zone: "UTC".
@@ -666,8 +808,19 @@ fn between(line: &[u8], part: Token, before: &[u8]) -> bool {
         || name && before == b"-" && next.is_some_and(|n| n.text == b"-")
 }
 
+/// A `level=` field, or a value in quotes: what follows is the message's.
+fn begins_fields(text: &[u8]) -> bool {
+    let level = [&b"level="[..], b"lvl=", b"severity=", b"loglevel="];
+    level.iter().any(|name| text.starts_with(name)) || text.windows(2).any(|w| w == b"=\"")
+}
+
 /// The level after the time, from `at` on.
-fn level_after(line: &[u8], mut at: usize, kind: Option<&str>) -> Option<Level> {
+fn level_after(
+    line: &[u8],
+    mut at: usize,
+    kind: Option<&str>,
+    now: DateTime<Utc>,
+) -> Option<Level> {
     let mut before: &[u8] = b"";
     // After a syslog time: a host and the program's tag.
     if kind == Some("syslog") {
@@ -683,8 +836,22 @@ fn level_after(line: &[u8], mut at: usize, kind: Option<&str>) -> Option<Level> 
     }
     for n in 0..8 {
         let part = token(line, at)?;
-        if let Some(level) = level_token(part.text, n == 0 && before.is_empty(), part.tabbed) {
+        let start = part.end - part.text.len();
+        // klog's own, after what syslog or journald put before it.
+        if let Some((level, _)) = klog(line, start, now) {
             return Some(level);
+        }
+        let found = level_token(part.text, n == 0 && before.is_empty(), part.tabbed);
+        if let Some(level) = found.or_else(|| marked(part.text)) {
+            return Some(level);
+        }
+        // A second time: an export that puts its own first.
+        if let Some(time) = time_at(line, start, now) {
+            at = time.end;
+            continue;
+        }
+        if begins_fields(part.text) {
+            return None;
         }
         if kind == Some("redis") {
             match part.text {
@@ -717,7 +884,28 @@ fn access_level(line: &[u8], after: usize) -> Option<Level> {
 
 /// The `level` or `severity` of a line of JSON.
 fn json_level(value: &serde_json::Value) -> Option<Level> {
-    let field = ["level", "lvl", "severity", "loglevel", "log.level"]
+    // journald's, as syslog numbers them.
+    if let Some(n) = value
+        .get("PRIORITY")
+        .and_then(|v| v.as_str()?.parse::<u8>().ok())
+    {
+        return Some(match n {
+            0..=3 => Level::Error,
+            4 => Level::Warning,
+            5 | 6 => Level::Info,
+            _ => Level::Debug,
+        });
+    }
+    let names = [
+        "level",
+        "lvl",
+        "severity",
+        "loglevel",
+        "log.level",
+        "levelname",
+        "@l",
+    ];
+    let field = names
         .iter()
         .find_map(|name| value.get(*name))
         .or_else(|| value.get("log")?.get("level"));
@@ -751,8 +939,14 @@ pub(crate) fn level_of(line: &[u8]) -> Level {
     if let Some(value) = json_of(line) {
         return json_level(&value).unwrap_or(Level::Other);
     }
-    if let Some(value) = field(line, &["level", "lvl", "severity", "loglevel"]) {
-        return level_word(value).unwrap_or(Level::Other);
+    if line.starts_with(b"npm ERR!") {
+        return Level::Error;
+    }
+    if line.starts_with(b"npm WARN") {
+        return Level::Warning;
+    }
+    if let Some(level) = ruby_level(line) {
+        return level;
     }
     let (severity, start) = priority(line);
     if let Some(level) = severity {
@@ -766,38 +960,50 @@ pub(crate) fn level_of(line: &[u8]) -> Level {
     if let Some(level) = access_time(line).and_then(|t| access_level(line, t.end)) {
         return level;
     }
+    let time = leading_time(line, now);
+    // Where the time ends, with what closes it.
+    let said = time.as_ref().map_or(start, |t| {
+        let closes = matches!(line.get(t.end), Some(b']' | b')' | b'"' | b',' | b':'));
+        t.end + usize::from(closes)
+    });
+    if let Some(value) = json_after(line, said) {
+        return json_level(&value).unwrap_or(Level::Other);
+    }
+    let field = || {
+        let value = field(line, &["level", "lvl", "severity", "loglevel"])?;
+        Some(level_word(value).unwrap_or(Level::Other))
+    };
     // A line that goes on from the one before names no level of its own.
     if matches!(line.first(), Some(b' ' | b'\t')) {
-        return Level::Other;
+        return field().unwrap_or(Level::Other);
     }
-    let first = token(line, start).and_then(|t| level_token(t.text, true, t.tabbed));
+    // Before the time: "[ERROR] <time>".
+    let first = token(line, start)
+        .filter(|word| time.is_some() || !prose(line, *word))
+        .and_then(|t| level_token(t.text, true, t.tabbed).or_else(|| marked(t.text)));
     if let Some(level) = first {
         return level;
     }
-    let time = leading_time(line, now);
-    let said = time.as_ref().map_or(start, |t| t.end);
-    let found = match time {
-        Some(time) => {
-            let closed = usize::from(matches!(
-                line.get(time.end),
-                Some(b']' | b')' | b'"' | b',')
-            ));
-            level_after(line, time.end + closed, Some(time.kind))
+    let kind = time.as_ref().map(|t| t.kind);
+    let mut at = said;
+    // Without a time that is recognised: a clock alone, a day and a month in an order that is not
+    // certain.
+    if time.is_none() {
+        while let Some(part) = token(line, at).filter(|p| {
+            p.text.first().is_some_and(u8::is_ascii_digit)
+                && p.text.iter().all(|c| b"0123456789:./-,".contains(c))
+        }) {
+            at = part.end;
         }
-        // Without a time, or with one that is not recognised: a clock alone, a day and a month
-        // in an order that is not certain.
-        None => {
-            let mut at = start;
-            while let Some(part) = token(line, at).filter(|p| {
-                p.text.first().is_some_and(u8::is_ascii_digit)
-                    && p.text.iter().all(|c| b"0123456789:./-,".contains(c))
-            }) {
-                at = part.end;
-            }
-            level_after(line, at, None)
+    }
+    let prose_first = time.is_none() && token(line, at).is_some_and(|word| prose(line, word));
+    if !prose_first {
+        if let Some(level) = level_after(line, at, kind, now) {
+            return level;
         }
-    };
-    if let Some(level) = found {
+    }
+    // Where a level stands wins over a `level=` further on, which may be in the message.
+    if let Some(level) = field() {
         return level;
     }
     // What a program says when it dies, with no level at all.
@@ -909,7 +1115,11 @@ pub(crate) fn fill(bundle: &mut Bundle, root: &Dir, files: &[Written], cancel: &
             let lines = head
                 .split(|&c| c == b'\n')
                 .chain(tail.split(|&c| c == b'\n').skip(1));
-            for (time, no_year) in lines.filter_map(|line| time_of(line, now)) {
+            let lines: Vec<&[u8]> = lines.collect();
+            let times = lines.iter().enumerate().filter_map(|(n, line)| {
+                time_of(line, now).or_else(|| in_series(line, lines.get(n + 1)?, now))
+            });
+            for (time, no_year) in times {
                 guessed |= no_year;
                 bundle.from = Some(bundle.from.map_or(time, |t| t.min(time)));
                 bundle.to = Some(bundle.to.map_or(time, |t| t.max(time)));
@@ -1340,6 +1550,57 @@ mod tests {
         ("1772359890", "03-01 10:11:30", "-"),
         ("1712345678 items were counted", "-", "-"),
         ("1772359890 started", "03-01 10:11:30", "-"),
+        // klog after what syslog and journald put before it
+        ("Mar 01 10:11:12 node1 kubelet[1234]: E0301 10:11:12.123456    1234 pod_workers.go:951] \"x\"", "03-01 10:11:12", "E"),
+        ("Mar 01 10:11:12 node1 kubelet[1234]: I0301 10:11:12.123456    1234 prober.go:116] \"Probe failed\"", "03-01 10:11:12", "I"),
+        ("2026-03-01T10:11:12+0000 node1 kubelet[1234]: W0301 10:11:12.123456 1 a.go:1] x", "03-01 10:11:12", "W"),
+        // JSON and logfmt after a container's prefix
+        (r#"2026-03-01T10:11:41.123456789Z stdout F {"level":"error","msg":"json in cri"}"#, "03-01 10:11:41", "E"),
+        (r#"2026-03-01T10:11:41.123456789Z stdout F {"level":"info","msg":"error in the message"}"#, "03-01 10:11:41", "I"),
+        (r#"web-1  | {"level":"warn","time":"2026-03-01T10:11:41Z","msg":"error"}"#, "03-01 10:11:41", "W"),
+        (r#"[pod/api-7d9/app] {"severity":"ERROR","ts":"2026-03-01T10:11:41Z"}"#, "03-01 10:11:41", "E"),
+        (r#"web-1  | level=error msg="x""#, "-", "E"),
+        // Brackets without a blank between
+        ("[2026-03-01T10:11:12,345][WARN ][o.e.c.r.a.DiskThresholdMonitor] [node-1] high", "03-01 10:11:12", "W"),
+        ("[2026-03-01T10:11:12,345][ERROR][o.e.b.Bootstrap] [node-1] exception", "03-01 10:11:12", "E"),
+        // Tomcat
+        ("01-Mar-2026 10:11:12.345 SEVERE [main] org.apache.catalina.core.StandardService Failed", "03-01 10:11:12", "E"),
+        ("01-Mar-2026 10:11:12.345 INFO [main] org.apache.catalina.startup.Catalina.start Server", "03-01 10:11:12", "I"),
+        // The level after the time wins over one in the message
+        ("2026-03-01T10:11:12Z ERROR failed with level=info in the text", "03-01 10:11:12", "E"),
+        ("Mar 01 10:11:12 host app[1]: ERROR retry level=debug", "03-01 10:11:12", "E"),
+        (r#"2026-03-01T10:11:12Z caller=a.go msg="failed ERROR twice" level=info"#, "03-01 10:11:12", "I"),
+        // An offset after a blank
+        ("[2026-03-01 10:11:12 +0200] [1234] [ERROR] Worker failed to boot.", "03-01 08:11:12", "E"),
+        ("2026-03-01 10:11:12.345 +02:00 [ERR] serilog text", "03-01 08:11:12", "E"),
+        ("2026-03-01 10:11:12.345 +02:00 [INF] serilog text with Error word", "03-01 08:11:12", "I"),
+        // A number that is no time
+        ("1234567890 ERROR an order number at the start", "-", "E"),
+        ("1000000001 processed", "-", "-"),
+        ("2026030110 rows in the table", "-", "-"),
+        ("1234567890.250 456 10.0.0.1 TCP_MISS/200", "02-13 23:31:30", "-"),
+        ("[1234567890] SERVICE ALERT: x", "02-13 23:31:30", "-"),
+        // Others
+        ("[2026-03-01 10:11:12,345: ERROR/ForkPoolWorker-1] Task app.x[1] raised", "03-01 10:11:12", "E"),
+        ("[2026-03-01 10:11:12,345: INFO/MainProcess] Task handled, no error", "03-01 10:11:12", "I"),
+        ("E, [2026-03-01T10:11:12.345678 #1234] ERROR -- : boom (RuntimeError)", "03-01 10:11:12", "E"),
+        ("I, [2026-03-01T10:11:12.345678 #1234]  INFO -- : Completed 500 Error", "03-01 10:11:12", "I"),
+        ("2026-03-01T10:11:12.345000+00:00 app/app/0123456789abcdef ERROR from aws logs tail", "03-01 10:11:12", "E"),
+        ("2026-03-01T10:11:12.345000+00:00 app/app/0123456789abcdef GET /error 200", "03-01 10:11:12", "-"),
+        ("1772359872345 2026-03-01T10:11:12Z ERROR cloudwatch export", "03-01 10:11:12", "E"),
+        ("fail: Microsoft.AspNetCore.Server.Kestrel[13]", "-", "E"),
+        ("2026-03-01T10:11:12.1234567Z ##[error]Process completed with exit code 1.", "03-01 10:11:12", "E"),
+        ("npm ERR! code ELIFECYCLE", "-", "E"),
+        ("2026-03-01 10:11:12 app.py:12 ERROR pytest style", "03-01 10:11:12", "E"),
+        (r#"{"levelname":"ERROR","message":"python","asctime":"2026-03-01 10:11:12,345"}"#, "03-01 10:11:12", "E"),
+        (r#"{"@t":"2026-03-01T10:11:12.0000000Z","@l":"Error","@mt":"serilog"}"#, "03-01 10:11:12", "E"),
+        (r#"{"PRIORITY":"3","MESSAGE":"journal","__REALTIME_TIMESTAMP":"1772359872000000"}"#, "03-01 10:11:12", "E"),
+        // Prose stays prose
+        ("Error handling is described in the manual", "-", "-"),
+        ("Warning signs were ignored", "-", "-"),
+        ("Info about the build follows", "-", "-"),
+        ("Warning  BackOff  3m (x5 over 10m)  kubelet  Back-off restarting", "-", "W"),
+        ("Error: Cannot find module 'express'", "-", "E"),
     ];
 
     #[test]
