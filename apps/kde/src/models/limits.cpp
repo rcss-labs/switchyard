@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QJsonArray>
 #include <QLocale>
+#include <memory>
 
 #include "models/question.h" // stepsFromJson
 #include "models/questionscontroller.h"
@@ -272,18 +273,24 @@ void LimitsController::typeRequested(const QJsonObject &data)
         answer(typeId, refused);
         return;
     }
-    const auto why = [this, id, refusal, seen = first.inputs]() -> QString {
+    // Since the request, the line has got nothing but what is typed here: not a key, and no other paste of the app,
+    // such as the path of an attached file.
+    const auto why = [this, id, refusal, seen = first.inputs](int pasted) -> QString {
         const TerminalUse use = m_terminals->terminalUse(id);
         const QString other = refusal(use);
         if (other == QLatin1String("no_mark") || other == QLatin1String("no_terminal")) return other;
-        return use.inputs != seen ? QStringLiteral("owner_input") : other;
+        return use.inputs != seen + quint64(pasted) ? QStringLiteral("owner_input") : other;
     };
+    const auto pasted = std::make_shared<int>(0); // as of the last step asked about
     m_terminals->typeSteps(id, terminal, *steps,
-                           [this, typeId, why](const QString &problem) {
-                               const QString reason = why();
+                           [this, typeId, why, pasted](const QString &problem) {
+                               const QString reason = why(*pasted);
                                answer(typeId, problem.isEmpty() ? QString() : reason.isEmpty() ? QStringLiteral("failed") : reason);
                            },
-                           [why] { return !why().isEmpty(); });
+                           [why, pasted](int typed) {
+                               *pasted = typed;
+                               return !why(typed).isEmpty();
+                           });
 }
 
 } // namespace sy

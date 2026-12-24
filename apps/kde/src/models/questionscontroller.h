@@ -26,7 +26,7 @@ struct TerminalUse {
     QDateTime started;          ///< the program in it
     QDateTime inputAt;          ///< the last input of a line: the owner's, or text the app put there for them
     bool lastWasReturn = false; ///< that input was a Return: the line is empty
-    quint64 inputs = 0;         ///< counts what the owner did
+    quint64 inputs = 0;         ///< counts what the owner did, and each text the app pasted
 };
 
 class AnswerTerminals {
@@ -144,9 +144,10 @@ public:
     /// The terminal that would be typed into now; 0 when there is none or something is already on its way.
     quint64 reserve(const QString &id);
     /// Types Core's steps (none: nothing to type) and frees the agent; `done` gets a sentence when it was not typed.
-    /// `held` is asked before each step, also after the wait before Return; true: type no more.
+    /// `held` is asked before each step, also after the wait before Return, with the number of texts typed so far;
+    /// true: type no more.
     void typeSteps(const QString &id, quint64 terminal, const QList<TerminalStep> &steps, std::function<void(const QString &)> done,
-                   std::function<bool()> held = {});
+                   std::function<bool(int pasted)> held = {});
     TerminalUse terminalUse(const QString &id) const { return m_terminals ? m_terminals->use(id) : TerminalUse{}; }
     /// A dialog, or anything else the program asks in its terminal: a Return there sends no line.
     bool dialogOpen(const QString &id) const;
@@ -172,7 +173,8 @@ private:
     using Place = QPair<QString, QString>;
     struct Phase { QString name, sentence; };
     struct Typing {
-        std::function<bool()> held = {};
+        std::function<bool(int pasted)> held = {};
+        int pastes = 0; ///< texts typed so far
         QString id, key, questionId;
         QList<TerminalStep> steps;
         QJsonObject answer;
