@@ -889,6 +889,37 @@ mod tests {
     }
 
     #[test]
+    fn commits_that_pull_with_rebase_replaced_do_not_keep_a_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, "");
+        commit(&wt, "one.txt");
+        commit(&wt, "two.txt");
+        for file in ["theirs.txt", "more.txt"] {
+            commit(&repo, file);
+            let from = repo.to_str().unwrap();
+            run(&wt, &["pull", "-q", "--rebase", from, "main"]);
+        }
+        git().remove_worktree(&repo, &wt, false).unwrap();
+    }
+
+    /// `git gc` packs a tag made here like one that came with the clone.
+    #[test]
+    fn a_packed_tag_on_a_commit_of_nobody_else_keeps_the_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, ".terraform/\n");
+        let url = upstream(tmp.path());
+        for way in 0..4 {
+            let at = module(&url, &wt.join(".terraform/modules"), way);
+            let tree = run(&at, &["rev-parse", "HEAD^{tree}"]);
+            let made = run(&at, &["commit-tree", &tree, "-p", "HEAD", "-m", "by hand"]);
+            run(&at, &["tag", "mine", &made]);
+            run(&at, &["pack-refs", "--all"]);
+            assert!(kept(&repo, &wt).contains(".terraform/"), "{at:?}");
+            fs::remove_dir_all(wt.join(".terraform")).unwrap();
+        }
+    }
+
+    #[test]
     fn a_change_that_git_status_hides_keeps_the_worktree() {
         let tmp = TempDir::new().unwrap();
         let (repo, wt) = worktree_with(&tmp, "");

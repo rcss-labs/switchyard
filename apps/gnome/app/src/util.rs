@@ -542,7 +542,19 @@ pub fn splice_rows<T: PartialEq + 'static>(store: &gtk::gio::ListStore, rows: Ve
     let after = (0..shorter - before)
         .take_while(|&i| same(old - 1 - i, &rows[rows.len() - 1 - i]))
         .count();
-    if before + after == old && old == rows.len() {
+    if old == rows.len() {
+        // Each row that changed, alone: an equal one between two of them keeps its widget.
+        let mut rows = rows.into_iter().enumerate().skip(before).peekable();
+        while let Some((at, row)) = rows.next() {
+            if same(at, &row) {
+                continue;
+            }
+            let mut new = vec![glib::BoxedAnyObject::new(row)];
+            while let Some((_, row)) = rows.next_if(|(at, row)| !same(*at, row)) {
+                new.push(glib::BoxedAnyObject::new(row));
+            }
+            store.splice(at as u32, new.len() as u32, &new);
+        }
         return;
     }
     let take = rows.len() - before - after;
@@ -553,4 +565,22 @@ pub fn splice_rows<T: PartialEq + 'static>(store: &gtk::gio::ListStore, rows: Ve
         .map(glib::BoxedAnyObject::new)
         .collect();
     store.splice(before as u32, (old - before - after) as u32, &new);
+}
+
+#[cfg(test)]
+mod splice_tests {
+    use super::*;
+
+    /// A row that is built again loses what it was scrolled to and what was selected in it.
+    #[test]
+    fn a_row_between_two_that_changed_is_left_as_it_is() {
+        let store = gtk::gio::ListStore::new::<gtk::glib::BoxedAnyObject>();
+        splice_rows(&store, vec!["a 1s", "log", "b 1s", "end"]);
+        let log = store.item(1);
+        splice_rows(&store, vec!["a 2s", "log", "b 2s", "end"]);
+        assert_eq!(store.item(1), log);
+        assert_eq!(store.n_items(), 4);
+        splice_rows(&store, vec!["new", "a 2s", "log", "b 2s", "end"]);
+        assert_eq!(store.item(2), log);
+    }
 }
