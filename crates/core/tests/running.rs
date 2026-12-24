@@ -22,8 +22,12 @@ fn stand_in_server() {
         // SAFETY: ignoring a signal has no preconditions.
         unsafe { libc::signal(libc::SIGTERM, libc::SIG_IGN) };
     }
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
+    let listener = std::env::var_os("STAND_IN_QUIET")
+        .is_none()
+        .then(|| TcpListener::bind("127.0.0.1:0").unwrap());
+    let port = listener
+        .as_ref()
+        .map_or(0, |l| l.local_addr().unwrap().port());
     let _child = std::env::var_os("STAND_IN_CHILD").map(|child| {
         helper()
             .env("STAND_IN", child)
@@ -366,4 +370,35 @@ async fn a_container_row_is_stopped_through_docker() {
         posts,
         [format!("POST /containers/{}/stop HTTP/1.1", &full[..12])]
     );
+}
+
+#[tokio::test]
+async fn a_process_that_is_no_row_is_not_stopped() {
+    let mut rig = plain_rig().await;
+    let (id, folder) = agent(&mut rig).await;
+    let mut quiet = server(&rig, &folder, Some(&id), &["STAND_IN_QUIET"]);
+    let start = switchyard_proto::sweep::own_processes()
+        .into_iter()
+        .find(|p| p.0 == quiet.pid)
+        .unwrap()
+        .2;
+    let row = format!("local:{}:{start}", quiet.pid);
+    let error = rig
+        .err("running.stop", json!({"id": row, "force": true}))
+        .await;
+    assert_eq!(error.0, -32001, "{error:?}");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(quiet.alive());
+}
+
+#[tokio::test]
+async fn a_process_of_another_user_is_refused_in_the_systems_words() {
+    // SAFETY: getuid has no preconditions.
+    if unsafe { libc::getuid() } == 0 {
+        return;
+    }
+    let mut rig = plain_rig().await;
+    let error = rig.err("running.stop", json!({"id": "local:1:0"})).await;
+    assert_eq!(error.0, -32005, "{error:?}");
+    assert!(error.1.contains("not permitted"), "{error:?}");
 }

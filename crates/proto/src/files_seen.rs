@@ -36,6 +36,12 @@ pub struct SeenFiles {
     pub unread_changed: Vec<String>,
     pub never: Vec<String>,
     pub never_total: u32,
+    /// `false`: which files were never opened cannot be told, so `never` says nothing.
+    #[serde(default = "known", skip_serializing_if = "is_known")]
+    pub never_known: bool,
+    /// Sentences for the owner, each said once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub more: Option<SeenMore>,
 }
@@ -74,4 +80,12 @@ pub struct SeenMore {
 pub struct SeenCounts {
     pub read: u32,
     pub changed: u32,
+}
+
+fn known() -> bool {
+    true
+}
+
+fn is_known(known: &bool) -> bool {
+    *known
 }

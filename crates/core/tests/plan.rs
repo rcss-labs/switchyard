@@ -215,8 +215,8 @@ async fn a_plan_over_its_limits_is_refused_with_the_place() {
         (json!({"groups": "all"}), "groups".to_string()),
         (json!(["a"]), String::new()),
         (
-            with(&|s| s[0]["pad"] = json!("x".repeat(256 * 1024))),
-            String::new(),
+            with(&|s| s[0]["pad"] = json!("x".repeat(1_000_000))),
+            format!("{at}[0]"),
         ),
     ];
     for (plan, path) in cases {
@@ -878,10 +878,18 @@ async fn a_stale_step_is_counted_once_as_stale() {
     let steps = [("a", "running"), ("b", "waiting"), ("c", "done")];
     report(&mut rig, &id, stated(&steps)).await;
     rig.event(&id, "Stop", json!({})).await;
+    // Who waits does not work: only what runs is stale, as long as the agent has not ended.
     let counts = get(&mut rig).await["counts"].clone();
-    let want = json!({"done": 1, "running": 0, "waiting": 0, "failed": 0,
-        "todo": 0, "skipped": 0, "stale": 2});
+    let want = json!({"done": 1, "running": 0, "waiting": 1, "failed": 0,
+        "todo": 0, "skipped": 0, "stale": 1});
     assert_eq!(counts, want);
+
+    rig.ok("sessions.finish", json!({"id": id})).await;
+    let counts = get(&mut rig).await["counts"].clone();
+    assert_eq!(
+        (&counts["waiting"], &counts["stale"]),
+        (&json!(0), &json!(2))
+    );
 }
 
 #[tokio::test]
@@ -916,4 +924,174 @@ async fn a_step_is_listed_once_from_how_it_was_seen() {
     let newest = changed(&get(&mut rig).await)[0].clone();
     assert_eq!(newest, change("c", "", "failed"));
     assert_eq!(changed(&get(&mut rig).await).len(), 2);
+}
+
+#[tokio::test]
+async fn a_plan_without_steps_takes_the_plan_back() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    report(&mut rig, &id, stated(&[("a", "todo")])).await;
+    for empty in [
+        json!({"groups": []}),
+        json!({"groups": [{"id": "g", "title": "G", "goals": []}]}),
+    ] {
+        report(&mut rig, &id, stated(&[("a", "todo")])).await;
+        let params = json!({"session_id": id, "plan": empty});
+        assert_eq!(rig.ok("plan.report", params).await["steps"], 0);
+        let plan = get(&mut rig).await;
+        assert_eq!(goal_of(&plan, &id)["source"], "project", "{plan}");
+        let shown = rig.ok("plan.show", json!({"session_id": id})).await;
+        assert!(shown["plan"].is_null(), "{shown}");
+    }
+}
+
+#[tokio::test]
+async fn the_owners_goal_stays_when_its_group_is_gone() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let plan = json!({"groups": [{"id": "v1", "title": "Version 1", "goals": [
+        {"id": "x", "title": "X", "steps": [{"id": "a", "title": "a", "state": "todo"}]}]}]});
+    report(&mut rig, &id, plan).await;
+    let group = get(&mut rig).await["groups"][0]["id"].clone();
+    edit(
+        &mut rig,
+        json!({"op": "add_goal", "group": group, "title": "Mine"}),
+    )
+    .await;
+    // The agent goes on to its next version.
+    report(&mut rig, &id, stated(&[("b", "todo")])).await;
+    let plan = get(&mut rig).await;
+    let mine = goal_titled(&plan, "Mine")["id"].clone();
+    let of = plan["groups"].as_array().unwrap().iter();
+    let mut of = of.filter(|g| g["id"] == group);
+    assert_eq!(of.next().unwrap()["title"], "Version 1", "{plan}");
+
+    edit(&mut rig, json!({"op": "delete", "id": mine})).await;
+    let plan = get(&mut rig).await;
+    assert!(!plan.to_string().contains("Version 1"), "{plan}");
+}
+
+#[tokio::test]
+async fn two_thousand_steps_with_full_titles_fit_and_a_longer_plan_is_refused_at_its_place() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let plan = |note: usize| {
+        let step = |n: usize| {
+            json!({"id": format!("step-{n}"), "title": "t".repeat(200), "state": "todo",
+                "note": "n".repeat(note)})
+        };
+        let steps: Vec<Value> = (0..2000).map(step).collect();
+        json!({"goals": [{"id": "g", "title": "G", "steps": steps}]})
+    };
+    let params = json!({"session_id": id, "plan": plan(0)});
+    assert_eq!(rig.ok("plan.report", params).await["steps"], 2000);
+
+    let params = json!({"session_id": id, "plan": plan(500)});
+    let refused = rig.client.call(1, "plan.report", params).await["error"].clone();
+    let path = refused["data"]["path"].as_str().unwrap();
+    assert!(path.starts_with("goals[0].steps["), "{refused}");
+}
+
+/// Looks at the file until it holds `text`.
+async fn holds(file: &std::path::Path, text: &str) -> bool {
+    for _ in 0..100 {
+        if std::fs::read_to_string(file).is_ok_and(|t| t.contains(text)) {
+            return true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    false
+}
+
+#[tokio::test]
+async fn a_write_that_failed_is_tried_again_also_at_the_stop() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let file = rig.cfg.data_dir.join("plan.json");
+    // Nothing can be written where this folder stands.
+    let in_the_way = rig.cfg.data_dir.join("plan.json.new");
+    for step in ["while-running", "at-the-stop"] {
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        std::fs::create_dir_all(in_the_way.join("full")).unwrap();
+        report(&mut rig, &id, stated(&[(step, "todo")])).await;
+        // The writer has had its try.
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert!(!std::fs::read_to_string(&file).is_ok_and(|t| t.contains(step)));
+        std::fs::remove_dir_all(&in_the_way).unwrap();
+        if step == "at-the-stop" {
+            rig.stop_core().await;
+        }
+        assert!(holds(&file, step).await, "{step}");
+    }
+}
+
+#[tokio::test]
+async fn a_broken_plan_file_is_said_once_and_the_first_copy_stays() {
+    let mut rig = rig().await;
+    let file = rig.cfg.data_dir.join("plan.json");
+    for text in ["{ first", "{ second"] {
+        rig.stop_core().await;
+        std::fs::write(&file, text).unwrap();
+        rig.start_core().await;
+        let notes = get(&mut rig).await["notes"].to_string();
+        assert!(notes.contains("could not be read"), "{notes}");
+        let seen = rig.ok("plan.seen", json!({})).await;
+        assert!(seen.get("notes").is_none(), "{seen}");
+    }
+    let first = std::fs::read_to_string(rig.cfg.data_dir.join("plan.json.broken")).unwrap();
+    assert_eq!(first, "{ first");
+    let second = std::fs::read_to_string(rig.cfg.data_dir.join("plan.json.broken.2")).unwrap();
+    assert_eq!(second, "{ second");
+}
+
+#[tokio::test]
+async fn a_change_of_a_step_that_is_gone_is_not_listed() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    report(&mut rig, &id, stated(&[("a", "todo"), ("b", "todo")])).await;
+    set(&mut rig, &id, "a", "failed").await;
+    set(&mut rig, &id, "b", "failed").await;
+    report(&mut rig, &id, stated(&[("b", "failed")])).await;
+    let plan = get(&mut rig).await;
+    assert_eq!(changed(&plan), [change("b", "todo", "failed")]);
+}
+
+#[tokio::test]
+async fn a_step_stated_again_under_another_id_is_not_news() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    report(&mut rig, &id, stated(&[("a", "todo")])).await;
+    set(&mut rig, &id, "a", "done").await;
+    let since = step(&get(&mut rig).await, "a")["since"].clone();
+    rig.ok("plan.seen", json!({})).await;
+    later(&rig, 600);
+    let mut again = stated(&[("a2", "done")]);
+    again["groups"][0]["goals"][0]["steps"][0]["title"] = json!("Step a");
+    report(&mut rig, &id, again).await;
+    let plan = get(&mut rig).await;
+    assert_eq!(step(&plan, "a2")["since"], since, "{plan}");
+    assert!(changed(&plan).is_empty(), "{plan}");
+}
+
+#[tokio::test]
+async fn ended_subagents_that_no_step_speaks_of_fold_and_name_the_failed_one() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    let _yard = rig.yard(&id).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    report(&mut rig, &id, stated(&[("a", "todo")])).await;
+    subagents(&rig.cfg.home, &id);
+    for _ in 0..300 {
+        let plan = get(&mut rig).await;
+        if plan.to_string().contains("subagents finished") {
+            let seen = goal_titled(&plan, "Seen by Switchyard");
+            let line = &seen["steps"][1];
+            assert_eq!(line["id"], "w:ended", "{plan}");
+            assert_eq!(line["title"], "2 subagents finished, 1 failed");
+            assert_eq!(line["note"], "Failed: try the old way");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("never folded");
 }

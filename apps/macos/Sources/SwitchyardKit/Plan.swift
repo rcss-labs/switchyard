@@ -184,7 +184,10 @@ extension PlanStep {
             }
             let at = (said?.at ?? since).map { " at \(time($0))" } ?? ""
             let waited = state == .waiting ? (waitingFor ?? (source == .session ? "you" : nil)).map { " for \($0)" } ?? "" : ""
-            parts.append("said \(state.rawValue)\(waited)\(at); the agent \(gone)")
+            parts.append("said \(shownState)\(waited)\(at); the agent \(gone)")
+        } else if let stateWord {
+            // Not said to be anything that this app knows: only Core's own word.
+            parts.append(stateWord)
         } else {
             switch state {
             case .running:
@@ -202,7 +205,7 @@ extension PlanStep {
             }
         }
         if let note { parts.append(note) }
-        if stale != true, let said { parts.append("the agent said \(said.state.rawValue) at \(time(said.at))") }
+        if stale != true, let said { parts.append("the agent said \(said.shownState) at \(time(said.at))") }
         return parts.joined(separator: " · ")
     }
 
@@ -234,13 +237,17 @@ public final class PlanModel {
     @ObservationIgnored private var marks = 0
     /// The step that a tile last went to, by state.
     @ObservationIgnored private var cursor: [PlanState: String] = [:]
-    /// A "seen" that did not arrive: it is sent again with the next reading.
-    @ObservationIgnored private var unsent = false
     /// The agents that are being asked for their plan.
     public private(set) var asking: Set<String> = []
+    /// While the screen is not shown, Core is asked at most this often.
+    @ObservationIgnored public var closedInterval = Duration.seconds(60)
+    @ObservationIgnored private var closedRead: ContinuousClock.Instant?
+    @ObservationIgnored private var closedPending = false
 
     /// The screen is shown: "seen" moves when it is left.
     @ObservationIgnored private var visible = false
+    /// The last reading of the shown screen arrived: only then has the owner seen what "seen" would cover.
+    @ObservationIgnored private var shownWell = false
     /// Numbers the calls: an answer older than what is shown is left out.
     @ObservationIgnored private var asked = 0
     @ObservationIgnored private var taken = 0
@@ -249,6 +256,7 @@ public final class PlanModel {
         // Also before Core is known to have plans: the app can start on this screen.
         guard !visible else { return }
         visible = true
+        shownWell = false
         Task { await load() }
     }
 
@@ -285,7 +293,9 @@ public final class PlanModel {
         switch wait.kind {
         case "question": return there ? .answer(wait.sessionId) : nothing
         case "step":
-            guard let goal = wait.goal, let step = wait.step, has(goal: goal, step: step) else { return nothing }
+            guard let goal = wait.goal, let step = wait.step, has(goal: goal, step: step) else {
+                return .nothing(there ? "that step is no longer in the plan" : "this agent is gone")
+            }
             return .show(goal: goal, step: step)
         case "pull" where there && (wait.url == nil || Plan.holds(heldPull(wait.sessionId), wait.url)):
             return .pull(wait.sessionId)
@@ -317,16 +327,41 @@ public final class PlanModel {
 
     /// A failed call keeps what is shown.
     public func load() async {
-        if unsent {
-            await markSeen()
-            if !unsent { return }
+        guard supported else { return }
+        if visible {
+            do {
+                try await call { try await $0.plan() }
+                shownWell = true
+            } catch {
+                shownWell = false
+            }
+            return
         }
-        try? await call { try await $0.plan() }
+        // Only what waits is counted: Core answers from what it holds and starts no reading.
+        if let last = closedRead, last.duration(to: .now) < closedInterval {
+            guard !closedPending else { return }
+            closedPending = true
+            Task {
+                try? await Task.sleep(until: last.advanced(by: closedInterval), clock: .continuous)
+                closedPending = false
+                await load()
+            }
+            return
+        }
+        closedRead = .now
+        try? await call { try await $0.plan(look: false) }
+    }
+
+    /// A new connection is asked at once.
+    func connected() async {
+        closedRead = nil
+        await load()
     }
 
     public func markSeen() async {
-        unsent = false
-        do { try await call { try await $0.planSeen() } } catch { unsent = true }
+        guard shownWell else { return }
+        // One that fails is dropped: sent later, it would mark as seen what the owner never looked at.
+        try? await call { try await $0.planSeen() }
     }
 
     public func edit(_ edit: PlanEdit) async {
@@ -400,7 +435,8 @@ public final class PlanModel {
         asking.insert(session)
         defer { asking.remove(session) }
         guard let steps = await store.run({ try await store.client.planAsk(session) }) else { return }
-        if let why = await store.type(steps, into: terminal, session: session) { store.showToast("\(name): \(why)", isError: true) }
+        if !terminal.lineClear { store.showToast("\(name): \(AppStore.lineInTheWay)", isError: true) }
+        else if let why = await store.type(steps, into: terminal, session: session) { store.showToast("\(name): \(why)", isError: true) }
         else { store.showToast("\(name) was asked for its plan.", isError: false) }
     }
 }

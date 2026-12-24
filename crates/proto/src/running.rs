@@ -9,6 +9,9 @@ pub struct Running {
     pub rows: Vec<RunningRow>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub not_listed: Vec<String>,
+    /// Sentences for the owner: computers that have not answered yet.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

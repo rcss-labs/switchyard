@@ -101,6 +101,8 @@ public final class FakeCoreState: @unchecked Sendable {
         didSet { if planEnabled { settings.planReports = true } }
     }
     public var plan = Plan()
+    /// Whether each `plan.get` asked Core to look; true when it was left out.
+    public internal(set) var planLooks: [Bool] = []
     /// The `plan.edit` calls, as their parameters.
     public var planEdits: [JSONValue] = []
     public var planSeenCount = 0

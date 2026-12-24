@@ -134,7 +134,9 @@ pub struct AppState {
     /// What Core said it can do in `system.ping`; empty for an older Core.
     pub capabilities: Vec<String>,
     /// What the plan screen shows; read only while it is on screen.
-    pub plan: Option<std::sync::Arc<switchyard_proto::Plan>>,
+    pub plan: Option<std::sync::Arc<crate::plan::Read>>,
+    /// Why the plan could not be read; its screen says it.
+    pub plan_error: Option<String>,
     pub disk: crate::copies::Disk,
     pub agents: BTreeMap<String, Session>,
     pub inbox: Vec<SourceItem>,
@@ -251,6 +253,7 @@ impl Default for AppState {
             disk: Default::default(),
             capabilities: vec![],
             plan: None,
+            plan_error: None,
             agents: BTreeMap::new(),
             inbox: vec![],
             readings: BTreeMap::new(),

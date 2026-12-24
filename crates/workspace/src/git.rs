@@ -22,6 +22,8 @@ mod watch;
 pub use watch::{ChangedFile, Changes};
 
 const EXCLUDE_LINE: &str = ".switchyard/";
+/// What an ended git command says.
+pub(crate) const TOOK_TOO_LONG: &str = "took too long";
 pub(crate) const QUICK: Duration = Duration::from_secs(60);
 /// For what copies files or talks to another computer.
 pub(crate) const LONG: Duration = Duration::from_secs(600);
@@ -136,7 +138,7 @@ impl Git {
             return Ok(out);
         }
         let message = if out.timed_out {
-            "took too long".to_string()
+            TOOK_TOO_LONG.to_string()
         } else {
             String::from_utf8_lossy(&out.stderr).trim().to_string()
         };
@@ -564,12 +566,12 @@ fn copy_dir(source: &Path, destination: &Path) -> std::io::Result<()> {
 
 pub(crate) struct Out {
     pub(crate) code: i32,
-    stdout: Vec<u8>,
+    pub(crate) stdout: Vec<u8>,
     pub(crate) stderr: Vec<u8>,
     /// The command was killed at the time limit: its result is unknown.
     timed_out: bool,
     /// Standard output hit the size cap: it is incomplete but non-empty.
-    over_cap: bool,
+    pub(crate) over_cap: bool,
 }
 
 impl Out {

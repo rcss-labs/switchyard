@@ -730,3 +730,284 @@ fn error_lines_are_counted_by_file() {
     assert!(summary.contains("`var/log/api.log`"), "{summary}");
     assert!(summary.contains("``etc/deep/er/c`x`.conf``"), "{summary}");
 }
+
+const EVIL: &str = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n\tworktree = .\n\
+                    \tfsmonitor = \"touch PWNED; false\"\n";
+
+/// `git status` there, as a prompt of a shell runs it; true when the archive's command ran.
+fn git_runs_it(dir: &Path) -> bool {
+    let _ = std::process::Command::new("git")
+        .args(["status"])
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env_remove("GIT_DIR")
+        .output()
+        .unwrap();
+    dir.join("PWNED").exists()
+}
+
+#[test]
+fn a_bare_repository_in_an_archive_does_not_become_one() {
+    // What is tested against: git does run it from a folder laid out like this.
+    let control = tempfile::tempdir().unwrap();
+    for dir in ["objects", "refs"] {
+        std::fs::create_dir(control.path().join(dir)).unwrap();
+    }
+    std::fs::write(control.path().join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(control.path().join("config"), EVIL).unwrap();
+    assert!(git_runs_it(control.path()));
+
+    // The order in an archive is free: HEAD comes before and after what makes it matter.
+    for (name, head_first) in [("a.zip", true), ("b.zip", false)] {
+        let w = World::new();
+        let mut entries = vec![
+            z("config", EVIL.as_bytes()),
+            z("objects/x", b""),
+            z("refs/x", b""),
+            z("sub/dir/config", EVIL.as_bytes()),
+            z("sub/dir/objects/x", b""),
+            z("sub/dir/refs/x", b""),
+        ];
+        let heads = [
+            z("HEAD", b"ref: refs/heads/main\n"),
+            z("sub/dir/HEAD", b"ref: refs/heads/main\n"),
+        ];
+        match head_first {
+            true => entries.splice(0..0, heads).for_each(drop),
+            false => entries.extend(heads),
+        }
+        let b = w.unpack(name, &zip(&entries));
+        let root = w.agent().join(&b.path);
+        for dir in [root.clone(), root.join("sub/dir")] {
+            assert!(!dir.join("HEAD").exists(), "{b:?}");
+            assert!(dir.join("HEAD_").is_file(), "{b:?}");
+            assert!(!git_runs_it(&dir));
+        }
+        assert!(b.notes.iter().any(|n| n.contains("HEAD_")), "{b:?}");
+        let summary = String::from_utf8(w.read(&b, "SUMMARY.md")).unwrap();
+        assert!(summary.contains("HEAD_"), "{summary}");
+    }
+}
+
+#[test]
+fn a_git_folder_that_borrows_another_one_or_differs_in_case_is_disarmed() {
+    let w = World::new();
+    let b = w.unpack(
+        "a.zip",
+        &zip(&[
+            // A folder whose objects and refs are elsewhere.
+            z("wt/HEAD", b"ref: refs/heads/main\n"),
+            z("wt/commondir", b"../common\n"),
+            z("wt/gitdir", b"/nowhere/.git\n"),
+            z("common/config", EVIL.as_bytes()),
+            z("common/objects/x", b""),
+            z("common/refs/x", b""),
+            // What a disk that folds case takes for the names git asks for.
+            z("low/head", b"ref: refs/heads/main\n"),
+            z("low/OBJECTS/x", b""),
+            z("low/ref\u{17f}/x", b""),
+            z("low/config", EVIL.as_bytes()),
+        ]),
+    );
+    let root = w.agent().join(&b.path);
+    for dir in ["wt", "low"] {
+        assert!(!root.join(dir).join("HEAD").exists(), "{dir}: {b:?}");
+        assert!(!git_runs_it(&root.join(dir)));
+    }
+    assert!(root.join("low/head_").is_file());
+
+    // A HEAD by itself is a file as any other, and a name that is taken is not written over.
+    let b = w.unpack(
+        "b.zip",
+        &zip(&[
+            z("a/HEAD", b"1"),
+            z("b/HEAD", b"2"),
+            z("b/HEAD_", b"3"),
+            z("b/objects/x", b""),
+            z("b/refs/x", b""),
+        ]),
+    );
+    assert_eq!(w.read(&b, "a/HEAD"), b"1");
+    assert_eq!(w.read(&b, "b/HEAD_"), b"3");
+    assert_eq!(w.read(&b, "b/HEAD_-2"), b"2");
+    assert!(!w.agent().join(&b.path).join("b/HEAD").exists());
+}
+
+#[test]
+fn what_is_deleted_on_cancel_is_never_reached_through_a_link() {
+    let w = World::new();
+    // A folder of the owner with the same names as the bundle's.
+    let victim = w.dir.path().join("in/victim");
+    std::fs::create_dir_all(victim.join("a")).unwrap();
+    std::fs::write(victim.join("a/precious"), "x").unwrap();
+    let source = w.file("a.zip", &zip(&[z("one", b"1"), z("two", b"2")]));
+    let reserved = reserve(w.agent().to_str().unwrap(), &source, "a.zip").unwrap();
+    let bundles = w.agent().join(".switchyard/bundles");
+    let moved = w.agent().join(".switchyard/moved");
+    let cancel = AtomicBool::new(false);
+    let report = |b: &Bundle| {
+        if b.done == Some(1) {
+            std::fs::rename(&bundles, &moved).unwrap();
+            std::os::unix::fs::symlink(&victim, &bundles).unwrap();
+            cancel.store(true, Ordering::SeqCst);
+        }
+    };
+    let control = Control {
+        cancel: &cancel,
+        report: &report,
+    };
+    let b = run(reserved, "b1", Limits::default(), control);
+    assert_eq!(b.state, BundleState::Cancelled);
+    assert_eq!(tree(&victim), ["a/precious"]);
+    // What was written is gone, where it was moved to as well.
+    assert_eq!(tree(&moved), [".gitignore"]);
+}
+
+#[test]
+fn a_bundle_is_removed_without_following_its_links() {
+    let w = World::new();
+    let outside = w.dir.path().join("in/outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::write(outside.join("precious"), "x").unwrap();
+    let b = w.unpack("a.zip", &zip(&[z("d/e/f", b"1")]));
+    let root = w.agent().join(&b.path);
+    // An agent may put links there.
+    std::os::unix::fs::symlink(&outside, root.join("d/link")).unwrap();
+    switchyard_workspace::bundle::remove(w.agent().to_str().unwrap(), &b.path).unwrap();
+    assert_eq!(tree(&outside), ["precious"]);
+    assert!(!w.agent().join(".switchyard").exists());
+}
+
+#[test]
+fn many_entries_with_one_name_are_numbered_quickly() {
+    let w = World::new();
+    let long = "a".repeat(196);
+    let mut entries: Vec<Z> = (0..10_000).map(|_| z("same.log", b"")).collect();
+    // Names that are one once they are cut for their number.
+    entries.extend((0..5_000).map(|n| z(&format!("{long}{n:04}"), b"")));
+    entries.extend((0..5_000).map(|n| z(&format!("{long}{n:04}"), b"")));
+    let content = zip(&entries);
+    let started = std::time::Instant::now();
+    let b = w.unpack("a.zip", &content);
+    let took = started.elapsed();
+    assert_eq!(b.files, 20_000, "{:?}", b.stopped);
+    // Seconds; the bound is far off so that a busy computer passes, and quadratic work does not.
+    assert!(took.as_secs() < 90, "{took:?}");
+    assert!(w.agent().join(&b.path).join("same-10000.log").is_file());
+}
+
+#[test]
+fn a_sparse_file_of_pax_is_left_out_and_not_written_raw() {
+    let w = World::new();
+    let mut builder = tar::Builder::new(Vec::new());
+    builder
+        .append_pax_extensions([
+            ("GNU.sparse.major", &b"1"[..]),
+            ("GNU.sparse.minor", b"0"),
+            ("GNU.sparse.name", b"var/disk.img"),
+            ("GNU.sparse.realsize", b"1048576"),
+        ])
+        .unwrap();
+    let mut header = tar::Header::new_ustar();
+    header.set_size(512);
+    header.set_mode(0o644);
+    builder
+        .append_data(&mut header, "GNUSparseFile.0/disk.img", &[b'1'; 512][..])
+        .unwrap();
+    let mut content = builder.into_inner().unwrap();
+    content.truncate(content.len() - 1024);
+    content.extend(tar_of(&[file_entry("ok", b"y")]));
+    let b = w.unpack("a.tar", &content);
+    assert_eq!(w.files(&b), ["ok"], "{b:?}");
+    assert_eq!(left(&b, LeftOutReason::Unreadable).1, ["var/disk.img"]);
+    assert!(b.notes.iter().any(|n| n.contains("sparse")), "{b:?}");
+}
+
+#[test]
+fn a_second_tar_behind_the_first_is_read() {
+    let w = World::new();
+    let mut content = tar_of(&[file_entry("one", b"1")]);
+    // As padded to a large record.
+    content.extend(vec![0; 3 << 20]);
+    content.extend(tar_of(&[file_entry("two", b"2")]));
+    let b = w.unpack("a.tar", &content);
+    assert_eq!(w.files(&b), ["one", "two"], "{b:?}");
+    assert_eq!(b.stopped, None);
+    let b = w.unpack("b.tar.gz", &gz(&content));
+    assert_eq!(w.files(&b), ["one", "two"], "{b:?}");
+    // What is no tar is said.
+    let mut content = tar_of(&[file_entry("one", b"1")]);
+    content.extend(b"and something else".repeat(100));
+    let b = w.unpack("c.tar", &content);
+    assert_eq!(w.files(&b), ["one"]);
+    assert!(b.notes.iter().any(|n| n.contains("behind")), "{b:?}");
+}
+
+#[test]
+fn a_name_without_the_utf8_flag_is_read_as_cp437() {
+    let w = World::new();
+    let mut old = z("", b"1");
+    old.name = b"r\x82sum\x82 \x9b.txt".to_vec();
+    old.flags = 0;
+    // Much writes UTF-8 and does not say so.
+    let mut unsaid = z("caf\u{e9}", b"2");
+    unsaid.flags = 0;
+    let b = w.unpack("a.zip", &zip(&[old, unsaid]));
+    assert_eq!(w.files(&b), ["caf\u{e9}", "r\u{e9}sum\u{e9} \u{a2}.txt"]);
+}
+
+#[test]
+fn a_repository_is_disarmed_while_the_rest_is_still_unpacked() {
+    let w = World::new();
+    let big = vec![0u8; 40 << 20];
+    // HEAD before what makes it matter, and after it.
+    let source = w.file(
+        "a.zip",
+        &zip(&[
+            z("HEAD", b"ref: refs/heads/main\n"),
+            z("objects/x", b""),
+            z("refs/x", b""),
+            z("late/commondir", b"..\n"),
+            z("late/HEAD", b"ref: refs/heads/main\n"),
+            z("big", &big),
+        ]),
+    );
+    let reserved = reserve(w.agent().to_str().unwrap(), &source, "a.zip").unwrap();
+    let dir = w.agent().join(".switchyard/bundles/a");
+    let looked = std::cell::Cell::new(0);
+    let armed = std::cell::Cell::new(false);
+    let report = |b: &Bundle| {
+        if b.state == BundleState::Unpacking && b.bytes > 16 << 20 {
+            looked.set(looked.get() + 1);
+            armed.set(armed.get() || dir.join("HEAD").exists() || dir.join("late/HEAD").exists());
+        }
+    };
+    let cancel = AtomicBool::new(false);
+    // The report is called on this thread.
+    let report: &(dyn Fn(&Bundle) + Sync) =
+        unsafe { std::mem::transmute::<&dyn Fn(&Bundle), &(dyn Fn(&Bundle) + Sync)>(&report) };
+    let control = Control {
+        cancel: &cancel,
+        report,
+    };
+    let b = run(reserved, "b1", Limits::default(), control);
+    assert_eq!(b.state, BundleState::Ready, "{b:?}");
+    assert!(looked.get() > 0, "never looked while unpacking");
+    assert!(!armed.get(), "HEAD stood there while unpacking");
+    assert!(dir.join("HEAD_").is_file() && dir.join("late/HEAD_").is_file());
+}
+
+#[test]
+fn the_name_of_an_unpacked_gz_goes_by_the_same_rule() {
+    let w = World::new();
+    let inside = gz(b"gitdir: /nowhere\n");
+    let b = w.unpack(
+        "a.zip",
+        &zip(&[z(".git.gz", &inside), z("d/...gz", &inside), z("ok", b"x")]),
+    );
+    assert_eq!(b.state, BundleState::Ready, "{b:?}");
+    let files = w.files(&b);
+    assert!(files.contains(&".git_".to_string()), "{files:?}");
+    assert!(!w.agent().join(&b.path).join(".git").exists());
+}

@@ -9,7 +9,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::thread::JoinHandle;
-use switchyard_proto::bundle::Bundle;
+use std::time::{Duration, Instant};
+use switchyard_proto::bundle::{Bundle, BundleState};
 use switchyard_workspace::bundle::{self, Control, Limits};
 
 /// Where the parts of an archive from another computer are put together.
@@ -19,7 +20,12 @@ struct Job {
     bundle: Mutex<Bundle>,
     cancel: AtomicBool,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// When Core was first told how it ended.
+    told: Mutex<Option<Instant>>,
 }
+
+/// How long a job stays after its end was told, for an answer that was lost.
+const KEEP: Duration = Duration::from_secs(600);
 
 /// By the agent's folder and the bundle's id.
 type Jobs = HashMap<(String, String), Arc<Job>>;
@@ -54,7 +60,9 @@ fn unpack(folder: String, id: String, source: Option<String>, name: String) -> O
         bundle: Mutex::new(first.clone()),
         cancel: AtomicBool::new(false),
         thread: Mutex::new(None),
+        told: Mutex::new(None),
     });
+    reserved.mark(&id).map_err(OpError)?;
     JOBS.lock()
         .unwrap()
         .insert((folder, id.clone()), job.clone());
@@ -86,18 +94,31 @@ fn remove(folder: &str, id: &str, path: Option<&str>) -> OpResult<()> {
         if let Some(thread) = job.thread.lock().unwrap().take() {
             let _ = thread.join();
         }
-        made = Some(job.bundle.lock().unwrap().path.clone());
+        let ended = job.bundle.lock().unwrap().clone();
+        // One that failed left nothing, and its name may be another's by now.
+        made = Some(match ended.state {
+            BundleState::Failed | BundleState::Cancelled => String::new(),
+            _ => ended.path,
+        });
     }
     drop_incoming(folder, id)?;
+    bundle::remove_unfinished(folder, id).map_err(OpError)?;
     // What the unpacking ended with counts: the archive may have been given as it is meanwhile.
     let made = made.or_else(|| path.map(str::to_string));
     match made {
         Some(path) if !path.is_empty() => bundle::remove(folder, &path).map_err(OpError),
-        _ => {
-            bundle::tidy(folder);
-            Ok(())
-        }
+        _ => Ok(()),
     }
+}
+
+/// Forgets the jobs whose end was told this long ago. What was never told stays.
+fn forget(after: Duration) {
+    JOBS.lock().unwrap().retain(|_, job| {
+        !job.told
+            .lock()
+            .unwrap()
+            .is_some_and(|t| t.elapsed() >= after)
+    });
 }
 
 pub(crate) fn run(op: Op) -> OpResult<Value> {
@@ -117,18 +138,26 @@ pub(crate) fn run(op: Op) -> OpResult<Value> {
             id,
             source,
             name,
-        } => unpack(folder, id, source, name)?,
+        } => {
+            forget(KEEP);
+            unpack(folder, id, source, name)?
+        }
         Op::Bundles { folder, ids } => {
             let jobs = JOBS.lock().unwrap();
             let found: Vec<Option<Bundle>> = ids
                 .into_iter()
                 .map(|id| {
                     let job = jobs.get(&(folder.clone(), id))?;
-                    Some(job.bundle.lock().unwrap().clone())
+                    let bundle = job.bundle.lock().unwrap().clone();
+                    if !matches!(bundle.state, BundleState::Unpacking | BundleState::Counting) {
+                        job.told.lock().unwrap().get_or_insert_with(Instant::now);
+                    }
+                    Some(bundle)
                 })
                 .collect();
             json!(found)
         }
+        Op::BundleFolders { folder } => json!(bundle::folders(&folder)),
         Op::RemoveBundle { folder, id, path } => {
             remove(&folder, &id, path.as_deref())?;
             json!({})
@@ -193,6 +222,14 @@ impl Workspace {
         Ok(found.into_iter().next().flatten())
     }
 
+    /// The folders of bundles of an agent: name, files and bytes of each.
+    pub async fn bundle_folders(&self, folder: &str) -> OpResult<Vec<(String, u64, u64)>> {
+        self.typed(Op::BundleFolders {
+            folder: folder.into(),
+        })
+        .await
+    }
+
     pub async fn remove_bundle(
         &self,
         folder: &str,
@@ -205,5 +242,36 @@ impl Workspace {
             path,
         };
         self.typed::<Value>(op).await.map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_job_that_ended_and_was_told_is_forgotten() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().to_str().unwrap().to_string();
+        let source = dir.path().join("a.log");
+        std::fs::write(&source, "x").unwrap();
+        let source = source.to_str().unwrap().to_string();
+        unpack(folder.clone(), "j1".into(), Some(source), "a.log".into()).unwrap();
+        let ask = || {
+            let op = Op::Bundles {
+                folder: folder.clone(),
+                ids: vec!["j1".into()],
+            };
+            run(op).unwrap()
+        };
+        // Not before its end was told: a Core that was away still asks.
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        forget(std::time::Duration::ZERO);
+        assert_eq!(ask()[0]["state"], "ready");
+        forget(std::time::Duration::from_secs(600));
+        assert_eq!(ask()[0]["state"], "ready");
+        forget(std::time::Duration::ZERO);
+        assert!(ask()[0].is_null());
+        assert!(dir.path().join(".switchyard/bundles/a.log/a.log").is_file());
     }
 }
