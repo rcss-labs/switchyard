@@ -17,6 +17,7 @@
 #include "models/attachments.h"
 #include "models/progress.h"
 #include "models/circles.h"
+#include "models/collisions.h"
 #include "models/tell.h"
 #include "models/teach.h"
 #include "models/ticketcheck.h"
@@ -339,6 +340,8 @@ public:
     sy::ProgressController *progress() { return &m_progress; }
     Q_PROPERTY(sy::CirclesController *circles READ circles CONSTANT)
     sy::CirclesController *circles() { return &m_circles; }
+    Q_PROPERTY(sy::CollisionsController *collisions READ collisions CONSTANT)
+    sy::CollisionsController *collisions() { return &m_collisions; }
     Q_PROPERTY(sy::TellController *tell READ tell CONSTANT)
     sy::TellController *tell() { return &m_tell; }
     Q_PROPERTY(sy::AttachmentsController *attachments READ attachments CONSTANT)
@@ -437,6 +440,7 @@ private:
     sy::AttachmentsController m_attachments;
     sy::CirclesController m_circles;
     sy::TellController m_tell;
+    sy::CollisionsController m_collisions;
     sy::PullsController m_pulls;
     sy::SearchController m_search;
     std::function<void()> m_leaveProceed, m_leaveCancelled;

@@ -37,12 +37,54 @@ void FakeDaemon::installWatch()
         if (triesDeferred) return FakeReply::defer();
         return FakeReply::ok(QJsonObject{{"tries", circleTries.value(p.value("id").toString())}});
     });
+    m_server.setHandler("collisions.list", [this](const QJsonObject &) {
+        if (collisionsDeferred) return FakeReply::defer();
+        return FakeReply::ok(collisions);
+    });
+    m_server.setHandler("collisions.notes", [](const QJsonObject &) { return FakeReply::ok(QJsonArray{}); });
+    m_server.setHandler("collisions.diff", [this](const QJsonObject &p) {
+        for (const auto &value : std::as_const(collisions)) {
+            const QJsonObject card = value.toObject();
+            if (card.value("id") != p.value("id")) continue;
+            QJsonArray sides;
+            for (const auto &side : card.value("sides").toArray())
+                sides << QJsonObject{{"session_id", side.toObject().value("session_id")},
+                                     {"patch", "@@ -40,3 +40,4 @@\n-    retry(1);\n+    retry(<b>3</b>);\n"}, {"cut", false}};
+            return FakeReply::ok(QJsonObject{{"path", card.value("path")}, {"sides", sides}});
+        }
+        return FakeReply::error(-32001, "this card is gone");
+    });
+    m_server.setHandler("collisions.quiet", [this](const QJsonObject &p) {
+        for (int i = 0; i < collisions.size(); ++i) {
+            QJsonObject card = collisions.at(i).toObject();
+            if (card.value("id") != p.value("id")) continue;
+            card.insert("quiet", p.value("scope").toString() != "undo");
+            collisions.replace(i, card);
+        }
+        m_server.pushEvent({{"type", "collisions_changed"}, {"data", QJsonObject{}}});
+        return FakeReply::ok(collisions);
+    });
     m_server.setHandler("sessions.circles_quiet", [this](const QJsonObject &p) {
         Session s = sessions.value(p.value("id").toString());
         s.circlesQuiet = p.value("quiet").toBool();
         pushSession(s);
         return FakeReply::ok(s.toJson());
     });
+}
+
+void FakeDaemon::seedCollisions()
+{
+    capabilities << "collisions";
+    const auto side = [](const QString &id, const QString &name, const QString &state, int from, int to, const QString &pull) {
+        QJsonObject o{{"session_id", id}, {"name", name}, {"state", state}, {"branch", "agent/" + id},
+                      {"ranges", QJsonArray{QJsonArray{from, to}}}};
+        if (!pull.isEmpty()) o.insert("pull_url", pull);
+        return o;
+    };
+    collisions = {QJsonObject{{"id", "c1"}, {"project", "switchyard"}, {"path", "src/client.rs"}, {"lines", "collide"},
+                              {"sides", QJsonArray{side("s1", "Retry the upload", "review", 40, 62, "https://github.com/o/r/pull/7"),
+                                                   side("s3", "Jenkins agent image", "running", 55, 55, {})}},
+                              {"second", "s3"}, {"found_at", "2026-12-24T03:00:00Z"}, {"quiet", false}}};
 }
 
 QJsonObject FakeDaemon::told(const QString &text) const

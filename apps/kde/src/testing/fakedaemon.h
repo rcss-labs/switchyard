@@ -145,6 +145,9 @@ public:
     std::optional<QPair<int, QString>> tellFailure;
     bool tellDeferred = false, triesDeferred = false;
     QMap<QString, QJsonArray> circleTries;
+    void seedCollisions();
+    QJsonArray collisions; // collisions.list
+    bool collisionsDeferred = false;
     QMap<QString, QJsonObject> checks; // item id -> TicketCheck
     bool readyDeferred = false;
     QMap<QString, QJsonObject> teachViews; // project -> TeachView

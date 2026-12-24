@@ -18,8 +18,10 @@ QQC2.ScrollView {
     /// Words typed for this agent whose bar or card is gone: they stay in sight until sent or discarded.
     readonly property var strays: app.tell.revision >= 0 && agent.id
         ? app.tell.unsent(agent.id).filter(key => !placed(key)) : []
+    readonly property var files: app.collisions.revision >= 0 && agent.id ? app.collisions.cardsFor(agent.id) : []
     function placed(key) {
         if (key.startsWith("circles:")) return circles.shows
+        if (files.length && key === files[0].key) return files[0].action === "tell"
         return false
     }
 
@@ -33,6 +35,18 @@ QQC2.ScrollView {
             agent: notices.agent
             onShowTries: tries.show(notices.agent.id)
         }
+        CollisionCard {
+            visible: notices.files.length > 0
+            Layout.fillWidth: true
+            card: notices.files[0] || ({})
+        }
+        QQC2.Button {
+            objectName: "collisionMoreFiles"
+            visible: notices.files.length > 1
+            flat: true
+            text: (notices.files.length - 1) + (notices.files.length === 2 ? " more file\u2026" : " more files\u2026")
+            onClicked: app.collisions.panelOpen = true
+        }
         Repeater {
             model: notices.strays.length
             ColumnLayout {
@@ -42,7 +56,7 @@ QQC2.ScrollView {
                 Layout.fillWidth: true
                 Layout.margins: Kirigami.Units.largeSpacing
                 RowLayout {
-                    QQC2.Label { objectName: "strayNote"; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: "What this was written under is over. Your words are not sent." }
+                    QQC2.Label { objectName: "strayNote"; Layout.fillWidth: true; wrapMode: Text.Wrap; textFormat: Text.PlainText; text: "Words you wrote for this agent are not sent." }
                     QQC2.Button { objectName: "strayDiscard"; text: "Discard"; flat: true; onClicked: app.tell.forget(stray.key) }
                 }
                 TellField {

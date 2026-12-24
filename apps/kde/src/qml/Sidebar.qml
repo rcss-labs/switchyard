@@ -367,6 +367,37 @@ Rectangle {
             }
         }
 
+        // Two agents, one file: up to three here, all in the panel.
+        ColumnLayout {
+            id: fileNotices
+            readonly property var loud: app.collisions.revision >= 0 ? app.collisions.cards.filter(card => !card.muted) : []
+            Layout.fillWidth: true
+            spacing: 0
+            visible: app.collisions.supported && app.collisions.cards.length > 0
+            Repeater {
+                model: Math.min(3, fileNotices.loud.length)
+                QQC2.ItemDelegate {
+                    id: fileNotice
+                    required property int index
+                    readonly property var card: fileNotices.loud[index] || ({})
+                    objectName: "collisionNotice_" + index
+                    Layout.fillWidth: true
+                    onClicked: app.collisions.panelOpen = true
+                    contentItem: ColumnLayout {
+                        spacing: 0
+                        QQC2.Label { textFormat: Text.PlainText; text: "Two agents, one file"; font.bold: true }
+                        QQC2.Label { Layout.fillWidth: true; elide: Text.ElideMiddle; textFormat: Text.PlainText; text: fileNotice.card.path || ""; font: Kirigami.Theme.smallFont }
+                    }
+                }
+            }
+            QQC2.ItemDelegate {
+                objectName: "collisionAll"
+                Layout.fillWidth: true
+                visible: fileNotices.loud.length > 3 || fileNotices.loud.length === 0
+                text: fileNotices.loud.length > 3 ? (fileNotices.loud.length - 3) + " more\u2026" : "Files of two agents\u2026"
+                onClicked: app.collisions.panelOpen = true
+            }
+        }
         QQC2.Label {
             objectName: "stepListsHint"
             visible: app.progress.supported && app.progress.offHint

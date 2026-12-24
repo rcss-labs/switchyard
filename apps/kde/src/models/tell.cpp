@@ -76,6 +76,18 @@ void TellController::forget(const QString &key)
     if (had) bump();
 }
 
+void TellController::tidy(const QString &prefix)
+{
+    bool had = false;
+    for (const QString &key : m_problems.keys())
+        if (key.startsWith(prefix)) had = m_problems.remove(key) > 0;
+    for (const QString &key : QStringList(m_sent.cbegin(), m_sent.cend()))
+        if (key.startsWith(prefix)) had = m_sent.remove(key);
+    for (const QString &key : m_drafts.keys())
+        if (key.startsWith(prefix) && m_drafts.value(key).trimmed().isEmpty()) had = m_drafts.remove(key) > 0;
+    if (had) bump();
+}
+
 void TellController::forgetReceiver(const QString &session)
 {
     const QString end = ':' + session;

@@ -167,6 +167,7 @@ struct Session {
     std::optional<RunProgress> progress; // none from a Core without the capability
     std::optional<Circles> circles;      // the agent seems to go in circles
     bool circlesQuiet = false;           // "It is fine"
+    int collisions = 0;                  // cards of two agents on one file that are not quiet
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -416,6 +417,10 @@ inline constexpr auto SessionsProgress = "sessions.progress";
 inline constexpr auto SessionsTell = "sessions.tell";
 inline constexpr auto SessionsCircles = "sessions.circles";
 inline constexpr auto SessionsCirclesQuiet = "sessions.circles_quiet";
+inline constexpr auto CollisionsList = "collisions.list";
+inline constexpr auto CollisionsNotes = "collisions.notes";
+inline constexpr auto CollisionsDiff = "collisions.diff";
+inline constexpr auto CollisionsQuiet = "collisions.quiet";
 inline constexpr auto ProjectsList = "projects.list";
 inline constexpr auto ProjectsSetColor = "projects.set_color";
 inline constexpr auto ExtensionsList = "extensions.list";
@@ -496,7 +501,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CollisionsChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged

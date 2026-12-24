@@ -30,6 +30,9 @@ public:
     Q_INVOKABLE void send(const QString &session, const QString &key, const QString &prefill = {});
     /// The place is gone.
     Q_INVOKABLE void forget(const QString &key);
+    /// What it was written under is over: the notes of places that start with `prefix` go, typed words stay.
+    void tidy(const QString &prefix);
+    Q_INVOKABLE bool hasDraft(const QString &key) const { return !m_drafts.value(key).isEmpty(); }
     /// A key ends in ":" and the session the words go to. That agent was removed: its words go with it.
     void forgetReceiver(const QString &session);
     /// Places with words that are not sent, for this agent: none of them may be hidden.

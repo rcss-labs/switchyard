@@ -223,6 +223,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     if (const auto progress = o.value("progress"); progress.isObject()) s.progress = RunProgress::fromJson(progress.toObject());
     if (const auto circles = o.value("circles"); circles.isObject()) s.circles = Circles::fromJson(circles.toObject());
     s.circlesQuiet = o.value("circles_quiet").toBool();
+    s.collisions = o.value("collisions").toInt();
     s.createdAt = parseTime(o.value("created_at"));
     s.endedAt = parseTime(o.value("ended_at"));
     s.usage = TokenUsage::fromJson(o.value("usage").toObject());
@@ -254,6 +255,7 @@ QJsonObject Session::toJson() const
     if (progress) o.insert("progress", progress->toJson());
     if (circles) o.insert("circles", circles->toJson());
     if (circlesQuiet) o.insert("circles_quiet", true);
+    if (collisions) o.insert("collisions", collisions);
     if (waitingReason) o.insert("waiting_reason", toWire(*waitingReason));
     putTime(o, "created_at", createdAt);
     putTime(o, "ended_at", endedAt);
@@ -508,6 +510,8 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
     } else if (type == QLatin1String("ticket_check_changed")) {
         e.type = Type::TicketCheckChanged;
         e.data = data;
+    } else if (type == QLatin1String("collisions_changed")) {
+        e.type = Type::CollisionsChanged;
     } else if (type == QLatin1String("teach_changed")) {
         e.type = Type::TeachChanged;
         e.data = data;

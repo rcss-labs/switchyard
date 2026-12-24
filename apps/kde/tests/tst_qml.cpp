@@ -5272,6 +5272,49 @@ private slots:
         QCOMPARE(s.daemon.tells.size(), 0);
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
+
+    // ---- 0.1.13: collisions ----
+
+    void theCollisionCardShowsBothAndItsWordsGoToTheSecondAgent()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.seedWatch();
+        s.daemon.seedCollisions();
+        s.daemon.sessions["s3"].circles.reset();
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(shown(s, "collisionHeadline") && shown(s, "collisionNotice_0"));
+        QCOMPARE(::textOf(s, "collisionHeadline"), QString("src/client.rs is changed by two agents"));
+        s.settle(400);
+        s.shot("collision");
+        click(s, "collisionShowBoth");
+        QTRY_VERIFY(shown(s, "collisionPatch_1"));
+        QVERIFY(::textOf(s, "collisionPatch_0").contains("retry(<b>3</b>)"));
+        s.settle(600);
+        s.shot("collision-both");
+        s.controller.collisions()->closeDiff();
+        s.settle(600);
+        click(s, "collisionTell");
+        QTRY_VERIFY(shown(s, "collisionText"));
+        QVERIFY(::textOf(s, "collisionText").startsWith("Another agent, \"Retry the upload\""));
+        s.settle(300);
+        s.shot("collision-telling");
+        QCOMPARE(s.daemon.tells.size(), 0); // nothing goes without Send
+        click(s, "collisionTextSend");
+        QTRY_COMPARE(s.daemon.tells.size(), 1);
+        QCOMPARE(s.daemon.tells[0].value("id").toString(), QString("s3"));
+        QTRY_VERIFY(::textOf(s, "collisionTextState").startsWith("Sent."));
+        s.controller.collisions()->setPanelOpen(true);
+        s.settle(700);
+        s.shot("collision-panel");
+        QMetaObject::invokeMethod(s.mainView()->findChild<QObject *>("collisionsPanel"), "close");
+        s.settle(600);
+        QTRY_VERIFY(!s.controller.collisions()->panelOpen());
+        click(s, "collisionFine");
+        QTRY_VERIFY(!shown(s, "collisionNotice_0"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
 };
 
 int main(int argc, char **argv)
