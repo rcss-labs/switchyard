@@ -225,8 +225,9 @@ impl Git {
         Ok(out.over_cap || !out.stdout.is_empty())
     }
 
-    /// Removes a linked worktree and keeps its branch. One with uncommitted changes, or with
-    /// ignored files that are not build output, is only removed with `force`.
+    /// Removes a linked worktree and keeps its branch. One with uncommitted changes, with
+    /// ignored files that are not build output, or with commits that only it holds is only
+    /// removed with `force`.
     pub fn remove_worktree(&self, repo: &Path, path: &Path, force: bool) -> Result<()> {
         if !force && path.exists() && self.is_dirty(path)? {
             return Err(WorkspaceError::Dirty(path.to_path_buf()));
@@ -239,6 +240,16 @@ impl Git {
             let ignored = self.ignored_work(path, &[])?;
             if ignored.files > 0 {
                 return Err(WorkspaceError::Keeps(ignored.said("git ignores")));
+            }
+            let stray = self.stray_commits(path)?;
+            if stray.files > 0 {
+                let what = match stray.files {
+                    1 => "1 commit made here is".to_string(),
+                    n => format!("{n} commits made here are"),
+                };
+                let names = stray.names.join(", ");
+                let why = format!("{what} on no branch: {names}");
+                return Err(WorkspaceError::Keeps(why));
             }
         }
         let shown = path.to_string_lossy();
@@ -683,6 +694,58 @@ mod tests {
             run(&wt.join(at), &["init", "-q"]);
             assert!(kept(&repo, &wt).contains("git ignores: target/"), "{at}");
         }
+    }
+
+    /// `git commit` of one new file.
+    fn commit(dir: &Path, file: &str) {
+        put(dir, file, file);
+        run(dir, &["add", "--", file]);
+        run(dir, &["commit", "-q", "-m", file]);
+    }
+
+    #[test]
+    fn a_commit_made_on_a_detached_head_keeps_the_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, "");
+        run(&wt, &["checkout", "-q", "--detach"]);
+        commit(&wt, "lost.txt");
+        run(&wt, &["checkout", "-q", "feat/x"]);
+        let why = kept(&repo, &wt);
+        assert!(why.contains("1 commit made here is on no branch"), "{why}");
+        assert!(why.contains("lost.txt"), "{why}");
+        // Once a branch has it, nothing is lost.
+        run(&wt, &["branch", "saved", "HEAD@{1}"]);
+        git().remove_worktree(&repo, &wt, false).unwrap();
+    }
+
+    #[test]
+    fn a_commit_that_only_a_ref_of_the_worktree_holds_keeps_it() {
+        for name in ["refs/worktree/mine", "refs/rewritten/mine"] {
+            let tmp = TempDir::new().unwrap();
+            let (repo, wt) = worktree_with(&tmp, "");
+            let tree = run(&wt, &["rev-parse", "HEAD^{tree}"]);
+            let made = run(&wt, &["commit-tree", &tree, "-p", "HEAD", "-m", "by hand"]);
+            run(&wt, &["update-ref", name, &made]);
+            assert!(kept(&repo, &wt).contains("on no branch"), "{name}");
+        }
+    }
+
+    #[test]
+    fn commits_that_work_on_a_branch_replaced_do_not_keep_a_worktree() {
+        let tmp = TempDir::new().unwrap();
+        let (repo, wt) = worktree_with(&tmp, "");
+        commit(&wt, "one.txt");
+        put(&wt, "one.txt", "again");
+        run(&wt, &["commit", "-q", "-a", "--amend", "--no-edit"]);
+        commit(&wt, "two.txt");
+        commit(&repo, "main.txt");
+        run(&wt, &["rebase", "-q", "--force-rebase", "main"]);
+        run(&wt, &["reset", "-q", "--hard", "HEAD~1"]);
+        // Looking at an older state and coming back makes nothing.
+        run(&wt, &["checkout", "-q", "--detach", "HEAD~1"]);
+        run(&wt, &["checkout", "-q", "feat/x"]);
+        git().remove_worktree(&repo, &wt, false).unwrap();
+        assert!(!wt.exists());
     }
 
     #[test]

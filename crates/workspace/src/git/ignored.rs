@@ -1,11 +1,11 @@
 //! What removing a worktree would take with it and `git status` does not say: ignored files that
-//! are not build output, and changes to files that git was told not to look at. `git worktree
-//! remove` deletes both without a word. Anything that cannot be told is an error, so that the
+//! are not build output, changes to files that git was told not to look at, and commits that
+//! only the worktree holds. `git worktree remove` deletes them all without a word. Anything that cannot be told is an error, so that the
 //! worktree stays.
 
 use super::{Git, QUICK};
 use crate::{Result, WorkspaceError};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 /// Names of ignored folders and files that a build makes again, and Switchyard's own folder.
@@ -175,6 +175,13 @@ impl<'a> Ignored<'a> {
     }
 }
 
+/// Whether a line of a reflog says that a commit was made.
+fn made(said: &str) -> bool {
+    let made = ["commit", "cherry-pick", "revert", "am:"];
+    let joined = said.starts_with("merge ") || said.starts_with("pull");
+    made.iter().any(|m| said.starts_with(m)) || joined && !said.ends_with("Fast-forward")
+}
+
 impl Git {
     /// The NUL-separated answer of a listing, whole or not at all.
     pub(crate) fn listing(&self, dir: &Path, args: &[&str]) -> Result<Vec<String>> {
@@ -227,6 +234,76 @@ impl Git {
             }
             if files > 0 {
                 found.add(&entry, files);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Commits that only this worktree holds and that go with it: those made while HEAD was on
+    /// no branch (not by a rebase that ended), and those of its own refs. Commits that work on
+    /// a branch replaced (amend, rebase, reset) are in that branch's log and do not count.
+    pub fn stray_commits(&self, top: &Path) -> Result<Found> {
+        let log = [
+            "log",
+            "-g",
+            "-z",
+            "--no-show-signature",
+            "--format=%H %gs",
+            "HEAD",
+            "--",
+        ];
+        let mut own = Vec::new();
+        let mut rebasing: Option<Vec<String>> = None;
+        for line in self.listing(top, &log)?.iter().rev() {
+            let (sha, said) = line.split_once(' ').unwrap_or((line, ""));
+            if said.starts_with("rebase") && said.contains("(start)") {
+                own.extend(rebasing.replace(Vec::new()).unwrap_or_default());
+            } else if said.starts_with("rebase") && said.contains("(finish)") {
+                rebasing = None;
+            } else if said.starts_with("rebase") && said.contains("(abort)") {
+                own.extend(rebasing.take().unwrap_or_default());
+            } else if made(said) {
+                rebasing.as_mut().unwrap_or(&mut own).push(sha.to_string());
+            }
+        }
+        own.extend(rebasing.unwrap_or_default());
+        // Without a log, where HEAD stands is all there is to go by.
+        let detached = self.output(top, &["symbolic-ref", "-q", "HEAD"], &[1], QUICK)?;
+        if detached.code != 0 {
+            own.push(self.run(top, &["rev-parse", "HEAD"])?);
+        }
+        let of_branches = ["log", "-g", "-z", "--format=%H", "--branches", "--"];
+        let had: HashSet<String> = self.listing(top, &of_branches)?.into_iter().collect();
+        own.retain(|sha| !had.contains(sha));
+        let refs = [
+            "for-each-ref",
+            "--format=%(objectname)%00",
+            "refs/worktree",
+            "refs/rewritten",
+        ];
+        own.extend(
+            self.listing(top, &refs)?
+                .iter()
+                .map(|sha| sha.trim().to_string())
+                .filter(|sha| !sha.is_empty()),
+        );
+        let mut seen = HashSet::new();
+        own.retain(|sha| seen.insert(sha.clone()));
+
+        let stashed = self.commit_of(top, "refs/stash").is_some();
+        let mut found = Found::default();
+        for some in own.chunks(500) {
+            let mut args = vec!["rev-list"];
+            args.extend(some.iter().map(String::as_str));
+            args.extend(["--not", "--branches", "--remotes", "--tags"]);
+            if stashed {
+                args.push("refs/stash");
+            }
+            let nowhere: HashSet<String> =
+                self.run(top, &args)?.lines().map(str::to_string).collect();
+            for sha in some.iter().filter(|sha| nowhere.contains(*sha)) {
+                let name = self.run(top, &["log", "-1", "--format=%h %s", sha, "--"])?;
+                found.add(&name, 1);
             }
         }
         Ok(found)
