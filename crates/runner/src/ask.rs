@@ -322,7 +322,7 @@ fn principal(arn: &str) -> Option<String> {
     let kind = parts.next()?;
     match kind {
         "assumed-role" => parts.next(),
-        _ => parts.last().or(Some(kind)),
+        _ => parts.next_back().or(Some(kind)),
     }
     .map(str::to_string)
 }
