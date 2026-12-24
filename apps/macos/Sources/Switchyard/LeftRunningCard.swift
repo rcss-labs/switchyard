@@ -13,9 +13,9 @@ struct LeftRunningCard: View {
         Panel("Left running") {
             if let error = model.error { Text(verbatim: CopyText.visible(error)).font(.caption).foregroundStyle(ItemTone.bad.ink) }
             if let view = model.view {
-                if view.rows.isEmpty { Text("Nothing is left running.").foregroundStyle(.secondary).padding(.vertical, 4) }
+                if model.shownRows.isEmpty { Text("Nothing is left running.").foregroundStyle(.secondary).padding(.vertical, 4) }
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(view.rows.enumerated()), id: \.element.id) { index, row in
+                    ForEach(Array(model.shownRows.enumerated()), id: \.element.id) { index, row in
                         if index > 0 { Divider() }
                         RunningLine(row: row)
                     }
@@ -23,13 +23,15 @@ struct LeftRunningCard: View {
                 ForEach(view.notListed, id: \.self) {
                     Text(verbatim: "Not listed: \(CopyText.visible($0)).").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
                 }
-                if store.sessions.contains(where: { $0.host != localHostName }) {
+                if store.hosts.contains(where: { $0.name != localHostName }) {
                     Text("Containers on other computers are not listed.").font(.caption).foregroundStyle(.secondary).padding(.top, 4)
                 }
             } else if model.error == nil {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Looking…").foregroundStyle(.secondary) }
             }
         }
+        .onHover { model.hold($0) }
+        .onDisappear { model.hold(false) }
         .task(id: "\(visible) \(store.connection == .connected)") {
             guard visible else { return }
             while !Task.isCancelled {
@@ -55,19 +57,24 @@ private struct RunningLine: View {
                     if let image = row.container?.image { Text(verbatim: CopyText.visible(image)).font(.caption).foregroundStyle(.secondary) }
                     if let host = row.host { Text(verbatim: "on \(CopyText.visible(host))").font(.caption).foregroundStyle(.secondary) }
                 }
-                Text(verbatim: row.ports.isEmpty ? "no port" : row.portWords.joined(separator: " · "))
-                    .font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled)
-                    .foregroundStyle(row.ports.contains(where: \.openToNetwork) ? ItemTone.attention.ink : Color.primary)
+                if row.ports.isEmpty { Text("no port").font(.system(size: 11.5, design: .monospaced)) }
+                ForEach(Array(zip(row.portWords, zip(row.ports, row.addresses)).enumerated()), id: \.offset) { _, line in
+                    let (words, (port, address)) = line
+                    HStack(spacing: 8) {
+                        Text(verbatim: words).font(.system(size: 11.5, design: .monospaced)).textSelection(.enabled)
+                            .foregroundStyle(port.openToNetwork ? ItemTone.attention.ink : Color.primary)
+                        if !model.isOver(row.id) {
+                            if let url = address.open { Button("Open") { NSWorkspace.shared.open(url) }.controlSize(.mini).help(url.absoluteString) }
+                            else { Button("Copy address") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(address.copy, forType: .string) }.controlSize(.mini) }
+                        }
+                    }
+                }
                 Text(verbatim: facts).font(.caption).foregroundStyle(row.by == "folder" ? .tertiary : .secondary)
                 if let below = row.belowWords { Text(below).font(.caption).foregroundStyle(.secondary) }
                 if let problem = model.problems[row.id] { Text(verbatim: CopyText.visible(problem)).font(.caption).foregroundStyle(ItemTone.bad.ink) }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            if let address = row.address, !model.ended.contains(row.id) {
-                if let url = address.open { Button("Open") { NSWorkspace.shared.open(url) }.controlSize(.small).help(url.absoluteString) }
-                else { Button("Copy address") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(address.copy, forType: .string) }.controlSize(.small) }
-            }
-            if !model.ended.contains(row.id) {
+            if !model.isOver(row.id) {
                 Button(row.canForce ? "Stop by force" : "Stop", role: .destructive) { Task { await model.stop(row, force: row.canForce) } }
                     .controlSize(.small).disabled(model.stopping.contains(row.id))
             }

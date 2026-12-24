@@ -125,7 +125,9 @@ public final class TellModel {
         defer { busy.remove(key) }
         do {
             let steps = try await store.client.tell(session, text: words)
-            if let why = await store.type(steps, into: terminal, session: session) {
+            // Looked at when it would be typed: the owner may have begun a line meanwhile.
+            if !terminal.lineClear { problems[key] = AppStore.lineInTheWay }
+            else if let why = await store.type(steps, into: terminal, session: session) {
                 problems[key] = why
             } else {
                 if drafts[key] == words { drafts[key] = nil }

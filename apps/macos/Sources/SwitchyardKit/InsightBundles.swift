@@ -9,7 +9,20 @@ extension LogBundle {
     /// What goes to an agent as a bundle. A format Core cannot unpack goes too: it is given as it is, and the card says so.
     public static func takes(_ path: String) -> Bool {
         let name = (path as NSString).lastPathComponent.lowercased()
-        return [".zip", ".tar", ".tgz", ".gz", ".log", ".7z", ".xz", ".zst", ".bz2"].contains { name.hasSuffix($0) }
+        return [".zip", ".tar", ".tgz", ".tbz", ".tbz2", ".txz", ".gz", ".log", ".7z", ".xz", ".zst", ".bz2", ".rar"].contains { name.hasSuffix($0) }
+            // A rotated log: app.log.1
+            || name.range(of: #"\.log\.[0-9]+$"#, options: .regularExpression) != nil
+    }
+
+    /// The first bytes of an archive, for a file whose name does not say it.
+    static func isArchive(_ path: String) -> Bool {
+        guard let file = FileHandle(forReadingAtPath: path) else { return false }
+        defer { try? file.close() }
+        let head = [UInt8]((try? file.read(upToCount: 262)) ?? Data())
+        let marks: [[UInt8]] = [[0x50, 0x4B, 3, 4], [0x1F, 0x8B], [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C], Array("Rar!".utf8) + [0x1A, 7],
+                                [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0], [0x28, 0xB5, 0x2F, 0xFD], Array("BZh".utf8)]
+        // A tar names itself further in.
+        return marks.contains { head.starts(with: $0) } || head.dropFirst(257).starts(with: Array("ustar".utf8))
     }
 
     public var stateWords: String {
@@ -23,13 +36,35 @@ extension LogBundle {
         }
     }
 
+    /// What the card says of the times in the logs; nil while nothing was looked at.
+    public var timeWords: String? {
+        guard state == .ready else { return nil }
+        guard let from, let to else { return "Times not recognised." }
+        return "Logs from \(from.formatted(date: .abbreviated, time: .shortened)) to \(to.formatted(date: .abbreviated, time: .shortened))"
+    }
+
+    /// No such lines, not counted and counted in part are three things.
+    public var errorWords: String? {
+        switch state {
+        case .counting: countedWords
+        case .ready:
+            if let counted, counted.done < counted.total { counted.done == 0 ? "Error lines not counted." : countedWords }
+            else if errors?.isEmpty != false { "No error or warning lines." }
+            else { nil }
+        default: nil
+        }
+    }
+
+    /// Without what the card says itself.
+    public var shownNotes: [String] { (notes ?? []).filter { $0 != "No times were recognised in the files." || timeWords == nil } }
+
     public var countedWords: String? {
         guard let counted, counted.done < counted.total else { return nil }
         return "errors counted in \(grouped(counted.done)) of \(grouped(counted.total)) files"
     }
 
     public var isBusy: Bool { state == .unpacking || state == .counting }
-    var canBeTold: Bool { state == .ready || state == .givenAsIs }
+    public var canBeTold: Bool { state == .ready || state == .givenAsIs }
 }
 
 extension LeftOut {
@@ -54,11 +89,26 @@ extension LeftOut {
     private var lists: [String: [LogBundle]] = [:]
     /// By bundle: why its running agent was not told.
     public private(set) var problems: [String: String] = [:]
-    private var untold: Set<String> = []
-    /// Added here to a running agent: told once, when it is ready.
-    @ObservationIgnored private var toTell: Set<String> = []
+    private var untold: Set<String> = [] { didSet { if untold != oldValue { changed() } } }
+    /// Added here to a running agent: told once, when it is ready. Core does not keep this, so the app does.
+    @ObservationIgnored private var toTell: Set<String> = [] { didSet { if toTell != oldValue { changed() } } }
+    @ObservationIgnored var changed: () -> Void = {}
     @ObservationIgnored private var stamps: [String: Int] = [:]
     @ObservationIgnored private var adding: Set<String> = []
+    @ObservationIgnored private var telling: Set<String> = []
+
+    var owed: (toTell: [String], untold: [String]) { (toTell.sorted(), untold.sorted()) }
+
+    func restore(toTell: [String], untold: [String]) {
+        self.toTell = Set(toTell)
+        self.untold = Set(untold)
+    }
+
+    /// The agent was removed.
+    func forget(_ id: String) {
+        toTell = toTell.filter { !$0.hasPrefix("\(id)\n") }
+        untold = untold.filter { !$0.hasPrefix("\(id)\n") }
+    }
 
     func forgetProblems() { if !problems.isEmpty { problems = [:] } }
 
@@ -73,7 +123,11 @@ extension LeftOut {
         for _ in 0..<3 {
             let stamp = stamps[id, default: 0]
             guard let new = try? await store.client.bundles(id) else { return }
-            if stamp == stamps[id, default: 0] { lists[id] = new; return }
+            guard stamp == stamps[id, default: 0] else { continue }
+            lists[id] = new
+            // The event that said it is ready may have been missed.
+            for bundle in new { follow(id, bundle) }
+            return
         }
     }
 
@@ -126,14 +180,17 @@ extension LeftOut {
     public func tell(_ id: String, _ bundle: String) async {
         guard let store else { return }
         let key = Self.key(id, bundle)
-        // Taken away first: a second click, or a second event, sends nothing.
+        // A second click, or a second event, sends nothing while the first is under way.
+        guard telling.insert(key).inserted else { return }
+        defer { telling.remove(key) }
+        toTell.remove(key)
         untold.remove(key)
         problems[bundle] = nil
         do {
             var why: String?
             if store.questions.terminal?(id)?.canType != true { why = "This agent's terminal is not open here." }
             else { why = await store.paste(try await store.client.bundleTold(id, id: bundle), into: id) }
-            if let why { untold.insert(key); problems[bundle] = "The agent was not told. \(why)" }
+            if let why { untold.insert(key); problems[bundle] = why == AppStore.lineInTheWay ? why : "The agent was not told. \(why)" }
         } catch {
             untold.insert(key)
             problems[bundle] = "The agent was not told. \(error.localizedDescription)"

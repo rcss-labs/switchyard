@@ -16,6 +16,8 @@ extension FakeCoreState {
     func handlePlan(method: String, params: JSONValue) throws -> JSONValue {
         guard planEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
         switch method {
+        case "plan.get":
+            lock.withLock { planLooks.append(params["look"]?.boolValue ?? true) }
         case "plan.seen":
             lock.withLock { planSeenCount += 1; plan.seenAt = Date(); plan.changes = [] }
         case "plan.edit":

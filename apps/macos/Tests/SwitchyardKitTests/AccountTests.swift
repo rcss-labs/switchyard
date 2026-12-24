@@ -42,6 +42,16 @@ import FakeCoreKit
         #expect(server.calls("sessions.account").last == "sessions.account id=s1 refresh=true ask_aws=true")
     }
 
+    @Test func whenAwsAnsweredIsSaidApartFromTheCard() throws {
+        let account = try CoreJSON.decoder.decode(Account.self, from: Data(
+            #"{"read_at":"2026-12-24T09:14:00Z","computer":"this computer","aws":{"state":"known","account":"1","asked_at":"2026-12-24T09:00:00Z"}}"#.utf8))
+        let asked = try #require(account.aws?.askedAt)
+        #expect(asked < account.readAt)
+        #expect(account.aws?.askedWords(now: account.readAt)?.hasPrefix("asked at ") == true)
+        var never = account; never.aws?.askedAt = nil
+        #expect(never.aws?.askedWords(now: account.readAt) == nil)
+    }
+
     @Test func aPreviewIsKeptForItsOwnChoiceAndAnOlderAnswerDoesNotReplaceANewer() async throws {
         let (server, store) = try await insightStore { $0.state.editInstruments { $0.preview = self.account(at: 1) } }
         defer { server.stop(); store.stop() }

@@ -51,7 +51,7 @@ struct AgentView: View {
             }
         }
         // Whether the strip has a bundle icon.
-        .task(id: "\(session.id) \(store.bundles.supported)") { await store.bundles.load(session.id) }
+        .task(id: "\(session.id) \(store.connection == .connected) \(store.bundles.supported)") { await store.bundles.load(session.id) }
         // A Slack item's name starts with an id that nobody reads.
         .navigationTitle(store.sourceItem(session.sourceItemId)?.source == .slack ? store.title(for: session) : session.name)
         // However the panel was closed, typing goes to the agent again.
