@@ -2,6 +2,7 @@
 //! together. It shows and nothing more: nothing here holds back or checks what an agent does.
 
 mod derived;
+mod observed;
 mod stated;
 mod text;
 
@@ -80,8 +81,8 @@ impl Planner {
 
 /// What a step is known by over time. A stated step keeps its history when it moves in the plan.
 fn key(goal: &str, step: &PlanStep) -> String {
-    match (&step.session_id, step.source) {
-        (Some(session), StepSource::Stated) => format!("{session}\n{}", step.id),
+    match &step.session_id {
+        Some(session) if goal.starts_with("s:") => format!("{session}\n{}", step.id),
         _ => format!("{goal}\n{}", step.id),
     }
 }
@@ -243,7 +244,8 @@ fn waits(seen: &[Observed], groups: &[PlanGroup], now: DateTime<Utc>) -> Vec<Pla
 }
 
 /// The groups that one agent stated.
-fn stated_groups(session: &Session, stated: &Stated) -> Vec<PlanGroup> {
+fn stated_groups(agent: &Observed, stated: &Stated, all: &[Observed]) -> Vec<PlanGroup> {
+    let session = &agent.session;
     let id = &session.id;
     stated
         .plan
@@ -274,6 +276,7 @@ fn stated_groups(session: &Session, stated: &Stated) -> Vec<PlanGroup> {
                             step.by = s.by.clone();
                             step.waiting_for = s.waiting_for.clone();
                             step.note = s.note.clone();
+                            observed::observe(&mut step, s, stated.said.get(&s.id), agent, all);
                             step
                         })
                         .collect();
@@ -329,7 +332,7 @@ impl Engine {
         let mut kept = self.plan.kept.lock().unwrap();
         let mut groups: Vec<PlanGroup> = seen
             .iter()
-            .filter_map(|a| Some(stated_groups(&a.session, kept.stated.get(&a.session.id)?)))
+            .filter_map(|a| Some(stated_groups(a, kept.stated.get(&a.session.id)?, &seen)))
             .flatten()
             .collect();
         groups.extend(derived_groups(

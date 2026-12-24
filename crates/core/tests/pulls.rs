@@ -910,3 +910,76 @@ async fn a_pull_request_adds_checks_and_merge() {
         "{shown:?}"
     );
 }
+
+/// A plan whose steps name pull request 7, one by its number and one by its address.
+fn names_the_pull_request(state: &str) -> Value {
+    json!({"goals": [{"id": "csv", "title": "CSV", "steps": [
+        {"id": "number", "title": "Pull request", "state": state, "pull": 7},
+        {"id": "address", "title": "The same", "state": state, "pull": URL},
+        {"id": "other", "title": "Elsewhere", "state": state,
+         "pull": "https://github.com/acme/other/pull/7"}]}]})
+}
+
+async fn stated_steps(rig: &mut Rig) -> HashMap<String, Value> {
+    let plan = rig.ok("plan.get", json!({})).await;
+    let steps = plan["groups"][0]["goals"][0]["steps"]
+        .as_array()
+        .unwrap()
+        .clone();
+    steps
+        .into_iter()
+        .map(|s| (s["id"].as_str().unwrap().to_string(), s))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_step_tied_to_a_pull_request_takes_its_state_from_github() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({}));
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    rig.ok(
+        "plan.report",
+        json!({"session_id": "s1", "plan": names_the_pull_request("todo")}),
+    )
+    .await;
+    let steps = stated_steps(&mut rig).await;
+    for id in ["number", "address"] {
+        let step = &steps[id];
+        assert_eq!(
+            (&step["state"], &step["source"]),
+            (&json!("failed"), &json!("check")),
+            "{step}"
+        );
+        assert_eq!(step["note"], "test failed");
+        assert_eq!(step["link"]["url"], URL);
+    }
+    // Of one that Core does not follow, only the agent's word is there.
+    assert_eq!(steps["other"]["state"], "todo");
+    assert_eq!(steps["other"]["source"], "stated");
+
+    rig.change(|w| w.state = "merged");
+    rig.get("s1").await;
+    let steps = stated_steps(&mut rig).await;
+    assert_eq!(steps["number"]["state"], "done", "{steps:?}");
+    assert_eq!(steps["number"]["source"], "pull");
+}
+
+#[tokio::test]
+async fn the_agents_word_stays_when_it_differs() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({}));
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    let plan = json!({"session_id": "s1", "plan": names_the_pull_request("done")});
+    rig.ok("plan.report", plan).await;
+    let steps = stated_steps(&mut rig).await;
+    assert_eq!(steps["number"]["state"], "failed", "{steps:?}");
+    assert_eq!(steps["number"]["said"]["state"], "done");
+
+    // Where both agree, there is nothing to say beside it.
+    rig.change(|w| w.state = "merged");
+    rig.get("s1").await;
+    let steps = stated_steps(&mut rig).await;
+    assert!(steps["number"].get("said").is_none(), "{steps:?}");
+}

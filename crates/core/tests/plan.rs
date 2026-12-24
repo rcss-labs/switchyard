@@ -445,3 +445,64 @@ async fn nothing_to_come_is_invented() {
         assert!(!words.contains(invented), "{invented}: {plan}");
     }
 }
+
+// ----- what is observed wins over what is said -----
+
+#[tokio::test]
+async fn a_running_step_of_an_agent_that_waits_is_stale() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go"}))
+        .await;
+    report(&mut rig, &id, stated(&[("a", "running"), ("b", "done")])).await;
+    let plan = get(&mut rig).await;
+    assert!(step(&plan, "a").get("stale").is_none(), "{plan}");
+    assert!(step(&plan, "a").get("said").is_none(), "{plan}");
+
+    rig.event(&id, "Stop", json!({})).await;
+    let plan = get(&mut rig).await;
+    let a = step(&plan, "a");
+    assert_eq!(
+        (&a["stale"], &a["state"]),
+        (&json!(true), &json!("running")),
+        "{a}"
+    );
+    assert_eq!(a["said"]["state"], "running");
+    assert!(a["said"]["at"].is_string(), "{a}");
+    // What is over is not doubted.
+    assert!(step(&plan, "b").get("stale").is_none(), "{plan}");
+}
+
+#[tokio::test]
+async fn a_step_takes_its_state_from_the_subagent_that_does_it() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    let _yard = rig.yard(&id).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    subagents(&rig.cfg.home, &id);
+    let mut plan = stated(&[("callers", "todo"), ("old", "running"), ("docs", "running")]);
+    let steps = &mut plan["groups"][0]["goals"][0]["steps"];
+    steps[0]["by"] = json!("Update the callers");
+    steps[1]["by"] = json!("try the old way");
+    steps[2]["by"] = json!("read the docs");
+    report(&mut rig, &id, plan).await;
+    let mut plan = get(&mut rig).await;
+    for _ in 0..100 {
+        if step(&plan, "old")["state"] == "failed" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        plan = get(&mut rig).await;
+    }
+    let old = step(&plan, "old");
+    assert_eq!(
+        (&old["state"], &old["source"]),
+        (&json!("failed"), &json!("worker")),
+        "{plan}"
+    );
+    assert_eq!(old["said"]["state"], "running");
+    assert_eq!(old["worker"], "a3");
+    assert_eq!(step(&plan, "docs")["state"], "done", "{plan}");
+    // A step still to come is not the earlier work of a subagent of that name.
+    assert_eq!(step(&plan, "callers")["state"], "todo", "{plan}");
+}
