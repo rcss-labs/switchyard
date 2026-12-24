@@ -1,6 +1,6 @@
 {
   "open": [
-    {"id": "t1", "name": "orders db", "host": "build-box", "target_host": "db.internal", "target_port": 5432, "local_port": 15432, "state": "open", "since": "2026-12-24T07:40:00Z", "also_forwards": [5432]},
+    {"id": "t1", "name": "orders db", "host": "build-box", "target_host": "db.internal", "target_port": 5432, "local_port": 15432, "state": "open", "since": "2026-12-24T07:40:00Z"},
     {"id": "t2", "host": "build-box", "target_host": "127.0.0.1", "target_port": 3000, "local_port": 3000, "state": "connecting"},
     {"id": "t3", "name": "grafana", "host": "gpu-box", "target_host": "grafana.internal", "target_port": 443, "local_port": 8443, "state": "reconnecting", "tries": 2, "reason": "Connection reset by peer"},
     {"id": "t4", "host": "gpu-box", "target_host": "127.0.0.1", "target_port": 8080, "local_port": 8080, "state": "lost", "tries": 5, "reason": "ssh: connect to host gpu-box port 22: Operation timed out"}

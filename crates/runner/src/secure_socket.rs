@@ -116,6 +116,11 @@ fn check_parent(parent: &Path) -> Result<(), BindError> {
     }
 }
 
+/// Makes `dir` for this user alone, or says why what is there is not.
+pub fn private_dir(dir: &Path) -> Result<(), BindError> {
+    check_parent(dir)
+}
+
 /// Binds `path` as a private socket. Never replaces a socket that still has a live listener.
 pub fn bind_secure(path: &Path) -> Result<(UnixListener, SocketGuard), BindError> {
     let len = path.as_os_str().len();
