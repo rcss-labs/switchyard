@@ -17,6 +17,7 @@ TerminalBridge::TerminalBridge(AppController *controller, TerminalHost *host, QO
     question->setTerminals(host);
     sy::AttachmentsController *attachments = controller->attachments();
     attachments->setTerminals(host);
+    host->asks = [question](const QString &id) { return question->dialogOpen(id); };
     host->takesFiles = [attachments](const QString &id) { return attachments->wants(id); };
     connect(host, &TerminalHost::filesGiven, attachments, &sy::AttachmentsController::give);
     connect(question, &sy::QuestionsController::openChanged, this, [this, question] {
@@ -109,10 +110,16 @@ void TerminalBridge::sync()
     const bool show = m_visible && !id.isEmpty();
     // Core asks for terminals (`terminal_wanted`); a run in another window is not taken without being asked. So a
     // terminal is not started just because the agent is on screen.
-    // While a panel is open the keyboard may be in it, and is not taken back just because something moved.
-    if (show && m_host->hasTerminal(id) && ((m_controller->panel().isEmpty() && !m_controller->question()->open() && !m_holding) || m_host->currentAgent() != id)) m_host->showTerminal(id);
+    const bool has = show && m_host->hasTerminal(id);
     // A program that ended leaves its last screen in view; with no picture of it there is nothing to show.
-    m_host->setVisible(show && m_host->hasTerminal(id) && (!m_exited.contains(id) || m_host->hasLastScreen(id)));
+    const bool visible = has && (!m_exited.contains(id) || m_host->hasLastScreen(id));
+    // The keyboard goes to the terminal for another agent, or when the terminal comes into view; never because it only
+    // moved: the owner may be writing above it, and the words would go to the agent. Closing a panel or the dropdown gives
+    // it back by itself (above).
+    const bool appears = visible && m_host->isHidden() && m_controller->panel().isEmpty() && !m_controller->question()->open() && !m_holding;
+    const bool another = has && m_host->currentAgent() != id;
+    m_host->setVisible(visible);
+    if (another || appears) m_host->showTerminal(id);
     // Told only when what the page shows changes: a new size of the slot must not set the page's own bindings off again.
     const QString status = id + QLatin1Char('|') + mode() + QLatin1Char(ready() ? '1' : '0') + QLatin1Char(exited() ? '1' : '0') + QLatin1Char(starting() ? '1' : '0') + m_error;
     if (status != m_lastStatus) {

@@ -19,6 +19,7 @@ final class AppModel {
     private func connectAnswers() {
         store.questions.terminal = { [terminals] id in terminals.existing(id) }
         terminals.onAnswerKey = { [store] id in store.ownerPressedAnswerKey(id) }
+        terminals.dialogOpen = { [store] id in store.dialogIsOpen(id) }
         terminals.takesFiles = { [store] in store.attachmentsSupported }
         terminals.onFiles = { [store] id, content in Task { await store.give(content, to: id) } }
     }

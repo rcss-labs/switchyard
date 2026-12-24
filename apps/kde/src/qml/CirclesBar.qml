@@ -51,7 +51,7 @@ Rectangle {
         Flow {
             Layout.fillWidth: true
             spacing: Kirigami.Units.smallSpacing * 2
-            QQC2.Button { objectName: "circlesTell"; visible: !box.writing; text: "Tell it something"; onClicked: box.telling = true }
+            QQC2.Button { objectName: "circlesTell"; visible: !box.writing; text: "Tell it something"; onClicked: { box.telling = true; Qt.callLater(field.take) } }
             QQC2.Button { objectName: "circlesShowTries"; visible: box.bar.kind === "same_error"; text: "Show the tries"; onClicked: box.showTries() }
             QQC2.Button {
                 objectName: "circlesFine"
@@ -62,6 +62,7 @@ Rectangle {
             }
         }
         TellField {
+            id: field
             visible: box.writing
             Layout.fillWidth: true
             key: box.key

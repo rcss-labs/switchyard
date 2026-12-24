@@ -247,6 +247,49 @@ private slots:
         QVERIFY(!host.use("a").lastWasReturn && host.use("a").inputs > count);
     }
 
+    // A Return empties the line only where it sends the line.
+    void aReturnThatSendsNoLineDoesNotEmptyIt()
+    {
+        TerminalHost host;
+        bool dialog = false;
+        host.asks = [&dialog](const QString &) { return dialog; };
+        host.resize(800, 500);
+        host.show();
+        QCOMPARE(host.ensureTerminal("a", {"cat"}), QString());
+        QVERIFY(QTest::qWaitFor([&] { return host.processId("a") > 0 && host.display("a"); }, 5000));
+        const auto press = [&](int key, const QString &text) {
+            QKeyEvent override(QEvent::ShortcutOverride, key, Qt::NoModifier, text), event(QEvent::KeyPress, key, Qt::NoModifier, text);
+            QCoreApplication::sendEvent(host.display("a"), &override);
+            QCoreApplication::sendEvent(host.display("a"), &event);
+        };
+        const auto enter = [&] { press(Qt::Key_Return, "\r"); };
+        const auto empty = [&] { return host.use("a").lastWasReturn; };
+        // The app's Return answers a dialog: it does not send what the owner had typed.
+        press(Qt::Key_A, "a");
+        host.type("a", "\r");
+        QVERIFY(!empty());
+        // In a dialog, the owner's Return and the app's pick an entry.
+        dialog = true;
+        enter();
+        QVERIFY(!empty());
+        host.type("a", "\x1b[200~no\x1b[201~");
+        host.type("a", "\r");
+        QVERIFY(!empty());
+        dialog = false;
+        enter();
+        QVERIFY(empty());
+        // After a backslash, Return is a new line of the same message.
+        press(Qt::Key_Backslash, "\\");
+        enter();
+        QVERIFY(!empty());
+        press(Qt::Key_B, "b");
+        enter();
+        QVERIFY(empty());
+        host.type("a", "\x1b[200~ends in \\\x1b[201~");
+        host.type("a", "\r");
+        QVERIFY(!empty());
+    }
+
     void emptyAttachCommandIsAnError()
     {
         TerminalHost host;

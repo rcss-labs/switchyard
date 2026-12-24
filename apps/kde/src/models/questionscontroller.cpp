@@ -465,6 +465,12 @@ void QuestionsController::report(const QString &sentence, const QString &id, con
     emit failed(id, sentence, onScreen);
 }
 
+bool QuestionsController::dialogOpen(const QString &id) const
+{
+    const auto s = m_session(id);
+    return s && (hasDialog(s) || (s->state == SessionState::WaitingOnMe && s->waitingReason == WaitingReason::Terminal));
+}
+
 bool QuestionsController::atPrompt(const QString &id) const
 {
     const auto s = m_session(id);

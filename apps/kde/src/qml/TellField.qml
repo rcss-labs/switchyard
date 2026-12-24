@@ -23,6 +23,10 @@ ColumnLayout {
         area.text = words
         filling = false
     }
+    function take() {
+        area.forceActiveFocus(Qt.OtherFocusReason)
+        area.cursorPosition = area.length
+    }
     onWordsChanged: fill()
     onKeyChanged: fill()
     Component.onCompleted: fill()
@@ -37,6 +41,10 @@ ColumnLayout {
         readOnly: box.sending
         placeholderText: "What should it know?"
         Accessible.name: "Words for the agent"
+        onActiveFocusChanged: {
+            if (activeFocus) app.tell.typing = box.key
+            else if (visible && app.tell.typing === box.key) app.tell.typing = ""
+        }
         onTextChanged: if (!box.filling) app.tell.setText(box.key, text, box.prefill)
     }
     RowLayout {

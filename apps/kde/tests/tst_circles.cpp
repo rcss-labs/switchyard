@@ -1,6 +1,9 @@
 // An agent that seems to go in circles (spec 0.1.13, 25), and the words the owner sends to a working agent.
 #include "coreenv.h"
+#include <QSignalSpy>
+
 #include "models/circles.h"
+#include "models/collisions.h"
 #include "models/tell.h"
 #include "stubterminals.h"
 
@@ -81,6 +84,18 @@ private slots:
         QCOMPARE(t->text("circles:s3"), QString());
         QCOMPARE(t->problem("circles:s3"), QString());
         env.controller.question()->setTerminals(nullptr);
+    }
+
+    void aChoiceThatCannotBeKeptIsSaid()
+    {
+        CoreEnv env([](FakeDaemon &d) { d.seedWatch(); d.seedCollisions(); d.quietFails = true; });
+        QVERIFY(env.connected());
+        QSignalSpy said(&env.controller, &AppController::errorMessage);
+        env.controller.circles()->setQuiet("s3", true);
+        QTRY_COMPARE(said.count(), 1);
+        QCOMPARE(said[0][0].toString(), QString("it could not be kept"));
+        env.controller.collisions()->quiet("c1", "pair");
+        QTRY_COMPARE(said.count(), 2);
     }
 
     void anOlderCoreShowsNothing()

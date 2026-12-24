@@ -32,6 +32,8 @@ public enum AnswerPhase: Equatable, Sendable {
 public final class QuestionsModel {
     /// Core knows `sessions.answer`; false for an older one, whose bar is no button.
     public internal(set) var supported = false
+    /// The text of the last dialog of each agent, to see whether the screen still shows it.
+    @ObservationIgnored var dialogs: [String: (text: String, command: String?)] = [:]
     /// The terminal of an agent here. Set by the app.
     @ObservationIgnored public var terminal: (@MainActor (String) -> (any AnswerTerminal)?)?
     @ObservationIgnored public var promptLimit: Duration = .seconds(5)

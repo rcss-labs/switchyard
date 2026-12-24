@@ -41,6 +41,9 @@ extension AppStore {
     /// question waiting: that one is shown instead.
     func noteQuestionChanges(since old: [Session]) {
         questions.keep(Set(sessions.filter { $0.state != .done && $0.state != .failed }.map(\.id)))
+        for session in sessions {
+            if let text = session.question?.dialog { questions.dialogs[session.id] = (text, session.question?.dialogCommand) }
+        }
         let before = Dictionary(old.map { ($0.id, AgentAsk.of($0)?.key) }, uniquingKeysWith: { a, _ in a })
         for session in sessions {
             guard let had = before[session.id], had != AgentAsk.of(session)?.key else { continue }
@@ -87,6 +90,15 @@ extension AppStore {
         catch let e as CoreError where e.isMethodNotFound { questions.supported = false }
         catch CoreError.rpc { questions.supported = true }
         catch {}
+    }
+
+    /// A Return of the owner would answer it, and what stands in the prompt line stays there.
+    public func dialogIsOpen(_ id: String) -> Bool {
+        guard let session = session(id) else { return false }
+        if session.question?.kind.isDialog == true || session.waitingReason == .terminal { return true }
+        // Core takes a question for answered at the first key that may answer it; the CLI can still show it.
+        guard let last = questions.dialogs[id], let terminal = questions.terminal?(id) else { return false }
+        return DialogText.isOn(terminal.activeScreen, text: last.text, command: last.command)
     }
 
     /// Sends a click of the dropdown to Core, then types what Core says, into this agent's terminal only.

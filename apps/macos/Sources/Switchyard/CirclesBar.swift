@@ -59,7 +59,8 @@ struct CirclesBar: View {
         let circles = store.shownCircles(session)
         // Words that have not gone keep their field when the sign ends.
         let unsent = store.tells.hasDraft(key)
-        if circles != nil || unsent {
+        // A field that was opened stays too: were it to go, the keyboard could go to the terminal.
+        if circles != nil || unsent || telling {
             // Every text is limited in lines and none fixes its height: at the narrowest width the column asks for,
             // that would push the window's content out under the toolbar.
             VStack(alignment: .leading, spacing: 6) {
@@ -80,18 +81,20 @@ struct CirclesBar: View {
                             .background(RoundedRectangle(cornerRadius: 5).fill(Color.primary.opacity(0.06)))
                     }
                 } else {
-                    Text("Your words for this agent were not sent").font(.callout.weight(.semibold)).lineLimit(2)
+                    Text(unsent ? "Your words for this agent were not sent" : "The sign has ended").font(.callout.weight(.semibold)).lineLimit(2)
                 }
                 HStack(spacing: 8) {
                     if let circles {
                         if !(telling || unsent) { Button("Tell it something") { telling = true }.buttonStyle(QuietButtonStyle()) }
                         if circles.kind == .sameError { Button("Show the tries") { showTries = true }.buttonStyle(QuietButtonStyle()) }
-                        Button("It is fine") { Task { await store.setCirclesQuiet(session.id, true) } }.buttonStyle(QuietButtonStyle())
+                        Button("It is fine") { telling = false; Task { await store.setCirclesQuiet(session.id, true) } }.buttonStyle(QuietButtonStyle())
                             .help("No bar and no notice for this agent. Its menu has \"Watch for circles again\".")
                     }
                     if unsent {
                         Button("Discard words") { store.tells.forget(key); telling = false }.buttonStyle(QuietButtonStyle())
                             .disabled(store.tells.isSending(key))
+                    } else if circles == nil {
+                        Button("Close") { telling = false }.buttonStyle(QuietButtonStyle())
                     }
                 }
                 .lineLimit(1)
@@ -102,6 +105,8 @@ struct CirclesBar: View {
             .background(Color.yellow.opacity(0.13))
             .overlay(alignment: .leading) { Rectangle().fill(Color.yellow).frame(width: 3) }
             .sheet(isPresented: $showTries) { TriesSheet(session: session) }
+            .onAppear { if unsent { telling = true } }
+            .onChange(of: unsent) { _, new in if new { telling = true } }
         }
     }
 }
