@@ -76,6 +76,21 @@ import FakeCoreKit
         }
     }
 
+    @Test func theDiskPaneAndAnAgentWhoseCopyIsGoneFitTheSmallestWindow() async throws {
+        try await withModel(prepare: { $0.enableCopies() }) { model in
+            let store = model.store
+            let before = UserDefaults.standard.string(forKey: "settings.pane")
+            defer { UserDefaults.standard.set(before, forKey: "settings.pane") }
+            UserDefaults.standard.set("Disk", forKey: "settings.pane")
+            store.route = .settings
+            for _ in 0..<100 where !store.copies.supported { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(try await height(of: model) == Self.smallest.height, "the pane")
+            store.open(agent: "s8")
+            #expect(store.session("s8")?.copyRemovedAt != nil)
+            #expect(try await height(of: model) == Self.smallest.height, "the agent")
+        }
+    }
+
     /// The rows about sources with a problem stand above the list of items.
     @Test func theInboxWithSourceProblemsFitsTheSmallestWindow() async throws {
         try await withModel { model in

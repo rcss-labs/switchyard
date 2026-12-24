@@ -84,6 +84,15 @@ public final class FakeCoreState: @unchecked Sendable {
     public var collisionCards: [Collision] = []
     public var collisionNotes: [String] = []
     public var collisionDiffs: [String: CollisionDiff] = [:]
+    /// `copies.*`, offered when set.
+    public var copiesEnabled = false
+    public var copies = Copies([])
+    /// The params of the calls that change something, as "free a,b", "restore a", "build_names project a,b".
+    public var copyCalls: [String] = []
+    /// For pictures: `copies.stop` ends the job with one copy removed and one kept.
+    public var copiesStopFinishes = false
+    /// `copies.restore` is refused with this.
+    public var restoreRefusal: String?
     /// `limits.get`, offered when set.
     public var limitsEnabled = false {
         didSet { if limitsEnabled { settings.continueAfterLimit = false; settings.suggestAgentByLimits = false; settings.limitNotices = true } }
@@ -359,6 +368,7 @@ public final class FakeCoreState: @unchecked Sendable {
             var capabilities: [JSONValue] = lock.withLock { directTerminalEnabled } ? [.string(Capabilities.directTerminal)] : []
             if pulls.enabled { capabilities.append(.string(Capabilities.pulls)) }
             if search.enabled { capabilities.append(.string(Capabilities.search)) }
+            if copiesEnabled { capabilities.append(.string(Capabilities.copies)) }
             if limitsEnabled { capabilities.append(.string(Capabilities.limits)) }
             if collisionsEnabled { capabilities.append(.string(Capabilities.collisions)) }
             if circlesEnabled { capabilities.append(.string(Capabilities.circles)) }
@@ -436,6 +446,8 @@ public final class FakeCoreState: @unchecked Sendable {
             if case .array(let list)? = params["attachments"] { files = list.compactMap(\.stringValue) }
             lock.withLock { createdAttachments.append(files) }
             return try create(try dec("workspace", WorkspaceRequest.self), params: params)
+        case "copies.list", "copies.free", "copies.stop", "copies.restore", "copies.build_names":
+            return try handleCopies(method: method, params: params)
         case "sessions.tell", "sessions.circles", "sessions.circles_quiet", "collisions.list", "collisions.notes", "collisions.diff", "collisions.quiet", "limits.get", "terminals.typed":
             return try handleWatch(method: method, params: params)
         case "sessions.attach":

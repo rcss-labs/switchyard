@@ -59,6 +59,8 @@ public struct ReconnectPolicy: Sendable {
     public var requestTimeout: Duration
     /// A draft is written by an agent, which Core gives 90 s.
     public var draftTimeout: Duration = .seconds(100)
+    /// Core looks into every copy of the code before it answers `copies.*`.
+    public var copiesTimeout: Duration = .seconds(120)
     public init(initialDelay: Duration = .milliseconds(500), maxDelay: Duration = .seconds(10), requestTimeout: Duration = .seconds(30)) {
         self.initialDelay = initialDelay; self.maxDelay = maxDelay; self.requestTimeout = requestTimeout
     }

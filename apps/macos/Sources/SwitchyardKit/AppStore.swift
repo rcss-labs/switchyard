@@ -227,6 +227,7 @@ public final class AppStore {
     public let tells = TellModel()
     public let collisions = CollisionsModel()
     public let limits = LimitsModel()
+    public let copies = CopiesModel()
     /// The agents into which the words after a reset are being typed now, and the requests taken up.
     @ObservationIgnored var typingAfterLimit: Set<String> = []
     @ObservationIgnored var limitRequests: Set<String> = []
@@ -362,6 +363,7 @@ public final class AppStore {
         circlesSupported = caps.contains(Capabilities.circles)
         collisions.supported = caps.contains(Capabilities.collisions)
         if collisions.supported { Task { await collisions.load() } }
+        copies.supported = caps.contains(Capabilities.copies)
         limits.supported = caps.contains(Capabilities.limits)
         if limits.supported { Task { await limits.load() } }
         coreIsTooOld = !directTerminal
@@ -500,6 +502,7 @@ public final class AppStore {
         tells.store = self
         collisions.store = self
         limits.store = self
+        copies.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -576,7 +579,7 @@ public final class AppStore {
                 guard let self else { return }
                 self.connection = state
                 if state == .connected { self.openSupported = true; self.endRestartWait(); await self.reloadAll() }
-                else { self.beginRestartWaitIfInstalling() }
+                else { self.copies.connectionLost(); self.beginRestartWaitIfInstalling() }
             }
         })
         tasks.append(Task { [weak self] in
@@ -997,6 +1000,7 @@ public final class AppStore {
             withdrawPullNotices(view.sessionId)
         case .searchIndexChanged(let status): searchIndexChanged(status)
         case .templatesChanged: Task { await templates.reload() }
+        case .copiesChanged(let new): copies.take(new)
         case .collisionsChanged: Task { await collisions.load() }
         case .limitsChanged(let new): limits.take(new)
         case .terminalType(let request): typeAfterLimit(request)
