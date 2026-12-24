@@ -225,6 +225,7 @@ Rectangle {
                 required property int progressDone
                 required property int progressTotal
                 required property double workingSince
+                required property bool circling
                 readonly property bool reports: app.progress.supported && (state === "running" || (state === "waiting_on_me" && !finishedTurn))
                 objectName: "row_" + agentId
                 width: ListView.view.width
@@ -234,7 +235,7 @@ Rectangle {
                 Keys.onDeletePressed: if (app.canRemove(agentId)) sidebar.askRemove([agentId])
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    enabled: app.projectsSupported || app.templates.supported || app.teach.supported || app.canRemove(row.agentId)
+                    enabled: app.projectsSupported || app.templates.supported || app.teach.supported || app.canRemove(row.agentId) || (app.circles.revision >= 0 && app.circles.quiet(row.agentId))
                     onTapped: rowMenu.popup()
                 }
                 QQC2.Menu {
@@ -248,6 +249,13 @@ Rectangle {
                         onTriggered: app.setPinned(row.agentId, !row.pinned)
                     }
                     ColourMenu { title: "Project colour"; path: row.repoPath; enabled: app.projectsSupported }
+                    QQC2.MenuItem {
+                        objectName: "rowWatchCircles"
+                        visible: app.circles.revision >= 0 && app.circles.quiet(row.agentId)
+                        height: visible ? implicitHeight : 0
+                        text: "Watch for circles again"
+                        onTriggered: app.circles.setQuiet(row.agentId, false)
+                    }
                     QQC2.MenuItem {
                         objectName: "rowTeach"
                         visible: app.teach.supported && row.repoPath !== "" && (row.host === "" || row.host === "local")
@@ -327,6 +335,17 @@ Rectangle {
                             elide: Text.ElideRight
                             text: row.progressLine
                             font: Kirigami.Theme.smallFont
+                        }
+                        QQC2.Label {
+                            objectName: "circlingChip_" + row.agentId
+                            visible: app.circles.supported && row.circling
+                            textFormat: Text.PlainText
+                            text: "Seems to go in circles"
+                            color: Kirigami.Theme.textColor
+                            font: Kirigami.Theme.smallFont
+                            leftPadding: Kirigami.Units.smallSpacing
+                            rightPadding: Kirigami.Units.smallSpacing
+                            background: Rectangle { radius: 4; color: Qt.rgba(0.95, 0.75, 0.05, 0.28) }
                         }
                         ProgressBar {
                             objectName: "progressBar_" + row.agentId

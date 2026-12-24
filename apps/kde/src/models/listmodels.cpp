@@ -42,7 +42,7 @@ int groupOrder(const QString &group)
 namespace AgentRole {
 enum { Id = Qt::UserRole + 1, Name, Agent, Host, WorkspaceKind, Branch, State, StateLabel, Group, WaitingReason,
        SourceItemId, PrUrl, IsScratch, Path, WaitingWords, FinishedTurn, Pinned, RepoPath, ProjectColor,
-       ProgressLine, ProgressDone, ProgressTotal, WorkingSince };
+       ProgressLine, ProgressDone, ProgressTotal, WorkingSince, Circling };
 }
 
 bool AgentTraits::before(const Session &a, const Session &b)
@@ -62,7 +62,7 @@ QHash<int, QByteArray> AgentTraits::roles()
             {AgentRole::SourceItemId, "sourceItemId"}, {AgentRole::PrUrl, "prUrl"},
             {AgentRole::IsScratch, "isScratch"}, {AgentRole::Path, "path"},
             {AgentRole::ProgressLine, "progressLine"}, {AgentRole::ProgressDone, "progressDone"}, {AgentRole::ProgressTotal, "progressTotal"},
-            {AgentRole::WorkingSince, "workingSince"}};
+            {AgentRole::WorkingSince, "workingSince"}, {AgentRole::Circling, "circling"}};
 }
 QVariant AgentTraits::data(const Session &s, int role)
 {
@@ -86,6 +86,8 @@ QVariant AgentTraits::data(const Session &s, int role)
     case AgentRole::ProgressLine: return !s.progress ? QString() : s.progress->current.isEmpty() ? s.progress->activity : s.progress->current;
     case AgentRole::ProgressDone: return s.progress && s.progress->hasList ? s.progress->done : 0;
     case AgentRole::ProgressTotal: return s.progress && s.progress->hasList ? s.progress->total : 0;
+    case AgentRole::Circling:
+        return s.circles && !s.circlesQuiet && s.state != SessionState::Done && s.state != SessionState::Failed;
     case AgentRole::WorkingSince:
         return s.progress && s.progress->workingSince.isValid() ? double(s.progress->workingSince.toMSecsSinceEpoch()) : 0.0;
     case Qt::DisplayRole: return s.name;

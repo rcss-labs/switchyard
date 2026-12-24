@@ -16,6 +16,8 @@
 #include "client/links.h"
 #include "models/attachments.h"
 #include "models/progress.h"
+#include "models/circles.h"
+#include "models/tell.h"
 #include "models/teach.h"
 #include "models/ticketcheck.h"
 #include "models/inboxreader.h"
@@ -335,6 +337,10 @@ public:
     Q_INVOKABLE QString unsavedWork() const;
     Q_PROPERTY(sy::ProgressController *progress READ progress CONSTANT)
     sy::ProgressController *progress() { return &m_progress; }
+    Q_PROPERTY(sy::CirclesController *circles READ circles CONSTANT)
+    sy::CirclesController *circles() { return &m_circles; }
+    Q_PROPERTY(sy::TellController *tell READ tell CONSTANT)
+    sy::TellController *tell() { return &m_tell; }
     Q_PROPERTY(sy::AttachmentsController *attachments READ attachments CONSTANT)
     sy::AttachmentsController *attachments() { return &m_attachments; }
     Q_PROPERTY(sy::TeachController *teach READ teach CONSTANT)
@@ -429,6 +435,8 @@ private:
     sy::ProgressController m_progress;
     sy::TeachController m_teach;
     sy::AttachmentsController m_attachments;
+    sy::CirclesController m_circles;
+    sy::TellController m_tell;
     sy::PullsController m_pulls;
     sy::SearchController m_search;
     std::function<void()> m_leaveProceed, m_leaveCancelled;

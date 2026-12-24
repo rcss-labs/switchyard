@@ -5229,6 +5229,49 @@ private slots:
         QTRY_VERIFY(!shown(s, "filesBar"));
         s.controller.attachments()->setTerminals(nullptr);
     }
+
+    // ---- 0.1.13: circles ----
+
+    void theCirclesBarShowsTheTriesSendsWordsAndGoes()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.seedWatch();
+        s.daemon.sessions["s3"].circles->sample = "<b>FAILED</b> **port** 8080 already in use";
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(shown(s, "circlesBar") && shown(s, "circlingChip_s3"));
+        QCOMPARE(::textOf(s, "circlesSample"), QString("<b>FAILED</b> **port** 8080 already in use"));
+        s.settle(400);
+        s.shot("circles");
+        click(s, "circlesShowTries");
+        QTRY_VERIFY(shown(s, "tryCommand_5"));
+        s.settle(600);
+        s.shot("circles-tries");
+        auto *triesDialog = s.mainView()->findChild<QObject *>("circleTries");
+        QVERIFY(triesDialog);
+        QMetaObject::invokeMethod(triesDialog, "close");
+        s.settle(600);
+        QCOMPARE(s.daemon.tells.size(), 0);
+        click(s, "circlesTell");
+        QTRY_VERIFY(shown(s, "circlesText"));
+        QCOMPARE(::textOf(s, "circlesText"), QString()); // Switchyard writes nothing for the owner
+        s.itemNamed("circlesText")->setProperty("text", "Try another port.");
+        s.settle(300);
+        s.shot("circles-telling");
+        // The sign ends while words stand in the field: they stay in sight.
+        sy::Session over = s.daemon.sessions["s3"];
+        over.circles.reset();
+        s.daemon.pushSession(over);
+        QTRY_VERIFY(!shown(s, "circlesBar") && shown(s, "strayText"));
+        QCOMPARE(::textOf(s, "strayText"), QString("Try another port."));
+        QVERIFY(!s.controller.unsavedWork().isEmpty());
+        click(s, "strayDiscard");
+        QTRY_VERIFY(!shown(s, "strayText"));
+        QCOMPARE(s.controller.unsavedWork(), QString());
+        QCOMPARE(s.daemon.tells.size(), 0);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
 };
 
 int main(int argc, char **argv)

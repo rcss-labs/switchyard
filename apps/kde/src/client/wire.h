@@ -36,7 +36,7 @@ enum class HostStatus { Connected, Connecting, Disconnected, NeedsUpdate };
 enum class NoteKind { Plan, Decision, Summary };
 enum class RuleScope { Global, Repo, Folder };
 enum class NoticeKind { AgentFinished, AgentFailed, CredentialUnavailable, UpdateAvailable, WaitingOnYou, ConnectorRefused,
-                        PullRequestChecks, PullRequestReview, PullRequestReady, PullRequestMerged };
+                        PullRequestChecks, PullRequestReview, PullRequestReady, PullRequestMerged, AgentInCircles, AgentsSameFile, LimitNear, LimitReached, LimitContinued, LimitWaits };
 enum class UpdatePhase { Idle, Checking, Downloading, Installing };
 
 SY_WIRE_ENUM(SourceKind, "jira", "github", "slack")
@@ -50,7 +50,8 @@ SY_WIRE_ENUM(NoteKind, "plan", "decision", "summary")
 SY_WIRE_ENUM(RuleScope, "global", "repo", "folder")
 SY_WIRE_ENUM(NoticeKind, "agent_finished", "agent_failed", "credential_unavailable",
              "update_available", "waiting_on_you", "connector_refused",
-             "pull_request_checks", "pull_request_review", "pull_request_ready", "pull_request_merged")
+             "pull_request_checks", "pull_request_review", "pull_request_ready", "pull_request_merged",
+             "agent_in_circles", "agents_same_file", "limit_near", "limit_reached", "limit_continued", "limit_waits")
 SY_WIRE_ENUM(UpdatePhase, "idle", "checking", "downloading", "installing")
 SY_WIRE_ENUM(SuggestConfidence, "high", "medium", "low", "none")
 
@@ -133,6 +134,16 @@ struct RunProgress {
     bool operator==(const RunProgress &) const = default;
 };
 
+/// `Session.circles` (docs/api.md, "Circles"): the numbers; the app makes the sentence.
+struct Circles {
+    QDateTime since;
+    QString kind, sample, command;
+    int tries = 0, calls = 0, changedAfterTry = 0; ///< 0: not told
+    static Circles fromJson(const QJsonObject &o);
+    QJsonObject toJson() const;
+    bool operator==(const Circles &) const = default;
+};
+
 struct Session {
     QString id, name, sourceItemId;
     AgentKind agent = AgentKind::Claude;
@@ -154,6 +165,8 @@ struct Session {
     QStringList otherAgents;          // other running agents that already had this agent's folder; information only
     bool pinned = false;              // pinned by the owner (sessions.pin)
     std::optional<RunProgress> progress; // none from a Core without the capability
+    std::optional<Circles> circles;      // the agent seems to go in circles
+    bool circlesQuiet = false;           // "It is fine"
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -400,6 +413,9 @@ struct UpdateStatus {
 namespace method {
 inline constexpr auto SessionsPin = "sessions.pin";
 inline constexpr auto SessionsProgress = "sessions.progress";
+inline constexpr auto SessionsTell = "sessions.tell";
+inline constexpr auto SessionsCircles = "sessions.circles";
+inline constexpr auto SessionsCirclesQuiet = "sessions.circles_quiet";
 inline constexpr auto ProjectsList = "projects.list";
 inline constexpr auto ProjectsSetColor = "projects.set_color";
 inline constexpr auto ExtensionsList = "extensions.list";

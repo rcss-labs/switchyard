@@ -178,6 +178,29 @@ QJsonObject RunProgress::toJson() const
     return o;
 }
 
+Circles Circles::fromJson(const QJsonObject &o)
+{
+    Circles c;
+    c.since = QDateTime::fromString(o.value("since").toString(), Qt::ISODateWithMs);
+    c.kind = o.value("kind").toString();
+    c.sample = o.value("sample").toString();
+    c.command = o.value("command").toString();
+    c.tries = o.value("tries").toInt();
+    c.calls = o.value("calls").toInt();
+    c.changedAfterTry = o.value("changed_after_try").toInt();
+    return c;
+}
+
+QJsonObject Circles::toJson() const
+{
+    QJsonObject o{{"since", since.toString(Qt::ISODateWithMs)}, {"kind", kind}, {"tries", tries}};
+    if (calls) o.insert("calls", calls);
+    if (changedAfterTry) o.insert("changed_after_try", changedAfterTry);
+    if (!sample.isEmpty()) o.insert("sample", sample);
+    if (!command.isEmpty()) o.insert("command", command);
+    return o;
+}
+
 std::optional<Session> Session::fromJson(const QJsonObject &o)
 {
     if (str(o, "id").isEmpty()) return std::nullopt;
@@ -198,6 +221,8 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.prUrl = str(o, "pr_url");
     s.pullNeedsYou = flag(o, "pull_needs_you", false);
     if (const auto progress = o.value("progress"); progress.isObject()) s.progress = RunProgress::fromJson(progress.toObject());
+    if (const auto circles = o.value("circles"); circles.isObject()) s.circles = Circles::fromJson(circles.toObject());
+    s.circlesQuiet = o.value("circles_quiet").toBool();
     s.createdAt = parseTime(o.value("created_at"));
     s.endedAt = parseTime(o.value("ended_at"));
     s.usage = TokenUsage::fromJson(o.value("usage").toObject());
@@ -227,6 +252,8 @@ QJsonObject Session::toJson() const
     putIf(o, "pr_url", prUrl);
     if (pullNeedsYou) o.insert("pull_needs_you", true);
     if (progress) o.insert("progress", progress->toJson());
+    if (circles) o.insert("circles", circles->toJson());
+    if (circlesQuiet) o.insert("circles_quiet", true);
     if (waitingReason) o.insert("waiting_reason", toWire(*waitingReason));
     putTime(o, "created_at", createdAt);
     putTime(o, "ended_at", endedAt);
