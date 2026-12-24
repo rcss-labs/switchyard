@@ -239,12 +239,13 @@ private slots:
         // Text the app pastes stands in the line until a Return.
         host.type("a", "\x1b[200~words\x1b[201~");
         QVERIFY(!host.use("a").lastWasReturn);
+        QCOMPARE(host.use("a").inputs, count + 1); // counted: it may land while something else is being typed
         host.type("a", "\r");
         QVERIFY(host.use("a").lastWasReturn);
-        QCOMPARE(host.use("a").inputs, count);
+        QCOMPARE(host.use("a").inputs, count + 1);
         QInputMethodEvent composing("x", {});
         QCoreApplication::sendEvent(host.display("a"), &composing);
-        QVERIFY(!host.use("a").lastWasReturn && host.use("a").inputs > count);
+        QVERIFY(!host.use("a").lastWasReturn && host.use("a").inputs > count + 1);
     }
 
     // A Return empties the line only where it sends the line.

@@ -282,6 +282,7 @@ bool TerminalHost::sendInput(const QString &agentId, const QString &text)
     if (text.startsWith(start)) {
         t.use.inputAt = QDateTime::currentDateTimeUtc();
         t.use.lastWasReturn = false;
+        ++t.use.inputs;
         t.pasted = true;
         t.backslash = (text.endsWith(end) ? text.chopped(end.size()) : text).endsWith(QLatin1Char('\\'));
     } else {
