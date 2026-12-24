@@ -328,7 +328,6 @@ fn waits(seen: &[Observed], groups: &[PlanGroup], now: DateTime<Utc>) -> Vec<Pla
 fn stated_groups(agent: &Observed, stated: &Stated, records: &Records) -> Vec<PlanGroup> {
     let session = &agent.session;
     let id = &session.id;
-    let measures = observed::measures(&stated.plan, agent, records);
     let mut tied = Tied::default();
     for given in stated.plan.groups.iter().flat_map(|g| &g.goals) {
         for step in &given.steps {
@@ -342,7 +341,8 @@ fn stated_groups(agent: &Observed, stated: &Stated, records: &Records) -> Vec<Pl
         .plan
         .groups
         .iter()
-        .map(|group| PlanGroup {
+        .map(|group| (group, observed::merged_in(group, agent, records)))
+        .map(|(group, merged)| PlanGroup {
             id: format!("g:{id}:{}", group.id),
             title: match group.title.as_str() {
                 "" => text::cut(&session.name, stated::TITLE),
@@ -356,7 +356,6 @@ fn stated_groups(agent: &Observed, stated: &Stated, records: &Records) -> Vec<Pl
                     let key = format!("s:{id}:{}", g.id);
                     let mut goal = goal(key, g.title.clone(), PlanSource::Stated, id);
                     goal.stated_at = Some(stated.at);
-                    let against = measures.get(g.id.as_str()).copied();
                     goal.steps = g
                         .steps
                         .iter()
@@ -369,7 +368,7 @@ fn stated_groups(agent: &Observed, stated: &Stated, records: &Records) -> Vec<Pl
                             step.waiting_for = s.waiting_for.clone();
                             step.note = s.note.clone();
                             let said = stated.said.get(&s.id);
-                            observed::observe(&mut step, s, said, agent, records, against);
+                            observed::observe(&mut step, s, said, agent, records, &merged);
                             tied.workers.extend(step.worker.clone());
                             step
                         })
@@ -393,6 +392,46 @@ fn stated_groups(agent: &Observed, stated: &Stated, records: &Records) -> Vec<Pl
         groups[group].goals.push(goal);
     }
     groups
+}
+
+/// A step that was stated again under another id, with the same title in the same goal and the
+/// same state, is the same step: what is kept of it moves to the new id.
+fn renamed(
+    session: &str,
+    before: &mut Stated,
+    plan: &StatedPlan,
+    marks: &mut BTreeMap<String, Mark>,
+) {
+    let goals = |plan: &StatedPlan| -> Vec<switchyard_proto::StatedGoal> {
+        plan.groups.iter().flat_map(|g| g.goals.clone()).collect()
+    };
+    let (old, new) = (goals(&before.plan), goals(plan));
+    let ids = |goals: &[switchyard_proto::StatedGoal]| -> HashSet<String> {
+        let steps = goals.iter().flat_map(|g| &g.steps);
+        steps.map(|s| s.id.clone()).collect()
+    };
+    let (were, are) = (ids(&old), ids(&new));
+    let mut taken = HashSet::new();
+    for goal in &new {
+        let earlier = old.iter().find(|g| g.id == goal.id);
+        let earlier = earlier.or_else(|| old.iter().find(|g| g.title == goal.title));
+        let Some(earlier) = earlier else { continue };
+        for step in goal.steps.iter().filter(|s| !were.contains(&s.id)) {
+            let same = earlier.steps.iter().find(|was| {
+                !are.contains(&was.id)
+                    && !taken.contains(&was.id)
+                    && (&was.title, was.state) == (&step.title, step.state)
+            });
+            let Some(was) = same else { continue };
+            taken.insert(was.id.clone());
+            if let Some(said) = before.said.remove(&was.id) {
+                before.said.insert(step.id.clone(), said);
+            }
+            if let Some(mark) = marks.remove(&format!("{session}\n{}", was.id)) {
+                marks.insert(format!("{session}\n{}", step.id), mark);
+            }
+        }
+    }
 }
 
 fn refused(path: String, reason: String) -> RpcError {
@@ -439,6 +478,10 @@ impl Engine {
                     }
                 }
                 let repo = after::repo_key(&session).and_then(|key| kept.repos.get(&key));
+                let home = repo.and_then(|r| r.slug.clone()).or_else(|| {
+                    let first = had.first().or(present.as_ref())?;
+                    Some(kept.pulls.get(first)?.pull.repo.clone())
+                });
                 let record = |url: &String| kept.pulls.get(url).cloned();
                 let read = self.plan.workers.lock().unwrap().get(&session.id).cloned();
                 if let Some(read) = &read {
@@ -467,11 +510,22 @@ impl Engine {
                         .filter_map(record)
                         .collect(),
                     repo: repo.cloned().unwrap_or_default(),
+                    home,
                     session,
                 }
             })
             .collect();
         Ok((seen, new))
+    }
+
+    /// That GitHub limits requests, and until when, to the whole minute.
+    fn plan_limited(&self, now: DateTime<Utc>) -> Option<String> {
+        let left = chrono::TimeDelta::from_std(self.pulls.limit_left()?).ok()?;
+        let until = now + left + chrono::TimeDelta::milliseconds(59_999);
+        let until = until.with_timezone(&chrono::Local).format("%H:%M");
+        Some(format!(
+            "GitHub limits requests until {until}; what the plan shows of it may be old."
+        ))
     }
 
     /// The agents as the plan sees them now.
@@ -590,6 +644,7 @@ impl Engine {
         notes.sort();
         notes.dedup();
         notes.extend(self.plan.broken.lock().unwrap().clone());
+        notes.extend(self.plan_limited(now));
         drop(kept);
         if moved {
             self.plan_keep();
@@ -684,7 +739,10 @@ impl Engine {
         {
             let mut kept = self.plan.kept.lock().unwrap();
             // A plan without steps is no plan: it takes the earlier one back.
-            let before = kept.stated.remove(&p.session_id);
+            let mut before = kept.stated.remove(&p.session_id);
+            if let Some(before) = &mut before {
+                renamed(&p.session_id, before, &plan, &mut kept.marks);
+            }
             let said = steps
                 .iter()
                 .map(|step| {

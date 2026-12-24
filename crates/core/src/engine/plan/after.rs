@@ -3,7 +3,7 @@
 //! Only reads.
 
 use super::derived::Observed;
-use super::observed::{self, Against, Records};
+use super::observed::{self, Records};
 use super::*;
 use crate::engine::sessions::github_repo;
 use serde::{Deserialize, Serialize};
@@ -280,18 +280,19 @@ impl Engine {
             let Some(stated) = kept.stated.get(&session.id) else {
                 continue;
             };
-            for (name, against) in observed::stated_names(&stated.plan, agent, &records) {
-                match against {
-                    Against::Anywhere => {
-                        round.wanted.names.insert(name.to_string());
+            for group in &stated.plan.groups {
+                let merged = observed::merged_in(group, agent, &records);
+                let steps = group.goals.iter().flat_map(|g| &g.steps);
+                for name in steps.flat_map(|s| [&s.tag, &s.release]).flatten() {
+                    round.wanted.names.insert(name.clone());
+                    for commit in merged
+                        .iter()
+                        .filter(|r| recent(r))
+                        .filter_map(|r| r.commit.clone())
+                    {
+                        let names = round.wanted.commits.entry(commit).or_default();
+                        names.insert(name.clone());
                     }
-                    Against::Merge(record) if recent(&record) => {
-                        if let Some(commit) = &record.commit {
-                            let names = round.wanted.commits.entry(commit.clone()).or_default();
-                            names.insert(name.to_string());
-                        }
-                    }
-                    _ => {}
                 }
             }
         }

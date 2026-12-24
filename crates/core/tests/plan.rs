@@ -1055,3 +1055,43 @@ async fn a_change_of_a_step_that_is_gone_is_not_listed() {
     let plan = get(&mut rig).await;
     assert_eq!(changed(&plan), [change("b", "todo", "failed")]);
 }
+
+#[tokio::test]
+async fn a_step_stated_again_under_another_id_is_not_news() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    report(&mut rig, &id, stated(&[("a", "todo")])).await;
+    set(&mut rig, &id, "a", "done").await;
+    let since = step(&get(&mut rig).await, "a")["since"].clone();
+    rig.ok("plan.seen", json!({})).await;
+    later(&rig, 600);
+    let mut again = stated(&[("a2", "done")]);
+    again["groups"][0]["goals"][0]["steps"][0]["title"] = json!("Step a");
+    report(&mut rig, &id, again).await;
+    let plan = get(&mut rig).await;
+    assert_eq!(step(&plan, "a2")["since"], since, "{plan}");
+    assert!(changed(&plan).is_empty(), "{plan}");
+}
+
+#[tokio::test]
+async fn ended_subagents_that_no_step_speaks_of_fold_and_name_the_failed_one() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    let _yard = rig.yard(&id).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    report(&mut rig, &id, stated(&[("a", "todo")])).await;
+    subagents(&rig.cfg.home, &id);
+    for _ in 0..300 {
+        let plan = get(&mut rig).await;
+        if plan.to_string().contains("subagents finished") {
+            let seen = goal_titled(&plan, "Seen by Switchyard");
+            let line = &seen["steps"][1];
+            assert_eq!(line["id"], "w:ended", "{plan}");
+            assert_eq!(line["title"], "2 subagents finished, 1 failed");
+            assert_eq!(line["note"], "Failed: try the old way");
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("never folded");
+}

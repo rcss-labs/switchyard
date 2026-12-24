@@ -28,6 +28,8 @@ pub(super) struct Observed {
     pub earlier: Vec<Record>,
     /// What was read of its repository.
     pub repo: Repo,
+    /// The `owner/name` on GitHub of its own repository, when known.
+    pub home: Option<String>,
 }
 
 /// What stated steps speak of: it is not shown a second time.
@@ -115,7 +117,7 @@ fn whole_work(seen: &Observed) -> PlanStep {
 /// Each subagent at work is a step; the ended ones are one line together.
 fn workers(seen: &Observed, steps: &mut Vec<PlanStep>) {
     at_work(seen, &HashSet::new(), steps);
-    ended(seen, steps);
+    ended(seen, &HashSet::new(), steps);
 }
 
 fn kind(worker: &Worker) -> Option<&'static str> {
@@ -146,14 +148,18 @@ fn at_work(seen: &Observed, tied: &HashSet<String>, steps: &mut Vec<PlanStep>) {
 }
 
 /// The ended subagents as one line.
-fn ended(seen: &Observed, steps: &mut Vec<PlanStep>) {
+fn ended(seen: &Observed, tied: &HashSet<String>, steps: &mut Vec<PlanStep>) {
     let mut over = Vec::new();
     let mut failed = 0;
+    let mut names = Vec::new();
     let mut last: Option<DateTime<Utc>> = None;
-    for worker in &seen.workers {
+    for worker in seen.workers.iter().filter(|w| !tied.contains(&w.id)) {
         let Some(kind) = kind(worker) else { continue };
         if !matches!(worker.state, WorkerState::Running | WorkerState::Waiting) {
-            failed += u32::from(worker.state == WorkerState::Failed);
+            if worker.state == WorkerState::Failed {
+                failed += 1;
+                names.push(worker.title.as_str());
+            }
             last = last.max(worker.ended_at);
             over.push(kind);
         }
@@ -177,6 +183,7 @@ fn ended(seen: &Observed, steps: &mut Vec<PlanStep>) {
     };
     let mut step = own(seen, ENDED.into(), &title, state, StepSource::Worker);
     step.since = last;
+    step.note = (failed > 0).then(|| text::cut(&format!("Failed: {}", names.join(", ")), NOTE));
     steps.push(step);
 }
 
@@ -211,10 +218,16 @@ pub(super) fn checks(seen: &Observed, pull: &PullRequest) -> Option<PlanStep> {
     Some(step)
 }
 
-pub(super) fn pull_link(pull: &PullRequest) -> PlanLink {
+/// `home` is the agent's own repository: one of another says which.
+pub(super) fn pull_link(pull: &PullRequest, home: Option<&str>) -> PlanLink {
+    let number = pull.number;
+    let text = match home.is_some_and(|home| !home.eq_ignore_ascii_case(&pull.repo)) {
+        true => format!("{}#{number}", pull.repo),
+        false => format!("#{number}"),
+    };
     PlanLink {
         kind: PlanLinkKind::Pull,
-        text: format!("#{}", pull.number),
+        text,
         url: Some(pull.url.clone()),
     }
 }
@@ -247,7 +260,7 @@ fn earlier(seen: &Observed, record: &Record, steps: &mut Vec<PlanStep>) {
     }
     let id = pull_id(steps, "pull", pull);
     let mut step = own(seen, id, &title, state, StepSource::Pull);
-    step.link = Some(pull_link(pull));
+    step.link = Some(pull_link(pull, seen.home.as_deref()));
     steps.push(step);
 }
 
@@ -269,7 +282,7 @@ fn after_the_work(seen: &Observed, tied: &Tied, steps: &mut Vec<PlanStep>) {
         let title = format!("Pull request #{number}");
         let id = pull_id(steps, "pull", pull);
         let mut opened = own(seen, id, &title, state, StepSource::Pull);
-        opened.link = Some(pull_link(pull));
+        opened.link = Some(pull_link(pull, seen.home.as_deref()));
         steps.push(opened);
         if pull.state == PullState::Closed {
             return;
@@ -285,7 +298,7 @@ fn after_the_work(seen: &Observed, tied: &Tied, steps: &mut Vec<PlanStep>) {
         };
         let id = pull_id(steps, "merge", pull);
         let mut merge = own(seen, id, title, state, StepSource::Pull);
-        merge.link = Some(pull_link(pull));
+        merge.link = Some(pull_link(pull, seen.home.as_deref()));
         if state == PlanState::Waiting {
             merge.waiting_for = Some("you".into());
         }
@@ -337,6 +350,7 @@ fn tagged(seen: &Observed, record: &Record, tied: &Tied, steps: &mut Vec<PlanSte
 pub(super) fn untied(seen: &Observed, tied: &Tied) -> Vec<PlanStep> {
     let mut steps = Vec::new();
     at_work(seen, &tied.workers, &mut steps);
+    ended(seen, &tied.workers, &mut steps);
     after_the_work(seen, tied, &mut steps);
     steps
 }

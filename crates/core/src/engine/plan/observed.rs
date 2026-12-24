@@ -4,11 +4,12 @@
 use super::after::{self, Record, Repo};
 use super::derived::{doing, pull_link, Doing, Observed};
 use super::{derived, text};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use switchyard_intake::pulls::PullRef as Address;
 use switchyard_proto::{
     MergeState, PlanLink, PlanLinkKind, PlanSaid, PlanState, PlanStep, PullRef, PullRequest,
-    PullState, SessionState, StatedPlan, StatedStep, StepSource, Worker, WorkerKind, WorkerState,
+    PullState, SessionState, StatedGroup, StatedPlan, StatedStep, StepSource, Worker, WorkerKind,
+    WorkerState,
 };
 
 const NOTE: usize = 500;
@@ -84,81 +85,27 @@ impl<'a> Records<'a> {
     }
 }
 
-/// What a stated tag or release is measured against.
-#[derive(Clone, Copy)]
-pub(super) enum Against<'a> {
-    /// The agent has no pull request: that it is there is enough.
-    Anywhere,
-    /// The merge of its own pull request.
-    Merge(&'a Record),
-    /// Its pull request is not merged, or not opened yet.
-    NotMerged,
-    /// Its pull request is named and Core does not see it.
-    Unknown,
-}
-
 pub(super) fn stated_pulls(plan: &StatedPlan) -> impl Iterator<Item = &PullRef> {
     let goals = plan.groups.iter().flat_map(|g| &g.goals);
     goals.flat_map(|g| &g.steps).filter_map(|s| s.pull.as_ref())
 }
 
-/// What each goal that names a tag or a release is measured against, by goal id: the pull
-/// request that a step of the goal names, else the agent's own ones in the order of the goals.
-pub(super) fn measures<'a>(
-    plan: &'a StatedPlan,
+/// The merged pull requests that steps of the group name: what a tag or release of it has to
+/// hold. One that is closed, not merged yet or of another group says nothing of it.
+pub(super) fn merged_in<'a>(
+    group: &StatedGroup,
     agent: &'a Observed,
     records: &'a Records<'a>,
-) -> HashMap<&'a str, Against<'a>> {
-    let merged = |record: &'a Record| match record.pull.state {
-        PullState::Merged if record.commit.is_some() => Against::Merge(record),
-        PullState::Merged => Against::Unknown,
-        _ => Against::NotMerged,
-    };
-    let claimed: HashSet<&str> = stated_pulls(plan)
-        .filter_map(|p| records.named(p, agent))
-        .map(|r| r.pull.url.as_str())
-        .collect();
-    let mut free = agent
-        .earlier
-        .iter()
-        .chain(&agent.pull)
-        .filter(|r| !claimed.contains(r.pull.url.as_str()));
-    let none = agent.pull.is_none() && agent.earlier.is_empty();
-    let mut measures = HashMap::new();
-    for goal in plan.groups.iter().flat_map(|g| &g.goals) {
-        let tagged = |s: &StatedStep| s.tag.is_some() || s.release.is_some();
-        if !goal.steps.iter().any(tagged) {
-            continue;
-        }
-        let against = match goal.steps.iter().find_map(|s| s.pull.as_ref()) {
-            Some(pull) => records.named(pull, agent).map_or(Against::Unknown, merged),
-            None if none => Against::Anywhere,
-            None => free.next().map_or(Against::NotMerged, merged),
-        };
-        measures.insert(goal.id.as_str(), against);
-    }
-    measures
-}
-
-/// Every stated tag and release name, with what it is measured against.
-pub(super) fn stated_names<'a>(
-    plan: &'a StatedPlan,
-    agent: &'a Observed,
-    records: &'a Records<'a>,
-) -> Vec<(&'a str, Against<'a>)> {
-    let measures = measures(plan, agent, records);
-    let goals = plan.groups.iter().flat_map(|g| &g.goals);
+) -> Vec<&'a Record> {
+    let goals = group.goals.iter().flat_map(|g| &g.steps);
     goals
-        .filter_map(|g| Some((g, *measures.get(g.id.as_str())?)))
-        .flat_map(|(goal, against)| {
-            let names = goal.steps.iter().flat_map(|s| [&s.tag, &s.release]);
-            names.flatten().map(move |name| (name.as_str(), against))
-        })
+        .filter_map(|s| records.named(s.pull.as_ref()?, agent))
+        .filter(|r| r.pull.state == PullState::Merged && r.commit.is_some())
         .collect()
 }
 
 fn from_pull(step: &mut PlanStep, of: &Observed, pull: &PullRequest) {
-    step.link = Some(pull_link(pull));
+    step.link = Some(pull_link(pull, of.home.as_deref()));
     let checks = derived::checks(of, pull);
     let checked = |wanted| checks.as_ref().filter(|c| c.state == wanted);
     let (state, source) = match pull.state {
@@ -220,45 +167,65 @@ fn from_worker(step: &mut PlanStep, worker: &Worker) {
     }
 }
 
-/// A step that names a release or a tag.
-fn from_tags(step: &mut PlanStep, stated: &StatedStep, agent: &Observed, against: Against) {
+/// A step that names a release or a tag: done when that is there, unless a merged pull request
+/// of its group is not in it.
+fn from_tags(step: &mut PlanStep, stated: &StatedStep, agent: &Observed, merged: &[&Record]) {
     let repo = &agent.repo;
     let wanted = stated.release.as_ref().or(stated.tag.as_ref());
     let wanted = wanted.map(String::as_str).unwrap_or_default();
-    let holding = match against {
-        Against::Unknown => return,
-        Against::NotMerged => Some(&[][..]),
-        // Nothing has been read of this merge yet.
-        Against::Merge(record) => {
-            let commit = record.commit.as_deref().unwrap_or_default();
-            let Some(holding) = repo.holding.get(commit) else {
-                return;
-            };
-            Some(holding.as_slice())
+    let release = stated
+        .release
+        .as_ref()
+        .and_then(|_| repo.releases.iter().find(|r| r.is(wanted)));
+    let (tag, source) = match &stated.release {
+        Some(_) => (release.map(|r| r.tag.as_str()), StepSource::Release),
+        None => {
+            let there = repo.present.contains(wanted)
+                || repo.holding.values().flatten().any(|t| t == wanted)
+                || repo.releases.iter().any(|r| r.tag == wanted);
+            (there.then_some(wanted), StepSource::Tag)
         }
-        Against::Anywhere if !repo.looked.contains(wanted) => return,
-        Against::Anywhere => None,
     };
-    let holds = |tag: &str| holding.is_none_or(|h| h.iter().any(|t| t == tag));
-    let (found, source) = if stated.release.is_some() {
-        let release = repo.releases.iter().find(|r| r.is(wanted) && holds(&r.tag));
-        step.link = release.map(derived::release_link);
-        (release.is_some(), StepSource::Release)
-    } else {
-        let found = holds(wanted) && (holding.is_some() || repo.present.contains(wanted));
-        step.link = found.then(|| PlanLink {
-            kind: PlanLinkKind::Tag,
-            text: wanted.to_string(),
-            url: None,
+    let mut missing = None;
+    match tag {
+        // Not looked for yet: only the agent's word is there.
+        None if !repo.looked.contains(wanted) => return,
+        None => {}
+        Some(tag) => {
+            for record in merged {
+                let commit = record.commit.as_deref().unwrap_or_default();
+                // Nothing has been read of this merge yet.
+                let Some(holding) = repo.holding.get(commit) else {
+                    return;
+                };
+                if !holding.iter().any(|t| t == tag) {
+                    let number = record.pull.number;
+                    missing = Some(format!("{tag} exists but does not hold #{number}"));
+                    break;
+                }
+            }
+        }
+    }
+    let found = tag.filter(|_| missing.is_none());
+    if let Some(tag) = found {
+        step.link = release.map(derived::release_link).or_else(|| {
+            Some(PlanLink {
+                kind: PlanLinkKind::Tag,
+                text: tag.to_string(),
+                url: None,
+            })
         });
-        (found, StepSource::Tag)
-    };
-    if found {
         step.state = PlanState::Done;
         step.source = source;
-    } else if step.state == PlanState::Done {
-        // Said to be done, and it is not there.
+        return;
+    }
+    // Still to come, also when it was said to be done.
+    if step.state == PlanState::Done {
         step.state = PlanState::Todo;
+        step.source = source;
+    }
+    if let Some(missing) = missing {
+        step.note = Some(text::cut(&missing, NOTE));
         step.source = source;
     }
 }
@@ -270,10 +237,10 @@ pub(super) fn observe(
     said: Option<&PlanSaid>,
     agent: &Observed,
     records: &Records,
-    against: Option<Against>,
+    merged: &[&Record],
 ) {
     if stated.release.is_some() || stated.tag.is_some() {
-        from_tags(step, stated, agent, against.unwrap_or(Against::Unknown));
+        from_tags(step, stated, agent, merged);
     } else if let Some(record) = stated.pull.as_ref().and_then(|p| records.named(p, agent)) {
         from_pull(step, agent, &record.pull);
     } else if !matches!(stated.state, PlanState::Todo | PlanState::Skipped) {
