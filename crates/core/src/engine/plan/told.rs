@@ -1,0 +1,78 @@
+//! How an agent hears of the plan screen: a short text that names the command and its shape, at
+//! the start of its program, or typed in when the owner asks. It says nothing about how to work,
+//! and nothing is written into the tools' own folders.
+
+use super::*;
+use switchyard_proto::{PlanAsked, Step, TerminalStatus, WaitingReason};
+
+/// What an agent is told, with the `yard` of its computer.
+pub(in crate::engine) fn plan_text(yard: &str) -> String {
+    let yard = quoted(yard);
+    format!(
+        "Switchyard, the app that runs you, has a screen that shows the plan of each agent. To \
+         state yours, send it as JSON on stdin to `{yard} plan set`: \
+         {{\"groups\":[{{\"id\":\"\",\"title\":\"\",\"goals\":[{{\"id\":\"\",\"title\":\"\",\
+         \"steps\":[{{\"id\":\"\",\"title\":\"\",\"state\":\"todo\"}}]}}]}}]}}\n\
+         state: todo, running, waiting, done, failed or skipped. A step may also have by (the \
+         subagent), waiting_for, note, pull (number), tag, release. Sending it again replaces it; \
+         `{yard} plan step ID STATE` changes one step. The screen is current when you call this \
+         as your plan is made and when a step changes."
+    )
+}
+
+/// As a shell takes it.
+fn quoted(path: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "_@%+=:,./-".contains(c);
+    match !path.is_empty() && path.chars().all(plain) {
+        true => path.to_string(),
+        false => format!("'{}'", path.replace('\'', "'\\''")),
+    }
+}
+
+impl Engine {
+    pub(in crate::engine) async fn plan_ask(&self, id: &str) -> ApiResult {
+        let session = self.session(id)?;
+        let live = matches!(
+            session.terminal,
+            TerminalStatus::Live | TerminalStatus::Elsewhere
+        );
+        if !live {
+            return Err(conflict("the agent's program is not running"));
+        }
+        // A dialog would take the words as its answer.
+        if self.questions.dialog_is_open(id)
+            || session.waiting_reason == Some(WaitingReason::Terminal)
+        {
+            return Err(conflict("the agent asks something in its terminal"));
+        }
+        let yard = match session.host == LOCAL_HOST {
+            true => self.cfg.yard_binary.to_string_lossy().into_owned(),
+            false if self.host_needs_update(&session.host) => {
+                return Err(conflict(
+                    "that computer's Switchyard does not keep plans yet",
+                ))
+            }
+            false => {
+                let ws = self.workspace(&session.host)?;
+                ws.yard_path().await.map_err(|e| internal(e.0))?
+            }
+        };
+        let steps = vec![Step::Paste(plan_text(&yard)), Step::Key("enter".into())];
+        to_value(&PlanAsked { steps })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_path_with_a_space_stays_one_word_for_the_shell() {
+        let text = plan_text("/Applications/My Apps/yard");
+        assert!(
+            text.contains("`'/Applications/My Apps/yard' plan set`"),
+            "{text}"
+        );
+        assert!(plan_text("/usr/bin/yard").contains("`/usr/bin/yard plan set`"));
+    }
+}

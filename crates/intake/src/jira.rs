@@ -5,7 +5,7 @@
 use crate::adf;
 use crate::error::{first_read, IntakeError};
 use crate::http::{
-    percent_encode, send_checked, send_write, HttpClient, HttpRequest, Method, RetryPolicy,
+    percent_encode, refusal, send_checked, send_write, HttpClient, HttpRequest, Method, RetryPolicy,
 };
 use crate::source::{day, ensure_kind, Source, Token};
 use async_trait::async_trait;
@@ -210,6 +210,22 @@ impl Source for JiraSource {
     }
 }
 
+struct Counted<'a> {
+    to: &'a mut (dyn std::io::Write + Send),
+    bytes: u64,
+}
+
+impl std::io::Write for Counted<'_> {
+    fn write(&mut self, part: &[u8]) -> std::io::Result<usize> {
+        let n = self.to.write(part)?;
+        self.bytes += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.to.flush()
+    }
+}
+
 fn about_the_query(error: IntakeError) -> IntakeError {
     match error {
         IntakeError::Refused {
@@ -238,6 +254,30 @@ impl JiraSource {
                 "not a Jira issue key: {}",
                 item.external_id
             )))
+        }
+    }
+
+    /// Writes the bytes of an attachment to `to`, at most `max` of them.
+    pub async fn download_attachment(
+        &self,
+        id: &str,
+        to: &mut (dyn std::io::Write + Send),
+        max: u64,
+    ) -> Result<u64, IntakeError> {
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(IntakeError::Invalid("not a Jira attachment".into()));
+        }
+        // Without a redirect Jira sends the bytes itself: the token goes to no other host.
+        let url = format!(
+            "{}/rest/api/3/attachment/content/{id}?redirect=false",
+            self.base_url
+        );
+        let request = HttpRequest::get(url).header("Authorization", self.auth_header());
+        let mut counted = Counted { to, bytes: 0 };
+        let answer = self.client.download(request, &mut counted, max).await?;
+        match answer.status {
+            200..=299 => Ok(counted.bytes),
+            _ => Err(refusal(SERVICE, &answer)),
         }
     }
 
@@ -701,6 +741,49 @@ fn size(bytes: u64) -> String {
 mod tests {
     use super::*;
     use crate::http::{FakeHttp, HttpResponse};
+
+    #[tokio::test]
+    async fn an_attachment_is_read_from_the_site_without_a_redirect_elsewhere() {
+        let fake = Arc::new(FakeHttp::new(|req| {
+            match req.url.ends_with("/10001?redirect=false") {
+                true => HttpResponse {
+                    status: 200,
+                    headers: Vec::new(),
+                    body: b"the bytes".to_vec(),
+                },
+                false => {
+                    HttpResponse::json(404, &json!({"errorMessages": ["No such attachment."]}))
+                }
+            }
+        }));
+        let jira = source(fake.clone());
+        let mut bytes = Vec::new();
+        let n = jira
+            .download_attachment("10001", &mut bytes, 100)
+            .await
+            .unwrap();
+        assert_eq!((n, bytes.as_slice()), (9, &b"the bytes"[..]));
+        let asked = &fake.requests()[0];
+        assert_eq!(
+            asked.url,
+            "https://example.atlassian.net/rest/api/3/attachment/content/10001?redirect=false"
+        );
+        assert!(asked.header_value("Authorization").is_some());
+
+        let too_large = jira.download_attachment("10001", &mut Vec::new(), 8).await;
+        assert!(too_large.unwrap_err().to_string().contains("larger"));
+        let gone = jira.download_attachment("7", &mut Vec::new(), 100).await;
+        assert!(gone
+            .unwrap_err()
+            .to_string()
+            .contains("No such attachment."));
+        // Nothing else than a number goes into the address.
+        assert!(jira
+            .download_attachment("../x", &mut Vec::new(), 100)
+            .await
+            .is_err());
+        assert_eq!(fake.requests().len(), 3);
+    }
 
     fn issue(key: &str, summary: &str) -> Value {
         json!({

@@ -255,11 +255,12 @@
  ],
  "counts": {
   "done": 8,
-  "running": 4,
+  "running": 3,
   "waiting": 1,
   "failed": 1,
   "todo": 1,
-  "skipped": 1
+  "skipped": 1,
+  "stale": 1
  },
  "seen_at": "2026-12-24T07:30:00Z",
  "changes": [

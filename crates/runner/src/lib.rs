@@ -7,6 +7,7 @@ pub mod ask;
 mod attachments;
 pub use attachments::PART as ATTACHMENT_PART;
 pub mod bridge;
+mod bundles;
 pub mod caller;
 pub mod check;
 pub mod codex_config;
@@ -34,6 +35,9 @@ pub const AGENT_METHODS: &[&str] = &[
     "hook.event",
     "hook.answer",
     "hook.status_line",
+    "plan.report",
+    "plan.step",
+    "plan.show",
     "creds.aws",
     "creds.git",
 ];

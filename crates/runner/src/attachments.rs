@@ -12,13 +12,16 @@ pub const HIDE: &str = ".gitignore";
 /// What a file is called while it is written. No copy is given such a name.
 pub const PART: &str = ".switchyard-part-";
 
-fn folder_of(folder: &str) -> OpResult<PathBuf> {
+const ATTACHMENTS: &str = "attachments";
+
+/// `.switchyard/NAME` of a folder.
+fn folder_of(folder: &str, name: &str) -> OpResult<PathBuf> {
     let folder = Path::new(folder);
     if !folder.is_absolute() || folder.components().any(|c| c == Component::ParentDir) {
         return Err(OpError("not a folder".into()));
     }
     let state = folder.join(".switchyard");
-    let dir = state.join("attachments");
+    let dir = state.join(name);
     for link in [&state, &dir] {
         if std::fs::symlink_metadata(link).is_ok_and(|m| m.is_symlink()) {
             return Err(OpError(format!("{} is a link", link.display())));
@@ -37,7 +40,11 @@ fn plain(name: &str) -> OpResult<&str> {
 
 /// The names that are taken.
 pub(crate) fn list(folder: &str) -> OpResult<Vec<String>> {
-    match std::fs::read_dir(folder_of(folder)?) {
+    list_in(folder, ATTACHMENTS)
+}
+
+fn list_in(folder: &str, sub: &str) -> OpResult<Vec<String>> {
+    match std::fs::read_dir(folder_of(folder, sub)?) {
         Ok(entries) => entries
             .map(|e| Ok(e?.file_name().to_string_lossy().into_owned()))
             .collect(),
@@ -48,7 +55,18 @@ pub(crate) fn list(folder: &str) -> OpResult<Vec<String>> {
 
 /// One part of a file. It gets its name with the last one, and never replaces another.
 pub(crate) fn put(folder: &str, name: &str, offset: u64, data: &str, last: bool) -> OpResult<()> {
-    let dir = folder_of(folder)?;
+    put_in(folder, ATTACHMENTS, name, offset, data, last)
+}
+
+pub(crate) fn put_in(
+    folder: &str,
+    sub: &str,
+    name: &str,
+    offset: u64,
+    data: &str,
+    last: bool,
+) -> OpResult<()> {
+    let dir = folder_of(folder, sub)?;
     let name = plain(name)?;
     let data = base64::engine::general_purpose::STANDARD
         .decode(data)
@@ -85,7 +103,11 @@ pub(crate) fn put(folder: &str, name: &str, offset: u64, data: &str, last: bool)
 
 /// Removes these copies, and the folder when nothing else is in it.
 pub(crate) fn remove(folder: &str, names: &[String]) -> OpResult<()> {
-    let dir = folder_of(folder)?;
+    remove_in(folder, ATTACHMENTS, names)
+}
+
+pub(crate) fn remove_in(folder: &str, sub: &str, names: &[String]) -> OpResult<()> {
+    let dir = folder_of(folder, sub)?;
     for name in names {
         let name = plain(name)?;
         for file in [dir.join(name), dir.join(format!("{PART}{name}"))] {
@@ -95,7 +117,7 @@ pub(crate) fn remove(folder: &str, names: &[String]) -> OpResult<()> {
             }
         }
     }
-    if list(folder)?.iter().all(|n| n == HIDE) && dir.is_dir() {
+    if list_in(folder, sub)?.iter().all(|n| n == HIDE) && dir.is_dir() {
         let _ = std::fs::remove_file(dir.join(HIDE));
         let _ = std::fs::remove_dir(&dir);
         // Only when empty.

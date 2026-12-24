@@ -111,6 +111,17 @@ pub struct PullRead {
     pub node_id: String,
     /// One entry for every review of others and every open conversation: a new one is news.
     pub review_marks: Vec<String>,
+    /// The commit that the merge made; only of a merged one.
+    pub merge_commit: Option<String>,
+}
+
+/// A published release.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Release {
+    pub tag: String,
+    /// Its title; may be empty.
+    pub name: String,
+    pub url: String,
 }
 
 /// The part of a job's log around its error.
@@ -501,7 +512,13 @@ impl GithubPulls {
         });
         let head_repo = pull["head"]["repo"]["full_name"].as_str();
         let base_repo = pull["base"]["repo"]["full_name"].as_str();
+        let merge_commit = pull["merge_commit_sha"]
+            .as_str()
+            .filter(|sha| state == PullState::Merged && !sha.is_empty())
+            .filter(|sha| sha.bytes().all(|b| b.is_ascii_hexdigit()))
+            .map(str::to_string);
         Ok(PullRead {
+            merge_commit,
             node_id: raw(&pull["node_id"]),
             review_marks,
             pull: PullRequest {
@@ -523,6 +540,40 @@ impl GithubPulls {
                 notes,
             },
         })
+    }
+
+    /// The newest 100 releases of `owner/name`; drafts are not published.
+    pub async fn releases(&self, repo: &str) -> Result<Vec<Release>, IntakeError> {
+        let list = self.listed(repo, "releases").await?;
+        Ok(list
+            .iter()
+            .filter(|r| r["draft"] != true)
+            .map(|r| Release {
+                tag: text(&r["tag_name"]),
+                name: text(&r["name"]),
+                url: raw(&r["html_url"]),
+            })
+            .filter(|r| !r.tag.is_empty() && r.url.starts_with("https://github.com/"))
+            .collect())
+    }
+
+    /// The newest 100 tags of `owner/name`, each with the commit it names.
+    pub async fn tags(&self, repo: &str) -> Result<Vec<(String, String)>, IntakeError> {
+        let list = self.listed(repo, "tags").await?;
+        Ok(list
+            .iter()
+            .map(|t| (text(&t["name"]), raw(&t["commit"]["sha"])))
+            .collect())
+    }
+
+    async fn listed(&self, repo: &str, what: &str) -> Result<Vec<Value>, IntakeError> {
+        if !is_repo(repo) {
+            return Ok(Vec::new());
+        }
+        let answer = self
+            .get(&format!("/repos/{repo}/{what}?per_page=100"))
+            .await?;
+        Ok(answer.as_array().cloned().unwrap_or_default())
     }
 
     /// The part of the log of an Actions job around the error of its failed step.
