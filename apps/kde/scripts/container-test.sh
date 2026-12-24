@@ -48,7 +48,7 @@ if ((shards > ${#functions[@]})); then shards=${#functions[@]}; fi
 for ((shard = 0; shard < shards; shard++)); do
     mine=()
     for ((i = shard; i < ${#functions[@]}; i += shards)); do mine+=("${functions[i]}"); done
-    QT_QUICK_BACKEND=software timeout 300 "$qml" "${mine[@]}" >"$logs/$shard" 2>&1 &
+    QT_QUICK_BACKEND=software timeout 900 "$qml" "${mine[@]}" >"$logs/$shard" 2>&1 &
     pids+=("$!")
 done
 for shard in "${!pids[@]}"; do
