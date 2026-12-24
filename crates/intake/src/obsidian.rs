@@ -163,6 +163,9 @@ mod tests {
 
     fn session(name: &str) -> Session {
         Session {
+            account: None,
+            files: None,
+            running: 0,
             id: "s1".into(),
             name: name.into(),
             source_item_id: Some("jira:DO-4631".into()),

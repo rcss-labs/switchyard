@@ -98,6 +98,8 @@ async fn claude_gets_its_session_reporting_hooks_status_line_and_nothing_else() 
             "SessionStart",
             "Stop",
             "StopFailure",
+            "SubagentStart",
+            "SubagentStop",
             "TaskCompleted",
             "TaskCreated",
             "UserPromptSubmit"

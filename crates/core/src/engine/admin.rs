@@ -40,6 +40,18 @@ impl Engine {
         if settings.poll_interval_seconds < 30 {
             return Err(invalid("poll_interval_seconds must be at least 30"));
         }
+        let names = &settings.toolbox_names;
+        let name = |n: &String| {
+            !matches!(n.as_str(), "" | "." | "..")
+                && n.len() <= 64
+                && n.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._+-".contains(&b))
+        };
+        if names.len() > 50 || !names.iter().all(name) {
+            return Err(invalid(
+                "a tool is named without a path or arguments, at most 50 of them",
+            ));
+        }
         for (agent, path) in [
             (AgentKind::Claude, &settings.claude_path),
             (AgentKind::Codex, &settings.codex_path),

@@ -423,6 +423,9 @@ pub struct ItemLink {
     pub chip: Option<ItemChip>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Of a file of a ticket: what `bundles.from_ticket` takes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub attachment_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -568,9 +571,17 @@ pub struct Session {
     /// When its copy of the code was freed, while it is not brought back. Core keeps it apart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy_removed_at: Option<DateTime<Utc>>,
+    /// How many files the agent read and changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<crate::files_seen::SeenCounts>,
+    /// Processes and containers of this agent that listen on a port.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub running: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<crate::account::Account>,
 }
 
-fn is_zero(n: &u32) -> bool {
+pub(crate) fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
@@ -935,6 +946,11 @@ pub struct Settings {
     pub ticket_check: bool,
     /// Look by itself, once a week, for what agents should know (`teach.*`).
     pub teach_suggestions: bool,
+    /// More tools for `sessions.toolbox`: names only.
+    pub toolbox_names: Vec<String>,
+    /// Ask AWS once, at each start of an agent that has AWS, which account it is.
+    pub ask_aws_identity: bool,
+    pub account_marks: Vec<crate::account::AccountMark>,
 }
 
 impl Default for Settings {
@@ -964,6 +980,9 @@ impl Default for Settings {
             plan_reports: true,
             ticket_check: true,
             teach_suggestions: true,
+            toolbox_names: Vec::new(),
+            ask_aws_identity: true,
+            account_marks: Vec::new(),
         }
     }
 }

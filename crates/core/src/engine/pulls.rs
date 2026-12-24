@@ -174,6 +174,20 @@ impl Engine {
     }
 }
 
+/// The one word of a pull request's state, for the timeline.
+fn timeline_state(pull: &PullRequest) -> &'static str {
+    let failed = pull.checks.iter().any(|c| c.state == CheckState::Failed);
+    match pull.state {
+        PullState::Merged => "merged",
+        PullState::Closed => "closed",
+        _ if failed => "checks failed",
+        _ if pull.merge_state == Some(MergeState::Ready) => "ready to merge",
+        _ if needs_you(pull) => "needs you",
+        PullState::Draft => "draft",
+        _ => "open",
+    }
+}
+
 pub(crate) async fn follow_loop(engine: Arc<Engine>) {
     let mut stop = engine.stop.subscribe();
     loop {
@@ -429,6 +443,8 @@ impl Engine {
         });
         if let Ok(read) = &read {
             self.tell(&session, read);
+            let state = timeline_state(&read.pull);
+            self.timeline.pull_request(id, state, self.now());
             self.needs_owner(id, needs_you(&read.pull));
         }
         if changed {

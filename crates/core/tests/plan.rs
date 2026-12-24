@@ -450,6 +450,28 @@ async fn subagents_of_the_present_run_are_steps_and_ended_ones_fold() {
 }
 
 #[tokio::test]
+async fn a_get_that_does_not_look_reads_nothing() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    let _yard = rig.yard(&id).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    subagents(&rig.cfg.home, &id);
+    // What the apps ask for their mark while the screen is closed.
+    for _ in 0..5 {
+        let plan = rig.ok("plan.get", json!({"look": false})).await;
+        assert!(!plan.to_string().contains("Subagent: "), "{plan}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    for _ in 0..100 {
+        if get(&mut rig).await.to_string().contains("Subagent: ") {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("never read");
+}
+
+#[tokio::test]
 async fn nothing_to_come_is_invented() {
     let mut rig = rig().await;
     let id = agent(&mut rig).await;
@@ -845,4 +867,53 @@ async fn asking_for_a_plan_is_typed_into_the_terminal() {
     let paste = asked["type"][0]["paste"].as_str().unwrap();
     assert!(paste.contains("/usr/bin/true plan set"), "{asked}");
     assert_eq!(asked["type"][1], json!({"key": "enter"}));
+}
+
+#[tokio::test]
+async fn a_stale_step_is_counted_once_as_stale() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go"}))
+        .await;
+    let steps = [("a", "running"), ("b", "waiting"), ("c", "done")];
+    report(&mut rig, &id, stated(&steps)).await;
+    rig.event(&id, "Stop", json!({})).await;
+    let counts = get(&mut rig).await["counts"].clone();
+    let want = json!({"done": 1, "running": 0, "waiting": 0, "failed": 0,
+        "todo": 0, "skipped": 0, "stale": 2});
+    assert_eq!(counts, want);
+}
+
+#[tokio::test]
+async fn a_step_is_listed_once_from_how_it_was_seen() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let steps = [("a", "todo"), ("b", "todo")];
+    report(&mut rig, &id, stated(&steps)).await;
+    set(&mut rig, &id, "a", "running").await;
+    later(&rig, 10);
+    set(&mut rig, &id, "b", "running").await;
+    later(&rig, 10);
+    set(&mut rig, &id, "a", "done").await;
+    // It went and came back.
+    set(&mut rig, &id, "b", "todo").await;
+    let plan = get(&mut rig).await;
+    assert_eq!(changed(&plan), [change("a", "todo", "done")]);
+
+    later(&rig, 10);
+    rig.ok("plan.seen", json!({})).await;
+    later(&rig, 10);
+    set(&mut rig, &id, "a", "failed").await;
+    let plan = get(&mut rig).await;
+    assert_eq!(changed(&plan), [change("a", "done", "failed")]);
+
+    // A step that is new since then stays new, whatever it did since.
+    let more = stated(&[("a", "failed"), ("b", "todo"), ("c", "done")]);
+    later(&rig, 10);
+    report(&mut rig, &id, more).await;
+    later(&rig, 10);
+    set(&mut rig, &id, "c", "failed").await;
+    let newest = changed(&get(&mut rig).await)[0].clone();
+    assert_eq!(newest, change("c", "", "failed"));
+    assert_eq!(changed(&get(&mut rig).await).len(), 2);
 }

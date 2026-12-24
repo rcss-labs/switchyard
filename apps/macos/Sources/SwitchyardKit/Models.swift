@@ -69,6 +69,7 @@ public enum Capabilities {
     public static let pulls = "pulls", search = "search"
     public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
     public static let circles = "circles", collisions = "collisions", limits = "limits", copies = "copies"
+    public static let plan = "plan"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
     case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet
@@ -587,6 +588,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var limitNotices: Bool?
     public var continueAfterLimit: Bool?
     public var suggestAgentByLimits: Bool?
+    /// Agents are told the command that states their plan. nil from an older Core.
+    public var planReports: Bool?
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -598,6 +601,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case remoteControl = "remote_control", stepLists = "step_lists", ticketCheck = "ticket_check"
         case teachSuggestions = "teach_suggestions", noticeCircles = "notice_circles", limitNotices = "limit_notices"
         case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
+        case planReports = "plan_reports"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -625,6 +629,7 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         limitNotices = (try? c.decodeIfPresent(Bool.self, forKey: .limitNotices)) ?? nil
         continueAfterLimit = (try? c.decodeIfPresent(Bool.self, forKey: .continueAfterLimit)) ?? nil
         suggestAgentByLimits = (try? c.decodeIfPresent(Bool.self, forKey: .suggestAgentByLimits)) ?? nil
+        planReports = (try? c.decodeIfPresent(Bool.self, forKey: .planReports)) ?? nil
     }
 }
 
@@ -769,6 +774,7 @@ public enum Event: Codable, Sendable, Equatable {
     case connectorsChanged
     case templatesChanged
     case collisionsChanged
+    case planChanged
     case copiesChanged(Copies)
     case limitsChanged(Limits)
     case terminalType(TerminalTypeRequest)
@@ -804,6 +810,7 @@ public enum Event: Codable, Sendable, Equatable {
             let data = try c.decode(TeachData.self, forKey: .data)
             self = .teachChanged(project: data.project, open: data.open)
         case "collisions_changed": self = .collisionsChanged
+        case "plan_changed": self = .planChanged
         case "copies_changed": self = .copiesChanged(try c.decode(Copies.self, forKey: .data))
         case "limits_changed": self = .limitsChanged(try c.decode(Limits.self, forKey: .data))
         case "terminal_type":
@@ -837,6 +844,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .terminalType(let request): try c.encode("terminal_type", forKey: .type); try c.encode(request, forKey: .data)
         case .copiesChanged(let copies): try c.encode("copies_changed", forKey: .type); try c.encode(copies, forKey: .data)
         case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .planChanged: try c.encode("plan_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .teachChanged(let project, let open): try c.encode("teach_changed", forKey: .type); try c.encode(TeachData(project: project, open: open), forKey: .data)
         case .ticketCheckChanged(let check): try c.encode("ticket_check_changed", forKey: .type); try c.encode(check, forKey: .data)
         case .templatesChanged: try c.encode("templates_changed", forKey: .type); try c.encode(Empty(), forKey: .data)

@@ -34,9 +34,9 @@ Facts are marked **(documented)** (man pages, `git-scm.com/docs`, `docs.aws.amaz
 ```
 branches.list {} -> Branches
 branches.fetch {repo, host?} -> Branches            (at once; the result as an event)
-Branches  {repos: [{repo, host?, name, base, fetched_at?, fetching?, error?, rows: BranchRow[]}], not_listed?: string[]}
-BranchRow {session_id, branch?, head, ahead?, behind?, unpushed?, has_remote, changed, untracked,
-           in_progress?, last_commit?: {subject, at}, same_branch_as?: string[], pull?: {number, state, url}}
+Branches  {repos: [{repo, host?, name, base?, fetched_at?, fetching?, error?, rows: BranchRow[]}], not_listed?: string[]}
+BranchRow {session_id, branch?, head?, ahead?, behind?, unpushed?, has_remote, changed?, untracked?,
+           in_progress?, last_commit?: {subject, at}, same_branch_as?: string[], merged_by?, pull?: {number, state, url}}
 ```
 
 - Read when asked and then every 30 seconds while a client keeps asking; nothing is read while nobody looks. `branches_changed {}` at most once in 2 seconds.
@@ -73,9 +73,9 @@ Runner `Op::BranchFacts {path, base}` and `Op::Fetch {repo}`; an older Runner pu
 
 ```
 sessions.files {id, against?: "near" | "given" | "all", query?} -> SeenFiles
-SeenFiles {tool, reads_known, read: SeenFile[], changed: SeenFile[], created: SeenFile[],
-           unread_changed: string[], never: string[], never_total, more?: {read, changed, never}}
-SeenFile  {path, times, partial?, first_at, last_at, workers?: string[], by_command?}
+SeenFiles {tool, reads_known, since?, read: SeenFile[], changed: SeenFile[], created: SeenFile[],
+           unread_changed: string[], never: string[], never_total, more?: {read?, changed?, created?, never?}}
+SeenFile  {path, times, partial?, first_at?, last_at?, workers?: string[], by_command?}
 Session.files?  {read, changed}                    (counts, for the row)
 ```
 
@@ -112,7 +112,7 @@ The Runner already passes hook events on; an older Runner has no `files.json` th
 sessions.toolbox {id, refresh?} -> Toolbox          (at once with what is kept; `toolbox_changed {session_id}` when read)
 Toolbox {state, read_at?, tools: [{name, agent?: Found, terminal?: Found, differs?}], path: {agent: string[], terminal: string[]},
          variables: [{name, source?, differs?, only_agent?}], notes?}
-Found   {path, version?}
+Found   {path, version?, problem?}
 settings: toolbox_names: string[]                   (at most 50, [A-Za-z0-9._+-] only)
 agents.refresh_path {host?} -> {}
 ```
@@ -157,7 +157,7 @@ running.stop {id, force?} -> Running
 Running {rows: RunningRow[], not_listed?: string[]}
 RunningRow {id, host?, kind, name, chain?: string[], ports: [{port, address, open_to_network?}], folder?, since?,
             memory_bytes?, session_id?, session_name?, session_state?, ended_at?, by: "mark" | "folder" | "container",
-            below?, container?: {name, image}}
+            below?, can_force?, container?: {name, image}}
 Session.running?   (count of rows with ports; left out when 0)
 ```
 
@@ -217,19 +217,20 @@ bundles.from_ticket {session_id, item_id, attachment_id} -> Bundle
 bundles.list {session_id} -> Bundle[]
 bundles.cancel {session_id, id} / bundles.remove {session_id, id} -> Bundle[]
 bundles.told {session_id, id} -> {type: Step[]}                     (the paste for a running agent)
-Bundle {id, name, path, state, done?, total?, files, bytes, from?, to?, folders: [{path, files, bytes}],
+Bundle {id, name, path, state, reason?, done?, total?, files, bytes, from?, to?, folders: [{path, files, bytes}],
         errors: [{path, errors, warnings}], largest: [{path, bytes}], left_out: [{reason, count, names: string[]}],
         stopped?: string, counted?: {done, total}, notes?}
 ```
 
-- `state`: `unpacking`, `counting`, `ready`, `failed`, `cancelled`. `left_out.reason`: `leaves_folder`, `link`, `not_a_file`, `too_deep`, `over_limit`, `archive_inside`, `unreadable`. `names` at most 20, cut at 200.
-- Errors: -32602 with `{path, reason}` (not an archive Core reads, too large, not enough disk); -32005 the agent is over, has no folder yet, or its Runner is too old; -32012 not connected; -32011 the Jira connector.
+- `state`: `unpacking`, `counting`, `ready`, `failed`, `cancelled`, `given_as_is` (with `reason`). `left_out.reason`: `leaves_folder`, `link`, `not_a_file`, `too_deep`, `over_limit`, `archive_inside`, `unreadable`. `names` at most 20, cut at 200.
+- Errors: -32602 with `{path, reason}` (not a file, too large, not enough disk); -32005 the agent is over, has no folder yet, or its Runner is too old; -32012 not connected; -32011 the Jira connector.
 - A start with `bundles` waits for the unpacking (the first message needs the paths); a bundle that fails does not stop the start: the agent starts without it and the notice says why.
 - A damaged archive: what was read stays, `state: ready` with `stopped: "the archive is damaged after entry 812"`.
+- **What Core cannot unpack is not refused**: a password, another format (`.7z`, `.tar.xz`, `.tar.zst`, `.bz2`), an archive damaged from the start. The file is given to the agent as it is, as an attachment, and the bundle is `state: given_as_is` with a `reason` for the card, in a sentence.
 
 ### Hosts, limits
 
-The unpacking lives in `crates/workspace/src/bundle.rs`, so Core and the Runner share it; `Op::PutBundlePart`, `Op::UnpackBundle {session, path}`, `Op::Bundles`, `Op::RemoveBundle`. Password-protected zips are refused with that word. Binary files are unpacked and not counted for errors.
+The unpacking lives in `crates/workspace/src/bundle.rs`, so Core and the Runner share it; `Op::PutBundlePart`, `Op::UnpackBundle {session, path}`, `Op::Bundles`, `Op::RemoveBundle`. A password-protected zip is given as it is (below). Binary files are unpacked and not counted for errors.
 
 **Tests** `crates/workspace/tests/bundle.rs` (archives built in the test): `an_entry_with_dot_dot_is_left_out_and_nothing_is_written_outside`, `an_absolute_name_is_left_out`, `a_backslash_path_is_treated_as_a_path`, `a_symbolic_link_and_what_goes_through_it_are_left_out`, `a_hard_link_and_a_device_are_left_out`, `a_bomb_stops_at_the_size_limit_whatever_its_header_says`, `too_many_entries_stop_at_the_count`, `names_that_differ_in_case_get_a_number`, `control_characters_in_a_name_are_replaced`, `nothing_unpacked_is_executable`, `a_gz_of_one_file_is_unpacked_and_an_inner_zip_is_not`, `a_damaged_archive_keeps_what_was_read`, `cancel_removes_what_was_written`, `the_time_span_is_found_in_four_formats`, `error_lines_are_counted_by_file`; `crates/core/tests/bundles.rs`: `a_new_agent_is_told_the_folder_and_the_summary`, `a_running_agent_gets_a_paste_without_return`, `a_failed_bundle_does_not_stop_the_start`, `a_host_bundle_goes_in_parts`.
 
@@ -296,7 +297,7 @@ State changes of every agent are already recorded with their time (seen here: ta
 - **Stop for containers.** Until now Switchyard only read from Docker. Decided here: "Stop" on a container of an agent's folder stops that container, on your click only. Without it, the card would list containers it cannot stop.
 - **The AWS question is on at first**, sent once at each start of an agent that has AWS in its environment; it appears in that account's CloudTrail. One switch turns it off.
 - **Limits of a bundle**: 2 GB unpacked, 20,000 files, 1 GB the archive (200 MB to a host through the link). Say so if your bundles are larger.
-- **Archive formats**: zip, tar, tar.gz. `.tar.xz`, `.tar.zst`, `.7z` and `.bz2` are left out of 0.1.15; each needs one more library.
+- **Archive formats**: zip, tar, tar.gz. `.tar.xz`, `.tar.zst`, `.7z` and `.bz2` are not unpacked in 0.1.15 (each needs one more library); such a file is given to the agent as it is.
 
 ## Tasks
 

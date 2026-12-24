@@ -1,0 +1,17 @@
+{
+  "state": "ready",
+  "read_at": "2026-12-24T09:14:00Z",
+  "tools": [
+    {"name": "git", "agent": {"path": "/usr/bin/git", "version": "git version 2.47.0"}, "terminal": {"path": "/usr/bin/git", "version": "git version 2.47.0"}},
+    {"name": "node", "agent": {"path": "/usr/local/bin/node", "version": "v20.11.0"}, "terminal": {"path": "/home/sam/.nvm/v22/bin/node", "version": "v22.3.0"}, "differs": true},
+    {"name": "terraform", "terminal": {"path": "/usr/local/bin/terraform", "version": "Terraform v1.9.0"}, "differs": true},
+    {"name": "helm", "agent": {"path": "/usr/local/bin/helm", "problem": "no answer in 5 seconds"}, "differs": true}
+  ],
+  "path": {"agent": ["/usr/local/bin", "/usr/bin"], "terminal": ["/home/sam/.nvm/v22/bin", "/usr/local/bin", "/usr/bin"]},
+  "variables": [
+    {"name": "AWS_PROFILE", "source": "from your shell", "differs": true},
+    {"name": "GH_TOKEN", "source": "credential github", "only_agent": true},
+    {"name": "HOME"}
+  ],
+  "notes": ["Shell functions and aliases are not tools and are not listed."]
+}

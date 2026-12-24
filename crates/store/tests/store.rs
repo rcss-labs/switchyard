@@ -27,6 +27,9 @@ fn item(external_id: &str) -> SourceItem {
 
 fn session(id: &str, state: SessionState) -> Session {
     Session {
+        account: None,
+        files: None,
+        running: 0,
         id: id.into(),
         name: "s".into(),
         source_item_id: None,

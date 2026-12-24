@@ -53,9 +53,23 @@ final class AppModel {
         store.startTerminal = { [terminals] id in terminals.start(id) }
         terminals.onEnded = { [store] id in store.terminalEnded(id) }
         terminals.onLiveChange = { count in LiveRuns.set(count > 0) }
+        // A click on a notification brings the app to the front first: that is not "it was in front".
+        let front = FrontWatch()
+        store.wasInFront = { front.wasInFront }
         store.relaunchHandler = { [unowned self] in AppRelauncher.relaunch(self) }
         store.start()
     }
+}
+
+@MainActor private final class FrontWatch {
+    private var since = ContinuousClock.now
+    private var observer: (any NSObjectProtocol)?
+    init() {
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.since = .now }
+        }
+    }
+    var wasInFront: Bool { NSApp.isActive && ContinuousClock.now - since > .seconds(1) }
 }
 
 @MainActor private final class StoreBox { weak var store: AppStore? }

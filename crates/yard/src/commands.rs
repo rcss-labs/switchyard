@@ -386,6 +386,7 @@ fn new_session(ctx: &Ctx, args: NewArgs, out: &mut dyn Write) -> Result<(), Fail
         (None, None) => WorkspaceRequest::Scratch,
     };
     let request = CreateSession {
+        bundles: Default::default(),
         name: args.name,
         workspace,
         source_item_id: args.source_item,

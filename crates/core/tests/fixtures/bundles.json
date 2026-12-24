@@ -1,0 +1,26 @@
+[
+  {
+    "id": "b1", "name": "support-bundle", "path": ".switchyard/bundles/support-bundle", "state": "ready",
+    "files": 1240, "bytes": 318767104, "from": "2026-12-23T22:00:00Z", "to": "2026-12-24T06:00:00Z",
+    "folders": [{"path": "var/log", "files": 900, "bytes": 301989888}, {"path": "etc", "files": 340, "bytes": 16777216}],
+    "errors": [{"path": "var/log/api.log", "errors": 214, "warnings": 31}],
+    "largest": [{"path": "var/log/api.log", "bytes": 104857600}],
+    "left_out": [{"reason": "leaves_folder", "count": 1, "names": ["../out.txt"]}, {"reason": "link", "count": 2, "names": ["latest", "etc/x"]}],
+    "stopped": "stopped at 2 GB: 412 entries were not unpacked",
+    "counted": {"done": 1900, "total": 3000},
+    "notes": ["The agent can read everything in this bundle."]
+  },
+  {
+    "id": "b2", "name": "dump", "path": ".switchyard/bundles/dump", "state": "unpacking",
+    "done": 1240, "total": 3000, "files": 1240, "bytes": 52428800
+  },
+  {
+    "id": "b3", "name": "core.7z", "path": ".switchyard/attachments/core.7z", "state": "given_as_is",
+    "reason": "Switchyard cannot unpack a .7z archive: the agent got the file as it is.",
+    "files": 1, "bytes": 7340032
+  },
+  {
+    "id": "b4", "name": "old", "path": ".switchyard/bundles/old", "state": "failed",
+    "reason": "the disk is full", "files": 0, "bytes": 0
+  }
+]

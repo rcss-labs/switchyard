@@ -122,6 +122,7 @@ fn counts(groups: &[PlanGroup]) -> PlanCounts {
     let goals = groups.iter().flat_map(|g| &g.goals).filter(|g| !g.hidden);
     for step in goals.flat_map(|g| &g.steps) {
         *match step.state {
+            _ if step.stale => &mut counts.stale,
             PlanState::Todo => &mut counts.todo,
             PlanState::Running => &mut counts.running,
             PlanState::Waiting => &mut counts.waiting,
@@ -531,8 +532,10 @@ impl Engine {
         }
     }
 
-    pub(super) fn plan_get(&self) -> ApiResult {
-        self.plan_look();
+    pub(super) fn plan_get(&self, p: switchyard_proto::PlanGet) -> ApiResult {
+        if p.look != Some(false) {
+            self.plan_look();
+        }
         to_value(&self.plan_refresh()?)
     }
 

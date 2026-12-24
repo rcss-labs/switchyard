@@ -264,6 +264,16 @@ pub enum PullRef {
     Url(String),
 }
 
+/// `plan.get`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanGet {
+    /// Whether Core also reads what the plan shows (subagents, tags, releases, pull requests) for
+    /// a later answer; left out: yes. An app says `false` while its screen is closed and it only
+    /// counts `waits`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<bool>,
+}
+
 /// `plan.report`, what `yard plan set` calls. `plan` is a `StatedPlan`; it is taken as a value
 /// so that a refusal can name the place: -32602 with `data` `{path, reason}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

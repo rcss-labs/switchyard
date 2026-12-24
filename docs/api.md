@@ -197,7 +197,7 @@ Core stores both, so every app of the owner shows the same. A Core without them 
 
 ## Inbox items
 
-`SourceItem.body` is Markdown. `SourceItem.detail` (omitted when none) lays the item out as at its source: `type_label`, `subtitle?`, `chips[]` (`{text, tone}`; tone `info`, `good`, `bad`, `attention` or `neutral`), `facts[]` (`{label, text}`), `sections[]`, `digest?` (Slack), `fetched_at?` (set once it was read whole). A section is `{title, count?, collapsed, note?}` with one of `markdown`, `links[]` (`{key?, title, chip?, url?}`) or `comments[]` (`{author, at?, place?, chip?, markdown, marked}`). Empty sections are not sent. Every text comes from outside: `markdown` fields are Markdown without HTML, all others plain.
+`SourceItem.body` is Markdown. `SourceItem.detail` (omitted when none) lays the item out as at its source: `type_label`, `subtitle?`, `chips[]` (`{text, tone}`; tone `info`, `good`, `bad`, `attention` or `neutral`), `facts[]` (`{label, text}`), `sections[]`, `digest?` (Slack), `fetched_at?` (set once it was read whole). A section is `{title, count?, collapsed, note?}` with one of `markdown`, `links[]` (`{key?, title, chip?, url?, attachment_id?}`; `attachment_id`: a file of a Jira ticket, for `bundles.from_ticket`) or `comments[]` (`{author, at?, place?, chip?, markdown, marked}`). Empty sections are not sent. Every text comes from outside: `markdown` fields are Markdown without HTML, all others plain.
 
 - **`inbox.list`** leaves `detail` out except `type_label`, `chips` and `digest`.
 - **`inbox.open`** marks the item seen (`inbox_changed` only if it was not), reads it from Jira or GitHub (limit 15 s), stores and answers it. When the source does not answer, the answer is the stored item with `detail_error`, a sentence, next to its fields. A Slack item is answered as stored; nothing is fetched. A part the token may not read is a `note` in its section.
@@ -429,6 +429,119 @@ FreeJob     {total, done, current?, freed_bytes, results: [{id, state, removed, 
 
 Build output is an ignored folder or file named `target`, `node_modules`, `build`, `dist`, `out`, `.build`, `.next`, `.nuxt`, `.turbo`, `.gradle`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `DerivedData`, `.terraform`, `coverage`, `*.pyc`, `*.o`, `.DS_Store` or `.switchyard`, or a name the owner added for the project. A folder that is not ignored itself does not make its files build output by its name.
 
+## Instruments on agents
+
+Six capabilities: `branches`, `files_seen`, `toolbox`, `running`, `bundles`, `account`. Without its capability an app shows nothing of that part. None of them checks, limits or holds back anything an agent does. A fixture of each answer is in `crates/core/tests/fixtures/`. All texts come from outside: show them as plain text. A number that is left out is "not known", never 0.
+
+### Branches
+
+```
+branches.list {} -> Branches
+branches.fetch {repo, host?} -> Branches            (at once; the result as an event)
+Branches  {repos: [{repo, host?, name, base?, fetched_at?, fetching?, error?, rows: BranchRow[]}], not_listed?: string[]}
+BranchRow {session_id, branch?, head?, ahead?, behind?, unpushed?, has_remote, changed?, untracked?,
+           in_progress?, last_commit?: {subject, at}, same_branch_as?: string[], merged_by?, pull?: {number, state, url}}
+```
+
+- Read when asked and then every 30 seconds while a client keeps asking; nothing is read while nobody looks. `branches_changed {}` at most once in 2 seconds.
+- `base` is absent for a scratch folder: only branch and changes are told. A worktree that does not answer has only `session_id` and `has_remote`.
+- `has_remote: false`: the branch is not pushed at all. No `branch`: a detached head, at `head`. `merged_by`: the agent whose pull request already merged this branch.
+- `fetched_at` is the last fetch; Core never fetches by itself. `not_listed`: hosts whose Runner is too old or not connected.
+- Errors: -32005 a fetch already runs or the host is not connected; -32001 an unknown repository.
+
+### Files
+
+```
+sessions.files {id, against?: "near" | "given" | "all", query?} -> SeenFiles
+SeenFiles {tool, reads_known, since?, read: SeenFile[], changed: SeenFile[], created: SeenFile[],
+           unread_changed: string[], never: string[], never_total, more?: {read?, changed?, created?, never?}}
+SeenFile  {path, times, partial?, first_at?, last_at?, workers?: string[], by_command?}
+Session.files?  {read, changed}
+```
+
+- `reads_known: false` (Codex): `read` is empty because it cannot be told, not because nothing was read.
+- Paths are relative to the agent's folder; an absolute path is outside it. `by_command`: git sees a change that no tool call names; it has no times.
+- `since`: the list counts from here. `more`: how many entries are not sent. At most 500 of each list.
+
+### Environment
+
+```
+sessions.toolbox {id, refresh?} -> Toolbox          (at once with what is kept; `toolbox_changed {session_id}` when read)
+Toolbox {state: "reading" | "ready" | "not_known", read_at?, tools: [{name, agent?: Found, terminal?: Found, differs?}],
+         path: {agent: string[], terminal: string[]}, variables: [{name, source?, differs?, only_agent?}], notes?: string[]}
+Found   {path, version?, problem?}
+agents.refresh_path {host?} -> {}
+settings: toolbox_names: string[]                   (at most 50, [A-Za-z0-9._+-] only)
+```
+
+- Only names of variables are sent, never a value.
+- `problem`: why there is no version, for example "no answer in 5 seconds".
+- -32602 for a name of `toolbox_names` with another character.
+
+### Left running
+
+```
+running.list {} -> Running
+running.stop {id, force?} -> Running
+Running {rows: RunningRow[], not_listed?: string[]}
+RunningRow {id, host?, kind: "process" | "container", name, chain?: string[], ports: [{port, address, open_to_network?}],
+            folder?, since?, memory_bytes?, session_id?, session_name?, session_state?, ended_at?,
+            by: "mark" | "folder" | "container", below?, can_force?, container?: {name, image}}
+Session.running?   (rows with ports; left out when 0)
+```
+
+- Read every 10 seconds while a client asks. TCP only. Command lines are never sent.
+- `running.stop` ends exactly the row: that one process (not its parent or children), or that one container. `can_force`: it was asked to stop 5 seconds ago and is still there; `force: true` kills it.
+- No `session_name` with a `session_id`: the agent was removed.
+- Errors: -32001 it already ended; -32005 the system refused the signal (its words); -32012 the host is not connected.
+- Core changes a container only for this method, on the owner's click.
+
+### Log bundles
+
+```
+CreateSession.bundles?: string[]
+bundles.add {session_id, path, on_host?: bool} -> Bundle            (at once; the rest as `bundle_changed {session_id, bundle}`)
+bundles.from_ticket {session_id, item_id, attachment_id} -> Bundle
+bundles.list {session_id} -> Bundle[]
+bundles.cancel {session_id, id} / bundles.remove {session_id, id} -> Bundle[]
+bundles.told {session_id, id} -> {type: Step[]}                     (the paste for a running agent, without Return)
+Bundle {id, name, path, state, reason?, done?, total?, files, bytes, from?, to?, folders?: [{path, files, bytes}],
+        errors?: [{path, errors, warnings}], largest?: [{path, bytes}], left_out?: [{reason, count, names?: string[]}],
+        stopped?, counted?: {done, total}, notes?: string[]}
+```
+
+- `state`: `unpacking`, `counting`, `ready`, `failed`, `cancelled`, `given_as_is`. `ready`, `failed`, `cancelled` and `given_as_is` are ends.
+- `path` is relative to the agent's folder: `.switchyard/bundles/NAME`, or `.switchyard/attachments/NAME` for `given_as_is`. It is empty while Core still brings the file to a host or from Jira, and stays empty when that fails.
+- `.zip`, `.tar`, `.tar.gz`, `.tgz`, a `.gz` of one file and a plain file are taken; the content says which it is, not only the name. `SUMMARY.md` is in the bundle's folder; git sees none of it.
+- Without `on_host` the path is on Core's computer. For an agent on a host Core sends the file through the link, up to 200 MB. With `on_host: true` it is a path on the agent's computer.
+- `bundles.add` checks and starts before it answers when the file is on the agent's computer; `done` and `total` count entries, and `total` is known for a zip only.
+- Limits: 1 GB the archive, 1 GB a file, 2 GB and 20,000 entries a bundle, counted as written. At any of them the unpacking stops and `stopped` says so; of a tar the number of entries left is not known. Free disk of the archive's size and 1 GB is needed.
+- Names: a leading `./` is not a part of the name; a part called `.git` becomes `.git_`, so that git runs nothing of the archive's. Files are 0600 and folders 0700.
+- `given_as_is`: Core cannot unpack it (a password, a format such as `.7z` or `.tar.xz`, a compression of a zip other than deflate, damaged from the start). It is not refused: the file is an attachment of the agent as it is, without the limits of attachments, `path` says where, and `reason` is a sentence for the card.
+- `left_out.reason`: `leaves_folder`, `link`, `not_a_file`, `too_deep`, `over_limit`, `archive_inside`, `unreadable`. `names` at most 20, cut at 200.
+- `bundles.cancel` and `bundles.remove` do the same: they stop the unpacking, delete what it wrote and drop the bundle from the list, in any state. A last `bundle_changed` with `state: cancelled` is sent for one that had not ended.
+- `bundles.told`: one paste of one line with the folder, the number of files, the times and the summary's path; -32005 unless the bundle is `ready` or `given_as_is`.
+- A start with `bundles` (paths on Core's computer) waits for the unpacking and ends the first message with one line a bundle. A bundle that fails does not stop the start: it stays in the list as `failed` with its reason, and a `notice` of kind `agent_failed` titled "NAME: log bundle not unpacked" says why.
+- Finish, removal and a start that fails take the bundles out of a folder of the owner, as attachments.
+- An unpacking that Core's or the Runner's restart interrupted ends as `failed` and leaves nothing.
+- Errors: -32602 with `{path, reason}` (not a file, too large, not enough disk); -32005 the agent is over, has no folder yet, or its Runner is too old; -32012 not connected; -32011 the Jira connector; -32001 an unknown item, attachment or bundle.
+
+### Account
+
+```
+Session.account?  Account
+sessions.account {id, refresh?: bool, ask_aws?: bool} -> Account
+accounts.preview {repo?, host?, ask_aws?: bool} -> Account
+Account {read_at, aws?: {state, account?, principal?, region?, profile?, source?}, kube?: {context, cluster?, namespace?},
+         github?: {login, host, source?}, git?: {name?, email?}, docker_context?, computer, notes?: string[]}
+settings: ask_aws_identity: bool (true), account_marks: [{kind, value, name, colour}]
+```
+
+- `aws.state`: `known`, `not_asked`, `expired` (say `aws sso login --profile PROFILE`), `no_credentials`, `no_answer`, `no_tool`.
+- AWS is asked (`sts get-caller-identity`) once when an agent starts or is continued, only when its environment names AWS and `ask_aws_identity` is on, and on `ask_aws: true`.
+- `account_marks.kind`: `aws_account`, `kube_context`, `github_login`; `colour` is a project colour.
+- This is what the agent starts with; a command may choose another profile or context.
+
 ## Suggested repository
 
 `workspace.suggest` proposes which repository on this computer a new agent needs. It never fails because a suggestion failed: that is an answer with `method: "none"` and a `problem` in words.
@@ -454,7 +567,7 @@ Neither CLI keeps a conversation (`--no-session-persistence`, `--ephemeral`).
 Capability `plan`: every agent's goals and steps on one screen. It only shows; nothing here holds back or checks what an agent does.
 
 ```
-plan.get    {} -> Plan
+plan.get    {look?: bool} -> Plan             look: true when left out
 plan.seen   {} -> Plan                        "Mark as seen", and when the screen is left
 plan.report {session_id, plan} -> {steps}     what `yard plan set` calls
 plan.step   {session_id, id, state, note?, waiting_for?} -> {}
@@ -479,6 +592,8 @@ PlanWait   {kind, session_id, title, text?, since, question_id?, url?, goal?, st
 - Always there: of a `PlanWait` `kind`, `session_id`, `title`, `since`; of kind `question` also `question_id`, of `step` also `goal` and `step`, of `pull` also `url`. Of a `PlanStep.link` `kind` and `text`, and `url` of a `pull`, `check` or `release` link (a `tag` link has none). Open a pull request by that `url`: an agent can have several over time, and its panel shows only the present one.
 - `taught_text`: what agents are told while the setting `plan_reports` ("Let agents state their plan", on unless switched off) is on; Settings shows it.
 - `plan_changed {}` follows a change, at most once in 2 seconds; then call `plan.get`. While the screen is visible, also call it every 10 seconds: that keeps Core reading the subagents of all agents.
+- While the screen is closed, an app that shows the number of `waits` on its mark calls `plan.get {look: false}`, when it connects and on `plan_changed`, at most once a minute: Core answers from what it holds and starts no reading of subagents, tags, releases or pull requests.
+- An app shows a `state`, `source` or wait `kind` that it does not know by its plain word, and never fails the whole plan over one.
 - `plan.edit` ops: `add_group {title}`, `add_goal {group, title}`, `rename {id, title}`, `move {id, group?, before?}`, `assign {session_id, goal}`, `unassign {session_id}`, `hide {id}`, `show {id}`, `set_step {goal, step, state}` (`state: null` takes it back), `delete {id}`.
 - Errors: -32001 an unknown session, goal or step; -32602 a plan that does not fit, `data` `{path, reason}`; -32005 an edit of what the owner did not make.
 - Without the capability an app shows no Plan entry.
@@ -768,7 +883,7 @@ Core samples this computer every 10 seconds and keeps the last hour in full and 
    "started_at":"...","restarts":3}]}
 ```
 
-- Core only reads from Docker, over the local socket. It never starts, stops or changes a container, and never reports environment variables or the command line, which can hold secrets.
+- Core only reads from Docker, over the local socket. It changes a container only for `running.stop`, on the owner's click, never starts one, and never reports environment variables or the command line, which can hold secrets.
 - `relation`: `own_folder` when the Compose folder or a mounted folder is the agent's folder or inside it; `repository` when it is only inside the repository the agent works in (the owner may have started it); else `none`. The most exact folder wins. It is never guessed from names.
 - `cpu_percent` is a share of the whole computer, although Docker itself counts per core. `cpu_history` has one entry for each point of `history`.
 - `health` is `healthy`, `starting`, `unhealthy` or `none` (no health check).
