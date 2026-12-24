@@ -59,6 +59,8 @@ pub struct CoreConfig {
     pub usage_interval: Duration,
     /// Between two tries to bring back a tunnel whose `ssh` ended.
     pub tunnel_retry: Duration,
+    /// How long the local port of a tunnel may take to answer before that try is given up.
+    pub tunnel_wait: Duration,
     /// How often `machine.status` samples the computer; `None` turns sampling off (tests).
     pub machine_interval: Option<Duration>,
     pub docker: DockerConfig,
@@ -164,6 +166,7 @@ impl CoreConfig {
             progress_interval: Duration::from_secs(2),
             usage_interval: Duration::from_secs(60),
             tunnel_retry: Duration::from_secs(5),
+            tunnel_wait: Duration::from_secs(20),
             machine_interval: Some(Duration::from_secs(10)),
             docker: DockerConfig::standard(),
             running_interval: Some(Duration::from_secs(60)),

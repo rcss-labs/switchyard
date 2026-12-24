@@ -14,25 +14,52 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use switchyard_proto::error_code;
 
-/// Not a test: the `ssh` of a tunnel, when `STAND_IN_SSH` holds its arguments.
+/// Not a test: the `ssh` of a tunnel, when `STAND_IN_SSH` holds its arguments. As OpenSSH 10.6
+/// does it (seen against a server of its own): the `-L` first, then the forwards of the owner's
+/// configuration; a port that is held is said, and `ssh` runs on unless it was told to end.
 #[test]
 fn stand_in_ssh() {
     let Ok(args) = std::env::var("STAND_IN_SSH") else {
         return;
     };
+    let dir = PathBuf::from(std::env::var_os("STAND_IN_DIR").unwrap());
+    // Waits for the test between Core's look at the port and the bind.
+    while mode(&dir) == "slow" && !dir.join("go").exists() {
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let forward = args.split(' ').skip_while(|a| *a != "-L").nth(1).unwrap();
     let port: u16 = forward.split(':').nth(1).unwrap().parse().unwrap();
-    let listener = match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(listener) => listener,
-        Err(_) => {
-            eprintln!("bind [127.0.0.1]:{port}: Address already in use");
-            eprintln!("Could not request local forwarding.");
-            std::process::exit(255);
+    let config = std::fs::read_to_string(dir.join("G")).unwrap_or_default();
+    let theirs = config.lines().filter_map(|line| {
+        let listen = line.strip_prefix("localforward ")?.split(' ').next()?;
+        listen.rsplit(':').next()?.parse::<u16>().ok()
+    });
+    let mut held = Vec::new();
+    for (ours, port) in std::iter::once((true, port)).chain(theirs.map(|p| (false, p))) {
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => held.push(listener),
+            Err(_) => {
+                eprintln!("bind [127.0.0.1]:{port}: Address already in use");
+                if ours {
+                    eprintln!("channel_setup_fwd_listener_tcpip: cannot listen to port: {port}");
+                }
+                if args.contains("ExitOnForwardFailure=yes") {
+                    eprintln!("Could not request local forwarding.");
+                    std::process::exit(255);
+                }
+            }
         }
-    };
-    std::thread::spawn(move || for _connection in listener.incoming() {});
+    }
+    for listener in held {
+        std::thread::spawn(move || for _connection in listener.incoming() {});
+    }
     // Never for ever: a test that fails must not leave it behind for long.
     std::thread::sleep(Duration::from_secs(120));
+}
+
+fn mode(dir: &Path) -> String {
+    let text = std::fs::read_to_string(dir.join("mode")).unwrap_or_default();
+    text.trim().to_string()
 }
 
 /// Not a test: a Core of its own, so that it can be killed.
@@ -58,7 +85,7 @@ case "$(cat "$dir/mode" 2>/dev/null)" in
     exit 255 ;;
   mute) exec sleep 60 ;;
 esac
-STAND_IN_SSH="$*" exec '@TESTS@' stand_in_ssh --exact --nocapture >/dev/null
+STAND_IN_SSH="$*" STAND_IN_DIR="$dir" exec '@TESTS@' stand_in_ssh --exact --nocapture >/dev/null
 "#;
 
 fn tunnel_config(root: &Path) -> switchyard_core::config::CoreConfig {
@@ -85,6 +112,11 @@ impl Drop for Setup {
 }
 
 async fn setup() -> Setup {
+    setup_waiting(Duration::from_secs(20)).await
+}
+
+/// `wait`: how long a tunnel's port may take to answer.
+async fn setup_waiting(wait: Duration) -> Setup {
     let mut host = None;
     let mut rig = rig_with(|c| {
         let root = c.home.parent().unwrap().to_path_buf();
@@ -101,6 +133,7 @@ async fn setup() -> Setup {
         )
         .unwrap();
         c.ssh_binary = root.join("tunnelssh");
+        c.tunnel_wait = wait;
     })
     .await;
     rig.add_host("box").await;
@@ -205,7 +238,7 @@ async fn the_arguments_name_the_forward_and_never_clear_it() {
         "-N",
         "BatchMode=yes",
         "StrictHostKeyChecking=yes",
-        "ExitOnForwardFailure=yes",
+        "ExitOnForwardFailure=no",
         "ControlPath=none",
         "ClearAllForwardings=no",
     ] {
@@ -537,27 +570,144 @@ async fn fifty_tunnels_are_the_most() {
     assert_eq!(code, error_code::CONFLICT);
 }
 
+/// What `ssh -G` of OpenSSH 10.6 prints for these `LocalForward` ports.
+fn owners_config(root: &Path, ports: &[u16]) {
+    let mut config = String::from("clearallforwardings no\n");
+    for port in ports {
+        config += &format!("localforward {port} [db.internal]:5432\n");
+    }
+    config += "localforward /tmp/a.sock /tmp/b.sock\nremoteforward 2222 [localhost]:22\n\
+               dynamicforward 1080\n";
+    std::fs::write(root.join("G"), config).unwrap();
+}
+
+async fn notes(rig: &mut Rig) -> Vec<String> {
+    let tunnels = rig.ok("tunnels.list", json!({})).await;
+    let notes = tunnels["notes"].as_array().unwrap();
+    notes.iter().map(|n| n.as_str().unwrap().into()).collect()
+}
+
 #[tokio::test]
 async fn the_owners_own_forwards_are_named() {
     let mut s = setup().await;
-    // What `ssh -G` of OpenSSH 10.6 prints.
-    let own = free_port();
-    let config = format!(
-        "clearallforwardings no\nlocalforward {own} [db.internal]:5432\n\
-         localforward [127.0.0.1]:18080 [127.0.0.1]:80\nlocalforward [::1]:19000 [fe80::1]:9001\n\
-         localforward /tmp/a.sock /tmp/b.sock\nremoteforward 2222 [localhost]:22\n\
-         dynamicforward 1080\n"
-    );
-    std::fs::write(s.rig.root.join("G"), config).unwrap();
+    let (own, other) = (free_port(), free_port());
+    owners_config(&s.rig.root, &[own, other]);
     // The same port as their own forward would be bound twice: the next one is taken.
     let tunnel = open_to(&mut s.rig, own).await;
+    assert!(
+        tunnel["also_forwards"].is_null(),
+        "nothing is held yet: {tunnel}"
+    );
     let row_ = until_state(&mut s.rig, &id(&tunnel), "open").await;
-    assert_eq!(row_["also_forwards"], json!([own, 18080, 19000]), "{row_}");
+    assert_eq!(row_["also_forwards"], json!([own, other]), "{row_}");
     assert_ne!(port_of(&row_), own, "{row_}");
+    assert_eq!(notes(&mut s.rig).await.len(), 1);
     let asked = arguments(&s.rig.root);
     let asked = asked.iter().find(|a| a.contains(" -G ")).unwrap();
     assert!(asked.contains("ClearAllForwardings=no"), "{asked}");
     assert!(asked.ends_with("-G -- u@box"), "{asked}");
+}
+
+/// The owner's terminal already holds a forward of their configuration: the everyday case.
+#[tokio::test]
+async fn a_forward_of_the_owner_that_is_held_is_noted_and_the_tunnel_opens() {
+    let mut s = setup().await;
+    let terminal = TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = terminal.local_addr().unwrap().port();
+    let other = free_port();
+    owners_config(&s.rig.root, &[held, other]);
+
+    let tunnel = open_to(&mut s.rig, free_port()).await;
+    let row_ = until_state(&mut s.rig, &id(&tunnel), "open").await;
+    assert_eq!(row_["also_forwards"], json!([other]), "{row_}");
+    assert!(row_["reason"].is_null(), "{row_}");
+    let note = format!("box: {held} from your ssh configuration is in use already.");
+    assert!(notes(&mut s.rig).await.contains(&note));
+    assert_eq!(pids(&s.rig.root).len(), 1, "one try");
+
+    // The same target port as the held one, and a port the owner wished for.
+    let tunnel = open_to(&mut s.rig, held).await;
+    until_state(&mut s.rig, &id(&tunnel), "open").await;
+    let wished = free_port();
+    let params = json!({"host": "box", "target_port": 80, "local_port": wished});
+    let tunnel = open(&mut s.rig, params).await;
+    let row_ = until_state(&mut s.rig, &id(&tunnel), "open").await;
+    assert_eq!(port_of(&row_), wished, "{row_}");
+
+    // A wished port that is the held one.
+    let params = json!({"host": "box", "target_port": 80, "local_port": held});
+    let (code, _) = s.rig.err("tunnels.open", params).await;
+    assert_eq!(code, error_code::CONFLICT);
+
+    for tunnel in s.rig.ok("tunnels.list", json!({})).await["open"]
+        .as_array()
+        .unwrap()
+        .clone()
+    {
+        s.rig.ok("tunnels.close", json!({"id": id(&tunnel)})).await;
+    }
+    assert_eq!(notes(&mut s.rig).await.len(), 1, "the note goes with them");
+}
+
+/// Another program takes the tunnel's own port after Core looked, before `ssh` binds.
+async fn taken_under_it(s: &mut Setup, params: Value) -> (Value, TcpListener) {
+    std::fs::write(s.rig.root.join("mode"), "slow").unwrap();
+    let port = params["local_port"]
+        .as_u64()
+        .or(params["target_port"].as_u64());
+    let tunnel = open(&mut s.rig, params).await;
+    let until = Instant::now() + PATIENCE;
+    while pids(&s.rig.root).is_empty() {
+        assert!(Instant::now() < until, "no ssh");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let stranger = TcpListener::bind(("127.0.0.1", port.unwrap() as u16)).unwrap();
+    std::fs::write(s.rig.root.join("go"), "").unwrap();
+    (tunnel, stranger)
+}
+
+#[tokio::test]
+async fn a_port_core_chose_that_is_taken_under_it_gives_way_to_the_next() {
+    let mut s = setup().await;
+    let port = free_port();
+    let params = json!({"host": "box", "target_port": port});
+    let (tunnel, _stranger) = taken_under_it(&mut s, params).await;
+    let row_ = until_state(&mut s.rig, &id(&tunnel), "open").await;
+    assert_ne!(port_of(&row_), port, "{row_}");
+    assert!(answers(port_of(&row_)));
+    assert_eq!(pids(&s.rig.root).len(), 2);
+    assert!(
+        !there(pids(&s.rig.root)[0]),
+        "the first ssh was left running"
+    );
+}
+
+#[tokio::test]
+async fn a_wished_port_that_is_taken_under_it_is_lost_with_the_words_of_ssh() {
+    let mut s = setup().await;
+    let port = free_port();
+    let params = json!({"host": "box", "target_port": 80, "local_port": port});
+    let (tunnel, _stranger) = taken_under_it(&mut s, params).await;
+    let lost = until_state(&mut s.rig, &id(&tunnel), "lost").await;
+    assert_eq!(port_of(&lost), port, "{lost}");
+    let words = format!("bind [127.0.0.1]:{port}: Address already in use");
+    assert_eq!(lost["reason"], words.as_str(), "{lost}");
+    assert!(pids(&s.rig.root).iter().all(|p| !there(*p)));
+}
+
+#[tokio::test]
+async fn a_port_that_never_answers_is_said_and_tried_again_then_lost() {
+    let mut s = setup_waiting(Duration::from_millis(300)).await;
+    std::fs::write(s.rig.root.join("mode"), "mute").unwrap();
+    let tunnel = open_to(&mut s.rig, free_port()).await;
+    let lost = until_state(&mut s.rig, &id(&tunnel), "lost").await;
+    assert_eq!(lost["tries"], 5, "{lost}");
+    assert_eq!(
+        lost["reason"], "The local port did not answer in time.",
+        "{lost}"
+    );
+    assert_eq!(pids(&s.rig.root).len(), 6);
+    assert!(pids(&s.rig.root).iter().all(|p| !there(*p)));
 }
 
 #[tokio::test]

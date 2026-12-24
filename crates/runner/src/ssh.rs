@@ -102,7 +102,9 @@ pub fn tunnel_argv(
         "ForwardAgent=no",
         "ForwardX11=no",
         "ClearAllForwardings=no",
-        "ExitOnForwardFailure=yes",
+        // Not even when the owner's line says so: a forward of theirs that is held, by their own
+        // terminal say, must not end the tunnel. Core reads what `ssh` says about its own port.
+        "ExitOnForwardFailure=no",
         "GatewayPorts=no",
         "ControlPath=none",
         // One that went into the background would be another process than the one Core ends.
@@ -268,6 +270,8 @@ mod tests {
             argv[argv.len() - 4..],
             ["-L", "127.0.0.1:15432:db:5432", "--", "sam@build-box"]
         );
+        // A forward of the owner's that is held must not end the tunnel.
+        assert!(argv.contains(&"ExitOnForwardFailure=no".to_string()));
         // What `ssh -G` is asked: the same options, and no forward of our own.
         let asked = tunnel_argv("sam@build-box", &options, None).unwrap();
         assert_eq!(asked[asked.len() - 3..], ["-G", "--", "sam@build-box"]);

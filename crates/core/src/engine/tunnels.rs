@@ -40,6 +40,8 @@ struct Entry {
     tunnel: Tunnel,
     /// The owner chose the local port; it is never replaced by another.
     named: bool,
+    /// Ports of the owner's configuration that this `ssh` could not bind.
+    unbound: Vec<u16>,
     stop: watch::Sender<bool>,
     task: Option<tokio::task::JoinHandle<()>>,
 }
@@ -104,6 +106,18 @@ impl TunnelsState {
     fn view(&self) -> Tunnels {
         let inner = self.inner.lock().unwrap();
         let open: Vec<Tunnel> = inner.open.iter().map(|e| e.tunnel.clone()).collect();
+        let mut notes = vec![NOTE.to_string()];
+        for entry in &inner.open {
+            for port in &entry.unbound {
+                let note = format!(
+                    "{}: {port} from your ssh configuration is in use already.",
+                    entry.tunnel.host
+                );
+                if !notes.contains(&note) {
+                    notes.push(note);
+                }
+            }
+        }
         let earlier = inner
             .remembered
             .iter()
@@ -114,7 +128,7 @@ impl TunnelsState {
         Tunnels {
             open,
             earlier,
-            notes: vec![NOTE.into()],
+            notes,
         }
     }
 }
@@ -202,14 +216,52 @@ fn local_forwards(config: &str) -> Vec<u16> {
     ports
 }
 
-/// What `ssh` said last. When it could not forward, its last line does not say why; an earlier
-/// one does.
-fn reason(said: &VecDeque<String>) -> Option<String> {
-    let last = said.back()?;
-    let why = (last == "Could not request local forwarding.")
-        .then(|| said.iter().find(|l| l.starts_with("bind ")))
-        .flatten();
-    Some(why.unwrap_or(last).clone())
+/// What one `ssh` wrote to its error output.
+#[derive(Default)]
+struct Heard {
+    /// The last lines.
+    said: VecDeque<String>,
+    /// The addresses it could not listen on, with the line that says so.
+    unbound: Vec<Unbound>,
+}
+
+struct Unbound {
+    address: String,
+    port: u16,
+    line: String,
+}
+
+/// `bind [127.0.0.1]:5432: Address already in use`, as OpenSSH says it.
+fn unbound(line: &str) -> Option<Unbound> {
+    let (address, rest) = line.strip_prefix("bind [")?.split_once("]:")?;
+    let (port, _) = rest.split_once(':')?;
+    Some(Unbound {
+        address: address.into(),
+        port: port.parse().ok()?,
+        line: line.into(),
+    })
+}
+
+impl Heard {
+    fn hear(&mut self, line: &str) {
+        let line: String = line.trim().chars().take(300).collect();
+        if line.is_empty() {
+            return;
+        }
+        if self.unbound.len() < 100 {
+            self.unbound.extend(unbound(&line));
+        }
+        self.said.push_back(line);
+        if self.said.len() > 20 {
+            self.said.pop_front();
+        }
+    }
+
+    /// Why the `-L` of the tunnel could not listen, if it could not.
+    fn refused(&self, port: u16) -> Option<String> {
+        let ours = |u: &&Unbound| u.address == "127.0.0.1" && u.port == port;
+        self.unbound.iter().find(ours).map(|u| u.line.clone())
+    }
 }
 
 enum Ran {
@@ -218,6 +270,8 @@ enum Ran {
     Ended {
         reason: String,
         opened: bool,
+        /// Its own local port could not be bound.
+        taken: bool,
     },
 }
 
@@ -339,6 +393,7 @@ impl Engine {
             inner.open.push(Entry {
                 tunnel: tunnel.clone(),
                 named: p.local_port.is_some(),
+                unbound: Vec::new(),
                 stop,
                 task: Some(task),
             });
@@ -428,20 +483,33 @@ impl Engine {
         let mut inner = self.tunnels.inner.lock().unwrap();
         if let Some(entry) = inner.open.iter_mut().find(|e| e.tunnel.id == id) {
             change(&mut entry.tunnel);
+            if entry.tunnel.state != TunnelState::Open {
+                entry.unbound.clear();
+                entry.tunnel.also_forwards.clear();
+            }
             drop(inner);
             self.tunnels_changed();
         }
     }
 
-    /// The local port of the next try. One that Core chose and that never worked is replaced when
-    /// it is not to be had: the owner's configuration forwards it, or somebody took it.
-    fn tunnel_port(&self, id: &str, opened: bool) -> Option<(u16, String, u16)> {
+    /// The local port of the next try. One that Core chose is replaced when `ssh` could not bind
+    /// it, and, while it never worked, when it is not to be had: the owner's configuration
+    /// forwards it, or somebody has it.
+    fn tunnel_port(
+        &self,
+        id: &str,
+        opened: bool,
+        forwards: &[u16],
+        taken: &[u16],
+    ) -> Option<(u16, String, u16)> {
         let mut inner = self.tunnels.inner.lock().unwrap();
         let mut avoid = held(&inner, id);
         let entry = inner.open.iter_mut().find(|e| e.tunnel.id == id)?;
         let mut port = entry.tunnel.local_port?;
-        avoid.extend(&entry.tunnel.also_forwards);
-        if !opened && !entry.named && (avoid.contains(&port) || !is_free(port)) {
+        avoid.extend(forwards);
+        avoid.extend(taken);
+        let gone = taken.contains(&port) || (!opened && (avoid.contains(&port) || !is_free(port)));
+        if !entry.named && gone {
             port = pick(port, &avoid).unwrap_or(port);
             entry.tunnel.local_port = Some(port);
         }
@@ -455,6 +523,7 @@ impl Engine {
         id: &str,
         argv: &[String],
         port: u16,
+        forwards: &[u16],
         stop: &mut watch::Receiver<bool>,
     ) -> Ran {
         let mut command = Command::new(&argv[0]);
@@ -472,6 +541,7 @@ impl Engine {
                 return Ran::Ended {
                     reason: format!("ssh could not be started: {e}"),
                     opened: false,
+                    taken: false,
                 }
             }
         };
@@ -482,60 +552,61 @@ impl Engine {
             inner.procs.push(noted);
             self.tunnels.note(&inner);
         }
-        let said = Arc::new(Mutex::new(VecDeque::new()));
+        let heard = Arc::new(Mutex::new(Heard::default()));
         let mut reading = child.stderr.take().map(|stderr| {
-            let said = said.clone();
+            let heard = heard.clone();
             tokio::spawn(async move {
                 let mut lines = BufReader::new(stderr).split(b'\n');
                 while let Ok(Some(line)) = lines.next_segment().await {
                     let line = String::from_utf8_lossy(&line);
-                    let line: String = line.trim().chars().take(300).collect();
-                    if !line.is_empty() {
-                        let mut said = said.lock().unwrap();
-                        said.push_back(line);
-                        if said.len() > 20 {
-                            said.pop_front();
-                        }
-                    }
+                    heard.lock().unwrap().hear(&line);
                 }
             })
         });
-        let mut opened = false;
-        let status = loop {
+        let started = Instant::now();
+        // `ssh` sets up its forwards one after the other: the rest get one more look.
+        let (mut listening, mut opened) = (false, false);
+        // What `ssh` ended with by itself, or why Core gives this try up.
+        let (status, given_up, taken) = loop {
             tokio::select! {
-                status = child.wait() => break status,
+                status = child.wait() => break (Some(status), None, false),
                 _ = stopping(stop) => {
-                    if let Some(noted) = noted {
-                        noted.end(END_WAIT).await;
-                    }
-                    // Still ours until it is collected here, so no other can be hit.
-                    let _ = child.kill().await;
-                    if let Some(noted) = noted {
-                        self.tunnel_proc_gone(noted);
-                    }
+                    self.tunnel_end_child(noted, &mut child).await;
                     return Ran::Stopped;
                 }
                 _ = tokio::time::sleep(LOOK), if !opened => {
+                    // Read first: what `ssh` has said by now it did after its own `-L`.
+                    let refused = heard.lock().unwrap().refused(port);
+                    let listeners = switchyard_workspace::running::listeners(pid);
                     // Its own listener: another program's on the same port does not count.
-                    let ours = switchyard_workspace::running::listeners(pid)
+                    let ours = listeners
                         .iter()
                         .any(|l| l.port == port && l.address == "127.0.0.1");
                     if ours && answers(port) {
-                        opened = true;
-                        let now = self.now();
-                        self.tunnel_update(id, |t| {
-                            t.state = TunnelState::Open;
-                            t.since = Some(now);
-                            t.tries = None;
-                            t.reason = None;
-                        });
-                        self.tunnel_opened(id);
+                        if std::mem::replace(&mut listening, true) {
+                            opened = true;
+                            let holds: Vec<u16> = listeners.iter().map(|l| l.port).collect();
+                            let unbound: Vec<u16> = {
+                                let heard = heard.lock().unwrap();
+                                heard.unbound.iter().map(|u| u.port).collect()
+                            };
+                            self.tunnel_is_open(id, port, forwards, &holds, &unbound);
+                        }
+                    } else if let (false, Some(line)) = (ours, refused) {
+                        break (None, Some(line), true);
+                    } else if started.elapsed() >= self.cfg.tunnel_wait {
+                        break (None, Some("The local port did not answer in time.".into()), false);
                     }
                 }
             }
         };
-        if let Some(noted) = noted {
-            self.tunnel_proc_gone(noted);
+        match status {
+            Some(_) => {
+                if let Some(noted) = noted {
+                    self.tunnel_proc_gone(noted);
+                }
+            }
+            None => self.tunnel_end_child(noted, &mut child).await,
         }
         // A program that `ssh` started may hold the pipe open.
         if let Some(reading) = reading.as_mut() {
@@ -546,12 +617,70 @@ impl Engine {
                 reading.abort();
             }
         }
-        let words = reason(&said.lock().unwrap());
-        let reason = words.unwrap_or_else(|| match status {
-            Ok(status) => format!("ssh ended ({status})"),
-            Err(e) => format!("ssh was lost: {e}"),
+        let last = heard.lock().unwrap().said.back().cloned();
+        let reason = given_up.or(last).unwrap_or_else(|| match status {
+            Some(Ok(status)) => format!("ssh ended ({status})"),
+            Some(Err(e)) => format!("ssh was lost: {e}"),
+            None => "ssh ended".into(),
         });
-        Ran::Ended { reason, opened }
+        Ran::Ended {
+            reason,
+            opened,
+            taken,
+        }
+    }
+
+    async fn tunnel_end_child(&self, noted: Option<ProcId>, child: &mut tokio::process::Child) {
+        if let Some(noted) = noted {
+            noted.end(END_WAIT).await;
+        }
+        // Still ours until it is collected here, so no other can be hit.
+        let _ = child.kill().await;
+        if let Some(noted) = noted {
+            self.tunnel_proc_gone(noted);
+        }
+    }
+
+    /// The local port answers. `holds` is what this `ssh` listens on, `unbound` what it said it
+    /// could not; `forwards` is what the owner's configuration asks for.
+    fn tunnel_is_open(
+        &self,
+        id: &str,
+        port: u16,
+        forwards: &[u16],
+        holds: &[u16],
+        unbound: &[u16],
+    ) {
+        let now = self.now();
+        let mut inner = self.tunnels.inner.lock().unwrap();
+        // What another tunnel of ours holds is not missing.
+        let ours_already: Vec<u16> = inner
+            .open
+            .iter()
+            .filter(|e| e.tunnel.id != id)
+            .flat_map(|e| e.tunnel.also_forwards.clone())
+            .collect();
+        let Some(entry) = inner.open.iter_mut().find(|e| e.tunnel.id == id) else {
+            return;
+        };
+        entry.unbound = unbound
+            .iter()
+            .copied()
+            .filter(|p| *p != port && !ours_already.contains(p))
+            .collect();
+        let t = &mut entry.tunnel;
+        t.also_forwards = forwards
+            .iter()
+            .copied()
+            .filter(|p| *p != port && holds.contains(p) && !unbound.contains(p))
+            .collect();
+        t.state = TunnelState::Open;
+        t.since = Some(now);
+        t.tries = None;
+        t.reason = None;
+        drop(inner);
+        self.tunnel_opened(id);
+        self.tunnels_changed();
     }
 
     /// The port it works on is the one to offer later.
@@ -611,23 +740,28 @@ async fn supervise(
         _ = stopping(&mut stop) => return,
     };
     let mut host = String::new();
-    engine.tunnel_update(&id, |t| {
-        t.also_forwards = forwards;
-        host = t.host.clone();
-    });
+    engine.tunnel_update(&id, |t| host = t.host.clone());
     let (mut tries, mut opened, mut why) = (0, false, None);
+    // The ports it could not bind.
+    let mut taken = Vec::new();
     while !*stop.borrow() {
         // While the link is down a try is only waited out.
         if tries == 0 || engine.host_connected(&host) {
-            let Some((port, target, target_port)) = engine.tunnel_port(&id, opened) else {
+            let next = engine.tunnel_port(&id, opened, &forwards, &taken);
+            let Some((port, target, target_port)) = next else {
                 return;
             };
             let forward = Some((port, target.as_str(), target_port));
             let ran = match tunnel_argv(&ssh_target, &options, forward) {
-                Ok(argv) => engine.tunnel_run(&id, &argv, port, &mut stop).await,
+                Ok(argv) => {
+                    engine
+                        .tunnel_run(&id, &argv, port, &forwards, &mut stop)
+                        .await
+                }
                 Err(e) => Ran::Ended {
                     reason: e.to_string(),
                     opened: false,
+                    taken: false,
                 },
             };
             match ran {
@@ -635,8 +769,12 @@ async fn supervise(
                 Ran::Ended {
                     reason,
                     opened: now,
+                    taken: refused,
                 } => {
                     why = Some(reason);
+                    if refused {
+                        taken.push(port);
+                    }
                     if now {
                         (opened, tries) = (true, 0);
                     }
@@ -670,22 +808,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_reason_of_a_forward_that_failed_is_the_line_that_says_why() {
-        let said = |lines: &[&str]| reason(&lines.iter().map(|l| l.to_string()).collect());
+    fn a_port_ssh_could_not_bind_is_read_from_its_words() {
+        let mut heard = Heard::default();
+        for line in [
+            "bind [::1]:5432: Address already in use",
+            "bind [127.0.0.1]:8080: Address already in use",
+            "channel_setup_fwd_listener_tcpip: cannot listen to port: 8080",
+            "bind: Cannot assign requested address",
+        ] {
+            heard.hear(line);
+        }
         assert_eq!(
-            said(&[
-                "bind [127.0.0.1]:5432: Address already in use",
-                "channel_setup_fwd_listener_tcpip: cannot listen to port: 5432",
-                "Could not request local forwarding."
-            ])
-            .unwrap(),
-            "bind [127.0.0.1]:5432: Address already in use"
+            heard.refused(8080).unwrap(),
+            "bind [127.0.0.1]:8080: Address already in use"
         );
-        assert_eq!(
-            said(&["a", "Host key verification failed."]).unwrap(),
-            "Host key verification failed."
-        );
-        assert_eq!(said(&[]), None);
+        // Only the other loopback address: the tunnel's -L is on 127.0.0.1.
+        assert_eq!(heard.refused(5432), None);
+        let ports: Vec<u16> = heard.unbound.iter().map(|u| u.port).collect();
+        assert_eq!(ports, [5432, 8080]);
     }
 
     #[test]
