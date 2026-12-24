@@ -348,7 +348,13 @@ fn files_go_with_a_new_agent_and_an_old_runner_is_asked_about() {
 }
 
 fn what_is_pasted_on_a_terminal_is_copied_and_typed_without_return() {
-    let page = Page::new(1100, |data| data.later.on = true);
+    let page = Page::new(1100, |data| {
+        data.later.on = true;
+        let session = &mut data.sessions[0];
+        session.state = SessionState::Running;
+        session.waiting_reason = None;
+        session.question = None;
+    });
     let terminal = running_terminal(&page);
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("shot.png");
@@ -394,7 +400,52 @@ fn what_is_pasted_on_a_terminal_is_copied_and_typed_without_return() {
     page.close();
 }
 
+/// The files are kept while a line still has to start, and "without" also holds for the lines the
+/// sheet sends after it has looked at the agents again.
+fn several_starts_keep_the_files_until_started_and_can_leave_them_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, "x\n").unwrap();
+    let screen = Screen::new(Default::default(), |data| {
+        data.later.on = true;
+        data.later.attach_failure = Some((-32005, "Update Switchyard on builder".into()));
+        for item in &mut data.inbox {
+            item.session_id = None;
+        }
+    });
+    let state = screen.controller.snapshot();
+    let items: Vec<SourceItem> = [JIRA, OTHER]
+        .iter()
+        .filter_map(|id| crate::tickets::shown_item(&state, id))
+        .collect();
+    screen.ctx.screen_files.borrow_mut().push(file);
+    let sheet = crate::start_sheet::open(&screen.ctx, &screen.window, items, |_| {});
+    pump_until("the repositories", || {
+        button(&sheet, "sy-start-all").is_sensitive()
+    });
+    button(&sheet, "sy-start-all").emit_clicked();
+    pump_until("the refusal", || there(&sheet, "sy-files-without"));
+    pump_until_idle();
+    assert!(there(&sheet, "sy-file"), "the files are kept");
+    let refused = screen.sent("sessions.create").len();
+    button(&sheet, "sy-files-without").emit_clicked();
+    pump_until("both agents", || {
+        screen.sent("sessions.create").len() == refused + 2
+    });
+    pump_until("nothing left to lose", || {
+        crate::leaving::unsaved(&screen.ctx).is_empty()
+    });
+    for create in &screen.sent("sessions.create")[refused..] {
+        assert!(create["attachments"]
+            .as_array()
+            .is_none_or(|a| a.is_empty()));
+    }
+    sheet.force_close();
+    screen.close();
+}
+
 pub(crate) fn progress_tickets_lessons_and_files() {
+    several_starts_keep_the_files_until_started_and_can_leave_them_out();
     the_row_and_info_say_how_far_an_agent_is();
     a_question_to_a_ticket_stays_with_it_and_is_sent_once();
     what_agents_should_know_is_changed_added_and_refused();

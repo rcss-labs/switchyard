@@ -195,9 +195,9 @@ impl FilesPart {
         let (weak, start) = (Rc::downgrade(self), start.downgrade());
         self.without.connect_clicked(move |_| {
             if let (Some(part), Some(start)) = (weak.upgrade(), start.upgrade()) {
+                // Kept until the starts have their answers: some are sent a moment later.
                 part.skip.set(true);
                 start.emit_clicked();
-                part.skip.set(false);
             }
         });
     }
@@ -212,19 +212,24 @@ impl FilesPart {
     }
 
     /// How a start that `take_paths` counted ended.
-    pub fn sent(self: &Rc<Self>, error: Option<&RpcError>) {
+    pub fn sent(&self, error: Option<&RpcError>) {
         self.busy.set(self.busy.get().saturating_sub(1));
-        match error {
-            None if self.busy.get() == 0 => {
-                self.set.borrow_mut().clear();
-                self.draw();
-            }
-            None => {}
-            Some(error) => {
-                let old = error.to_string().contains("Update Switchyard on");
-                self.without
-                    .set_visible(old && !self.set.borrow().is_empty());
-            }
+        if self.busy.get() == 0 {
+            self.skip.set(false);
+        }
+        if let Some(error) = error {
+            let old = error.to_string().contains("Update Switchyard on");
+            self.without
+                .set_visible(old && !self.set.borrow().is_empty());
+        }
+    }
+
+    /// Everything the form was to start is started: nothing is left to give.
+    pub fn done(self: &Rc<Self>) {
+        if self.busy.get() == 0 {
+            self.set.borrow_mut().clear();
+            self.without.set_visible(false);
+            self.draw();
         }
     }
 
@@ -278,6 +283,8 @@ impl FilesPart {
     /// Whether something was added: only then was a drop taken.
     pub fn take(self: &Rc<Self>, given: Given) -> bool {
         let mut added = false;
+        // Files chosen now are meant to go.
+        self.skip.set(false);
         match given {
             Given::Files(paths) => {
                 for path in paths {

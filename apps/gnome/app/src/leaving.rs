@@ -9,8 +9,11 @@ use std::rc::Rc;
 /// What would be lost, one sentence each.
 pub fn unsaved(ctx: &Ctx) -> Vec<String> {
     let mut lost = vec![];
-    if ctx.actions.borrow().has_typed_text() {
-        lost.push("A comment you typed is not sent.".to_string());
+    for title in ctx.actions.borrow().unsent() {
+        let title = crate::util::cut(title, 80);
+        lost.push(format!(
+            "A comment you typed on \u{201c}{title}\u{201d} is not sent."
+        ));
     }
     lost.extend(ctx.templates.borrow().unsaved());
     let typed = ctx.addresses.borrow().iter().any(|field| {

@@ -1276,6 +1276,16 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 return Err((-32000, message));
             }
             events.push(Event::SessionChanged(session.clone()));
+            // Core answers at once and sets the agent up afterwards.
+            if let Some(reason) = data.tickets.setup_failures.remove(&asked) {
+                let mut failed = session.clone();
+                failed.state = SessionState::Failed;
+                failed.failure_reason = Some(reason);
+                if let Some(last) = data.sessions.last_mut() {
+                    *last = failed.clone();
+                }
+                events.push(Event::SessionChanged(failed));
+            }
             ok(json!(session))
         }
         SESSIONS_ATTACH_COMMAND => {
