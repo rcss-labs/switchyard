@@ -106,6 +106,10 @@ async fn serve() -> i32 {
     let programs = Arc::new(switchyard_runner::programs::ProgramFinder::from_env(&home));
     config.programs = Some(programs.clone());
     config.sweeper = Arc::new(switchyard_runner::runs::MarkerSweeper::new(default_dir()));
+    // Unpacked copies of logs that an earlier run left.
+    switchyard_workspace::logread::Logs::clear_cache(
+        &home.join(".local/share/switchyard/log-cache"),
+    );
     let backend = LocalBackend::new(home)
         .with_programs(programs)
         .with_agent_socket(config.agent_socket.clone())

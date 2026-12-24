@@ -1,0 +1,71 @@
+[
+  {
+    "type": "log_changed",
+    "data": {
+      "file": {
+        "id": "l2",
+        "path": "/Users/dev/.switchyard/attachments/events.jsonl",
+        "bytes": 48211,
+        "read_bytes": 48211,
+        "state": "ready",
+        "lines": 212,
+        "from": "2026-12-24T07:00:00Z",
+        "to": "2026-12-24T07:10:00Z",
+        "format": {
+          "time": "iso",
+          "level": "field",
+          "json": true
+        },
+        "buckets": {
+          "start": "2026-12-24T07:00:00Z",
+          "seconds": 60,
+          "counts": [
+            [
+              20,
+              0,
+              1
+            ],
+            [
+              192,
+              3,
+              2
+            ]
+          ]
+        },
+        "growing": true,
+        "notes": [
+          "The file was replaced and was read anew."
+        ]
+      }
+    }
+  },
+  {
+    "type": "log_filter_changed",
+    "data": {
+      "id": "l1",
+      "filter": {
+        "filter_id": "f1",
+        "state": "ready",
+        "matches": 1240,
+        "matched_bytes": 310000,
+        "searched_bytes": 9400000000,
+        "buckets": {
+          "start": "2026-12-23T00:00:00Z",
+          "seconds": 3600,
+          "counts": [
+            [
+              1200,
+              120,
+              0
+            ],
+            [
+              40,
+              40,
+              0
+            ]
+          ]
+        }
+      }
+    }
+  }
+]

@@ -662,8 +662,12 @@ Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, 
 - `state`: `connecting`, `open` (the local port answers), `reconnecting` (try `tries` of 5, 5 seconds apart), `lost` (`reason` is the last line of `ssh`), `closed` (in `earlier`).
 - `target_host` is `127.0.0.1` when absent: letters, digits, `.`, `-`, `:` and `_`, at most 253, not beginning with `-`. Ports are 1 to 65535. -32602 otherwise.
 - A tunnel listens on `127.0.0.1` only. It stays when the app closes, and ends when the owner closes it, it cannot be brought back, or Core stops. None is opened by itself.
-- `earlier` holds the last 20; `tunnels.forget` takes one out.
-- `also_forwards`: ports the owner's SSH configuration forwards for this host as well.
+- `earlier` holds the last 20; `tunnels.forget` takes one out. One whose target is open is not offered there, and to the same host, target and port there is one entry.
+- The local port: `local_port` when named (-32005 when taken), else `target_port` when free, else the next free one (below 1024 the search starts 8000 higher: 443 becomes 8443). A port Core chose may still change while `connecting`, so use the row's `local_port` once it is `open`.
+- `tunnels.open` to the host, target and port of a `lost` row replaces that row ("Open again"). Removing a host closes its tunnels.
+- `also_forwards`: ports of this computer that the owner's SSH configuration forwards for this host and that this tunnel's `ssh` holds as well. Only while `open`.
+- A forward of the owner's configuration that cannot be bound (their terminal holds it, say) does not stop the tunnel; `notes` then has "HOST: PORT from your ssh configuration is in use already."
+- When the tunnel's own port cannot be bound, a port Core chose gives way to the next one; a named one is tried again. A port that does not answer within 20 seconds ends that try. Both count as tries.
 - Event `tunnels_changed {}`, at most once a second.
 - Errors: -32005 the local port is taken (`data: {port}`), or 50 tunnels are open; -32012 the host is not connected; -32001 an unknown id or host.
 
@@ -672,9 +676,10 @@ Tunnel  {id, name?, host, target_host, target_port, local_port?, state, since?, 
 Capability `logs`. A reader for big logs, on this computer or a host.
 
 ```
-logs.open {path, host?} -> LogFile                    (at once; event `log_changed {id}` at most twice a second)
+logs.open {path, host?} -> LogFile                    (at once; then the event `log_changed {file: LogFile}`)
+logs.get {id, filter_id?} -> {file: LogFile, filter?: LogFilter}
 logs.lines {id, from_line, count, filter_id?} -> {lines: LogLine[], first, total?}
-logs.filter {id, words?, pattern?, levels?: string[], from?, to?} -> LogFilter      (event `log_filter_changed {id, filter_id}`)
+logs.filter {id, words?, pattern?, levels?: string[], from?, to?} -> LogFilter      (then the event `log_filter_changed {id, filter: LogFilter}`)
 logs.at {id, time, filter_id?} -> {line}
 logs.give {id, session_id, from_line?, to_line?, filter_id?} -> {file: AttachedFile, cut?: bool, type: Step[]}
 logs.close {id} -> {}
@@ -686,15 +691,19 @@ LogFilter {filter_id, state, matches, matched_bytes, searched_bytes, buckets?}
 
 - **Times** (`at`, `from`, `to`, `buckets.start`, `time`) are the clock as the log wrote it, encoded as if it were UTC: an offset written in the log is not applied and no zone is guessed. A client formats them in UTC, and so shows what the log says.
 - `state` of a file: `reading`, `ready`, `failed` (`notes` says why). Of a filter: `searching`, `ready`, `too_many` (the first 1,000,000 matches are kept).
+- The events `log_changed` and `log_filter_changed` carry the whole object, at most twice a second for each, and always once at the end of a reading or a search. `logs.get` answers the same, for a client that reconnected; `filter` is absent without `filter_id`, or when another filter has replaced it. -32001 for a log that is closed.
+- Every `logs.open` gives an id of its own, also for a path that is open already, and `logs.close` ends only that one. An open log belongs to no app: after a reconnect the app goes on with its id.
 - `level`: `error`, `warning`, `info`, `debug`, `other` (the line names none). `levels` empty or absent is every level. `format.time`: `iso`, `syslog`, `common_log`, `epoch`; `format.level`: `word`, `field`.
 - Lines and matches are numbered from 1. `from_line` of `logs.lines` is a line number, or with `filter_id` the number of a match; `first` is the number `lines[0]` answers, `total` how many there are. `n` is always the line number in the file.
 - `logs.lines`: at most 500 lines and 512 KB an answer.
 - `text` is plain: colour codes of terminals are taken out, other control characters shown as `\x1b`; of a JSON line it is the message, and `fields` holds the whole object. A line over 64 KB is cut: `cut` is then its whole length in bytes. `more`: the line has no time and belongs to the entry before it.
 - `buckets` has at most 600 slices.
-- `words` are found anywhere, case ignored; `pattern` is a regular expression of the `regex` library, at most 1000 characters. A new filter ends the old search.
+- `words` are found anywhere in a line, case ignored, each of them, in any order; `pattern` is a regular expression of the `regex` library, at most 1000 characters. A new filter ends the old search.
 - `logs.at` answers the first line (with `filter_id`: match) at or after `time`.
-- `logs.give` writes lines `from_line` to `to_line` (both included; with `filter_id` they count matches), or without them everything the filter matches, into the agent's attachments. `type` is the paste of its path, without Return. Over 25 MB only the first 25 MB are written and `cut` is true. `matched_bytes` says beforehand how much a filter would write.
-- At most 4 logs are open; opening a fifth closes the one not looked at longest. A file that shrinks or is replaced is read anew, and `notes` says so. `growing`: new lines were seen; Core looks every 2 seconds while the reader asks.
+- A filter looks at the first 4 MB of a line. It is filtered by the time and level of its entry, so a level keeps a stack trace with its error. `matches` counts all of them also when only the first 1,000,000 can be looked at.
+- A Runner that was started again has forgotten its logs: Core opens them again under the same id on the next call, with the filter.
+- `logs.give` writes lines `from_line` to `to_line` (both included; with `filter_id` they count matches), or without them everything the filter matches, into the agent's attachments. `type` is the paste of its path, without Return. Over 25 MB only the first 25 MB are written and `cut` is true. `matched_bytes` says beforehand how much a filter would write. The file is named after the log: `api-lines-100-250.log`, `api-filtered.log`, then `-2` and so on.
+- At most 4 logs are open; opening a fifth closes the one not looked at longest. A file that shrinks or is replaced is read anew, and `notes` says so: so is one that was emptied and filled again (logrotate's `copytruncate`), seen by its size, its first 4 KB and the last 4 KB that were read. One that is refilled between two looks with the very same bytes in both places cannot be told from a file that grew. `growing`: new lines were seen; Core looks every 2 seconds while the reader asks.
 - A `.gz` of one file is unpacked into Core's cache (at most 2 GB), and removed on close and at Core's start.
 - Errors: -32001 no such file or an unknown id; -32602 not a text file, a folder, or a pattern that does not compile or is too large (the library's message); -32005 the Runner is too old; -32012 not connected.
 
@@ -884,6 +893,7 @@ Core's own files of a session are in `<data>/sessions/<id>/.switchyard/`, on a h
 | `SWITCHYARD_DATA_DIR` | Core data directory (database, per-session files) |
 | `SWITCHYARD_CLIENT_ID` | the `client_id` a client gave `terminals.register`; set by the client in the environment of the terminal it starts, read by `yard run` (`--client-id` does the same and wins), never passed on to the agent |
 | `SWITCHYARD_CLAUDE`, `SWITCHYARD_CODEX` | agent executables (for tests) |
+| `SWITCHYARD_SSH` | the `ssh` Core runs (for tests) |
 | `SWITCHYARD_RUNNER_DIR` | on a remote host, the Runner's socket directory; on the Mac or Linux client running `yard host add`, where to look first for `switchyard-runner-linux-{amd64,arm64}` (then `../Resources/runner/` beside `yard`, then `/usr/lib/switchyard/runner/`) |
 | `SWITCHYARD_SSH`, `SWITCHYARD_SCP` | override the ssh and scp programs `yard host add` runs |
 

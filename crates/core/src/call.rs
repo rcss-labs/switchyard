@@ -346,6 +346,8 @@ calls! {
         CollisionsList = "collisions.list",
         CollisionsNotes = "collisions.notes",
         ToolFilesList = "tool_files.list",
+
+        TunnelsList = "tunnels.list",
     }
     typed {
         SessionsGet(IdParams) = "sessions.get",
@@ -411,6 +413,13 @@ calls! {
         BundlesCancel(switchyard_proto::BundleRef) = "bundles.cancel",
         BundlesRemove(switchyard_proto::BundleRef) = "bundles.remove",
         BundlesTold(switchyard_proto::BundleRef) = "bundles.told",
+        LogsOpen(switchyard_proto::LogsOpen) = "logs.open",
+        LogsGet(switchyard_proto::LogsGet) = "logs.get",
+        LogsLines(switchyard_proto::LogsLines) = "logs.lines",
+        LogsFilter(switchyard_proto::LogsFilter) = "logs.filter",
+        LogsAt(switchyard_proto::LogsAt) = "logs.at",
+        LogsGive(switchyard_proto::LogsGive) = "logs.give",
+        LogsClose(switchyard_proto::LogRef) = "logs.close",
         InboxPeople(InboxPeople) = "inbox.people",
         InboxDraftComment(IdParams) = "inbox.draft_comment",
         TemplatesSave(SaveTemplate) = "templates.save",
@@ -465,6 +474,10 @@ calls! {
         PlanShow(switchyard_proto::PlanShow) = "plan.show",
         PlanAsk(switchyard_proto::PlanAsk) = "plan.ask",
         PlanEdit(switchyard_proto::PlanEdit) = "plan.edit",
+
+        TunnelsOpen(switchyard_proto::TunnelOpen) = "tunnels.open",
+        TunnelsClose(switchyard_proto::TunnelRef) = "tunnels.close",
+        TunnelsForget(switchyard_proto::TunnelRef) = "tunnels.forget",
     }
 }
 
@@ -752,6 +765,16 @@ mod tests {
             ("bundles.cancel", json!({"session_id": "s", "id": "b"})),
             ("bundles.remove", json!({"session_id": "s", "id": "b"})),
             ("bundles.told", json!({"session_id": "s", "id": "b"})),
+            ("logs.open", json!({"path": "/a.log"})),
+            ("logs.get", json!({"id": "l"})),
+            ("logs.lines", json!({"id": "l", "from_line": 1, "count": 1})),
+            ("logs.filter", json!({"id": "l"})),
+            (
+                "logs.at",
+                json!({"id": "l", "time": "2026-12-24T00:00:00Z"}),
+            ),
+            ("logs.give", json!({"id": "l", "session_id": "s"})),
+            ("logs.close", json!({"id": "l"})),
             ("sessions.attach_command", id.clone()),
             ("sessions.retry", id.clone()),
             ("sessions.finish", id.clone()),
@@ -773,6 +796,10 @@ mod tests {
                 json!({"session_id": "s", "question_id": "q"}),
             ),
             ("sessions.tell", json!({"id": "s", "text": "t"})),
+            ("tunnels.list", Value::Null),
+            ("tunnels.open", json!({"host": "h", "target_port": 80})),
+            ("tunnels.close", id.clone()),
+            ("tunnels.forget", id.clone()),
             ("sessions.circles", id.clone()),
             (
                 "timeline.get",

@@ -65,6 +65,11 @@ fn the_timeline_tunnel_and_log_fixtures_are_what_the_types_say() {
     assert!(files.iter().any(|f| f.state == LogState::Ready));
     same::<LogFilter>(fixture!("log_filter.json"));
     same::<LogLines>(fixture!("log_lines.json"));
+    let now = same::<LogNow>(fixture!("log_get.json"));
+    assert!(now.filter.is_some());
+    let events = same::<Vec<Event>>(fixture!("log_events.json"));
+    assert!(matches!(events[0], Event::LogChanged { .. }));
+    assert!(matches!(events[1], Event::LogFilterChanged { .. }));
 }
 
 #[test]
