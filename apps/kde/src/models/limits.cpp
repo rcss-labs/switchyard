@@ -160,7 +160,7 @@ QString LimitsController::summary(double nowMs) const
     return parts.join(QStringLiteral(" \u00b7 "));
 }
 
-QString LimitsController::waitingLine() const
+QString LimitsController::waitingLine(double nowMs) const
 {
     const QJsonArray waiting = m_limits.value("waiting").toArray();
     if (waiting.isEmpty()) return QStringLiteral("No agent waits for a limit.");
@@ -175,9 +175,13 @@ QString LimitsController::waitingLine() const
     if (timed == 0)
         return QStringLiteral("%1 stopped with no known reset time: nothing is typed")
             .arg(waiting.size() == 1 ? QStringLiteral("1 agent") : QStringLiteral("%1 agents").arg(waiting.size()));
+    const QDateTime now = QDateTime::fromMSecsSinceEpoch(qint64(nowMs));
+    if (first <= now)
+        return QStringLiteral("%1: the limit reset at %2")
+            .arg(timed == 1 ? QStringLiteral("1 agent waits") : QStringLiteral("%1 agents wait").arg(timed), clockText(first, now));
     const QString go = switchOn(QStringLiteral("continue_after_limit")) ? (timed == 1 ? "goes on" : "go on") : "would go on";
     return QStringLiteral("%1 %2 at %3")
-        .arg(timed == 1 ? QStringLiteral("1 agent") : QStringLiteral("%1 agents").arg(timed), go, clockText(first, QDateTime::currentDateTime()));
+        .arg(timed == 1 ? QStringLiteral("1 agent") : QStringLiteral("%1 agents").arg(timed), go, clockText(first, now));
 }
 
 QString LimitsController::suggested() const
@@ -186,12 +190,12 @@ QString LimitsController::suggested() const
     return m_limits.value("suggested_agent").toString();
 }
 
-QString LimitsController::stopLine(const QString &session) const
+QString LimitsController::stopLine(const QString &session, double nowMs) const
 {
     const auto s = m_sources.session(session);
     if (!m_supported || !s || !s->limitStop) return {};
     const LimitStop &stop = *s->limitStop;
-    const QDateTime now = QDateTime::currentDateTime();
+    const QDateTime now = QDateTime::fromMSecsSinceEpoch(qint64(nowMs));
     QString line = !stop.resetsAt.isValid() ? QStringLiteral("Limit reached; no reset time is known")
         : stop.resetsAt > now ? "Limit reached, new at " + clockText(stop.resetsAt, now)
                               : "Limit reached; it reset at " + clockText(stop.resetsAt, now);

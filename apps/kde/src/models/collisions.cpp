@@ -167,6 +167,7 @@ void CollisionsController::quiet(const QString &id, const QString &scope)
     const int asked = ++m_asked;
     m_rpc(QString::fromLatin1(method::CollisionsQuiet), {{"id", id}, {"scope", scope}}, [this, asked](const RpcResult &r) {
         if (!r.ok) {
+            emit failed(r.errorMessage);
             refresh();
             return;
         }

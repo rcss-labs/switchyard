@@ -148,6 +148,8 @@ public:
     void typeSteps(const QString &id, quint64 terminal, const QList<TerminalStep> &steps, std::function<void(const QString &)> done,
                    std::function<bool()> held = {});
     TerminalUse terminalUse(const QString &id) const { return m_terminals ? m_terminals->use(id) : TerminalUse{}; }
+    /// A dialog, or anything else the program asks in its terminal: a Return there sends no line.
+    bool dialogOpen(const QString &id) const;
     quint64 terminalOf(const QString &id) const { return m_terminals ? m_terminals->typable(id) : 0; }
     /// Enter, `y` or a digit was pressed in this agent's terminal: Core cannot see that a permission or a plan was
     /// answered there.

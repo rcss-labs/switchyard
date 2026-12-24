@@ -15,6 +15,8 @@ class QuestionsController;
 class TellController : public QObject {
     Q_OBJECT
     Q_PROPERTY(int revision READ revision NOTIFY changed)
+    /// The place whose field has the keyboard, or had it when it went out of sight: what takes its words takes that too.
+    Q_PROPERTY(QString typing MEMBER m_typing)
 public:
     TellController(RpcFunction rpc, QuestionsController *terminals, QObject *parent = nullptr);
     int revision() const { return m_revision; }
@@ -48,6 +50,7 @@ private:
     RpcFunction m_rpc;
     QuestionsController *m_terminals;
     int m_revision = 0;
+    QString m_typing;
     QHash<QString, QString> m_drafts, m_problems;
     QSet<QString> m_sent, m_busy;
 };

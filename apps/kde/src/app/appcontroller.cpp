@@ -97,6 +97,8 @@ AppController::AppController(QObject *parent)
     connect(&m_collisions, &CollisionsController::gone, this, [this](const QString &id) { m_tell.tidy("collision:" + id + ':'); });
     connect(this, &AppController::countsChanged, &m_progress, &ProgressController::refresh);
     connect(this, &AppController::settingsChanged, &m_limits, &LimitsController::settingsChanged);
+    connect(&m_circles, &CirclesController::failed, this, &AppController::errorMessage);
+    connect(&m_collisions, &CollisionsController::failed, this, &AppController::errorMessage);
     connect(this, &AppController::settingsChanged, &m_progress, &ProgressController::refresh);
     connect(this, &AppController::settingsChanged, this, [this] { m_ticketCheck.settingChanged(m_settings.received.value("ticket_check").toBool(true)); });
     // Core is asked about workers only while their panel is open, and not while the window is out of sight.

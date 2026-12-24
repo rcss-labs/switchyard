@@ -9,7 +9,7 @@ Panel {
     objectName: "limitsCard"
     title: "Limits"
     readonly property var tools: app.limits.revision >= 0 ? app.limits.tools(app.limits.now) : []
-    readonly property string waiting: app.limits.revision >= 0 ? app.limits.waitingLine() : ""
+    readonly property string waiting: app.limits.revision >= 0 ? app.limits.waitingLine(app.limits.now) : ""
     readonly property string suggested: app.limits.revision >= 0 ? app.limits.suggested() : ""
 
     component Line: QQC2.Label {
