@@ -150,6 +150,10 @@ final class GhosttyRuntime {
             let shape = action.action.mouse_shape
             onMain { view?.pointer = shape }
             return true
+        case GHOSTTY_ACTION_SCROLLBAR:
+            let bar = action.action.scrollbar
+            onMain { view?.hasHistory = bar.total > bar.len }
+            return true
         case GHOSTTY_ACTION_RING_BELL:
             onMain { GhosttyRuntime.shared.bell.ring() }
             return true

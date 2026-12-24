@@ -142,6 +142,8 @@ impl Engine {
             .retain(|(session, _)| session != id);
         self.forget_watch(id);
         self.forget_run(id);
+        self.limits.forget(id);
+        self.collisions.forget(id);
 
         if let (Some(ws), switchyard_proto::WorkspaceKind::Folder) = (ws, session.workspace_kind) {
             self.take_back_attachments(session, ws).await;

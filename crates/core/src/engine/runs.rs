@@ -1177,6 +1177,21 @@ impl Engine {
         }
     }
 
+    /// The app whose terminal hosts the agent's run: its connection and its id.
+    pub(super) fn terminal_of(&self, id: &str) -> Option<(u64, String)> {
+        let inner = self.runs();
+        let client_id = inner
+            .slots
+            .get(id)?
+            .run
+            .as_ref()?
+            .record
+            .client_id
+            .as_ref()?;
+        let client = inner.clients.iter().find(|c| &c.client_id == client_id)?;
+        Some((client.conn.id, client_id.clone()))
+    }
+
     fn terminals_register(&self, conn: &Conn, p: RegisterTerminal) -> ApiResult {
         // An app registers again when its screen changes: it is told once.
         let new = !self.runs().clients.iter().any(|c| c.conn.id == conn.id);

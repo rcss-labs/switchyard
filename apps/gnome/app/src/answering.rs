@@ -361,6 +361,10 @@ impl Answering {
         &self.terminals
     }
 
+    pub fn controller(&self) -> &app_core::controller::Controller {
+        &self.ctx.controller
+    }
+
     /// Types Core's steps into the terminal the agent had at the click, or says why not. The one
     /// way text reaches an agent: answers, and the messages of its pull request.
     pub fn type_into(
@@ -387,12 +391,17 @@ impl Answering {
                 if let Some(t) = &here {
                     self.terminals
                         .typing_for_the_agent(|| t.feed_child(key.bytes()));
+                    // A Return at a dialog answers it: the line is not sent.
+                    if key == TerminalKey::Enter && !facts.dialog {
+                        self.terminals.app_returned(&id);
+                    }
                 }
             }
             // A bracketed paste: a line break in it does not send.
             Act::Paste(text) => {
                 if let Some(t) = &here {
                     self.terminals.typing_for_the_agent(|| t.paste_text(&text));
+                    self.terminals.app_pasted(&id);
                 }
             }
             Act::Sleep(long) => wait = long,

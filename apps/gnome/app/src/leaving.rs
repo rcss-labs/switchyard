@@ -25,6 +25,9 @@ pub fn unsaved(ctx: &Ctx) -> Vec<String> {
             on_page && !field.text().trim().is_empty()
         })
     });
+    if ctx.tells.borrow().has_typed() {
+        lost.push("Words for an agent are not sent.".to_string());
+    }
     if typed {
         lost.push("An address of a pull request you typed is not followed.".to_string());
     }

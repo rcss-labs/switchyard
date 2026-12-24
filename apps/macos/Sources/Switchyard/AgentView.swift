@@ -18,8 +18,15 @@ struct AgentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
                     .accessibilityLabel(line)
             }
+            if let stop = session.limitStop {
+                TimelineView(.everyMinute) { time in
+                    Label(stop.line(now: time.date), systemImage: "gauge.with.needle").font(.callout).foregroundStyle(ItemTone.attention.ink)
+                }
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
+            }
             // Its text is read in full before the page below gets its share of a small window.
             BannerRow(session: session).layoutPriority(1)
+            NoticesArea(session: session).layoutPriority(1)
             // The dropdown hangs from the bar as one piece: no line between them, and the same height as the line,
             // so that the terminal keeps its size.
             Divider().opacity(store.questionOpen ? 0 : 1)

@@ -712,6 +712,9 @@ impl Engine {
 
     /// What is known follows the settings that were saved.
     pub(super) fn settings_changed(&self, before: &Settings, after: &Settings) {
+        if before.suggest_agent_by_limits != after.suggest_agent_by_limits {
+            self.publish_limits_now();
+        }
         let site = |s: &Settings| (s.jira_base_url.clone(), s.jira_email.clone());
         if site(before) != site(after) {
             self.new_generation("jira");

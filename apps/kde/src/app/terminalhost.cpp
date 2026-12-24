@@ -100,8 +100,58 @@ bool TerminalHost::takeFiles(QObject *watched, QEvent *event)
     return true;
 }
 
+void TerminalHost::noteInput(QObject *watched, QEvent *event)
+{
+    bool isReturn = false, plain = false, backslash = false;
+    switch (event->type()) {
+    case QEvent::KeyPress:
+    case QEvent::ShortcutOverride: {
+        const auto *key = static_cast<QKeyEvent *>(event);
+        const int k = key->key();
+        if (k == Qt::Key_Shift || k == Qt::Key_Control || k == Qt::Key_Alt || k == Qt::Key_AltGr || k == Qt::Key_Meta || k == Qt::Key_CapsLock) return;
+        // With a modifier, Return is a new line in the prompt.
+        isReturn = k == Qt::Key_Return || k == Qt::Key_Enter;
+        plain = !(key->modifiers() & ~Qt::KeypadModifier);
+        backslash = key->text() == QLatin1String("\\");
+        break;
+    }
+    case QEvent::InputMethod: {
+        const auto *input = static_cast<QInputMethodEvent *>(event);
+        if (input->commitString().isEmpty() && input->preeditString().isEmpty()) return;
+        backslash = input->commitString().endsWith(QLatin1Char('\\'));
+        break;
+    }
+    case QEvent::MouseButtonPress: {
+        const auto button = static_cast<QMouseEvent *>(event)->button();
+        if (button != Qt::MiddleButton && button != Qt::RightButton) return; // they paste, or offer to
+        break;
+    }
+    case QEvent::Drop:
+    case QEvent::Wheel:
+        break;
+    default:
+        return;
+    }
+    auto *widget = qobject_cast<QWidget *>(watched);
+    if (!widget) return;
+    for (auto it = m_terminals.begin(); it != m_terminals.end(); ++it) {
+        if (!it->page || (widget != it->page && !it->page->isAncestorOf(widget))) continue;
+        // Without a scrollback the wheel is sent to the program as arrow keys; with one it only scrolls the view.
+        const QScrollBar *bar = event->type() == QEvent::Wheel ? scrollBar(it.key()) : nullptr;
+        if (bar && bar->maximum() > 0) return;
+        ++it->use.inputs;
+        it->use.inputAt = QDateTime::currentDateTimeUtc();
+        it->use.lastWasReturn = isReturn && plain && !it->backslash && !(asks && asks(it.key()));
+        it->pasted = false;
+        // A Return leaves it: the same key arrives more than once, and after a new line nothing is certain.
+        if (!isReturn) it->backslash = backslash;
+        return;
+    }
+}
+
 bool TerminalHost::eventFilter(QObject *watched, QEvent *event)
 {
+    noteInput(watched, event);
     if (takeFiles(watched, event)) return true;
     // What the owner does in the terminal on screen. Text typed for them goes to the program, not through here.
     if (event->type() == QEvent::KeyPress && !m_current.isEmpty() && watched == display(m_current)) {
@@ -158,7 +208,8 @@ QString TerminalHost::ensureTerminal(const QString &agentId, const QStringList &
     addWidget(page);
     // Konsole expects argv[0] again as the first argument.
     terminal->startProgram(argv.first(), argv);
-    m_terminals.insert(agentId, {page, loaded.plugin, terminal->terminalProcessId(), false, argv, {}, ++m_serial});
+    const QDateTime started = QDateTime::currentDateTimeUtc();
+    m_terminals.insert(agentId, {page, loaded.plugin, terminal->terminalProcessId(), false, argv, {}, ++m_serial, {started, {}, false, 0}});
     if (m_current.isEmpty()) showTerminal(agentId);
     return {};
 }
@@ -225,6 +276,20 @@ bool TerminalHost::sendInput(const QString &agentId, const QString &text)
     auto *terminal = it != m_terminals.constEnd() && it->part ? qobject_cast<TerminalInterface *>(it->part.data()) : nullptr;
     if (!terminal) return false;
     terminal->sendInput(text);
+    // Text the app puts into the line stands there until a Return. Its other keys answer dialogs.
+    Terminal &t = m_terminals[agentId];
+    const QLatin1String start("\x1b[200~"), end("\x1b[201~");
+    if (text.startsWith(start)) {
+        t.use.inputAt = QDateTime::currentDateTimeUtc();
+        t.use.lastWasReturn = false;
+        ++t.use.inputs;
+        t.pasted = true;
+        t.backslash = (text.endsWith(end) ? text.chopped(end.size()) : text).endsWith(QLatin1Char('\\'));
+    } else {
+        // Only the Return after the app's own paste sends a line; without one it answers what is asked.
+        if (text == QLatin1String("\r") && t.pasted && !t.backslash && !(asks && asks(agentId))) t.use.lastWasReturn = true;
+        t.pasted = false;
+    }
     return true;
 }
 

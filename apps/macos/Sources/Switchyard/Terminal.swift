@@ -45,8 +45,11 @@ final class AgentTerminal: AnswerTerminal {
     /// An answer of the orange bar can be typed into it.
     var activeScreen: String { view.activeScreen }
     var canType: Bool { !exited && failure == nil && view.canType }
-    func press(_ key: TerminalKey) { view.press(key) }
+    func press(_ key: TerminalKey, intoDialog: Bool = true) { view.press(key, intoDialog: intoDialog) }
     func paste(_ text: String) { view.pasteAnswer(text) }
+    var inputAt: Date? { view.inputAt }
+    var lineClear: Bool { view.lineClear }
+    var startedAt: Date? { view.startedAt }
 
     /// Types text into the program.
     func send(_ text: String) { view.type(text) }
@@ -80,6 +83,7 @@ final class TerminalRegistry {
     @ObservationIgnored var locateYard: () -> String? = { YardLocator.locate() }
     /// The owner pressed Enter, `y` or a digit in an agent's terminal.
     @ObservationIgnored var onAnswerKey: (@MainActor (String) -> Void)?
+    @ObservationIgnored var dialogOpen: (@MainActor (String) -> Bool)?
     /// Files and pictures dropped or pasted on an agent's terminal, when Core can take them.
     @ObservationIgnored var takesFiles: (@MainActor () -> Bool)?
     @ObservationIgnored var onFiles: (@MainActor (String, PasteContent) -> Void)?
@@ -106,6 +110,7 @@ final class TerminalRegistry {
         let clientId = self.clientId, locate = locateYard
         let t = AgentTerminal(agentId: id, program: { locate().map { .run(session: id, yard: $0, clientId: clientId, takeOver: takeOver) } })
         t.view.onAnswerKey = { [weak self] in self?.onAnswerKey?(id) }
+        t.view.dialogOpen = { [weak self] in self?.dialogOpen?(id) == true }
         t.view.takesFiles = { [weak self] in self?.takesFiles?() == true }
         t.view.onFiles = { [weak self] content in self?.onFiles?(id, content) }
         t.onEnded = { [weak self, weak t] in

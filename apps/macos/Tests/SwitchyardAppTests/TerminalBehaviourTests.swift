@@ -65,6 +65,81 @@ import SwitchyardKit
         try await Task.sleep(for: .milliseconds(300))
     }
 
+    /// Keys and pastes are remembered, so that nothing is typed after a limit reset over the owner's words.
+    @Test func whatGoesIntoThePromptLineIsRemembered() async throws {
+        let terminal = try terminal("echo ready; sleep 30")
+        defer { terminal.terminate() }
+        #expect(try await shows("ready", terminal))
+        let window = window(terminal.view)
+        defer { window.contentView = nil }
+        #expect(terminal.inputAt == nil)
+        // The app's own keys of an answer leave no words behind.
+        terminal.press(.enter)
+        #expect(terminal.inputAt == nil)
+        func since(_ input: () -> Void) async throws -> Bool {
+            let before = Date()
+            try await Task.sleep(for: .milliseconds(5))
+            input()
+            return terminal.inputAt.map { $0 > before } ?? false
+        }
+        let key = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 1, windowNumber: window.windowNumber,
+                                                context: nil, characters: "a", charactersIgnoringModifiers: "a", isARepeat: false, keyCode: 0))
+        #expect(try await since { terminal.view.keyDown(with: key) })
+        GhosttyRuntime.shared.pasteboard.setString("words", forType: .string)
+        #expect(try await since { terminal.view.paste(nil) })
+        #expect(try await since { terminal.view.insertText("é", replacementRange: NSRange(location: NSNotFound, length: 0)) })
+        #expect(try await since { terminal.paste("from the app") })
+    }
+
+    /// Only a Return leaves the prompt line empty.
+    @Test func onlyAReturnLeavesThePromptLineEmpty() async throws {
+        let before = Date()
+        let terminal = try terminal("echo ready; sleep 30")
+        defer { terminal.terminate() }
+        #expect(try await shows("ready", terminal))
+        let window = window(terminal.view)
+        defer { window.contentView = nil }
+        #expect(terminal.lineClear)
+        #expect(terminal.startedAt.map { $0 >= before && $0 <= Date() } == true)
+        func key(_ characters: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws {
+            terminal.view.keyDown(with: try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 1, windowNumber: window.windowNumber,
+                                                                     context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)))
+        }
+        try key("a", 0)
+        #expect(!terminal.lineClear)
+        try key("\r", 36)
+        #expect(terminal.lineClear)
+        // A new line, not the end of the message.
+        try key("\r", 36, .shift)
+        #expect(!terminal.lineClear)
+        try key("\u{3}", 76, .numericPad)
+        #expect(terminal.lineClear)
+        GhosttyRuntime.shared.pasteboard.setString("words", forType: .string)
+        terminal.view.paste(nil)
+        #expect(!terminal.lineClear)
+        // A dialog's Return leaves the line as it is.
+        terminal.press(.enter)
+        #expect(!terminal.lineClear)
+        terminal.press(.enter, intoDialog: false)
+        #expect(terminal.lineClear)
+        terminal.paste("from the app")
+        #expect(!terminal.lineClear)
+        terminal.press(.enter, intoDialog: false)
+        #expect(terminal.lineClear)
+        terminal.press(.y, intoDialog: false)
+        #expect(!terminal.lineClear)
+        // A backslash and Return is a new line.
+        try key("\\", 42)
+        try key("\r", 36)
+        #expect(!terminal.lineClear)
+        try key("\r", 36)
+        #expect(terminal.lineClear)
+        GhosttyRuntime.shared.pasteboard.setString("a path\\", forType: .string)
+        terminal.view.paste(nil)
+        try key("\r", 36)
+        #expect(!terminal.lineClear)
+    }
+
     @Test func aClickedLinkOpensWhateverItsScheme() {
         for link in ["https://example.com/a", "mailto:a@example.com", "file:///etc/hosts", "ssh://host", "x-apple.systempreferences:x"] {
             #expect(GhosttyRuntime.linkURL(link)?.absoluteString == link)

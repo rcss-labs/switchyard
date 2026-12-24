@@ -31,6 +31,7 @@ struct RootView: View {
         .overlay { JumpOverlay() }
         .background(WindowFrameAutosave())
         .sheet(isPresented: $store.showNewAgent) { NewAgentSheet() }
+        .sheet(isPresented: Binding(get: { store.collisions.isPanelOpen }, set: { store.collisions.isPanelOpen = $0 })) { CollisionPanel() }
         .sheet(item: Binding(get: { store.teach.shown.map(ShownProject.init) }, set: { store.teach.shown = $0?.id })) { TeachSheet(project: $0.id) }
         .sheet(item: Binding(get: { store.templates.proposal }, set: { store.templates.proposal = $0 })) { SaveTemplateSheet(template: $0) }
         .overlay(alignment: .bottomTrailing) { ToastView() }
@@ -263,6 +264,8 @@ struct SidebarView: View {
                 Label("Search old work", systemImage: "clock.arrow.circlepath").tag(Route.search)
             }
 
+            CollisionNotices()
+
             Section {
                 if store.sessions.isEmpty {
                     Text(store.hasLoaded ? "No agents yet. Start one with New agent or from the Inbox." : "Waiting for Core")
@@ -308,6 +311,8 @@ struct SidebarView: View {
     }
 
     private var footer: some View {
+        VStack(spacing: 4) {
+        LimitsFooter()
         HStack {
             Circle().fill(connectionColor).frame(width: 7, height: 7)
             Text(connectionText).font(.caption).foregroundStyle(.secondary)
@@ -317,6 +322,7 @@ struct SidebarView: View {
                     .font(.caption.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
                     .help(costText(store.usageToday))
             }
+        }
         }
         .padding(.horizontal, 12).padding(.vertical, 6)
     }
@@ -408,6 +414,17 @@ private struct AgentRow: View {
             }
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
             RowProgress(session: session)
+            if let stop = session.limitStop {
+                TimelineView(.everyMinute) { time in
+                    Text(stop.line(now: time.date)).font(.caption2.weight(.semibold)).foregroundStyle(ItemTone.attention.ink).lineLimit(2)
+                }
+            }
+            if store.shownCircles(session) != nil {
+                Label("Seems to go in circles", systemImage: "arrow.triangle.2.circlepath")
+                    .font(.caption2.weight(.semibold)).foregroundStyle(ItemTone.attention.ink)
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(Color.yellow.opacity(0.18)))
+            }
         }
         .padding(.vertical, 1)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -419,6 +436,9 @@ private struct AgentRow: View {
                 Menu("Project Colour") { ProjectColorMenu(path: session.projectPath) }
             }
             if let path = session.repoPath, store.teachProjects.contains(path) { TeachMenuButton(project: path) }
+            if store.circlesSupported && session.circlesQuiet {
+                Button("Watch for circles again") { Task { await store.setCirclesQuiet(session.id, false) } }
+            }
             if store.templates.supported == true {
                 Button("Save as template…") { Task { store.templates.proposal = await store.templates.fromSession(session.id) } }
             }

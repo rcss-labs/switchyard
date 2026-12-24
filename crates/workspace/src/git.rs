@@ -9,13 +9,17 @@ use chrono::NaiveDate;
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub mod ignored;
+mod watch;
+pub use watch::{ChangedFile, Changes};
 
 const EXCLUDE_LINE: &str = ".switchyard/";
 const QUICK: Duration = Duration::from_secs(60);
@@ -528,42 +532,63 @@ impl Out {
     }
 }
 
-fn read_capped(mut reader: impl Read, max: usize, over: Arc<AtomicBool>) -> Vec<u8> {
-    let mut buf = Vec::new();
+/// Reads beside the command, so that the reader never has to be waited for.
+fn read_capped(mut reader: impl Read, max: usize, over: Arc<AtomicBool>, to: Sender<Vec<u8>>) {
+    let mut length = 0;
     let mut chunk = [0u8; 16 * 1024];
     loop {
         match reader.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(n) => {
-                if buf.len() + n > max {
-                    buf.extend_from_slice(&chunk[..max - buf.len()]);
+                let full = length + n > max;
+                let n = n.min(max - length);
+                length += n;
+                if full {
                     over.store(true, Ordering::Relaxed);
+                }
+                if to.send(chunk[..n].to_vec()).is_err() || full {
                     break;
                 }
-                buf.extend_from_slice(&chunk[..n]);
             }
         }
     }
-    buf
 }
 
-/// Runs a command with capped output and a time limit; kills it past either.
+/// What arrived until the pipe ended, fell quiet or `until` was reached.
+fn collect(output: &Receiver<Vec<u8>>, until: Instant) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    loop {
+        let left = until.saturating_duration_since(Instant::now());
+        match output.recv_timeout(left.min(QUIET)) {
+            Ok(more) => bytes.extend(more),
+            Err(_) => return bytes,
+        }
+    }
+}
+
+/// After the command ended: this long without a byte is the end of its output, though something
+/// it started still holds the pipe.
+const QUIET: Duration = Duration::from_millis(200);
+
+/// Runs a command with capped output and a time limit; past either it is killed, with whatever
+/// it started.
 fn run_bounded(mut cmd: Command, max_output: usize, timeout: Duration) -> Result<Out> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .stderr(Stdio::piped())
+        .process_group(0);
     let mut child = cmd.spawn()?;
     let over = Arc::new(AtomicBool::new(false));
     let stdout = child.stdout.take().expect("piped");
     let stderr = child.stderr.take().expect("piped");
-    let out_thread = {
+    let (to_out, out) = std::sync::mpsc::channel();
+    let (to_err, err) = std::sync::mpsc::channel();
+    {
         let over = over.clone();
-        std::thread::spawn(move || read_capped(stdout, max_output, over))
-    };
-    let err_thread = {
+        std::thread::spawn(move || read_capped(stdout, max_output, over, to_out));
         let over = Arc::new(AtomicBool::new(false));
-        std::thread::spawn(move || read_capped(stderr, 64 * 1024, over))
-    };
+        std::thread::spawn(move || read_capped(stderr, 64 * 1024, over, to_err));
+    }
     let start = Instant::now();
     let mut killed = false;
     let status = loop {
@@ -572,13 +597,16 @@ fn run_bounded(mut cmd: Command, max_output: usize, timeout: Duration) -> Result
         }
         if over.load(Ordering::Relaxed) || start.elapsed() > timeout {
             killed = true;
-            let _ = child.kill();
+            // SAFETY: the process group made above for the child this function still holds.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
             break child.wait()?;
         }
         std::thread::sleep(Duration::from_millis(2));
     };
-    let stdout = out_thread.join().unwrap_or_default();
-    let stderr = err_thread.join().unwrap_or_default();
+    let until = start + timeout;
+    let until = until.max(Instant::now() + QUIET);
+    let stdout = collect(&out, until);
+    let stderr = collect(&err, until);
     let over_cap = over.load(Ordering::Relaxed);
     Ok(Out {
         code: status.code().unwrap_or(-1),
@@ -594,6 +622,23 @@ mod tests {
     use super::*;
     use std::process::Command;
     use tempfile::TempDir;
+
+    /// A hook or a helper that git started holds the pipes: neither the limit nor the end of git
+    /// waits for it.
+    #[test]
+    fn a_child_of_the_command_does_not_outlast_the_limit() {
+        let sh = |script: &str| {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", script]);
+            cmd
+        };
+        let started = Instant::now();
+        let out = run_bounded(sh("sleep 20 & wait"), 1024, Duration::from_millis(300)).unwrap();
+        assert!(out.timed_out);
+        let out = run_bounded(sh("echo done; sleep 20 &"), 1024, Duration::from_secs(10)).unwrap();
+        assert_eq!((out.code, out.stdout.as_slice()), (0, &b"done\n"[..]));
+        assert!(started.elapsed() < Duration::from_secs(8));
+    }
 
     fn run(cwd: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
@@ -1258,5 +1303,98 @@ mod tests {
             &["branch", "-q", "--set-upstream-to", "origin/develop"],
         );
         assert_eq!(pushed(), None);
+    }
+
+    #[test]
+    fn a_mark_leaves_the_index_byte_for_byte() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path();
+        run(repo, &["init", "-q", "-b", "main"]);
+        fs::write(repo.join("a b.txt"), "one\n").unwrap();
+        run(repo, &["add", "."]);
+        run(repo, &["commit", "-q", "-m", "one"]);
+        // Same content, another time: a plain `git status` would now write the index again.
+        let later = std::time::SystemTime::now() + Duration::from_secs(5);
+        fs::File::options()
+            .write(true)
+            .open(repo.join("a b.txt"))
+            .unwrap()
+            .set_modified(later)
+            .unwrap();
+        let index = || fs::read(repo.join(".git/index")).unwrap();
+        let before = index();
+        let git = Git::default();
+        let first = git.folder_mark(repo).unwrap().unwrap();
+        assert_eq!(index(), before);
+        assert_eq!(git.folder_mark(repo).unwrap().unwrap(), first);
+        fs::write(repo.join("new\nfile"), "x").unwrap();
+        let second = git.folder_mark(repo).unwrap().unwrap();
+        assert_ne!(second, first);
+        // A file that was already changed, changed again.
+        fs::write(repo.join("new\nfile"), "xy").unwrap();
+        assert_ne!(git.folder_mark(repo).unwrap().unwrap(), second);
+        run(repo, &["add", "."]);
+        run(repo, &["commit", "-q", "-m", "two"]);
+        assert_ne!(git.folder_mark(repo).unwrap().unwrap(), second);
+        assert_eq!(
+            git.folder_mark(TempDir::new().unwrap().path()).unwrap(),
+            None
+        );
+    }
+
+    #[test]
+    fn changed_lines_leaves_index_and_worktree_alone() {
+        let dir = TempDir::new().unwrap();
+        let repo = dir.path();
+        run(repo, &["init", "-q", "-b", "main"]);
+        let lines: String = (1..=20).map(|n| format!("line {n}\n")).collect();
+        for name in ["kept", "a b \u{5e7}.txt", "old name", "gone", "data"] {
+            fs::write(repo.join(name), &lines).unwrap();
+        }
+        fs::write(repo.join("data"), [0u8, 1, 2]).unwrap();
+        run(repo, &["add", "."]);
+        run(repo, &["commit", "-q", "-m", "one"]);
+        run(repo, &["config", "diff.noprefix", "true"]);
+        run(repo, &["config", "diff.interHunkContext", "50"]);
+        run(repo, &["switch", "-q", "-c", "work"]);
+        // Committed: two places of a file whose name has a space and a Hebrew letter.
+        let edited = lines
+            .replace("line 3\n", "line three\n")
+            .replace("line 10\n", "line 10\nadded\n");
+        fs::write(repo.join("a b \u{5e7}.txt"), edited).unwrap();
+        run(repo, &["mv", "old name", "new name"]);
+        run(repo, &["commit", "-q", "-am", "two"]);
+        // Not committed.
+        fs::remove_file(repo.join("gone")).unwrap();
+        fs::write(repo.join("data"), [0u8, 3]).unwrap();
+        fs::write(repo.join("new\nfile"), "x").unwrap();
+        let all = || {
+            let read = |n: &str| fs::read(repo.join(n)).unwrap();
+            (read(".git/index"), read("kept"), read("new\nfile"))
+        };
+        let before = all();
+
+        let git = Git::default();
+        let changes = git.changed_lines(repo, "main").unwrap().unwrap();
+        assert_eq!(changes.start, run(repo, &["rev-parse", "main"]));
+        let file = |name: &str| changes.files.iter().find(|f| f.path == name).unwrap();
+        let edit = file("a b \u{5e7}.txt");
+        assert_eq!(
+            (edit.whole, &edit.ranges[..]),
+            (false, &[[3, 3], [10, 10]][..])
+        );
+        for name in ["old name", "new name", "gone", "data", "new\nfile"] {
+            assert!(file(name).whole, "{name:?}");
+        }
+        assert_eq!(changes.files.len(), 6, "{changes:?}");
+
+        let (patch, cut) = git.file_patch(repo, &changes.start, "new\nfile").unwrap();
+        assert!(patch.contains("+x") && !cut, "{patch}");
+        let (patch, _) = git
+            .file_patch(repo, &changes.start, "a b \u{5e7}.txt")
+            .unwrap();
+        assert!(patch.contains("+line three"), "{patch}");
+        assert_eq!(all(), before);
+        assert!(git.changed_between(repo, "main", "work").unwrap().len() >= 3);
     }
 }

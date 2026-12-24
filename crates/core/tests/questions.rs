@@ -782,3 +782,38 @@ async fn only_a_command_that_is_one_text_is_looked_for_in_a_dialog() {
         assert!(shown.get("dialog_command").is_none(), "{shown}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tell_gives_paste_and_enter_for_a_working_agent() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let words = json!({"id": id, "text": "Look at the other branch."});
+    // Nothing to type into yet.
+    assert_eq!(rig.err("sessions.tell", words.clone()).await.0, -32005);
+    let _yard = rig.yard(&id).await;
+    rig.event(&id, "UserPromptSubmit", json!({})).await;
+    let typed = rig.ok("sessions.tell", words).await["type"].clone();
+    assert_eq!(
+        typed,
+        json!([{"paste": "Look at the other branch."}, {"key": "enter"}])
+    );
+    for text in [" \n".to_string(), "x".repeat(16 * 1024 + 1)] {
+        let params = json!({"id": id, "text": text});
+        assert_eq!(rig.err("sessions.tell", params).await.0, -32602);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tell_is_refused_while_a_dialog_is_open() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig, "claude").await;
+    let _yard = rig.yard(&id).await;
+    let words = json!({"id": id, "text": "Never mind."});
+    ask(&mut rig, &id, bash("make")).await;
+    assert_eq!(rig.err("sessions.tell", words.clone()).await.0, -32005);
+    // And while it asks something that Core knows nothing more about.
+    rig.event(&id, "PostToolUse", bash("make")).await;
+    let notice = json!({"notification_type": "permission_prompt"});
+    rig.event(&id, "Notification", notice).await;
+    assert_eq!(rig.err("sessions.tell", words).await.0, -32005);
+}

@@ -138,6 +138,22 @@ public:
     void seedCare();
     QMap<QString, QJsonObject> progressLists; // session id -> SessionProgress
     bool progressDeferred = false;
+    // 0.1.13 (fake013.cpp). `seedWatch` adds its capabilities.
+    void installWatch();
+    void seedWatch();
+    QJsonObject told(const QString &text) const; // the answer of sessions.tell
+    QList<QJsonObject> tells;                    // params of sessions.tell
+    std::optional<QPair<int, QString>> tellFailure;
+    bool tellDeferred = false, triesDeferred = false;
+    QMap<QString, QJsonArray> circleTries;
+    void seedCollisions();
+    void seedLimits();
+    QJsonObject limits;               // limits.get
+    QList<QJsonObject> typedAnswers;  // terminals.typed
+    bool limitsDeferred = false;
+    bool quietFails = false; // sessions.circles_quiet, collisions.quiet
+    QJsonArray collisions; // collisions.list
+    bool collisionsDeferred = false;
     QMap<QString, QJsonObject> checks; // item id -> TicketCheck
     bool readyDeferred = false;
     QMap<QString, QJsonObject> teachViews; // project -> TeachView

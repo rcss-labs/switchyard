@@ -41,6 +41,9 @@ extension AppStore {
     /// question waiting: that one is shown instead.
     func noteQuestionChanges(since old: [Session]) {
         questions.keep(Set(sessions.filter { $0.state != .done && $0.state != .failed }.map(\.id)))
+        for session in sessions {
+            if let text = session.question?.dialog { questions.dialogs[session.id] = (text, session.question?.dialogCommand) }
+        }
         let before = Dictionary(old.map { ($0.id, AgentAsk.of($0)?.key) }, uniquingKeysWith: { a, _ in a })
         for session in sessions {
             guard let had = before[session.id], had != AgentAsk.of(session)?.key else { continue }
@@ -89,6 +92,15 @@ extension AppStore {
         catch {}
     }
 
+    /// A Return of the owner would answer it, and what stands in the prompt line stays there.
+    public func dialogIsOpen(_ id: String) -> Bool {
+        guard let session = session(id) else { return false }
+        if session.question?.kind.isDialog == true || session.waitingReason == .terminal { return true }
+        // Core takes a question for answered at the first key that may answer it; the CLI can still show it.
+        guard let last = questions.dialogs[id], let terminal = questions.terminal?(id) else { return false }
+        return DialogText.isOn(terminal.activeScreen, text: last.text, command: last.command)
+    }
+
     /// Sends a click of the dropdown to Core, then types what Core says, into this agent's terminal only.
     /// `key` is that of the question that was clicked: nothing is sent once another has taken its place.
     @discardableResult
@@ -112,6 +124,9 @@ extension AppStore {
             }
         }
         questions.answering[id] = ask.questionId
+        let clicked = session(id)?.question.flatMap { question in
+            question.id == ask.questionId ? question.dialog.map { (text: $0, command: question.dialogCommand) } : nil
+        }
         let steps: [TerminalStep]
         do {
             steps = try await client.answerQuestion(id, questionId: ask.questionId, answer: answer)
@@ -140,7 +155,7 @@ extension AppStore {
             report(sentence, session: id, asked: ask.key, unsent: answer)
             return .failed(sentence)
         }
-        let problem = await type(steps, into: terminal, session: id)
+        let problem = await type(steps, into: terminal, session: id, dialog: clicked)
         if let problem {
             questions.ended(id, ask.key, .ready)
             report(problem, session: id, asked: ask.key, unsent: answer)
@@ -189,8 +204,10 @@ extension AppStore {
         }
     }
 
-    /// nil when every step was typed, otherwise the sentence that says why not.
-    func type(_ steps: [TerminalStep], into terminal: (any AnswerTerminal)?, session id: String) async -> String? {
+    /// nil when every step was typed, otherwise the sentence that says why not. `dialog`: the text of the one that
+    /// the keys answer.
+    func type(_ steps: [TerminalStep], into terminal: (any AnswerTerminal)?, session id: String,
+              dialog answered: (text: String, command: String?)? = nil) async -> String? {
         let what = steps.contains { if case .paste = $0 { true } else { false } } ? "The text" : "The answer"
         /// The session and its terminal are still those of the click.
         func stillThere() -> Bool {
@@ -209,7 +226,9 @@ extension AppStore {
                     guard stillThere() else { return "\(what) was not sent. This agent's terminal is not the one it was." }
                     if session(id)?.question?.kind.isDialog == true { return "\(what) was not sent: the agent asks something else now." }
                 }
-                terminal.press(key)
+                let gone = key == .y && answered.map { !DialogText.isOn(terminal.activeScreen, text: $0.text, command: $0.command) } == true
+                // A Return after the words sends the line; a lone one answers a dialog.
+                terminal.press(key, intoDialog: !(gone || (key == .enter && pasted)))
             case .paste(let text):
                 if dialog { return "\(what) was not sent: the agent asks something else now." }
                 terminal.paste(text)

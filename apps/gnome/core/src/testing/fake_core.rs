@@ -222,6 +222,8 @@ pub struct FakeData {
     pub search: Option<super::FakeSearch>,
     /// How long a method takes to answer; other calls are not held up.
     pub method_delays: HashMap<String, Duration>,
+    /// Circles, collisions and limits; None is an older Core.
+    pub watch: Option<super::FakeWatch>,
     /// Changing items and templates.
     pub tickets: super::FakeTickets,
     pub later: super::FakeLater,
@@ -303,6 +305,7 @@ impl Default for FakeData {
             open_delays: HashMap::new(),
             pulls: None,
             search: None,
+            watch: None,
             method_delays: HashMap::new(),
             list_delay: Duration::ZERO,
             requests: vec![],
@@ -1065,6 +1068,15 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             if data.pulls.is_some() {
                 can.push(CAPABILITY_PULLS);
             }
+            if data.watch.is_some() {
+                for c in [
+                    switchyard_proto::CAPABILITY_CIRCLES,
+                    switchyard_proto::CAPABILITY_COLLISIONS,
+                    switchyard_proto::CAPABILITY_LIMITS,
+                ] {
+                    can.push(c);
+                }
+            }
             if data.search.is_some() {
                 can.push(CAPABILITY_SEARCH);
             }
@@ -1238,6 +1250,11 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                     .remote_control
                     .unwrap_or(data.settings.remote_control);
             let session = Session {
+                progress: None,
+                circles: None,
+                circles_quiet: false,
+                collisions: 0,
+                limit_stop: None,
                 id: id.clone(),
                 name: request.name.unwrap_or_else(|| "Untitled agent".into()),
                 source_item_id: request.source_item_id,
@@ -1248,7 +1265,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 repo_path,
                 branch,
                 base_branch: Some("main".into()),
-                progress: None,
                 graduated_to: None,
                 tmux_target: String::new(),
                 state: SessionState::Preparing,
@@ -1905,6 +1921,18 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         n if n.starts_with("pulls.") => match &mut data.pulls {
             Some(pulls) => pulls.answer(n, params, &mut data.sessions, events),
+            None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
+        },
+        n @ (SESSIONS_TELL
+        | SESSIONS_CIRCLES
+        | SESSIONS_CIRCLES_QUIET
+        | COLLISIONS_LIST
+        | COLLISIONS_NOTES
+        | COLLISIONS_DIFF
+        | COLLISIONS_QUIET
+        | LIMITS_GET
+        | TERMINALS_TYPED) => match &mut data.watch {
+            Some(watch) => watch.answer(n, params, &mut data.sessions, events),
             None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
         },
         n if n.starts_with("search.") => match &mut data.search {

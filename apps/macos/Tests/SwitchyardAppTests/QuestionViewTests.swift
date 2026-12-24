@@ -64,10 +64,11 @@ import FakeCoreKit
     private let permission = Question(id: "p1", kind: .permission, title: "Wants to run a command", text: "Lists the files", detail: "ls -la", yesNo: true)
     private let message = Question(id: "m1", kind: .message, title: "Should I apply it?", text: "Should I apply it?", yesNo: true)
 
-    private func withTerminal(_ body: (Shown) async throws -> Void) async throws {
+    private func withTerminal(_ prepare: (FakeCoreState) -> Void = { _ in }, _ body: (Shown) async throws -> Void) async throws {
         _ = NSApplication.shared
         let server = FakeCoreServer(socketPath: "/tmp/sy-question-\(getpid()).sock")
         server.state.enableDirectTerminals()
+        prepare(server.state)
         try server.start(); defer { server.stop() }
         let yard = NSTemporaryDirectory() + "sy-question-yard-\(getpid())"
         // Like a CLI: bracketed paste, and it shows each line it gets.
@@ -100,6 +101,70 @@ import FakeCoreKit
             try await body(Shown(model: model, window: window, terminal: terminal, server: server))
         } catch { await registry.endAll(); throw error }
         await registry.endAll()
+    }
+
+    /// The dialog's Return did not send what stands in the line.
+    @Test func aReturnIntoADialogDoesNotEmptyTheLine() async throws {
+        try await withTerminal { shown in
+            #expect(shown.window.firstResponder === shown.terminal)
+            try await shown.key("h", code: 4)
+            try await shown.key("\r", code: 36)
+            #expect(!shown.terminal.lineClear)
+            shown.server.state.finishTurn("s1", saying: "Done.")
+            #expect(await waitUntil { shown.store.session("s1")?.question == nil })
+            try await shown.settle()
+            try await shown.key("\r", code: 36)
+            #expect(shown.terminal.lineClear)
+        }
+    }
+
+    private func field(_ text: String, in view: NSView) -> NSTextView? {
+        if let found = view as? NSTextView, found.string == text { return found }
+        return view.subviews.lazy.compactMap { field(text, in: $0) }.first
+    }
+
+    /// Words go on being typed where they were: never into the agent's terminal, where Return sends them.
+    @Test func aBarThatChangesOrEndsKeepsTheKeyboardOutOfTheTerminal() async throws {
+        let circles = Circles(since: Date(timeIntervalSinceNow: -600), tries: 6)
+        try await withTerminal({ $0.circlesEnabled = true; $0.setCircles(circles, on: "s1") }) { shown in
+            shown.store.tells.set("x", for: "circles:s1")
+            try await shown.settle()
+            let words = try #require(field("x", in: shown.window.contentView!))
+            #expect(shown.window.makeFirstResponder(words))
+            var session = try #require(shown.store.session("s1"))
+            // Taller.
+            session.circles?.sample = "port 8080 already in use\nand again"
+            shown.server.broadcast(.sessionChanged(session))
+            try await shown.settle()
+            #expect(shown.window.firstResponder === words)
+            session.circles = nil
+            shown.server.broadcast(.sessionChanged(session))
+            try await shown.settle()
+            #expect(shown.window.firstResponder === words)
+            // Everything is erased, to write it anew.
+            words.selectAll(nil)
+            words.deleteBackward(nil)
+            try await shown.settle()
+            shown.server.broadcast(.sessionChanged(session))
+            try await shown.settle()
+            #expect(shown.window.firstResponder === words)
+        }
+    }
+
+    @Test func aFieldOfACardStaysWhileItsWordsAreWrittenAnew() async throws {
+        let card = Collision(id: "c1", project: "/infra", path: "a.rs", lines: .collide,
+                             sides: [CollisionSide("s3", name: "Other"), CollisionSide("s1", name: "This")], second: "s1")
+        try await withTerminal({ $0.collisionsEnabled = true; $0.collisionCards = [card] }) { shown in
+            #expect(await waitUntil { !shown.store.collisions.cards.isEmpty })
+            shown.store.tells.set("x", for: card.tellKey)
+            try await shown.settle()
+            let words = try #require(field("x", in: shown.window.contentView!))
+            #expect(shown.window.makeFirstResponder(words))
+            words.selectAll(nil)
+            words.deleteBackward(nil)
+            try await shown.settle()
+            #expect(shown.window.firstResponder === words)
+        }
     }
 
     @Test func theDropdownCoversTheTerminalAndNeverResizesIt() async throws {

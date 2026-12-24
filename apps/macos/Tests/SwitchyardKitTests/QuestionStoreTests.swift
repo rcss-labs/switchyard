@@ -10,8 +10,17 @@ import FakeCoreKit
     var activeScreen: String { screen }
     var typed: [TerminalStep] = []
     var onType: (() -> Void)?
-    func press(_ key: TerminalKey) { typed.append(.key(key)); onType?() }
-    func paste(_ text: String) { typed.append(.paste(text)); onType?() }
+    var inputAt: Date?
+    var lineClear = true
+    var startedAt: Date? = .distantPast
+    func press(_ key: TerminalKey, intoDialog: Bool) {
+        typed.append(.key(key))
+        // As the app's terminal does.
+        if !intoDialog, key == .enter { lineClear = true }
+        if !intoDialog, key == .y { lineClear = false; inputAt = Date() }
+        onType?()
+    }
+    func paste(_ text: String) { typed.append(.paste(text)); inputAt = Date(); lineClear = false; onType?() }
 }
 
 extension AppStore {
@@ -125,6 +134,49 @@ extension AppStore {
             t.store.route = .questions
             await t.store.answer(.yes(auto: false), session: "s2")
             #expect(t.terminal("s2").typed == [.key(.y)])
+        }
+    }
+
+    /// What a Return of the owner would answer instead of sending the line.
+    @Test func aDialogIsOpenWhileCoreOrTheScreenSaysSo() async throws {
+        try await setup { t in
+            var codex = permission; codex.dialog = "Would you like to run"; codex.dialogCommand = "ls"
+            t.core.ask("s2", codex)
+            #expect(await t.shows("s2", "p1"))
+            #expect(t.store.dialogIsOpen("s2"))
+            // Core takes it for answered, and the CLI still shows it.
+            t.terminal("s2").screen = "Would you like to run the following command?\n$ ls\nesc to cancel"
+            var over = try #require(t.store.session("s2"))
+            over.question = nil; over.state = .running; over.waitingReason = nil
+            t.server.broadcast(.sessionChanged(over))
+            #expect(await waitUntil { t.question("s2") == nil })
+            #expect(t.store.dialogIsOpen("s2"))
+            t.terminal("s2").screen = "> "
+            #expect(!t.store.dialogIsOpen("s2"))
+            // A question in words is not a dialog: Return sends what answers it.
+            t.core.ask("s2", message)
+            #expect(await t.shows("s2", "m1"))
+            #expect(!t.store.dialogIsOpen("s2"))
+        }
+    }
+
+    /// A `y` that finds no dialog stands in the prompt line.
+    @Test(arguments: [true, false]) func aYesThatFoundItsDialogGoneStaysInTheLine(stillThere: Bool) async throws {
+        try await setup { t in
+            var codex = permission; codex.dialog = "Would you like to run"; codex.dialogCommand = "ls"
+            t.core.ask("s2", codex)
+            let terminal = t.terminal("s2")
+            terminal.screen = "Would you like to run the following command?\n$ ls\nesc to cancel"
+            #expect(await t.shows("s2", "p1"))
+            t.store.route = .questions
+            t.server.delays = ["sessions.answer": .milliseconds(200)]
+            let sending = Task { await t.store.answer(.yes(auto: false), session: "s2") }
+            try await Task.sleep(for: .milliseconds(80))
+            // Answered in the terminal meanwhile.
+            if !stillThere { terminal.screen = "> " }
+            await sending.value
+            #expect(terminal.typed == [.key(.y)])
+            #expect(terminal.lineClear == stillThere)
         }
     }
 

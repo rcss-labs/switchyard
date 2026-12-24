@@ -225,6 +225,7 @@ Rectangle {
                 required property int progressDone
                 required property int progressTotal
                 required property double workingSince
+                required property bool circling
                 readonly property bool reports: app.progress.supported && (state === "running" || (state === "waiting_on_me" && !finishedTurn))
                 objectName: "row_" + agentId
                 width: ListView.view.width
@@ -234,7 +235,7 @@ Rectangle {
                 Keys.onDeletePressed: if (app.canRemove(agentId)) sidebar.askRemove([agentId])
                 TapHandler {
                     acceptedButtons: Qt.RightButton
-                    enabled: app.projectsSupported || app.templates.supported || app.teach.supported || app.canRemove(row.agentId)
+                    enabled: app.projectsSupported || app.templates.supported || app.teach.supported || app.canRemove(row.agentId) || (app.circles.revision >= 0 && app.circles.quiet(row.agentId))
                     onTapped: rowMenu.popup()
                 }
                 QQC2.Menu {
@@ -248,6 +249,13 @@ Rectangle {
                         onTriggered: app.setPinned(row.agentId, !row.pinned)
                     }
                     ColourMenu { title: "Project colour"; path: row.repoPath; enabled: app.projectsSupported }
+                    QQC2.MenuItem {
+                        objectName: "rowWatchCircles"
+                        visible: app.circles.revision >= 0 && app.circles.quiet(row.agentId)
+                        height: visible ? implicitHeight : 0
+                        text: "Watch for circles again"
+                        onTriggered: app.circles.setQuiet(row.agentId, false)
+                    }
                     QQC2.MenuItem {
                         objectName: "rowTeach"
                         visible: app.teach.supported && row.repoPath !== "" && (row.host === "" || row.host === "local")
@@ -328,6 +336,26 @@ Rectangle {
                             text: row.progressLine
                             font: Kirigami.Theme.smallFont
                         }
+                        QQC2.Label {
+                            objectName: "circlingChip_" + row.agentId
+                            visible: app.circles.supported && row.circling
+                            textFormat: Text.PlainText
+                            text: "Seems to go in circles"
+                            color: Kirigami.Theme.textColor
+                            font: Kirigami.Theme.smallFont
+                            leftPadding: Kirigami.Units.smallSpacing
+                            rightPadding: Kirigami.Units.smallSpacing
+                            background: Rectangle { radius: 4; color: Qt.rgba(0.95, 0.75, 0.05, 0.28) }
+                        }
+                        QQC2.Label {
+                            objectName: "limitStop_" + row.agentId
+                            Layout.fillWidth: true
+                            visible: text !== ""
+                            wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
+                            text: app.limits.revision >= 0 ? app.limits.stopLine(row.agentId, app.limits.now) : ""
+                            font: Kirigami.Theme.smallFont
+                        }
                         ProgressBar {
                             objectName: "progressBar_" + row.agentId
                             countName: "progressCount_" + row.agentId
@@ -348,6 +376,37 @@ Rectangle {
             }
         }
 
+        // Two agents, one file: up to three here, all in the panel.
+        ColumnLayout {
+            id: fileNotices
+            readonly property var loud: app.collisions.revision >= 0 ? app.collisions.cards.filter(card => !card.muted) : []
+            Layout.fillWidth: true
+            spacing: 0
+            visible: app.collisions.supported && app.collisions.cards.length > 0
+            Repeater {
+                model: Math.min(3, fileNotices.loud.length)
+                QQC2.ItemDelegate {
+                    id: fileNotice
+                    required property int index
+                    readonly property var card: fileNotices.loud[index] || ({})
+                    objectName: "collisionNotice_" + index
+                    Layout.fillWidth: true
+                    onClicked: app.collisions.panelOpen = true
+                    contentItem: ColumnLayout {
+                        spacing: 0
+                        QQC2.Label { textFormat: Text.PlainText; text: "Two agents, one file"; font.bold: true }
+                        QQC2.Label { Layout.fillWidth: true; elide: Text.ElideMiddle; textFormat: Text.PlainText; text: fileNotice.card.path || ""; font: Kirigami.Theme.smallFont }
+                    }
+                }
+            }
+            QQC2.ItemDelegate {
+                objectName: "collisionAll"
+                Layout.fillWidth: true
+                visible: fileNotices.loud.length > 3 || fileNotices.loud.length === 0
+                text: fileNotices.loud.length > 3 ? (fileNotices.loud.length - 3) + " more\u2026" : "Files of two agents\u2026"
+                onClicked: app.collisions.panelOpen = true
+            }
+        }
         QQC2.Label {
             objectName: "stepListsHint"
             visible: app.progress.supported && app.progress.offHint
@@ -360,6 +419,18 @@ Rectangle {
             opacity: 0.7
         }
         Kirigami.Separator { Layout.fillWidth: true }
+        QQC2.ItemDelegate {
+            id: limitsRow
+            objectName: "limitsRow"
+            readonly property string figures: app.limits.revision >= 0 ? app.limits.summary(app.limits.now) : ""
+            Layout.fillWidth: true
+            visible: app.limits.supported && figures !== ""
+            onClicked: sidebar.usageRequested()
+            contentItem: RowLayout {
+                QQC2.Label { text: "Limits" }
+                QQC2.Label { objectName: "limitsSummary"; Layout.fillWidth: true; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight; textFormat: Text.PlainText; text: limitsRow.figures; opacity: 0.8 }
+            }
+        }
         QQC2.ItemDelegate {
             objectName: "usageRow"
             font: Kirigami.Theme.defaultFont

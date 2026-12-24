@@ -74,6 +74,23 @@ public final class FakeCoreState: @unchecked Sendable {
     public var attachmentsEnabled = false
     /// The files of every `sessions.create`.
     public private(set) var createdAttachments: [[String]] = []
+    /// Circles and `sessions.tell`, offered when set.
+    public var circlesEnabled = false {
+        didSet { if circlesEnabled { settings.noticeCircles = true } }
+    }
+    public var circleTries: [String: [CircleTry]] = [:]
+    /// `collisions.*`, offered when set.
+    public var collisionsEnabled = false
+    public var collisionCards: [Collision] = []
+    public var collisionNotes: [String] = []
+    public var collisionDiffs: [String: CollisionDiff] = [:]
+    /// `limits.get`, offered when set.
+    public var limitsEnabled = false {
+        didSet { if limitsEnabled { settings.continueAfterLimit = false; settings.suggestAgentByLimits = false; settings.limitNotices = true } }
+    }
+    public var limits = Limits()
+    /// The answers to `terminal_type`, as "type_id typed" or "type_id reason".
+    public var typedAnswers: [String] = []
     /// `search.*`, offered when its `enabled` is set.
     public let search = FakeSearch()
     /// false: pins and project colours answer "method not found", as an older Core does.
@@ -342,6 +359,9 @@ public final class FakeCoreState: @unchecked Sendable {
             var capabilities: [JSONValue] = lock.withLock { directTerminalEnabled } ? [.string(Capabilities.directTerminal)] : []
             if pulls.enabled { capabilities.append(.string(Capabilities.pulls)) }
             if search.enabled { capabilities.append(.string(Capabilities.search)) }
+            if limitsEnabled { capabilities.append(.string(Capabilities.limits)) }
+            if collisionsEnabled { capabilities.append(.string(Capabilities.collisions)) }
+            if circlesEnabled { capabilities.append(.string(Capabilities.circles)) }
             if attachmentsEnabled { capabilities.append(.string(Capabilities.attachments)) }
             if teachEnabled { capabilities.append(.string(Capabilities.teach)) }
             if readyEnabled { capabilities.append(.string(Capabilities.ticketCheck)) }
@@ -416,6 +436,8 @@ public final class FakeCoreState: @unchecked Sendable {
             if case .array(let list)? = params["attachments"] { files = list.compactMap(\.stringValue) }
             lock.withLock { createdAttachments.append(files) }
             return try create(try dec("workspace", WorkspaceRequest.self), params: params)
+        case "sessions.tell", "sessions.circles", "sessions.circles_quiet", "collisions.list", "collisions.notes", "collisions.diff", "collisions.quiet", "limits.get", "terminals.typed":
+            return try handleWatch(method: method, params: params)
         case "sessions.attach":
             guard attachmentsEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
             guard case .array(let list)? = params["paths"] else { throw RPCFailure(-32602, "missing paths") }
