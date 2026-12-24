@@ -15,7 +15,7 @@ files="$(git diff --name-only HEAD^1 HEAD)"
 echo "$files" >&2
 
 say() { printf 'rust=%s\nkde=%s\ngnome=%s\nmacos=%s\n' "$@"; }
-touched() { if grep -qE "^(\.github/workflows/ci\.yml$|scripts/ci-changes\.sh$|$1)" <<<"$files"; then echo true; else echo false; fi; }
+touched() { if grep -qE "^($1)" <<<"$files"; then echo true; else echo false; fi; }
 
 # A new version number changes no result. A dependency's new version also changes its checksum line,
 # so that is not taken for one.
@@ -38,7 +38,9 @@ if [[ $event == push ]]; then
     exit 0
 fi
 
-say "$(touched 'crates/|Cargo\.|scripts/test-critical\.sh$')" \
-    "$(touched 'apps/kde/|branding/')" \
-    "$(touched 'apps/gnome/|branding/|crates/|Cargo\.')" \
-    "$(touched 'apps/macos/|branding/|\.github/workflows/terminal\.yml$')"
+# A change of the checks themselves is tried with every job.
+ci='\.github/workflows/ci\.yml$|scripts/ci-changes\.sh$'
+say "$(touched "$ci|crates/|Cargo\.|scripts/test-critical\.sh$")" \
+    "$(touched "$ci|apps/kde/|branding/")" \
+    "$(touched "$ci|apps/gnome/|branding/|crates/|Cargo\.")" \
+    "$(touched "$ci|apps/macos/|branding/|\.github/workflows/terminal\.yml$")"
