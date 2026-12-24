@@ -13,6 +13,24 @@ use switchyard_proto::{
     LOCAL_HOST,
 };
 
+/// How long the computer of an agent is waited for.
+const ANSWER_LIMIT: Duration = Duration::from_millis(10_500);
+
+/// What the question answers by `until`; nothing when it fails, and `silent` when it is late.
+async fn by<T, E>(
+    until: tokio::time::Instant,
+    silent: &mut bool,
+    asked: impl std::future::Future<Output = Result<T, E>>,
+) -> Option<T> {
+    match tokio::time::timeout_at(until, asked).await {
+        Ok(answer) => answer.ok(),
+        Err(_) => {
+            *silent = true;
+            None
+        }
+    }
+}
+
 /// Paths kept for one agent.
 const KEPT: usize = 5000;
 /// Of each list, how many are sent.
@@ -362,8 +380,13 @@ impl Engine {
 
         // What git sees changed and no tool call names.
         let base = session.base_branch.as_deref().unwrap_or("HEAD");
+        // A computer that does not answer: what was kept is shown.
+        let until = tokio::time::Instant::now() + ANSWER_LIMIT;
+        let mut silent = false;
         let changes = match folder {
-            Some(ws) => ws.changed_lines(&session.path, base).await.ok().flatten(),
+            Some(ws) => by(until, &mut silent, ws.changed_lines(&session.path, base))
+                .await
+                .flatten(),
             None => None,
         };
         let named: HashSet<&str> = record
@@ -396,11 +419,10 @@ impl Engine {
         // `None`: it cannot be told which files there are.
         let compared: Option<Vec<String>> = match (p.against, folder) {
             (_, None) => None,
-            (Against::All, Some(ws)) => ws
-                .tracked_files(&session.path, Vec::new())
-                .await
-                .ok()
-                .flatten(),
+            (Against::All, Some(ws)) => {
+                let listing = ws.tracked_files(&session.path, Vec::new());
+                by(until, &mut silent, listing).await.flatten()
+            }
             (Against::Near, Some(ws)) => {
                 let near: BTreeSet<String> = seen
                     .iter()
@@ -412,18 +434,18 @@ impl Engine {
                     .collect();
                 match near.is_empty() {
                     true => Some(Vec::new()),
-                    false => ws
-                        .tracked_files(&session.path, near.into_iter().collect())
-                        .await
-                        .ok()
-                        .flatten(),
+                    false => {
+                        let near = near.into_iter().collect();
+                        let listing = ws.tracked_files(&session.path, near);
+                        by(until, &mut silent, listing).await.flatten()
+                    }
                 }
             }
             (Against::Given, Some(ws)) => {
                 let mut given = record.given.clone().unwrap_or_default();
-                let attached = ws.attachments(&session.path).await;
+                let attached = by(until, &mut silent, ws.attachments(&session.path)).await;
                 // The first message of an agent of another computer is not looked into.
-                let known = session.host == LOCAL_HOST && attached.is_ok();
+                let known = session.host == LOCAL_HOST && attached.is_some();
                 given.extend(
                     attached
                         .unwrap_or_default()
@@ -472,7 +494,16 @@ impl Engine {
             never: never.into_iter().take(SENT).collect(),
             never_total,
             never_known,
-            notes: note.into_iter().collect(),
+            notes: note
+                .into_iter()
+                .chain(silent.then(|| {
+                    let host = match session.host.as_str() {
+                        LOCAL_HOST => "This computer",
+                        host => host,
+                    };
+                    format!("{host} did not answer in time; this is what was kept.")
+                }))
+                .collect(),
             more: (more != SeenMore::default()).then_some(more),
         })
     }

@@ -11,6 +11,9 @@ use switchyard_runner::ask::{Ask, Question};
 /// How long an answer stays good.
 const KEPT: Duration = Duration::from_secs(600);
 
+/// How long another computer is waited for before it is said not to answer.
+const ANSWER_LIMIT: Duration = Duration::from_millis(11_500);
+
 fn not_connected(host: &str, why: &str) -> String {
     format!("{host} is not connected ({why}); this is what was last read.")
 }
@@ -64,11 +67,33 @@ impl Engine {
     }
 
     async fn read_toolbox(&self, session: &Session) {
-        let answer = self.ask_toolbox(session).await;
+        let (engine, of) = (self.arc(), session.clone());
+        let mut asked = tokio::spawn(async move { engine.ask_toolbox(&of).await });
+        let answer = match session.host == LOCAL_HOST {
+            // Here every question has its own limit.
+            true => (&mut asked).await,
+            false => match tokio::time::timeout(ANSWER_LIMIT, &mut asked).await {
+                Ok(answer) => answer,
+                Err(_) => {
+                    let why = format!(
+                        "{} did not answer in time; this is what was last read.",
+                        session.host
+                    );
+                    self.keep_toolbox(&session.id, Err(why));
+                    // An answer that comes later is still the newest one.
+                    (&mut asked).await
+                }
+            },
+        };
+        let answer = answer.unwrap_or_else(|e| Err(e.to_string()));
+        self.keep_toolbox(&session.id, answer);
+    }
+
+    fn keep_toolbox(&self, session_id: &str, answer: Result<Toolbox, String>) {
         let last = self
             .toolboxes
             .lock()
-            .get(&session.id)
+            .get(session_id)
             .map(|looked| looked.toolbox.clone())
             .unwrap_or_default();
         // What was last read stays, with its time.
@@ -78,7 +103,7 @@ impl Engine {
             ..last
         });
         self.toolboxes.lock().insert(
-            session.id.clone(),
+            session_id.to_string(),
             Looked {
                 toolbox,
                 at: Some(Instant::now()),
@@ -86,7 +111,7 @@ impl Engine {
             },
         );
         self.bus.publish(&Event::ToolboxChanged {
-            session_id: session.id.clone(),
+            session_id: session_id.to_string(),
         });
     }
 

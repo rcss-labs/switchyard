@@ -448,8 +448,9 @@ BranchRow {session_id, branch?, head?, ahead?, behind?, unpushed?, has_remote, c
 - `reading: true`: nothing was read since Core started, so empty lists say nothing yet. It is left out from the end of the first read on, also when that found nothing or failed; `branches_changed` follows that read in every case.
 - `base` is absent for a scratch folder: only branch and changes are told. A worktree that does not answer or is gone has only `session_id` and `has_remote`.
 - `has_remote: false`: no branch of this name on the remote (an upstream of another name, such as `origin/main`, does not count). No `branch`: a detached head, at `head`; during a rebase it is the branch being rebased. `merged_by`: the agent whose pull request already merged this branch.
+- `error`: what git said at the last fetch, or that it did not answer in time in a folder. `branches.fetch` for a host that is not connected: -32012.
 - `fetched_at` is the last fetch; Core never fetches by itself. `not_listed`: hosts whose Runner is too old or not connected.
-- Errors: -32005 a fetch already runs or the host is not connected; -32001 an unknown repository.
+- Errors: -32005 a fetch already runs; -32001 an unknown repository.
 
 ### Files
 
@@ -462,6 +463,7 @@ SeenFile  {path, times, partial?, first_at?, last_at?, workers?: string[], by_co
 Session.files?  {read, changed}
 ```
 
+- A computer that does not answer within 11 seconds: what was kept is sent, with a note.
 - `never_known: false`: which files were never opened cannot be told (no git folder, too many files, a host that does not answer). `notes`: sentences for the owner, each sent once.
 - `reads_known: false` (Codex): `read` is empty because it cannot be told, not because nothing was read.
 - Paths are relative to the agent's folder; an absolute path is outside it. `by_command`: git sees a change that no tool call names; it has no times.
@@ -479,7 +481,7 @@ settings: toolbox_names: string[]                   (at most 50, [A-Za-z0-9._+-]
 ```
 
 - Only names of variables are sent, never a value. `version` is the tool's name and a number (`node 20.1.0`), never a text of the program.
-- A host that is not connected: `state: "not_known"` with the last answer, its `read_at` and a note.
+- A host that is not connected, or does not answer within 12 seconds: `state: "not_known"` with the last answer, its `read_at` and a note.
 - After a restart of Core the environment is what a start would get now, and a note says so; a look reads no stored credential and writes no file.
 - `problem`: why there is no version: "no answer in 5 seconds", "answered, no version", "it did not say its version".
 - -32602 for a name of `toolbox_names` with another character.
@@ -489,13 +491,14 @@ settings: toolbox_names: string[]                   (at most 50, [A-Za-z0-9._+-]
 ```
 running.list {} -> Running
 running.stop {id, force?} -> Running
-Running {rows: RunningRow[], not_listed?: string[]}
+Running {rows: RunningRow[], not_listed?: string[], notes?: string[]}
 RunningRow {id, host?, kind: "process" | "container", name, chain?: string[], ports: [{port, address, open_to_network?}],
             folder?, since?, memory_bytes?, session_id?, session_name?, session_state?, ended_at?,
             by: "mark" | "folder" | "container", below?, can_force?, container?: {name, image}}
 Session.running?   (rows with ports; left out when 0)
 ```
 
+- `running.list` answers within 3 seconds with what is known. A computer that has not answered is said in `notes`, with its rows as last read, and `running_changed {}` follows its answer.
 - Read every 10 seconds while a client asks. TCP only. Command lines are never sent.
 - `running.stop` looks the row up again (-32001 when it is not one now) and ends exactly it: that one process (not its parent or children), or that one container. `can_force`: it was asked to stop 5 seconds ago and is still there; `force: true` kills it.
 - No `session_name` with a `session_id`: the agent was removed.

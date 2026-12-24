@@ -214,6 +214,8 @@ async fn a_worktree_that_is_gone_keeps_its_row() {
         json!({"session_id": id, "has_remote": false}),
         "{list}"
     );
+    // Gone, not late.
+    assert_eq!(list["repos"][0]["error"], Value::Null, "{list}");
 }
 
 #[tokio::test]
@@ -290,6 +292,13 @@ async fn a_hanging_git_holds_up_neither_the_answer_nor_the_others() {
     );
     let list = rig.ok("branches.list", json!({})).await;
     assert_eq!(rows(&list).len(), 50, "{list}");
+    let error = |name: &str| {
+        let repos = list["repos"].as_array().unwrap();
+        let repo = repos.iter().find(|r| r["name"] == name).unwrap();
+        repo["error"].as_str().unwrap_or_default().to_string()
+    };
+    assert!(error("stuck").contains("did not answer in time"), "{list}");
+    assert_eq!(error(repo.file_name().unwrap().to_str().unwrap()), "");
     assert_eq!(row(&list, &hanging[0])["branch"], Value::Null);
     tokio::time::sleep(Duration::from_secs(1)).await;
     let left = Command::new("pgrep")

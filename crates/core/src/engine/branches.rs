@@ -64,7 +64,8 @@ impl BranchesState {
             let host = repo.host.clone().unwrap_or_else(|| LOCAL_HOST.into());
             let key = (host, repo.repo.clone());
             repo.fetching = kept.fetching.contains(&key);
-            repo.error = kept.errors.get(&key).cloned();
+            let failed = kept.errors.get(&key).cloned();
+            repo.error = failed.or_else(|| repo.error.take());
         }
         view
     }
@@ -138,7 +139,10 @@ impl Engine {
         let ws = self.workspace(&host)?;
         ws.is_dir(&wanted.1)
             .await
-            .map_err(|e| rpc(error_code::CONFLICT, e.0))?;
+            .map_err(|e| match host == LOCAL_HOST {
+                true => rpc(error_code::CONFLICT, e.0),
+                false => rpc(error_code::CONNECTOR_UNREACHABLE, e.0),
+            })?;
         // The list is what the answer is made of.
         self.read_old_branches().await?;
         if !self.branches.lock().fetching.insert(wanted.clone()) {
@@ -222,6 +226,11 @@ impl Engine {
             if let Some(pull) = pull.as_ref().filter(|p| p.state == PullState::Merged) {
                 merged.insert((key.clone(), pull.branch.clone()), session.id.clone());
             }
+            let late = match looked {
+                Looked::NotKnown => true,
+                Looked::Facts(facts) => facts.late,
+                _ => false,
+            };
             let facts = match looked {
                 Looked::Facts(facts) => Some(facts.as_ref().clone()),
                 Looked::NotKnown => None,
@@ -266,6 +275,11 @@ impl Engine {
                     subject: line(&subject),
                     at,
                 });
+            }
+            if late {
+                let folder = session.path.trim_end_matches('/').rsplit('/').next();
+                let folder = line(folder.unwrap_or_default());
+                repo.error = Some(format!("git did not answer in time in {folder}"));
             }
             repo.rows.push(row);
         }
