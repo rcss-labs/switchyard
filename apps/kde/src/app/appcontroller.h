@@ -19,6 +19,7 @@
 #include "models/circles.h"
 #include "models/collisions.h"
 #include "models/limits.h"
+#include "models/plan.h"
 #include "models/tell.h"
 #include "models/copies.h"
 #include "models/teach.h"
@@ -346,6 +347,8 @@ public:
     sy::CollisionsController *collisions() { return &m_collisions; }
     Q_PROPERTY(sy::LimitsController *limits READ limits CONSTANT)
     sy::LimitsController *limits() { return &m_limits; }
+    Q_PROPERTY(sy::PlanController *plan READ plan CONSTANT)
+    sy::PlanController *plan() { return &m_plan; }
     Q_PROPERTY(sy::TellController *tell READ tell CONSTANT)
     sy::TellController *tell() { return &m_tell; }
     Q_PROPERTY(sy::AttachmentsController *attachments READ attachments CONSTANT)
@@ -449,6 +452,7 @@ private:
     sy::TellController m_tell;
     sy::CollisionsController m_collisions;
     sy::LimitsController m_limits;
+    sy::PlanController m_plan;
     sy::PullsController m_pulls;
     sy::SearchController m_search;
     std::function<void()> m_leaveProceed, m_leaveCancelled;

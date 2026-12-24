@@ -450,6 +450,28 @@ async fn subagents_of_the_present_run_are_steps_and_ended_ones_fold() {
 }
 
 #[tokio::test]
+async fn a_get_that_does_not_look_reads_nothing() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    let _yard = rig.yard(&id).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    subagents(&rig.cfg.home, &id);
+    // What the apps ask for their mark while the screen is closed.
+    for _ in 0..5 {
+        let plan = rig.ok("plan.get", json!({"look": false})).await;
+        assert!(!plan.to_string().contains("Subagent: "), "{plan}");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    for _ in 0..100 {
+        if get(&mut rig).await.to_string().contains("Subagent: ") {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("never read");
+}
+
+#[tokio::test]
 async fn nothing_to_come_is_invented() {
     let mut rig = rig().await;
     let id = agent(&mut rig).await;

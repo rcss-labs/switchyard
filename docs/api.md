@@ -567,7 +567,7 @@ Neither CLI keeps a conversation (`--no-session-persistence`, `--ephemeral`).
 Capability `plan`: every agent's goals and steps on one screen. It only shows; nothing here holds back or checks what an agent does.
 
 ```
-plan.get    {} -> Plan
+plan.get    {look?: bool} -> Plan             look: true when left out
 plan.seen   {} -> Plan                        "Mark as seen", and when the screen is left
 plan.report {session_id, plan} -> {steps}     what `yard plan set` calls
 plan.step   {session_id, id, state, note?, waiting_for?} -> {}
@@ -592,6 +592,8 @@ PlanWait   {kind, session_id, title, text?, since, question_id?, url?, goal?, st
 - Always there: of a `PlanWait` `kind`, `session_id`, `title`, `since`; of kind `question` also `question_id`, of `step` also `goal` and `step`, of `pull` also `url`. Of a `PlanStep.link` `kind` and `text`, and `url` of a `pull`, `check` or `release` link (a `tag` link has none). Open a pull request by that `url`: an agent can have several over time, and its panel shows only the present one.
 - `taught_text`: what agents are told while the setting `plan_reports` ("Let agents state their plan", on unless switched off) is on; Settings shows it.
 - `plan_changed {}` follows a change, at most once in 2 seconds; then call `plan.get`. While the screen is visible, also call it every 10 seconds: that keeps Core reading the subagents of all agents.
+- While the screen is closed, an app that shows the number of `waits` on its mark calls `plan.get {look: false}`, when it connects and on `plan_changed`, at most once a minute: Core answers from what it holds and starts no reading of subagents, tags, releases or pull requests.
+- An app shows a `state`, `source` or wait `kind` that it does not know by its plain word, and never fails the whole plan over one.
 - `plan.edit` ops: `add_group {title}`, `add_goal {group, title}`, `rename {id, title}`, `move {id, group?, before?}`, `assign {session_id, goal}`, `unassign {session_id}`, `hide {id}`, `show {id}`, `set_step {goal, step, state}` (`state: null` takes it back), `delete {id}`.
 - Errors: -32001 an unknown session, goal or step; -32602 a plan that does not fit, `data` `{path, reason}`; -32005 an edit of what the owner did not make.
 - Without the capability an app shows no Plan entry.
