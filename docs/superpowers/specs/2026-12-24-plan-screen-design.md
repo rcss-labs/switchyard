@@ -144,7 +144,7 @@ PlanWait  {kind, session_id, title, text?, since, question_id?, url?}
 
 **Rules added after the review of Core** (one agent that goes through several versions):
 
-- What was observed is kept by pull request (address, merge commit) and by repository (tags, releases), so it stays done; a tag is measured only against the merge of its own pull request.
+- What was observed is kept by pull request (address, merge commit) and by repository (tags, releases), so it stays done. A named tag or release that exists is done; only a merged pull request named in the same group and not held by it keeps it to come, with a note. A step stated again under another id, with the same title, goal and state, is no news.
 - Steps Core sees carry the pull request number or the tag in their id; earlier pull requests fold into one line each; a stated plan keeps what no step speaks of as "Seen by Switchyard".
 - A plan without steps takes the plan back. A waiting step is stale only when its agent has ended.
 - Tags and releases are read once for a repository, not again once found, and not for work finished more than 7 days ago. A stated pull request that is not the present one is read once, and again only while it is open.

@@ -98,6 +98,12 @@ impl Pulls {
         gates.entry(id.to_string()).or_default().clone()
     }
 
+    /// How long GitHub still limits requests.
+    pub(super) fn limit_left(&self) -> Option<Duration> {
+        let until = (*self.limited.lock().unwrap())?;
+        until.checked_duration_since(Instant::now())
+    }
+
     /// Why nothing is asked of GitHub now, in words.
     pub(super) fn limit(&self) -> Option<IntakeError> {
         let until = (*self.limited.lock().unwrap())?;

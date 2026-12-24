@@ -73,6 +73,8 @@ struct World {
     releases: Vec<&'static str>,
     /// Pull request 8, where it differs from 7.
     eight: Option<Box<World>>,
+    /// Pull request 9, where it differs from 7.
+    nine: Option<Box<World>>,
     /// Pull requests that are not opened yet.
     unopened: Vec<u64>,
 }
@@ -100,6 +102,7 @@ impl Default for World {
             merged_as: String::new(),
             releases: Vec::new(),
             eight: None,
+            nine: None,
             unopened: Vec::new(),
         }
     }
@@ -107,7 +110,7 @@ impl Default for World {
 
 fn github(world: &World, r: &HttpRequest) -> HttpResponse {
     let url = r.url.as_str();
-    let number = [7u64, 8]
+    let number = [7u64, 8, 9]
         .into_iter()
         .find(|n| url.ends_with(&format!("/pulls/{n}")) || url.contains(&format!("/pulls/{n}/")));
     if number.is_some_and(|n| world.unopened.contains(&n)) {
@@ -115,7 +118,10 @@ fn github(world: &World, r: &HttpRequest) -> HttpResponse {
     }
     let world = match &world.eight {
         Some(eight) if number == Some(8) || url.contains(eight.sha) => eight,
-        _ => world,
+        _ => match &world.nine {
+            Some(nine) if number == Some(9) => nine,
+            _ => world,
+        },
     };
     if world.limited {
         return HttpResponse::json(403, &json!({"message": "API rate limit exceeded"}))
@@ -189,7 +195,7 @@ fn github(world: &World, r: &HttpRequest) -> HttpResponse {
         json!([])
     } else if url.ends_with("/repos/acme/tool") {
         json!({"default_branch": "main"})
-    } else if url.ends_with("/pulls/7") || url.ends_with("/pulls/8") {
+    } else if number.is_some_and(|n| url.ends_with(&format!("/pulls/{n}"))) {
         json!({"node_id": "PR_1", "number": number, "title": "Export as CSV",
             "state": if world.state == "merged" { "closed" } else { world.state },
             "merged": world.state == "merged", "draft": world.draft,
@@ -1076,7 +1082,7 @@ async fn merged_and_tagged(rig: &mut Rig) {
 
 /// The steps of the plan once one of them has this title.
 async fn steps_with(rig: &mut Rig, title: &str) -> Vec<Value> {
-    for _ in 0..100 {
+    for _ in 0..600 {
         let plan = rig.ok("plan.get", json!({})).await;
         let steps = plan["groups"][0]["goals"][0]["steps"]
             .as_array()
@@ -1483,6 +1489,8 @@ async fn one_agent_that_states_two_versions_is_followed_to_both_releases() {
             p13,
             "  g13 todo stated @s0",
             "  r13 todo stated @s0",
+            "4.13 / Seen by Switchyard",
+            "  w:ended done worker @s2",
             "4.14 / import",
             "  p14 todo stated @s0",
             "  g14 todo stated @s0",
@@ -1490,17 +1498,18 @@ async fn one_agent_that_states_two_versions_is_followed_to_both_releases() {
             counts,
         ]
     };
-    let mut ready = before_the_tag("  p13 waiting pull @s2", "done=1 waiting=1 todo=5");
+    let mut ready = before_the_tag("  p13 waiting pull @s2", "done=2 waiting=1 todo=5");
     ready.extend([
         "changed p13 failed>waiting",
         "changed t13 running>done",
+        "changed w:ended >done",
         "waits pull @s2",
     ]);
     story.shows(&ready).await;
 
     story.next_stage().await;
     merges_seven(&mut story).await;
-    let mut merged = before_the_tag("  p13 done pull @s3", "done=2 todo=5");
+    let mut merged = before_the_tag("  p13 done pull @s3", "done=3 todo=5");
     merged.push("changed p13 waiting>done");
     story.shows(&merged).await;
 
@@ -1513,13 +1522,22 @@ async fn one_agent_that_states_two_versions_is_followed_to_both_releases() {
         "  g13 done tag @s4",
         "  r13 done release @s4",
     ];
-    let second = |rest: &[&'static str]| [&first_version[..], &["4.14 / import"], rest].concat();
+    // The next version is now the present work.
+    let second = |rest: &[&'static str], counts: &'static str| {
+        let (steps, news) = rest.split_at(3);
+        let seen = [
+            "4.14 / Seen by Switchyard",
+            "  w:ended done worker @s2",
+            counts,
+        ];
+        [&first_version[..], &["4.14 / import"], steps, &seen, news].concat()
+    };
     let todo = [
         "  p14 todo stated @s0",
         "  g14 todo stated @s0",
         "  r14 todo stated @s0",
     ];
-    let released = second(&[todo[0], todo[1], todo[2], "done=4 todo=3"]);
+    let released = second(&todo, "done=5 todo=3");
     let mut news = released.clone();
     news.extend(["changed g13 todo>done", "changed r13 todo>done"]);
     story.shows(&news).await;
@@ -1531,38 +1549,44 @@ async fn one_agent_that_states_two_versions_is_followed_to_both_releases() {
     story.next_stage().await;
     opens_eight(&mut story).await;
     story
-        .shows(&second(&[
-            "  p14 running check @s6",
-            todo[1],
-            todo[2],
-            "done=4 running=1 todo=2",
-            "changed p14 todo>running",
-        ]))
+        .shows(&second(
+            &[
+                "  p14 running check @s6",
+                todo[1],
+                todo[2],
+                "changed p14 todo>running",
+            ],
+            "done=5 running=1 todo=2",
+        ))
         .await;
 
     story.next_stage().await;
     merges_eight(&mut story).await;
     story
-        .shows(&second(&[
-            "  p14 done pull @s7",
-            todo[1],
-            todo[2],
-            "done=5 todo=2",
-            "changed p14 running>done",
-        ]))
+        .shows(&second(
+            &[
+                "  p14 done pull @s7",
+                todo[1],
+                todo[2],
+                "changed p14 running>done",
+            ],
+            "done=6 todo=2",
+        ))
         .await;
 
     story.next_stage().await;
     releases_eight(&mut story);
     story
-        .shows(&second(&[
-            "  p14 done pull @s7",
-            "  g14 done tag @s8",
-            "  r14 done release @s8",
-            "done=7",
-            "changed g14 todo>done",
-            "changed r14 todo>done",
-        ]))
+        .shows(&second(
+            &[
+                "  p14 done pull @s7",
+                "  g14 done tag @s8",
+                "  r14 done release @s8",
+                "changed g14 todo>done",
+                "changed r14 todo>done",
+            ],
+            "done=8",
+        ))
         .await;
 }
 
@@ -1718,6 +1742,18 @@ async fn minutes_later(rig: &mut Rig, minutes: i64) {
     looks(rig).await;
 }
 
+/// Looks until tags and releases were asked for `count` times.
+async fn asked(rig: &mut Rig, count: usize) {
+    for _ in 0..600 {
+        rig.ok("plan.get", json!({})).await;
+        if lists_asked(rig) >= count {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("asked {} times, not {count}", lists_asked(rig));
+}
+
 #[tokio::test]
 async fn the_releases_of_a_repository_are_read_once_and_not_after_they_were_found() {
     let mut rig = rig().await;
@@ -1729,13 +1765,17 @@ async fn the_releases_of_a_repository_are_read_once_and_not_after_they_were_foun
         json!({"repo_path": repository, "workspace_kind": "worktree", "pr_url": URL}),
     );
     rig.get("s2").await;
+    asked(&mut rig, 2).await;
     looks(&mut rig).await;
     assert_eq!(lists_asked(&rig), 2, "one of the tags, one of the releases");
-    minutes_later(&mut rig, 2).await;
+    rig.cfg.clock_ahead.fetch_add(120, Ordering::SeqCst);
+    asked(&mut rig, 4).await;
+    looks(&mut rig).await;
     assert_eq!(lists_asked(&rig), 4, "no release yet: asked again");
 
     rig.change(|w| w.releases = vec!["v4.14.0"]);
-    minutes_later(&mut rig, 2).await;
+    rig.cfg.clock_ahead.fetch_add(120, Ordering::SeqCst);
+    asked(&mut rig, 6).await;
     steps_with(&mut rig, "Release v4.14.0").await;
     let found = lists_asked(&rig);
     minutes_later(&mut rig, 2).await;
@@ -1750,11 +1790,11 @@ async fn nothing_is_asked_about_work_that_was_finished_a_week_ago() {
     rig.ok("plan.get", json!({"look": false})).await;
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(lists_asked(&rig), 0);
+    asked(&mut rig, 2).await;
     looks(&mut rig).await;
-    let asked = lists_asked(&rig);
-    assert!(asked > 0);
+    let count = lists_asked(&rig);
     minutes_later(&mut rig, 8 * 24 * 60).await;
-    assert_eq!(lists_asked(&rig), asked);
+    assert_eq!(lists_asked(&rig), count);
 }
 
 #[tokio::test]
@@ -1808,7 +1848,12 @@ async fn a_stated_pull_request_that_is_not_the_present_one_is_read_once_when_it_
          "pull": "https://github.com/acme/tool/pull/8"}]}]});
     rig.ok("plan.report", json!({"session_id": "s1", "plan": plan}))
         .await;
-    looks(&mut rig).await;
+    for _ in 0..600 {
+        if stated_steps(&mut rig).await["other"]["state"] == "done" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     let steps = stated_steps(&mut rig).await;
     assert_eq!(steps["other"]["state"], "done", "{steps:?}");
     minutes_later(&mut rig, 10).await;
@@ -1822,4 +1867,168 @@ async fn a_stated_pull_request_that_is_not_the_present_one_is_read_once_when_it_
     assert_eq!(seen["title"], "Seen by Switchyard", "{plan}");
     assert_eq!(seen["steps"][1]["id"], "checks:7", "{plan}");
     assert_eq!(seen["steps"][1]["state"], "failed", "{plan}");
+}
+
+/// Looks until the step of this id is as `want` says, and gives it.
+async fn step_when(rig: &mut Rig, id: &str, want: impl Fn(&Value) -> bool) -> Value {
+    let mut last = Value::Null;
+    for _ in 0..300 {
+        let plan = rig.ok("plan.get", json!({})).await;
+        let goals = plan["groups"].as_array().unwrap().iter();
+        let goals = goals.flat_map(|g| g["goals"].as_array().unwrap());
+        let mut steps = goals.flat_map(|g| g["steps"].as_array().unwrap());
+        last = steps.find(|s| s["id"] == id).cloned().unwrap_or_default();
+        if want(&last) {
+            return last;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{id} never was: {last}");
+}
+
+/// Three features of one version, merged one after the other, with `v4.13.0` on the commit of
+/// the feature `tagged` (0, 1 or 2).
+async fn three_features(rig: &mut Rig, tagged: usize) {
+    let repo = rig.dir.join("tool");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "--initial-branch=main"]);
+    let commits: Vec<String> = (0..3)
+        .map(|n| {
+            git(
+                &repo,
+                &[
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    &format!("feature {n}"),
+                ],
+            );
+            if n == tagged {
+                git(&repo, &["tag", "v4.13.0"]);
+            }
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["rev-parse", "HEAD"])
+                .output()
+                .unwrap();
+            String::from_utf8_lossy(&out.stdout).trim().to_string()
+        })
+        .collect();
+    rig.change(|w| {
+        w.state = "merged";
+        w.releases = vec!["v4.13.0"];
+        let of = |n: usize| {
+            let mut pull = w.clone();
+            pull.merged_as = commits[n].clone();
+            Box::new(pull)
+        };
+        let (eight, nine) = (of(1), of(2));
+        w.merged_as = commits[0].clone();
+        w.eight = Some(eight);
+        w.nine = Some(nine);
+    });
+    rig.agent(
+        "s1",
+        json!({"repo_path": repo.display().to_string(), "workspace_kind": "worktree"}),
+    );
+    for number in [7, 8, 9] {
+        let url = format!("https://github.com/acme/tool/pull/{number}");
+        rig.ok("pulls.set_url", json!({"id": "s1", "url": url}))
+            .await;
+        rig.ok("plan.get", json!({})).await;
+    }
+    let feature = |id: &str, pull: u64| {
+        json!({"id": id, "title": id, "steps": [
+            {"id": format!("pr-{id}"), "title": "Pull request", "state": "done", "pull": pull}]})
+    };
+    let release = json!({"id": "release", "title": "Release", "steps": [
+        {"id": "tag", "title": "Tag", "state": "done", "tag": "v4.13.0"},
+        {"id": "rel", "title": "Publish", "state": "done", "release": "v4.13.0"}]});
+    let plan = json!({"groups": [{"id": "4.13", "title": "4.13",
+        "goals": [feature("a", 7), feature("b", 8), feature("c", 9), release]}]});
+    rig.ok("plan.report", json!({"session_id": "s1", "plan": plan}))
+        .await;
+}
+
+#[tokio::test]
+async fn a_tag_that_holds_every_merge_of_its_group_is_done_in_a_goal_of_its_own() {
+    let mut rig = rig().await;
+    three_features(&mut rig, 2).await;
+    for (id, source) in [("tag", "tag"), ("rel", "release")] {
+        let step = step_when(&mut rig, id, |s| s["source"] == source).await;
+        assert_eq!(step["state"], "done", "{step}");
+        assert!(step.get("note").is_none(), "{step}");
+    }
+}
+
+#[tokio::test]
+async fn a_tag_that_misses_a_merge_of_its_group_stays_to_come_and_says_why() {
+    let mut rig = rig().await;
+    three_features(&mut rig, 1).await;
+    for id in ["tag", "rel"] {
+        let step = step_when(&mut rig, id, |s| s.get("note").is_some()).await;
+        assert_eq!(step["state"], "todo", "{step}");
+        assert_eq!(step["note"], "v4.13.0 exists but does not hold #9");
+        assert_eq!(step["said"]["state"], "done");
+    }
+}
+
+#[tokio::test]
+async fn a_closed_pull_request_does_not_keep_a_tag_from_being_done() {
+    let mut rig = rig().await;
+    let repository = rig.dir.join("tool");
+    let merged = tagged_repository(&repository);
+    rig.change(|w| {
+        w.state = "closed";
+        let mut eight = w.clone();
+        eight.state = "merged";
+        eight.merged_as = merged;
+        w.eight = Some(Box::new(eight));
+    });
+    rig.agent(
+        "s1",
+        json!({"repo_path": repository.display().to_string(), "workspace_kind": "worktree"}),
+    );
+    for number in [7, 8] {
+        let url = format!("https://github.com/acme/tool/pull/{number}");
+        rig.ok("pulls.set_url", json!({"id": "s1", "url": url}))
+            .await;
+        rig.ok("plan.get", json!({})).await;
+    }
+    let plan = json!({"goals": [{"id": "g", "title": "G", "steps": [
+        {"id": "tag", "title": "Tag", "state": "todo", "tag": "v4.14.0"}]}]});
+    rig.ok("plan.report", json!({"session_id": "s1", "plan": plan}))
+        .await;
+    step_when(&mut rig, "tag", |s| s["state"] == "done").await;
+}
+
+#[tokio::test]
+async fn notes_say_until_when_github_limits_requests() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({}));
+    rig.change(|w| w.limited = true);
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    let notes = rig.ok("plan.get", json!({})).await["notes"].to_string();
+    assert!(notes.contains("GitHub limits requests until "), "{notes}");
+}
+
+#[tokio::test]
+async fn a_pull_request_of_another_repository_says_which() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({}));
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    let plan = json!({"goals": [{"id": "g", "title": "G", "steps": [
+        {"id": "own", "title": "Own", "state": "todo", "pull": 7},
+        {"id": "other", "title": "Theirs", "state": "todo",
+         "pull": "https://github.com/acme/other/pull/8"}]}]});
+    rig.ok("plan.report", json!({"session_id": "s1", "plan": plan}))
+        .await;
+    let step = step_when(&mut rig, "other", |s| s.get("link").is_some()).await;
+    assert_eq!(step["link"]["text"], "acme/other#8", "{step}");
+    let own = step_when(&mut rig, "own", |s| s.get("link").is_some()).await;
+    assert_eq!(own["link"]["text"], "#7");
 }

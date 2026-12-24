@@ -37,6 +37,11 @@ fn version(text: &str) -> Option<(u32, u32, u32)> {
     Some((parts.next()??, parts.next()??, parts.next()??))
 }
 
+fn keeps_plans(runner: &str, core: &str) -> bool {
+    let own = version(core).unwrap_or(BROUGHT_IN);
+    version(runner).is_some_and(|theirs| theirs >= own.min(BROUGHT_IN))
+}
+
 impl Engine {
     /// Whether the Runner of a computer is new enough to take a plan. An older one can speak the
     /// same link protocol, so its version is asked.
@@ -49,8 +54,7 @@ impl Engine {
         let Some(theirs) = theirs.and_then(|h| h.daemon_version) else {
             return false;
         };
-        let own = version(env!("CARGO_PKG_VERSION")).unwrap_or(BROUGHT_IN);
-        version(&theirs).is_some_and(|theirs| theirs >= own.min(BROUGHT_IN))
+        keeps_plans(&theirs, env!("CARGO_PKG_VERSION"))
     }
 
     pub(in crate::engine) async fn plan_ask(&self, id: &str) -> ApiResult {
@@ -89,6 +93,18 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_runner_from_before_the_plan_is_not_told_of_it() {
+        // As shipped: the version that brings the plan is 0.1.18.
+        assert!(!keeps_plans("0.1.17", "0.1.18"));
+        assert!(!keeps_plans("0.1.1", "0.1.18"));
+        assert!(keeps_plans("0.1.18", "0.1.18"));
+        assert!(keeps_plans("0.1.18", "0.1.20"));
+        // Before the version is bumped, Core's own Runner keeps plans.
+        assert!(keeps_plans("0.1.17", "0.1.17"));
+        assert!(!keeps_plans("what", "0.1.18"));
+    }
 
     #[test]
     fn a_path_with_a_space_stays_one_word_for_the_shell() {
