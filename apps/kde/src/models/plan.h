@@ -58,8 +58,8 @@ class PlanController : public QObject {
     Q_PROPERTY(QString sinceLine READ sinceLine NOTIFY changed)
     Q_PROPERTY(QVariantList changes READ changes NOTIFY changed)
     Q_PROPERTY(QVariantList waits READ waits NOTIFY changed)
-    /// Steps and pull requests that wait for the owner, as last read; questions are counted as they are.
-    Q_PROPERTY(int otherWaits READ otherWaits NOTIFY changed)
+    /// What waits for the owner, as last read: the mark of the sidebar.
+    Q_PROPERTY(int waitCount READ waitCount NOTIFY changed)
     Q_PROPERTY(QStringList notes READ notes NOTIFY changed)
     Q_PROPERTY(QString taughtText READ taughtText NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
@@ -79,6 +79,12 @@ public:
     void setSupported(bool on);
     /// Whether the owner sees the screen. Leaving it marks what was read as seen.
     void setShown(bool shown);
+    /// Whether the window is on screen at all: nothing is read while it is not.
+    void setWindowShown(bool shown);
+    /// The least time between two readings for the mark.
+    void setIdleGap(int ms) { m_gap.setInterval(ms); }
+    /// Shows or folds the done steps of a goal that is in work.
+    Q_INVOKABLE void unfold(const QString &goal);
     /// plan_changed.
     void planChanged();
     /// What the lines say of their agents depends on them; several changes make one rebuild.
@@ -87,6 +93,8 @@ public:
     Q_INVOKABLE void readOnce();
 
     bool loaded() const { return m_loaded; }
+    /// Whether what is on the screen was read since the owner came to it.
+    bool looked() const { return m_readThisVisit; }
     PlanRows *rows() { return &m_rows; }
     QVariantMap counts() const;
     QString summary() const;
@@ -100,10 +108,10 @@ public:
     void setRetry(int ms) { m_again.setInterval(ms); }
     QVariantList changes() const;
     QVariantList waits() const;
-    int otherWaits() const;
+    int waitCount() const { return int(m_plan.value("waits").toArray().size()); }
     QStringList notes() const;
     QString taughtText() const { return m_plan.value("taught_text").toString(); }
-    QString problem() const { return m_problem; }
+    QString problem() const { return m_problem.isEmpty() ? m_unread : m_problem; }
     QVariantList groups() const;
     QVariantList goals() const;
     QVariantList sources() const;
@@ -143,8 +151,9 @@ signals:
 
 private:
     void read();
+    void glance();
     void seen();
-    void take(int asked, const RpcResult &result);
+    void take(int asked, const RpcResult &result, bool looked = true);
     void rebuild();
     void tick();
     void mark(const QString &key);
@@ -160,13 +169,15 @@ private:
     bool m_readThisVisit = false;
     int m_asked = 0, m_taken = 0, m_askRevision = 0;
     QJsonObject m_plan;
-    QString m_problem;
+    QString m_problem, m_unread; ///< an edit that failed; a reading that did
+    QSet<QString> m_unfolded;
+    bool m_window = true, m_glanceDue = false;
     QVariantList m_above;
     PlanRows m_rows;
     QHash<QString, bool> m_open; ///< goals the owner opened or closed
     QHash<QString, QString> m_askStates;
     QSet<QString> m_asks;
-    QTimer m_poll, m_later, m_again, m_unmark;
+    QTimer m_poll, m_later, m_again, m_unmark, m_gap;
     QString m_marked;
     QHash<QString, QString> m_gone; ///< state -> the step last gone to
 };

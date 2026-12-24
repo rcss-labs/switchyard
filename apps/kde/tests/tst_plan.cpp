@@ -20,9 +20,17 @@ class TstPlan : public QObject {
             if (!show) return;
             env.controller.selectAgent("");
             env.controller.setSection("plan");
-            QTRY_VERIFY(plan->loaded());
+            QTRY_VERIFY(plan->looked());
         }
         QVariantMap row(const QString &key) const { return plan->rows()->at(plan->rows()->rowOf(key)); }
+        /// The readings that make Core look: what the screen asks, not the mark.
+        int looks() const
+        {
+            int n = 0;
+            for (const auto &r : env.server.requests()) n += r.first == "plan.get" && r.second.value("look") != QJsonValue(false);
+            return n;
+        }
+        int glances() const { return env.server.countOf("plan.get") - looks(); }
         QString text(const QString &step) const { return row("s:s:s-release:upload/" + step).value("text").toString(); }
         QStringList keys() const
         {
@@ -37,6 +45,7 @@ private slots:
     void everyStateSaysWhatItMeansAndNoFigureButCounts()
     {
         Env e;
+        e.plan->unfold("s:s-release:upload");
         QCOMPARE(e.plan->counts().value("done").toInt(), 8);
         QCOMPARE(e.plan->counts().value("todo").toInt(), 1);
         QCOMPARE(e.plan->summary(), QString("3 groups \u00b7 5 goals \u00b7 16 steps"));
@@ -60,7 +69,6 @@ private slots:
         QVERIFY(e.plan->sinceLine().startsWith("Since you looked 2 hours ago: "));
         QVERIFY(e.plan->sinceLine().contains("1 failed") && e.plan->sinceLine().contains("1 now waits"));
         QCOMPARE(e.plan->waits().size(), 3);
-        QCOMPARE(e.plan->otherWaits(), 2);
         QCOMPARE(e.plan->notes(), QStringList{"The tags of shop-web could not be read."});
     }
 
@@ -240,10 +248,10 @@ private slots:
         e.env.daemon.planChanged();
         QTRY_VERIFY(!events.isEmpty()); // the app has it
         e.env.controller.setSection("usage");
-        QCOMPARE(e.env.server.countOf("plan.get"), 0);
+        QCOMPARE(e.looks(), 0);
         QCOMPARE(e.env.server.countOf("plan.seen"), 0);
         e.env.controller.setSection("plan");
-        QTRY_COMPARE(e.env.server.countOf("plan.get"), 1);
+        QTRY_COMPARE(e.looks(), 1);
         QTRY_VERIFY(e.plan->loaded());
         QCOMPARE(e.env.server.countOf("plan.seen"), 0);
         e.env.controller.selectAgent("s3"); // left
@@ -252,7 +260,7 @@ private slots:
         QTRY_VERIFY(events.size() >= 2);
         e.env.controller.setSection("usage");
         QTRY_COMPARE(e.env.server.countOf("plan.seen"), 1);
-        QCOMPARE(e.env.server.countOf("plan.get"), 1);
+        QCOMPARE(e.looks(), 1);
     }
 
     void aLeftScreenIsNotSeenBeforeItWasRead()
@@ -260,7 +268,7 @@ private slots:
         Env e("plan", false);
         e.env.daemon.planDeferred = true;
         e.env.controller.setSection("plan");
-        QTRY_COMPARE(e.env.server.countOf("plan.get"), 1);
+        QTRY_COMPARE(e.looks(), 1);
         e.env.controller.setSection("usage");
         e.env.controller.setSection("plan");
         e.env.controller.setSection("usage");
@@ -270,6 +278,7 @@ private slots:
     void aStepOpensWhatItStandsFor()
     {
         Env e;
+        e.plan->unfold("s:s-release:upload");
         QSignalSpy agent(e.plan, &PlanController::agentRequested), worker(e.plan, &PlanController::workerRequested),
             link(e.plan, &PlanController::linkRequested);
         // The fixture's agent is not here: nothing to open.
@@ -326,6 +335,85 @@ private slots:
         e.env.daemon.planEditFailure = {-32005, "the owner did not make this"};
         e.plan->edit({{"op", "delete"}, {"id", "g1"}});
         QTRY_COMPARE(e.plan->problem(), QString("the owner did not make this"));
+    }
+
+    // With the screen closed only the mark is read: no looking, at most once a minute, and not while minimised.
+    void theMarkIsReadWithoutLookingAndNotWhileMinimised()
+    {
+        Env e("plan", false);
+        QTRY_COMPARE(e.plan->waitCount(), 3); // at the connection
+        QCOMPARE(e.glances(), 1);
+        e.plan->setIdleGap(300);
+        QSignalSpy events(e.env.controller.client(), &CoreClient::eventReceived);
+        e.env.daemon.planChanged();
+        e.env.daemon.planChanged();
+        QTRY_VERIFY(events.size() >= 2);
+        QCOMPARE(e.glances(), 1); // within the minute
+        QTRY_COMPARE(e.glances(), 2);
+        e.env.controller.setWindowShown(false);
+        e.env.daemon.planChanged();
+        QTRY_VERIFY(events.size() >= 3);
+        QTest::qWait(400); // the gap is over: still nothing
+        QCOMPARE(e.glances(), 2);
+        e.env.controller.setWindowShown(true);
+        QTRY_COMPARE(e.glances(), 3);
+        QCOMPARE(e.looks(), 0);
+        QCOMPARE(e.env.server.countOf("plan.seen"), 0);
+        // What the mark read is not what the owner saw.
+        e.env.daemon.planDeferred = true;
+        e.env.controller.selectAgent("");
+        e.env.controller.setSection("plan");
+        QTRY_COMPARE(e.looks(), 1);
+        e.env.controller.setSection("usage");
+        QCOMPARE(e.env.server.countOf("plan.seen"), 0);
+    }
+
+    void doneStepsOfAGoalInWorkAreOneLine()
+    {
+        Env e;
+        QCOMPARE(e.row("d:s:s-release:upload").value("title").toString(), QString("3 done"));
+        QVERIFY(!e.keys().contains("s:s:s-release:upload/design"));
+        QVERIFY(e.plan->reveal("s:s-release:upload", "design") >= 0); // going to one opens them
+        QVERIFY(e.keys().contains("s:s:s-release:upload/design"));
+        QCOMPARE(e.row("d:s:s-release:upload").value("open").toBool(), true);
+        e.plan->unfold("s:s-release:upload"); // and they close again
+        QVERIFY(!e.keys().contains("s:s:s-release:upload/design"));
+    }
+
+    void askingWhileTheAgentAsksTypesNothing()
+    {
+        Env e;
+        StubTerminals terminals;
+        e.env.controller.question()->setTerminals(&terminals);
+        e.plan->ask("s2");
+        QCOMPARE(e.plan->askState("s2"), QString("The agent asks something. Nothing was sent."));
+        QCOMPARE(e.env.daemon.planAsks.size(), 0);
+        e.plan->ask("s3");
+        QTRY_COMPARE(e.plan->askState("s3"), QString("Asked."));
+        e.plan->ask("s3"); // pressed again: it was asked
+        QCOMPARE(e.env.daemon.planAsks.size(), 1);
+        e.env.controller.question()->setTerminals(nullptr);
+    }
+
+    void whatTheAppDoesNotKnowShowsAsItsWord()
+    {
+        Env e;
+        QJsonObject step{{"id", "a"}, {"title", "t"}, {"state", "paused"}, {"source", "calendar"}};
+        QJsonObject gone{{"id", "b"}, {"title", "u"}, {"state", "running"}, {"source", "tag"}, {"session_id", "gone"}, {"link", QJsonObject{{"kind", "tag"}, {"text", "v1"}}}};
+        e.env.daemon.plan = QJsonObject{
+            {"groups", QJsonArray{QJsonObject{{"id", "g"}, {"title", "G"}, {"goals", QJsonArray{QJsonObject{{"id", "x"}, {"title", "X"}, {"total", 2}, {"steps", QJsonArray{step, gone}}}}}}}},
+            {"waits", QJsonArray{QJsonObject{{"kind", "deploy"}, {"session_id", "s3"}, {"title", "Ship"}, {"since", "2026-12-24T09:00:00Z"}}}}};
+        e.env.daemon.planChanged();
+        QTRY_COMPARE(e.row("s:x/a").value("text").toString(), QString("paused"));
+        QCOMPARE(e.row("s:x/a").value("source").toString(), QString("calendar"));
+        QCOMPARE(e.row("s:x/b").value("openable").toBool(), false);
+        const QVariantMap wait = e.plan->waits().at(0).toMap();
+        QCOMPARE(wait.value("text").toString(), QString("deploy"));
+        QCOMPARE(wait.value("why").toString(), QString());
+        e.env.daemon.plan = QJsonObject{{"nothing", "here"}};
+        e.env.daemon.planChanged();
+        QTRY_COMPARE(e.plan->problem(), QString("The plan could not be read."));
+        QCOMPARE(e.row("s:x/a").value("text").toString(), QString("paused")); // what was read stays
     }
 
     void anOlderCoreShowsNothing()

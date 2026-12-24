@@ -194,7 +194,10 @@ AppController::AppController(QObject *parent)
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
     connect(this, &AppController::countsChanged, &m_pulls, &PullsController::sessionsChanged);
     // The plan screen: read only while it is on screen; leaving it, or hiding the window, marks it seen.
-    const auto planShown = [this] { m_plan.setShown(m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("plan")); };
+    const auto planShown = [this] {
+        m_plan.setWindowShown(m_windowShown);
+        m_plan.setShown(m_windowShown && m_selected.isEmpty() && m_section == QLatin1String("plan"));
+    };
     connect(this, &AppController::windowShownChanged, this, planShown);
     connect(this, &AppController::selectedAgentChanged, this, planShown);
     connect(this, &AppController::viewChanged, this, planShown);

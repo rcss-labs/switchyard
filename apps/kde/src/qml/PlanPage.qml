@@ -159,12 +159,13 @@ Kirigami.Page {
             function act(toggleOnly) {
                 const row = page.plan.rows.at(currentIndex)
                 if (row.kind === "goal") page.plan.toggle(row.id)
+                else if (row.kind === "done") page.plan.unfold(row.goal)
                 else if (row.kind === "step" && !toggleOnly) page.plan.open(row.goal, row.step)
             }
             Keys.onReturnPressed: act(false)
             Keys.onEnterPressed: act(false)
             Keys.onSpacePressed: act(true)
-            Keys.onMenuPressed: if (currentIndex >= 0) page.menuFor(page.plan.rows.at(currentIndex))
+            Keys.onMenuPressed: if (currentIndex >= 0 && page.plan.rows.at(currentIndex).kind !== "done") page.menuFor(page.plan.rows.at(currentIndex))
             delegate: PlanGoal {
                 width: list.width - Kirigami.Units.gridUnit
                 screen: page

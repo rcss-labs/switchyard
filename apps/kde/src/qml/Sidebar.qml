@@ -91,8 +91,8 @@ Rectangle {
             id: planRow
             objectName: "planRow"
             visible: app.plan.supported
-            /// What waits for the owner: the questions as they are, and the rest as last read.
-            readonly property int waits: app.questions.count + app.plan.otherWaits
+            /// What waits for the owner, as the plan says it.
+            readonly property int waits: app.plan.waitCount
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
             highlighted: sidebar.section === "plan" && app.selectedAgentId === ""

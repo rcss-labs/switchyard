@@ -16,11 +16,12 @@ Item {
     readonly property bool isGroup: row.kind === "group"
     readonly property bool isGoal: row.kind === "goal"
     readonly property bool isStep: row.kind === "step"
+    readonly property bool isDone: row.kind === "done"
     readonly property bool dark: Kirigami.Theme.backgroundColor.hslLightness < 0.5
     readonly property bool marked: app.plan.marked === key
     readonly property color quiet: Qt.alpha(Kirigami.Theme.textColor, 0.68)
     objectName: "plan_" + key
-    implicitHeight: body.implicitHeight + (isGroup ? Kirigami.Units.largeSpacing * 2 : Kirigami.Units.smallSpacing * 2)
+    implicitHeight: body.implicitHeight + (isGroup ? Kirigami.Units.largeSpacing : Kirigami.Units.smallSpacing)
                     + (row.last ? Kirigami.Units.largeSpacing : 0)
 
     function mark(state) {
@@ -48,7 +49,7 @@ Item {
     }
     DropArea {
         anchors.fill: parent
-        enabled: !line.isStep
+        enabled: line.isGoal || line.isGroup
         keys: ["switchyard-plan-goal"]
         onDropped: (drop) => app.plan.drop(drop.source.goalId, line.key)
         Rectangle { anchors.fill: parent; visible: parent.containsDrag; color: Qt.alpha(Kirigami.Theme.highlightColor, 0.25) }
@@ -71,16 +72,17 @@ Item {
             line.screen.pick(line.index)
             if (line.isGoal) app.plan.toggle(line.row.id)
             else if (line.isStep) app.plan.open(line.row.goal, line.row.step)
+            else if (line.isDone) app.plan.unfold(line.row.goal)
         }
     }
-    TapHandler { acceptedButtons: Qt.RightButton; onTapped: line.screen.menuFor(line.row) }
+    TapHandler { acceptedButtons: Qt.RightButton; enabled: !line.isDone; onTapped: line.screen.menuFor(line.row) }
 
     ColumnLayout {
         id: body
         anchors {
             left: parent.left; right: parent.right; top: parent.top
             leftMargin: line.isGroup ? 0 : Kirigami.Units.largeSpacing; rightMargin: Kirigami.Units.smallSpacing
-            topMargin: line.isGroup ? Kirigami.Units.largeSpacing : Kirigami.Units.smallSpacing
+            topMargin: line.isGroup ? Kirigami.Units.largeSpacing : Kirigami.Units.smallSpacing / 2
         }
         spacing: 0
 
@@ -91,6 +93,8 @@ Item {
             QQC2.Label { textFormat: Text.PlainText; text: line.isGroup ? line.row.note : ""; color: line.quiet; elide: Text.ElideRight; Layout.fillWidth: true }
             QQC2.ToolButton {
                 objectName: "planMore"
+                padding: 0
+                implicitHeight: Kirigami.Units.gridUnit * 1.4
                 icon.name: "overflow-menu"
                 Accessible.name: line.isGroup ? "More for the group " + line.row.title : ""
                 onClicked: line.screen.menuFor(line.row)
@@ -156,10 +160,20 @@ Item {
             }
             QQC2.ToolButton {
                 objectName: "planMore"
+                padding: 0
+                implicitHeight: Kirigami.Units.gridUnit * 1.4
                 icon.name: "overflow-menu"
                 Accessible.name: line.isGoal ? "More for the goal " + line.row.title : ""
                 onClicked: line.screen.menuFor(line.row)
             }
+        }
+
+        RowLayout {
+            visible: line.isDone
+            Layout.fillWidth: true
+            Layout.leftMargin: Kirigami.Units.largeSpacing
+            Kirigami.Icon { source: line.isDone && line.row.open ? "arrow-down" : "arrow-right"; implicitWidth: Kirigami.Units.iconSizes.small; implicitHeight: implicitWidth }
+            QQC2.Label { objectName: "planDoneFold"; textFormat: Text.PlainText; text: line.isDone ? line.row.title : ""; color: line.quiet; Layout.fillWidth: true }
         }
 
         RowLayout {
@@ -224,6 +238,7 @@ Item {
             }
             QQC2.Button {
                 objectName: "planAnswer"
+                implicitHeight: Kirigami.Units.gridUnit * 1.5
                 visible: line.isStep && line.row.answer !== ""
                 text: "Answer"
                 Accessible.name: line.isStep ? "Answer: " + line.row.title : text
@@ -231,6 +246,7 @@ Item {
             }
             QQC2.Button {
                 objectName: "planOpen"
+                implicitHeight: Kirigami.Units.gridUnit * 1.5
                 visible: line.isStep && line.row.state === "failed" && line.row.openable
                 text: "Open"
                 Accessible.name: line.isStep ? "Open: " + line.row.title : text
@@ -238,6 +254,8 @@ Item {
             }
             QQC2.ToolButton {
                 objectName: "planMore"
+                padding: 0
+                implicitHeight: Kirigami.Units.gridUnit * 1.4
                 icon.name: "overflow-menu"
                 Accessible.name: line.isStep ? "Set the state of " + line.row.title : ""
                 onClicked: line.screen.menuFor(line.row)

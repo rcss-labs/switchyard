@@ -5757,7 +5757,7 @@ static void openPlanScreen(Harness &s)
     s.controller.selectAgent("");
     QTRY_VERIFY(shown(s, "planRow"));
     click(s, "planRow");
-    QTRY_VERIFY(s.controller.plan()->loaded());
+    QTRY_VERIFY(s.controller.plan()->looked());
     QTRY_VERIFY(shown(s, "planList"));
     s.settle();
 }
@@ -5774,7 +5774,7 @@ private slots:
     QTRY_VERIFY(shown(s, "planWait_question"));
     QVERIFY(shown(s, "planWait_step") && shown(s, "planWait_pull"));
     QTRY_VERIFY(shown(s, "planWaits")); // the mark in the sidebar
-    QTRY_COMPARE(s.itemNamed("planWaits")->property("text").toString().toInt(), s.controller.questions()->count() + 2);
+    QTRY_COMPARE(s.itemNamed("planWaits")->property("text").toString().toInt(), 3);
     s.shot("plan");
     // What changed and the counts are at the top when the screen opens.
     auto *since = s.itemNamed("planSince");
@@ -5853,6 +5853,7 @@ void theOwnerAddsAGoalAndDragsAnAgentOntoIt()
     QTRY_COMPARE(s.daemon.planEdits.size(), 2);
     QCOMPARE(s.daemon.planEdits[1], (QJsonObject{{"op", "assign"}, {"session_id", "s1"}, {"goal", "o:1"}}));
     // A step's state set by hand is taken back from its menu.
+    s.controller.plan()->unfold("s:s-release:upload");
     auto *more = within(planLine(s, "s:s:s-release:upload/design"), "planMore");
     QVERIFY(more);
     QTest::mouseClick(view, Qt::LeftButton, {}, sceneRect(more).center());

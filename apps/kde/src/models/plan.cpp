@@ -3,6 +3,7 @@
 #include <QDateTime>
 #include <QJsonArray>
 #include <QLocale>
+#include <algorithm>
 
 #include "models/question.h" // stepsFromJson
 #include "models/questionscontroller.h"
@@ -136,6 +137,11 @@ PlanController::PlanController(RpcFunction rpc, SessionLookup session, Questions
         m_marked.clear();
         emit markedChanged();
     });
+    m_gap.setSingleShot(true);
+    m_gap.setInterval(60000);
+    connect(&m_gap, &QTimer::timeout, this, [this] {
+        if (m_glanceDue) glance();
+    });
     m_later.setSingleShot(true);
     m_later.setInterval(100);
     connect(&m_later, &QTimer::timeout, this, &PlanController::tick);
@@ -165,8 +171,27 @@ void PlanController::setSupported(bool on)
         read();
     } else {
         m_poll.stop();
+        m_gap.stop(); // a new connection reads at once
+        if (on) glance();
     }
     emit changed();
+}
+
+void PlanController::setWindowShown(bool shown)
+{
+    m_window = shown;
+    if (shown && m_glanceDue && !m_shown) glance();
+}
+
+// For the mark and the Settings while the screen is closed: Core answers from what it holds and reads nothing.
+void PlanController::glance()
+{
+    if (!m_supported || m_shown) return;
+    m_glanceDue = !m_window || m_gap.isActive();
+    if (m_glanceDue) return;
+    m_gap.start();
+    const int asked = ++m_asked;
+    m_rpc(QStringLiteral("plan.get"), {{"look", false}}, [this, asked](const RpcResult &r) { take(asked, r, false); });
 }
 
 void PlanController::setShown(bool shown)
@@ -177,6 +202,7 @@ void PlanController::setShown(bool shown)
         m_again.stop(); // the owner looks again: leaving will tell
         m_readThisVisit = false;
         rebuild(); // what was read before, with the times of now
+        emit changed(); // and with the agents as they are now: the mark may have read before they were there
         if (m_supported) {
             m_poll.start();
             read();
@@ -196,10 +222,11 @@ void PlanController::setShown(bool shown)
 void PlanController::planChanged()
 {
     if (m_shown) read();
+    else glance();
 }
 
 
-void PlanController::readOnce() { read(); }
+void PlanController::readOnce() { glance(); }
 
 void PlanController::read()
 {
@@ -220,20 +247,24 @@ void PlanController::seen()
 
 void PlanController::markSeen() { seen(); }
 
-void PlanController::take(int asked, const RpcResult &result)
+void PlanController::take(int asked, const RpcResult &result, bool looked)
 {
     if (asked <= m_taken) return; // older than what is here
-    if (!result.ok) {
-        m_problem = result.errorMessage;
+    const QJsonObject plan = result.result.toObject();
+    const QString unread = !result.ok ? result.errorMessage
+        : !plan.value("groups").isArray() ? QStringLiteral("The plan could not be read.") : QString();
+    if (!unread.isEmpty()) {
+        if (m_unread == unread) return;
+        m_unread = unread; // what was read before stays
         emit changed();
         return;
     }
     m_taken = asked;
-    if (m_shown) m_readThisVisit = true;
-    const QJsonObject plan = result.result.toObject();
-    const bool first = !m_loaded;
+    if (m_shown && looked) m_readThisVisit = true;
+    const bool news = !m_loaded || !m_unread.isEmpty() || plan != m_plan;
+    m_unread.clear();
     m_loaded = true;
-    if (plan == m_plan && !first) return;
+    if (!news) return;
     m_plan = plan;
     rebuild();
     emit changed();
@@ -342,7 +373,7 @@ QVariantMap PlanController::stepRow(const QString &goal, const QJsonObject &step
             {"said", said},
             {"source", sourceWord(step.value("source").toString())},
             {"answer", answer},
-            {"openable", !step.value("link").toObject().isEmpty() || s.has_value()}};
+            {"openable", !step.value("link").toObject().value("url").toString().isEmpty() || s.has_value()}};
 }
 
 void PlanController::rebuild()
@@ -416,11 +447,25 @@ void PlanController::rebuild()
                                    {"owner", goal.value("source").toString() == "owner"},
                                    {"hidden", goal.value("hidden").toBool()}}};
             if (!open) continue;
+            // In a goal that is in work, what is done is one line until it is asked for.
+            const auto isDone = [](const QJsonValue &v) { return v.toObject().value("state").toString() == "done"; };
+            const int done = allDone(goal) ? 0 : int(std::count_if(steps.begin(), steps.end(), isDone));
+            const bool unfolded = m_unfolded.contains(id);
+            bool told = false;
             for (int i = 0; i < steps.size(); ++i) {
+                if (done > 1 && isDone(steps.at(i))) {
+                    if (!told) {
+                        told = true;
+                        const bool alone = !unfolded && done == steps.size();
+                        into << PlanRows::Row{"d:" + id, {{"kind", "done"}, {"goal", id}, {"title", QStringLiteral("%1 done").arg(done)}, {"open", unfolded}, {"last", alone}}};
+                    }
+                    if (!unfolded) continue;
+                }
                 QVariantMap row = stepRow(id, steps.at(i).toObject());
-                row.insert("last", i + 1 == steps.size());
                 into << PlanRows::Row{"s:" + id + '/' + row.value("step").toString(), row};
             }
+            // The last line of a goal closes its card.
+            into.last().data.insert("last", true);
         }
     }
     m_rows.set(out + finishedGroups);
@@ -513,6 +558,8 @@ QVariantList PlanController::waits() const
         } else if (kind == "pull") {
             if (s || !wait.value("url").toString().isEmpty()) action = QStringLiteral("Open");
             else why = QStringLiteral("its agent is gone");
+        } else if (kind != "step" && !wait.contains("step")) {
+            // A kind this app does not know: its word, and nowhere to go.
         } else {
             bool there = false;
             for (const auto &step : goalById(wait.value("goal").toString()).value("steps").toArray())
@@ -525,7 +572,8 @@ QVariantList PlanController::waits() const
                            {"kind", kind},
                            {"session", wait.value("session_id").toString()},
                            {"title", line(wait.value("title"))},
-                           {"text", line(wait.value("text"))},
+                           {"text", kind == "question" || kind == "step" || kind == "pull" ? line(wait.value("text"))
+                                    : wait.contains("text") ? kind + ": " + line(wait.value("text")) : kind},
                            {"agent", s ? s->name.simplified() : QString()},
                            {"since", "since " + clockText(timeOf(wait.value("since")), now)},
                            {"goal", wait.value("goal").toString()},
@@ -533,13 +581,6 @@ QVariantList PlanController::waits() const
                            {"url", wait.value("url").toString()}};
     }
     return out;
-}
-
-int PlanController::otherWaits() const
-{
-    int n = 0;
-    for (const auto &value : m_plan.value("waits").toArray()) n += value.toObject().value("kind").toString() != "question";
-    return n;
 }
 
 QStringList PlanController::notes() const
@@ -622,6 +663,12 @@ void PlanController::setShowHidden(bool on)
     emit changed();
 }
 
+void PlanController::unfold(const QString &goal)
+{
+    if (!m_unfolded.remove(goal)) m_unfolded.insert(goal);
+    rebuild();
+}
+
 void PlanController::toggle(const QString &goal)
 {
     const QJsonObject g = goalById(goal);
@@ -637,6 +684,8 @@ int PlanController::reveal(const QString &goal, const QString &step)
     if (g.value("folded").toBool()) m_finished = true;
     if (g.value("hidden").toBool()) m_hidden = true;
     m_open.insert(goal, true);
+    for (const auto &value : g.value("steps").toArray())
+        if (value.toObject().value("id").toString() == step && value.toObject().value("state").toString() == "done") m_unfolded.insert(goal);
     rebuild();
     emit changed();
     const QString key = "s:" + goal + '/' + step;
@@ -716,12 +765,21 @@ void PlanController::answer(const QString &session)
 
 void PlanController::ask(const QString &session)
 {
-    if (!m_supported || m_asks.contains(session)) return;
+    if (!m_supported || m_asks.contains(session) || m_askStates.value(session) == "Asked.") return;
     const auto say = [this, session](const QString &what) {
         m_askStates.insert(session, what);
         ++m_askRevision;
         emit changed();
     };
+    const auto asks = [this, session] {
+        const auto ask = m_terminals->ask(session);
+        return ask && ask->kind != AgentAsk::Kind::Finished;
+    };
+    const QString asked = QStringLiteral("The agent asks something. Nothing was sent.");
+    if (asks()) {
+        say(asked);
+        return;
+    }
     const quint64 terminal = m_terminals->reserve(session);
     if (terminal == 0) {
         say(m_terminals->canType(session) ? QStringLiteral("Something else is being typed into this terminal. Nothing was sent.")
@@ -734,8 +792,13 @@ void PlanController::ask(const QString &session)
         m_asks.remove(session);
         say(problem.isEmpty() ? QStringLiteral("Asked.") : problem);
     };
-    m_rpc(QStringLiteral("plan.ask"), {{"session_id", session}}, [this, session, terminal, finish](const RpcResult &r) {
+    m_rpc(QStringLiteral("plan.ask"), {{"session_id", session}}, [this, session, terminal, finish, asks, asked](const RpcResult &r) {
         const auto steps = r.ok ? stepsFromJson(r.result.toObject().value("type").toArray()) : std::nullopt;
+        if (steps && asks()) { // it began to ask meanwhile
+            m_terminals->typeSteps(session, terminal, {}, [](const QString &) {});
+            finish(asked);
+            return;
+        }
         if (steps) {
             m_terminals->typeSteps(session, terminal, *steps, finish);
             return;
