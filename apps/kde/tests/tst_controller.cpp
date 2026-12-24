@@ -2064,6 +2064,106 @@ private slots:
         QVERIFY(t->report().startsWith("The file was not read"));
     }
 
+    void aStartUsesTheSavedTemplate()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        env.daemon.seedInboxSamples();
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() > 3);
+        env.controller.templates()->edit("t1", "first_prompt", "Half written");
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin({"i2"});
+        plan->useTemplate("t1");
+        QCOMPARE(plan->blanks(), QStringList{"area"});
+    }
+
+    void severalLargeTicketsAreWorkedOutOncePerChangeAndNotAfterTheSheetCloses()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QStringList ids;
+        for (int i = 0; i < 30; ++i) {
+            SourceItem item;
+            item.id = QStringLiteral("big%1").arg(i);
+            item.source = SourceKind::Jira;
+            item.externalId = QStringLiteral("DO-%1").arg(i);
+            item.title = "Large";
+            item.body = QString("line <with> & marks\n").repeated(10000);
+            item.updatedAt = QDateTime::currentDateTimeUtc();
+            env.daemon.inbox.insert(item.id, item);
+            ids << item.id;
+        }
+        QVERIFY(env.connected());
+        QTRY_VERIFY(env.controller.templates()->supported());
+        QTRY_VERIFY(env.controller.inbox()->rowCount() >= 30);
+        StartPlan *plan = env.controller.startPlan();
+        plan->begin(ids);
+        plan->useTemplate("t1");
+        QElapsedTimer clock;
+        clock.start();
+        plan->setValue("area", "modules");
+        for (int i = 0; i < 40; ++i) { plan->lines(); plan->canStart(); plan->blanks(); }
+        QVERIFY2(clock.elapsed() < 1500, qPrintable(QString::number(clock.elapsed())));
+        plan->end();
+        QVERIFY(plan->lines().isEmpty());
+        QSignalSpy changed(plan, &StartPlan::changed);
+        Q_EMIT env.controller.countsChanged();
+        QCOMPARE(changed.size(), 0);
+    }
+
+    // A list asked before a change made here and answered after it is the old one.
+    void aTemplateListAskedBeforeAChangeHereIsAskedAgain()
+    {
+        Env env;
+        env.daemon.seedTemplates();
+        QVERIFY(env.connected());
+        TemplatesController *t = env.controller.templates();
+        QTRY_VERIFY(t->supported() && t->list().size() == 2);
+        // Core tells of a change only later than it answers it.
+        env.server.setHandler("templates.delete", [&](const QJsonObject &p) {
+            env.daemon.templates.removeIf([&](const QJsonObject &o) { return o.value("id") == p.value("id"); });
+            return FakeReply::ok();
+        });
+        env.server.setHandler("templates.save", [&](const QJsonObject &p) {
+            QJsonObject saved = p.value("template").toObject();
+            saved.insert("id", "t9");
+            env.daemon.templates << saved;
+            return FakeReply::ok(saved);
+        });
+        QJsonArray old;
+        bool hold = true;
+        env.server.setHandler("templates.list", [&](const QJsonObject &) {
+            QJsonArray now;
+            for (const auto &one : std::as_const(env.daemon.templates)) now << one;
+            if (!std::exchange(hold, false)) return FakeReply::ok(now);
+            old = now;
+            return FakeReply::defer();
+        });
+        auto answerTheOldOne = [&] {
+            QVERIFY(env.server.release("templates.list", FakeReply::ok(old)));
+            QTest::qWait(200);
+        };
+
+        t->reload();
+        t->remove("t1");
+        QTRY_COMPARE(t->list().size(), 1);
+        answerTheOldOne();
+        QCOMPARE(t->list().size(), 1); // the deleted one does not come back
+
+        hold = true;
+        t->reload();
+        const QString added = t->add({{"name", "New one"}});
+        t->save(added);
+        QTRY_COMPARE(t->list().size(), 2);
+        t->edit("t9", "name", "New one, renamed");
+        answerTheOldOne();
+        QCOMPARE(t->report(), QString()); // not taken for deleted elsewhere
+        QCOMPARE(t->rows().size(), 2);
+        QCOMPARE(t->get("t9").value("name").toString(), QString("New one, renamed"));
+    }
+
 };
 
 QTEST_MAIN(TstController)

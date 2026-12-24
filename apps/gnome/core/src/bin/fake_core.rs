@@ -2,8 +2,8 @@
 //! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down]
 
 use app_core::testing::{
-    enable_questions, sample_data, sample_suggestion, FakeCore, FakeData, FakeDocker, FakeSuggest,
-    Insight,
+    enable_projects, enable_questions, enable_tickets, sample_data, sample_suggestion, FakeCore,
+    FakeData, FakeDocker, FakeSuggest, Insight,
 };
 use std::path::PathBuf;
 use switchyard_proto::{
@@ -91,7 +91,7 @@ fn connectors(data: &mut FakeData, set: &str) {
 fn main() {
     let mut args = std::env::args().skip(1);
     let Some(path) = args.next().filter(|a| !a.starts_with('-')) else {
-        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers]");
+        eprintln!("usage: switchyard-fake-core SOCKET_PATH [--no-connectors] [--empty] [--unpriced MODEL] [--deleted-agents] [--fail METHOD] [--no-updates] [--no-insight] [--warnings] [--no-claude | --no-programs] [--program-failure] [--update | --update-downloading | --update-failed | --update-blocked] [--suggest found|looking|unsure|problem] [--docker none|not-installed|not-running|no-access|empty] [--no-remote-control] [--no-workers] [--questions] [--no-answers] [--projects]");
         std::process::exit(2);
     };
     let flags: Vec<String> = args.collect();
@@ -206,6 +206,18 @@ fn main() {
     if flags.iter().any(|f| f == "--questions") {
         enable_questions(&mut data);
     }
+    // `--asking id,id`: of the sample's questions only these agents wait, asked in this order.
+    if let Some(ids) = flags
+        .iter()
+        .position(|f| f == "--asking")
+        .and_then(|at| flags.get(at + 1))
+    {
+        keep_asking(&mut data, ids);
+    }
+    // Several projects, with pins and colours.
+    if flags.iter().any(|f| f == "--projects") {
+        enable_projects(&mut data);
+    }
     if flags.iter().any(|f| f == "--no-answers") {
         data.answers_supported = false;
     }
@@ -263,9 +275,34 @@ fn main() {
                 .into(),
         );
     }
+    // Items can be changed, unless the screen is one of an older Core.
+    if !flags.iter().any(|f| f == "--no-tickets") {
+        enable_tickets(&mut data);
+    }
     let core = FakeCore::start(&PathBuf::from(&path), data);
     eprintln!("fake core listening on {}", core.path().display());
     loop {
         std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}
+
+fn keep_asking(data: &mut FakeData, ids: &str) {
+    let ids: Vec<&str> = ids.split(',').collect();
+    for session in &mut data.sessions {
+        let at = ids.iter().position(|id| *id == session.id);
+        match (at, &mut session.question) {
+            (Some(at), Some(question)) => {
+                let before = 40 - at as i64 * 8;
+                question.asked_at = chrono::Utc::now() - chrono::Duration::minutes(before);
+            }
+            (Some(_), None) => {}
+            (None, _) => {
+                if session.state == switchyard_proto::SessionState::WaitingOnMe {
+                    session.state = switchyard_proto::SessionState::Running;
+                    session.waiting_reason = None;
+                    session.question = None;
+                }
+            }
+        }
     }
 }

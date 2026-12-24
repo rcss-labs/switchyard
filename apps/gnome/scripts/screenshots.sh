@@ -44,7 +44,8 @@ shot() { # name scheme screen [core flags...]
     mkdir -p "$HOME/.local/state/switchyard"
     # WINDOW=WIDTHxHEIGHT opens a smaller window on the same screen.
     local window=${WINDOW:-$size}
-    printf '{"window_width":%d,"window_height":%d}' "$(( ${window%x*} / ${SCALE:-1} ))" "$(( ${window#*x} / ${SCALE:-1} ))" \
+    # GROUPING=project|computer: how the sidebar groups the agents.
+    printf '{"window_width":%d,"window_height":%d,"agent_grouping":"%s"}' "$(( ${window%x*} / ${SCALE:-1} ))" "$(( ${window#*x} / ${SCALE:-1} ))" "${GROUPING:-state}" \
         >"$HOME/.local/state/switchyard/gnome-view.json"
     export SWITCHYARD_SOCKET="$work/core-$name-$scheme.sock"
     local core_pid=""
@@ -111,6 +112,15 @@ for scheme in ${SCHEMES:-light dark}; do
     shot inbox-jira-table "$scheme" "inbox:item-do-4710:760"
     shot inbox-jira-comments "$scheme" "inbox:item-do-4710:9000"
     shot inbox-pull-request "$scheme" "inbox:item-gh-240"
+    # Changing an item, and picking several.
+    shot pull-request-actions "$scheme" "inbox:item-gh-240"
+    WAIT=7 shot ticket-comment "$scheme" "change:item-do-4710:comment"
+    WAIT=7 shot ticket-status-menu "$scheme" "change:item-do-4710:status"
+    WAIT=7 shot three-selected "$scheme" "pick:item-do-4710,item-gh-231,item-gh-240"
+    WAIT=7 shot start-three "$scheme" "start:item-do-4710,item-gh-231,item-gh-240"
+    WAIT=8 shot start-results "$scheme" "start:item-do-4710,item-gh-231,item-gh-240:go"
+    WAIT=6 shot new-agent-templates "$scheme" new-agent
+    WAIT=6 shot new-agent-blanks "$scheme" "new-agent:review-pull-request"
     shot inbox-issue "$scheme" "inbox:item-gh-231"
     shot inbox-slack "$scheme" "inbox:item-sl-1"
     shot inbox-slack-working "$scheme" "inbox:item-sl-2"
@@ -154,7 +164,7 @@ for scheme in ${SCHEMES:-light dark}; do
     shot suggest-looking "$scheme" "send:item-do-4710" --suggest looking
     shot suggest-unsure "$scheme" "send:item-do-4710" --suggest unsure
     shot suggest-problem "$scheme" "send:item-do-4710" --suggest problem
-    for page in general sources agents credentials hosts finish obsidian; do
+    for page in general sources agents credentials hosts finish templates obsidian; do
         shot "settings-$page" "$scheme" "settings:$page"
     done
     shot settings-agents-claude-missing "$scheme" "settings:agents" --no-claude
@@ -201,6 +211,15 @@ for scheme in ${SCHEMES:-light dark}; do
     shot update-blocked "$scheme" inbox --update-blocked
     shot update-notes "$scheme" update-notes --update
     shot settings-general-update "$scheme" "settings:general" --update
+    # Questions: four open and one finished, with project colours.
+    asking=q-command,q-choice,q-plan,q-edit,q-finished
+    WAIT=7 shot questions "$scheme" questions --questions --projects --asking "$asking"
+    WAIT=7 shot questions-finished "$scheme" questions:finished --questions --projects --asking "$asking"
+    WAIT=7 shot jump-empty "$scheme" jump --questions --projects --asking "$asking"
+    WAIT=7 shot jump-search "$scheme" "jump:dev" --questions --projects --asking "$asking"
+    WAIT=7 shot jump-yes "$scheme" "jump:answer yes" --questions --projects --asking "$asking"
+    GROUPING=project shot sidebar-project "$scheme" "agent:ag-docdb" --projects
+    GROUPING=computer shot sidebar-computer "$scheme" "agent:ag-docdb" --projects
     NO_CORE=1 WAIT=3 shot disconnected "$scheme" inbox
 done
 echo "screenshots in $out"

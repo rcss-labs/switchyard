@@ -139,6 +139,10 @@ pub struct AppState {
     pub readings: BTreeMap<String, Reading>,
     /// False once this Core said that it cannot open items; asked again after a new connection.
     pub open_supported: bool,
+    /// Counts what was changed in the inbox from here: a list asked for before is out of date.
+    pub(crate) inbox_edits: u64,
+    /// The number of the newest list that was taken.
+    pub(crate) inbox_list: u64,
     pub hosts: Vec<Host>,
     pub settings: Option<Settings>,
     /// Core's answer to `settings.get` had the field `remote_control`. An older Core has no such setting,
@@ -165,6 +169,12 @@ pub struct AppState {
     /// `usage.history` for twice the days (at most 366): the period and the one before it, which is only
     /// compared with. Asked next to `history`, so the figures of the page do not depend on it.
     pub history_with_before: Remote<UsageHistory>,
+    /// `templates.list`.
+    pub templates: Remote<Vec<Template>>,
+    /// The last list asked for, and the changes made from here: a list asked before a change
+    /// may be the one from before it.
+    pub(crate) templates_asked: u64,
+    pub(crate) templates_changes: u64,
     /// `machine.status` for the Machine screen, asked every ten seconds while it is shown.
     pub machine: Remote<MachineStatus>,
     pub machine_period: MachinePeriod,
@@ -185,6 +195,10 @@ pub struct AppState {
     pub loaded_once: bool,
     /// None until asked; Some(false) when Core predates `sessions.remove`: nothing is offered.
     pub remove_supported: Option<bool>,
+    /// Core knows `projects.*` and `sessions.pin`: pin and colour are offered.
+    pub projects_supported: bool,
+    /// The colour of each project that has one, by `repo_path`; "" is Scratch.
+    pub project_colors: BTreeMap<String, ProjectColor>,
 }
 
 /// Something worth a native notification, produced while applying an event.
@@ -196,6 +210,8 @@ pub struct Notice {
     pub session_id: Option<String>,
     /// Of `connector_refused`, when Core says which.
     pub connector: Option<String>,
+    /// Of `waiting_on_you`, when a question is open.
+    pub question_id: Option<String>,
 }
 
 impl Default for AppState {
@@ -207,6 +223,8 @@ impl Default for AppState {
             inbox: vec![],
             readings: BTreeMap::new(),
             open_supported: true,
+            inbox_edits: 0,
+            inbox_list: 0,
             hosts: vec![],
             settings: None,
             repos: vec![],
@@ -226,6 +244,9 @@ impl Default for AppState {
             machine: Remote::NotAsked,
             machine_period: MachinePeriod::Hour,
             tool_files: Remote::NotAsked,
+            templates: Remote::NotAsked,
+            templates_asked: 0,
+            templates_changes: 0,
             extensions_unsupported: false,
             answers_supported: false,
             load_errors: BTreeMap::new(),
@@ -234,6 +255,8 @@ impl Default for AppState {
             update_ui: UpdateUi::default(),
             loaded_once: false,
             remove_supported: None,
+            projects_supported: false,
+            project_colors: BTreeMap::new(),
         }
     }
 }
@@ -259,8 +282,8 @@ impl AppState {
         self.agents = sessions.into_iter().map(|s| (s.id.clone(), s)).collect();
     }
 
-    /// Agents that need an answer from me: the number on the app's icon and on the tray. A finished
-    /// turn is listed with them but not counted.
+    /// Every agent that waits for the owner, except finished turns: the number on the app's icon
+    /// and on the tray, and the lines of the Questions page.
     pub fn waiting_count(&self) -> usize {
         self.agents
             .values()
@@ -312,7 +335,10 @@ impl AppState {
         if let Some(reading) = self.readings.get_mut(&item.id) {
             // An answer without sections does not throw away what was read before.
             if let Some(detail) = item.detail.clone() {
-                if !detail.sections.is_empty() || reading.detail.is_none() {
+                if !detail.sections.is_empty()
+                    || !detail.actions.is_empty()
+                    || reading.detail.is_none()
+                {
                     reading.detail = Some(detail);
                 } else if let Some(kept) = reading.detail.as_mut() {
                     kept.digest = detail.digest;
@@ -320,6 +346,33 @@ impl AppState {
             }
         }
         *slot = item;
+    }
+
+    /// The item as its source returned it after a change.
+    pub(crate) fn keep_acted(&mut self, item: SourceItem, detail_error: Option<String>) {
+        let reading = self.readings.entry(item.id.clone()).or_default();
+        // An item that was asked for before the change must not come back over it.
+        reading.asked += 1;
+        reading.opening = false;
+        reading.stale = false;
+        reading.error = detail_error;
+        reading.listed = Some(Listed::from(&item));
+        self.keep_opened(item);
+    }
+
+    /// Keeps the list in step with what Core just confirmed, without waiting for its event.
+    pub(crate) fn change_templates(&mut self, change: impl FnOnce(&mut Vec<Template>)) {
+        self.templates_changes += 1;
+        if let Some(mut list) = self.templates.loaded().cloned() {
+            change(&mut list);
+            self.templates = Remote::Loaded(Arc::new(list));
+        }
+    }
+
+    /// Takes what Core says the projects' colours are.
+    pub(crate) fn take_projects(&mut self, list: Vec<Project>) {
+        self.projects_supported = true;
+        self.project_colors = list.into_iter().map(|p| (p.path, p.color)).collect();
     }
 
     pub fn upsert_host(&mut self, host: Host) {
@@ -438,8 +491,10 @@ impl AppState {
             // The controller hands this to the window, which owns the terminals.
             Event::TerminalWanted { .. } => None,
             // The controller re-lists the inbox and the extensions.
-            Event::InboxChanged { .. } | Event::ExtensionsChanged {} => None,
-            // Project colours are not shown yet.
+            Event::InboxChanged { .. }
+            | Event::ExtensionsChanged {}
+            | Event::TemplatesChanged {} => None,
+            // The controller lists them again.
             Event::ProjectsChanged {} => None,
             Event::UpdateChanged(status) => {
                 self.apply_update_status(status);
@@ -455,14 +510,14 @@ impl AppState {
                 body,
                 session_id,
                 connector,
-                // Not answered from the notification yet.
-                question_id: _,
+                question_id,
             } => Some(Notice {
                 kind,
                 title,
                 body,
                 session_id,
                 connector,
+                question_id,
             }),
         }
     }
@@ -471,6 +526,7 @@ impl AppState {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::questions::screen::open_questions;
     use crate::testing::sample_data;
     use switchyard_proto::WaitingReason;
 
@@ -501,7 +557,7 @@ mod tests {
         state.apply_event(Event::SessionChanged(s.clone()));
         assert_eq!(state.waiting_count(), 0);
 
-        // Everything else that waits is counted: each of these needs the owner.
+        // Everything else that waits is counted and listed: each of these needs the owner.
         let mut data = sample_data();
         crate::testing::enable_questions(&mut data);
         let asked = data.sessions.into_iter().find_map(|s| s.question);
@@ -515,6 +571,7 @@ mod tests {
             s.question = question;
             state.apply_event(Event::SessionChanged(s.clone()));
             assert_eq!(state.waiting_count(), 1, "{reason:?}");
+            assert_eq!(open_questions(&state).len(), 1, "{reason:?}");
         }
 
         s.waiting_reason = Some(WaitingReason::Question);

@@ -56,7 +56,8 @@ impl Page {
         let dir = tempfile::tempdir().unwrap();
         let (core, controller, ctx, id) = rig_with_agent(dir.path(), edit);
         let terminals = Terminals::new(ctx.clone());
-        let view = AgentView::new(ctx, terminals.clone());
+        let answering = crate::answering::Answering::new(ctx.clone(), terminals.clone());
+        let view = AgentView::new(ctx, answering);
         let window = gtk::Window::new();
         window.set_default_size(width, 700);
         window.set_child(Some(&view.root));

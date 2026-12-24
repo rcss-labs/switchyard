@@ -2,6 +2,7 @@
 //! page, filters, and the window and sidebar size. Nothing here is an agent's
 //! state: agents run in the app's own terminals, and quitting stops them (they are resumed next time).
 
+use crate::grouping::Grouping;
 use crate::state::AppState;
 use crate::viewmodel::sidebar_groups;
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,7 @@ use std::path::{Path, PathBuf};
 pub enum SavedSelection {
     #[default]
     Inbox,
+    Questions,
     Agent {
         id: String,
     },
@@ -74,6 +76,13 @@ pub struct ViewState {
     pub window_height: Option<i32>,
     pub window_maximized: bool,
     pub sidebar_width: Option<i32>,
+    /// "state", "project" or "computer": how the sidebar groups the agents.
+    pub agent_grouping: Option<String>,
+    /// The agents looked at, the last first.
+    pub recent_agents: Vec<String>,
+    /// The notifications of questions that are on the desktop. A run that ended without quitting
+    /// left them there.
+    pub question_notifications: Vec<String>,
     /// The Core version this app already restarted itself for after an update, so it never does so
     /// twice for the same version.
     pub relaunched_for: Option<String>,
@@ -113,6 +122,20 @@ impl ViewState {
         file.write_all(serde_json::to_string_pretty(self)?.as_bytes())?;
         file.sync_all()?;
         std::fs::rename(temp, path)
+    }
+
+    pub fn grouping(&self) -> Grouping {
+        self.agent_grouping
+            .as_deref()
+            .and_then(Grouping::from_name)
+            .unwrap_or_default()
+    }
+
+    /// An agent was looked at. The last twelve are kept.
+    pub fn looked_at(&mut self, id: &str) {
+        self.recent_agents.retain(|other| other != id);
+        self.recent_agents.insert(0, id.to_string());
+        self.recent_agents.truncate(12);
     }
 
     pub fn theme(&self) -> Theme {

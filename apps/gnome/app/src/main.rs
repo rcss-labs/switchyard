@@ -1,6 +1,7 @@
 //! Switchyard for GNOME: a native GTK 4 and libadwaita front end for Switchyard Core.
 
 mod agent;
+mod answering;
 mod connectors;
 #[cfg(test)]
 mod connectors_tests;
@@ -13,27 +14,52 @@ mod fit;
 mod graph;
 mod icon_count;
 mod inbox;
+mod item_actions;
+#[cfg(test)]
+mod item_actions_tests;
 mod item_view;
 #[cfg(test)]
 mod item_view_tests;
+mod jump;
+#[cfg(test)]
+mod jump_tests;
+mod leaving;
 mod machine;
 mod markdown_view;
+mod multi_select;
 mod notify;
+#[cfg(test)]
+mod notify_tests;
 mod panel;
 #[cfg(test)]
 mod panel_tests;
 mod programs;
 mod question;
+mod question_card;
 #[cfg(test)]
 mod question_tests;
+mod questions_page;
+#[cfg(test)]
+mod questions_page_tests;
 mod quit;
 mod runterm;
 mod settings;
 mod sidebar;
+#[cfg(test)]
+mod sidebar_tests;
+mod start_sheet;
+#[cfg(test)]
+mod start_tests;
 mod suggest_ui;
+mod template_editor;
+mod template_use;
+mod templates_page;
+#[cfg(test)]
+mod templates_tests;
 mod terminal;
 mod terminal_look;
 mod theme;
+mod tickets;
 mod tray;
 mod updates;
 mod usage;
@@ -157,6 +183,18 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
         }),
     );
     add(
+        "jump",
+        Some("<Control><Shift>k"),
+        Box::new({
+            let w = w.clone();
+            move || {
+                if let Some(win) = w.upgrade() {
+                    win.jump();
+                }
+            }
+        }),
+    );
+    add(
         "settings",
         Some("<Control><Shift>comma"),
         Box::new({
@@ -206,6 +244,18 @@ fn install_actions(app: &adw::Application, win: &Rc<window::MainWindow>) {
     );
 
     // Notification clicks.
+    app.add_action(&win.answer_action());
+    let open = gio::SimpleAction::new("ask-agent", Some(glib::VariantTy::STRING));
+    let weak = w.clone();
+    open.connect_activate(move |_, parameter| {
+        let Some(id) = parameter.and_then(|p| p.get::<String>()) else {
+            return;
+        };
+        if let Some(win) = weak.upgrade() {
+            win.command(UiCommand::AskAgent(id));
+        }
+    });
+    app.add_action(&open);
     let open = gio::SimpleAction::new("open-connector", Some(glib::VariantTy::STRING));
     let weak = w.clone();
     open.connect_activate(move |_, parameter| {
