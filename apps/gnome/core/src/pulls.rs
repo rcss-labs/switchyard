@@ -110,9 +110,12 @@ pub fn chip(pull: &PullRequest) -> Option<(String, &'static str)> {
     match pull.state {
         PullState::Merged => chip("Merged", "good"),
         PullState::Closed => chip("Closed", "neutral"),
+        // Said before what GitHub says of merging, and of a draft too: it is what the owner has
+        // to do.
+        PullState::Open | PullState::Draft if pull.changes_requested => {
+            chip("Changes requested", "attention")
+        }
         PullState::Draft => chip("Draft", "neutral"),
-        // Said before what GitHub says of merging: it is what the owner has to do.
-        PullState::Open if pull.changes_requested => chip("Changes requested", "attention"),
         PullState::Open => match pull.merge_state? {
             MergeState::Ready => chip("Ready to merge", "good"),
             MergeState::Conflicts => chip("Conflicts", "bad"),
@@ -513,6 +516,9 @@ mod tests {
         assert!(!needs_owner(&pull));
         pull.changes_requested = true;
         assert!(needs_owner(&pull) && still_so(NoticeKind::PullRequestReview, &pull));
+        assert_eq!(chip(&pull).unwrap().0, "Changes requested");
+        // Also of a draft: the line above the chip says that it is one.
+        pull.state = PullState::Draft;
         assert_eq!(chip(&pull).unwrap().0, "Changes requested");
     }
 

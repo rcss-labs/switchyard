@@ -178,6 +178,43 @@ QJsonObject RunProgress::toJson() const
     return o;
 }
 
+Circles Circles::fromJson(const QJsonObject &o)
+{
+    Circles c;
+    c.since = QDateTime::fromString(o.value("since").toString(), Qt::ISODateWithMs);
+    c.kind = o.value("kind").toString();
+    c.sample = o.value("sample").toString();
+    c.command = o.value("command").toString();
+    c.tries = o.value("tries").toInt();
+    c.calls = o.value("calls").toInt();
+    c.changedAfterTry = o.value("changed_after_try").toInt();
+    return c;
+}
+
+QJsonObject Circles::toJson() const
+{
+    QJsonObject o{{"since", since.toString(Qt::ISODateWithMs)}, {"kind", kind}, {"tries", tries}};
+    if (calls) o.insert("calls", calls);
+    if (changedAfterTry) o.insert("changed_after_try", changedAfterTry);
+    if (!sample.isEmpty()) o.insert("sample", sample);
+    if (!command.isEmpty()) o.insert("command", command);
+    return o;
+}
+
+LimitStop LimitStop::fromJson(const QJsonObject &o)
+{
+    return {o.value("agent").toString(), o.value("window").toString(),
+            QDateTime::fromString(o.value("resets_at").toString(), Qt::ISODateWithMs), o.value("continued").toInt()};
+}
+
+QJsonObject LimitStop::toJson() const
+{
+    QJsonObject o{{"agent", agent}, {"continued", continued}};
+    if (!window.isEmpty()) o.insert("window", window);
+    if (resetsAt.isValid()) o.insert("resets_at", resetsAt.toString(Qt::ISODateWithMs));
+    return o;
+}
+
 std::optional<Session> Session::fromJson(const QJsonObject &o)
 {
     if (str(o, "id").isEmpty()) return std::nullopt;
@@ -198,6 +235,10 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.prUrl = str(o, "pr_url");
     s.pullNeedsYou = flag(o, "pull_needs_you", false);
     if (const auto progress = o.value("progress"); progress.isObject()) s.progress = RunProgress::fromJson(progress.toObject());
+    if (const auto circles = o.value("circles"); circles.isObject()) s.circles = Circles::fromJson(circles.toObject());
+    s.circlesQuiet = o.value("circles_quiet").toBool();
+    s.collisions = o.value("collisions").toInt();
+    if (const auto stop = o.value("limit_stop"); stop.isObject()) s.limitStop = LimitStop::fromJson(stop.toObject());
     s.createdAt = parseTime(o.value("created_at"));
     s.endedAt = parseTime(o.value("ended_at"));
     s.usage = TokenUsage::fromJson(o.value("usage").toObject());
@@ -210,6 +251,7 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.lastEventAt = parseTime(o.value("last_event_at"));
     s.otherAgents = stringList(o, "other_agents");
     s.pinned = flag(o, "pinned", false);
+    s.copyRemovedAt = parseTime(o.value("copy_removed_at"));
     if (const auto q = o.value("question"); q.isObject()) s.question = Question::fromJson(q.toObject());
     return s;
 }
@@ -227,6 +269,10 @@ QJsonObject Session::toJson() const
     putIf(o, "pr_url", prUrl);
     if (pullNeedsYou) o.insert("pull_needs_you", true);
     if (progress) o.insert("progress", progress->toJson());
+    if (circles) o.insert("circles", circles->toJson());
+    if (circlesQuiet) o.insert("circles_quiet", true);
+    if (collisions) o.insert("collisions", collisions);
+    if (limitStop) o.insert("limit_stop", limitStop->toJson());
     if (waitingReason) o.insert("waiting_reason", toWire(*waitingReason));
     putTime(o, "created_at", createdAt);
     putTime(o, "ended_at", endedAt);
@@ -238,6 +284,7 @@ QJsonObject Session::toJson() const
     if (!otherAgents.isEmpty()) o.insert("other_agents", QJsonArray::fromStringList(otherAgents));
     if (question) o.insert("question", question->toJson());
     if (pinned) o.insert("pinned", true);
+    if (copyRemovedAt.isValid()) o.insert("copy_removed_at", formatTime(copyRemovedAt));
     return o;
 }
 
@@ -481,8 +528,19 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
     } else if (type == QLatin1String("ticket_check_changed")) {
         e.type = Type::TicketCheckChanged;
         e.data = data;
+    } else if (type == QLatin1String("collisions_changed")) {
+        e.type = Type::CollisionsChanged;
+    } else if (type == QLatin1String("limits_changed")) {
+        e.type = Type::LimitsChanged;
+        e.data = data;
+    } else if (type == QLatin1String("terminal_type")) {
+        e.type = Type::TerminalType;
+        e.data = data;
     } else if (type == QLatin1String("teach_changed")) {
         e.type = Type::TeachChanged;
+        e.data = data;
+    } else if (type == QLatin1String("copies_changed")) {
+        e.type = Type::CopiesChanged;
         e.data = data;
     } else if (type == QLatin1String("templates_changed")) {
         e.type = Type::TemplatesChanged;

@@ -11,6 +11,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::fmt::Debug;
 use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::rc::Rc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SettingsPage {
@@ -117,6 +118,8 @@ pub enum UiCommand {
     NewAgentFromTemplate(String),
     /// A template made of this agent, for the owner to name.
     SaveAsTemplate(String),
+    /// "What agents should know" of the project at this path.
+    Teach(String),
     /// Ask, then take these finished agents off the list (files are never deleted).
     RemoveAgents(Vec<String>),
     SendToAgent(String),
@@ -143,6 +146,16 @@ pub struct Ctx {
     pub actions: RefCell<app_core::itemactions::ItemActions>,
     /// The templates and what was changed of them and not saved.
     pub templates: RefCell<app_core::templates::Editing>,
+    /// The questions to tickets: what was changed of them and what is being sent.
+    pub asks: RefCell<app_core::ready::Asks>,
+    /// Changed lines of "What agents should know".
+    pub teach: RefCell<app_core::teach::Drafts>,
+    /// The files of every open form that starts an agent.
+    pub files: RefCell<Vec<std::rc::Weak<RefCell<app_core::attach::FileSet>>>>,
+    /// Files the next form starts with, for screenshots.
+    pub screen_files: RefCell<Vec<PathBuf>>,
+    /// Files on their way into running agents.
+    pub giving: RefCell<app_core::attach::Giving>,
 }
 
 impl Ctx {
@@ -164,7 +177,21 @@ impl Ctx {
             view_path,
             actions: RefCell::default(),
             templates: RefCell::default(),
+            asks: RefCell::default(),
+            teach: RefCell::default(),
+            files: RefCell::default(),
+            screen_files: RefCell::default(),
+            giving: RefCell::default(),
         }
+    }
+
+    /// An empty set of files for one form; while it holds any, quitting asks first.
+    pub fn new_files(&self) -> Rc<RefCell<app_core::attach::FileSet>> {
+        let files = Rc::default();
+        let mut all = self.files.borrow_mut();
+        all.retain(|set| set.strong_count() > 0);
+        all.push(Rc::downgrade(&files));
+        files
     }
 
     pub fn save_view(&self) {

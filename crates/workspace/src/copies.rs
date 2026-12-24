@@ -6,10 +6,11 @@ use crate::git::ignored::NAMES;
 use crate::git::{discard_scratch, Git, LONG, QUICK};
 use crate::Result;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use switchyard_proto::{CopyKind, MergedState, Reason, ReasonKind};
 
@@ -37,6 +38,10 @@ pub struct CopyAsk {
     /// here, where the folders are.
     #[serde(default)]
     pub agents: Vec<CopyAgent>,
+    /// Which list this is asked for: the processes are looked at once for all its copies.
+    /// `None` looks again, as before a removal.
+    #[serde(default)]
+    pub scan: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -186,51 +191,73 @@ fn disk_priority(low: bool) {
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 fn disk_priority(_low: bool) {}
 
-/// Whether a process still runs that was started for one of these agents: each carries the
-/// agent's id in its environment, also one it left behind. With `below`, only one that stands in
-/// that folder counts.
-pub fn agent_process_runs(session_ids: &[String], below: Option<&Path>) -> bool {
-    if session_ids.is_empty() {
-        return false;
-    }
-    let below = below.and_then(|path| fs::canonicalize(path).ok());
-    let marks: Vec<Vec<u8>> = session_ids
-        .iter()
-        .map(|id| format!("SWITCHYARD_SESSION_ID={id}\0").into_bytes())
-        .collect();
-    any_environment(|pid, environment| {
-        marks
-            .iter()
-            .any(|mark| environment.windows(mark.len()).any(|at| at == mark))
-            && below
-                .as_ref()
-                .is_none_or(|top| folder_of(pid).is_some_and(|at| at.starts_with(top)))
-    })
+/// What of one process can keep a copy.
+struct Process {
+    /// The agents it was started for: each process of one carries the agent's id in its
+    /// environment, also one it left behind.
+    agents: Vec<String>,
+    /// The folder it stands in.
+    folder: Option<PathBuf>,
+    /// This process, or one that it started (its own git).
+    ours: bool,
 }
 
-/// Whether any process of this computer's user stands in the folder, also one that hides
-/// which agent it is of, as the programs of macOS do. What this process started itself (its
-/// own git) does not count.
-fn process_stands_in(path: &Path) -> bool {
-    let Ok(top) = fs::canonicalize(path) else {
-        return false;
-    };
+/// The processes of this computer now.
+fn processes() -> Vec<Process> {
+    let pids = all_processes();
+    let parents: HashMap<i32, i32> = pids
+        .iter()
+        .filter_map(|pid| Some((*pid, parent_of(*pid)?)))
+        .collect();
     let own = i32::try_from(std::process::id()).unwrap_or(0);
     let started_here = |mut pid: i32| {
         for _ in 0..64 {
             if pid == own {
                 return true;
             }
-            match parent_of(pid) {
-                Some(parent) if parent > 1 => pid = parent,
+            match parents.get(&pid) {
+                Some(parent) if *parent > 1 => pid = *parent,
                 _ => break,
             }
         }
         false
     };
-    all_processes()
-        .into_iter()
-        .any(|pid| folder_of(pid).is_some_and(|at| at.starts_with(&top)) && !started_here(pid))
+    let mut buffer = vec![0u8; 1024 * 1024];
+    pids.iter()
+        .map(|&pid| {
+            let environment = match pid == own {
+                true => &[][..],
+                false => environment_of(pid, &mut buffer),
+            };
+            Process {
+                agents: environment
+                    .split(|b| *b == 0)
+                    .filter_map(|entry| entry.strip_prefix(b"SWITCHYARD_SESSION_ID="))
+                    .map(|id| String::from_utf8_lossy(id).into_owned())
+                    .collect(),
+                folder: folder_of(pid),
+                ours: started_here(pid),
+            }
+        })
+        .collect()
+}
+
+/// The processes as they were for the list `scan`, looked at once; `None` looks now.
+fn scanned(scan: Option<&str>) -> Arc<Vec<Process>> {
+    static LAST: Mutex<Option<(String, Arc<Vec<Process>>)>> = Mutex::new(None);
+    let Some(scan) = scan else {
+        return Arc::new(processes());
+    };
+    // Held while looking, so that copies asked about together wait for one look.
+    let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
+    match last.as_ref() {
+        Some((of, found)) if of == scan => found.clone(),
+        _ => {
+            let found = Arc::new(processes());
+            *last = Some((scan.to_string(), found.clone()));
+            found
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -328,49 +355,37 @@ fn folder_of(_pid: i32) -> Option<PathBuf> {
     None
 }
 
+/// The environment of a process, empty when the system hides it.
 #[cfg(target_os = "linux")]
-fn any_environment(mut found: impl FnMut(i32, &[u8]) -> bool) -> bool {
-    let Ok(entries) = fs::read_dir("/proc") else {
-        return false;
-    };
-    entries.flatten().any(|entry| {
-        let name = entry.file_name();
-        let pid = name.to_string_lossy().parse::<i32>();
-        pid.is_ok_and(|pid| {
-            u32::try_from(pid).is_ok_and(|p| p != std::process::id())
-                && fs::read(entry.path().join("environ")).is_ok_and(|e| found(pid, &e))
-        })
-    })
+fn environment_of(pid: i32, buffer: &mut Vec<u8>) -> &[u8] {
+    *buffer = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
+    buffer
 }
 
 #[cfg(target_os = "macos")]
-fn any_environment(mut found: impl FnMut(i32, &[u8]) -> bool) -> bool {
-    let pids = all_processes();
-    let mut buffer = vec![0u8; 1024 * 1024];
-    pids.into_iter().any(|pid| {
-        if u32::try_from(pid).is_ok_and(|pid| pid == std::process::id()) {
-            return false;
-        }
-        let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
-        let mut length = buffer.len();
-        // SAFETY: `length` says how much of the buffer may be written, and nothing is set.
-        let answer = unsafe {
-            libc::sysctl(
-                name.as_mut_ptr(),
-                name.len() as libc::c_uint,
-                buffer.as_mut_ptr().cast(),
-                &mut length,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        answer == 0 && found(pid, &buffer[..length.min(buffer.len())])
-    })
+fn environment_of(pid: i32, buffer: &mut Vec<u8>) -> &[u8] {
+    let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
+    let mut length = buffer.len();
+    // SAFETY: `length` says how much of the buffer may be written, and nothing is set.
+    let answer = unsafe {
+        libc::sysctl(
+            name.as_mut_ptr(),
+            name.len() as libc::c_uint,
+            buffer.as_mut_ptr().cast(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    match answer {
+        0 => &buffer[..length.min(buffer.len())],
+        _ => &[],
+    }
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn any_environment(_found: impl FnMut(i32, &[u8]) -> bool) -> bool {
-    false
+fn environment_of(_pid: i32, _buffer: &mut Vec<u8>) -> &[u8] {
+    &[]
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -596,16 +611,29 @@ impl Git {
         }?;
         let (inside, unknown) = inside(path, &ask.agents);
         let in_folder: Vec<String> = inside.iter().map(|i| i.id.clone()).collect();
-        let live: Vec<String> = ask
+        let live: HashSet<&str> = ask
             .agents
             .iter()
             .filter(|a| a.live)
-            .map(|a| a.id.clone())
+            .map(|a| a.id.as_str())
             .collect();
+        let running = scanned(ask.scan.as_deref());
+        let top = fs::canonicalize(path).ok();
+        let below = |p: &Process| {
+            let folder = p.folder.as_ref();
+            top.as_ref()
+                .is_some_and(|top| folder.is_some_and(|at| at.starts_with(top)))
+        };
         // A live agent elsewhere may have gone into the copy, or left a process in it.
-        if agent_process_runs(&in_folder, None) || agent_process_runs(&live, Some(path)) {
+        let of_agent = running.iter().any(|p| {
+            p.agents
+                .iter()
+                .any(|id| in_folder.contains(id) || live.contains(id.as_str()) && below(p))
+        });
+        if of_agent {
             facts.only_here.insert(0, reason(ReasonKind::Agent));
-        } else if process_stands_in(path) {
+        } else if running.iter().any(|p| !p.ours && below(p)) {
+            // Also one that hides which agent it is of, as the programs of macOS do.
             let mut found = reason(ReasonKind::Agent);
             found.count = Some(1);
             facts.only_here.insert(0, found);
@@ -847,8 +875,13 @@ impl Git {
     /// Removes the copy if it still is removable; else says why it stays. Nothing is forced
     /// and the branch stays.
     pub fn remove_copy(&self, ask: &CopyAsk) -> std::result::Result<Removed, String> {
+        // Looked at again now: a list's look at the processes may be old.
+        let now = CopyAsk {
+            scan: None,
+            ..ask.clone()
+        };
         let facts = self
-            .copy_facts(ask)
+            .copy_facts(&now)
             .ok_or("there is no copy of Switchyard's there")?;
         if !facts.removable() {
             let why: Vec<String> = facts.only_here.iter().map(reason_words).collect();
@@ -1009,6 +1042,7 @@ mod tests {
                 pr_head: None,
                 build_names: Vec::new(),
                 agents: Vec::new(),
+                scan: None,
             }
         }
 
@@ -1319,6 +1353,7 @@ mod tests {
             pr_head: None,
             build_names: Vec::new(),
             agents: Vec::new(),
+            scan: None,
         };
         let empty = git.init_scratch(&root, "empty").unwrap();
         put(&empty, ".switchyard/brief.md", "x");
@@ -1513,5 +1548,31 @@ mod tests {
         let at = mounted_below(&dir, on_another_disk).unwrap();
         assert_eq!(at, Some(dir.join("target/mounted")));
         assert_eq!(mounted_below(&dir, |m, _| m.dev()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_list_looks_at_the_processes_once_and_a_removal_again() {
+        let w = world();
+        let (path, mut ask) = w.copy("feat");
+        ask.scan = Some(format!("list-{}", std::process::id()));
+        assert_eq!(kinds(&ask), []);
+        let out = Command::new("/bin/sh")
+            .args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"])
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let same_list = kinds(&ask);
+        let removed = remove(&ask);
+        let next_list = kinds(&CopyAsk {
+            scan: Some("another".into()),
+            ..ask.clone()
+        });
+        // SAFETY: the process that was started above.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        assert_eq!(same_list, []);
+        assert!(removed.is_err() && path.exists(), "{removed:?}");
+        assert_eq!(next_list, [ReasonKind::Agent]);
     }
 }

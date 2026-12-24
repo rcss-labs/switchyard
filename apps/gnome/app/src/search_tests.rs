@@ -247,7 +247,8 @@ fn continues_or_says_why_not() {
 fn a_late_continue_moves_nobody() {
     let rig = rig(|data| {
         data.method_delays
-            .insert(method::SEARCH_CONTINUE.into(), Duration::from_millis(400));
+            // Longer than a busy computer takes to hide the page.
+            .insert(method::SEARCH_CONTINUE.into(), Duration::from_secs(3));
     });
     rig.type_words("multipart");
     rig.until("the hits", || rig.there("sy-search-continue-claude:aa1"));
@@ -277,6 +278,7 @@ fn deleting_the_index_asks_and_searches_again_once() {
     rig.until("the index to be read", || {
         rig.says("Reading old conversations: 0 of 4")
     });
+    assert_eq!(rig.asked(method::SEARCH_QUERY), asked, "the index is empty");
     let mut status = rig.core.data().search.as_ref().unwrap().status.clone();
     status.indexing = false;
     rig.core.data().search.as_mut().unwrap().status = status.clone();
@@ -331,4 +333,49 @@ pub(crate) fn search_old_work() {
     continues_or_says_why_not();
     a_late_continue_moves_nobody();
     deleting_the_index_asks_and_searches_again_once();
+    a_removed_agent_is_not_offered_and_the_computer_filter_keeps_its_name();
+}
+
+fn a_removed_agent_is_not_offered_and_the_computer_filter_keeps_its_name() {
+    let rig = rig(|data| {
+        let mut host = data.hosts[0].clone();
+        host.name = "studio".into();
+        data.hosts.push(host);
+    });
+    rig.type_words("multipart");
+    rig.until("the hits", || rig.there("sy-search-continue-claude:aa1"));
+    rig.click("sy-search-continue-claude:aa1");
+    rig.until("an agent to have it", || {
+        rig.there("sy-search-open-claude:aa1")
+    });
+    rig.core
+        .push_event(&switchyard_proto::Event::SessionRemoved {
+            id: "continued-claude-aa1".into(),
+        });
+    rig.until("no agent to open", || {
+        !rig.there("sy-search-open-claude:aa1") && rig.there("sy-search-continue-claude:aa1")
+    });
+
+    let computer = named(&rig.root(), "sy-search-host")
+        .downcast::<gtk::DropDown>()
+        .unwrap();
+    let shown = || {
+        computer
+            .selected_item()
+            .and_downcast::<gtk::StringObject>()
+            .map(|s| s.string().to_string())
+            .unwrap_or_default()
+    };
+    let count = || computer.model().map_or(0, |m| m.n_items());
+    let before = count();
+    // The last one is the computer added above.
+    computer.set_selected(before - 1);
+    assert_eq!(shown(), "studio");
+    let mut host = rig.core.data().hosts[0].clone();
+    host.name = "attic".into();
+    rig.core
+        .push_event(&switchyard_proto::Event::HostChanged(host));
+    rig.until("the new computer", || count() == before + 1);
+    assert_eq!(shown(), "studio", "still filtered by it");
+    rig.close();
 }

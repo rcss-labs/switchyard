@@ -137,6 +137,29 @@ extension AppStore {
         }
     }
 
+    /// What a Return of the owner would answer instead of sending the line.
+    @Test func aDialogIsOpenWhileCoreOrTheScreenSaysSo() async throws {
+        try await setup { t in
+            var codex = permission; codex.dialog = "Would you like to run"; codex.dialogCommand = "ls"
+            t.core.ask("s2", codex)
+            #expect(await t.shows("s2", "p1"))
+            #expect(t.store.dialogIsOpen("s2"))
+            // Core takes it for answered, and the CLI still shows it.
+            t.terminal("s2").screen = "Would you like to run the following command?\n$ ls\nesc to cancel"
+            var over = try #require(t.store.session("s2"))
+            over.question = nil; over.state = .running; over.waitingReason = nil
+            t.server.broadcast(.sessionChanged(over))
+            #expect(await waitUntil { t.question("s2") == nil })
+            #expect(t.store.dialogIsOpen("s2"))
+            t.terminal("s2").screen = "> "
+            #expect(!t.store.dialogIsOpen("s2"))
+            // A question in words is not a dialog: Return sends what answers it.
+            t.core.ask("s2", message)
+            #expect(await t.shows("s2", "m1"))
+            #expect(!t.store.dialogIsOpen("s2"))
+        }
+    }
+
     /// A `y` that finds no dialog stands in the prompt line.
     @Test(arguments: [true, false]) func aYesThatFoundItsDialogGoneStaysInTheLine(stillThere: Bool) async throws {
         try await setup { t in

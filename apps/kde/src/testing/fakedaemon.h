@@ -129,6 +129,7 @@ public:
     QJsonObject lastCreate; // the params of the last sessions.create
     QList<QJsonObject> creates;
     QSet<QString> createFailures; // source item ids whose sessions.create is refused
+    QString createRefusal = QStringLiteral("the branch is checked out somewhere else"); // what it says then
     bool createSilent = false;    // the agent is made and no answer comes
     QString actDetailError;       // the change is made, and the item cannot be read after it
     QString draftFailure, peopleFailure;
@@ -137,6 +138,22 @@ public:
     void seedCare();
     QMap<QString, QJsonObject> progressLists; // session id -> SessionProgress
     bool progressDeferred = false;
+    // 0.1.13 (fake013.cpp). `seedWatch` adds its capabilities.
+    void installWatch();
+    void seedWatch();
+    QJsonObject told(const QString &text) const; // the answer of sessions.tell
+    QList<QJsonObject> tells;                    // params of sessions.tell
+    std::optional<QPair<int, QString>> tellFailure;
+    bool tellDeferred = false, triesDeferred = false;
+    QMap<QString, QJsonArray> circleTries;
+    void seedCollisions();
+    void seedLimits();
+    QJsonObject limits;               // limits.get
+    QList<QJsonObject> typedAnswers;  // terminals.typed
+    bool limitsDeferred = false;
+    bool quietFails = false; // sessions.circles_quiet, collisions.quiet
+    QJsonArray collisions; // collisions.list
+    bool collisionsDeferred = false;
     QMap<QString, QJsonObject> checks; // item id -> TicketCheck
     bool readyDeferred = false;
     QMap<QString, QJsonObject> teachViews; // project -> TeachView
@@ -149,6 +166,23 @@ public:
     QJsonObject attached(const QStringList &paths) const; // the answer of sessions.attach
     /// Sets the session's progress and pushes session_changed.
     void report(const QString &session, const sy::RunProgress &progress);
+
+    // copies.* (fakecopies.cpp, docs/api.md "Copies"). `seedCopies` adds the capability and invented copies. A job
+    // goes on only when the test moves it with `moveJob` and `endJob`.
+    void installCopies();
+    void seedCopies();
+    QList<QJsonObject> copies, removedCopies;
+    std::optional<QJsonObject> job;
+    QJsonObject buildNames;
+    QList<QJsonObject> copyLists, copyFrees, copyRestores, copyNames; // params
+    int copyStops = 0;
+    bool freeDeferred = false, listDeferred = false, restoreDeferred = false;
+    std::optional<QPair<int, QString>> freeFailure, restoreFailure;
+    QJsonObject copiesAnswer(bool withList = true) const;
+    void pushCopies(bool withList = true);
+    /// The result of one copy of the running job; `state` is removed, kept or not_known.
+    void moveJob(const QString &id, const QString &state, const QString &reason = {});
+    void endJob(qint64 freed);
 
     // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core
     // (tests clear it for that),

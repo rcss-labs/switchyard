@@ -226,6 +226,7 @@ pub struct FakeData {
     pub method_delays: HashMap<String, Duration>,
     /// Changing items and templates.
     pub tickets: super::FakeTickets,
+    pub later: super::FakeLater,
     /// Every request seen, in order. Parameters are kept so tests can check what was sent.
     pub requests: Vec<(String, Value)>,
     /// Methods that answer with an internal error, to exercise error states.
@@ -285,6 +286,7 @@ impl Default for FakeData {
             holds_prompt: false,
             wanted_on_register: vec![],
             tickets: Default::default(),
+            later: Default::default(),
             workers: BTreeMap::new(),
             tool_files: vec![],
             extension_warnings: Some(vec![]),
@@ -590,9 +592,10 @@ fn serve_connection(
         }
         let late = {
             let mut guard = data.lock().unwrap();
-            (request.method == method::TEMPLATES_LIST)
-                .then(|| guard.tickets.late_list.take())
-                .flatten()
+            match request.method.as_str() {
+                method::TEMPLATES_LIST => guard.tickets.late_list.take(),
+                name => guard.later.late.remove(name),
+            }
         };
         if let (Some(delay), Ok(mut late)) = (late, writer.try_clone()) {
             let outcome = {
@@ -1071,6 +1074,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             if data.copies.is_some() {
                 can.push(CAPABILITY_COPIES);
             }
+            can.extend(data.later.capabilities());
             if !can.is_empty() {
                 ping["capabilities"] = json!(can);
             }
@@ -1203,6 +1207,11 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         SESSIONS_CREATE => {
             let request: CreateSession = serde_json::from_value(params.clone())
                 .map_err(|e| (error_code::INVALID_PARAMS, e.to_string()))?;
+            if !request.attachments.is_empty() {
+                if let Some(failure) = data.later.attach_failure.clone() {
+                    return Err(failure);
+                }
+            }
             let asked = request.source_item_id.clone().unwrap_or_default();
             if let Some(message) = data.tickets.create_failures.remove(&asked) {
                 return Err((-32000, message));
@@ -1245,6 +1254,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 repo_path,
                 branch,
                 base_branch: Some("main".into()),
+                progress: None,
                 graduated_to: None,
                 tmux_target: String::new(),
                 state: SessionState::Preparing,
@@ -1266,7 +1276,6 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 created_at: chrono::Utc::now(),
                 ended_at: None,
                 usage: TokenUsage::default(),
-                progress: Default::default(),
                 circles: Default::default(),
                 circles_quiet: Default::default(),
                 collisions: Default::default(),
@@ -1552,6 +1561,8 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         INBOX_ACT | INBOX_PEOPLE | INBOX_DRAFT_COMMENT => {
             super::fake_tickets::dispatch(data, name, params, events)
         }
+        SESSIONS_PROGRESS | SESSIONS_ATTACH | INBOX_READY | TEACH_LIST | TEACH_LOOK | TEACH_ADD
+        | TEACH_REFUSE => super::fake_012::dispatch(data, name, params, events),
         SETTINGS_GET => {
             let mut answer = json!(data.settings);
             if data.settings_without_remote_control {

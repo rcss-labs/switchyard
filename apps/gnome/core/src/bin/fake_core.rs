@@ -1,5 +1,5 @@
 //! Serves sample data on a socket so the app can be run and screenshotted without a real Core.
-//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search]
+//! usage: switchyard-fake-core SOCKET_PATH [--old-core] [--direct] [--no-connectors] [--connectors mixed|bad|connected|no-onepassword|form|replace|problems] [--connect-delay MS] [--no-connect] [--empty-inbox] [--empty] [--source-down] [--pulls failing|ready] [--search] [--later]
 
 use app_core::testing::{
     enable_copies, enable_projects, enable_questions, enable_tickets, sample_data,
@@ -137,6 +137,10 @@ fn main() {
             "ag-docdb",
             kind != "ready",
         ));
+    }
+    // Progress, the ticket check, what agents should know and attachments.
+    if flags.iter().any(|f| f == "--later") {
+        app_core::testing::sample_later(&mut data);
     }
     // Invented conversations to search.
     if flags.iter().any(|f| f == "--search") {

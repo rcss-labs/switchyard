@@ -16,6 +16,7 @@ fn session(
     age_minutes: i64,
 ) -> Session {
     Session {
+        progress: None,
         id: id.into(),
         name: name.into(),
         source_item_id: source.map(str::to_string),
@@ -58,7 +59,6 @@ fn session(
             estimated_cost_usd: 2.37,
             unpriced_models: vec![],
         },
-        progress: Default::default(),
         circles: Default::default(),
         circles_quiet: Default::default(),
         collisions: Default::default(),

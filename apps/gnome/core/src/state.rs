@@ -142,6 +142,18 @@ pub struct AppState {
     pub open_supported: bool,
     /// Counts what was changed in the inbox from here: a list asked for before is out of date.
     pub(crate) inbox_edits: u64,
+    /// The checks of inbox items, and how many events each had: a later answer of an earlier
+    /// question does not go over what an event brought.
+    pub ticket_checks: BTreeMap<String, TicketCheck>,
+    pub(crate) check_events: BTreeMap<String, u64>,
+    /// "What agents should know", by project.
+    pub teach: BTreeMap<String, TeachView>,
+    /// How many entries of a project wait for the owner.
+    pub teach_open: BTreeMap<String, u32>,
+    /// Why the last `teach.list` or `teach.look` of a project failed.
+    pub teach_problems: BTreeMap<String, String>,
+    /// The number of the last call for a project, and of the newest answer taken.
+    pub(crate) teach_calls: BTreeMap<String, (u64, u64)>,
     /// The number of the newest list that was taken.
     pub(crate) inbox_list: u64,
     pub hosts: Vec<Host>,
@@ -235,6 +247,12 @@ impl Default for AppState {
             open_supported: true,
             inbox_edits: 0,
             inbox_list: 0,
+            ticket_checks: BTreeMap::new(),
+            check_events: BTreeMap::new(),
+            teach: BTreeMap::new(),
+            teach_open: BTreeMap::new(),
+            teach_problems: BTreeMap::new(),
+            teach_calls: BTreeMap::new(),
             hosts: vec![],
             settings: None,
             repos: vec![],
@@ -277,6 +295,10 @@ impl Default for AppState {
 
 impl AppState {
     /// Core runs agents in the app's own terminals . Without this the app can only say that the Core is too old.
+    pub fn has(&self, capability: &str) -> bool {
+        self.capabilities.iter().any(|c| c == capability)
+    }
+
     pub fn direct_terminal(&self) -> bool {
         self.capabilities
             .iter()
@@ -561,15 +583,23 @@ impl AppState {
             | Event::ExtensionsChanged {}
             | Event::TemplatesChanged {} => None,
             // 0.1.12 and 0.1.13: their GNOME sides are joined later.
-            Event::CollisionsChanged {}
-            | Event::LimitsChanged(_)
-            | Event::TerminalType { .. }
-            | Event::TeachChanged { .. }
-            | Event::TicketCheckChanged(_) => None,
+            Event::CollisionsChanged {} | Event::LimitsChanged(_) | Event::TerminalType { .. } => {
+                None
+            }
             // Taken by `copies::State`, not yet here.
             Event::CopiesChanged(_) => None,
             // The controller lists them again.
             Event::ProjectsChanged {} => None,
+            Event::TicketCheckChanged(check) => {
+                *self.check_events.entry(check.item_id.clone()).or_default() += 1;
+                self.ticket_checks.insert(check.item_id.clone(), *check);
+                None
+            }
+            // The controller lists a project again when it was opened.
+            Event::TeachChanged { project, open } => {
+                self.teach_open.insert(project, open);
+                None
+            }
             Event::UpdateChanged(status) => {
                 self.apply_update_status(status);
                 None

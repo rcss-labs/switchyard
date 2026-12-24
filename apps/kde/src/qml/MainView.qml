@@ -32,6 +32,9 @@ Item {
     Shortcut { sequence: "Ctrl+N"; onActivated: view.newAgent(null) }
     Shortcut { sequence: "Ctrl+F"; onActivated: sidebar.focusSearch() }
 
+    CollisionsPanel {}
+    CollisionDiff {}
+
     UpdateBanner {
         id: updateBanner
         anchors { top: parent.top; left: parent.left; right: parent.right }
@@ -157,6 +160,7 @@ Item {
         else if (entry.kind === "refresh") app.refreshInbox()
         else if (entry.kind === "update") app.checkForUpdates()
         else if (entry.kind === "settings") openSettings(entry.id)
+        else if (entry.kind === "disk") openSettings("disk")
         else if (entry.kind === "finish") { openAgentPage(entry.id); Qt.callLater(() => agentPage.finish()) }
     }
 

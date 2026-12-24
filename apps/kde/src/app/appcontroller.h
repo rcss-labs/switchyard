@@ -16,6 +16,11 @@
 #include "client/links.h"
 #include "models/attachments.h"
 #include "models/progress.h"
+#include "models/circles.h"
+#include "models/collisions.h"
+#include "models/limits.h"
+#include "models/tell.h"
+#include "models/copies.h"
 #include "models/teach.h"
 #include "models/ticketcheck.h"
 #include "models/inboxreader.h"
@@ -335,8 +340,18 @@ public:
     Q_INVOKABLE QString unsavedWork() const;
     Q_PROPERTY(sy::ProgressController *progress READ progress CONSTANT)
     sy::ProgressController *progress() { return &m_progress; }
+    Q_PROPERTY(sy::CirclesController *circles READ circles CONSTANT)
+    sy::CirclesController *circles() { return &m_circles; }
+    Q_PROPERTY(sy::CollisionsController *collisions READ collisions CONSTANT)
+    sy::CollisionsController *collisions() { return &m_collisions; }
+    Q_PROPERTY(sy::LimitsController *limits READ limits CONSTANT)
+    sy::LimitsController *limits() { return &m_limits; }
+    Q_PROPERTY(sy::TellController *tell READ tell CONSTANT)
+    sy::TellController *tell() { return &m_tell; }
     Q_PROPERTY(sy::AttachmentsController *attachments READ attachments CONSTANT)
     sy::AttachmentsController *attachments() { return &m_attachments; }
+    Q_PROPERTY(sy::CopiesController *copies READ copies CONSTANT)
+    sy::CopiesController *copies() { return &m_copies; }
     Q_PROPERTY(sy::TeachController *teach READ teach CONSTANT)
     sy::TeachController *teach() { return &m_teach; }
     Q_PROPERTY(sy::TicketCheckController *ticketCheck READ ticketCheck CONSTANT)
@@ -427,8 +442,13 @@ private:
     sy::TemplatesController m_templates;
     sy::StartPlan m_startPlan;
     sy::ProgressController m_progress;
+    sy::CopiesController m_copies;
     sy::TeachController m_teach;
     sy::AttachmentsController m_attachments;
+    sy::CirclesController m_circles;
+    sy::TellController m_tell;
+    sy::CollisionsController m_collisions;
+    sy::LimitsController m_limits;
     sy::PullsController m_pulls;
     sy::SearchController m_search;
     std::function<void()> m_leaveProceed, m_leaveCancelled;

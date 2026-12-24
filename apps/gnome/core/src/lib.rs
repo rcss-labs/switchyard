@@ -3,6 +3,7 @@
 
 pub mod api_types;
 pub mod asknotice;
+pub mod attach;
 pub mod client;
 pub mod connectors;
 pub mod containers;
@@ -20,13 +21,16 @@ pub mod markdown;
 pub mod modelusage;
 pub mod otherhosts;
 pub mod panel;
+pub mod progress;
 pub mod pulls;
 pub mod questions;
+pub mod ready;
 pub mod search;
 pub mod secret;
 pub mod startplan;
 pub mod state;
 pub mod suggest;
+pub mod teach;
 pub mod templates;
 pub mod terminalhost;
 /// Fake Core and sample data. Only for tests and screenshots; the shipped binary builds without it.

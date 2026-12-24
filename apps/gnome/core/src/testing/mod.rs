@@ -1,6 +1,7 @@
 //! A fake Core that speaks docs/api.md over a real Unix socket. Used by the tests and by the
 //! `switchyard-fake-core` binary that feeds the screenshots.
 
+mod fake_012;
 mod fake_copies;
 mod fake_core;
 mod fake_pulls;
@@ -12,6 +13,7 @@ mod questions_sample;
 mod sample;
 mod workers_sample;
 
+pub use fake_012::{sample_later, FakeLater};
 pub use fake_copies::{enable_copies, FakeCopies};
 pub use fake_core::{
     FakeCore, FakeData, FakeDocker, FakeSuggest, FakeUpdate, Insight, InstallOutcome,

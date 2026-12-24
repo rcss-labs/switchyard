@@ -377,6 +377,7 @@ impl Engine {
         candidate: Candidate,
         sessions: &[Session],
         merged: &BTreeMap<String, Merged>,
+        scan: Option<String>,
     ) -> Result<Option<Found>, String> {
         let agents = sessions
             .iter()
@@ -412,6 +413,7 @@ impl Engine {
             pr_head: request,
             build_names: self.copy_build_names(&candidate.project),
             agents,
+            scan,
         };
         let ws = self.workspace(&candidate.host).map_err(|e| e.message)?;
         let Some(facts) = ws.copy_facts(ask.clone()).await.map_err(|e| e.0)? else {
@@ -468,14 +470,17 @@ impl Engine {
         let sessions = self.store.list_sessions().unwrap_or_default();
         let merged = self.merged_requests(&sessions);
         let (candidates, mut not_listed) = self.candidates(&sessions).await;
+        // The computers look at their processes once for the whole list.
+        let scan = uuid::Uuid::new_v4().to_string();
         let mut found = Vec::new();
         for batch in candidates.chunks(AT_ONCE) {
             let mut looks = tokio::task::JoinSet::new();
             for candidate in batch.iter().cloned() {
                 let (engine, sessions, merged) = (self.arc(), sessions.clone(), merged.clone());
+                let scan = Some(scan.clone());
                 looks.spawn(async move {
                     let host = candidate.host.clone();
-                    let look = engine.inspect(candidate, &sessions, &merged).await;
+                    let look = engine.inspect(candidate, &sessions, &merged, scan).await;
                     look.map_err(|e| (host, e))
                 });
             }
@@ -743,7 +748,7 @@ impl Engine {
         let sessions = self.store.list_sessions().map_err(|e| e.to_string())?;
         let merged = self.merged_requests(&sessions);
         let now = self
-            .inspect(listed.candidate.clone(), &sessions, &merged)
+            .inspect(listed.candidate.clone(), &sessions, &merged, None)
             .await?
             .ok_or("it is not a copy of Switchyard's any more")?;
         if !now.copy.removable {

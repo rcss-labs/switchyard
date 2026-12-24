@@ -2111,8 +2111,8 @@ private slots:
         editFirstGlobalFile(s);
         auto *files = s.controller.toolFiles();
         const auto answer = [&](const char *button) {
-            auto *item = s.itemNamed(button);
-            QVERIFY2(item && item->isVisible(), button);
+            QQuickItem *item = nullptr;
+            QTRY_VERIFY2((item = s.itemNamed(button)) && item->isVisible(), button);
             QMetaObject::invokeMethod(item, "clicked");
             s.settle(300);
         };
@@ -2466,16 +2466,14 @@ private slots:
         openTerminalRunning(s, "exec sleep 100000");
         click(s, "panelButton-diff");
         s.controller.selectAgent("s4");
-        s.settle(400);
-        QVERIFY(panelRect(s).isEmpty());
+        QTRY_VERIFY(panelRect(s).isEmpty());
         s.controller.selectAgent("s3");
+        QTRY_VERIFY(panelRect(s).isEmpty());
         s.settle(400);
-        QVERIFY(panelRect(s).isEmpty());
         QVERIFY(terminalAt(s, s.window->terminalHost()->geometry().center()));
         click(s, "panelButton-diff");
         s.window->showAgent("s3", "terminal"); // what activating a notification does
-        s.settle(400);
-        QVERIFY(panelRect(s).isEmpty());
+        QTRY_VERIFY(panelRect(s).isEmpty());
     }
 
     void thePanelIsNeverWiderThanTheTerminalArea()
@@ -4428,11 +4426,12 @@ private slots:
         s.daemon.pulls["s3"] = pull;
         QVERIFY(s.waitConnected());
         QTRY_VERIFY(s.controller.pulls()->supported());
-        QElapsedTimer took;
-        took.start();
+        // Processor time: on a busy computer the clock says how long it waited, not what drawing costs.
+        const std::clock_t before = std::clock();
         s.controller.openAgent("s3", "pull");
-        QTRY_VERIFY(s.itemNamed("pullMark_x0"));
-        QVERIFY2(took.elapsed() < 4000, qPrintable(QString::number(took.elapsed())));
+        QTRY_VERIFY_WITH_TIMEOUT(s.itemNamed("pullMark_x0"), 60000);
+        const auto took = (std::clock() - before) * 1000 / CLOCKS_PER_SEC;
+        QVERIFY2(took < 4000, qPrintable(QString::number(took)));
         QVERIFY(!s.itemNamed("pullMark_x999") && !s.itemNamed("pullMark_y999"));
         s.settle(600);
         click(s, "moreChecks");
@@ -5172,6 +5171,276 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    // ---- "Free disk space" (0.1.14) -----------------------------------------------------------------------------------
+
+    static bool openDisk(Harness &s)
+    {
+        s.daemon.seedCopies();
+        if (!s.waitConnected()) return false;
+        s.openSettings("disk");
+        return QTest::qWaitFor([&] { return shown(s, "copyRow_a"); }, 5000);
+    }
+    static QStringList freedIds(Harness &s, int call)
+    {
+        QStringList out;
+        for (const auto &id : s.daemon.copyFrees.value(call).value("ids").toArray()) out << id.toString();
+        return out;
+    }
+
+    void foldersGoOnlyByAClickOnTheConfirmationNeverByReturn()
+    {
+        Harness s;
+        QVERIFY(openDisk(s));
+        QVERIFY(!shown(s, "copyRow_g")); // three rows, the rest on request
+        s.settle(400);
+        s.shot("disk");
+        click(s, "copiesMore");
+        QTRY_VERIFY(shown(s, "copyRow_g"));
+        click(s, "copiesFree");
+        QTRY_VERIFY(shown(s, "copiesConfirmFree"));
+        QCOMPARE(::textOf(s, "confirmPath_a"), QString("/home/sam/switchyard/worktrees/infra/DO-4501-eks-addons"));
+        s.settle(400);
+        s.shot("confirmation");
+        QQuickWindow *window = s.window->quickWidget()->quickWindow();
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Enter);
+        s.itemNamed("copiesConfirmFree")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Enter);
+        QTest::keyClick(window, Qt::Key_Select);
+        s.settle(300);
+        QCOMPARE(s.daemon.copyFrees.size(), 0);
+        click(s, "confirmTick_b");
+        s.shot("confirmation-one-taken-out");
+        env_changes(s);
+        QTRY_VERIFY(shown(s, "copiesNewList"));
+        QVERIFY(!s.itemNamed("copiesConfirmFree")->isEnabled());
+        s.settle(300);
+        s.shot("confirmation-list-changed");
+        click(s, "copiesNewList");
+        click(s, "copiesConfirmFree");
+        QTRY_COMPARE(s.daemon.copyFrees.size(), 1);
+        QCOMPARE(freedIds(s, 0), (QStringList{"a", "d", "f", "e"}));
+        QTRY_VERIFY(shown(s, "copiesStop"));
+        s.settle(400);
+        s.shot("removing");
+        s.daemon.moveJob("a", "removed");
+        s.daemon.moveJob("d", "kept", "1 new file");
+        s.daemon.moveJob("f", "removed");
+        s.daemon.moveJob("e", "removed");
+        s.daemon.endJob(19'200'000'000);
+        s.daemon.pushCopies();
+        QTRY_VERIFY(shown(s, "copiesResult"));
+        s.settle(400);
+        s.shot("result");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+    /// Under the open question a copy starts to finish an agent.
+    static void env_changes(Harness &s)
+    {
+        s.daemon.copies[0].insert("finishes_agent", true);
+        s.daemon.pushCopies();
+    }
+
+    void aRowsMenuActsOnThatCopyWhereverTheRowMovesTo()
+    {
+        Harness s;
+        QVERIFY(openDisk(s));
+        s.settle(400);
+        click(s, "copyMenu_b");
+        QTRY_VERIFY(shown(s, "copyFreeOne"));
+        s.daemon.copies[2].insert("bytes", 90'000'000'000LL); // another copy is now the largest
+        s.daemon.pushCopies();
+        s.settle(400);
+        click(s, "copyFreeOne");
+        QTRY_VERIFY(shown(s, "confirmPath_b"));
+        QVERIFY(!shown(s, "confirmPath_a"));
+        s.settle(300);
+        s.shot("confirmation-one-copy");
+        click(s, "copiesConfirmFree");
+        QTRY_COMPARE(s.daemon.copyFrees.size(), 1);
+        QCOMPARE(freedIds(s, 0), QStringList{"b"});
+        s.daemon.moveJob("b", "not_known", "studio did not answer");
+        QJsonObject entry = s.daemon.removedCopies[0];
+        entry.insert("id", "b");
+        entry.insert("branch", "fix-uploads");
+        entry.insert("not_known", true);
+        s.daemon.removedCopies << entry;
+        s.daemon.endJob(0);
+        s.daemon.pushCopies();
+        QTRY_VERIFY(shown(s, "removedUnknown_b"));
+        QVERIFY(!shown(s, "copyBringBack_b"));
+        QVERIFY(shown(s, "copyBringBack_z"));
+        s.settle(400);
+        s.shot("outcome-not-known");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void theSmallestWindowHoldsTheWholeDiskPage()
+    {
+        Harness s;
+        QVERIFY(openDisk(s));
+        s.smallestWindow();
+        for (const char *name : {"settingsTab-general", "settingsTab-disk", "copiesMeasure", "copyMenu_a", "copiesFree"}) {
+            QQuickItem *item = s.itemNamed(name);
+            QVERIFY2(item && item->isVisible(), name);
+            const QRect at = sceneRect(item);
+            QVERIFY2(at.left() >= 0 && at.right() < s.window->quickWidget()->width(), name);
+        }
+    }
+
+    void aRemovedCopyLeavesTheOtherRowsAsTheyAre()
+    {
+        Harness s;
+        QVERIFY(openDisk(s));
+        QPointer<QQuickItem> row = s.itemNamed("copyRow_b"), gone = s.itemNamed("copyBringBack_z");
+        QVERIFY(row && gone);
+        s.daemon.copies.removeFirst();
+        QJsonObject entry = s.daemon.removedCopies[0];
+        entry.insert("id", "a");
+        s.daemon.removedCopies.prepend(entry);
+        s.daemon.pushCopies();
+        QTRY_VERIFY(!shown(s, "copyRow_a") && shown(s, "copyBringBack_a"));
+        s.settle(100);
+        QCOMPARE(s.itemNamed("copyRow_b"), row.data()); // not made anew
+        QCOMPARE(s.itemNamed("copyBringBack_z"), gone.data());
+    }
+
+    void aBuildNameIsShownAsItReadsAndSentAsItIs()
+    {
+        Harness s;
+        s.daemon.seedCopies();
+        const QString name = QStringLiteral("x\u202Ecod");
+        s.daemon.copies[0].insert("removable", false);
+        s.daemon.copies[0].insert("only_here", QJsonArray{QJsonObject{{"kind", "ignored"}, {"count", 1}, {"names", QJsonArray{name}}}});
+        QVERIFY(s.waitConnected());
+        s.openSettings("disk");
+        QTRY_VERIFY(shown(s, "copyMenu_a"));
+        s.settle(400);
+        click(s, "copyMenu_a");
+        QTRY_VERIFY(shown(s, "copyBuild_0"));
+        QVERIFY2(::textOf(s, "copyBuild_0").contains("x\\u{202e}cod"), qPrintable(::textOf(s, "copyBuild_0")));
+        s.settle(300);
+        click(s, "copyBuild_0");
+        QTRY_VERIFY(shown(s, "buildButtonsAccept"));
+        QVERIFY2(::textOf(s, "buildQuestionText").contains("x\\u{202e}cod"), qPrintable(::textOf(s, "buildQuestionText")));
+        s.settle(300);
+        click(s, "buildButtonsAccept");
+        QTRY_COMPARE(s.daemon.copyNames.size(), 1);
+        QCOMPARE(s.daemon.copyNames[0].value("names").toArray(), (QJsonArray{name}));
+    }
+
+    void theAgentPageSaysItsCopyWasRemovedAndBringsItBack()
+    {
+        Harness s;
+        s.daemon.seedCopies();
+        s.daemon.removedCopies[0].insert("session_id", "s1");
+        s.daemon.sessions["s1"].copyRemovedAt = QDateTime::currentDateTimeUtc().addDays(-1);
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "copyRemovedRestore"));
+        s.settle(600);
+        s.shot("agent-copy-removed");
+        click(s, "copyRemovedRestore");
+        QTRY_COMPARE(s.daemon.copyRestores.size(), 1);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void diskIsOfferedOnlyWithACoreThatCanDoIt()
+    {
+        auto offered = [](AppController &c) {
+            for (const QVariant &e : c.jump("Free disk", {}))
+                if (e.toMap().value("kind").toString() == "disk") return true;
+            return false;
+        };
+        { // one app at a time
+            Harness older;
+            QVERIFY(older.waitConnected());
+            older.openSettings("disk");
+            QVERIFY(!shown(older, "settingsTab-disk"));
+            QVERIFY(!shown(older, "copiesPane"));
+            QVERIFY(!offered(older.controller));
+        }
+        Harness s;
+        s.daemon.seedCopies();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(offered(s.controller));
+        s.openSettings("general");
+        QVERIFY(shown(s, "settingsTab-disk"));
+        QCOMPARE(s.daemon.copyLists.size(), 0); // another tab measures nothing
+        QObject *jump = s.window->quickWidget()->rootObject()->findChild<QObject *>("jumpField");
+        QVERIFY(jump);
+        QMetaObject::invokeMethod(jump, "open");
+        QTRY_VERIFY(jump->property("opened").toBool());
+        QTest::keyClicks(s.window->quickWidget(), "free disk");
+        QTRY_VERIFY(shown(s, "jump_disk_"));
+        s.settle(300);
+        s.shot("jump");
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_Return);
+        QTRY_VERIFY(shown(s, "copyRow_a"));
+    }
+
+    static QQuickItem *openSheetFor(Harness &s, const QString &item)
+    {
+        s.daemon.seedCare();
+        s.daemon.seedInboxSamples();
+        if (!s.waitConnected() || !QTest::qWaitFor([&] { return s.controller.inbox()->rowCount() > 3; }, 5000)) return nullptr;
+        QMetaObject::invokeMethod(s.mainView(), "newAgent", Q_ARG(QVariant, QVariant(s.controller.inboxItem(item))));
+        if (!QTest::qWaitFor([&] { return shown(s, "attachButton"); }, 5000)) return nullptr;
+        s.settle(600);
+        return s.itemNamed("attachmentChips");
+    }
+
+    void theFilesAreaIsNoTabStop()
+    {
+        Harness s;
+        QQuickItem *chips = openSheetFor(s, "i2");
+        QVERIFY(chips);
+        QVERIFY(!chips->activeFocusOnTab()); // it would show nothing
+    }
+
+    void theSheetAcceptsADropOnlyWhenItAddsAFile()
+    {
+        Harness s;
+        QQuickItem *chips = openSheetFor(s, "i2");
+        QVERIFY(chips);
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir("logs"));
+        QFile log(dir.filePath("phone.log"));
+        QVERIFY(log.open(QIODevice::WriteOnly));
+        log.write("one\n");
+        log.close();
+        auto drop = [&](const QString &path) {
+            QMimeData data;
+            data.setUrls({QUrl::fromLocalFile(path)});
+            const QPoint at = chips->mapToScene(QPointF(chips->width() / 2, chips->height() / 2)).toPoint();
+            QDragEnterEvent enter(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(s.window->quickWidget(), &enter);
+            QDragMoveEvent move(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            QApplication::sendEvent(s.window->quickWidget(), &move);
+            QDropEvent dropped(at, Qt::CopyAction, &data, Qt::LeftButton, Qt::NoModifier);
+            dropped.setAccepted(false);
+            QApplication::sendEvent(s.window->quickWidget(), &dropped);
+            return dropped.isAccepted();
+        };
+        QVERIFY(!drop(dir.filePath("logs")));
+        QVERIFY(!shown(s, "chip_0"));
+        QVERIFY(drop(log.fileName()));
+        QTRY_VERIFY(shown(s, "chip_0"));
+        QVERIFY(!drop(log.fileName())); // already there
+    }
+
+    void aRefusalThatNamesAFileIsShownAsText()
+    {
+        Harness s;
+        s.daemon.createFailures << "i2";
+        s.daemon.createRefusal = "<b>.png: too large";
+        QVERIFY(openSheetFor(s, "i2"));
+        click(s, "sheetButtonsAccept");
+        QTRY_VERIFY(s.itemNamed("sheetError") && s.itemNamed("sheetError")->property("text").toString().contains(".png"));
+        QCOMPARE(s.itemNamed("sheetError")->property("text").toString(), AppController::plainText("<b>.png: too large"));
+    }
+
     void filesOfStartSeveralGoToEveryAgent()
     {
         Harness s;
@@ -5228,6 +5497,219 @@ private slots:
         click(s, "filesDismiss");
         QTRY_VERIFY(!shown(s, "filesBar"));
         s.controller.attachments()->setTerminals(nullptr);
+    }
+
+    // ---- 0.1.13: circles ----
+
+    void theCirclesBarShowsTheTriesSendsWordsAndGoes()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.seedWatch();
+        s.daemon.sessions["s3"].circles->sample = "<b>FAILED</b> **port** 8080 already in use";
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(shown(s, "circlesBar") && shown(s, "circlingChip_s3"));
+        QCOMPARE(::textOf(s, "circlesSample"), QString("<b>FAILED</b> **port** 8080 already in use"));
+        s.settle(400);
+        s.shot("circles");
+        click(s, "circlesShowTries");
+        QTRY_VERIFY(shown(s, "tryCommand_5"));
+        s.settle(600);
+        s.shot("circles-tries");
+        auto *triesDialog = s.mainView()->findChild<QObject *>("circleTries");
+        QVERIFY(triesDialog);
+        QMetaObject::invokeMethod(triesDialog, "close");
+        s.settle(600);
+        QCOMPARE(s.daemon.tells.size(), 0);
+        click(s, "circlesTell");
+        QTRY_VERIFY(shown(s, "circlesText"));
+        QCOMPARE(::textOf(s, "circlesText"), QString()); // Switchyard writes nothing for the owner
+        s.itemNamed("circlesText")->setProperty("text", "Try another port.");
+        s.settle(300);
+        s.shot("circles-telling");
+        // The sign ends while words stand in the field: they stay in sight.
+        sy::Session over = s.daemon.sessions["s3"];
+        over.circles.reset();
+        s.daemon.pushSession(over);
+        QTRY_VERIFY(!shown(s, "circlesBar") && shown(s, "strayText"));
+        QCOMPARE(::textOf(s, "strayText"), QString("Try another port."));
+        QVERIFY(!s.controller.unsavedWork().isEmpty());
+        click(s, "strayDiscard");
+        QTRY_VERIFY(!shown(s, "strayText"));
+        QCOMPARE(s.controller.unsavedWork(), QString());
+        QCOMPARE(s.daemon.tells.size(), 0);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // ---- 0.1.13: collisions ----
+
+    void theCollisionCardShowsBothAndItsWordsGoToTheSecondAgent()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.seedWatch();
+        s.daemon.seedCollisions();
+        s.daemon.sessions["s3"].circles.reset();
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(shown(s, "collisionHeadline") && shown(s, "collisionNotice_0"));
+        QCOMPARE(::textOf(s, "collisionHeadline"), QString("src/client.rs is changed by two agents"));
+        s.settle(400);
+        s.shot("collision");
+        click(s, "collisionShowBoth");
+        QTRY_VERIFY(shown(s, "collisionPatch_1"));
+        QVERIFY(::textOf(s, "collisionPatch_0").contains("retry(<b>3</b>)"));
+        s.settle(600);
+        s.shot("collision-both");
+        s.controller.collisions()->closeDiff();
+        s.settle(600);
+        click(s, "collisionTell");
+        QTRY_VERIFY(shown(s, "collisionText"));
+        QVERIFY(::textOf(s, "collisionText").startsWith("Another agent, \"Retry the upload\""));
+        s.settle(300);
+        s.shot("collision-telling");
+        QCOMPARE(s.daemon.tells.size(), 0); // nothing goes without Send
+        click(s, "collisionTextSend");
+        QTRY_COMPARE(s.daemon.tells.size(), 1);
+        QCOMPARE(s.daemon.tells[0].value("id").toString(), QString("s3"));
+        QTRY_VERIFY(::textOf(s, "collisionTextState").startsWith("Sent."));
+        s.controller.collisions()->setPanelOpen(true);
+        s.settle(700);
+        s.shot("collision-panel");
+        QMetaObject::invokeMethod(s.mainView()->findChild<QObject *>("collisionsPanel"), "close");
+        s.settle(600);
+        QTRY_VERIFY(!s.controller.collisions()->panelOpen());
+        click(s, "collisionFine");
+        QTRY_VERIFY(!shown(s, "collisionNotice_0"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // ---- 0.1.13: limits ----
+
+    void theLimitsStandInTheSidebarAndOnUsageAndTheirSwitchesAreSaved()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.seedLimits();
+        s.daemon.repos.clear(); // a repository's own agent would win over the suggestion
+        s.daemon.sessions["s3"].limitStop = sy::LimitStop{"claude", "five_hours", QDateTime::currentDateTimeUtc().addSecs(7200), 0};
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(shown(s, "limitsRow") && shown(s, "agentLimitLine") && shown(s, "limitStop_s3"));
+        QVERIFY(::textOf(s, "agentLimitLine").startsWith("Limit reached, new at "));
+        QCOMPARE(::textOf(s, "limitsSummary"), QString::fromUtf8("Claude 78% \u00b7 Codex ?"));
+        click(s, "limitsRow");
+        QTRY_VERIFY(shown(s, "continueSwitch"));
+        QVERIFY(shown(s, "limitBar_0_0"));
+        QCOMPARE(::textOf(s, "limitNotTold_1"), QString("Codex does not tell how much is left"));
+        QVERIFY(!s.itemNamed("continueSwitch")->property("checked").toBool()); // off in a new installation
+        QVERIFY(!s.itemNamed("suggestSwitch")->property("checked").toBool());
+        s.settle(500);
+        s.shot("limits");
+        click(s, "continueSwitch");
+        click(s, "suggestSwitch");
+        QTRY_VERIFY(s.daemon.settings.received.value("continue_after_limit").toBool() && s.daemon.settings.received.value("suggest_agent_by_limits").toBool());
+        QTRY_COMPARE(::textOf(s, "limitSuggestion"), QString("now: Codex"));
+        QVERIFY(s.itemNamed("continueSwitch")->property("checked").toBool());
+        QVERIFY(::textOf(s, "limitWaiting").startsWith("1 agent goes on at "));
+        s.settle(400);
+        s.shot("limits-on");
+        s.newAgent();
+        QTRY_VERIFY(shown(s, "agentLimitHint"));
+        QCOMPARE(s.itemNamed("agentBox")->property("currentIndex").toInt(), 1);
+        QCOMPARE(::textOf(s, "agentLimitHint"), QString("Codex has more left"));
+        s.settle(400);
+        s.shot("limits-new-agent");
+        s.closeSheets();
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QString("general")));
+        QTRY_VERIFY(shown(s, "noticeCirclesBox") || s.daemon.capabilities.indexOf("circles") < 0);
+        QTRY_VERIFY(shown(s, "continueAfterLimitBox"));
+        QVERIFY(s.itemNamed("continueAfterLimitBox")->property("checked").toBool()); // what Usage saved
+        s.settle(400);
+        s.shot("limits-settings");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // What the owner writes for an agent must not reach its terminal because a notice above it changed the size.
+    void theKeyboardStaysInTheWordsWhileTheNoticesMoveTheTerminal()
+    {
+        Harness s;
+        s.daemon.seedWatch();
+        s.daemon.seedCollisions();
+        QTemporaryDir out;
+        const QString typed = out.filePath("typed");
+        openTerminalRunning(s, QString("stty -icanon -echo min 1; exec cat >%1").arg(typed));
+        s.window->activateWindow();
+        QVERIFY(QTest::qWaitForWindowActive(s.window.get()));
+        clickTerminal(s);
+        const auto type = [&](const QString &words) {
+            for (const QChar c : words) {
+                QVERIFY(QApplication::focusWidget());
+                QTest::keyClick(QApplication::focusWidget(), c.toLatin1());
+            }
+            s.settle(400);
+        };
+        QTRY_VERIFY(shown(s, "circlesTell"));
+        click(s, "circlesTell");
+        const QString line = QString("try another port ").repeated(12); // wraps: the terminal moves
+        type(line);
+        QCOMPARE(::textOf(s, "circlesText"), line);
+        sy::Session over = s.daemon.sessions["s3"];
+        over.circles.reset();
+        s.daemon.pushSession(over);
+        QTRY_VERIFY(shown(s, "strayText"));
+        s.settle(400);
+        type("now");
+        QCOMPARE(::textOf(s, "strayText"), line + "now");
+        click(s, "strayDiscard");
+        QTRY_VERIFY(shown(s, "collisionTell"));
+        click(s, "collisionTell");
+        const QString prefill = ::textOf(s, "collisionText");
+        type("x");
+        QCOMPARE(::textOf(s, "collisionText"), prefill + "x");
+        QCOMPARE(fileContent(typed), QByteArray());
+    }
+
+    void theExplanationsOfTheSettingsStayInTheirPanel()
+    {
+        Harness s;
+        s.daemon.seedCare();
+        s.daemon.seedWatch();
+        s.daemon.seedLimits();
+        QVERIFY(s.waitConnected());
+        QMetaObject::invokeMethod(s.mainView(), "openSettings", Q_ARG(QVariant, QString("general")));
+        QTRY_VERIFY(shown(s, "continueAfterLimitBox") && shown(s, "noticeCirclesBox"));
+        for (const int width : {1340, 1380, 1420}) {
+            s.window->resize(width, 900);
+            s.settle(600);
+            const QRect panel = sceneRect(s.itemNamed("workspacesPanel"));
+            int seen = 0;
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem())) {
+                if (!item->objectName().endsWith("Note") || !item->isVisible()) continue;
+                const QRect r = sceneRect(item);
+                if (r.left() < panel.left() || r.left() > panel.right()) continue;
+                ++seen;
+                QVERIFY2(r.right() <= panel.right(),
+                         qPrintable(QString("%1 at %2: %3 over %4").arg(item->objectName()).arg(width).arg(r.right()).arg(panel.right())));
+            }
+            QVERIFY(seen >= 4);
+        }
+    }
+
+    void theTriesCloseWhenAnotherAgentIsShown()
+    {
+        Harness s;
+        s.daemon.seedWatch();
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(shown(s, "circlesShowTries"));
+        click(s, "circlesShowTries");
+        auto *dialog = s.mainView()->findChild<QObject *>("circleTries");
+        QVERIFY(dialog);
+        QTRY_VERIFY(dialog->property("visible").toBool());
+        s.window->showAgent("s4", "terminal"); // a notification is activated
+        QTRY_VERIFY(!dialog->property("visible").toBool());
     }
 };
 

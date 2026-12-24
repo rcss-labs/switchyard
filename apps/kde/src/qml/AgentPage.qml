@@ -64,6 +64,10 @@ Item {
             Layout.fillWidth: true
             agent: page.agent
         }
+        CopyRemovedBar {
+            Layout.fillWidth: true
+            agent: page.agent
+        }
 
         // The whole reason a failed agent gave, selectable, with Retry.
         Rectangle {
@@ -115,6 +119,12 @@ Item {
             }
         }
         QQC2.Label { id: retryError; visible: text !== ""; color: Kirigami.Theme.negativeTextColor; Layout.leftMargin: Kirigami.Units.largeSpacing; wrapMode: Text.Wrap; Layout.fillWidth: true }
+
+        AgentNotices {
+            Layout.fillWidth: true
+            agent: page.agent
+            limit: Math.floor(page.height * 0.45)
+        }
 
         RowLayout {
             Layout.fillWidth: true

@@ -185,6 +185,19 @@ impl<'a> Ignored<'a> {
     }
 }
 
+/// The step of a rebase that a line of a reflog tells, also of `pull --rebase`, which writes
+/// `pull --rebase (pick): ...`, or `pull (pick): ...` when the setting asks for it.
+fn rebase_step(said: &str) -> Option<&str> {
+    let action = said.split(": ").next()?;
+    if !(action.starts_with("rebase") || action.starts_with("pull")) {
+        return None;
+    }
+    action
+        .strip_suffix(')')?
+        .rsplit_once('(')
+        .map(|(_, step)| step)
+}
+
 /// Whether a line of a reflog says that a commit was made.
 fn made(said: &str) -> bool {
     let made = ["commit", "cherry-pick", "revert", "am:"];
@@ -328,7 +341,7 @@ impl Git {
             let (sha, said) = line.split_once(' ').unwrap_or((line, ""));
             if said.starts_with("clone:") {
                 brought.push(sha.to_string());
-            } else if made(said) {
+            } else if rebase_step(said).is_none() && made(said) {
                 made_here.push(sha.to_string());
             }
         }
@@ -340,18 +353,6 @@ impl Git {
             ),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
-        }
-        // Tags that came with a clone are packed; one made here is not.
-        if made_here.is_empty() {
-            match std::fs::read_to_string(git_dir.join("packed-refs")) {
-                Ok(text) => brought.extend(
-                    text.lines()
-                        .filter_map(|line| line.split_once(" refs/tags/"))
-                        .filter_map(|(sha, _)| self.commit_of(top, sha)),
-                ),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
         }
         // A commit that was made and left again is in no ref and only in the log.
         let mut args = vec!["rev-list", "--max-count=1", "HEAD", "--branches", "--tags"];
@@ -378,14 +379,15 @@ impl Git {
         let mut rebasing: Option<Vec<String>> = None;
         for line in self.listing(top, &log)?.iter().rev() {
             let (sha, said) = line.split_once(' ').unwrap_or((line, ""));
-            if said.starts_with("rebase") && said.contains("(start)") {
-                own.extend(rebasing.replace(Vec::new()).unwrap_or_default());
-            } else if said.starts_with("rebase") && said.contains("(finish)") {
-                rebasing = None;
-            } else if said.starts_with("rebase") && said.contains("(abort)") {
-                own.extend(rebasing.take().unwrap_or_default());
-            } else if made(said) {
-                rebasing.as_mut().unwrap_or(&mut own).push(sha.to_string());
+            match rebase_step(said) {
+                Some("start") => own.extend(rebasing.replace(Vec::new()).unwrap_or_default()),
+                Some("finish") => rebasing = None,
+                Some("abort") => own.extend(rebasing.take().unwrap_or_default()),
+                Some(_) => {}
+                None if made(said) => {
+                    rebasing.as_mut().unwrap_or(&mut own).push(sha.to_string());
+                }
+                None => {}
             }
         }
         own.extend(rebasing.unwrap_or_default());

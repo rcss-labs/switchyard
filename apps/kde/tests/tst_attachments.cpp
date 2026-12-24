@@ -121,6 +121,57 @@ private slots:
         QCOMPARE(terminals.typed.size(), 2);
     }
 
+    void aFolderStaysWithTheTerminal()
+    {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkdir("logs"));
+        const QString file = write(dir, "phone.log", "x\n");
+        QMimeData folder;
+        folder.setUrls({QUrl::fromLocalFile(dir.filePath("logs"))});
+        QVERIFY(!carriesFiles(&folder)); // pasted by the terminal itself, as before files could be attached
+        QMimeData mixed;
+        mixed.setUrls({QUrl::fromLocalFile(file), QUrl::fromLocalFile(dir.filePath("logs"))});
+        QVERIFY(!carriesFiles(&mixed));
+        AttachmentSet set;
+        QVERIFY(!set.addUrls(folder.urls()));
+        QVERIFY(set.addUrls(mixed.urls())); // a form takes the file of them
+        QCOMPARE(set.paths(), QStringList{file});
+        QVERIFY(!set.addUrls({QUrl::fromLocalFile(file)})); // nothing new: no chip was added
+        QMimeData again;
+        again.setUrls({QUrl::fromLocalFile(file)});
+        QVERIFY(set.take(&again)); // pasted twice, it is still not pasted as text
+        QCOMPARE(set.paths().size(), 1);
+    }
+
+    void nothingIsPastedWhileTheAgentShowsADialog()
+    {
+        CoreEnv env([](FakeDaemon &d) { d.seedCare(); });
+        QVERIFY(env.connected());
+        AttachmentsController *a = env.controller.attachments();
+        StubTerminals terminals;
+        a->setTerminals(&terminals);
+        QTemporaryDir dir;
+        QMimeData drop;
+        drop.setUrls({QUrl::fromLocalFile(write(dir, "y.log", "x\n"))});
+        env.daemon.attachDeferred = true;
+        a->give("s3", &drop);
+        QTRY_COMPARE(env.server.countOf("sessions.attach"), 1);
+        // A dialog opens while the file is copied: a key of the path would answer it.
+        Question question;
+        question.id = "p1";
+        question.kind = "permission";
+        question.title = "Wants to run a command";
+        Session asking = env.daemon.sessions.value("s3");
+        asking.state = SessionState::WaitingOnMe;
+        asking.waitingReason = WaitingReason::Question;
+        asking.question = question;
+        env.daemon.pushSession(asking);
+        QTRY_VERIFY(env.controller.session("s3")->question.has_value());
+        QVERIFY(env.server.release("sessions.attach", FakeReply::ok(env.daemon.attached(drop.urls().isEmpty() ? QStringList() : QStringList{drop.urls()[0].toLocalFile()}))));
+        QTRY_COMPARE(a->problem("s3"), QString("Answer that first"));
+        QVERIFY(terminals.typed.isEmpty());
+    }
+
     void anOlderCoreLeavesTheTerminalAlone()
     {
         CoreEnv env([](FakeDaemon &d) { d.seedCare(); d.capabilities.removeAll("attachments"); });

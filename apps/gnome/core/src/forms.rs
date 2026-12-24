@@ -77,7 +77,6 @@ impl NewAgentForm {
         };
         let first_prompt = non_empty(&self.first_prompt);
         Ok(CreateSession {
-            attachments: Default::default(),
             name: Some(non_empty(&self.name).unwrap_or_else(|| "Untitled agent".into())),
             workspace,
             source_item_id: None,
@@ -85,6 +84,7 @@ impl NewAgentForm {
             host: Some(self.host.clone()),
             remote_control: remote_control_for(self.agent, self.remote_control),
             first_prompt,
+            attachments: vec![],
         })
     }
 }
@@ -153,7 +153,6 @@ impl SendToAgentForm {
         }
         let branch = self.branch.trim();
         Ok(CreateSession {
-            attachments: Default::default(),
             name: Some(self.name.trim().to_string()).filter(|n| !n.is_empty()),
             workspace: WorkspaceRequest::Worktree {
                 repo_path: self.repo_path.trim().to_string(),
@@ -165,6 +164,7 @@ impl SendToAgentForm {
             host: Some(self.host.clone()),
             first_prompt: None,
             remote_control: remote_control_for(self.agent, self.remote_control),
+            attachments: vec![],
         })
     }
 }

@@ -8,6 +8,7 @@ use crate::dialogs;
 use crate::panel::PanelHost;
 use crate::pull_panel::PullPane;
 use crate::question::QuestionView;
+use crate::steps_view::StepsView;
 use crate::terminal::Terminals;
 use crate::theme::state_css;
 use crate::util::*;
@@ -79,6 +80,8 @@ pub struct AgentView {
     diff_view: gtk::TextView,
     rules: gtk::Box,
     info: gtk::Box,
+    /// Above the facts, and drawn apart from them.
+    steps: Rc<StepsView>,
     info_scroller: gtk::ScrolledWindow,
     current: RefCell<Option<String>>,
     generation: Cell<u64>,
@@ -155,7 +158,11 @@ impl AgentView {
         let rules = gtk::Box::new(gtk::Orientation::Vertical, 12);
         let info = gtk::Box::new(gtk::Orientation::Vertical, 18);
 
-        let info_scroller = scrolled(&clamped(&info, 760));
+        let steps = StepsView::new(ctx.clone());
+        let column = gtk::Box::new(gtk::Orientation::Vertical, 18);
+        column.append(&steps.root);
+        column.append(&info);
+        let info_scroller = scrolled(&clamped(&column, 760));
         let workers = WorkersPane::new(ctx.clone());
         let pull = PullPane::new(ctx.clone(), answering);
         let panels = PanelHost::new(
@@ -194,6 +201,7 @@ impl AgentView {
             diff_view,
             rules,
             info,
+            steps,
             info_scroller,
             current: RefCell::new(None),
             generation: Cell::new(0),
@@ -327,16 +335,11 @@ impl AgentView {
                 self.load_panel(panel);
             }
         }
-        // Drawn again only when nothing is half typed there: the field would be lost.
-        let typing = self
-            .pull_address
-            .borrow()
-            .as_ref()
-            .is_some_and(|row| !row.text().is_empty());
-        if usage_sig != self.info_sig.get() && !typing {
+        if usage_sig != self.info_sig.get() {
             self.info_sig.set(usage_sig);
             self.rebuild_info(state, &session);
         }
+        self.steps.watch(Some(&session));
         self.terminals.show(&session, false);
     }
 
@@ -809,8 +812,24 @@ impl AgentView {
     }
 
     fn rebuild_info(self: &Rc<Self>, state: &AppState, session: &Session) {
+        // A field with something typed in it is moved over as it is: it would be lost.
+        let typed = self
+            .pull_address
+            .borrow_mut()
+            .take()
+            .filter(|row| !row.text().is_empty());
+        let focused = typed.as_ref().is_some_and(|row| {
+            let focus = row.root().and_then(|root| root.focus());
+            focus.is_some_and(|w| w.is_ancestor(row))
+        });
+        let held = typed.as_ref().and_then(|row| {
+            row.ancestor(adw::PreferencesGroup::static_type())
+                .and_downcast::<adw::PreferencesGroup>()
+        });
+        if let (Some(row), Some(group)) = (&typed, held) {
+            group.remove(row);
+        }
         clear_box(&self.info);
-        self.pull_address.borrow_mut().take();
         // Where the work is and what it is for come first.
         let place = group("", "");
         let facts = group("Agent", "");
@@ -840,24 +859,38 @@ impl AgentView {
         if pulls::supported(state) && !pulls::offered(state, session) {
             let weak = Rc::downgrade(self);
             let (id, title) = (session.id.clone(), agent_title(session, state));
-            let row = crate::pull_panel::address_row(&self.ctx, &session.id, move || {
-                let Some(view) = weak.upgrade() else { return };
-                // The owner may be elsewhere by now: they are told, not taken there.
-                let here = view.current.borrow().as_deref() == Some(id.as_str())
-                    && view.panels.open() == Some(Panel::Info)
-                    && view.root.is_mapped();
-                if here {
-                    view.refresh(&view.ctx.controller.snapshot());
-                    view.panels.set_open(Some(Panel::PullRequest));
-                } else {
-                    view.ctx
-                        .toast(&format!("Following the pull request of {title}."));
-                }
+            let row = typed.clone().unwrap_or_else(|| {
+                crate::pull_panel::address_row(&self.ctx, &session.id, move || {
+                    let Some(view) = weak.upgrade() else { return };
+                    // The owner may be elsewhere by now: they are told, not taken there.
+                    let here = view.current.borrow().as_deref() == Some(id.as_str())
+                        && view.panels.open() == Some(Panel::Info)
+                        && view.root.is_mapped();
+                    if here {
+                        view.refresh(&view.ctx.controller.snapshot());
+                        view.panels.set_open(Some(Panel::PullRequest));
+                    } else {
+                        view.ctx
+                            .toast(&format!("Following the pull request of {title}."));
+                    }
+                })
             });
             place.add(&row);
             *self.pull_address.borrow_mut() = Some(row);
         }
         self.info.append(&place);
+        let kept = self.pull_address.borrow().clone();
+        if let Some(row) = kept.filter(|_| focused) {
+            // Where the cursor was, not with everything selected.
+            match row.delegate().and_downcast::<gtk::Text>() {
+                Some(text) => {
+                    text.grab_focus_without_selecting();
+                }
+                None => {
+                    row.grab_focus();
+                }
+            }
+        }
 
         facts.add(&fact("Agent", agent_kind_label(session.agent)));
         facts.add(&fact("Host", &session.host));
