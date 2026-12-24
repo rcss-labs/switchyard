@@ -98,8 +98,7 @@ fn lock_path(path: &Path) -> PathBuf {
 }
 
 fn check_parent(parent: &Path) -> Result<(), BindError> {
-    // Not through a link: whoever made it chose where it points.
-    match fs::symlink_metadata(parent) {
+    match fs::metadata(parent) {
         Ok(meta) => {
             if !meta.is_dir() || meta.uid() != current_uid() || meta.mode() & 0o077 != 0 {
                 return Err(BindError::InsecureParent(parent.to_path_buf()));
@@ -117,8 +116,12 @@ fn check_parent(parent: &Path) -> Result<(), BindError> {
     }
 }
 
-/// Makes `dir` for this user alone, or says why what is there is not.
+/// Makes `dir` for this user alone, or says why what is there is not. A link is refused: whoever
+/// made it chose where it points.
 pub fn private_dir(dir: &Path) -> Result<(), BindError> {
+    if fs::symlink_metadata(dir).is_ok_and(|meta| meta.file_type().is_symlink()) {
+        return Err(BindError::InsecureParent(dir.to_path_buf()));
+    }
     check_parent(dir)
 }
 
@@ -193,11 +196,20 @@ mod tests {
             super::private_dir(&link),
             Err(BindError::InsecureParent(_))
         ));
-        assert!(matches!(
-            bind_secure(&link.join("s.sock")),
-            Err(BindError::InsecureParent(_))
-        ));
         super::private_dir(&real).unwrap();
+    }
+
+    /// The control socket's folder may be linked to another disk, as before 0.1.19: an update
+    /// must not stop Core's or the Runner's start.
+    #[test]
+    fn a_control_socket_folder_may_be_a_link() {
+        let dir = private_dir();
+        let real = dir.path().join("real");
+        fs::DirBuilder::new().mode(0o700).create(&real).unwrap();
+        let link = dir.path().join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        let (_listener, _guard) = bind_secure(&link.join("s.sock")).unwrap();
+        assert!(real.join("s.sock").exists());
     }
 
     fn private_dir() -> tempfile::TempDir {
