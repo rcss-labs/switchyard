@@ -5974,6 +5974,17 @@ void theTimelineShowsWhoWaited()
     std::sort(ticks.begin(), ticks.end());
     for (int i = 1; i < ticks.size(); ++i) QVERIFY(ticks[i] - ticks[i - 1] > 40);
     QVERIFY(ticks.first() >= sceneRect(strip).left() - 1 && ticks.last() < sceneRect(strip).right());
+    // Only a question is orange and taller; a finished turn has the sidebar's teal, and work does not.
+    auto *waited = within(lane, "piece_waited");
+    auto *yours = within(lane, "piece_your_turn");
+    auto *worked = within(lane, "piece_worked");
+    QVERIFY(waited && yours && worked);
+    QVERIFY(waited->height() > yours->height());
+    QCOMPARE(yours->height(), worked->height());
+    QCOMPARE(yours->property("color").value<QColor>(), QColor("#14B8A6"));
+    const QColor work = worked->property("color").value<QColor>();
+    QVERIFY(qAbs(work.hslHue() - QColor("#14B8A6").hslHue()) > 50);
+    QVERIFY(within(lane, "laneYours"));
     s.shot("timeline");
     auto *piece = within(lane, "piece_waited");
     QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, sceneRect(piece).center());

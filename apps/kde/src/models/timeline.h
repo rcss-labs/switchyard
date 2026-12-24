@@ -21,6 +21,8 @@ class TimelineController : public QObject {
     /// {gaps: [{x, width}], atOnce: [{x, width, working, waiting}], most, ticks: [{x, text}]}; x and width from 0 to 1.
     Q_PROPERTY(QVariantMap axis READ axis NOTIFY changed)
     Q_PROPERTY(QString sentence READ sentence NOTIFY changed)
+    /// The waits added up over the agents, which the sentence does not say.
+    Q_PROPERTY(QString sentenceTip READ sentenceTip NOTIFY changed)
     Q_PROPERTY(QString since READ since NOTIFY changed)
     Q_PROPERTY(QStringList notes READ notes NOTIFY changed)
     Q_PROPERTY(QString problem READ problem NOTIFY changed)
@@ -40,6 +42,7 @@ public:
     void setOnlyWaited(bool on);
     QVariantMap axis() const { return m_axis; }
     QString sentence() const { return m_sentence; }
+    QString sentenceTip() const;
     QString since() const;
     QStringList notes() const;
     QString problem() const { return m_problem; }

@@ -30,8 +30,9 @@ QString kindWord(const QString &kind, const QString &reason)
         if (reason == "question") return QStringLiteral("waited for you: a question");
         if (reason == "terminal") return QStringLiteral("waited for you: it asked in its terminal");
         if (reason == "interrupted") return QStringLiteral("waited for you: interrupted");
-        return reason.isEmpty() ? QStringLiteral("waited for you: its turn ended") : "waited for you: " + reason;
+        return reason.isEmpty() ? QStringLiteral("waited for you") : "waited for you: " + reason;
     }
+    if (kind == "your_turn") return QStringLiteral("your turn: it finished");
     if (kind == "review") return QStringLiteral("in review");
     if (kind == "limit") return QStringLiteral("stopped by a limit");
     if (kind == "mixed") return QStringLiteral("several states, too short to draw apart");
@@ -200,17 +201,19 @@ void TimelineController::rebuild()
             const QDateTime a = timeOf(mark.value("at")), b = timeOf(mark.value("end"));
             if (a > to || (b.isValid() ? b : a) < from) continue;
             const QString kind = mark.value("kind").toString(), text = line(mark.value("text"));
+            const int count = mark.value("count").toInt(); // marks too close to draw apart are one
             marks << QVariantMap{{"x", place(a)},
                                  {"width", b.isValid() ? place(b) - place(a) : 0.0},
                                  {"kind", kind},
-                                 {"tip", when(a, all) + " " + markWord(kind) + (text.isEmpty() ? QString() : ": " + text)}};
+                                 {"tip", when(a, all) + " " + markWord(kind) + (text.isEmpty() ? QString() : ": " + text)
+                                                + (count > 1 ? QStringLiteral(" (%1 in all)").arg(count) : QString())}};
         }
         const auto s = m_session(id);
         QString name = line(lane.value("name"));
         if (name.isEmpty()) name = s ? s->name.simplified() : QStringLiteral("Not available");
         const QString project = lane.value("project").toString(), host = line(lane.value("host"));
         QStringList under;
-        if (!project.isEmpty()) under << project.section('/', -1);
+        if (!project.isEmpty()) under << line(lane.value("project")); // the name of the repository
         if (!host.isEmpty()) under << "on " + host;
         if (lane.value("removed").toBool()) under << QStringLiteral("removed");
         const qint64 waited = lane.value("waited_seconds").toInteger();
@@ -218,7 +221,8 @@ void TimelineController::rebuild()
                       {id, {{"session", id}, {"name", name}, {"under", under.join(QStringLiteral(" \u00b7 "))},
                             {"removed", lane.value("removed").toBool()}, {"openable", s.has_value()}, {"pieces", pieces}, {"marks", marks},
                             {"worked", "worked " + lasted(lane.value("worked_seconds").toInteger())},
-                            {"waited", "waited for you " + lasted(waited)}, {"waitedAny", waited > 0}}}};
+                            {"waited", "waited for you " + lasted(waited)}, {"waitedAny", waited > 0},
+                            {"yours", "your turn " + lasted(lane.value("your_turn_seconds").toInteger())}}}};
     }
     std::stable_sort(lanes.begin(), lanes.end(), [](const Lane &a, const Lane &b) {
         return a.project != b.project ? a.project < b.project : a.first < b.first;
@@ -266,6 +270,12 @@ void TimelineController::rebuild()
         m_sentence += "; the longest was " + lasted(longest.value("seconds").toInteger()) + " (" + name + ", " + when(timeOf(longest.value("from")), all) + ")";
     }
     m_sentence += '.';
+}
+
+QString TimelineController::sentenceTip() const
+{
+    const qint64 added = m_answer.value("waited").toObject().value("added_seconds").toInteger();
+    return added > 0 ? "Added up over the agents: " + lasted(added) : QString();
 }
 
 QString TimelineController::since() const

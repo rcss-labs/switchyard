@@ -23,7 +23,8 @@ Kirigami.Page {
     // Waiting for the owner is what one look should find: the only strong colour.
     function ink(kind) {
         if (kind === "waited") return Brand.signalOrange
-        if (kind === "worked") return Qt.alpha(Brand.tealInk(page.dark), 0.55)
+        if (kind === "your_turn") return Brand.teal // "Finished, your turn", as in the sidebar
+        if (kind === "worked") return page.dark ? "#6B8E4E" : "#8DB36B" // clearly not that teal
         if (kind === "review") return Qt.alpha(page.dark ? "#8FC0F5" : "#1F5A96", 0.55)
         if (kind === "limit") return page.dark ? "#C084FC" : "#7E22CE"
         if (kind === "failed") return page.dark ? "#FF8F85" : "#B3261E"
@@ -75,19 +76,22 @@ Kirigami.Page {
         anchors.margins: Kirigami.Units.largeSpacing
         spacing: Kirigami.Units.smallSpacing
 
-        QQC2.Label { objectName: "timelineSentence"; Layout.fillWidth: true; textFormat: Text.PlainText; wrapMode: Text.Wrap; font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.2; font.bold: true; text: page.timeline.sentence }
+        QQC2.Label { objectName: "timelineSentence"; Layout.fillWidth: true;
+            HoverHandler { id: sentenceOver }
+            Tip { visible: sentenceOver.hovered && page.timeline.sentenceTip !== ""; text: page.timeline.sentenceTip }
+            textFormat: Text.PlainText; wrapMode: Text.Wrap; font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.2; font.bold: true; text: page.timeline.sentence }
         QQC2.Label { Layout.fillWidth: true; visible: text !== ""; textFormat: Text.PlainText; wrapMode: Text.Wrap; color: Brand.tone(page.dark, "bad", Kirigami.Theme.textColor); text: page.timeline.problem }
         Flow {
             Layout.fillWidth: true
             spacing: Kirigami.Units.largeSpacing
             Repeater {
-                model: [["waited", "waited for you"], ["worked", "worked"], ["review", "in review"], ["limit", "limit"], ["failed", "failed"], ["ended", "ended"]]
+                model: [["waited", "waited for you"], ["your_turn", "your turn"], ["worked", "worked"], ["review", "in review"], ["limit", "limit"], ["failed", "failed"], ["ended", "ended"]]
                 Row {
                     id: legend
                     required property var modelData
                     spacing: Kirigami.Units.smallSpacing
                     Rectangle { width: Kirigami.Units.gridUnit * 0.7; height: width; radius: 2; color: page.ink(legend.modelData[0]); anchors.verticalCenter: parent.verticalCenter }
-                    QQC2.Label { text: legend.modelData[1]; opacity: 0.7 }
+                    QQC2.Label { text: legend.modelData[1]; opacity: 0.7; font: legend.modelData[0] === "your_turn" ? Kirigami.Theme.smallFont : Kirigami.Theme.defaultFont }
                 }
             }
         }
@@ -162,7 +166,7 @@ Kirigami.Page {
                 required property string key
                 objectName: "lane_" + key
                 width: list.width
-                height: Kirigami.Units.gridUnit * 2.6
+                height: Kirigami.Units.gridUnit * 3.4
                 RowLayout {
                     anchors.fill: parent
                     spacing: Kirigami.Units.largeSpacing
@@ -187,8 +191,11 @@ Kirigami.Page {
                                 id: piece
                                 required property var modelData
                                 objectName: "piece_" + modelData.kind
+                                // What asks something of the owner stands above the rest, however short it was.
+                                readonly property bool asks: modelData.kind === "waited"
                                 x: modelData.x * bar.width; width: Math.max(1, modelData.width * bar.width)
-                                y: bar.height * 0.2; height: bar.height * 0.45
+                                y: bar.height * (asks ? 0.14 : 0.24); height: bar.height * (asks ? 0.56 : 0.36)
+                                z: asks ? 1 : 0
                                 color: page.ink(modelData.kind)
                                 HoverHandler { id: pieceOver }
                                 Tip { visible: pieceOver.hovered; text: piece.modelData.tip }
@@ -197,7 +204,7 @@ Kirigami.Page {
                         }
                         Repeater {
                             model: page.timeline.axis.gaps || []
-                            Hatch { required property var modelData; objectName: "gap"; x: modelData.x * bar.width; width: modelData.width * bar.width; y: bar.height * 0.2; height: bar.height * 0.45 }
+                            Hatch { required property var modelData; objectName: "gap"; x: modelData.x * bar.width; width: modelData.width * bar.width; y: bar.height * 0.24; height: bar.height * 0.36 }
                         }
                         Repeater {
                             model: lane.row.marks
@@ -208,7 +215,8 @@ Kirigami.Page {
                                 objectName: "mark_" + modelData.kind
                                 x: modelData.x * bar.width - (sub ? 0 : width / 2)
                                 width: sub ? Math.max(3, modelData.width * bar.width) : Kirigami.Units.gridUnit * 0.4
-                                y: bar.height * (sub ? 0.72 : 0.04)
+                                y: bar.height * (sub ? 0.76 : 0.02)
+                                z: 2
                                 height: sub ? 3 : width
                                 rotation: sub ? 0 : 45
                                 color: modelData.kind === "checks_failed" || modelData.kind === "circles" ? page.ink("failed") : Qt.alpha(Kirigami.Theme.textColor, 0.65)
@@ -223,7 +231,8 @@ Kirigami.Page {
                         Layout.maximumWidth: page.sumWidth
                         spacing: 0
                         QQC2.Label { objectName: "laneWaited"; textFormat: Text.PlainText; text: lane.row.waited; font.bold: lane.row.waitedAny; color: lane.row.waitedAny ? (page.dark ? "#FFA14D" : Brand.orangeText) : Kirigami.Theme.textColor; opacity: lane.row.waitedAny ? 1 : 0.6 }
-                        QQC2.Label { textFormat: Text.PlainText; text: lane.row.worked; opacity: 0.7; font: Kirigami.Theme.smallFont }
+                        QQC2.Label { objectName: "laneYours"; textFormat: Text.PlainText; text: lane.row.yours; opacity: 0.85; font: Kirigami.Theme.smallFont }
+                        QQC2.Label { textFormat: Text.PlainText; text: lane.row.worked; opacity: 0.6; font: Kirigami.Theme.smallFont }
                     }
                 }
             }

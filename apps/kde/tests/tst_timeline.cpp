@@ -36,11 +36,35 @@ private slots:
         QCOMPARE(e.lane("s-retry").value("worked").toString(), QString("worked 2 h 12 min"));
         QVERIFY(e.line->sentence().startsWith("Agents waited for you "));
         QVERIFY(e.line->sentence().contains("(retry-api, "));
+        // Its turn is apart from a question, and no part of the headline.
+        QCOMPARE(e.lane("s-retry").value("yours").toString(), QString("your turn 40 min"));
+        const auto pieces = e.lane("s-retry").value("pieces").toList();
+        QCOMPARE(pieces.last().toMap().value("kind").toString(), QString("your_turn"));
+        QVERIFY(pieces.last().toMap().value("tip").toString().contains("your turn: it finished"));
+        QCOMPARE(e.lane("s-retry").value("under").toString(), QString("api"));
+        bool several = false;
+        for (const QVariant &m : e.lane("s-retry").value("marks").toList())
+            several = several || m.toMap().value("tip").toString().contains("Find the callers (3 in all)");
+        QVERIFY(several);
         QVERIFY(e.lane("s-gone").value("removed").toBool());
         QCOMPARE(e.line->axis().value("gaps").toList().size(), 1);
         QVERIFY(e.line->notes().join(' ').contains("3 more agents"));
         e.line->setOnlyWaited(true);
         QCOMPARE(e.line->lanes()->rowCount(), 1);
+    }
+
+    // The headline is the time in which anyone waited; the sum over the agents is only in its tooltip.
+    void theAddedTimeIsOnlyInTheTooltip()
+    {
+        Env e;
+        QJsonObject waited = e.env.daemon.timeline.value("waited").toObject();
+        waited.insert("seconds", 2880);
+        waited.insert("added_seconds", 7200);
+        e.env.daemon.timeline.insert("waited", waited);
+        e.show();
+        QVERIFY(e.line->sentence().startsWith("Agents waited for you 48 min in this span"));
+        QVERIFY(!e.line->sentence().contains("2 h"));
+        QCOMPARE(e.line->sentenceTip(), QString("Added up over the agents: 2 h 0 min"));
     }
 
     void kindsAndMarksThisAppDoesNotKnowBreakNothing()
