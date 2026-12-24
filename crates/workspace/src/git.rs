@@ -1076,6 +1076,52 @@ mod tests {
     }
 
     #[test]
+    fn a_base_that_is_not_there_gives_way_to_the_default_branch() {
+        let tmp = TempDir::new().unwrap();
+        let repo = repo(tmp.path());
+        assert_eq!(git().base_or_default(&repo, "main").unwrap(), "main");
+
+        run(&repo, &["branch", "-m", "main", "dev"]);
+        run(&repo, &["update-ref", "refs/remotes/origin/dev", "dev"]);
+        let head = ["symbolic-ref", "refs/remotes/origin/HEAD"];
+        run(&repo, &[head[0], head[1], "refs/remotes/origin/dev"]);
+        run(&repo, &["checkout", "-q", "-b", "feat/open"]);
+        assert_eq!(git().base_or_default(&repo, "main").unwrap(), "dev");
+
+        // Never checked out here: only `origin` has it.
+        run(&repo, &["branch", "-D", "dev"]);
+        assert_eq!(git().base_or_default(&repo, "main").unwrap(), "origin/dev");
+
+        // The configured one may also be only there. It is not given up for the default.
+        run(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert_eq!(git().base_or_default(&repo, "main").unwrap(), "origin/main");
+    }
+
+    #[test]
+    fn the_default_branch_is_not_guessed_from_what_is_checked_out_of_a_clone() {
+        let tmp = TempDir::new().unwrap();
+        let repo = repo(tmp.path());
+        run(&repo, &["branch", "-m", "main", "feat/open"]);
+        assert_eq!(
+            git().base_or_default(&repo, "main").unwrap(),
+            "feat/open",
+            "a repository of its own"
+        );
+        run(&repo, &["remote", "add", "origin", "/nowhere"]);
+        assert_eq!(git().base_or_default(&repo, "main"), None);
+
+        // What `origin/HEAD` names was renamed there and pruned here.
+        let head = "refs/remotes/origin/HEAD";
+        run(&repo, &["symbolic-ref", head, "refs/remotes/origin/old"]);
+        assert_eq!(git().base_or_default(&repo, "main"), None);
+        run(&repo, &["update-ref", "refs/remotes/origin/master", "HEAD"]);
+        assert_eq!(
+            git().base_or_default(&repo, "main").unwrap(),
+            "origin/master"
+        );
+    }
+
+    #[test]
     fn worktree_is_created_on_a_new_branch_and_ignores_switchyard_dir() {
         let tmp = TempDir::new().unwrap();
         let repo = repo(tmp.path());

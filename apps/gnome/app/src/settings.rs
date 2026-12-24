@@ -845,7 +845,7 @@ impl SettingsView {
             AgentKind::Codex => "Codex",
         };
         let marking = dim_label(&format!(
-            "React to a Slack message with this emoji and it appears in the Inbox, with a summary of the conversation that {writer} writes."
+            "React to a Slack message with this emoji and it appears in the Inbox, with a summary of the conversation that {writer} writes. Messages you marked before Slack was connected, or before you changed the emoji, stay out."
         ));
         marking.set_wrap(true);
         marking.set_margin_top(6);
