@@ -1,0 +1,308 @@
+{
+ "groups": [
+  {
+   "id": "g4.12",
+   "title": "Version 4.12",
+   "source": "stated",
+   "goals": [
+    {
+     "id": "s:s-release:search",
+     "title": "Search old orders",
+     "source": "stated",
+     "session_ids": [
+      "s-release"
+     ],
+     "done": 6,
+     "total": 6,
+     "steps": [
+      {
+       "id": "s-plan",
+       "title": "Plan",
+       "state": "done",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-01",
+       "by": "planner",
+       "since": "2026-12-22T08:00:00Z"
+      },
+      {
+       "id": "s-build",
+       "title": "Read the query",
+       "state": "done",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-02",
+       "by": "parser writer",
+       "since": "2026-12-22T11:00:00Z"
+      },
+      {
+       "id": "s-test",
+       "title": "Tests",
+       "state": "done",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-03",
+       "by": "test writer",
+       "since": "2026-12-22T12:00:00Z"
+      },
+      {
+       "id": "s-review",
+       "title": "Review",
+       "state": "done",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-04",
+       "by": "reviewer",
+       "since": "2026-12-22T13:00:00Z"
+      },
+      {
+       "id": "s-merge",
+       "title": "Merged",
+       "state": "done",
+       "source": "pull",
+       "session_id": "s-release",
+       "since": "2026-12-22T14:00:00Z",
+       "link": {
+        "kind": "pull",
+        "text": "#401",
+        "url": "https://github.com/acme/shop-api/pull/401"
+       }
+      },
+      {
+       "id": "s-tag",
+       "title": "Tag v4.12.0",
+       "state": "done",
+       "source": "tag",
+       "session_id": "s-release",
+       "since": "2026-12-22T14:10:00Z",
+       "link": {
+        "kind": "tag",
+        "text": "v4.12.0"
+       }
+      }
+     ],
+     "stated_at": "2026-12-24T09:40:00Z",
+     "folded": true
+    }
+   ]
+  },
+  {
+   "id": "g4.13",
+   "title": "Version 4.13",
+   "source": "stated",
+   "goals": [
+    {
+     "id": "s:s-release:export",
+     "title": "Export to CSV",
+     "source": "stated",
+     "session_ids": [
+      "s-release"
+     ],
+     "done": 4,
+     "total": 6,
+     "steps": [
+      {
+       "id": "e-build",
+       "title": "Write the export",
+       "state": "done",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-02",
+       "by": "parser writer",
+       "since": "2026-12-24T07:00:00Z"
+      },
+      {
+       "id": "e-docs",
+       "title": "Describe the columns",
+       "state": "done",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-05",
+       "by": "docs writer",
+       "since": "2026-12-24T07:30:00Z"
+      },
+      {
+       "id": "e-sec",
+       "title": "Security review",
+       "state": "done",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-09",
+       "by": "security reviewer",
+       "since": "2026-12-24T08:10:00Z"
+      },
+      {
+       "id": "e-pr",
+       "title": "Pull request #412",
+       "state": "done",
+       "source": "pull",
+       "session_id": "s-release",
+       "since": "2026-12-24T08:20:00Z",
+       "link": {
+        "kind": "pull",
+        "text": "#412",
+        "url": "https://github.com/acme/shop-api/pull/412"
+       }
+      },
+      {
+       "id": "e-checks",
+       "title": "Checks",
+       "state": "running",
+       "source": "check",
+       "session_id": "s-release",
+       "since": "2026-12-24T09:35:00Z"
+      },
+      {
+       "id": "e-tag",
+       "title": "Tag v4.13.0",
+       "state": "todo",
+       "source": "stated",
+       "session_id": "s-release"
+      }
+     ],
+     "stated_at": "2026-12-24T09:40:00Z"
+    },
+    {
+     "id": "s:s-release:packages",
+     "title": "Packages for both desktops",
+     "source": "stated",
+     "session_ids": [
+      "s-release"
+     ],
+     "done": 0,
+     "total": 4,
+     "steps": [
+      {
+       "id": "p-mac",
+       "title": "Mac package",
+       "state": "running",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-06",
+       "by": "mac builder",
+       "since": "2026-12-24T09:15:00Z"
+      },
+      {
+       "id": "p-linux",
+       "title": "Linux package",
+       "state": "failed",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-07",
+       "by": "linux builder",
+       "since": "2026-12-24T09:05:00Z",
+       "note": "The linker was not found"
+      },
+      {
+       "id": "p-kde",
+       "title": "KDE package",
+       "state": "running",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-08",
+       "by": "KDE porter",
+       "since": "2026-12-24T09:20:00Z"
+      },
+      {
+       "id": "p-release",
+       "title": "Release",
+       "state": "todo",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-10",
+       "by": "release engineer"
+      }
+     ],
+     "stated_at": "2026-12-24T09:40:00Z"
+    }
+   ]
+  },
+  {
+   "id": "g4.14",
+   "title": "Version 4.14",
+   "source": "stated",
+   "goals": [
+    {
+     "id": "s:s-release:upload",
+     "title": "Upload large files in parts",
+     "source": "stated",
+     "session_ids": [
+      "s-release"
+     ],
+     "done": 1,
+     "total": 5,
+     "steps": [
+      {
+       "id": "u-plan",
+       "title": "Plan",
+       "state": "done",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-01",
+       "by": "planner",
+       "since": "2026-12-24T09:00:00Z"
+      },
+      {
+       "id": "u-triage",
+       "title": "Read the open reports",
+       "state": "running",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-11",
+       "by": "triager",
+       "since": "2026-12-24T09:38:00Z"
+      },
+      {
+       "id": "u-bench",
+       "title": "Measure the old upload",
+       "state": "waiting",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "agent-12",
+       "by": "benchmarker",
+       "since": "2026-12-24T09:30:00Z",
+       "waiting_for": "the other pull request"
+      },
+      {
+       "id": "u-build",
+       "title": "Send in parts",
+       "state": "todo",
+       "source": "stated",
+       "session_id": "s-release"
+      },
+      {
+       "id": "u-merge",
+       "title": "Merge",
+       "state": "todo",
+       "source": "stated",
+       "session_id": "s-release"
+      }
+     ],
+     "stated_at": "2026-12-24T09:40:00Z"
+    }
+   ]
+  }
+ ],
+ "counts": {
+  "done": 11,
+  "running": 4,
+  "waiting": 1,
+  "failed": 1,
+  "todo": 4,
+  "skipped": 0
+ },
+ "seen_at": "2026-12-24T08:00:00Z",
+ "changes": [
+  {
+   "at": "2026-12-24T09:05:00Z",
+   "group": "g4.13",
+   "goal": "s:s-release:packages",
+   "step": "p-linux",
+   "title": "Linux package",
+   "from": "running",
+   "to": "failed"
+  }
+ ],
+ "waits": [],
+ "taught_text": "Switchyard shows your plan to the person you work for. When you have made a plan, and when a step changes, run: '/usr/local/bin/yard' plan set (JSON on stdin) or '/usr/local/bin/yard' plan step ID STATE."
+}
