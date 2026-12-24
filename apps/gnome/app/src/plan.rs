@@ -370,7 +370,6 @@ impl PlanView {
             let tile = gtk::Button::new();
             tile.set_widget_name(&format!("sy-plan-count:{word}"));
             tile.set_child(Some(&inside));
-            tile.add_css_class("flat");
             tile.add_css_class("card");
             tile.add_css_class("sy-plan-tile");
             tile.set_size_request(100, -1);
