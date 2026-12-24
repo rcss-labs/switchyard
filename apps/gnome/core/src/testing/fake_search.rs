@@ -316,10 +316,15 @@ impl FakeSearch {
                 Ok(json!(status))
             }
             method::SEARCH_REBUILD => {
-                self.status.indexing = true;
+                // As Core: it answers with the emptied index, and says later that it reads.
+                self.status.indexing = false;
                 self.status.files_done = 0;
+                self.status.conversations = 0;
+                let emptied = self.status.clone();
+                events.push(Event::SearchIndexChanged(emptied.clone()));
+                self.status.indexing = true;
                 events.push(Event::SearchIndexChanged(self.status.clone()));
-                Ok(json!(self.status))
+                Ok(json!(emptied))
             }
             _ => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
         }
