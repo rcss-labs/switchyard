@@ -59,6 +59,20 @@ pub fn item_number(item: &SourceItem) -> Option<&str> {
     }
 }
 
+fn find(widget: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    if widget.widget_name() == name {
+        return Some(widget.clone());
+    }
+    let mut child = widget.first_child();
+    while let Some(c) = child {
+        if let Some(found) = find(&c, name) {
+            return Some(found);
+        }
+        child = c.next_sibling();
+    }
+    None
+}
+
 fn text_rtl(text: &str) -> gtk::TextDirection {
     match app_core::markdown::is_rtl(text) {
         true => gtk::TextDirection::Rtl,
@@ -112,6 +126,10 @@ impl ItemView {
         }
     }
 
+    pub fn changing(&self) -> &Rc<ActionsUi> {
+        &self.changing
+    }
+
     /// What is typed or on its way changed, or the connection did.
     pub fn sync_actions(&self) {
         self.changing.sync();
@@ -131,6 +149,8 @@ impl ItemView {
         } else {
             0.0
         };
+        // The keyboard stays on the button it was on.
+        let focused = same.then(|| self.focused_name()).flatten();
         // The spinner is moved to the new header, not made again.
         if let Some(parent) = self.spinner.parent().and_downcast::<gtk::Box>() {
             parent.remove(&self.spinner);
@@ -171,11 +191,26 @@ impl ItemView {
         for section in &detail.sections {
             self.rest.append(&self.section(item, section, jira_base));
         }
+        if let Some(widget) = focused.and_then(|name| find(self.page.upcast_ref(), &name)) {
+            widget.grab_focus();
+        }
         let adjustment = self.root.vadjustment();
         adjustment.set_value(place);
         if place > 0.0 {
             glib::idle_add_local_once(move || adjustment.set_value(place));
         }
+    }
+
+    /// The name of the widget of the page that has the keyboard.
+    fn focused_name(&self) -> Option<String> {
+        let mut at = self.page.root()?.focus()?;
+        if !at.is_ancestor(&self.page) {
+            return None;
+        }
+        while !at.widget_name().starts_with("sy-") {
+            at = at.parent()?;
+        }
+        Some(at.widget_name().to_string())
     }
 
     fn header(
