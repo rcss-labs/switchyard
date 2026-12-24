@@ -217,7 +217,7 @@ for scheme in ${SCHEMES:-light dark}; do
 
     # Freeing the disk from old copies.
     WAIT=7 shot disk "$scheme" disk --copies
-    WINDOW=640x900 WAIT=7 shot disk-narrow "$scheme" disk --copies
+    WINDOW=360x900 WAIT=7 shot disk-narrow "$scheme" disk --copies
     WAIT=7 shot disk-all "$scheme" disk:all --copies
     WAIT=7 shot disk-confirmation "$scheme" disk:confirm --copies
     WAIT=7 shot disk-confirmation-one-taken-out "$scheme" disk:out --copies
