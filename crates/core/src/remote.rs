@@ -309,6 +309,8 @@ fn op_limit(op: &str, args: &Value, remove_limit: Duration) -> Duration {
         "restore_copy" => Duration::from_secs(610),
         // Many tools, five seconds each, four at a time.
         "ask" => Duration::from_secs(180),
+        // Longer than git is given.
+        "fetch" => Duration::from_secs(180),
         _ => Duration::from_secs(60),
     }
 }

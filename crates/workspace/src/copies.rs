@@ -830,6 +830,16 @@ impl Git {
         })
     }
 
+    /// How many files are changed and how many are new, as [`Self::changes`] finds them.
+    pub(crate) fn change_counts(&self, path: &Path) -> Result<(u32, u32)> {
+        let found = self.changes(path)?;
+        let of = |kind| {
+            let reason = found.iter().find(|r| r.kind == kind);
+            reason.and_then(|r| r.count).unwrap_or(0)
+        };
+        Ok((of(ReasonKind::Changed), of(ReasonKind::Untracked)))
+    }
+
     /// Changed and new files, those that `git status` was told to pass over included. No index
     /// is written.
     fn changes(&self, path: &Path) -> Result<Vec<Reason>> {

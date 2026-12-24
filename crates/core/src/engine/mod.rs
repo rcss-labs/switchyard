@@ -6,6 +6,7 @@ mod actions;
 mod admin;
 mod agent_env;
 mod attach;
+mod branches;
 mod circles;
 mod collisions;
 mod connectors;
@@ -114,6 +115,7 @@ pub struct Engine {
     agent_envs: agent_env::AgentEnvs,
     accounts: account::Accounts,
     toolboxes: toolbox::Toolboxes,
+    branches: branches::BranchesState,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
@@ -216,6 +218,7 @@ impl Engine {
             agent_envs: Default::default(),
             accounts: Default::default(),
             toolboxes: Default::default(),
+            branches: Default::default(),
             attaching: Mutex::default(),
             pulls,
             search,
@@ -456,6 +459,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_COPIES,
             switchyard_proto::CAPABILITY_ACCOUNT,
             switchyard_proto::CAPABILITY_TOOLBOX,
+            switchyard_proto::CAPABILITY_BRANCHES,
         ]
         .map(str::to_string)
         .to_vec()
@@ -493,6 +497,8 @@ impl Api for Engine {
             Call::AccountsPreview(p) => self.accounts_preview(p).await,
             Call::SessionsToolbox(p) => self.sessions_toolbox(p),
             Call::AgentsRefreshPath(p) => self.agents_refresh_path(p).await,
+            Call::BranchesList => self.branches_list().await,
+            Call::BranchesFetch(p) => self.branches_fetch(p).await,
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),
             Call::CopiesList(p) => self.copies_list(p.measure).await,

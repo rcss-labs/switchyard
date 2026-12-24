@@ -17,6 +17,7 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile, WorkerDetail, Workers};
 use switchyard_usage::DayTable;
+use switchyard_workspace::branch_facts::BranchFacts;
 use switchyard_workspace::copies::{
     folder_size, with_low_disk_priority, CopyAsk, CopyFacts, FolderSize, Removed,
 };
@@ -255,6 +256,15 @@ pub enum Op {
     /// The names in `.switchyard/attachments/` of a folder.
     Attachments {
         folder: String,
+    },
+    /// Where the branch of a folder stands.
+    BranchFacts {
+        path: String,
+        with_base: bool,
+    },
+    /// The owner's button in "Branches".
+    Fetch {
+        repo: String,
     },
     /// What an agent gets: questions run in its folder (`ask.rs`).
     Ask {
@@ -730,6 +740,13 @@ impl LocalBackend {
             }
             Op::IsDir { path } => json!(Path::new(&path).is_dir()),
             Op::Attachments { folder } => json!(crate::attachments::list(&folder)?),
+            Op::BranchFacts { path, with_base } => {
+                json!(self.git().branch_facts(&p(&path), with_base))
+            }
+            Op::Fetch { repo } => match self.git().fetch(&p(&repo)) {
+                Ok(()) => Value::Null,
+                Err(why) => json!(why),
+            },
             Op::Ask { ask } => {
                 crate::ask::answer(&ask, &self.programs).map_err(|e| OpError(e.to_string()))?
             }
@@ -1122,6 +1139,18 @@ impl Workspace {
             Err(e) if e.0 == NEEDS_UPDATE => Ok(WorkerDetail::default()),
             found => found,
         }
+    }
+    /// `None`: not a folder of a git work tree. A Runner too old to look is an error.
+    pub async fn branch_facts(&self, path: &str, with_base: bool) -> OpResult<Option<BranchFacts>> {
+        self.typed(Op::BranchFacts {
+            path: path.into(),
+            with_base,
+        })
+        .await
+    }
+    /// What git said when it did not work.
+    pub async fn fetch(&self, repo: &str) -> OpResult<Option<String>> {
+        self.typed(Op::Fetch { repo: repo.into() }).await
     }
     /// `None`: the Runner there is too old to be asked.
     pub async fn ask(&self, ask: crate::ask::Ask) -> OpResult<Option<Value>> {

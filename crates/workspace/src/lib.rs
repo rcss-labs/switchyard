@@ -5,6 +5,7 @@
 //! shell string). Async callers should wrap calls in `spawn_blocking`.
 
 pub mod branch;
+pub mod branch_facts;
 pub mod copies;
 pub mod git;
 pub mod launch;
