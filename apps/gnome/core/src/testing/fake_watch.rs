@@ -139,7 +139,21 @@ impl FakeWatch {
                             None,
                         )],
                     ),
-                    tool(AgentKind::Claude, Some("studio"), vec![]),
+                    // A stop on a computer where no window is known.
+                    tool(
+                        AgentKind::Claude,
+                        Some("studio"),
+                        vec![LimitWindow {
+                            id: LimitWindowId::Other,
+                            minutes: 0,
+                            used_percent: None,
+                            resets_at: None,
+                            as_of: now,
+                            full_at: None,
+                            outlook: LimitOutlook::Unknown,
+                            reached: true,
+                        }],
+                    ),
                 ],
                 waiting: vec![LimitWait {
                     session_id: first.into(),

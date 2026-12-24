@@ -144,6 +144,8 @@ pub struct Ctx {
     /// What is remembered between runs (selection, filters, sizes).
     pub view: RefCell<ViewState>,
     view_path: PathBuf,
+    /// A field that was asked for on another page, and gets the keyboard there.
+    pub tell_focus: RefCell<Option<String>>,
     /// The words written for agents and not sent.
     pub tells: RefCell<app_core::tell::Tells>,
     /// What is typed on inbox items and what is being sent, by item.
@@ -179,6 +181,7 @@ impl Ctx {
             said: Default::default(),
             view: RefCell::new(view),
             view_path,
+            tell_focus: RefCell::default(),
             tells: RefCell::default(),
             actions: RefCell::default(),
             templates: RefCell::default(),

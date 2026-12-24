@@ -249,10 +249,26 @@ fn two_agents_on_one_file() {
     until(&page, "the new second one", || {
         page.controller.snapshot().collisions[0].second == other
     });
-    assert_eq!(shown(&page, "sy-tell-text"), 0);
+    until(&page, "the kept words", || {
+        shown(&page, "sy-tell-text") == 1
+    });
+    assert_eq!(text_of(&words(&page)), "Mine now.");
+    assert!(says(&page, "To Review retry logic"));
     page.click("sy-collision-tell");
-    until(&page, "the words", || shown(&page, "sy-tell-text") == 1);
-    assert_ne!(text_of(&words(&page)), "Mine now.");
+    until(&page, "a field for the new second one", || {
+        shown(&page, "sy-tell-text") == 2
+    });
+    let texts: Vec<String> = all(&page.root(), &|w| {
+        w.widget_name() == "sy-tell-text" && w.is_mapped()
+    })
+    .into_iter()
+    .map(|w| text_of(&w.downcast().unwrap()))
+    .collect();
+    assert!(texts.iter().any(|t| t == "Mine now."), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t.starts_with("Another agent, \"")),
+        "a field of its own for the new second one: {texts:?}"
+    );
 
     page.click("sy-collision-fine");
     until(&page, "the card to go", || {
@@ -333,6 +349,19 @@ fn the_line_after_a_limit() {
     );
     terminal.feed_child(b"\r");
     pump_until_idle();
+    // Another paste of the app before Return would be sent along with the line.
+    let before = asked(&page, method::TERMINALS_TYPED);
+    crate::limit_typing::type_after(&page.answering, type_request(&page, "t6"));
+    page.answering.terminals().app_pasted(&page.id);
+    until(&page, "the answer", || {
+        asked(&page, method::TERMINALS_TYPED) == before + 1
+    });
+    assert_eq!(
+        page._core.last_params(method::TERMINALS_TYPED).unwrap(),
+        not("t6", "owner_input")
+    );
+    terminal.feed_child(b"\r");
+    pump_until_idle();
     let mut late = type_request(&page, "t4");
     late.submitted_at = None;
     assert_eq!(typed(&page, late), not("t4", "failed"));
@@ -386,12 +415,20 @@ fn the_limits_and_their_switches() {
         &root,
         "Claude Code on studio does not tell how much is left"
     ));
+    assert!(says_in(&root, "Claude Code, other window on studio"));
+    assert!(says_in(&root, "limit reached"));
     assert!(says_in(&root, "1 agent would go on at "));
     assert!(says_in(&root, "Credits left: no"));
     let switch = |name: &str| named(&root, name).downcast::<gtk::Switch>().unwrap();
     // Two changed at once: the second must not put the first back.
     switch("sy-limit-continue").set_active(true);
     switch("sy-limit-suggest").set_active(true);
+    // Not to be turned back before its save is answered: that would end as it was first turned.
+    assert!(!switch("sy-limit-continue").is_sensitive());
+    assert!(!switch("sy-limit-suggest").is_sensitive());
+    follow("both to be answered", &|| {
+        switch("sy-limit-continue").is_sensitive() && switch("sy-limit-suggest").is_sensitive()
+    });
     follow("both to be saved", &|| {
         page.controller
             .snapshot()
@@ -448,6 +485,42 @@ fn the_sidebar_settings_and_new_agent() {
     assert!(says_in(&general, "Notify about the limits of the plans"));
     assert!(says_in(&general, limits::CONTINUE_SWITCH));
     assert!(says_in(&general, limits::SUGGEST_SWITCH));
+
+    // Changed in the card: the page that is open says so too.
+    let row = |title: &str| {
+        all(&general, &|w| {
+            w.downcast_ref::<adw::SwitchRow>()
+                .is_some_and(|r| r.title() == title)
+        })[0]
+            .clone()
+            .downcast::<adw::SwitchRow>()
+            .unwrap()
+    };
+    assert!(!row(limits::CONTINUE_SWITCH).is_active());
+    assert!(row(limits::SUGGEST_SWITCH).is_active());
+    let card = LimitsCard::new(page.ctx.clone());
+    let cards = gtk::Window::new();
+    cards.set_child(Some(&card.root));
+    cards.present();
+    let in_card: gtk::Widget = card.root.clone().upcast();
+    card.refresh(&page.controller.snapshot());
+    for name in ["sy-limit-continue", "sy-limit-suggest"] {
+        let switch = named(&in_card, name).downcast::<gtk::Switch>().unwrap();
+        switch.set_active(!switch.is_active());
+    }
+    pump_until("the page to follow", || {
+        settings.refresh(&page.controller.snapshot());
+        row(limits::CONTINUE_SWITCH).is_active() && !row(limits::SUGGEST_SWITCH).is_active()
+    });
+    cards.destroy();
+    // Suggesting is on again for the form below.
+    named(&in_card, "sy-limit-suggest")
+        .downcast::<gtk::Switch>()
+        .unwrap()
+        .set_active(true);
+    pump_until("the suggestion", || {
+        limits::suggested(&page.controller.snapshot()) == Some(AgentKind::Codex)
+    });
 
     let dialog = crate::dialogs::new_agent(&page.ctx, &window, "", None);
     pump_until_idle();
@@ -527,8 +600,181 @@ fn all_the_bars_of_an_agent_fit_a_narrow_window() {
     page.close();
 }
 
+fn second_of(page: &Page) -> String {
+    page._core.data().sessions[1].id.clone()
+}
+
+fn typing_in(page: &Page, field: &gtk::TextView) -> bool {
+    field.is_mapped() && page.focus_is_in(field)
+}
+
+/// A card that goes while its field is typed in leaves the field, with the keyboard.
+fn a_field_stays_when_its_card_goes() {
+    let page = page(|_| {});
+    let _terminal = running_terminal(&page);
+    until(&page, "the card", || {
+        says(&page, "is changed by two agents")
+    });
+    page.click("sy-collision-tell");
+    until(&page, "the words", || shown(&page, "sy-tell-text") == 1);
+    let field = words(&page);
+    let start = text_of(&field);
+    page._core.data().watch.as_mut().unwrap().collisions.clear();
+    page._core.push_event(&Event::CollisionsChanged {});
+    until(&page, "the card to go", || {
+        !says(&page, "is changed by two agents")
+    });
+    assert!(typing_in(&page, &field), "the keyboard stays in the field");
+    assert_eq!(text_of(&field), start);
+    assert!(says(&page, "To Review retry logic"));
+    field.buffer().set_text("Stop, please.");
+    until(&page, "another drawing", || true);
+    assert!(typing_in(&page, &field));
+    // Thrown away: the keyboard does not fall into the terminal.
+    page.click("sy-tell-drop");
+    until(&page, "the field to go", || {
+        shown(&page, "sy-tell-text") == 0
+    });
+    assert!(!page.focus_is_in(&_terminal));
+    page.close();
+}
+
+/// Words that are sent while another agent is opened are still sent, and said to be.
+fn a_send_ends_without_its_field() {
+    let page = page(|data| {
+        data.sessions[0].circles = circles();
+        data.method_delays.insert(
+            method::SESSIONS_TELL.into(),
+            std::time::Duration::from_millis(300),
+        );
+    });
+    let terminal = running_terminal(&page);
+    until(&page, "the bar", || shown(&page, "sy-circles-tell") == 1);
+    page.click("sy-circles-tell");
+    words(&page).buffer().set_text("Try port 8081.");
+    page.click("sy-tell-send");
+    let second = second_of(&page);
+    page.view.select(&second, None, &page.controller.snapshot());
+    let key = app_core::tell::circles_key(&page.id);
+    pump_until("the send to end", || !page.ctx.tells.borrow().sending(&key));
+    assert!(page.said().iter().any(|t| t.starts_with("Sent to ")));
+    assert!(!page.ctx.tells.borrow().has_typed(), "nothing is unsent");
+    pump_until("the words in the terminal", || {
+        screen(&terminal).contains("Try port 8081.")
+    });
+    page.close();
+}
+
+/// A change of an agent's state draws only what changed, never the field that is typed in.
+fn a_change_of_state_leaves_the_field_alone() {
+    let page = page(|_| {});
+    until(&page, "the card", || {
+        says(&page, "is changed by two agents")
+    });
+    page.click("sy-collision-tell");
+    until(&page, "the words", || shown(&page, "sy-tell-text") == 1);
+    let field = words(&page);
+    field.buffer().set_text("Half a sen");
+    // Any loss of the keyboard counts, also one that is put right at once.
+    let left = std::rc::Rc::new(std::cell::Cell::new(0));
+    let focus = gtk::EventControllerFocus::new();
+    let counted = left.clone();
+    focus.connect_leave(move |_| counted.set(counted.get() + 1));
+    field.add_controller(focus);
+    let window = field.root().and_downcast::<gtk::Window>().unwrap();
+    window.present();
+    field.grab_focus();
+    let all_files = crate::collision_views::AllFiles::open(page.ctx.clone(), &page.view.root);
+    pump_until_idle();
+    let list = all_files.widget();
+    field.grab_focus();
+    left.set(0);
+    for at in [2usize, 1] {
+        let session = {
+            let mut data = page._core.data();
+            data.sessions[at].state = SessionState::Review;
+            data.sessions[at].clone()
+        };
+        page._core
+            .push_event(&Event::SessionChanged(session.clone()));
+        until(&page, "the change", || {
+            page.controller.snapshot().agents.get(&session.id) == Some(&session)
+        });
+        all_files.refresh(&page.controller.snapshot());
+        assert!(typing_in(&page, &field), "change of agent {at}");
+        assert_eq!(left.get(), 0, "the field never lost the keyboard");
+    }
+    // The card of the generated file names the same agents and was drawn again; one that did not
+    // change keeps its widgets.
+    let show = all(&list, &|w| w.widget_name() == "sy-collision-diff")[1].clone();
+    let before = show.is_ancestor(&list);
+    page._core.data().watch.as_mut().unwrap().collisions[0].path = "src/other.rs".into();
+    page._core.push_event(&Event::CollisionsChanged {});
+    until(&page, "the new path", || says(&page, "src/other.rs"));
+    all_files.refresh(&page.controller.snapshot());
+    assert!(before && show.is_ancestor(&list), "the other card was kept");
+    assert!(typing_in(&page, &field));
+    page.close();
+}
+
+/// "Tell the second one" in the list of all files ends in the field, not in the terminal.
+fn the_list_of_all_files_leads_to_the_field() {
+    let page = page(|_| {});
+    let second = second_of(&page);
+    until(&page, "the cards", || {
+        page.controller.snapshot().collisions.len() == 2
+    });
+    page.view.select(&second, None, &page.controller.snapshot());
+    page.terminals
+        .run_for_test(&second, vec!["sleep".into(), "60".into()]);
+    pump_until_idle();
+    page.view
+        .select(&page.id, None, &page.controller.snapshot());
+    pump_until_idle();
+    let all_files = crate::collision_views::AllFiles::open(page.ctx.clone(), &page.view.root);
+    pump_until_idle();
+    named(&all_files.widget(), "sy-collision-tell")
+        .downcast::<gtk::Button>()
+        .unwrap()
+        .emit_clicked();
+    // What the window does with the command.
+    page.view.select(&second, None, &page.controller.snapshot());
+    pump_until_idle();
+    assert!(
+        page.focus_is_in(&words(&page)),
+        "the field has the keyboard"
+    );
+    page.close();
+}
+
+/// Nothing above the terminal makes the window wider than a narrow one.
+fn everything_fits_a_narrow_window() {
+    let page = page(|data| {
+        data.sessions[0].circles = circles();
+        let watch = data.watch.as_mut().unwrap();
+        for side in &mut watch.collisions[0].sides {
+            side.ranges = (1..40).map(|n| [n * 100, n * 100 + 12]).collect();
+        }
+    });
+    until(&page, "the bar and the card", || {
+        says(&page, "is changed by two agents") && shown(&page, "sy-circles-tell") == 1
+    });
+    page.click("sy-circles-tell");
+    page.click("sy-collision-tell");
+    until(&page, "both fields", || shown(&page, "sy-tell-text") == 2);
+    let watch = page.view.watch().root.clone();
+    let (min, ..) = watch.measure(gtk::Orientation::Horizontal, -1);
+    assert!(min <= 360, "{min} wide");
+    page.close();
+}
+
 pub(crate) fn circles_collisions_and_limits() {
     all_the_bars_of_an_agent_fit_a_narrow_window();
+    a_field_stays_when_its_card_goes();
+    a_send_ends_without_its_field();
+    a_change_of_state_leaves_the_field_alone();
+    the_list_of_all_files_leads_to_the_field();
+    everything_fits_a_narrow_window();
     words_for_an_agent_in_circles();
     the_tries_of_one_agent();
     two_agents_on_one_file();

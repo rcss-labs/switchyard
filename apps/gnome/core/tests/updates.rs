@@ -147,6 +147,8 @@ fn update_changed_events_move_the_banner_and_an_unknown_phase_means_idle() {
 fn a_notice_of_an_unknown_kind_is_ignored_and_the_next_event_still_arrives() {
     let r = rig(sample_data());
     start_and_load(&r);
+    // The status is read on its own: its answer must not come after the event pushed below.
+    wait_for_state(&r.controller, "update status", |s| s.update.is_some());
     r.core.push_raw_event(json!({
         "type": "notice",
         "data": {"kind": "from_the_future", "title": "t", "body": "b", "session_id": null}

@@ -305,7 +305,8 @@ impl AgentView {
         self.refresh(state);
         if panel.is_none() {
             if let Some(session) = self.session(state) {
-                self.terminals.show(&session, true);
+                // A field that has the keyboard keeps it.
+                self.terminals.show(&session, !self.watch.typing());
             }
         }
         // A field that was asked for keeps the keyboard over the terminal.

@@ -8,6 +8,8 @@ use app_core::collisions;
 use app_core::pulls::cut;
 use app_core::state::AppState;
 use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::rc::Rc;
 use switchyard_proto::*;
 
@@ -37,18 +39,83 @@ fn quiet(ctx: &Rc<Ctx>, card: &str, scope: &'static str) {
     );
 }
 
-/// The card. `tell` opens the field for the second agent.
-pub fn card(ctx: &Rc<Ctx>, state: &AppState, card: &Collision, tell: Rc<dyn Fn()>) -> gtk::Box {
-    let outer = gtk::Box::new(gtk::Orientation::Vertical, 6);
-    outer.set_widget_name(&format!("sy-collision-{}", card.id));
-    outer.add_css_class("card");
-    outer.add_css_class("sy-collision");
+/// A card stays; what it says is drawn again only when its own files or agents change.
+struct Frame {
+    root: gtk::Box,
+    content: gtk::Box,
+    signature: u64,
+}
+
+/// The cards of one place, by id.
+#[derive(Default)]
+pub struct Cards {
+    frames: RefCell<HashMap<String, Frame>>,
+}
+
+impl Cards {
+    /// Makes `list` hold one card for each of `shown`, in their order, and gives each card's frame
+    /// back. A frame that goes is taken off with what was put into it.
+    pub fn sync(
+        &self,
+        ctx: &Rc<Ctx>,
+        state: &AppState,
+        list: &gtk::Box,
+        shown: &[&Collision],
+        tell: impl Fn(&Collision) -> Rc<dyn Fn()>,
+    ) -> Vec<gtk::Box> {
+        let mut frames = self.frames.borrow_mut();
+        frames.retain(|id, frame| {
+            let kept = shown.iter().any(|c| c.id == *id);
+            if !kept {
+                list.remove(&frame.root);
+            }
+            kept
+        });
+        let mut before: Option<gtk::Box> = None;
+        let mut roots = vec![];
+        for card in shown {
+            let agents: Vec<_> = card
+                .sides
+                .iter()
+                .map(|side| &side.session_id)
+                .chain([&card.second])
+                .map(|id| state.agents.get(id).map(|s| (s.state, s.waiting_reason)))
+                .collect();
+            let signature = crate::ctx::signature(&(card, agents));
+            let frame = frames.entry(card.id.clone()).or_insert_with(|| {
+                let root = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                root.set_widget_name(&format!("sy-collision-{}", card.id));
+                root.add_css_class("card");
+                root.add_css_class("sy-collision");
+                let content = gtk::Box::new(gtk::Orientation::Vertical, 0);
+                root.append(&content);
+                list.append(&root);
+                Frame {
+                    root,
+                    content,
+                    signature: 0,
+                }
+            });
+            if frame.signature != signature {
+                frame.signature = signature;
+                clear_box(&frame.content);
+                frame.content.append(&content(ctx, state, card, tell(card)));
+            }
+            list.reorder_child_after(&frame.root, before.as_ref());
+            before = Some(frame.root.clone());
+            roots.push(frame.root.clone());
+        }
+        roots
+    }
+}
+
+/// What a card says. `tell` opens the field for the second agent.
+fn content(ctx: &Rc<Ctx>, state: &AppState, card: &Collision, tell: Rc<dyn Fn()>) -> gtk::Box {
     let inner = gtk::Box::new(gtk::Orientation::Vertical, 4);
     inner.set_margin_start(12);
     inner.set_margin_end(12);
     inner.set_margin_top(8);
     inner.set_margin_bottom(8);
-    outer.append(&inner);
     let grey = card.quiet || card.generated;
     let small = dim_label("Two agents, one file");
     small.add_css_class("caption");
@@ -72,9 +139,13 @@ pub fn card(ctx: &Rc<Ctx>, state: &AppState, card: &Collision, tell: Rc<dyn Fn()
         let (open, id) = (ctx.clone(), side.session_id.clone());
         name.connect_clicked(move |_| open.command(UiCommand::OpenAgent(id.clone(), None)));
         row.append(&name);
-        row.append(&label(&collisions::lines(side)));
         row.append(&dim_label(collisions::state_word(side)));
         inner.append(&row);
+        // Many ranges go onto further lines, never wider than the window.
+        let lines = text(&collisions::lines(side));
+        lines.set_max_width_chars(60);
+        lines.set_margin_start(12);
+        inner.append(&lines);
     }
     let verdict = if card.generated {
         "A generated file: no notice is made of it."
@@ -136,7 +207,7 @@ pub fn card(ctx: &Rc<Ctx>, state: &AppState, card: &Collision, tell: Rc<dyn Fn()
         actions.append(&never);
     }
     inner.append(&actions);
-    outer
+    inner
 }
 
 fn patch_column(name: &str, patch: &CollisionPatch) -> gtk::Box {
@@ -205,25 +276,33 @@ pub fn show_both(ctx: &Rc<Ctx>, over: &impl IsA<gtk::Widget>, card: &Collision) 
 pub struct AllFiles {
     dialog: adw::Dialog,
     list: gtk::Box,
+    after: gtk::Box,
+    cards: Cards,
     ctx: Rc<Ctx>,
-    shown: std::cell::Cell<u64>,
+    after_signature: std::cell::Cell<u64>,
 }
 
 impl AllFiles {
     pub fn open(ctx: Rc<Ctx>, over: &impl IsA<gtk::Widget>) -> Rc<AllFiles> {
+        let page = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        page.set_margin_start(16);
+        page.set_margin_end(16);
+        page.set_margin_top(8);
+        page.set_margin_bottom(16);
         let list = gtk::Box::new(gtk::Orientation::Vertical, 10);
-        list.set_margin_start(16);
-        list.set_margin_end(16);
-        list.set_margin_top(8);
-        list.set_margin_bottom(16);
-        let dialog = dialog("Two agents, one file", 700, &scrolled(&list));
+        let after = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        page.append(&list);
+        page.append(&after);
+        let dialog = dialog("Two agents, one file", 700, &scrolled(&page));
         dialog.set_widget_name("sy-collisions");
         dialog.present(Some(over));
         let all = Rc::new(AllFiles {
             dialog,
             list,
+            after,
+            cards: Cards::default(),
             ctx,
-            shown: Default::default(),
+            after_signature: Default::default(),
         });
         all.refresh(&all.ctx.controller.snapshot());
         all
@@ -235,42 +314,39 @@ impl AllFiles {
     }
 
     pub fn refresh(&self, state: &AppState) {
-        let states: Vec<_> = state
-            .agents
-            .values()
-            .map(|s| (&s.id, s.state, s.waiting_reason))
-            .collect();
-        let sig = crate::ctx::signature(&(&state.collisions, &state.collision_notes, states));
-        if self.shown.replace(sig) == sig {
+        let shown: Vec<&Collision> = state.collisions.iter().collect();
+        self.cards
+            .sync(&self.ctx, state, &self.list, &shown, |card| {
+                let (ctx, dialog) = (self.ctx.clone(), self.dialog.clone());
+                let (key, second) = (
+                    collisions::tell_key(&card.id, &card.second),
+                    card.second.clone(),
+                );
+                // The words are written on the second agent's own page, with the keyboard there.
+                Rc::new(move || {
+                    ctx.tells.borrow_mut().open(&key);
+                    *ctx.tell_focus.borrow_mut() = Some(key.clone());
+                    dialog.close();
+                    ctx.command(UiCommand::OpenAgent(second.clone(), None));
+                })
+            });
+        let sig = crate::ctx::signature(&(state.collisions.is_empty(), &state.collision_notes));
+        if self.after_signature.replace(sig) == sig {
             return;
         }
-        clear_box(&self.list);
+        clear_box(&self.after);
         if state.collisions.is_empty() {
-            self.list
+            self.after
                 .append(&dim_label("No file is changed by two agents."));
-        }
-        for shown in &state.collisions {
-            let (ctx, dialog) = (self.ctx.clone(), self.dialog.clone());
-            let (key, second) = (
-                collisions::tell_key(&shown.id, &shown.second),
-                shown.second.clone(),
-            );
-            // The words are written on the second agent's own page.
-            let tell: Rc<dyn Fn()> = Rc::new(move || {
-                ctx.tells.borrow_mut().open(&key);
-                dialog.close();
-                ctx.command(UiCommand::OpenAgent(second.clone(), None));
-            });
-            self.list.append(&card(&self.ctx, state, shown, tell));
         }
         for note in &state.collision_notes {
             let note = text(note);
             note.add_css_class("dim-label");
-            self.list.append(&note);
+            self.after.append(&note);
         }
         let footnote = text(FOOTNOTE);
         footnote.add_css_class("dim-label");
         footnote.add_css_class("caption");
-        self.list.append(&footnote);
+        self.after.append(&footnote);
     }
 }

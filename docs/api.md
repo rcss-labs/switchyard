@@ -536,7 +536,7 @@ terminals.typed {type_id, typed, reason?} -> {}
 
 - `source`: `status_line`, `log`, `none`. `id`: `five_hours`, `week`, `other` (then `minutes` says it). `outlook`: `full_before_reset`, `enough`, `unknown`. No figure is ever estimated.
 - A window without `used_percent` whose `resets_at` is past: new since then.
-- Event `limits_changed` (`Limits`), at most every 30 seconds.
+- Event `limits_changed` (`Limits`), at most every 30 seconds; a `settings.save` that changes `suggest_agent_by_limits` sends it at once, since `suggested_agent` depends on it.
 - **Typing after a reset.** `terminal_type` goes to the app whose `terminals.register` had this `client_id`. The app types the steps and answers `terminals.typed {type_id, typed: true}`, or types nothing and answers `typed: false` with a `reason`. It types only when all of this holds, because anything that stands in the prompt line would be sent along:
   - else `owner_input`: the last input of the owner in that terminal was a Return, with nothing after it, or there was none since the program in it started; and there was none after `submitted_at` (RFC 3339, when the agent last took a message). A half sentence typed after a queued message, or left when a message came by remote control, is older than `submitted_at` and still stands there.
   - else `failed`: no question or dialog of the agent is open, and the program in the terminal started before `submitted_at` (without `submitted_at` that cannot be told: not typed).
