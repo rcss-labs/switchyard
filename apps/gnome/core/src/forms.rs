@@ -84,6 +84,7 @@ impl NewAgentForm {
             host: Some(self.host.clone()),
             remote_control: remote_control_for(self.agent, self.remote_control),
             first_prompt,
+            attachments: vec![],
         })
     }
 }
@@ -163,6 +164,7 @@ impl SendToAgentForm {
             host: Some(self.host.clone()),
             first_prompt: None,
             remote_control: remote_control_for(self.agent, self.remote_control),
+            attachments: vec![],
         })
     }
 }

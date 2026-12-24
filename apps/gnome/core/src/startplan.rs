@@ -362,6 +362,7 @@ impl Plan {
                 agent: Some(view.agent),
                 host: Some(view.host.clone()),
                 first_prompt: fill.map(|f| f.message()).filter(|m| !m.trim().is_empty()),
+                attachments: vec![],
                 remote_control: template
                     .and_then(|t| t.remote_control)
                     .filter(|_| view.agent == AgentKind::Claude),
