@@ -16,6 +16,10 @@ SettingsPane {
         suggestWorkspace.checked = settings.suggest_workspace !== false
         ticketCheck.checked = settings.ticket_check !== false
         teachSuggestions.checked = settings.teach_suggestions !== false
+        noticeCircles.checked = settings.notice_circles !== false
+        limitNotices.checked = settings.limit_notices !== false
+        continueAfterLimit.checked = settings.continue_after_limit === true
+        suggestByLimits.checked = settings.suggest_agent_by_limits === true
     }
     // A Core without remote_control is not given one: saving keeps every field Core sent.
     function collect() {
@@ -24,7 +28,10 @@ SettingsPane {
             scratch_root: scratch.text, graduate_root: graduate.text, check_for_updates: checkUpdates.checked, suggest_workspace: suggestWorkspace.checked },
             app.settings.remote_control !== undefined ? { remote_control: remoteControl.checked } : {},
             app.ticketCheck.supported ? { ticket_check: ticketCheck.checked } : {},
-            app.teach.supported ? { teach_suggestions: teachSuggestions.checked } : {})
+            app.teach.supported ? { teach_suggestions: teachSuggestions.checked } : {},
+            app.circles.supported ? { notice_circles: noticeCircles.checked } : {},
+            app.limits.supported ? { limit_notices: limitNotices.checked, continue_after_limit: continueAfterLimit.checked,
+                                     suggest_agent_by_limits: suggestByLimits.checked } : {})
     }
     function load() { keepingEdits(fill, collect) }
     // Kept apart from load(): configChanged fires for unrelated loads and must not wipe a path being typed.
@@ -138,6 +145,19 @@ SettingsPane {
             visible: app.teach.supported
             text: "Look each week for what agents should know"
         }
+        QQC2.CheckBox {
+            id: noticeCircles
+            objectName: "noticeCirclesBox"
+            visible: app.circles.supported
+            Kirigami.FormData.label: "Watching:"
+            text: "Notify when an agent seems to go in circles"
+            Accessible.description: "Off: the bar is shown all the same. Nothing ever stops an agent."
+        }
+        QQC2.Label { visible: noticeCircles.visible; textFormat: Text.PlainText; Layout.maximumWidth: Kirigami.Units.gridUnit * 30; wrapMode: Text.Wrap; opacity: 0.8; text: "Off: the bar is shown all the same. Nothing ever stops an agent." }
+        QQC2.CheckBox { id: limitNotices; objectName: "limitNoticesBox"; visible: app.limits.supported; text: "Notify about the limits of the plans" }
+        QQC2.CheckBox { id: continueAfterLimit; objectName: "continueAfterLimitBox"; visible: app.limits.supported; text: "Continue by itself when the limit resets" }
+        QQC2.Label { visible: continueAfterLimit.visible; textFormat: Text.PlainText; Layout.maximumWidth: Kirigami.Units.gridUnit * 30; wrapMode: Text.Wrap; opacity: 0.8; text: "Types \"Continue where you stopped.\" into the agents that a limit stopped. Claude Code is left to continue on its own first. A terminal you typed in since the agent's last message gets nothing." }
+        QQC2.CheckBox { id: suggestByLimits; objectName: "suggestByLimitsBox"; visible: app.limits.supported; text: "Suggest the tool with more left for new agents" }
         QQC2.TextField { id: scratch; objectName: "scratchFolders"; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }
                 }

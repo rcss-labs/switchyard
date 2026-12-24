@@ -33,6 +33,8 @@ public:
     Q_INVOKABLE void setLine(const QString &project, const QString &id, const QString &line);
     Q_INVOKABLE void add(const QString &id);
     Q_INVOKABLE void refuse(const QString &id, bool undo = false);
+    /// A line the owner changed and could still add.
+    bool hasUnsaved() const;
     /// `teach_changed`.
     void projectChanged(const QString &project, int openEntries);
 
@@ -53,7 +55,7 @@ private:
     QHash<QString, int> m_asked, m_taken;    ///< per project: an older answer never replaces a newer one
     QHash<QString, QString> m_lines, m_errors; ///< per project and entry
     QSet<QString> m_busy;
-    QString m_listError;
+    QHash<QString, QString> m_listErrors;     ///< per project
 };
 
 } // namespace sy

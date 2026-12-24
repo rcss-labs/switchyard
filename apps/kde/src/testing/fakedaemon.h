@@ -129,6 +129,7 @@ public:
     QJsonObject lastCreate; // the params of the last sessions.create
     QList<QJsonObject> creates;
     QSet<QString> createFailures; // source item ids whose sessions.create is refused
+    QString createRefusal = QStringLiteral("the branch is checked out somewhere else"); // what it says then
     bool createSilent = false;    // the agent is made and no answer comes
     QString actDetailError;       // the change is made, and the item cannot be read after it
     QString draftFailure, peopleFailure;
@@ -137,6 +138,21 @@ public:
     void seedCare();
     QMap<QString, QJsonObject> progressLists; // session id -> SessionProgress
     bool progressDeferred = false;
+    // 0.1.13 (fake013.cpp). `seedWatch` adds its capabilities.
+    void installWatch();
+    void seedWatch();
+    QJsonObject told(const QString &text) const; // the answer of sessions.tell
+    QList<QJsonObject> tells;                    // params of sessions.tell
+    std::optional<QPair<int, QString>> tellFailure;
+    bool tellDeferred = false, triesDeferred = false;
+    QMap<QString, QJsonArray> circleTries;
+    void seedCollisions();
+    void seedLimits();
+    QJsonObject limits;               // limits.get
+    QList<QJsonObject> typedAnswers;  // terminals.typed
+    bool limitsDeferred = false;
+    QJsonArray collisions; // collisions.list
+    bool collisionsDeferred = false;
     QMap<QString, QJsonObject> checks; // item id -> TicketCheck
     bool readyDeferred = false;
     QMap<QString, QJsonObject> teachViews; // project -> TeachView

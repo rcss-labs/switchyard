@@ -206,6 +206,47 @@ private slots:
         QCOMPARE(given.size(), 2);
     }
 
+    // The line Core asks to have typed after a limit goes only into a prompt line that is empty, so the terminal keeps
+    // track of what was put into it: by the owner, or by the app for them.
+    void theTerminalKnowsWhetherSomethingStandsInItsLine()
+    {
+        TerminalHost host;
+        host.resize(800, 500);
+        host.show();
+        const QDateTime before = QDateTime::currentDateTimeUtc().addSecs(-1);
+        QCOMPARE(host.ensureTerminal("a", {"cat"}), QString());
+        QVERIFY(QTest::qWaitFor([&] { return host.processId("a") > 0 && host.display("a"); }, 5000));
+        QVERIFY(host.use("a").started > before && !host.use("a").inputAt.isValid());
+        const auto press = [&](int key, const QString &text, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+            QKeyEvent event(QEvent::KeyPress, key, modifiers, text);
+            QCoreApplication::sendEvent(host.display("a"), &event);
+        };
+        press(Qt::Key_Shift, {}, Qt::ShiftModifier);
+        QCOMPARE(host.use("a").inputs, 0u);
+        press(Qt::Key_A, "a");
+        QVERIFY(host.use("a").inputAt.isValid() && !host.use("a").lastWasReturn && host.use("a").inputs > 0);
+        press(Qt::Key_Return, "\r", Qt::ShiftModifier); // a new line, not a sent one
+        QVERIFY(!host.use("a").lastWasReturn);
+        press(Qt::Key_Return, "\r");
+        QVERIFY(host.use("a").lastWasReturn);
+        // What the app types for a dialog is not the owner's, and does not count.
+        const quint64 count = host.use("a").inputs;
+        const QDateTime at = host.use("a").inputAt;
+        host.type("a", "y");
+        host.type("a", "\x1b");
+        host.type("a", "\r");
+        QCOMPARE(host.use("a").inputAt, at);
+        // Text the app pastes stands in the line until a Return.
+        host.type("a", "\x1b[200~words\x1b[201~");
+        QVERIFY(!host.use("a").lastWasReturn);
+        host.type("a", "\r");
+        QVERIFY(host.use("a").lastWasReturn);
+        QCOMPARE(host.use("a").inputs, count);
+        QInputMethodEvent composing("x", {});
+        QCoreApplication::sendEvent(host.display("a"), &composing);
+        QVERIFY(!host.use("a").lastWasReturn && host.use("a").inputs > count);
+    }
+
     void emptyAttachCommandIsAnError()
     {
         TerminalHost host;

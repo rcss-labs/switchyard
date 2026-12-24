@@ -83,7 +83,7 @@ SyDialog {
         app.createAgent(request, function(ok, r, m) {
             sheet.busy = false
             if (!ok) {
-                error.text = m
+                error.text = app.plainText(m)
                 sheet.offerWithout = !!request.attachments && m.indexOf("Update Switchyard on") >= 0
                 return
             }
@@ -120,6 +120,8 @@ SyDialog {
         return "scratch/" + d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2) + "-1"
     }
     function repoByPath(path) { for (const r of app.repos) if (r.path === path) return r; return null }
+    /// The tool with more left when the form opened; empty when the owner asked for no suggestion.
+    property string limitSuggestion: ""
     function applyRepoDefaults() {
         const r = repoByPath(repo.editText)
         if (!r) return
@@ -157,7 +159,9 @@ SyDialog {
         repo.currentIndex = app.repos.length > 0 ? 0 : -1
         if (app.repos.length === 0) repo.editText = ""
         repo.kept = repo.editText
-        agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(app.settings.default_agent || "claude"))
+        // Decided when the form opens: a figure that arrives later does not change the choice.
+        limitSuggestion = app.limits.suggested()
+        agentBox.currentIndex = Math.max(0, ["claude", "codex"].indexOf(limitSuggestion || app.settings.default_agent || "claude"))
         hostBox.currentIndex = 0
         app.suggest.setHost("local")
         remoteOn = app.settings.remote_control !== false
@@ -251,20 +255,14 @@ SyDialog {
                 Layout.fillWidth: true
                 rows: 5
                 placeholderText: "Leave it empty to start at a blank terminal."
-                DropArea {
-                    anchors.fill: parent
-                    enabled: app.attachments.supported
-                    keys: ["text/uri-list"]
-                    onDropped: (drop) => { if (chips.files.addUrls(drop.urls)) drop.accept() }
-                }
             }
             AttachmentChips {
                 id: chips
                 Kirigami.FormData.label: "Files:"
                 Layout.fillWidth: true
-                DropArea {
-                    parent: chips.parent
-                    x: chips.x; y: chips.y; width: chips.width; height: chips.height
+                DropArea { // over the whole sheet: inside the form, the layout would size it
+                    parent: sheet.contentItem
+                    anchors.fill: parent
                     enabled: chips.visible
                     keys: ["text/uri-list"]
                     onDropped: (drop) => { if (chips.files.addUrls(drop.urls)) drop.accept() }
@@ -361,6 +359,13 @@ SyDialog {
             }
 
             QQC2.ComboBox { id: agentBox; objectName: "agentBox"; Kirigami.FormData.label: "Agent:"; model: ["claude", "codex"]; displayText: currentIndex === 1 ? "Codex" : "Claude Code" }
+            QQC2.Label {
+                objectName: "agentLimitHint"
+                visible: sheet.limitSuggestion !== "" && sheet.agentName === sheet.limitSuggestion
+                textFormat: Text.PlainText
+                opacity: 0.8
+                text: app.limits.toolName(sheet.limitSuggestion) + " has more left"
+            }
             QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: sheet.hostChoices.map(h => app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h) }
 
             ColumnLayout {
@@ -403,7 +408,7 @@ SyDialog {
             flat: true
             onClicked: sheet.saveAsTemplate(sheet.asTemplate())
         }
-        Kirigami.InlineMessage { id: error; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
+        Kirigami.InlineMessage { id: error; objectName: "sheetError"; Layout.fillWidth: true; visible: text !== ""; type: Kirigami.MessageType.Error }
         QQC2.Button { objectName: "startWithoutFiles"; visible: sheet.offerWithout && error.text !== ""; enabled: !sheet.busy; text: "Start without the files"; onClicked: sheet.send(false) }
     }
 

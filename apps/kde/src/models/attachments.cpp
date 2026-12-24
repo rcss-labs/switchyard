@@ -29,7 +29,7 @@ QStringList localFiles(const QList<QUrl> &urls)
 {
     QStringList out;
     for (const QUrl &url : urls)
-        if (url.isLocalFile()) out << url.toLocalFile();
+        if (url.isLocalFile() && QFileInfo(url.toLocalFile()).isFile()) out << url.toLocalFile();
     return out;
 }
 
@@ -69,7 +69,11 @@ QString describe(const QString &path, qint64 bytes)
 bool carriesFiles(const QMimeData *data)
 {
     if (!data) return false;
-    return !localFiles(data->urls()).isEmpty() || (data->hasImage() && !data->hasText());
+    const QList<QUrl> urls = data->urls();
+    // With a folder among them the whole drop or paste stays with whoever had it before.
+    if (std::any_of(urls.begin(), urls.end(), [](const QUrl &url) { return url.isLocalFile(); }))
+        return localFiles(urls).size() == urls.size();
+    return data->hasImage() && !data->hasText();
 }
 
 AttachmentSet::~AttachmentSet()
@@ -95,9 +99,9 @@ void AttachmentSet::add(const QStringList &paths)
 
 bool AttachmentSet::addUrls(const QList<QUrl> &urls)
 {
-    const QStringList files = localFiles(urls);
-    add(files);
-    return !files.isEmpty();
+    const qsizetype before = m_files.size();
+    add(localFiles(urls));
+    return m_files.size() > before;
 }
 
 bool AttachmentSet::takeClipboard() { return take(QGuiApplication::clipboard()->mimeData()); }
@@ -105,7 +109,11 @@ bool AttachmentSet::takeClipboard() { return take(QGuiApplication::clipboard()->
 bool AttachmentSet::take(const QMimeData *data)
 {
     if (!carriesFiles(data)) return false;
-    if (addUrls(data->urls())) return true;
+    const QStringList files = localFiles(data->urls());
+    if (!files.isEmpty()) {
+        add(files);
+        return true;
+    }
     const QString path = writePicture(qvariant_cast<QImage>(data->imageData()));
     if (path.isEmpty()) return false;
     append(path, true);
@@ -162,7 +170,8 @@ QStringList AttachmentSet::paths() const
     return out;
 }
 
-AttachmentsController::AttachmentsController(RpcFunction rpc, QObject *parent) : QObject(parent), m_rpc(std::move(rpc)) {}
+AttachmentsController::AttachmentsController(RpcFunction rpc, std::function<bool(const QString &)> asking, QObject *parent)
+    : QObject(parent), m_rpc(std::move(rpc)), m_asking(std::move(asking)) {}
 
 void AttachmentsController::bump()
 {
@@ -208,6 +217,8 @@ void AttachmentsController::give(const QString &agent, const QMimeData *data)
             m_problems.insert(agent, path.isEmpty() ? r.errorMessage : QFileInfo(path).fileName() + ": " + r.errorMessage);
         } else if (m_terminals->typable(agent) != terminal) {
             m_problems.insert(agent, QStringLiteral("The terminal changed while the file was copied: nothing was pasted."));
+        } else if (m_asking(agent)) {
+            m_problems.insert(agent, QStringLiteral("Answer that first")); // a key of the path would answer the dialog
         } else {
             // Only pastes: nothing here presses a key.
             for (const auto &step : r.result.toObject().value("type").toArray()) {
