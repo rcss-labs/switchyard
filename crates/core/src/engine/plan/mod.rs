@@ -450,6 +450,29 @@ impl Engine {
         self.cfg.data_dir.join("plan.json")
     }
 
+    /// The tags and releases that hold a merged pull request of the agent, into the timeline.
+    fn timeline_holds(&self, agent: &Observed, now: DateTime<Utc>) {
+        let merged = agent.pull.iter().chain(&agent.earlier).filter(|record| {
+            record.pull.state == switchyard_proto::PullState::Merged
+                && record
+                    .merged_at
+                    .is_some_and(|at| self.timeline.keeps(at, now))
+        });
+        for record in merged {
+            let commit = record.commit.as_deref().unwrap_or_default();
+            let Some(tags) = agent.repo.holding.get(commit) else {
+                continue;
+            };
+            let (id, pull) = (&agent.session.id, &record.pull);
+            for tag in tags {
+                self.timeline.holds(id, "tag", tag, pull, now);
+                if agent.repo.releases.iter().any(|r| r.tag == *tag) {
+                    self.timeline.holds(id, "release", tag, pull, now);
+                }
+            }
+        }
+    }
+
     /// What is known of every agent, the oldest first, with what is kept of its work.
     fn plan_observed(&self, kept: &mut Kept, now: DateTime<Utc>) -> Result<Observing, RpcError> {
         let mut sessions = self.store.list_sessions().map_err(store_err)?;
@@ -497,7 +520,7 @@ impl Engine {
                         new = true;
                     }
                 }
-                Observed {
+                let observed = Observed {
                     lists: progress.lists,
                     activity: progress.activity,
                     workers: read
@@ -512,7 +535,9 @@ impl Engine {
                     repo: repo.cloned().unwrap_or_default(),
                     home,
                     session,
-                }
+                };
+                self.timeline_holds(&observed, now);
+                observed
             })
             .collect();
         Ok((seen, new))
