@@ -103,16 +103,20 @@ public:
     Q_INVOKABLE void stop(const QString &id, bool force = false);
     Q_INVOKABLE void copyAddress(const QString &id) const;
     void reload() override;
+    /// While the pointer is over the rows: they keep their places, so that Stop is not under another row.
+    Q_INVOKABLE void setHeld(bool held);
 
 private:
     void rebuild();
     void take(const QJsonObject &o);
 
     QTimer m_timer;
-    bool m_shown = false, m_loaded = false;
+    bool m_shown = false, m_loaded = false, m_held = false;
     int m_asked = 0, m_taken = 0;
     QString m_error;
     QJsonObject m_data;
+    /// The rows as they were last shown, in that order.
+    QList<QJsonObject> m_placed;
     QSet<QString> m_stopping;
     QHash<QString, QString> m_problems;
     /// Rows that had already ended when Stop was clicked: they stay, and say so, until the screen is left.
@@ -215,8 +219,12 @@ public:
 
 private:
     void rebuild();
+    void read(const QString &agent);
     void change(const char *method, const QString &id);
     void took(const QString &agent, const QJsonObject &bundle);
+    void given(const QString &agent, const QJsonObject &bundle);
+    void fail(const QString &agent, const QString &problem);
+    void succeeded(const QString &agent, int sent);
     void tellAgent(const QString &agent, const QString &id);
 
     std::function<bool(const QString &)> m_asking;
@@ -225,7 +233,9 @@ private:
     QString m_agent;
     QHash<QString, QList<QJsonObject>> m_bundles; // by agent
     QHash<QString, QString> m_problems;           // by agent
-    QSet<QString> m_toTell;                       // ids this app gave and has not told the agent of
+    QHash<QString, int> m_problemAt;              // when each was said, in the order of the requests
+    int m_sequence = 0;
+    QHash<QString, QString> m_toTell;             // bundle id to agent: given here, the agent not yet told
 };
 
 } // namespace sy

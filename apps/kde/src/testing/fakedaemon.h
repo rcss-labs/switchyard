@@ -175,7 +175,7 @@ public:
     QList<QJsonObject> bundles;
     QList<QJsonObject> fetches, fileAsks, toolboxAsks, pathRefreshes, stops, bundleAdds, accountAsks, previewAsks; // params
     std::optional<QPair<int, QString>> stopFailure, bundleFailure;
-    bool stopDeferred = false, branchesDeferred = false;
+    bool stopDeferred = false, branchesDeferred = false, bundleDeferred = false;
     void pushBundle(const QString &session, const QJsonObject &bundle);
 
     // copies.* (fakecopies.cpp, docs/api.md "Copies"). `seedCopies` adds the capability and invented copies. A job

@@ -87,12 +87,14 @@ void FakeDaemon::installInsight()
     m_server.setHandler("bundles.add", [this](const QJsonObject &p) {
         bundleAdds << p;
         if (bundleFailure) return FakeReply::error(bundleFailure->first, bundleFailure->second);
+        if (bundleDeferred) return FakeReply::defer();
         QJsonObject b{{"id", "new"}, {"name", "new"}, {"path", ".switchyard/bundles/new"}, {"state", "unpacking"}, {"files", 0}, {"bytes", 0}};
         bundles << b;
         return FakeReply::ok(b);
     });
     m_server.setHandler("bundles.from_ticket", [this](const QJsonObject &p) {
         bundleAdds << p;
+        if (bundleDeferred) return FakeReply::defer();
         QJsonObject b{{"id", "ticket"}, {"name", "ticket"}, {"path", ".switchyard/bundles/ticket"}, {"state", "unpacking"}, {"files", 0}, {"bytes", 0}};
         bundles << b;
         return FakeReply::ok(b);

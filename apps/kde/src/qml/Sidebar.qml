@@ -6,6 +6,10 @@ import org.kde.kirigami as Kirigami
 Rectangle {
     id: sidebar
     property string section: "inbox"
+    /// A low window: the fixed rows take less, so that agents stay in sight. A new row takes `rowPadding` too.
+    readonly property bool low: height < Kirigami.Units.gridUnit * 42
+    readonly property real rowPadding: low ? 1 : Kirigami.Units.smallSpacing
+    readonly property int rowIcon: low ? Kirigami.Units.iconSizes.small : Kirigami.Units.iconSizes.smallMedium
     signal inboxRequested()
     signal questionsRequested()
     signal branchesRequested()
@@ -32,7 +36,7 @@ Rectangle {
     ColumnLayout {
         anchors.fill: parent
         anchors.margins: Kirigami.Units.smallSpacing
-        spacing: Kirigami.Units.smallSpacing
+        spacing: sidebar.low ? 0 : Kirigami.Units.smallSpacing
 
         PrimaryButton {
             Layout.fillWidth: true
@@ -50,6 +54,8 @@ Rectangle {
         }
 
         QQC2.ItemDelegate {
+            topPadding: sidebar.rowPadding
+            bottomPadding: sidebar.rowPadding
             objectName: "questionsRow"
             visible: app.questions.count > 0 || highlighted
             font: Kirigami.Theme.defaultFont
@@ -57,25 +63,29 @@ Rectangle {
             highlighted: sidebar.section === "questions" && app.selectedAgentId === ""
             onClicked: sidebar.questionsRequested()
             contentItem: RowLayout {
-                Kirigami.Icon { source: "help-contextual"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                Kirigami.Icon { source: "help-contextual"; implicitWidth: sidebar.rowIcon; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Questions"; Layout.fillWidth: true; font.bold: app.questions.count > 0 }
                 Badge { objectName: "questionsCount"; visible: app.questions.count > 0; text: app.questions.count }
             }
         }
         QQC2.ItemDelegate {
+            topPadding: sidebar.rowPadding
+            bottomPadding: sidebar.rowPadding
             id: inboxRow
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
             highlighted: sidebar.section === "inbox" && app.selectedAgentId === ""
             onClicked: sidebar.inboxRequested()
             contentItem: RowLayout {
-                Kirigami.Icon { source: "mail-folder-inbox"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                Kirigami.Icon { source: "mail-folder-inbox"; implicitWidth: sidebar.rowIcon; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Inbox"; Layout.fillWidth: true; font.bold: app.inboxUnseen > 0 }
                 Badge { visible: app.inboxUnseen > 0; text: app.inboxUnseen }
             }
         }
 
         QQC2.ItemDelegate {
+            topPadding: sidebar.rowPadding
+            bottomPadding: sidebar.rowPadding
             objectName: "branchesRow"
             visible: app.branches.supported
             font: Kirigami.Theme.defaultFont
@@ -83,12 +93,14 @@ Rectangle {
             highlighted: sidebar.section === "branches" && app.selectedAgentId === ""
             onClicked: sidebar.branchesRequested()
             contentItem: RowLayout {
-                Kirigami.Icon { source: "vcs-branch"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                Kirigami.Icon { source: "vcs-branch"; implicitWidth: sidebar.rowIcon; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Branches"; Layout.fillWidth: true; elide: Text.ElideRight }
             }
         }
 
         QQC2.ItemDelegate {
+            topPadding: sidebar.rowPadding
+            bottomPadding: sidebar.rowPadding
             objectName: "searchRow"
             visible: app.search.supported
             font: Kirigami.Theme.defaultFont
@@ -96,7 +108,7 @@ Rectangle {
             highlighted: sidebar.section === "search" && app.selectedAgentId === ""
             onClicked: sidebar.searchRequested()
             contentItem: RowLayout {
-                Kirigami.Icon { source: "search"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                Kirigami.Icon { source: "search"; implicitWidth: sidebar.rowIcon; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Search old work"; Layout.fillWidth: true; elide: Text.ElideRight }
             }
         }
@@ -138,6 +150,7 @@ Rectangle {
 
         ListView {
             id: list
+            objectName: "agentList"
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -249,9 +262,11 @@ Rectangle {
                         ? app.account.marks(account, app.settings.account_marks || []).map(m => (m.name ? m.name + ": " : "") + m.text).join("\n") : ""),
                     app.files.supported && filesSeen.read !== undefined ? filesSeen.read + " files read, " + filesSeen.changed + " changed" : ""
                 ].filter(t => t !== "").join("\n")
+                /// A tooltip guesses markup, and these words are from outside.
+                readonly property string tip: app.plainText(facts)
                 QQC2.ToolTip.visible: hovered && facts !== ""
                 QQC2.ToolTip.delay: Kirigami.Units.toolTipDelay
-                QQC2.ToolTip.text: facts
+                QQC2.ToolTip.text: tip
                 readonly property bool reports: app.progress.supported && (state === "running" || (state === "waiting_on_me" && !finishedTurn))
                 objectName: "row_" + agentId
                 width: ListView.view.width
@@ -467,56 +482,66 @@ Rectangle {
             }
         }
         QQC2.ItemDelegate {
+            topPadding: sidebar.rowPadding
+            bottomPadding: sidebar.rowPadding
             objectName: "usageRow"
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
             highlighted: sidebar.section === "usage" && app.selectedAgentId === ""
             onClicked: sidebar.usageRequested()
             contentItem: RowLayout {
-                Kirigami.Icon { source: "office-chart-bar"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                Kirigami.Icon { source: "office-chart-bar"; implicitWidth: sidebar.rowIcon; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Usage"; Layout.fillWidth: true }
             }
         }
         QQC2.ItemDelegate {
+            topPadding: sidebar.rowPadding
+            bottomPadding: sidebar.rowPadding
             objectName: "machineRow"
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
             highlighted: sidebar.section === "machine" && app.selectedAgentId === ""
             onClicked: sidebar.machineRequested()
             contentItem: RowLayout {
-                Kirigami.Icon { source: "utilities-system-monitor"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                Kirigami.Icon { source: "utilities-system-monitor"; implicitWidth: sidebar.rowIcon; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Machine"; Layout.fillWidth: true }
             }
         }
         QQC2.ItemDelegate {
+            topPadding: sidebar.rowPadding
+            bottomPadding: sidebar.rowPadding
             objectName: "skillsRow"
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
             highlighted: sidebar.section === "skills" && app.selectedAgentId === ""
             onClicked: sidebar.skillsRequested()
             contentItem: RowLayout {
-                Kirigami.Icon { source: "plugins"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                Kirigami.Icon { source: "plugins"; implicitWidth: sidebar.rowIcon; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Skills & Plugins"; Layout.fillWidth: true; elide: Text.ElideRight }
             }
         }
         QQC2.ItemDelegate {
+            topPadding: sidebar.rowPadding
+            bottomPadding: sidebar.rowPadding
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
             highlighted: sidebar.section === "settings" && app.selectedAgentId === "" && app.settingsSection === "hosts"
             onClicked: sidebar.settingsRequested("hosts")
             contentItem: RowLayout {
-                Kirigami.Icon { source: "network-server"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                Kirigami.Icon { source: "network-server"; implicitWidth: sidebar.rowIcon; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Hosts"; Layout.fillWidth: true }
                 QQC2.Label { textFormat: Text.PlainText; text: app.hostCount; opacity: 0.7 }
             }
         }
         QQC2.ItemDelegate {
+            topPadding: sidebar.rowPadding
+            bottomPadding: sidebar.rowPadding
             font: Kirigami.Theme.defaultFont
             Layout.fillWidth: true
             highlighted: (sidebar.section === "settings" && app.selectedAgentId === "") && app.settingsSection !== "hosts"
             onClicked: sidebar.settingsRequested("")
             contentItem: RowLayout {
-                Kirigami.Icon { source: "configure"; implicitWidth: Kirigami.Units.iconSizes.smallMedium; implicitHeight: implicitWidth }
+                Kirigami.Icon { source: "configure"; implicitWidth: sidebar.rowIcon; implicitHeight: implicitWidth }
                 QQC2.Label { text: "Settings"; Layout.fillWidth: true }
             }
         }

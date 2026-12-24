@@ -16,6 +16,8 @@ Panel {
     Component.onDestruction: app.running.setShown(false)
     readonly property var view: app.running.revision >= 0 ? app.running.view : ({})
 
+    // Rows keep their places while the pointer is on the card.
+    HoverHandler { onHoveredChanged: app.running.setHeld(hovered) }
     PlainLine { Layout.fillWidth: true; color: Kirigami.Theme.negativeTextColor; text: card.view.error || "" }
     PlainLine { Layout.fillWidth: true; opacity: 0.7; text: card.view.empty ? "Nothing of an agent is listening." : card.view.loaded || card.view.error ? "" : "Looking\u2026" }
     Repeater {

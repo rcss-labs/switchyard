@@ -217,7 +217,7 @@ void RunningController::setShown(bool shown)
     if (m_shown == shown) return;
     m_shown = shown;
     shown ? m_timer.start() : m_timer.stop();
-    if (!shown) m_ended.clear(), m_problems.clear();
+    if (!shown) m_ended.clear(), m_problems.clear(), m_placed.clear(), m_held = false;
     reload();
 }
 
@@ -273,6 +273,23 @@ void RunningController::rebuild()
     for (const auto &v : m_data.value("rows").toArray()) rows << v.toObject(), seen.insert(str(v.toObject(), "id"));
     for (auto it = m_ended.cbegin(); it != m_ended.cend(); ++it)
         if (!seen.contains(it.key())) rows << it.value();
+    // Under the pointer every row keeps its place: one that went stays and says so, a new one comes last.
+    QSet<QString> gone;
+    if (m_held) {
+        QList<QJsonObject> placed;
+        for (const QJsonObject &old : std::as_const(m_placed)) {
+            const auto now = std::find_if(rows.begin(), rows.end(), [&](const QJsonObject &r) { return str(r, "id") == str(old, "id"); });
+            if (now == rows.end()) {
+                placed << old;
+                gone.insert(str(old, "id"));
+            } else {
+                placed << *now;
+                rows.erase(now);
+            }
+        }
+        rows = placed + rows;
+    }
+    m_placed = rows;
     QList<QVariantMap> out;
     for (const QJsonObject &row : std::as_const(rows)) {
         const QString id = str(row, "id"), host = str(row, "host");
@@ -290,8 +307,12 @@ void RunningController::rebuild()
         const QString agent = plain(row, "session_name");
         const bool byFolder = str(row, "by") == "folder";
         QString owner;
-        if (row.contains("ended_at")) owner = "an agent that ended on " + QLocale(QLocale::English).toString(time(row, "ended_at").toLocalTime(), "d MMM yyyy");
-        else if (!agent.isEmpty()) owner = byFolder ? "stands in the folder of " + agent : agent + ", " + plain(row, "session_state").replace('_', ' ');
+        if (row.contains("ended_at")) {
+            const QDateTime ended = time(row, "ended_at");
+            const QString on = ended.isValid() ? QLocale(QLocale::English).toString(ended.toLocalTime(), QStringLiteral("d MMM")) : QString();
+            owner = !agent.isEmpty() ? agent + ", ended" + (on.isEmpty() ? QString() : " on " + on)
+                                     : "an agent that ended" + (on.isEmpty() ? QString() : " on " + on);
+        } else if (!agent.isEmpty()) owner = byFolder ? "stands in the folder of " + agent : agent + ", " + plain(row, "session_state").replace('_', ' ');
         else if (!str(row, "session_id").isEmpty()) owner = "an agent that was removed";
         const int below = row.value("below").toInt();
         out << QVariantMap{
@@ -304,14 +325,22 @@ void RunningController::rebuild()
             {"below", below == 0 ? QString() : below == 1 ? QStringLiteral("1 process below it will go on") : QStringLiteral("%1 processes below it will go on").arg(below)},
             {"url", host.isEmpty() && port ? QStringLiteral("http://localhost:%1").arg(port) : QString()},
             {"address", !port ? QString() : (host.isEmpty() ? QStringLiteral("localhost") : host) + QLatin1Char(':') + QString::number(port)},
-            {"canForce", row.value("can_force").toBool() && !m_ended.contains(id)}, {"stopping", m_stopping.contains(id)},
-            {"ended", m_ended.contains(id)}, {"problem", m_problems.value(id)}};
+            {"canForce", row.value("can_force").toBool() && !m_ended.contains(id) && !gone.contains(id)}, {"stopping", m_stopping.contains(id)},
+            {"ended", m_ended.contains(id) || gone.contains(id)},
+            {"problem", m_problems.value(id, gone.contains(id) ? QStringLiteral("It ended.") : QString())}};
     }
     const QStringList skipped = names(m_data.value("not_listed"));
     m_view = {{"loaded", m_loaded}, {"error", m_error}, {"empty", m_loaded && out.isEmpty()},
               {"notListed", skipped.isEmpty() ? QString() : "Update Switchyard on " + skipped.join(", ") + " to list what runs there."}};
     show(out);
     bump();
+}
+
+void RunningController::setHeld(bool held)
+{
+    if (m_held == held) return;
+    m_held = held;
+    if (!held) rebuild();
 }
 
 void RunningController::copyAddress(const QString &id) const { toClipboard(item(id).value("address").toString()); }
@@ -328,6 +357,7 @@ FilesController::FilesController(RpcFunction rpc, AgentLookup session, QObject *
 
 void FilesController::showFor(const QString &agent, bool shown)
 {
+    if (agent == m_agent && shown == m_shown) return; // its counts say when to read again
     if (agent != m_agent) {
         m_agent = agent;
         m_data = {};
@@ -419,6 +449,8 @@ void FilesController::rebuild()
         if (readsKnown) note(QStringLiteral("unseen-") + key, QStringLiteral("Reads through shell commands are not seen."));
     };
     if (m_loaded) {
+        const QStringList told = names(m_data.value("notes"));
+        for (int i = 0; i < told.size(); ++i) note(QStringLiteral("note%1").arg(i), told.at(i));
         const QJsonObject more = m_data.value("more").toObject();
         auto whole = [&](const char *key) { return int(m_data.value(QLatin1String(key)).toArray().size()) + more.value(QLatin1String(key)).toInt(); };
         if (readsKnown) section("read", "Read", m_data.value("read").toArray(), whole("read"), false);
@@ -431,7 +463,12 @@ void FilesController::rebuild()
         if (readsKnown) {
             section("unread", "Changed without reading", m_data.value("unread_changed").toArray(), int(m_data.value("unread_changed").toArray().size()), true);
             const QJsonArray never = m_data.value("never").toArray();
-            section("never", "Never opened", never, std::max(int(never.size()), m_data.value("never_total").toInt()), true);
+            if (m_data.value("never_known").toBool(true))
+                section("never", "Never opened", never, std::max(int(never.size()), m_data.value("never_total").toInt()), true);
+            else {
+                out << QVariantMap{{"id", "head:never"}, {"kind", "head"}, {"title", "Never opened"}};
+                note(QStringLiteral("none-never"), QStringLiteral("Not known."));
+            }
         }
     }
     m_view = {{"loaded", m_loaded}, {"error", m_error}, {"against", m_against}, {"readsKnown", readsKnown}, {"agent", m_agent},
@@ -446,6 +483,7 @@ void FilesController::copyPath(const QString &id) const { toClipboard(item(id).v
 
 void ToolboxController::showFor(const QString &agent, bool shown)
 {
+    if (agent == m_agent && shown == m_shown) return; // `toolbox_changed` says when to read again
     if (agent != m_agent) {
         m_agent = agent;
         m_data = {};
@@ -511,6 +549,7 @@ QVariantMap ToolboxController::view() const
         }
         tools << QVariantMap{{"name", plain(t, "name")}, {"agent", found(t.value("agent"))}, {"terminal", found(t.value("terminal"))}, {"mark", mark}};
     }
+    std::stable_partition(tools.begin(), tools.end(), [](const QVariant &t) { return !t.toMap().value("mark").toString().isEmpty(); });
     // Names only: whatever else an entry holds is never looked at.
     for (const auto &v : m_data.value("variables").toArray()) {
         const QJsonObject o = v.toObject();
@@ -560,7 +599,8 @@ QVariantList accountLines(const QJsonObject &a)
     const QJsonObject aws = a.value("aws").toObject(), kube = a.value("kube").toObject(), github = a.value("github").toObject(), git = a.value("git").toObject();
     if (!aws.isEmpty())
         line("AWS", {str(aws, "state") == "known" ? (str(aws, "account").isEmpty() ? "account " + kNotKnown : "account " + plain(aws, "account")) : awsState(aws),
-                     plain(aws, "principal"), named("region ", plain(aws, "region")), named("profile ", plain(aws, "profile")), named("from ", plain(aws, "source"))});
+                     plain(aws, "principal"), named("region ", plain(aws, "region")), named("profile ", plain(aws, "profile")), named("from ", plain(aws, "source")),
+                     aws.contains("asked_at") ? "asked at " + when(time(aws, "asked_at")) : QString()});
     if (!kube.isEmpty())
         line("Kubernetes", {named("context ", plain(kube, "context")), named("cluster ", plain(kube, "cluster")), named("namespace ", plain(kube, "namespace"))});
     if (!github.isEmpty()) line("GitHub", {plain(github, "login") + " on " + plain(github, "host"), named("from ", plain(github, "source"))});
@@ -583,6 +623,7 @@ AccountController::AccountController(RpcFunction rpc, AgentLookup session, QObje
 
 void AccountController::showFor(const QString &agent, bool shown)
 {
+    if (agent == m_agent && shown == m_shown) return; // read again every minute
     if (agent != m_agent) {
         m_agent = agent;
         m_data = {};
@@ -730,32 +771,52 @@ BundlesController::BundlesController(RpcFunction rpc, AgentLookup session, std::
 
 bool BundlesController::isBundle(const QString &path)
 {
-    static const QRegularExpression name(QStringLiteral("\\.(zip|tar|tgz|gz|log|7z|bz2|xz|zst)$"), QRegularExpression::CaseInsensitiveOption);
+    static const QRegularExpression name(QStringLiteral("\\.(zip|rar|tar|tgz|tbz|tbz2|txz|gz|bz2|xz|zst|7z|log)$|\\.log\\.[0-9]+$"), QRegularExpression::CaseInsensitiveOption);
     return name.match(path).hasMatch();
 }
 
 void BundlesController::showFor(const QString &agent, bool shown)
 {
     const bool other = agent != m_agent;
+    if (!other && shown == m_shown) return; // `bundle_changed` says what moves
     m_agent = agent;
     m_shown = shown;
-    if (other) rebuild();
+    if (other) {
+        m_problems.clear(); // said of what was looked at then
+        rebuild();
+    }
     reload();
 }
 
 void BundlesController::reload()
 {
-    if (!m_shown || !m_supported || m_agent.isEmpty()) return;
-    const QString agent = m_agent;
-    m_rpc(QStringLiteral("bundles.list"), {{"session_id", agent}}, [this, agent](const RpcResult &r) {
-        if (!r.ok) { m_problems.insert(agent, shownText(r.errorMessage)); rebuild(); return; }
+    if (!m_supported) return;
+    const QString mine = m_shown ? m_agent : QString();
+    // One still to be told of is looked up even when its panel is closed: its event may have been lost.
+    QSet<QString> agents;
+    for (const QString &agent : std::as_const(m_toTell)) agents.insert(agent);
+    agents.insert(mine);
+    agents.remove(QString());
+    for (const QString &agent : std::as_const(agents)) read(agent);
+}
+
+void BundlesController::read(const QString &agent)
+{
+    const int sent = ++m_sequence;
+    m_rpc(QStringLiteral("bundles.list"), {{"session_id", agent}}, [this, agent, sent](const RpcResult &r) {
+        if (!r.ok) { fail(agent, r.errorMessage); return; }
+        succeeded(agent, sent);
         QList<QJsonObject> list;
         for (const auto &v : r.result.toArray()) list << v.toObject();
         m_bundles.insert(agent, list);
         rebuild();
         // One that finished while the answer of its event was lost.
-        for (const QJsonObject &b : std::as_const(list))
-            if (finished(b) && m_toTell.contains(str(b, "id"))) tellAgent(agent, str(b, "id"));
+        const QStringList waiting = m_toTell.keys(agent);
+        for (const QString &id : waiting) {
+            const auto found = std::find_if(list.cbegin(), list.cend(), [&](const QJsonObject &b) { return str(b, "id") == id; });
+            if (found != list.cend() && finished(*found)) tellAgent(agent, id);
+            else if (found == list.cend() || !working(*found)) m_toTell.remove(id);
+        }
     });
 }
 
@@ -781,6 +842,33 @@ void BundlesController::bundleChanged(const QJsonObject &data)
     else if (!working(bundle)) m_toTell.remove(id);
 }
 
+void BundlesController::fail(const QString &agent, const QString &problem)
+{
+    m_problems.insert(agent, shownText(problem));
+    m_problemAt.insert(agent, ++m_sequence);
+    rebuild();
+}
+
+/// A success takes away what was said before its request went, not what came while it was out.
+void BundlesController::succeeded(const QString &agent, int sent)
+{
+    if (m_problemAt.value(agent) < sent) m_problems.remove(agent);
+}
+
+/// The answer of a request that gave a bundle. `bundle_changed` may have come first and then knows more.
+void BundlesController::given(const QString &agent, const QJsonObject &bundle)
+{
+    const QString id = str(bundle, "id");
+    bool known = false;
+    QJsonObject now = bundle;
+    for (const QJsonObject &b : m_bundles.value(agent))
+        if (str(b, "id") == id) known = true, now = b;
+    if (!known) took(agent, bundle);
+    if (finished(now)) tellAgent(agent, id);
+    else if (working(now)) m_toTell.insert(id, agent);
+    rebuild();
+}
+
 void BundlesController::add(const QString &agent, const QString &path, bool onHost)
 {
     if (!m_supported || agent.isEmpty() || path.trimmed().isEmpty()) return;
@@ -788,22 +876,15 @@ void BundlesController::add(const QString &agent, const QString &path, bool onHo
     if (onHost) params.insert("on_host", true);
     m_problems.remove(agent);
     rebuild();
-    m_rpc(QStringLiteral("bundles.add"), params, [this, agent](const RpcResult &r) {
+    const int sent = ++m_sequence;
+    m_rpc(QStringLiteral("bundles.add"), params, [this, agent, sent](const RpcResult &r) {
         if (!r.ok) {
             const QString file = r.errorData.toObject().value("path").toString();
-            m_problems.insert(agent, shownText(file.isEmpty() ? r.errorMessage : file.section('/', -1) + ": " + r.errorMessage));
-            rebuild();
+            fail(agent, file.isEmpty() ? r.errorMessage : file.section('/', -1) + ": " + r.errorMessage);
             return;
         }
-        const QJsonObject bundle = r.result.toObject();
-        const QString id = str(bundle, "id");
-        m_toTell.insert(id);
-        // The event may have come first and knows more.
-        for (const QJsonObject &b : m_bundles.value(agent))
-            if (str(b, "id") == id && finished(b)) { tellAgent(agent, id); return; }
-        took(agent, bundle);
-        rebuild();
-        if (finished(bundle)) tellAgent(agent, id);
+        succeeded(agent, sent);
+        given(agent, r.result.toObject());
     });
 }
 
@@ -811,12 +892,12 @@ void BundlesController::fromTicket(const QString &agent, const QString &item, co
 {
     if (!m_supported || agent.isEmpty()) return;
     m_problems.remove(agent);
+    const int sent = ++m_sequence;
     m_rpc(QStringLiteral("bundles.from_ticket"), {{"session_id", agent}, {"item_id", item}, {"attachment_id", attachment}},
-          [this, agent](const RpcResult &r) {
-        if (!r.ok) { m_problems.insert(agent, shownText(r.errorMessage)); rebuild(); return; }
-        m_toTell.insert(str(r.result.toObject(), "id"));
-        took(agent, r.result.toObject());
-        rebuild();
+          [this, agent, sent](const RpcResult &r) {
+        if (!r.ok) { fail(agent, r.errorMessage); return; }
+        succeeded(agent, sent);
+        given(agent, r.result.toObject());
     });
 }
 
@@ -824,13 +905,13 @@ void BundlesController::change(const char *method, const QString &id)
 {
     const QString agent = m_agent;
     m_toTell.remove(id);
-    m_rpc(QLatin1String(method), {{"session_id", agent}, {"id", id}}, [this, agent](const RpcResult &r) {
-        if (!r.ok) m_problems.insert(agent, shownText(r.errorMessage));
-        else {
-            QList<QJsonObject> list;
-            for (const auto &v : r.result.toArray()) list << v.toObject();
-            m_bundles.insert(agent, list);
-        }
+    const int sent = ++m_sequence;
+    m_rpc(QLatin1String(method), {{"session_id", agent}, {"id", id}}, [this, agent, sent](const RpcResult &r) {
+        if (!r.ok) { fail(agent, r.errorMessage); return; }
+        succeeded(agent, sent);
+        QList<QJsonObject> list;
+        for (const auto &v : r.result.toArray()) list << v.toObject();
+        m_bundles.insert(agent, list);
         rebuild();
     });
 }

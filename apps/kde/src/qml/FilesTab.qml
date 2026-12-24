@@ -20,7 +20,8 @@ ColumnLayout {
     onAgentChanged: { if (shownFor !== agent.id) { shownFor = agent.id || ""; telling = ""; search.text = "" } watch() }
     property string shownFor: ""
     Component.onCompleted: { shownFor = agent.id || ""; watch() }
-    Component.onDestruction: if (shownFor !== "") app.files.showFor(shownFor, false)
+    // The words go with the field: closing the panel ends the search.
+    Component.onDestruction: if (shownFor !== "") { app.files.showFor(shownFor, false); app.files.setQuery("") }
 
     Kirigami.SearchField {
         id: search

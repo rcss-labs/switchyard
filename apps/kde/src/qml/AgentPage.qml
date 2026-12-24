@@ -54,12 +54,11 @@ Item {
             onLinkRequested: page.linkRequested()
         }
         Kirigami.Separator { Layout.fillWidth: true }
-        AccountMarks {
+        AccountLine {
             objectName: "agentAccount"
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.largeSpacing
-            Layout.topMargin: Kirigami.Units.smallSpacing
-            Layout.bottomMargin: Kirigami.Units.smallSpacing
+            Layout.rightMargin: Kirigami.Units.largeSpacing
             account: page.agent.account || ({})
         }
         // One quiet line when other agents already work in this agent's folder. Nothing is blocked.

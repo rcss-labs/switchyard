@@ -2353,8 +2353,9 @@ private slots:
         int widthOfOthers = 0, diffWidth = 0;
         for (const char *panel : kPanels) {
             click(s, QString("panelButton-") + panel);
+            // It slides in; under load that takes longer than any fixed wait.
+            QTRY_VERIFY2(!panelRect(s).isEmpty() && qAbs(panelRect(s).right() - host.right()) <= 1, panel);
             const QRect p = panelRect(s);
-            QVERIFY2(!p.isEmpty(), panel);
             QVERIFY(s.itemNamed(QString("panelButton-") + panel)->property("checked").toBool());
             QVERIFY(s.window->terminalHost()->isVisible());
             QCOMPARE(s.window->terminalHost()->geometry(), host);
@@ -2385,7 +2386,7 @@ private slots:
         QCOMPARE(panelRect(s).width(), narrow);
         QCOMPARE(s.window->terminalHost()->geometry(), host);
         click(s, "panelButton-workers"); // the same icon closes
-        QVERIFY(panelRect(s).isEmpty());
+        QTRY_VERIFY(panelRect(s).isEmpty());
         QVERIFY(terminalAt(s, QPoint(host.right() - 5, host.center().y())));
         QCOMPARE(s.window->terminalHost()->geometry(), host);
         s.shot("panel-closed");
@@ -5586,6 +5587,91 @@ private slots:
         QTRY_COMPARE(s.daemon.tells.size(), 1);
         QCOMPARE(s.daemon.tells[0].value("id").toString(), QString("s1"));
         QCOMPARE(s.daemon.tells[0].value("text").toString(), QString("Read src/refund.rs before you go on."));
+    }
+
+    void closingTheFilesPanelForgetsTheSearch()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "panelButton-files"));
+        s.settle(400);
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filesSearch"));
+        s.itemNamed("filesSearch")->setProperty("text", "pay");
+        QTRY_COMPARE(s.daemon.fileAsks.last().value("query").toString(), QString("pay"));
+        click(s, "panelClose");
+        QTRY_VERIFY(!shown(s, "filesSearch"));
+        const int asked = s.daemon.fileAsks.size();
+        click(s, "panelButton-files");
+        QTRY_VERIFY(s.daemon.fileAsks.size() > asked);
+        QVERIFY(!s.daemon.fileAsks.last().contains("query"));
+        QCOMPARE(::textOf(s, "filesSearch"), QString());
+    }
+
+    void theRowsTooltipShowsMarkupAsWords()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QJsonObject kube = s.daemon.account.value("kube").toObject();
+        kube.insert("context", "<b>prod</b>");
+        s.daemon.account.insert("kube", kube);
+        s.daemon.sessions["s1"].account = s.daemon.account;
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.itemNamed("row_s1") && s.itemNamed("row_s1")->property("tip").toString().contains("prod"));
+        const QString tip = s.itemNamed("row_s1")->property("tip").toString();
+        QVERIFY2(!tip.contains("<b>"), qPrintable(tip));
+        QVERIFY(!Qt::mightBeRichText(tip));
+    }
+
+    void theAccountLineNeverChangesTheTerminalsHeight()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        const QJsonObject account = s.daemon.account;
+        openTerminalRunning(s, "exec sleep 100000");
+        QTRY_VERIFY(shown(s, "agentAccount"));
+        s.settle(400);
+        const QRect before = s.window->terminalHost()->geometry();
+        const qreal line = s.itemNamed("agentAccount")->height();
+        QJsonObject longer = account;
+        QJsonObject kube = longer.value("kube").toObject();
+        kube.insert("context", QString("arn:aws:eks:eu-west-1:123456789012:cluster/a-very-long-name-").repeated(6));
+        longer.insert("kube", kube);
+        Session agent = s.daemon.sessions["s3"];
+        agent.account = longer;
+        s.daemon.pushSession(agent);
+        QTRY_VERIFY(shown(s, "accountMark_kube"));
+        s.settle(400);
+        QCOMPARE(s.itemNamed("agentAccount")->height(), line);
+        QCOMPARE(s.window->terminalHost()->geometry(), before);
+        const auto *mark = s.itemNamed("accountMark_kube");
+        QVERIFY(mark->mapToItem(s.itemNamed("agentAccount"), QPointF(mark->width(), 0)).x() <= s.itemNamed("agentAccount")->width() + 1);
+        QVERIFY(s.itemNamed("agentAccount")->property("tip").toString().contains("a-very-long-name-"));
+    }
+
+    void atTheSmallestWindowFourAgentsFitInTheSidebar()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "branchesRow"));
+        s.smallestWindow();
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+        auto *list = s.itemNamed("agentList");
+        QVERIFY(list);
+        const QRect viewport = sceneRect(list);
+        int whole = 0, lowest = viewport.top();
+        QList<QRect> rows;
+        for (const char *id : {"s1", "s2", "s3", "s4", "s5", "s6", "s7"})
+            if (auto *row = s.itemNamed(QString("row_") + id); row && row->isVisible() && viewport.contains(sceneRect(row))) rows << sceneRect(row);
+        whole = rows.size();
+        for (const QRect &r : std::as_const(rows)) lowest = qMax(lowest, r.bottom());
+        s.shot("sidebar-smallest");
+        QVERIFY2(whole >= 4, qPrintable(QString("%1 agents in %2").arg(whole).arg(viewport.height())));
+        // The plan screen adds a row of its own: there is room for it beside four agents.
+        QVERIFY2(viewport.bottom() - lowest >= s.itemNamed("branchesRow")->height(), qPrintable(QString::number(viewport.bottom() - lowest)));
     }
 
     void whyNothingWasPastedIsSaidAboveTheTerminalAndGoes()

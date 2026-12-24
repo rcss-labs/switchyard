@@ -210,6 +210,171 @@ private slots:
         QTRY_VERIFY(!ids(c).contains("new"));
     }
 
+    void aPanelIsNotReadAgainWhileNothingChanges()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        AppController &app = env.controller;
+        for (int i = 0; i < 3; ++i) {
+            app.files()->showFor("s1", true);
+            app.toolbox()->showFor("s1", true);
+            app.account()->showFor("s1", true);
+            app.bundles()->showFor("s1", true);
+        }
+        QTRY_VERIFY(app.files()->view().value("loaded").toBool());
+        QTRY_COMPARE(text(app.toolbox()->view(), "state"), QString("ready"));
+        for (const char *method : {"sessions.files", "sessions.toolbox", "sessions.account", "bundles.list"})
+            QCOMPARE(env.server.countOf(method), 1);
+        // What differs stands first.
+        const QVariantList tools = app.toolbox()->view().value("tools").toList();
+        QCOMPARE(text(tools.value(0).toMap(), "name"), QString("node"));
+        QCOMPARE(text(tools.value(3).toMap(), "name"), QString("git"));
+    }
+
+    void aServerOfAnEndedAgentNamesIt()
+    {
+        CoreEnv env([](FakeDaemon &d) {
+            d.seedInsight();
+            auto row = [](const char *id, const QJsonObject &more) {
+                QJsonObject o{{"id", id}, {"kind", "process"}, {"name", "node"}, {"ports", QJsonArray()}, {"by", "mark"}, {"session_id", "s-old"}};
+                for (auto it = more.begin(); it != more.end(); ++it) o.insert(it.key(), it.value());
+                return o;
+            };
+            d.running = QJsonObject{{"rows", QJsonArray{
+                row("named", {{"session_name", "Retry sketch"}, {"session_state", "done"}, {"ended_at", "2026-12-23T12:00:00Z"}}),
+                row("undated", {{"session_name", "Retry sketch"}, {"session_state", "done"}, {"ended_at", "not a time"}}),
+                row("nameless", {{"ended_at", ""}})}}};
+        });
+        QVERIFY(env.connected());
+        RunningController *c = env.controller.running();
+        c->setShown(true);
+        QTRY_COMPARE(ids(c).size(), 3);
+        QCOMPARE(text(c->item("named"), "owner"), QString("Retry sketch, ended on 23 Dec"));
+        QCOMPARE(text(c->item("undated"), "owner"), QString("Retry sketch, ended"));
+        QCOMPARE(text(c->item("nameless"), "owner"), QString("an agent that ended"));
+    }
+
+    void aProblemOfTheBundlesGoesWithTheNextSuccessAndWithTheAgent()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        BundlesController *c = env.controller.bundles();
+        c->showFor("s3", true);
+        QTRY_COMPARE(ids(c).size(), 4);
+        env.daemon.bundleFailure = qMakePair(-32602, QString("not enough disk"));
+        c->add("s3", "/tmp/sy/a.zip");
+        QTRY_COMPARE(text(c->view(), "problem"), QString("not enough disk"));
+        c->remove("b4");
+        QTRY_COMPARE(text(c->view(), "problem"), QString());
+        c->add("s3", "/tmp/sy/a.zip");
+        QTRY_COMPARE(text(c->view(), "problem"), QString("not enough disk"));
+        c->showFor("s1", true);
+        c->showFor("s3", true);
+        QCOMPARE(text(c->view(), "problem"), QString());
+    }
+
+    void aBundleThatFinishedBeforeItsAnswerIsStillToldAndStaysFinished_data()
+    {
+        QTest::addColumn<bool>("fromTicket");
+        QTest::newRow("a path") << false;
+        QTest::newRow("a ticket's file") << true;
+    }
+    void aBundleThatFinishedBeforeItsAnswerIsStillToldAndStaysFinished()
+    {
+        QFETCH(bool, fromTicket);
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        BundlesController *c = env.controller.bundles();
+        StubTerminals terminals;
+        c->setTerminals(&terminals);
+        c->showFor("s3", true);
+        QTRY_COMPARE(ids(c).size(), 4);
+        env.daemon.bundleDeferred = true;
+        const char *method = fromTicket ? "bundles.from_ticket" : "bundles.add";
+        if (fromTicket) c->fromTicket("s3", "i1", "1");
+        else c->add("s3", "/tmp/sy/a.zip");
+        QTRY_COMPARE(env.daemon.bundleAdds.size(), 1);
+        QJsonObject b{{"id", "early"}, {"name", "early"}, {"path", "p"}, {"state", "ready"}, {"files", 1}, {"bytes", 1}};
+        env.daemon.pushBundle("s3", b);
+        QTRY_VERIFY(ids(c).contains("early"));
+        b.insert("state", "unpacking");
+        env.server.release(method, FakeReply::ok(b));
+        QTRY_COMPARE(terminals.typed.size(), 1);
+        QCOMPARE(text(c->item("early"), "state"), QString("ready"));
+    }
+
+    void awsSaysWhenItWasAskedAndWhatCannotBeToldIsNotKnown()
+    {
+        CoreEnv env([](FakeDaemon &d) {
+            d.seedInsight();
+            QJsonObject aws = d.account.value("aws").toObject();
+            aws.insert("asked_at", "2026-12-23T09:12:00Z");
+            d.account.insert("aws", aws);
+            d.seenFiles.insert("never_known", false);
+            d.seenFiles.insert("never", QJsonArray());
+            d.seenFiles.insert("never_total", 0);
+            d.seenFiles.insert("notes", QJsonArray{"The kept list was set aside."});
+        });
+        QVERIFY(env.connected());
+        AppController &app = env.controller;
+        app.account()->showFor("s1", true);
+        QTRY_VERIFY(app.account()->view().value("loaded").toBool());
+        const QString line = text(app.account()->view().value("lines").toList().value(0).toMap(), "text");
+        QVERIFY2(line.contains("asked at 23 Dec"), qPrintable(line));
+        FilesController *files = app.files();
+        files->showFor("s1", true);
+        QTRY_VERIFY(files->view().value("loaded").toBool());
+        QCOMPARE(text(files->item("head:never"), "title"), QString("Never opened"));
+        QCOMPARE(text(files->item("note:none-never"), "text"), QString("Not known."));
+        QCOMPARE(text(files->item("note:note0"), "text"), QString("The kept list was set aside."));
+    }
+
+    void aReadyThatWasMissedIsToldAfterTheReconnect()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        BundlesController *c = env.controller.bundles();
+        StubTerminals terminals;
+        c->setTerminals(&terminals);
+        c->showFor("s3", true);
+        QTRY_COMPARE(ids(c).size(), 4);
+        c->add("s3", "/tmp/sy/a.zip");
+        QTRY_VERIFY(ids(c).contains("new"));
+        c->showFor("s3", false); // the panel is closed
+        for (QJsonObject &b : env.daemon.bundles)
+            if (b.value("id") == "new") b.insert("state", "ready"); // and its event is lost
+        env.server.dropClients();
+        QTRY_COMPARE(terminals.typed.size(), 1);
+        env.server.dropClients();
+        QVERIFY(env.connected());
+        QTest::qWait(300);
+        QCOMPARE(terminals.typed.size(), 1); // once
+    }
+
+    void rowsOfLeftRunningDoNotMoveUnderThePointer()
+    {
+        CoreEnv env(seed);
+        QVERIFY(env.connected());
+        RunningController *c = env.controller.running();
+        c->setShown(true);
+        QTRY_VERIFY(ids(c).size() >= 3);
+        const QStringList before = ids(c);
+        c->setHeld(true);
+        QJsonArray rows = env.daemon.running.value("rows").toArray(), changed;
+        for (int i = rows.size() - 1; i > 0; --i) changed << rows.at(i); // turned round, the first one gone
+        QJsonObject fresh = rows.at(1).toObject();
+        fresh.insert("id", "fresh");
+        changed.prepend(fresh);
+        env.daemon.running.insert("rows", changed);
+        c->reload();
+        QTRY_VERIFY(ids(c).contains("fresh"));
+        QCOMPARE(ids(c), before + QStringList{"fresh"});
+        QVERIFY(c->item(before.first()).value("ended").toBool());
+        c->setHeld(false);
+        QCOMPARE(ids(c).first(), QString("fresh"));
+        QVERIFY(!ids(c).contains(before.first()));
+    }
+
     void anArchiveDroppedOnAnAgentIsUnpackedAndNotAttached()
     {
         CoreEnv env([](FakeDaemon &d) { d.seedCare(); d.seedInsight(); });
@@ -232,6 +397,8 @@ private slots:
     void archivesGoAsBundlesAndNotAgainstTheLimitOfAttachments()
     {
         for (const char *name : {"a.zip", "a.tar", "a.tar.gz", "a.TGZ", "app.log", "a.log.gz", "core.7z", "a.tar.xz"})
+            QVERIFY2(BundlesController::isBundle(name), name);
+        for (const char *name : {"a.rar", "a.tbz", "a.txz", "a.bz2", "a.xz", "a.zst", "a.7z", "app.log.1", "/var/x/app.log.2.gz"})
             QVERIFY2(BundlesController::isBundle(name), name);
         for (const char *name : {"a.png", "notes.md", "zip"}) QVERIFY2(!BundlesController::isBundle(name), name);
         QTemporaryDir dir;
