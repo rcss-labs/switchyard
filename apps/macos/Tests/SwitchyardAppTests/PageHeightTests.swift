@@ -76,6 +76,47 @@ import FakeCoreKit
         }
     }
 
+    @Test func theDiskPaneAndAnAgentWhoseCopyIsGoneFitTheSmallestWindow() async throws {
+        try await withModel(prepare: { $0.enableCopies() }) { model in
+            let store = model.store
+            let before = UserDefaults.standard.string(forKey: "settings.pane")
+            defer { UserDefaults.standard.set(before, forKey: "settings.pane") }
+            UserDefaults.standard.set("Disk", forKey: "settings.pane")
+            store.route = .settings
+            for _ in 0..<100 where !store.copies.supported { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(try await height(of: model) == Self.smallest.height, "the pane")
+            store.open(agent: "s8")
+            #expect(store.session("s8")?.copyRemovedAt != nil)
+            #expect(try await height(of: model) == Self.smallest.height, "the agent")
+        }
+    }
+
+    /// The bar of a failed agent takes what its reason needs, and a long one scrolls in it.
+    @Test func theFailedBarIsAsTallAsItsReason() async throws {
+        try await withModel { model in
+            /// What is left under the bar in a page of 600 points.
+            @MainActor func left(_ reason: String) async throws -> CGFloat {
+                var session = try #require(model.store.session("s8"))
+                session.state = .failed
+                session.failureReason = reason
+                final class Left { var height: CGFloat = 0 }
+                let left = Left()
+                let page = VStack(spacing: 0) {
+                    BannerRow(session: session).layoutPriority(1)
+                    Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { left.height = $0 }
+                }
+                let view = NSHostingView(rootView: page.environment(model.store).environment(model).frame(width: 700, height: 600))
+                view.frame = NSRect(x: 0, y: 0, width: 700, height: 600)
+                for _ in 0..<6 { try await Task.sleep(for: .milliseconds(50)); view.layoutSubtreeIfNeeded() }
+                return left.height
+            }
+            let one = try await left("It ended before it answered.")
+            #expect(one > 540, "one line")
+            let long = try await left(String(repeating: "A line of the reason.\n", count: 80))
+            #expect(long > 380 && long < one - 80, "many lines")
+        }
+    }
+
     /// The rows about sources with a problem stand above the list of items.
     @Test func theInboxWithSourceProblemsFitsTheSmallestWindow() async throws {
         try await withModel { model in

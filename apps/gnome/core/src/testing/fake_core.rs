@@ -218,6 +218,8 @@ pub struct FakeData {
     pub wanted_on_register: Vec<String>,
     /// `pulls.*`; None answers method-not-found and says no such capability, like an older Core.
     pub pulls: Option<super::FakePulls>,
+    /// `None` answers method-not-found to `copies.*`, like an older Core.
+    pub copies: Option<super::FakeCopies>,
     /// `search.*`; None is an older Core.
     pub search: Option<super::FakeSearch>,
     /// How long a method takes to answer; other calls are not held up.
@@ -304,6 +306,7 @@ impl Default for FakeData {
             open_errors: HashMap::new(),
             open_delays: HashMap::new(),
             pulls: None,
+            copies: None,
             search: None,
             watch: None,
             method_delays: HashMap::new(),
@@ -750,7 +753,7 @@ fn serve_connection(
     gone.store(true, Ordering::SeqCst);
 }
 
-type Outcome = Result<Value, (i64, String)>;
+pub(crate) type Outcome = Result<Value, (i64, String)>;
 
 /// What the fake "agent" terminal prints, so screenshots show a believable session.
 const DEMO_TERMINAL: &str = r#"
@@ -1080,6 +1083,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             if data.search.is_some() {
                 can.push(CAPABILITY_SEARCH);
             }
+            if data.copies.is_some() {
+                can.push(CAPABILITY_COPIES);
+            }
             can.extend(data.later.capabilities());
             if !can.is_empty() {
                 ping["capabilities"] = json!(can);
@@ -1286,6 +1292,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 created_at: chrono::Utc::now(),
                 ended_at: None,
                 usage: TokenUsage::default(),
+                copy_removed_at: Default::default(),
             };
             data.sessions.push(session.clone());
             if let Some(message) = data.tickets.create_lost.remove(&asked) {
@@ -1562,6 +1569,7 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             ok(json!({"dismissed": dismissed}))
         }
         n if n.starts_with("templates.") => super::fake_tickets::dispatch(data, n, params, events),
+        n if n.starts_with("copies.") => super::fake_copies::dispatch(data, n, params, events),
         INBOX_ACT | INBOX_PEOPLE | INBOX_DRAFT_COMMENT => {
             super::fake_tickets::dispatch(data, name, params, events)
         }

@@ -5,17 +5,20 @@ struct SettingsView: View {
     @Environment(AppStore.self) private var store
     fileprivate enum Pane: String, CaseIterable, Identifiable {
         case general = "General", sources = "Sources", agents = "Agents"
-        case credentials = "Credentials", hosts = "Hosts", finish = "Finish defaults", templates = "Templates", obsidian = "Obsidian export"
+        case credentials = "Credentials", hosts = "Hosts", finish = "Finish defaults", templates = "Templates", disk = "Disk", obsidian = "Obsidian export"
         var id: String { rawValue }
     }
     @AppStorage("settings.pane") private var paneName = Pane.general.rawValue
-    private var pane: Pane { Pane(rawValue: paneName) ?? .general }
+    private var pane: Pane {
+        let chosen = Pane(rawValue: paneName) ?? .general
+        return chosen == .disk && !store.copies.supported ? .general : chosen
+    }
     /// Held here, so that another page does not throw away what was not saved.
     @State private var drafts = SettingsDrafts()
 
     var body: some View {
         VStack(spacing: 0) {
-            Picker("Pane", selection: Binding(get: { pane.rawValue }, set: { paneName = $0 })) { ForEach(Pane.allCases.filter { $0 != .templates || store.templates.supported != false }) { Text($0.rawValue).tag($0.rawValue) } }
+            Picker("Pane", selection: Binding(get: { pane.rawValue }, set: { paneName = $0 })) { ForEach(Pane.allCases.filter { ($0 != .templates || store.templates.supported != false) && ($0 != .disk || store.copies.supported) }) { Text($0.rawValue).tag($0.rawValue) } }
                 .pickerStyle(.segmented).labelsHidden().padding(10)
             Divider()
             Group {
@@ -27,6 +30,7 @@ struct SettingsView: View {
                 case .hosts: HostsView(embedded: true)
                 case .finish: SettingsDraft(page: .finish) { FinishPane(draft: $0) }
                 case .templates: TemplatesPane()
+                case .disk: CopiesPane()
                 case .obsidian: SettingsDraft(page: .obsidian) { ObsidianPane(draft: $0) }
                 }
             }

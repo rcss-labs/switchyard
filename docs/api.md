@@ -139,7 +139,7 @@ New in this revision, all additive: `Session.failure_reason` (string or null, se
 
 ### Events
 
-`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}` and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
+`session_changed` (`Session`), `session_removed {id}`, `inbox_changed {unseen}`, `host_changed` (`Host`), `terminal_wanted {session_id}`, `extensions_changed {}`, `connectors_changed {}`, `projects_changed {}`, `templates_changed {}`, `update_changed` (`UpdateStatus`), `pull_request_changed` (`PullView`), `search_index_changed` (`SearchStatus`), `ticket_check_changed` (`TicketCheck`), `teach_changed {project, open}`, `collisions_changed {}`, `limits_changed` (`Limits`), `terminal_type {session_id, client_id, steps, reason}`, `copies_changed` (`Copies`) and `notice {kind, title, body, session_id, connector?, question_id?}` (`connector`: the name from `connectors.list`, only with `connector_refused`; `question_id`: only with `waiting_on_you` and when a question is open: the `question.id` that the session shows at that moment, so that an answer from the notification goes to that question and no other). A client ignores an event type it does not know. The kinds of a notice:
 
 | Kind | When | `title` and `body` |
 |---|---|---|
@@ -390,6 +390,44 @@ AttachedFile  {name, path, bytes, kind}        kind: image, text, other
 - Names that differ only in case or in Unicode form count as the same: the later gets "-2".
 - The files are read while the call runs, so the app may remove its own at once. A retry of a failed start uses Core's own copy of them. Codex: a comma in a picture's name becomes `_`.
 - Errors: -32602 with `data` `{path, reason}` (not a file, a link out of its folder, too large, too many); -32005 the session is over or has no folder yet, or the Runner of its host is too old ("Update Switchyard on HOST": ask the owner whether to start without the files); -32012 its computer is not connected. A start whose copy fails runs no agent and leaves no copies.
+
+## Copies
+
+Capability `copies`. The worktrees and scratch folders that Switchyard made, their sizes, and freeing the ones that hold nothing that exists only there. Nothing is ever removed by itself.
+
+```
+copies.list {measure?: bool} -> Copies
+copies.free {ids: string[]} -> Copies            (at once; the rest as events)
+copies.stop {} -> Copies                         (ends after the present copy)
+copies.restore {id} -> Copies                    ("Bring back")
+copies.build_names {project, names: string[]} -> Copies
+Copies      {state, count, bytes, removable_count, removable_bytes, copies?: WorkCopy[],
+             removed: RemovedCopy[], job?: FreeJob, not_listed?: string[],
+             build_names?: {project: string[]}}
+WorkCopy    {id, host, project, path, branch?, kind, session_id?, session_name?, bytes?, at_least?,
+             measured_at?, merged, merged_at?, only_here: Reason[], removable, finishes_agent}
+Reason      {kind, count?, names?: string[]}
+RemovedCopy {id, host, project, path, branch?, head, bytes?, removed_at, session_id?, not_known?}
+FreeJob     {total, done, current?, freed_bytes, results: [{id, state, removed, reason?}], stopping,
+             finished_at?}
+```
+
+- `state`: `measuring`, `ready`. `kind`: `worktree`, `scratch`. `merged`: `merged`, `empty`, `not_merged`, `unknown`. `Reason.kind`: `agent`, `changed`, `untracked`, `ignored`, `commits`, `no_branch`, `in_progress`, `locked`, `submodules`, `scratch`, `unreadable`. `names` are plain text, at most 20, each cut at 200 characters. `agent` with a `count` is not one of Switchyard's agents but some program that stands in the folder ("a program is working in this folder").
+- `bytes` of a copy is left out until measured; `at_least` (left out when false) means the time ran out and `bytes` is what was counted. The sums count what is measured.
+- `removable` is what the list saw. Every rule is checked again for each copy at the moment it is removed; an id that is not removable then is not an error but a result with `removed: false` and its `reason`.
+- `copies_changed` comes at most once a second; it has no `copies` when only the job moved.
+- A result's `state` is `removed`, `kept` or `not_known`; `removed` says the same as `state: removed`. `job.finished_at` comes when the job ends (left out while it runs), so that an app started later can tell an old result from a new one.
+- `build_names` is what `copies.build_names` stored, by project; it is there in every answer and event that has `copies`.
+- `removed` holds what was removed in the last 7 days and can be brought back: the source on the same branch, without build files. A scratch folder is not in it.
+- Errors: -32005 a job is running; `copies.restore` when the path is taken or the branch is gone (the message says which). -32001 an unknown id. -32602 more than 1000 ids, or a build name with `/`.
+- `Session.copy_removed_at` (left out when not) is for the agent's page: "Its copy was removed on DATE", with "Bring back" (`removed[].session_id`).
+- `not_listed` names hosts whose copies are not shown: not connected, or "update Switchyard there"; and says when the record of removed copies could not be read (kept as `copies.json.broken`).
+- A removal whose host does not answer in time is a result with `state: not_known` and a `reason`; its `removed` entry stays, with `not_known: true` (left out when false; also while a removal is under way), so an app offers no "Bring back" for it yet. The agents cannot be resumed, and Core asks again until it knows. Then the result's `state` changes, and the entry loses the flag and `Session.copy_removed_at` is set as for any removal, or the entry goes. `copies.restore` of it answers -32005 until then. The same is finished at the next start after a Core stop.
+- A Core without the capability: an app shows no card.
+
+**Kept** is a copy with another disk mounted inside (said when it is freed), or with any of: an agent at work in it; changed or new files; ignored files that are not build output; commits on no remote; commits on no branch; an unfinished rebase, merge, cherry-pick or bisect; a lock or submodules; anything that could not be checked. `sessions.finish` with "remove the worktree" keeps a worktree for ignored files and changes that `git status` hides, and says so: "worktree kept: 1 file git ignores: .env". `sessions.discard` keeps it for the same ("the worktree was kept: ..."). A Runner too old to look removes nothing.
+
+Build output is an ignored folder or file named `target`, `node_modules`, `build`, `dist`, `out`, `.build`, `.next`, `.nuxt`, `.turbo`, `.gradle`, `.venv`, `venv`, `__pycache__`, `.pytest_cache`, `.mypy_cache`, `.ruff_cache`, `.tox`, `DerivedData`, `.terraform`, `coverage`, `*.pyc`, `*.o`, `.DS_Store` or `.switchyard`, or a name the owner added for the project. A folder that is not ignored itself does not make its files build output by its name.
 
 ## Suggested repository
 

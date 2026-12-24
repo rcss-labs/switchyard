@@ -184,6 +184,8 @@ fn stylesheet(dark: bool) -> String {
 
 .sy-group-header {{ font-weight: 700; font-size: 0.85em; opacity: 0.8; padding: 10px 12px 2px 12px; }}
 .sy-project-bar {{ min-width: 3px; border-radius: 2px; }}
+button.sy-flush {{ padding: 0 2px; min-height: 0; margin-left: -2px; }}
+button.sy-flush label {{ font-weight: normal; }}
 .sy-swatch {{ min-width: 9px; min-height: 9px; border-radius: 3px; }}
 .sy-swatch-large {{ min-width: 16px; min-height: 16px; border-radius: 999px; }}
 .sy-swatch.sy-project-none {{ border: 2px solid alpha(currentColor, 0.45); min-width: 12px; min-height: 12px; }}

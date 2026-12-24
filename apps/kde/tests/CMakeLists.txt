@@ -23,6 +23,7 @@ sy_test(tst_limits switchyard_kde switchyard_testing)
 sy_test(tst_collisions switchyard_kde switchyard_testing)
 sy_test(tst_attachments switchyard_kde switchyard_testing)
 sy_test(tst_teach switchyard_kde switchyard_testing)
+sy_test(tst_copies switchyard_kde switchyard_testing)
 sy_test(tst_ticketcheck switchyard_kde switchyard_testing)
 
 add_executable(tst_qml tst_qml.cpp)

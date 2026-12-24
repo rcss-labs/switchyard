@@ -4,7 +4,7 @@ import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
 /// Settings: the categories are tabs across the top (General, Sources, Agents, Credentials, Hosts,
-/// Finish defaults, Obsidian export), the chosen one fills the page.
+/// Finish defaults, Obsidian export, Disk), the chosen one fills the page.
 Item {
     id: page
     property string section: "general"
@@ -17,9 +17,11 @@ Item {
         { id: "hosts", label: "Hosts", short: "Hosts" },
         { id: "finish", label: "Finish defaults", short: "Finish" },
         { id: "templates", label: "Templates", short: "Templates" },
-        { id: "obsidian", label: "Obsidian export", short: "Obsidian" }
+        { id: "obsidian", label: "Obsidian export", short: "Obsidian" },
+        { id: "disk", label: "Disk", short: "Disk" }
     ]
-    readonly property int index: Math.max(0, sections.findIndex(s => s.id === section))
+    // A Core without copies has no Disk. Its tab is hidden, not taken out: the style cannot rebuild a tab bar.
+    readonly property int index: Math.max(0, sections.findIndex(s => s.id === section && (s.id !== "disk" || app.copies.supported)))
 
     ConnectorForm {}
     ColumnLayout {
@@ -35,13 +37,25 @@ Item {
                 objectName: "settingsTabs"
                 background: null
                 currentIndex: page.index
+                // In a narrow window the tabs give up some room each: a bar wider than the page would widen all of it.
+                readonly property real natural: {
+                    let width = 0
+                    for (let i = 0; i < tabList.count; i++) {
+                        const tab = tabList.itemAt(i)
+                        if (tab && (tab.modelData.id !== "disk" || app.copies.supported)) width += tab.implicitWidth + spacing
+                    }
+                    return width
+                }
+                readonly property real fit: natural > 0 ? Math.min(1, (page.width - Kirigami.Units.largeSpacing) / natural) : 1
                 Repeater {
+                    id: tabList
                     model: page.sections
                     QQC2.TabButton {
                         required property var modelData
                         objectName: "settingsTab-" + modelData.id
                         text: page.compact ? modelData.short : modelData.label
-                        width: implicitWidth
+                        visible: modelData.id !== "disk" || app.copies.supported
+                        width: visible ? Math.floor(implicitWidth * tabs.fit) : 0
                         onClicked: page.section = modelData.id
                     }
                 }
@@ -68,6 +82,7 @@ Item {
                 FinishPane {}
                 TemplatesPane {}
                 ObsidianPane {}
+                CopiesPane {}
             }
         }
     }

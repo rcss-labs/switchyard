@@ -13,7 +13,7 @@ QQC2.Popup {
     readonly property var settingsPages: [
         { id: "general", label: "General" }, { id: "sources", label: "Sources" }, { id: "agents", label: "Agents" },
         { id: "credentials", label: "Credentials" }, { id: "hosts", label: "Hosts" }, { id: "finish", label: "Finish defaults" }, { id: "templates", label: "Templates" },
-        { id: "obsidian", label: "Obsidian export" }]
+        { id: "obsidian", label: "Obsidian export" }].concat(app.copies.supported ? [{ id: "disk", label: "Disk" }] : [])
 
     function update() {
         results = app.jump(field.text, settingsPages)

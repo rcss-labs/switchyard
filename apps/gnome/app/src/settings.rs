@@ -11,7 +11,7 @@ use app_core::api_types::Credential;
 use app_core::connectors::{query_or_default, Service};
 use app_core::forms::*;
 use app_core::markdown::escape;
-use app_core::state::{AppState, Area, Connectors};
+use app_core::state::{AppState, Area, Connection, Connectors};
 use app_core::viewmodel::*;
 use app_core::viewstate::Theme;
 use app_core::Secret;
@@ -44,6 +44,10 @@ pub struct SettingsView {
     limits_live: RefCell<Option<LimitsLive>>,
     /// The Templates page is built once: it has its own two columns and keeps its place.
     templates: Rc<crate::templates_page::TemplatesPage>,
+    /// Built once too: it keeps what is open on it.
+    disk: Rc<crate::copies::DiskPage>,
+    /// The pages the drop-down lists now.
+    listed: RefCell<Vec<SettingsPage>>,
 }
 
 /// What of the Sources page a connect or disconnect changes too.
@@ -251,8 +255,7 @@ impl SettingsView {
             strip.append(&button);
             tab_buttons.push((page, button));
         }
-        let labels: Vec<&str> = SettingsPage::ALL.iter().map(|p| p.label()).collect();
-        let dropdown = gtk::DropDown::from_strings(&labels);
+        let dropdown = gtk::DropDown::from_strings(&[]);
         dropdown.set_halign(gtk::Align::Center);
         dropdown.set_visible(false);
         let tab_bin = adw::BreakpointBin::new();
@@ -282,6 +285,9 @@ impl SettingsView {
         let templates = crate::templates_page::TemplatesPage::new(ctx.clone());
         stack.add_named(&templates.root, Some("templates"));
 
+        let disk = crate::copies::DiskPage::new(ctx.clone());
+        stack.add_named(&disk.root, Some("disk"));
+
         let view = Rc::new(SettingsView {
             root,
             ctx,
@@ -297,7 +303,10 @@ impl SettingsView {
             sources_live: RefCell::new(None),
             limits_live: RefCell::new(None),
             templates,
+            disk,
+            listed: RefCell::default(),
         });
+        view.offer(&view.ctx.controller.snapshot());
         for (page, button) in view.tab_buttons.iter() {
             let (weak, page) = (Rc::downgrade(&view), *page);
             button.connect_toggled(move |b| {
@@ -311,13 +320,21 @@ impl SettingsView {
         let weak = Rc::downgrade(&view);
         view.dropdown.connect_selected_notify(move |d| {
             if let Some(v) = weak.upgrade() {
-                let page = SettingsPage::ALL[d.selected() as usize % SettingsPage::ALL.len()];
+                let listed = v.listed.borrow().get(d.selected() as usize).copied();
+                let Some(page) = listed else {
+                    return;
+                };
                 if !v.switching.get() && v.current.get() != page {
                     v.show_page(page);
                 }
             }
         });
         view
+    }
+
+    /// For `--screen disk:…`.
+    pub fn disk(&self) -> &Rc<crate::copies::DiskPage> {
+        &self.disk
     }
 
     /// The page with the card of `service`, with the keyboard on it.
@@ -339,7 +356,35 @@ impl SettingsView {
         });
     }
 
+    /// Lists the pages this Core has something for.
+    fn offer(&self, state: &AppState) {
+        let offered = SettingsPage::offered(state);
+        if *self.listed.borrow() == offered {
+            return;
+        }
+        for (page, button) in &self.tab_buttons {
+            button.set_visible(offered.contains(page));
+        }
+        let labels: Vec<&str> = offered.iter().map(|p| p.label()).collect();
+        let before = self.switching.replace(true);
+        self.listed.replace(offered.clone());
+        self.dropdown
+            .set_model(Some(&gtk::StringList::new(&labels)));
+        if let Some(index) = offered.iter().position(|p| *p == self.current.get()) {
+            self.dropdown.set_selected(index as u32);
+        }
+        self.switching.set(before);
+    }
+
     pub fn show_page(self: &Rc<Self>, page: SettingsPage) {
+        let state = self.ctx.controller.snapshot();
+        self.offer(&state);
+        let connected = matches!(state.connection, Connection::Connected { .. });
+        let page = if page == SettingsPage::Disk && connected && !state.disk.supported {
+            SettingsPage::General
+        } else {
+            page
+        };
         self.current.set(page);
         if page == SettingsPage::Agents {
             self.ctx.controller.load_programs();
@@ -348,7 +393,8 @@ impl SettingsView {
         if let Some((_, button)) = self.tab_buttons.iter().find(|(p, _)| *p == page) {
             button.set_active(true);
         }
-        if let Some(index) = SettingsPage::ALL.iter().position(|p| *p == page) {
+        let index = self.listed.borrow().iter().position(|p| *p == page);
+        if let Some(index) = index {
             self.dropdown.set_selected(index as u32);
         }
         self.switching.set(false);
@@ -366,6 +412,11 @@ impl SettingsView {
             self.stack.set_visible_child_name("templates");
             return;
         }
+        if page == SettingsPage::Disk {
+            self.stack.set_visible_child_name("disk");
+            self.disk.refresh(&state);
+            return;
+        }
         let content = match page {
             SettingsPage::General => self.general(&state),
             SettingsPage::Sources => self.sources(&state),
@@ -374,7 +425,7 @@ impl SettingsView {
             SettingsPage::Hosts => self.hosts(&state),
             SettingsPage::FinishDefaults => self.finish_defaults(&state),
             SettingsPage::Obsidian => self.obsidian(&state),
-            SettingsPage::Templates => return,
+            SettingsPage::Templates | SettingsPage::Disk => return,
         };
         if let Some(old) = self.stack.child_by_name("page") {
             self.stack.remove(&old);
@@ -412,6 +463,16 @@ impl SettingsView {
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        self.offer(state);
+        if self.current.get() == SettingsPage::Disk {
+            if state.disk.supported {
+                return self.disk.refresh(state);
+            }
+            if matches!(state.connection, Connection::Connected { .. }) {
+                return self.show_page(SettingsPage::General);
+            }
+            return;
+        }
         if self.current.get() == SettingsPage::Templates {
             return self.templates.refresh(state);
         }

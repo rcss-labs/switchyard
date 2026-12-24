@@ -95,7 +95,7 @@ extension Session {
 }
 
 extension AppStore {
-    static let settingsPanes = ["General", "Sources", "Agents", "Credentials", "Hosts", "Finish defaults", "Templates", "Obsidian export"]
+    static let settingsPanes = ["General", "Sources", "Agents", "Credentials", "Hosts", "Finish defaults", "Templates", "Disk", "Obsidian export"]
 
     /// What the field shows for what is typed in it.
     public func jumpResults(_ query: String) -> [JumpEntry] {
@@ -123,6 +123,7 @@ extension AppStore {
         if !asking.isEmpty || !typed.isEmpty { act("questions", "Questions", .questions) }
         if search.supported { act("search", "Search old work", .searchOldWork) }
         act("refresh", "Refresh Inbox", .refreshInbox)
+        if copies.supported { act("free-disk", "Free disk space", .settings(pane: "Disk")) }
         if !typed.isEmpty {
             for session in sessions where session.state != .done && session.workspaceKind != .scratch {
                 act("finish-\(session.id)", "Finish \(title(for: session))", .finish(session.id))
@@ -150,7 +151,7 @@ extension AppStore {
         for path in teachProjects {
             act("teach-\(path)", "What agents should know: \(projectTitle(path))", .teach(path))
         }
-        let settingsEntries = Self.settingsPanes.filter { $0 != "Templates" || templates.supported == true }.map {
+        let settingsEntries = Self.settingsPanes.filter { ($0 != "Templates" || templates.supported == true) && ($0 != "Disk" || copies.supported) }.map {
             JumpEntry(id: "settings-\($0)", group: .settings, title: $0, detail: "Settings", action: .settings(pane: $0), words: "settings \($0.lowercased())")
         }
         return JumpSearch.matches(agents + inboxEntries + acts + settingsEntries, typed)

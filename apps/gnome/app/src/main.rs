@@ -7,6 +7,9 @@ mod collision_views;
 mod connectors;
 #[cfg(test)]
 mod connectors_tests;
+mod copies;
+#[cfg(test)]
+mod copies_tests;
 mod ctx;
 mod dialogs;
 mod disconnected;

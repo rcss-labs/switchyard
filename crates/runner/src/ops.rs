@@ -17,6 +17,9 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile, WorkerDetail, Workers};
 use switchyard_usage::DayTable;
+use switchyard_workspace::copies::{
+    folder_size, with_low_disk_priority, CopyAsk, CopyFacts, FolderSize, Removed,
+};
 use switchyard_workspace::git::Changes;
 use switchyard_workspace::git::{self, Git};
 use switchyard_workspace::rules;
@@ -92,6 +95,36 @@ pub enum Op {
     RemoveCleanWorktree {
         repo: String,
         path: String,
+        /// What else counts as build output in this project.
+        #[serde(default)]
+        build_names: Vec<String>,
+    },
+    /// What a copy holds that exists only there; `null` when it is not a copy of Switchyard's.
+    CopyFacts {
+        ask: CopyAsk,
+    },
+    /// The worktrees of a repository that stand directly under a root.
+    CopiesUnder {
+        repo: String,
+        root: String,
+    },
+    CopySize {
+        path: String,
+        limit_millis: u64,
+    },
+    /// Looks again and removes the copy, without force.
+    RemoveCopy {
+        ask: CopyAsk,
+    },
+    /// Whether the folder is there, once no removal runs: what became of one whose answer
+    /// never came.
+    CopyThere {
+        path: String,
+    },
+    RestoreCopy {
+        ask: CopyAsk,
+        branch: Option<String>,
+        head: String,
     },
     RemoveWorktree {
         repo: String,
@@ -358,6 +391,9 @@ fn checked_state_path(raw: &str) -> OpResult<PathBuf> {
     }
 }
 
+/// Held while a copy is removed.
+static REMOVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Clone)]
 pub struct LocalBackend {
     home: PathBuf,
@@ -467,9 +503,44 @@ impl LocalBackend {
                     .create_worktree(&p(&repo), &p(&root), &branch, &base)?
                     .to_string_lossy())
             }
-            Op::RemoveCleanWorktree { repo, path } => {
-                self.git().remove_worktree(&p(&repo), &p(&path), false)?;
+            Op::RemoveCleanWorktree {
+                repo,
+                path,
+                build_names,
+            } => {
+                self.git()
+                    .remove_clean_worktree(&p(&repo), &p(&path), &build_names)?;
                 json!({})
+            }
+            Op::CopyFacts { ask } => json!(self.git().copy_facts(&ask)),
+            Op::CopiesUnder { repo, root } => {
+                json!(self.git().copies_under(&p(&repo), &p(&root)))
+            }
+            Op::CopySize { path, limit_millis } => {
+                let limit = std::time::Duration::from_millis(limit_millis);
+                json!(with_low_disk_priority(|| folder_size(&p(&path), limit)))
+            }
+            Op::RemoveCopy { ask } => {
+                let _one = REMOVING.lock().unwrap_or_else(|e| e.into_inner());
+                match self.git().remove_copy(&ask) {
+                    Ok(removed) => json!({ "removed": removed }),
+                    Err(kept) => json!({ "kept": kept }),
+                }
+            }
+            Op::CopyThere { path } => {
+                let _one = REMOVING.lock().unwrap_or_else(|e| e.into_inner());
+                match std::fs::symlink_metadata(p(&path)) {
+                    Ok(_) => json!(true),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!(false),
+                    Err(e) => return Err(OpError(e.to_string())),
+                }
+            }
+            Op::RestoreCopy { ask, branch, head } => {
+                let failed = self
+                    .git()
+                    .restore_copy(&ask, branch.as_deref(), &head)
+                    .err();
+                json!({ "failed": failed })
             }
             Op::RemoveWorktree { repo, path, force } => {
                 self.git().remove_worktree(&p(&repo), &p(&path), force)?;
@@ -793,9 +864,7 @@ impl Workspace {
     }
     pub async fn remove_worktree(&self, repo: &str, path: &str, force: bool) -> OpResult<()> {
         if !force {
-            let (repo, path) = (repo.into(), path.into());
-            let op = Op::RemoveCleanWorktree { repo, path };
-            return self.typed::<Value>(op).await.map(|_| ());
+            return self.remove_clean_worktree(repo, path, Vec::new()).await;
         }
         self.typed::<Value>(Op::RemoveWorktree {
             repo: repo.into(),
@@ -804,6 +873,69 @@ impl Workspace {
         })
         .await
         .map(|_| ())
+    }
+    pub async fn remove_clean_worktree(
+        &self,
+        repo: &str,
+        path: &str,
+        build_names: Vec<String>,
+    ) -> OpResult<()> {
+        let (repo, path) = (repo.into(), path.into());
+        let op = Op::RemoveCleanWorktree {
+            repo,
+            path,
+            build_names,
+        };
+        self.typed::<Value>(op).await.map(|_| ())
+    }
+    pub async fn copy_facts(&self, ask: CopyAsk) -> OpResult<Option<CopyFacts>> {
+        self.typed(Op::CopyFacts { ask }).await
+    }
+    pub async fn copies_under(&self, repo: &str, root: &str) -> OpResult<Vec<String>> {
+        let (repo, root) = (repo.into(), root.into());
+        self.typed(Op::CopiesUnder { repo, root }).await
+    }
+    pub async fn copy_size(
+        &self,
+        path: &str,
+        limit: std::time::Duration,
+    ) -> OpResult<Option<FolderSize>> {
+        let limit_millis = u64::try_from(limit.as_millis()).unwrap_or(u64::MAX);
+        let path = path.into();
+        self.typed(Op::CopySize { path, limit_millis }).await
+    }
+    /// What was removed, or why the copy stays.
+    pub async fn remove_copy(&self, ask: CopyAsk) -> OpResult<Result<Removed, String>> {
+        #[derive(serde::Deserialize)]
+        struct Answer {
+            removed: Option<Removed>,
+            kept: Option<String>,
+        }
+        let answer: Answer = self.typed(Op::RemoveCopy { ask }).await?;
+        Ok(match answer.removed {
+            Some(removed) => Ok(removed),
+            None => Err(answer.kept.unwrap_or_else(|| "it was not removed".into())),
+        })
+    }
+    pub async fn copy_there(&self, path: &str) -> OpResult<bool> {
+        self.typed(Op::CopyThere { path: path.into() }).await
+    }
+    /// `Err` of the inner result says why it could not be made again.
+    pub async fn restore_copy(
+        &self,
+        ask: CopyAsk,
+        branch: Option<String>,
+        head: String,
+    ) -> OpResult<Result<(), String>> {
+        #[derive(serde::Deserialize)]
+        struct Answer {
+            failed: Option<String>,
+        }
+        let answer: Answer = self.typed(Op::RestoreCopy { ask, branch, head }).await?;
+        Ok(match answer.failed {
+            Some(why) => Err(why),
+            None => Ok(()),
+        })
     }
     pub async fn delete_branch(&self, repo: &str, branch: &str, base: &str) -> OpResult<bool> {
         self.typed(Op::DeleteBranch {

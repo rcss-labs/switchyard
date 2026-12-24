@@ -167,6 +167,23 @@ public:
     /// Sets the session's progress and pushes session_changed.
     void report(const QString &session, const sy::RunProgress &progress);
 
+    // copies.* (fakecopies.cpp, docs/api.md "Copies"). `seedCopies` adds the capability and invented copies. A job
+    // goes on only when the test moves it with `moveJob` and `endJob`.
+    void installCopies();
+    void seedCopies();
+    QList<QJsonObject> copies, removedCopies;
+    std::optional<QJsonObject> job;
+    QJsonObject buildNames;
+    QList<QJsonObject> copyLists, copyFrees, copyRestores, copyNames; // params
+    int copyStops = 0;
+    bool freeDeferred = false, listDeferred = false, restoreDeferred = false;
+    std::optional<QPair<int, QString>> freeFailure, restoreFailure;
+    QJsonObject copiesAnswer(bool withList = true) const;
+    void pushCopies(bool withList = true);
+    /// The result of one copy of the running job; `state` is removed, kept or not_known.
+    void moveJob(const QString &id, const QString &state, const QString &reason = {});
+    void endJob(qint64 freed);
+
     // Direct terminal (docs/api.md "Direct terminal"). `capabilities` is what system.ping answers: empty is an older Core
     // (tests clear it for that),
     // which also answers -32601 to the methods below. `stopAllDefer` holds the answer of runs.stop_all until the test

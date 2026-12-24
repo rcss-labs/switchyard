@@ -68,7 +68,7 @@ public enum Capabilities {
     public static let directTerminal = "direct_terminal"
     public static let pulls = "pulls", search = "search"
     public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
-    public static let circles = "circles", collisions = "collisions", limits = "limits"
+    public static let circles = "circles", collisions = "collisions", limits = "limits", copies = "copies"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
     case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet
@@ -256,6 +256,8 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     /// The agent seems to go in circles; "It is fine" sets `circlesQuiet`.
     public var circles: Circles?
     public var circlesQuiet = false
+    /// When its copy of the code was freed, while it is not brought back.
+    public var copyRemovedAt: Date?
     /// The agent stopped for a limit of its plan.
     public var limitStop: LimitStop?
 
@@ -296,7 +298,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case failureReason = "failure_reason", usesLfs = "uses_lfs", remoteControl = "remote_control"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
         case otherAgents = "other_agents", question, pinned, progress, pullNeedsYou = "pull_needs_you"
-        case circles, circlesQuiet = "circles_quiet", limitStop = "limit_stop"
+        case circles, circlesQuiet = "circles_quiet", limitStop = "limit_stop", copyRemovedAt = "copy_removed_at"
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -325,6 +327,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         try c.encodeIfPresent(circles, forKey: .circles)
         if circlesQuiet { try c.encode(true, forKey: .circlesQuiet) }
         try c.encodeIfPresent(limitStop, forKey: .limitStop)
+        try c.encodeIfPresent(copyRemovedAt, forKey: .copyRemovedAt)
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -360,6 +363,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         circles = (try? c.decodeIfPresent(Circles.self, forKey: .circles)) ?? nil
         circlesQuiet = (try? c.decodeIfPresent(Bool.self, forKey: .circlesQuiet)) ?? false
         limitStop = (try? c.decodeIfPresent(LimitStop.self, forKey: .limitStop)) ?? nil
+        copyRemovedAt = (try? c.decodeIfPresent(Date.self, forKey: .copyRemovedAt)) ?? nil
     }
 }
 
@@ -765,6 +769,7 @@ public enum Event: Codable, Sendable, Equatable {
     case connectorsChanged
     case templatesChanged
     case collisionsChanged
+    case copiesChanged(Copies)
     case limitsChanged(Limits)
     case terminalType(TerminalTypeRequest)
     case ticketCheckChanged(TicketCheck)
@@ -799,6 +804,7 @@ public enum Event: Codable, Sendable, Equatable {
             let data = try c.decode(TeachData.self, forKey: .data)
             self = .teachChanged(project: data.project, open: data.open)
         case "collisions_changed": self = .collisionsChanged
+        case "copies_changed": self = .copiesChanged(try c.decode(Copies.self, forKey: .data))
         case "limits_changed": self = .limitsChanged(try c.decode(Limits.self, forKey: .data))
         case "terminal_type":
             // A step this app does not know fails the whole event: nothing of it is typed.
@@ -829,6 +835,7 @@ public enum Event: Codable, Sendable, Equatable {
         case .connectorsChanged: try c.encode("connectors_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .limitsChanged(let limits): try c.encode("limits_changed", forKey: .type); try c.encode(limits, forKey: .data)
         case .terminalType(let request): try c.encode("terminal_type", forKey: .type); try c.encode(request, forKey: .data)
+        case .copiesChanged(let copies): try c.encode("copies_changed", forKey: .type); try c.encode(copies, forKey: .data)
         case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .teachChanged(let project, let open): try c.encode("teach_changed", forKey: .type); try c.encode(TeachData(project: project, open: open), forKey: .data)
         case .ticketCheckChanged(let check): try c.encode("ticket_check_changed", forKey: .type); try c.encode(check, forKey: .data)

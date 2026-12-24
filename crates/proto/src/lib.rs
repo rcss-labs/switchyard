@@ -6,6 +6,7 @@
 
 pub mod attach;
 pub mod clock;
+pub mod copies;
 pub mod insight;
 pub mod linkkey;
 pub mod model;
@@ -21,6 +22,7 @@ pub mod teach;
 pub mod watch;
 
 pub use attach::*;
+pub use copies::*;
 pub use insight::*;
 pub use model::*;
 pub use progress::*;

@@ -179,7 +179,7 @@ struct NoticesArea: View {
 }
 
 /// The height of its content, at most `height`, and nothing at all when there is no room.
-private struct UpTo: Layout {
+struct UpTo: Layout {
     let height: CGFloat
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Void) -> CGSize {

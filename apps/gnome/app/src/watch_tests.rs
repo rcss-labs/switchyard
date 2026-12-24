@@ -565,6 +565,41 @@ fn all_the_files_and_the_card_on_usage() {
     page.close();
 }
 
+/// The bars of 0.1.13 and 0.1.14 together, in a window 360 wide, and every page of the settings.
+fn all_the_bars_of_an_agent_fit_a_narrow_window() {
+    let page = Page::new(360, |data| {
+        let first = data.sessions[0].id.clone();
+        let second = data.sessions[1].id.clone();
+        data.watch = Some(FakeWatch::sample(&first, &second));
+        app_core::testing::enable_copies(data);
+        app_core::testing::sample_later(data);
+        let s = &mut data.sessions[0];
+        s.circles = circles();
+        s.copy_removed_at = Some(Utc::now() - Duration::days(1));
+    });
+    until(&page, "the bars", || {
+        named(&page.root(), "sy-copy-bar").is_mapped() && says(&page, "src/client.rs")
+    });
+    assert!(says(&page, "Its copy was removed on "));
+    let (min, ..) = page.view.root.measure(gtk::Orientation::Horizontal, -1);
+    assert!(min <= 360, "the page needs {min} pixels");
+    let settings = crate::settings::SettingsView::new(page.ctx.clone());
+    let window = gtk::Window::new();
+    window.set_default_size(360, 700);
+    window.set_child(Some(&settings.root));
+    window.present();
+    for wanted in crate::ctx::SettingsPage::offered(&page.controller.snapshot()) {
+        settings.show_page(wanted);
+        pump_until_idle();
+        settings.refresh(&page.controller.snapshot());
+        pump_until_idle();
+        let (min, ..) = settings.root.measure(gtk::Orientation::Horizontal, -1);
+        assert!(min <= 360, "{} needs {min} pixels", wanted.name());
+    }
+    window.destroy();
+    page.close();
+}
+
 fn second_of(page: &Page) -> String {
     page._core.data().sessions[1].id.clone()
 }
@@ -734,6 +769,7 @@ fn everything_fits_a_narrow_window() {
 }
 
 pub(crate) fn circles_collisions_and_limits() {
+    all_the_bars_of_an_agent_fit_a_narrow_window();
     a_field_stays_when_its_card_goes();
     a_send_ends_without_its_field();
     a_change_of_state_leaves_the_field_alone();
