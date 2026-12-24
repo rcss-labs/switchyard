@@ -594,3 +594,63 @@ async fn a_removed_agent_is_forgotten_and_the_file_is_the_owners_alone() {
     rig.ok("sessions.remove", json!({"ids": [id]})).await;
     assert!(!kept().contains(&id), "{}", kept());
 }
+
+/// A program that was just started may still be loading, or ask something.
+#[tokio::test(flavor = "multi_thread")]
+async fn nothing_is_typed_into_an_agent_that_was_started_again() {
+    let mut rig = rig().await;
+    switch_on(&mut rig).await;
+    let mut said = listener(&rig).await;
+    let (id, mut app, yard, resets) = stopped(&mut rig).await;
+    yard.close_terminal();
+    yard.ended().await;
+    later(&rig, (resets - now(&rig)).num_seconds() + 1);
+    let _again = Yard::claim(&rig.cfg, &id, json!({"client_id": "app"}))
+        .await
+        .unwrap();
+    later(&rig, 5 * MINUTE);
+    // Seen as past, then Claude Code's own time: move on until the owner is told.
+    let mut told = Vec::new();
+    for _ in 0..40 {
+        later(&rig, 5 * MINUTE);
+        told = notices(&mut said, "limit_waits", 0).await;
+        if !told.is_empty() {
+            break;
+        }
+    }
+    assert_eq!(told.len(), 1);
+    nothing_typed(&mut app, "after a relaunch").await;
+    // It still waits for the limit's sake, until it works again.
+    assert!(rig.session(&id).await.get("limit_stop").is_some());
+}
+
+async fn next_of(events: &mut Client, wanted: impl Fn(&Value) -> bool) {
+    let find = async { while !wanted(&events.recv_forever().await.expect("Core")) {} };
+    let found = tokio::time::timeout(Duration::from_secs(20), find).await;
+    found.expect("limits_changed");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_full_at_that_has_passed_is_taken_back() {
+    let mut rig = rig().await;
+    let id = claude(&mut rig).await;
+    let resets = now(&rig) + TimeDelta::hours(4);
+    reads(&mut rig, &id, 40.0, resets).await;
+    later(&rig, 10 * MINUTE);
+    let mut events = listener(&rig).await;
+    reads(&mut rig, &id, 60.0, resets).await;
+    let changed = |full: bool| {
+        move |line: &Value| {
+            let window = &line["params"]["data"]["tools"][0]["windows"][0];
+            line["params"]["type"] == "limits_changed" && window.get("full_at").is_some() == full
+        }
+    };
+    // The first figure may still be on its way: move on until the second is told.
+    later(&rig, MINUTE);
+    next_of(&mut events, changed(true)).await;
+    later(&rig, 30 * MINUTE);
+    let window = windows(&mut rig, "claude").await.remove(0);
+    assert!(window.get("full_at").is_none(), "{window}");
+    assert_eq!(window["outlook"], "unknown", "{window}");
+    next_of(&mut events, changed(false)).await;
+}
