@@ -346,6 +346,8 @@ calls! {
         CollisionsList = "collisions.list",
         CollisionsNotes = "collisions.notes",
         ToolFilesList = "tool_files.list",
+
+        TunnelsList = "tunnels.list",
     }
     typed {
         SessionsGet(IdParams) = "sessions.get",
@@ -464,6 +466,10 @@ calls! {
         PlanShow(switchyard_proto::PlanShow) = "plan.show",
         PlanAsk(switchyard_proto::PlanAsk) = "plan.ask",
         PlanEdit(switchyard_proto::PlanEdit) = "plan.edit",
+
+        TunnelsOpen(switchyard_proto::TunnelOpen) = "tunnels.open",
+        TunnelsClose(switchyard_proto::TunnelRef) = "tunnels.close",
+        TunnelsForget(switchyard_proto::TunnelRef) = "tunnels.forget",
     }
 }
 
@@ -772,6 +778,10 @@ mod tests {
                 json!({"session_id": "s", "question_id": "q"}),
             ),
             ("sessions.tell", json!({"id": "s", "text": "t"})),
+            ("tunnels.list", Value::Null),
+            ("tunnels.open", json!({"host": "h", "target_port": 80})),
+            ("tunnels.close", id.clone()),
+            ("tunnels.forget", id.clone()),
             ("sessions.circles", id.clone()),
             ("limits.get", Value::Null),
             (

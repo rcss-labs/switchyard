@@ -81,6 +81,55 @@ pub fn ssh_argv(target: &str, options: &SshOptions) -> Result<Vec<String>, SshTa
     Ok(argv)
 }
 
+/// Full argv of the `ssh` of a tunnel: `(local port, target host, target port)`, or `None` to
+/// ask with `-G` what the owner's configuration would do with the same options.
+///
+/// `ClearAllForwardings=yes` would take away the `-L` too, so it is set the other way, also over
+/// the owner's own line.
+pub fn tunnel_argv(
+    target: &str,
+    options: &SshOptions,
+    forward: Option<(u16, &str, u16)>,
+) -> Result<Vec<String>, SshTargetError> {
+    validate_target(target)?;
+    let mut argv = vec![options.program.clone(), "-T".to_string()];
+    for option in [
+        "BatchMode=yes",
+        "StrictHostKeyChecking=yes",
+        "ConnectTimeout=10",
+        "ServerAliveInterval=15",
+        "ServerAliveCountMax=3",
+        "ForwardAgent=no",
+        "ForwardX11=no",
+        "ClearAllForwardings=no",
+        // Not even when the owner's line says so: a forward of theirs that is held, by their own
+        // terminal say, must not end the tunnel. Core reads what `ssh` says about its own port.
+        "ExitOnForwardFailure=no",
+        "GatewayPorts=no",
+        "ControlPath=none",
+        // One that went into the background would be another process than the one Core ends.
+        "IgnoreUnknown=ForkAfterAuthentication",
+        "ForkAfterAuthentication=no",
+    ] {
+        argv.push("-o".into());
+        argv.push(option.into());
+    }
+    match forward {
+        Some((local, host, port)) => {
+            let host = match host.contains(':') {
+                true => format!("[{host}]"),
+                false => host.to_string(),
+            };
+            argv.extend(["-N".into(), "-L".into()]);
+            argv.push(format!("127.0.0.1:{local}:{host}:{port}"));
+        }
+        None => argv.push("-G".into()),
+    }
+    argv.push("--".into());
+    argv.push(target.into());
+    Ok(argv)
+}
+
 pub struct Transport {
     pub reader: Box<dyn AsyncRead + Send + Unpin>,
     pub writer: Box<dyn AsyncWrite + Send + Unpin>,
@@ -204,6 +253,30 @@ mod tests {
             [".local/bin/switchyard-runner", "bridge"]
         );
         assert!(argv.contains(&"BatchMode=yes".to_string()));
+    }
+
+    #[test]
+    fn a_tunnel_has_the_options_of_the_link_but_keeps_its_forward() {
+        let options = SshOptions::default();
+        let argv = tunnel_argv("sam@build-box", &options, Some((15432, "db", 5432))).unwrap();
+        let link = ssh_argv("sam@build-box", &options).unwrap();
+        for option in link.iter().filter(|a| a.contains('=')) {
+            if option != "ClearAllForwardings=yes" {
+                assert!(argv.contains(option), "{option}");
+            }
+        }
+        assert!(!argv.contains(&"ClearAllForwardings=yes".to_string()));
+        assert_eq!(
+            argv[argv.len() - 4..],
+            ["-L", "127.0.0.1:15432:db:5432", "--", "sam@build-box"]
+        );
+        // A forward of the owner's that is held must not end the tunnel.
+        assert!(argv.contains(&"ExitOnForwardFailure=no".to_string()));
+        // What `ssh -G` is asked: the same options, and no forward of our own.
+        let asked = tunnel_argv("sam@build-box", &options, None).unwrap();
+        assert_eq!(asked[asked.len() - 3..], ["-G", "--", "sam@build-box"]);
+        assert!(!asked.contains(&"-L".to_string()));
+        assert!(tunnel_argv("-oProxyCommand=evil", &options, None).is_err());
     }
 
     #[test]
