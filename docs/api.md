@@ -501,7 +501,7 @@ Session.running?   (rows with ports; left out when 0)
 - `running.list` answers within 3 seconds with what is known. A computer that has not answered is said in `notes`, with its rows as last read, and `running_changed {}` follows its answer.
 - Read every 10 seconds while a client asks. TCP only. Command lines are never sent.
 - `running.stop` looks the row up again (-32001 when it is not one now) and ends exactly it: that one process (not its parent or children), or that one container. `can_force`: it was asked to stop 5 seconds ago and is still there; `force: true` kills it.
-- No `session_name` with a `session_id`: the agent was removed.
+- No `session_name` with a `session_id`: the agent was removed. A mark of an agent that this Core never had (another Switchyard's) is not listed.
 - Errors: -32001 it already ended or is no row; -32005 the system refused the signal, or the process is another user's (the system's words); -32012 the host is not connected.
 - Core changes a container only for this method, on the owner's click.
 
@@ -644,6 +644,15 @@ yard plan show         what Switchyard holds for this agent, as JSON
 ### How an agent hears of it
 
 While `plan_reports` is on, an agent that is started or continued is told of the command: about 100 words with the full path of `yard` on its computer, the shape of the plan and when to send it, and nothing about how to work (`taught_text` is what an agent of Core's computer gets). Nothing is written into `~/.claude`, `~/.codex` or the repository.
+
+The text, with `yard` for the full path:
+
+```
+Switchyard, the app that runs you, has a screen that shows the plan of each agent. To state yours, send it as JSON on stdin to `yard plan set`: {"groups":[{"id":"","title":"","goals":[{"id":"","title":"","steps":[{"id":"","title":"","state":"todo"}]}]}]}
+state: todo, running, waiting, done, failed or skipped. A step may also have by (the subagent), waiting_for, note, pull (number), tag, release. Sending it again replaces it; `yard plan step ID STATE` changes one step. The screen is current when you call this as your plan is made and when a step changes. When a step waits for the user, set "waiting_for":"you".
+```
+
+A `waiting_for` that names the user in other words (`user`, `me`, `human`, `owner`, "your approval", "the owner's …" and the like) is shown as `you`, and the step is in `waits`.
 
 - Claude Code: `--append-system-prompt`.
 - Codex 0.163 or newer: `-c developer_instructions=…`. An older Codex, or a `config.toml` (the owner's, the system's or the repository's) that sets `developer_instructions` itself: the text ends the first message of a new agent instead, and a continued one gets nothing. A continued conversation keeps the instructions it was started with.
