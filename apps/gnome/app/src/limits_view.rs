@@ -103,21 +103,22 @@ impl LimitsCard {
         card.keep_going.connect_active_notify(move |switch| {
             if let Some(this) = weak.upgrade() {
                 let on = switch.is_active();
-                this.save(|s| s.continue_after_limit = on);
+                this.save(switch, |s| s.continue_after_limit = on);
             }
         });
         let weak = Rc::downgrade(&card);
         card.suggest.connect_active_notify(move |switch| {
             if let Some(this) = weak.upgrade() {
                 let on = switch.is_active();
-                this.save(|s| s.suggest_agent_by_limits = on);
+                this.save(switch, |s| s.suggest_agent_by_limits = on);
             }
         });
         card
     }
 
-    /// Saved at once, and only the switch that changed.
-    fn save(self: &Rc<Self>, change: impl FnOnce(&mut Settings)) {
+    /// Saved at once, and only the switch that changed. It cannot be turned again until the save is
+    /// answered: a second save would not see the first and could end as the first turned it.
+    fn save(self: &Rc<Self>, switch: &gtk::Switch, change: impl FnOnce(&mut Settings)) {
         if self.setting.get() {
             return;
         }
@@ -127,11 +128,14 @@ impl LimitsCard {
         let mut draft = before.clone();
         change(&mut draft);
         self.saving.set(self.saving.get() + 1);
+        switch.set_sensitive(false);
         let (controller, this) = (self.ctx.controller.clone(), self.clone());
+        let switch = switch.clone();
         on_main(
             move |done| controller.save_settings(draft, before, done),
             move |result: app_core::RpcResult<()>| {
                 this.saving.set(this.saving.get() - 1);
+                switch.set_sensitive(true);
                 if let Err(e) = result {
                     this.ctx.report(&e);
                 }
@@ -184,7 +188,8 @@ impl LimitsCard {
                 &["dim-label"],
             ));
         }
-        for window in tool.windows.iter().filter(|_| said) {
+        // A stop with no figure and no reset time has a window too.
+        for window in &tool.windows {
             let row = gtk::Box::new(gtk::Orientation::Vertical, 3);
             let head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
             // "Claude Code, 5 hours", with the computer after it.
