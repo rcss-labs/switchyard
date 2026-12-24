@@ -3,6 +3,7 @@
 
 pub mod api_types;
 pub mod asknotice;
+pub mod attach;
 pub mod circles;
 pub mod client;
 pub mod collisions;
@@ -22,13 +23,16 @@ pub mod markdown;
 pub mod modelusage;
 pub mod otherhosts;
 pub mod panel;
+pub mod progress;
 pub mod pulls;
 pub mod questions;
+pub mod ready;
 pub mod search;
 pub mod secret;
 pub mod startplan;
 pub mod state;
 pub mod suggest;
+pub mod teach;
 pub mod tell;
 pub mod templates;
 pub mod terminalhost;

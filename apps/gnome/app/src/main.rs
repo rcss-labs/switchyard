@@ -2,6 +2,7 @@
 
 mod agent;
 mod answering;
+mod attach_ui;
 mod collision_views;
 mod connectors;
 #[cfg(test)]
@@ -24,6 +25,8 @@ mod item_view_tests;
 mod jump;
 #[cfg(test)]
 mod jump_tests;
+#[cfg(test)]
+mod later_tests;
 mod leaving;
 mod limit_typing;
 mod limits_view;
@@ -49,6 +52,7 @@ mod questions_page;
 #[cfg(test)]
 mod questions_page_tests;
 mod quit;
+mod ready_card;
 mod runterm;
 mod search_page;
 #[cfg(test)]
@@ -60,7 +64,9 @@ mod sidebar_tests;
 mod start_sheet;
 #[cfg(test)]
 mod start_tests;
+mod steps_view;
 mod suggest_ui;
+mod teach_dialog;
 mod tell_field;
 mod template_editor;
 mod template_use;
@@ -157,7 +163,9 @@ fn main() -> glib::ExitCode {
         *controller_slot.borrow_mut() = Some(controller);
         *window.borrow_mut() = Some(win);
     });
-    app.connect_shutdown(|_| {});
+    // Pictures from the clipboard are this app's own files.
+    attach_ui::sweep();
+    app.connect_shutdown(|_| attach_ui::sweep());
     app.run()
 }
 

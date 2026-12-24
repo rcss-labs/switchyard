@@ -99,6 +99,76 @@ fn agent_index(kind: AgentKind) -> u32 {
     AGENTS.iter().position(|a| *a == kind).unwrap_or(0) as u32
 }
 
+/// The switches of what a newer Core can do; none for a Core that does not know the setting.
+struct LaterSwitches {
+    group: Option<adw::PreferencesGroup>,
+    steps: Option<adw::SwitchRow>,
+    check: Option<adw::SwitchRow>,
+    teach: Option<adw::SwitchRow>,
+}
+
+impl LaterSwitches {
+    fn collect(&self, settings: &mut Settings) {
+        if let Some(row) = &self.steps {
+            settings.step_lists = row.is_active();
+        }
+        if let Some(row) = &self.check {
+            settings.ticket_check = row.is_active();
+        }
+        if let Some(row) = &self.teach {
+            settings.teach_suggestions = row.is_active();
+        }
+    }
+}
+
+fn later_switches(state: &AppState, settings: &Settings) -> LaterSwitches {
+    let row = |capability: &str, title: &str, note: &str, on: bool, name: &str| {
+        state.has(capability).then(|| {
+            let row = switch_row(title, note, on);
+            row.set_widget_name(name);
+            row
+        })
+    };
+    let steps = row(
+        CAPABILITY_PROGRESS,
+        "Let agents keep a list of their steps",
+        "",
+        settings.step_lists,
+        "sy-setting-steps",
+    );
+    let check = row(
+        CAPABILITY_TICKET_CHECK,
+        "Check whether a ticket is ready for an agent",
+        "Sends the text of a ticket you open, with its comments, to Claude Code or Codex \
+         through your own login.",
+        settings.ticket_check,
+        "sy-setting-ticket-check",
+    );
+    let teach = row(
+        CAPABILITY_TEACH,
+        "Look each week for what agents should know",
+        "",
+        settings.teach_suggestions,
+        "sy-setting-teach",
+    );
+    let group = [&steps, &check, &teach]
+        .iter()
+        .any(|r| r.is_some())
+        .then(|| {
+            let group = group("Help from agents", "");
+            for row in [&steps, &check, &teach].into_iter().flatten() {
+                group.add(row);
+            }
+            group
+        });
+    LaterSwitches {
+        group,
+        steps,
+        check,
+        teach,
+    }
+}
+
 fn switch_row(title: &str, subtitle: &str, active: bool) -> adw::SwitchRow {
     let row = adw::SwitchRow::new();
     row.set_title(title);
@@ -293,7 +363,9 @@ impl SettingsView {
     fn live_signature(&self, state: &AppState) -> u64 {
         match self.current.get() {
             SettingsPage::Hosts => signature(&state.hosts),
-            SettingsPage::Agents => signature(&(&state.repos, state.settings.is_some())),
+            SettingsPage::Agents => {
+                signature(&(&state.repos, state.settings.is_some(), &state.capabilities))
+            }
             // The connector cards follow Core in place: a rebuild would lose what was typed.
             SettingsPage::Credentials => signature(&state.credentials),
             SettingsPage::Sources => {
@@ -707,8 +779,15 @@ impl SettingsView {
             column.append(&programs.group);
             let collected = programs.clone();
             *self.programs_group.borrow_mut() = Some(programs);
+            let help = later_switches(state, settings);
+            if let Some(group) = &help.group {
+                column.append(group);
+            }
             let base = Rc::new(RefCell::new(settings.clone()));
-            self.save_settings_bar(&column, base, move |s| collected.collect(s));
+            self.save_settings_bar(&column, base, move |s| {
+                collected.collect(s);
+                help.collect(s);
+            });
         }
         column
     }

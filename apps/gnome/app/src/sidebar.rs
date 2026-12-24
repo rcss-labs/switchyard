@@ -13,7 +13,8 @@ use app_core::questions::screen::open_questions;
 use app_core::state::AppState;
 use app_core::viewmodel::agent_title;
 use app_core::viewmodel::*;
-use app_core::{circles, collisions, limits};
+use app_core::{circles, collisions, limits, progress, teach};
+use chrono::Utc;
 use gtk::{gio, glib};
 use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
@@ -41,6 +42,10 @@ pub struct Sidebar {
     limits_foot: gtk::MenuButton,
     limits_words: gtk::Label,
     limits: Rc<LimitsCard>,
+    /// The files that two agents change: the row stays and is filled in place.
+    shared: gtk::Box,
+    shared_row: gtk::ListBoxRow,
+    shared_signature: Cell<u64>,
     ctx: Rc<Ctx>,
     last_signature: Cell<u64>,
     selection: RefCell<Selection>,
@@ -150,6 +155,9 @@ impl Sidebar {
         popover.set_child(Some(&behind));
         limits_foot.set_popover(Some(&popover));
         root.append(&limits_foot);
+        let shared = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        let shared_row = fixed_row(&shared);
+        shared_row.set_visible(false);
 
         root.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
         root.append(&footer);
@@ -162,11 +170,24 @@ impl Sidebar {
             limits_foot,
             limits_words,
             limits,
+            shared,
+            shared_row,
+            shared_signature: Cell::new(0),
             ctx,
             last_signature: Cell::new(0),
             selection: RefCell::new(Selection::Inbox),
             menu_open: Cell::new(false),
             me: me.clone(),
+        });
+
+        // How long an agent works on a message is shown, and time passes with nothing else.
+        let weak = Rc::downgrade(&sidebar);
+        glib::timeout_add_seconds_local(30, move || match weak.upgrade() {
+            Some(s) => {
+                s.ctx.command(UiCommand::Refresh);
+                glib::ControlFlow::Continue
+            }
+            None => glib::ControlFlow::Break,
         });
 
         let grouping = gio::SimpleAction::new_stateful(
@@ -340,7 +361,7 @@ impl Sidebar {
                             (state_css(agent), state_label(agent.state)),
                             state.project_colors.get(project_path(agent)),
                             (agent.pinned, project_path(agent), can_remove(state, agent)),
-                            (chips(state, agent), agent.circles_quiet),
+                            progress_words(agent),
                         )
                     })
                     .collect();
@@ -349,6 +370,7 @@ impl Sidebar {
             })
             .collect();
         let finished = finished_agent_ids(state, &search);
+        self.draw_shared_files(state);
         let sig = signature(&(
             (questions, listed, &shown, finished),
             state.inbox_unseen(),
@@ -357,13 +379,15 @@ impl Sidebar {
             state.remove_supported,
             (state.projects_supported, &state.project_colors, grouping),
             app_core::search::supported(&state.capabilities),
-            collisions::loud(state)
-                .iter()
-                .map(|c| (&c.id, &c.path))
-                .collect::<Vec<_>>(),
+            (
+                progress::off_hint(state),
+                teach::projects(state),
+                &state.teach_open,
+            ),
         ));
         // A rebuild would close the menu under the owner's pointer: it waits until that is gone.
         if sig == self.last_signature.get() || self.menu_open.get() {
+            self.set_marks(state);
             return;
         }
         self.last_signature.set(sig);
@@ -390,23 +414,7 @@ impl Sidebar {
                 0,
             ));
         }
-        let cards = collisions::loud(state);
-        if !cards.is_empty() {
-            let heading = label("Two agents, one file");
-            heading.add_css_class("sy-group-header");
-            self.list.append(&fixed_row(&heading));
-        }
-        for card in cards {
-            let button = gtk::Button::new();
-            button.set_widget_name("sy-side-collision");
-            let path = label(&app_core::pulls::cut(&card.path, 200));
-            path.set_ellipsize(gtk::pango::EllipsizeMode::Start);
-            button.set_child(Some(&path));
-            button.add_css_class("flat");
-            let ctx = self.ctx.clone();
-            button.connect_clicked(move |_| ctx.command(UiCommand::OpenCollisions));
-            self.list.append(&fixed_row(&button));
-        }
+        self.list.append(&self.shared_row);
         self.list.append(&agents_heading());
 
         if groups.is_empty() {
@@ -425,18 +433,74 @@ impl Sidebar {
             self.list.append(&header_row);
             for &agent in &section.agents {
                 let color = state.project_colors.get(project_path(agent)).copied();
-                let row = agent_row(
-                    agent,
-                    &agent_title(agent, state),
-                    color,
-                    &chips(state, agent),
-                );
+                let row = agent_row(agent, &agent_title(agent, state), color);
+                add_progress(&row, agent);
                 let menu = agent_menu(state, agent, color);
                 attach_menu(&self.ctx, &row, menu, self.menu_watch());
                 self.list.append(&row);
             }
         }
+        if progress::off_hint(state) {
+            let hint = dim_label("No agent keeps a step list. Turn it on in Settings.");
+            hint.set_widget_name("sy-steps-off");
+            hint.add_css_class("caption");
+            hint.set_wrap(true);
+            hint.set_margin_start(12);
+            hint.set_margin_end(12);
+            hint.set_margin_top(8);
+            self.list.append(&fixed_row(&hint));
+        }
+        self.set_marks(state);
         self.apply_selection();
+    }
+
+    /// What is watched about each agent, under its row, set into the rows as they are.
+    fn set_marks(&self, state: &AppState) {
+        let mut child = self.list.first_child();
+        while let Some(widget) = child {
+            child = widget.next_sibling();
+            let name = widget.widget_name();
+            let Some(agent) = name
+                .strip_prefix("agent:")
+                .and_then(|id| state.agents.get(id))
+            else {
+                continue;
+            };
+            let holder = widget
+                .downcast_ref::<gtk::ListBoxRow>()
+                .and_then(|row| row.child())
+                .and_then(|line| line.last_child())
+                .and_then(|text| find_named(&text, "sy-marks"))
+                .and_downcast::<gtk::Box>();
+            if let Some(holder) = holder {
+                set_lines(&holder, &chips(state, agent));
+            }
+        }
+    }
+
+    /// "Two agents, one file": one row that stays, filled when its files change.
+    fn draw_shared_files(&self, state: &AppState) {
+        let cards = collisions::loud(state);
+        let sig = signature(&cards.iter().map(|c| (&c.id, &c.path)).collect::<Vec<_>>());
+        if self.shared_signature.replace(sig) == sig {
+            return;
+        }
+        self.shared_row.set_visible(!cards.is_empty());
+        clear_box(&self.shared);
+        let heading = label("Two agents, one file");
+        heading.add_css_class("sy-group-header");
+        self.shared.append(&heading);
+        for card in cards {
+            let button = gtk::Button::new();
+            button.set_widget_name("sy-side-collision");
+            let path = label(&app_core::pulls::cut(&card.path, 200));
+            path.set_ellipsize(gtk::pango::EllipsizeMode::Start);
+            button.set_child(Some(&path));
+            button.add_css_class("flat");
+            let ctx = self.ctx.clone();
+            button.connect_clicked(move |_| ctx.command(UiCommand::OpenCollisions));
+            self.shared.append(&button);
+        }
     }
 
     /// For screenshots.
@@ -483,6 +547,23 @@ impl Sidebar {
         title.set_ellipsize(gtk::pango::EllipsizeMode::Middle);
         header.append(&title);
         header.append(&label(&format!("({})", section.agents.len())));
+        if let SectionKind::Project(path) = &section.kind {
+            if teach::projects(state).contains(path) {
+                menu.teach = Some(path.clone());
+                let open = state.teach_open.get(path).copied().unwrap_or(0);
+                if open > 0 {
+                    let count = gtk::Button::with_label(&open.to_string());
+                    count.set_widget_name("sy-teach-count");
+                    count.add_css_class("flat");
+                    count.set_tooltip_text(Some("What agents should know"));
+                    count.set_halign(gtk::Align::End);
+                    count.set_hexpand(true);
+                    let (ctx, path) = (self.ctx.clone(), path.clone());
+                    count.connect_clicked(move |_| ctx.command(UiCommand::Teach(path.clone())));
+                    header.append(&count);
+                }
+            }
+        }
         if section.kind == SectionKind::State(Group::Done) && state.remove_supported != Some(false)
         {
             menu.remove = Some(("Remove all finished", finished_agent_ids(state, search)));
@@ -555,7 +636,9 @@ struct Menu {
     remove: Option<(&'static str, Vec<String>)>,
     /// The agent a template can be made of.
     template: Option<String>,
-    /// The agent whose sign of going in circles was called fine.
+    /// The project whose "What agents should know" is opened.
+    teach: Option<String>,
+    /// The agent that "Watch for circles again" is offered for, once its sign was called fine.
     watch: Option<String>,
 }
 
@@ -566,6 +649,7 @@ impl Menu {
             && self.remove.is_none()
             && self.template.is_none()
             && self.watch.is_none()
+            && self.teach.is_none()
     }
 }
 
@@ -579,7 +663,9 @@ fn agent_menu(state: &AppState, agent: &Session, color: Option<ProjectColor>) ->
             .then(|| (project_path(agent).to_string(), color)),
         remove: can_remove(state, agent).then(|| ("Remove from list", vec![agent.id.clone()])),
         template: crate::tickets::offered(state).then(|| agent.id.clone()),
-        watch: agent.circles_quiet.then(|| agent.id.clone()),
+        teach: Some(project_path(agent).to_string())
+            .filter(|path| teach::projects(state).contains(path)),
+        watch: circles_offered(state).then(|| agent.id.clone()),
     }
 }
 
@@ -691,6 +777,17 @@ fn menu_popover(ctx: &Rc<Ctx>, menu: &Menu) -> gtk::Popover {
         });
         column.append(&button);
     }
+    if let Some(path) = &menu.teach {
+        let button = menu_button("sy-teach", "What agents should know");
+        let (ctx, weak, path) = (ctx.clone(), popover.downgrade(), path.clone());
+        button.connect_clicked(move |_| {
+            if let Some(popover) = weak.upgrade() {
+                popover.popdown();
+            }
+            ctx.command(UiCommand::Teach(path.clone()));
+        });
+        column.append(&button);
+    }
     if let Some(id) = &menu.watch {
         let button = menu_button("sy-watch-circles", "Watch for circles again");
         let (ctx, weak, id) = (ctx.clone(), popover.downgrade(), id.clone());
@@ -784,7 +881,11 @@ fn row_detail(agent: &Session) -> String {
     format!("{} · {what}", agent_kind_label(agent.agent))
 }
 
-/// What is watched about the agent, under its row.
+fn circles_offered(state: &AppState) -> bool {
+    state.has(switchyard_proto::CAPABILITY_CIRCLES)
+}
+
+/// What is watched about the agent.
 fn chips(state: &AppState, agent: &Session) -> Vec<String> {
     let mut chips = vec![];
     if circles::shown(state, agent).is_some() {
@@ -796,12 +897,45 @@ fn chips(state: &AppState, agent: &Session) -> Vec<String> {
     chips
 }
 
-fn agent_row(
-    agent: &Session,
-    name: &str,
-    color: Option<ProjectColor>,
-    chips: &[String],
-) -> gtk::ListBoxRow {
+/// The child of `root`, one level down, with that name.
+fn find_named(root: &gtk::Widget, name: &str) -> Option<gtk::Widget> {
+    let mut child = root.first_child();
+    while let Some(widget) = child {
+        if widget.widget_name() == name {
+            return Some(widget);
+        }
+        child = widget.next_sibling();
+    }
+    None
+}
+
+/// The labels of `holder`, made to say `lines`; the ones that are there are kept.
+fn set_lines(holder: &gtk::Box, lines: &[String]) {
+    let mut child = holder.first_child();
+    for line in lines {
+        let words = match child.and_downcast::<gtk::Label>() {
+            Some(words) => words,
+            None => {
+                let words = label("");
+                words.add_css_class("caption");
+                words.add_css_class("warning");
+                words.set_ellipsize(gtk::pango::EllipsizeMode::End);
+                holder.append(&words);
+                words
+            }
+        };
+        if words.text() != *line {
+            words.set_text(line);
+        }
+        child = words.next_sibling();
+    }
+    while let Some(extra) = child {
+        child = extra.next_sibling();
+        holder.remove(&extra);
+    }
+}
+
+fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::ListBoxRow {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     line.set_margin_top(6);
     line.set_margin_bottom(6);
@@ -831,13 +965,9 @@ fn agent_row(
     sub.add_css_class("sy-secondary");
     sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
     text.append(&sub);
-    for chip in chips {
-        let chip = label(chip);
-        chip.add_css_class("caption");
-        chip.add_css_class("warning");
-        chip.set_ellipsize(gtk::pango::EllipsizeMode::End);
-        text.append(&chip);
-    }
+    let marks = gtk::Box::new(gtk::Orientation::Vertical, 1);
+    marks.set_widget_name("sy-marks");
+    text.append(&marks);
     line.append(&text);
 
     let row = gtk::ListBoxRow::new();
@@ -850,6 +980,57 @@ fn agent_row(
         state_label(agent.state)
     ))]);
     row
+}
+
+/// What it does, how long it has worked, and done of total.
+type RowWords = (Option<String>, Option<String>, Option<(u32, u32)>);
+
+/// What the row says of the agent's progress; a change of it draws the list again.
+fn progress_words(agent: &Session) -> Option<RowWords> {
+    let row = progress::row(agent)?;
+    let how_long = row.since.map(|since| progress::elapsed(since, Utc::now()));
+    Some((row.line, how_long, row.bar))
+}
+
+/// Below the two lines of a row: how long, what it does now and how far it is.
+fn add_progress(row: &gtk::ListBoxRow, agent: &Session) {
+    let Some((line, how_long, bar)) = progress_words(agent) else {
+        return;
+    };
+    let Some(text) = row
+        .child()
+        .and_then(|line| line.last_child())
+        .and_downcast::<gtk::Box>()
+    else {
+        return;
+    };
+    let small = |words: &str, name: &str| {
+        let l = dim_label(words);
+        l.set_widget_name(name);
+        l.add_css_class("caption");
+        l.set_ellipsize(gtk::pango::EllipsizeMode::End);
+        l
+    };
+    let now: Vec<String> = [how_long, line]
+        .into_iter()
+        .flatten()
+        .map(|words| words.replace(char::is_control, " "))
+        .collect();
+    if !now.is_empty() {
+        text.append(&small(&now.join(" \u{b7} "), "sy-progress-line"));
+    }
+    if let Some((done, total)) = bar {
+        let count = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let words = small(&format!("{done} of {total}"), "sy-progress-count");
+        words.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        count.append(&words);
+        let bar = gtk::ProgressBar::new();
+        bar.set_fraction(f64::from(done.min(total)) / f64::from(total));
+        bar.set_hexpand(true);
+        bar.set_valign(gtk::Align::Center);
+        count.append(&bar);
+        text.append(&count);
+    }
 }
 
 #[cfg(test)]

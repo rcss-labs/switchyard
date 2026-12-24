@@ -1,6 +1,7 @@
 //! "Start N agents": one line per picked ticket with what its agent gets, a template for all, and
 //! how each went. The rules are in `app_core::startplan`; what is shown is what is sent.
 
+use crate::attach_ui::FilesPart;
 use crate::ctx::{on_main, Ctx};
 use crate::util::*;
 use adw::prelude::*;
@@ -42,6 +43,8 @@ struct Sheet {
     folder: gtk::Entry,
     lines: Vec<LineWidgets>,
     hint: gtk::Label,
+    /// The pictures and files every agent of these gets.
+    files: Option<Rc<FilesPart>>,
     start: gtk::Button,
     cancel: gtk::Button,
     /// Set while code writes into the widgets: only the owner's own changes are choices.
@@ -223,6 +226,10 @@ pub fn open(
     foot.add_css_class("caption");
     foot.set_wrap(true);
     content.append(&foot);
+    let files = FilesPart::new(ctx);
+    if let Some(files) = &files {
+        content.append(&files.root);
+    }
     let hint = dim_label("");
     hint.set_widget_name("sy-start-hint");
     hint.add_css_class("caption");
@@ -258,12 +265,23 @@ pub fn open(
         folder,
         lines,
         hint,
+        files,
         start,
         cancel,
         filling: Cell::new(false),
         started: Rc::new(started),
     });
     sheet.wire(&template);
+    if let Some(files) = &sheet.files {
+        files.accept_on(&dialog);
+        files.start_without(&sheet.start);
+        let weak = Rc::downgrade(files);
+        dialog.connect_closed(move |_| {
+            if let Some(files) = weak.upgrade() {
+                files.closed();
+            }
+        });
+    }
     let d = dialog.downgrade();
     sheet.cancel.connect_clicked(move |_| {
         if let Some(d) = d.upgrade() {
@@ -490,13 +508,21 @@ impl Sheet {
             }
         };
         self.sync();
-        for work in work {
+        for mut work in work {
+            if let Some(files) = &self.files {
+                work.request.attachments = files.take_paths();
+            }
+            // The files stay until every start that names them has its answer.
+            let files = self.files.clone();
             let controller = self.ctx.controller.clone();
             let (weak, item) = (Rc::downgrade(self), work.item.clone());
             let started = self.started.clone();
             on_main(
                 move |done| controller.start_line(&work, done),
                 move |result: app_core::RpcResult<Session>| {
+                    if let Some(files) = &files {
+                        files.sent(result.as_ref().err());
+                    }
                     // Said also when the sheet was closed meanwhile.
                     if result.is_ok() {
                         started(&item);
@@ -504,6 +530,12 @@ impl Sheet {
                     if let Some(sheet) = weak.upgrade() {
                         sheet.plan.borrow_mut().answered(&item, result.as_ref());
                         sheet.sync();
+                        let started = sheet.plan.borrow().lines.iter().all(|line| {
+                            line.left_out || matches!(line.state, LineState::Started(_))
+                        });
+                        if let Some(files) = sheet.files.as_ref().filter(|_| started) {
+                            files.done();
+                        }
                     }
                 },
             );

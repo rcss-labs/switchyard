@@ -291,7 +291,11 @@ fn the_line_after_a_limit() {
         resets_at: Some(Utc::now() + Duration::hours(2)),
         continued: 0,
     };
-    let page = page(|data| data.sessions[0].limit_stop = Some(stop.clone()));
+    let page = page(|data| {
+        data.sessions[0].limit_stop = Some(stop.clone());
+        // The fake Core takes files.
+        data.later.on = true;
+    });
     until(&page, "the line about the limit", || {
         says(&page, "Limit reached, new at ")
     });
@@ -332,6 +336,24 @@ fn the_line_after_a_limit() {
     let mut late = type_request(&page, "t4");
     late.submitted_at = None;
     assert_eq!(typed(&page, late), not("t4", "failed"));
+
+    // Files dropped or pasted onto the terminal are text in the line: from the drop on, also
+    // while Core still copies them, and after their paths are pasted.
+    terminal.feed_child(b"\r");
+    let file = std::path::PathBuf::from("/home/sam/shot.png");
+    let given = crate::attach_ui::Given::Files(vec![file]);
+    crate::attach_ui::give(&page.ctx, &page.terminals, &page.id, given);
+    assert_eq!(
+        typed(&page, type_request(&page, "drop-1")),
+        not("drop-1", "owner_input")
+    );
+    pump_until("the path in the terminal", || {
+        screen(&terminal).replace('\n', "").contains("shot.png")
+    });
+    assert_eq!(
+        typed(&page, type_request(&page, "drop-2")),
+        not("drop-2", "owner_input")
+    );
     set_session(&page, |s| s.limit_stop = None);
     assert_eq!(
         typed(&page, type_request(&page, "t5")),

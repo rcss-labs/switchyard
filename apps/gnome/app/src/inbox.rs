@@ -493,7 +493,7 @@ impl InboxView {
                     let unseen = items.iter().find(|i| !i.seen);
                     unseen.or(items.first()).map(|i| i.id.clone())
                 });
-                self.detail.changing().keyboard_away();
+                self.detail.keyboard_away();
                 self.by_itself.set(picked.is_some());
                 picked
             })
@@ -561,7 +561,10 @@ impl InboxView {
     fn keep_written_on(&self, state: &AppState, filter: &InboxFilter, items: &mut Vec<SourceItem>) {
         let mut kept = self.kept.borrow_mut();
         let actions = self.ctx.actions.borrow();
-        let holds = |id: &str| !actions.text(id).trim().is_empty() || actions.is_drafting(id);
+        let asks = self.ctx.asks.borrow();
+        let holds = |id: &str| {
+            !actions.text(id).trim().is_empty() || actions.is_drafting(id) || asks.holds(id, state)
+        };
         if let Some(drawn) = self.detail.changing().drawn_item() {
             if holds(&drawn.id) && !kept.iter().any(|k| k.id == drawn.id) {
                 kept.push(drawn);
@@ -653,6 +656,7 @@ impl InboxView {
         let reading = state.readings.get(id);
         self.detail.set_reading(reading.is_some_and(|r| r.opening));
         self.detail.sync_actions();
+        self.detail.sync_ready(&item, state, false);
         let jira_base = state.settings.as_ref().map(|s| &s.jira_base_url);
         // Being seen and being read change nothing on the page.
         let mut drawn = item.clone();
@@ -713,6 +717,11 @@ impl InboxView {
         if (new || state.is_stale(&id)) && state.is_connected() && listed {
             *self.opened.borrow_mut() = Some(id.clone());
             self.ctx.controller.open_item(&id);
+        }
+        if self.opened.borrow().as_deref() == Some(id.as_str()) {
+            if let Some(item) = state.shown_item(&id) {
+                self.detail.sync_ready(&item, &state, true);
+            }
         }
     }
 
