@@ -134,7 +134,7 @@ pub struct PlanGroup {
     pub goals: Vec<PlanGoal>,
 }
 
-/// Counts of steps; no other figure exists.
+/// Counts of steps; no other figure exists. Every step is in exactly one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlanCounts {
     pub done: u32,
@@ -143,6 +143,13 @@ pub struct PlanCounts {
     pub failed: u32,
     pub todo: u32,
     pub skipped: u32,
+    /// Stated as running or waiting with an agent that does not work: not in those two.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub stale: u32,
+}
+
+fn is_zero(count: &u32) -> bool {
+    *count == 0
 }
 
 /// One change of a step since the owner looked.
@@ -280,6 +287,23 @@ pub struct PlanStepSet {
     pub note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub waiting_for: Option<String>,
+}
+
+/// What the tags of a repository say, as a Runner reads them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagsFound {
+    /// The tags that hold the merged commit, the oldest first.
+    #[serde(default)]
+    pub holding: Vec<String>,
+    /// Those of the named tags that there are.
+    #[serde(default)]
+    pub present: Vec<String>,
+}
+
+/// `plan.show`: the answer is `{plan: StatedPlan?}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlanShow {
+    pub session_id: String,
 }
 
 /// `plan.ask`.

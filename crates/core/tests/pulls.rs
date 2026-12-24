@@ -67,6 +67,10 @@ struct World {
     review: &'static str,
     /// Holds one answer until the test lets it go.
     hold: Option<Arc<Hold>>,
+    /// The commit that the merge made.
+    merged_as: String,
+    /// The tags that have a release.
+    releases: Vec<&'static str>,
 }
 
 /// The first request whose address ends like this says that it arrived, and waits to be released.
@@ -89,6 +93,8 @@ impl Default for World {
             slow: None,
             review: "",
             hold: None,
+            merged_as: String::new(),
+            releases: Vec::new(),
         }
     }
 }
@@ -152,12 +158,21 @@ fn github(world: &World, r: &HttpRequest) -> HttpResponse {
     } else if url.contains("/pulls?head=") {
         json!([{"number": 7, "state": "open",
                 "head": {"ref": "csv", "repo": {"full_name": "acme/tool"}}}])
+    } else if url.contains("/releases?") {
+        let release = |tag: &&str| {
+            json!({"tag_name": tag, "name": "", "draft": false,
+                "html_url": format!("https://github.com/acme/tool/releases/tag/{tag}")})
+        };
+        json!(world.releases.iter().map(release).collect::<Vec<_>>())
+    } else if url.contains("/tags?") {
+        json!([])
     } else if url.ends_with("/repos/acme/tool") {
         json!({"default_branch": "main"})
     } else if url.ends_with("/pulls/7") || url.ends_with("/pulls/8") {
         json!({"node_id": "PR_1", "number": 7, "title": "Export as CSV",
             "state": if world.state == "merged" { "closed" } else { world.state },
             "merged": world.state == "merged", "draft": world.draft,
+            "merge_commit_sha": world.merged_as,
             "mergeable_state": world.mergeable,
             "head": {"ref": "csv", "sha": world.sha, "repo": {"full_name": "acme/tool"}},
             "base": {"ref": "main", "repo": {"full_name": "acme/tool"}}})
@@ -830,5 +845,266 @@ async fn a_waiting_agent_with_a_merged_pull_request_is_finished_by_freeing() {
     assert!(
         s["copy_removed_at"].is_string() && s["ended_at"].is_string(),
         "{s}"
+    );
+}
+
+/// What the plan screen shows of this agent's work after its own.
+async fn after_the_work(rig: &mut Rig) -> Vec<(String, String)> {
+    let plan = rig.ok("plan.get", json!({})).await;
+    let steps = plan["groups"][0]["goals"][0]["steps"]
+        .as_array()
+        .unwrap()
+        .clone();
+    steps
+        .iter()
+        .filter(|s| s["source"] == "pull" || s["source"] == "check")
+        .map(|s| {
+            let text = |field: &str| s[field].as_str().unwrap().to_string();
+            (text("title"), text("state"))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_pull_request_adds_checks_and_merge() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({}));
+    assert!(after_the_work(&mut rig).await.is_empty());
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    let of = |steps: [(&str, &str); 3]| steps.map(|(a, b)| (a.to_string(), b.to_string())).to_vec();
+    assert_eq!(
+        after_the_work(&mut rig).await,
+        of([
+            ("Pull request #7", "done"),
+            ("Checks", "failed"),
+            ("Merge", "todo")
+        ])
+    );
+    let plan = rig.ok("plan.get", json!({})).await;
+    let steps = &plan["groups"][0]["goals"][0]["steps"];
+    let checks = steps
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["source"] == "check")
+        .unwrap();
+    assert_eq!(checks["note"], "test failed", "{checks}");
+    assert_eq!(checks["link"]["kind"], "check", "{checks}");
+
+    rig.change(|w| {
+        w.sha = "bbb222";
+        w.check = "success";
+        w.mergeable = "clean";
+    });
+    rig.get("s1").await;
+    assert_eq!(
+        after_the_work(&mut rig).await,
+        of([
+            ("Pull request #7", "done"),
+            ("Checks", "done"),
+            ("Merge", "waiting")
+        ])
+    );
+    // It is ready: that waits for the owner.
+    let plan = rig.ok("plan.get", json!({})).await;
+    let waits = plan["waits"].as_array().unwrap();
+    assert!(
+        waits
+            .iter()
+            .any(|w| w["kind"] == "pull" && w["session_id"] == "s1" && w["url"] == URL),
+        "{plan}"
+    );
+
+    rig.change(|w| w.state = "merged");
+    rig.get("s1").await;
+    let shown = after_the_work(&mut rig).await;
+    assert_eq!(
+        shown[2],
+        ("Merged".to_string(), "done".to_string()),
+        "{shown:?}"
+    );
+}
+
+/// A plan whose steps name pull request 7, one by its number and one by its address.
+fn names_the_pull_request(state: &str) -> Value {
+    json!({"goals": [{"id": "csv", "title": "CSV", "steps": [
+        {"id": "number", "title": "Pull request", "state": state, "pull": 7},
+        {"id": "address", "title": "The same", "state": state, "pull": URL},
+        {"id": "other", "title": "Elsewhere", "state": state,
+         "pull": "https://github.com/acme/other/pull/7"}]}]})
+}
+
+async fn stated_steps(rig: &mut Rig) -> HashMap<String, Value> {
+    let plan = rig.ok("plan.get", json!({})).await;
+    let steps = plan["groups"][0]["goals"][0]["steps"]
+        .as_array()
+        .unwrap()
+        .clone();
+    steps
+        .into_iter()
+        .map(|s| (s["id"].as_str().unwrap().to_string(), s))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_step_tied_to_a_pull_request_takes_its_state_from_github() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({}));
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    rig.ok(
+        "plan.report",
+        json!({"session_id": "s1", "plan": names_the_pull_request("todo")}),
+    )
+    .await;
+    let steps = stated_steps(&mut rig).await;
+    for id in ["number", "address"] {
+        let step = &steps[id];
+        assert_eq!(
+            (&step["state"], &step["source"]),
+            (&json!("failed"), &json!("check")),
+            "{step}"
+        );
+        assert_eq!(step["note"], "test failed");
+        assert_eq!(step["link"]["url"], URL);
+    }
+    // Of one that Core does not follow, only the agent's word is there.
+    assert_eq!(steps["other"]["state"], "todo");
+    assert_eq!(steps["other"]["source"], "stated");
+
+    rig.change(|w| w.state = "merged");
+    rig.get("s1").await;
+    let steps = stated_steps(&mut rig).await;
+    assert_eq!(steps["number"]["state"], "done", "{steps:?}");
+    assert_eq!(steps["number"]["source"], "pull");
+}
+
+#[tokio::test]
+async fn the_agents_word_stays_when_it_differs() {
+    let mut rig = rig().await;
+    rig.agent("s1", json!({}));
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+    let plan = json!({"session_id": "s1", "plan": names_the_pull_request("done")});
+    rig.ok("plan.report", plan).await;
+    let steps = stated_steps(&mut rig).await;
+    assert_eq!(steps["number"]["state"], "failed", "{steps:?}");
+    assert_eq!(steps["number"]["said"]["state"], "done");
+
+    // Where both agree, there is nothing to say beside it.
+    rig.change(|w| w.state = "merged");
+    rig.get("s1").await;
+    let steps = stated_steps(&mut rig).await;
+    assert!(steps["number"].get("said").is_none(), "{steps:?}");
+}
+
+/// A repository with a tag from before the merge and `v4.14.0` on the merged commit.
+fn tagged_repository(at: &Path) -> String {
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .arg("-C")
+            .arg(at)
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    };
+    std::fs::create_dir_all(at).unwrap();
+    git(&["init", "-q", "--initial-branch=main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "before"]);
+    git(&["tag", "v4.13.0"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "the merge"]);
+    git(&["tag", "v4.14.0"]);
+    git(&["rev-parse", "HEAD"])
+}
+
+/// An agent whose pull request is merged, in a repository that has the tag.
+async fn merged_and_tagged(rig: &mut Rig) {
+    let repository = rig.dir.join("tool");
+    let merged = tagged_repository(&repository);
+    rig.change(|w| {
+        w.state = "merged";
+        w.merged_as = merged;
+    });
+    rig.agent(
+        "s1",
+        json!({"repo_path": repository.display().to_string(), "workspace_kind": "worktree"}),
+    );
+    rig.ok("pulls.set_url", json!({"id": "s1", "url": URL}))
+        .await;
+}
+
+/// The steps of the plan once one of them has this title.
+async fn steps_with(rig: &mut Rig, title: &str) -> Vec<Value> {
+    for _ in 0..100 {
+        let plan = rig.ok("plan.get", json!({})).await;
+        let steps = plan["groups"][0]["goals"][0]["steps"]
+            .as_array()
+            .unwrap()
+            .clone();
+        if steps.iter().any(|s| s["title"] == title) {
+            return steps;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("never a step: {title}");
+}
+
+#[tokio::test]
+async fn a_tag_that_holds_the_merge_is_a_step() {
+    let mut rig = rig().await;
+    merged_and_tagged(&mut rig).await;
+    let steps = steps_with(&mut rig, "Tag v4.14.0").await;
+    let tag = steps.last().unwrap();
+    assert_eq!(
+        (&tag["source"], &tag["state"]),
+        (&json!("tag"), &json!("done")),
+        "{steps:?}"
+    );
+    assert!(
+        !steps.iter().any(|s| s["title"] == "Tag v4.13.0"),
+        "{steps:?}"
+    );
+    // No release is invented.
+    assert!(!steps.iter().any(|s| s["source"] == "release"), "{steps:?}");
+
+    // Stated steps take their state from the tags: the earlier one does not hold the merge.
+    let plan = json!({"goals": [{"id": "r", "title": "Release", "steps": [
+        {"id": "new", "title": "Tag it", "state": "todo", "tag": "v4.14.0"},
+        {"id": "old", "title": "Tag too early", "state": "done", "tag": "v4.13.0", "pull": 7}]}]});
+    rig.ok("plan.report", json!({"session_id": "s1", "plan": plan}))
+        .await;
+    for _ in 0..100 {
+        let steps = stated_steps(&mut rig).await;
+        if steps["new"]["state"] == "done" && steps["old"]["state"] == "todo" {
+            assert_eq!(steps["old"]["said"]["state"], "done");
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("{:?}", stated_steps(&mut rig).await);
+}
+
+#[tokio::test]
+async fn a_release_of_that_tag_is_a_step() {
+    let mut rig = rig().await;
+    rig.change(|w| w.releases = vec!["v4.14.0", "v0.1.0"]);
+    merged_and_tagged(&mut rig).await;
+    let steps = steps_with(&mut rig, "Release v4.14.0").await;
+    let release = steps.last().unwrap();
+    assert_eq!(
+        (&release["source"], &release["state"]),
+        (&json!("release"), &json!("done"))
+    );
+    assert_eq!(
+        release["link"]["url"],
+        "https://github.com/acme/tool/releases/tag/v4.14.0"
+    );
+    assert!(
+        !steps.iter().any(|s| s["title"] == "Release v0.1.0"),
+        "{steps:?}"
     );
 }
