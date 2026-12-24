@@ -38,6 +38,8 @@ pub fn length(window: &LimitWindow) -> String {
     match (window.id, window.minutes) {
         (LimitWindowId::FiveHours, _) => "5 hours".into(),
         (LimitWindowId::Week, _) => "week".into(),
+        // A stop that names no window.
+        (_, 0) => "other window".into(),
         (_, m) if m % 1440 == 0 => plural(m / 1440, "day"),
         (_, m) if m % 60 == 0 => plural(m / 60, "hour"),
         (_, m) => plural(m, "minute"),
@@ -357,13 +359,14 @@ impl PromptInput {
 
     pub fn app_pasted(&mut self) {
         self.pasted = true;
+        self.count += 1;
     }
 
     pub fn app_returned(&mut self) {
         self.pasted = false;
     }
 
-    /// Changes with every input of the owner.
+    /// Changes with every input of the owner and every paste of the app.
     pub fn count(&self) -> u64 {
         self.count
     }
@@ -445,6 +448,8 @@ mod tests {
             (length(&unknown), length(&w)),
             ("2 days".into(), "5 hours".into())
         );
+        unknown.minutes = 0;
+        assert_eq!(length(&unknown), "other window");
         assert_eq!(clock(now + Duration::days(4), now), "Sunday 12:00");
         assert_eq!(clock(now + Duration::days(20), now), "12 Jan 12:00");
     }
@@ -586,9 +591,11 @@ mod tests {
             line.may_type(submitted, false, false),
             Err(NotTyped::OwnerInput)
         );
-        // The app's own paste is in the line until its Return.
+        // The app's own paste is in the line until its Return, and whoever types sees that it came.
         let mut line = PromptInput::new(start);
+        let before = line.count();
         line.app_pasted();
+        assert_ne!(line.count(), before);
         assert_eq!(
             line.may_type(submitted, false, false),
             Err(NotTyped::OwnerInput)

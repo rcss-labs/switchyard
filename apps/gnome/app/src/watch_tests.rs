@@ -329,6 +329,19 @@ fn the_line_after_a_limit() {
     );
     terminal.feed_child(b"\r");
     pump_until_idle();
+    // Another paste of the app before Return would be sent along with the line.
+    let before = asked(&page, method::TERMINALS_TYPED);
+    crate::limit_typing::type_after(&page.answering, type_request(&page, "t6"));
+    page.answering.terminals().app_pasted(&page.id);
+    until(&page, "the answer", || {
+        asked(&page, method::TERMINALS_TYPED) == before + 1
+    });
+    assert_eq!(
+        page._core.last_params(method::TERMINALS_TYPED).unwrap(),
+        not("t6", "owner_input")
+    );
+    terminal.feed_child(b"\r");
+    pump_until_idle();
     let mut late = type_request(&page, "t4");
     late.submitted_at = None;
     assert_eq!(typed(&page, late), not("t4", "failed"));
@@ -364,12 +377,20 @@ fn the_limits_and_their_switches() {
         &root,
         "Claude Code on studio does not tell how much is left"
     ));
+    assert!(says_in(&root, "Claude Code, other window on studio"));
+    assert!(says_in(&root, "limit reached"));
     assert!(says_in(&root, "1 agent would go on at "));
     assert!(says_in(&root, "Credits left: no"));
     let switch = |name: &str| named(&root, name).downcast::<gtk::Switch>().unwrap();
     // Two changed at once: the second must not put the first back.
     switch("sy-limit-continue").set_active(true);
     switch("sy-limit-suggest").set_active(true);
+    // Not to be turned back before its save is answered: that would end as it was first turned.
+    assert!(!switch("sy-limit-continue").is_sensitive());
+    assert!(!switch("sy-limit-suggest").is_sensitive());
+    follow("both to be answered", &|| {
+        switch("sy-limit-continue").is_sensitive() && switch("sy-limit-suggest").is_sensitive()
+    });
     follow("both to be saved", &|| {
         page.controller
             .snapshot()
@@ -426,6 +447,42 @@ fn the_sidebar_settings_and_new_agent() {
     assert!(says_in(&general, "Notify about the limits of the plans"));
     assert!(says_in(&general, limits::CONTINUE_SWITCH));
     assert!(says_in(&general, limits::SUGGEST_SWITCH));
+
+    // Changed in the card: the page that is open says so too.
+    let row = |title: &str| {
+        all(&general, &|w| {
+            w.downcast_ref::<adw::SwitchRow>()
+                .is_some_and(|r| r.title() == title)
+        })[0]
+            .clone()
+            .downcast::<adw::SwitchRow>()
+            .unwrap()
+    };
+    assert!(!row(limits::CONTINUE_SWITCH).is_active());
+    assert!(row(limits::SUGGEST_SWITCH).is_active());
+    let card = LimitsCard::new(page.ctx.clone());
+    let cards = gtk::Window::new();
+    cards.set_child(Some(&card.root));
+    cards.present();
+    let in_card: gtk::Widget = card.root.clone().upcast();
+    card.refresh(&page.controller.snapshot());
+    for name in ["sy-limit-continue", "sy-limit-suggest"] {
+        let switch = named(&in_card, name).downcast::<gtk::Switch>().unwrap();
+        switch.set_active(!switch.is_active());
+    }
+    pump_until("the page to follow", || {
+        settings.refresh(&page.controller.snapshot());
+        row(limits::CONTINUE_SWITCH).is_active() && !row(limits::SUGGEST_SWITCH).is_active()
+    });
+    cards.destroy();
+    // Suggesting is on again for the form below.
+    named(&in_card, "sy-limit-suggest")
+        .downcast::<gtk::Switch>()
+        .unwrap()
+        .set_active(true);
+    pump_until("the suggestion", || {
+        limits::suggested(&page.controller.snapshot()) == Some(AgentKind::Codex)
+    });
 
     let dialog = crate::dialogs::new_agent(&page.ctx, &window, "", None);
     pump_until_idle();

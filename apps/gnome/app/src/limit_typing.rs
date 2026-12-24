@@ -21,7 +21,7 @@ struct Going {
     steps: Vec<TerminalStep>,
     at: usize,
     terminal: vte::Terminal,
-    /// How often the owner had typed before the first step.
+    /// The inputs of the prompt line as of the app's own last step.
     mark: u64,
     pasted: bool,
 }
@@ -92,6 +92,10 @@ fn step(answering: Rc<Answering>, mut going: Going) {
         TerminalStep::Paste(text) => {
             terminals.typing_for_the_agent(|| going.terminal.paste_text(&text));
             terminals.app_pasted(&id);
+            // Its own paste counts; any other that follows holds Return back.
+            going.mark = terminals
+                .prompt(&id)
+                .map_or(going.mark, |prompt| prompt.count());
             going.pasted = true;
             // A CLI may take a Return that comes at once for a part of the paste.
             wait = ENTER_DELAY;
