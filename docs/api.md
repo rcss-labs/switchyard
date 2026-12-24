@@ -679,7 +679,7 @@ Lane     {session_id, name?, agent?, project?, host?, removed?, pieces: [{from, 
 - `states_since` is when Core began to record; `details_since` when marks began; each absent without them. A time in `gaps` was not recorded (Core did not run).
 - `project` is the name of the repository.
 - `resolution_seconds` is what one pixel stands for (1/2000 of the span when absent). A shorter piece joins its longer neighbour, several make one `mixed`; `waited` and `failed` pieces stay, to be drawn at least one point wide. The marks of a lane that begin within one resolution are one, with `count` and the kind and text of the most important: `checks_failed`, then `question`, `merged`, `tag`, the others.
-- An answer stays near 1 MB: when it would be larger, the resolution is raised until it fits, and waits closer to each other than that become one piece. At most 2000 pieces and 500 marks a lane, and 200 lanes (`more_lanes` says how many are left out; the busiest are kept).
+- An answer stays near 1 MB: when it would be larger, the resolution is raised until it fits. Working time is never drawn as waiting for that: only waits closer than the resolution asked for become one (and, for a lane over its limit of pieces, waits further apart). Thousands of separate waits in one answer therefore make it larger. At most 2000 pieces and 500 marks a lane, and 200 lanes (`more_lanes` says how many are left out; the busiest are kept).
 - Texts are plain, at most 120 characters. `name` of a removed agent may be absent: "Not available".
 - -32602 for a span over 31 days, or `from` after `to`.
 

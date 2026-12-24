@@ -580,18 +580,29 @@ fn fitted<T, U>(
     mut resolution: Duration,
     (each, in_all): (usize, usize),
     span: Duration,
-    draw: impl Fn(&T, Duration, bool) -> Vec<U>,
+    draw: impl Fn(&T, Duration) -> Vec<U>,
 ) -> Vec<Vec<U>> {
-    let mut coarser = false;
     loop {
-        let drawn: Vec<Vec<U>> = lanes.iter().map(|l| draw(l, resolution, coarser)).collect();
+        let drawn: Vec<Vec<U>> = lanes.iter().map(|l| draw(l, resolution)).collect();
         let fits = drawn.iter().all(|d| d.len() <= each)
             && drawn.iter().map(Vec::len).sum::<usize>() <= in_all;
         if fits || resolution > span {
             return drawn;
         }
         resolution = resolution * 2;
-        coarser = true;
+    }
+}
+
+/// The pieces of one lane at `resolution`. Waits closer than what was asked for, which is one
+/// point of the screen, are one. Only a lane that would still pass its limit joins them further.
+fn lane_drawn(pieces: Vec<Piece>, asked: Duration, resolution: Duration) -> Vec<Piece> {
+    let mut apart = asked;
+    loop {
+        let drawn = joined(&waits_joined(pieces.clone(), apart), resolution);
+        if drawn.len() <= PIECES || apart > LONGEST_SPAN {
+            return drawn;
+        }
+        apart = apart * 2;
     }
 }
 
@@ -802,25 +813,25 @@ fn build(input: Input) -> Timeline {
     lanes.sort_by(|(a, began, ..), (b, other, ..)| {
         (&a.project, began, &a.session_id).cmp(&(&b.project, other, &b.session_id))
     });
+    // Waits and failures are never joined into something else: what they need is allowed for.
+    let stay: usize = lanes
+        .iter()
+        .map(|(_, _, pieces, _)| pieces.iter().filter(|p| stays(p.kind)).count())
+        .sum();
+    let in_all = PIECES_IN_ALL.max(2 * stay + lanes.len());
     let drawn = fitted(
         &lanes,
         resolution,
-        (PIECES, PIECES_IN_ALL),
+        (PIECES, in_all),
         span,
-        |(_, _, pieces, _), resolution, coarser| {
-            let pieces = joined(pieces, resolution);
-            match coarser {
-                true => waits_joined(pieces, resolution),
-                false => pieces,
-            }
-        },
+        |(_, _, pieces, _), coarse| lane_drawn(pieces.clone(), resolution, coarse),
     );
     let marked = fitted(
         &lanes,
         resolution,
         (MARKS, MARKS_IN_ALL),
         span,
-        |(.., marks), resolution, _| clustered(marks, resolution),
+        |(.., marks), resolution| clustered(marks, resolution),
     );
     let lanes: Vec<Lane> = lanes
         .into_iter()

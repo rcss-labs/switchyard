@@ -732,3 +732,34 @@ async fn many_marks_of_many_agents_are_joined_further() {
         .sum();
     assert_eq!(stand_for, 450);
 }
+
+#[tokio::test]
+async fn working_time_is_never_drawn_as_waiting_to_make_an_answer_smaller() {
+    let mut rig = rig().await;
+    let mut lines = Vec::new();
+    for n in 0..16 {
+        let id = format!("s{n}");
+        for minute in 0..500 {
+            let state = ["running", "waiting_on_me"][minute as usize % 2];
+            record(&rig, &id, state, after(minute));
+        }
+        record(&rig, &id, "done", after(500));
+        for minute in (1..500).step_by(2) {
+            lines.extend(asked(&id, minute, minute + 1, "question"));
+        }
+    }
+    details(&rig, &lines);
+    let got = timeline(&mut rig, json!({"resolution_seconds": 30})).await;
+    for lane in got["lanes"].as_array().unwrap() {
+        let time = |v: &Value| v.as_str().unwrap().parse::<DateTime<Utc>>().unwrap();
+        let drawn: i64 = lane["pieces"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p["kind"] == "waited")
+            .map(|p| (time(&p["to"]) - time(&p["from"])).num_seconds())
+            .sum();
+        assert_eq!(drawn, 250 * 60);
+        assert_eq!(lane["waited_seconds"], 250 * 60);
+    }
+}
