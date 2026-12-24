@@ -113,6 +113,11 @@ pub enum Op {
     RemoveCopy {
         ask: CopyAsk,
     },
+    /// Whether the folder is there, once no removal runs: what became of one whose answer
+    /// never came.
+    CopyThere {
+        path: String,
+    },
     RestoreCopy {
         ask: CopyAsk,
         branch: Option<String>,
@@ -353,6 +358,9 @@ fn checked_state_path(raw: &str) -> OpResult<PathBuf> {
     }
 }
 
+/// Held while a copy is removed.
+static REMOVING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[derive(Clone)]
 pub struct LocalBackend {
     home: PathBuf,
@@ -479,10 +487,21 @@ impl LocalBackend {
                 let limit = std::time::Duration::from_millis(limit_millis);
                 json!(with_low_disk_priority(|| folder_size(&p(&path), limit)))
             }
-            Op::RemoveCopy { ask } => match self.git().remove_copy(&ask) {
-                Ok(removed) => json!({ "removed": removed }),
-                Err(kept) => json!({ "kept": kept }),
-            },
+            Op::RemoveCopy { ask } => {
+                let _one = REMOVING.lock().unwrap_or_else(|e| e.into_inner());
+                match self.git().remove_copy(&ask) {
+                    Ok(removed) => json!({ "removed": removed }),
+                    Err(kept) => json!({ "kept": kept }),
+                }
+            }
+            Op::CopyThere { path } => {
+                let _one = REMOVING.lock().unwrap_or_else(|e| e.into_inner());
+                match std::fs::symlink_metadata(p(&path)) {
+                    Ok(_) => json!(true),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!(false),
+                    Err(e) => return Err(OpError(e.to_string())),
+                }
+            }
             Op::RestoreCopy { ask, branch, head } => {
                 let failed = self
                     .git()
@@ -841,6 +860,9 @@ impl Workspace {
             Some(removed) => Ok(removed),
             None => Err(answer.kept.unwrap_or_else(|| "it was not removed".into())),
         })
+    }
+    pub async fn copy_there(&self, path: &str) -> OpResult<bool> {
+        self.typed(Op::CopyThere { path: path.into() }).await
     }
     /// `Err` of the inner result says why it could not be made again.
     pub async fn restore_copy(

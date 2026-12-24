@@ -66,6 +66,7 @@ async fn rig() -> Rig {
         progress_interval: Duration::from_secs(2),
         monitor_interval: Duration::from_millis(150),
         copy_measure_limit: Duration::from_secs(60),
+        copy_remove_limit: Duration::from_secs(1800),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,
         docker: switchyard_core::config::DockerConfig::off(),

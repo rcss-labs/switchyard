@@ -14,6 +14,7 @@ mod inbox;
 mod machine;
 mod monitor;
 mod oldtmux;
+mod own_file;
 mod procs;
 mod programs;
 mod progress;
@@ -285,6 +286,7 @@ impl Engine {
         self.end_old_tmux().await;
         self.recover().await;
         self.recovered.send_replace(true);
+        self.settle_removals();
         let mut tasks = self.tasks.lock().unwrap();
         tasks.push(tokio::spawn(runs::runs_loop(self.clone())));
         tasks.push(tokio::spawn(monitor::monitor_loop(self.clone())));
@@ -397,7 +399,8 @@ impl Engine {
             .links
             .get()
             .ok_or_else(|| internal("remote hosts are not available"))?;
-        let caller = HostCaller::new(links.clone(), host);
+        let caller =
+            HostCaller::new(links.clone(), host).with_remove_limit(self.cfg.copy_remove_limit);
         Ok(Workspace(Arc::new(RemoteBackend(Arc::new(caller)))))
     }
 

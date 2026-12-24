@@ -394,3 +394,71 @@ async fn names_the_owner_adds_are_build_output() {
     let list = rig.ok("copies.build_names", set(json!([".cache"]))).await;
     assert_eq!(copy(&list, &done.path)["removable"], true, "{list}");
 }
+
+#[tokio::test]
+async fn an_agent_whose_folder_is_spelled_another_way_keeps_the_copy() {
+    let mut rig = rig().await;
+    let repo = repository(&rig);
+    let done = old(&mut rig, &repo, "done").await;
+    std::fs::create_dir(done.path.join("target")).unwrap();
+    let link = rig.root.join("home/alias");
+    std::os::unix::fs::symlink(&done.path, &link).unwrap();
+    // One that only waits for its terminal, and one below the folder, by another name.
+    let folder = json!({"kind": "folder", "path": link.join("target")});
+    let other = rig.create(folder, json!({"first_prompt": "x"})).await;
+    let list = measured(&mut rig).await;
+    let c = copy(&list, &done.path);
+    assert_eq!(c["removable"], false, "{c}");
+    let _yard = rig.yard(&id_of(&other)).await;
+    let after = free(&mut rig, json!([c["id"]])).await;
+    assert_eq!(after["job"]["results"][0]["removed"], false, "{after}");
+    assert!(done.path.join("done.txt").exists());
+}
+
+#[tokio::test]
+async fn a_broken_file_is_moved_aside_and_said() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut rig = rig().await;
+    let repo = repository(&rig);
+    old(&mut rig, &repo, "done").await;
+    let file = rig.cfg.data_dir.join("copies.json");
+    rig.stop_core().await;
+    std::fs::write(&file, "{ not this").unwrap();
+    rig.start_core().await;
+    let list = measured(&mut rig).await;
+    let aside = rig.cfg.data_dir.join("copies.json.broken");
+    assert_eq!(std::fs::read_to_string(aside).unwrap(), "{ not this");
+    assert!(
+        list["not_listed"]
+            .to_string()
+            .contains("copies.json.broken"),
+        "{list}"
+    );
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+}
+
+/// What a Core leaves that stops after git removed the folder and before it wrote that down.
+#[tokio::test]
+async fn a_removal_cut_off_by_a_stop_is_finished_at_the_next_start() {
+    let mut rig = rig().await;
+    let repo = repository(&rig);
+    let a = agent(&mut rig, &repo, "cut").await;
+    let head = git(&a.path, &["rev-parse", "HEAD"]);
+    rig.stop_core().await;
+    git(&repo, &["worktree", "remove", a.path.to_str().unwrap()]);
+    let at = chrono::Utc::now();
+    let root = a.path.parent().unwrap();
+    let kept = json!({"removed": [{"pending": true, "owners": [a.id],
+        "copy": {"id": "cut1", "host": "local", "project": repo, "path": a.path,
+                 "branch": "cut", "head": head, "removed_at": at, "session_id": a.id},
+        "ask": {"kind": "worktree", "repo": repo, "path": a.path, "root": root}}]});
+    std::fs::write(rig.cfg.data_dir.join("copies.json"), kept.to_string()).unwrap();
+    rig.start_core().await;
+    let s = rig
+        .wait_for(&a.id, "finished", |s| s["copy_removed_at"].is_string())
+        .await;
+    assert_eq!(s["state"], "done", "{s}");
+    let list = measured(&mut rig).await;
+    assert_eq!(list["removed"][0]["id"], "cut1", "{list}");
+}

@@ -33,9 +33,26 @@ pub struct CopyAsk {
     /// Names the owner counts as build output in this project.
     #[serde(default)]
     pub build_names: Vec<String>,
-    /// The agents that have this folder: a process of one still running keeps it.
+    /// Every agent of this computer that has a folder: which of them are in the copy is told
+    /// here, where the folders are.
     #[serde(default)]
-    pub session_ids: Vec<String>,
+    pub agents: Vec<CopyAgent>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CopyAgent {
+    pub id: String,
+    pub path: String,
+    /// Not over, or its program may still run.
+    pub live: bool,
+}
+
+/// An agent whose folder is the copy, or below it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Inside {
+    pub id: String,
+    /// Its folder is the copy itself.
+    pub at_top: bool,
 }
 
 /// The size of a folder as far as it was counted.
@@ -124,39 +141,84 @@ fn disk_priority(low: bool) {
 fn disk_priority(_low: bool) {}
 
 /// Whether a process still runs that was started for one of these agents: each carries the
-/// agent's id in its environment, also one it left behind.
-pub fn agent_process_runs(session_ids: &[String]) -> bool {
+/// agent's id in its environment, also one it left behind. With `below`, only one that stands in
+/// that folder counts.
+pub fn agent_process_runs(session_ids: &[String], below: Option<&Path>) -> bool {
     if session_ids.is_empty() {
         return false;
     }
+    let below = below.and_then(|path| fs::canonicalize(path).ok());
     let marks: Vec<Vec<u8>> = session_ids
         .iter()
         .map(|id| format!("SWITCHYARD_SESSION_ID={id}\0").into_bytes())
         .collect();
-    any_environment(|environment| {
+    any_environment(|pid, environment| {
         marks
             .iter()
             .any(|mark| environment.windows(mark.len()).any(|at| at == mark))
+            && below
+                .as_ref()
+                .is_none_or(|top| folder_of(pid).is_some_and(|at| at.starts_with(top)))
     })
 }
 
+/// The folder a process stands in.
 #[cfg(target_os = "linux")]
-fn any_environment(mut found: impl FnMut(&[u8]) -> bool) -> bool {
+fn folder_of(pid: i32) -> Option<PathBuf> {
+    fs::read_link(format!("/proc/{pid}/cwd")).ok()
+}
+
+#[cfg(target_os = "macos")]
+fn folder_of(pid: i32) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+    // SAFETY: plain data, filled by the system as far as `size`.
+    let mut info: libc::proc_vnodepathinfo = unsafe { std::mem::zeroed() };
+    let answer = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            std::ptr::addr_of_mut!(info).cast(),
+            size,
+        )
+    };
+    if answer != size {
+        return None;
+    }
+    let path: Vec<u8> = info
+        .pvi_cdir
+        .vip_path
+        .iter()
+        .flatten()
+        .map(|c| *c as u8)
+        .take_while(|c| *c != 0)
+        .collect();
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&path)))
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn folder_of(_pid: i32) -> Option<PathBuf> {
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn any_environment(mut found: impl FnMut(i32, &[u8]) -> bool) -> bool {
     let Ok(entries) = fs::read_dir("/proc") else {
         return false;
     };
     entries.flatten().any(|entry| {
         let name = entry.file_name();
-        let pid = name.to_string_lossy().parse::<u32>();
+        let pid = name.to_string_lossy().parse::<i32>();
         pid.is_ok_and(|pid| {
-            pid != std::process::id()
-                && fs::read(entry.path().join("environ")).is_ok_and(|e| found(&e))
+            u32::try_from(pid).is_ok_and(|p| p != std::process::id())
+                && fs::read(entry.path().join("environ")).is_ok_and(|e| found(pid, &e))
         })
     })
 }
 
 #[cfg(target_os = "macos")]
-fn any_environment(mut found: impl FnMut(&[u8]) -> bool) -> bool {
+fn any_environment(mut found: impl FnMut(i32, &[u8]) -> bool) -> bool {
     let mut pids = vec![0 as libc::pid_t; 16 * 1024];
     let size = std::mem::size_of_val(&pids[..]) as libc::c_int;
     // SAFETY: the buffer is as long as it is said to be.
@@ -180,12 +242,12 @@ fn any_environment(mut found: impl FnMut(&[u8]) -> bool) -> bool {
                 0,
             )
         };
-        answer == 0 && found(&buffer[..length.min(buffer.len())])
+        answer == 0 && found(pid, &buffer[..length.min(buffer.len())])
     })
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn any_environment(_found: impl FnMut(&[u8]) -> bool) -> bool {
+fn any_environment(_found: impl FnMut(i32, &[u8]) -> bool) -> bool {
     false
 }
 
@@ -197,6 +259,8 @@ pub struct CopyFacts {
     pub merged_at: Option<chrono::DateTime<chrono::Utc>>,
     /// Why it is kept; empty when nothing exists only here.
     pub only_here: Vec<Reason>,
+    #[serde(default)]
+    pub inside: Vec<Inside>,
 }
 
 impl CopyFacts {
@@ -266,7 +330,53 @@ fn unreadable() -> CopyFacts {
         merged: MergedState::Unknown,
         merged_at: None,
         only_here: vec![reason(ReasonKind::Unreadable)],
+        inside: Vec::new(),
     }
+}
+
+/// The folder an agent has, links followed also when it is gone or not yet made. `None`: it
+/// cannot be told.
+fn resolved(path: &Path) -> Option<PathBuf> {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        match fs::canonicalize(at) {
+            Ok(mut real) => {
+                real.extend(rest.iter().rev());
+                return Some(real);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                rest.push(at.file_name()?);
+                at = at.parent()?;
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
+/// Which agents have their folder in the copy, told by the folder itself and not by how it is
+/// written; and whether that could not be told of a live one.
+fn inside(copy: &Path, agents: &[CopyAgent]) -> (Vec<Inside>, bool) {
+    let Ok(top) = fs::metadata(copy) else {
+        return (Vec::new(), agents.iter().any(|a| a.live));
+    };
+    let (mut found, mut unknown) = (Vec::new(), false);
+    for agent in agents.iter().filter(|a| !a.path.is_empty()) {
+        let Some(real) = resolved(Path::new(&agent.path)) else {
+            unknown |= agent.live;
+            continue;
+        };
+        let at = real.ancestors().position(|at| {
+            fs::metadata(at).is_ok_and(|m| (m.dev(), m.ino()) == (top.dev(), top.ino()))
+        });
+        if let Some(at) = at {
+            found.push(Inside {
+                id: agent.id.clone(),
+                at_top: at == 0,
+            });
+        }
+    }
+    (found, unknown)
 }
 
 /// Whether `path` is a folder below `root`, reached without a link below the root.
@@ -354,9 +464,22 @@ impl Git {
             CopyKind::Scratch => self.scratch_facts(path),
             CopyKind::Worktree => self.worktree_facts(ask, path),
         }?;
-        if agent_process_runs(&ask.session_ids) {
+        let (inside, unknown) = inside(path, &ask.agents);
+        let in_folder: Vec<String> = inside.iter().map(|i| i.id.clone()).collect();
+        let live: Vec<String> = ask
+            .agents
+            .iter()
+            .filter(|a| a.live)
+            .map(|a| a.id.clone())
+            .collect();
+        // A live agent elsewhere may have gone into the copy, or left a process in it.
+        if agent_process_runs(&in_folder, None) || agent_process_runs(&live, Some(path)) {
             facts.only_here.insert(0, reason(ReasonKind::Agent));
         }
+        if unknown {
+            facts.only_here.push(reason(ReasonKind::Unreadable));
+        }
+        facts.inside = inside;
         Some(facts)
     }
 
@@ -385,6 +508,7 @@ impl Git {
                     false => MergedState::Empty,
                 },
                 merged_at: None,
+                inside: Vec::new(),
                 only_here: anything
                     .then(|| reason(ReasonKind::Scratch))
                     .into_iter()
@@ -553,6 +677,7 @@ impl Git {
             merged,
             merged_at,
             only_here,
+            inside: Vec::new(),
         })
     }
 
@@ -761,7 +886,7 @@ mod tests {
                 base: Some("main".into()),
                 pr_head: None,
                 build_names: Vec::new(),
-                session_ids: Vec::new(),
+                agents: Vec::new(),
             }
         }
 
@@ -1069,7 +1194,7 @@ mod tests {
             base: None,
             pr_head: None,
             build_names: Vec::new(),
-            session_ids: Vec::new(),
+            agents: Vec::new(),
         };
         let empty = git.init_scratch(&root, "empty").unwrap();
         put(&empty, ".switchyard/brief.md", "x");
@@ -1128,7 +1253,11 @@ mod tests {
         let w = world();
         let (path, mut ask) = w.copy("feat");
         let id = format!("copy-test-{}", std::process::id());
-        ask.session_ids = vec![id.clone()];
+        ask.agents = vec![CopyAgent {
+            id: id.clone(),
+            path: path.to_string_lossy().into_owned(),
+            live: true,
+        }];
         assert_eq!(kinds(&ask), []);
         let mut agent = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "copies::tests::helper_waits", "--ignored"])

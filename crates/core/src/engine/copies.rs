@@ -14,7 +14,7 @@ use switchyard_proto::{
     RemovedCopy, TerminalStatus, WorkCopy,
 };
 use switchyard_proto::{WorkspaceKind, LOCAL_HOST};
-use switchyard_workspace::copies::{reason_words, CopyAsk};
+use switchyard_workspace::copies::{reason_words, CopyAgent, CopyAsk};
 use switchyard_workspace::expand_tilde;
 
 /// How long a removed copy is offered to be brought back.
@@ -25,6 +25,9 @@ const OLD_SIZE_HOURS: i64 = 24;
 const CUT_AGAIN_MINUTES: i64 = 10;
 /// At most one `copies_changed` in this time.
 const TELL_EVERY: Duration = Duration::from_secs(1);
+/// Between two looks for what became of a removal.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+const NOT_KNOWN: &str = "not known yet: the computer did not answer; it is looked at again";
 /// How many copies are looked at together.
 const AT_ONCE: usize = 8;
 const MOST_IDS: usize = 1000;
@@ -41,6 +44,12 @@ struct Size {
 struct Gone {
     copy: RemovedCopy,
     ask: CopyAsk,
+    /// The removal was asked for and what came of it is not written down yet.
+    #[serde(default)]
+    pending: bool,
+    /// The agents whose copy it is.
+    #[serde(default)]
+    owners: Vec<String>,
 }
 
 /// The head of the merged pull request of an agent's branch: after a restart GitHub has not been
@@ -99,28 +108,36 @@ pub(super) struct OldCopies {
     measuring: AtomicBool,
     looking: tokio::sync::Mutex<()>,
     told: Mutex<Option<Instant>>,
+    /// Set when `copies.json` could not be read.
+    lost: Option<String>,
 }
 
 impl OldCopies {
     pub(super) fn load(data_dir: &Path) -> Self {
         let file = data_dir.join("copies.json");
-        let kept = std::fs::read(&file)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        Self {
+        let there = file.exists();
+        let kept = super::own_file::read(&file);
+        let lost = (there && !file.exists()).then(|| {
+            "What was removed before could not be read; it is kept in copies.json.broken."
+                .to_string()
+        });
+        let copies = Self {
             file,
             kept: Mutex::new(kept),
+            lost,
             ..Self::default()
+        };
+        if copies.lost.is_some() {
+            copies.keep(|_| {});
         }
+        copies
     }
 
     fn keep<T>(&self, change: impl FnOnce(&mut Kept) -> T) -> T {
         let mut kept = self.kept.lock().unwrap();
         let result = change(&mut kept);
-        let new = self.file.with_extension("json.new");
-        let written = std::fs::write(&new, serde_json::to_vec(&*kept).unwrap_or_default())
-            .and_then(|()| std::fs::rename(&new, &self.file));
+        let text = serde_json::to_vec(&*kept).unwrap_or_default();
+        let written = super::own_file::write(&self.file, &text);
         if let Err(e) = written {
             tracing::warn!("cannot write copies.json: {e}");
         }
@@ -338,20 +355,25 @@ impl Engine {
         sessions: &[Session],
         merged: &BTreeMap<String, Merged>,
     ) -> Result<Option<Found>, String> {
-        let inside = |s: &&Session| {
-            s.host == candidate.host
-                && !s.path.is_empty()
-                && Path::new(&s.path).starts_with(&candidate.path)
-        };
-        let users: Vec<&Session> = sessions.iter().filter(inside).collect();
-        let mut owners: Vec<Session> = users
+        let agents = sessions
+            .iter()
+            .filter(|s| s.host == candidate.host && !s.path.is_empty())
+            .map(|s| CopyAgent {
+                id: s.id.clone(),
+                path: s.path.clone(),
+                live: !super::is_over(s.state) || self.at_work(s),
+            })
+            .collect();
+        // Which pull request is asked about does not depend on where a folder agent stands.
+        let mut owners: Vec<Session> = sessions
             .iter()
             .filter(|s| {
-                s.path == candidate.path
+                s.host == candidate.host
+                    && s.path == candidate.path
                     && s.workspace_kind != WorkspaceKind::Folder
                     && s.graduated_to.is_none()
             })
-            .map(|s| (*s).clone())
+            .cloned()
             .collect();
         owners.sort_by_key(|s| s.created_at);
         let request = owners.iter().rev().find_map(|s| {
@@ -366,12 +388,16 @@ impl Engine {
             base: candidate.base.clone(),
             pr_head: request,
             build_names: self.copy_build_names(&candidate.project),
-            session_ids: users.iter().map(|s| s.id.clone()).collect(),
+            agents,
         };
         let ws = self.workspace(&candidate.host).map_err(|e| e.message)?;
         let Some(facts) = ws.copy_facts(ask.clone()).await.map_err(|e| e.0)? else {
             return Ok(None);
         };
+        let users: Vec<&Session> = sessions
+            .iter()
+            .filter(|s| facts.inside.iter().any(|i| i.id == s.id))
+            .collect();
         let mut only_here = facts.only_here.clone();
         let at_work = users.iter().any(|s| self.at_work(s));
         if at_work && !only_here.iter().any(|r| r.kind == ReasonKind::Agent) {
@@ -404,7 +430,7 @@ impl Engine {
             finishes_agent: removable && !waiting.is_empty(),
         };
         Ok(Some(Found {
-            users: ask.session_ids.clone(),
+            users: users.iter().map(|s| s.id.clone()).collect(),
             candidate,
             copy,
             ask,
@@ -445,6 +471,7 @@ impl Engine {
             }
         }
         found.sort_by(|a, b| (&a.copy.host, &a.copy.path).cmp(&(&b.copy.host, &b.copy.path)));
+        not_listed.extend(self.copies.lost.clone());
         not_listed.sort();
         not_listed.dedup();
         let now = self.now();
@@ -452,8 +479,9 @@ impl Engine {
         self.copies.keep(|kept| {
             // One that stands there again was brought back, or never went.
             kept.removed.retain(|gone| {
-                !ids.contains(gone.copy.id.as_str())
-                    && now - gone.copy.removed_at < chrono::Duration::days(BACK_DAYS)
+                gone.pending
+                    || !ids.contains(gone.copy.id.as_str())
+                        && now - gone.copy.removed_at < chrono::Duration::days(BACK_DAYS)
             });
             // A host that was not asked keeps what was measured there.
             if not_listed.is_empty() {
@@ -650,8 +678,11 @@ impl Engine {
             seen.0.iter().find(|f| f.copy.id == id).cloned()
         };
         let listed = listed.ok_or("it is not there any more")?;
+        if self.removal_of(id).is_some_and(|g| g.pending) {
+            return Err(NOT_KNOWN.into());
+        }
         // Nothing brings these agents back while their folder goes.
-        let _busy: Vec<_> = listed
+        let mut busy: Vec<_> = listed
             .users
             .iter()
             .map(|id| self.mark_busy(id))
@@ -666,6 +697,12 @@ impl Engine {
         if !now.copy.removable {
             return Err(why(&now.copy));
         }
+        for user in now.users.iter().filter(|u| !listed.users.contains(u)) {
+            busy.push(
+                self.mark_busy(user)
+                    .map_err(|_| "an agent is working here")?,
+            );
+        }
         let bytes = {
             let kept = self.copies.kept.lock().unwrap();
             kept.sizes.get(id).map(|s| s.bytes)
@@ -673,7 +710,7 @@ impl Engine {
         let ws = self
             .workspace(&now.copy.host)
             .map_err(|e| e.message.clone())?;
-        // Written before: a Core that stops in the middle still offers to bring it back.
+        // Written before: a Core that stops in the middle finishes this at its next start.
         let gone = Gone {
             copy: RemovedCopy {
                 id: id.to_string(),
@@ -687,26 +724,51 @@ impl Engine {
                 session_id: now.copy.session_id.clone(),
             },
             ask: now.ask.clone(),
+            pending: true,
+            owners: now.owners.iter().map(|s| s.id.clone()).collect(),
         };
         self.copies.keep(|kept| {
             kept.removed.retain(|g| g.copy.id != id);
-            kept.removed.push(gone);
+            kept.removed.push(gone.clone());
         });
-        let removed = match ws.remove_copy(now.ask.clone()).await {
-            Ok(Ok(removed)) => Ok(removed),
-            Ok(Err(kept)) => Err(kept),
-            Err(e) => Err(e.0),
-        };
-        if let Err(e) = removed {
-            self.copies
-                .keep(|kept| kept.removed.retain(|g| g.copy.id != id));
-            return Err(e);
+        match ws.remove_copy(now.ask.clone()).await {
+            Ok(Ok(_)) => self.removed(&gone),
+            Ok(Err(kept)) => {
+                self.not_removed(id);
+                return Err(kept);
+            }
+            // It may still be going on: the agents stay held until that is known.
+            Err(_) => {
+                for held in busy {
+                    std::mem::forget(held);
+                }
+                let users = now.users.clone();
+                self.settle(gone, users);
+                return Err(NOT_KNOWN.into());
+            }
         }
-        let at = self.now();
+        Ok(bytes.unwrap_or(0))
+    }
+
+    fn removal_of(&self, id: &str) -> Option<Gone> {
+        let kept = self.copies.kept.lock().unwrap();
+        kept.removed.iter().find(|g| g.copy.id == id).cloned()
+    }
+
+    fn not_removed(&self, id: &str) {
+        self.copies
+            .keep(|kept| kept.removed.retain(|g| g.copy.id != id));
+    }
+
+    /// Writes down that a copy is gone. Done again after a stop in the middle, it changes
+    /// nothing twice.
+    fn removed(&self, gone: &Gone) {
+        let id = &gone.copy.id;
+        let at = gone.copy.removed_at;
         self.copies.keep(|kept| {
             kept.sizes.remove(id);
-            for owner in &now.owners {
-                kept.agents.insert(owner.id.clone(), at);
+            for owner in &gone.owners {
+                kept.agents.insert(owner.clone(), at);
             }
         });
         self.copies
@@ -714,10 +776,11 @@ impl Engine {
             .lock()
             .unwrap()
             .0
-            .retain(|f| f.copy.id != id);
-        for owner in &now.owners {
-            let finishes = !super::is_over(owner.state);
-            let updated = self.update_session(&owner.id, |s| {
+            .retain(|f| &f.copy.id != id);
+        for owner in &gone.owners {
+            let mut finishes = false;
+            let updated = self.update_session(owner, |s| {
+                finishes = !super::is_over(s.state);
                 if finishes {
                     s.state = match s.pr_url {
                         Some(_) => SessionState::Review,
@@ -731,10 +794,61 @@ impl Engine {
                 true
             });
             if finishes && updated.is_ok() {
-                self.forget_run(&owner.id);
+                self.forget_run(owner);
             }
         }
-        Ok(bytes.unwrap_or(0))
+        self.copies.keep(|kept| {
+            for g in kept.removed.iter_mut().filter(|g| &g.copy.id == id) {
+                g.pending = false;
+            }
+        });
+    }
+
+    /// Asks until it is known what became of a removal, then writes it down and lets the
+    /// agents go. `held` are marked busy.
+    fn settle(&self, gone: Gone, held: Vec<String>) {
+        let engine = self.arc();
+        tokio::spawn(async move {
+            let mut stop = engine.stop.subscribe();
+            loop {
+                let there = match engine.workspace(&gone.copy.host) {
+                    Ok(ws) => ws.copy_there(&gone.copy.path).await.ok(),
+                    Err(_) => None,
+                };
+                match there {
+                    Some(true) => engine.not_removed(&gone.copy.id),
+                    Some(false) => engine.removed(&gone),
+                    None => {
+                        tokio::select! {
+                            _ = tokio::time::sleep(LOOK_AGAIN) => continue,
+                            _ = stop.changed() => return,
+                        }
+                    }
+                }
+                break;
+            }
+            for id in &held {
+                engine.resuming.lock().unwrap().remove(id);
+            }
+            engine.tell_copies(true, true).await;
+        });
+    }
+
+    /// The removals that an earlier run of Core did not see the end of.
+    pub(super) fn settle_removals(&self) {
+        let pending: Vec<Gone> = {
+            let kept = self.copies.kept.lock().unwrap();
+            kept.removed.iter().filter(|g| g.pending).cloned().collect()
+        };
+        for gone in pending {
+            let held: Vec<String> = gone
+                .owners
+                .iter()
+                .filter(|id| self.resuming.lock().unwrap().insert((*id).clone()))
+                .cloned()
+                .collect();
+            self.settle(gone, held);
+        }
     }
 
     pub(super) fn copies_stop(&self) -> ApiResult {
@@ -755,6 +869,9 @@ impl Engine {
             kept.removed.iter().find(offered).cloned()
         };
         let gone = gone.ok_or_else(|| not_found("that removed copy"))?;
+        if gone.pending {
+            return Err(conflict(NOT_KNOWN));
+        }
         let ws = self.workspace(&gone.copy.host)?;
         ws.restore_copy(gone.ask, gone.copy.branch, gone.copy.head)
             .await

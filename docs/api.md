@@ -403,7 +403,8 @@ FreeJob     {total, done, current?, freed_bytes, results: [{id, removed, reason?
 - `removed` holds what was removed in the last 7 days and can be brought back: the source on the same branch, without build files. A scratch folder is not in it.
 - Errors: -32005 a job is running; `copies.restore` when the path is taken or the branch is gone (the message says which). -32001 an unknown id. -32602 more than 1000 ids, or a build name with `/`.
 - `Session.copy_removed_at` (left out when not) is for the agent's page: "Its copy was removed on DATE", with "Bring back" (`removed[].session_id`).
-- `not_listed` names hosts whose copies are not shown: not connected, or "update Switchyard there".
+- `not_listed` names hosts whose copies are not shown: not connected, or "update Switchyard there"; and says when the record of removed copies could not be read (kept as `copies.json.broken`).
+- A removal whose host does not answer in time is a result with `removed: false` and "not known yet: ..."; its `removed` entry stays, the agents cannot be resumed, and Core asks again until it knows. Then the entry and `Session.copy_removed_at` are as for any removal, or the entry goes. `copies.restore` of it answers -32005 until then. The same is finished at the next start after a Core stop.
 - A Core without the capability: an app shows no card.
 
 **Kept** is a copy with any of: an agent at work in it; changed or new files; ignored files that are not build output; commits on no remote; commits on no branch; an unfinished rebase, merge, cherry-pick or bisect; a lock or submodules; anything that could not be checked. `sessions.finish` with "remove the worktree" keeps a worktree for ignored files and changes that `git status` hides, and says so: "worktree kept: 1 file git ignores: .env". `sessions.discard` keeps it for the same ("the worktree was kept: ..."). A Runner too old to look removes nothing.

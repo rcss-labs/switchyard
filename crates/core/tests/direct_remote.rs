@@ -959,3 +959,67 @@ async fn an_older_runner_is_named_and_left_alone() {
     );
     assert_eq!(list["count"], 0);
 }
+
+#[tokio::test]
+async fn a_removal_that_outlasts_the_wait_is_not_told_as_kept() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        c.copy_remove_limit = Duration::from_millis(500);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+        with_secret(c);
+    })
+    .await;
+    rig.add_host("box").await;
+    let host = host.unwrap();
+    let repo = host.home.join("shop");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{args:?}: {out:?}");
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "init"]);
+    let workspace = json!({"kind": "worktree", "repo_path": repo, "branch": "old",
+                           "base_branch": "main"});
+    let s = rig
+        .create(workspace, json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    let steps = json!({"open_draft_pr": false, "comment_back": false,
+                       "export_to_obsidian": false, "remove_worktree": false});
+    rig.ok("sessions.finish", json!({"id": id_of(&s), "steps": steps}))
+        .await;
+    let list = rig.ok("copies.list", json!({})).await;
+    let copy = list["copies"][0].clone();
+    assert_eq!(copy["removable"], true, "{list}");
+    // Every look at it takes a while from now on.
+    let hook = repo.join("slow.sh");
+    std::fs::write(&hook, "#!/bin/sh\nsleep 0.4\nexit 1\n").unwrap();
+    std::fs::set_permissions(&hook, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    git(&["config", "core.fsmonitor", hook.to_str().unwrap()]);
+
+    rig.ok("copies.free", json!({"ids": [copy["id"]]})).await;
+    let mut after = Value::Null;
+    for _ in 0..600 {
+        after = rig.ok("copies.list", json!({})).await;
+        if after["job"].get("current").is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let said = after["job"]["results"][0]["reason"]
+        .as_str()
+        .unwrap_or_default();
+    assert!(said.contains("not known yet"), "{after}");
+    assert_eq!(after["removed"][0]["id"], copy["id"], "{after}");
+    let s = rig
+        .wait_for(&id_of(&s), "known", |s| s["copy_removed_at"].is_string())
+        .await;
+    assert!(!std::path::Path::new(s["path"].as_str().unwrap()).exists());
+}
