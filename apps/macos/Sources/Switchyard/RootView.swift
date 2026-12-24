@@ -144,6 +144,7 @@ struct DetailView: View {
         Group {
             switch store.route {
             case .questions: QuestionsScreen()
+            case .plan: PlanView()
             case .inbox: InboxView()
             case .agent(let id):
                 if let session = store.session(id) { AgentView(session: session) }
@@ -256,6 +257,11 @@ struct SidebarView: View {
             // Only while something is open, or while it is the screen shown.
             if !store.openQuestions.isEmpty || store.route == .questions {
                 QuestionsRow().tag(Route.questions)
+            }
+            if store.plan.supported {
+                Label("Plan", systemImage: "checklist")
+                    .badge(store.plan.plan?.waits.count ?? 0)
+                    .tag(Route.plan)
             }
             Label("Inbox", systemImage: "tray.full")
                 .badge(store.unseenCount)
