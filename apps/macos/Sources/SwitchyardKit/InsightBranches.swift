@@ -78,7 +78,8 @@ extension RepoBranches {
     @ObservationIgnored private var taken = 0
 
     public func watch(_ on: Bool) { watching = on }
-    func forgetProblems() { if !problems.isEmpty { problems = [:] }; error = nil }
+    /// Why a fetch did not work stays until its repository goes or "Fetch" is pressed again.
+    func forgetError() { error = nil }
 
     public func isFetching(_ repo: RepoBranches) -> Bool { repo.fetching || fetchingNow.contains(repo.id) }
 

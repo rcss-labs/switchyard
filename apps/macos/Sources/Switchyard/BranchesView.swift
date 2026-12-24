@@ -7,6 +7,9 @@ import SwitchyardKit
 struct BranchesView: View {
     @Environment(AppStore.self) private var store
 
+    /// A window that cannot be seen keeps its views: they do not go on reading.
+    @State private var windowVisible = false
+
     var body: some View {
         let model = store.branches
         TimelineView(.everyMinute) { time in
@@ -31,8 +34,10 @@ struct BranchesView: View {
             }
         }
         .navigationTitle("Branches")
-        .task(id: "\(store.connection == .connected) \(model.supported)") {
-            model.watch(true)
+        .background(WindowVisibility { windowVisible = $0 })
+        .task(id: "\(windowVisible) \(store.connection == .connected) \(model.supported)") {
+            model.watch(windowVisible)
+            guard windowVisible else { return }
             // Core reads again only while somebody asks.
             while !Task.isCancelled {
                 await model.load()
@@ -114,7 +119,7 @@ struct BranchesView: View {
                         Text("not known").font(.callout).foregroundStyle(.secondary)
                     }
                     if let pull = row.pull {
-                        Button("#\(pull.number) \(CopyText.visible(pull.state))") { open(pull, session) }.buttonStyle(.link).font(.caption)
+                        Button { open(pull, session) } label: { Text(verbatim: pull.words) }.buttonStyle(.link).font(.caption)
                     }
                 }
             }

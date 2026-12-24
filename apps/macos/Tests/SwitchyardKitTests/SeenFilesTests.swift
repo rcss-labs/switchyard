@@ -39,6 +39,26 @@ import FakeCoreKit
         #expect(server.calls("sessions.files").last == "sessions.files id=s1 against=all query=retry")
     }
 
+    @Test func whatCannotBeToldIsSaidAndANoteStaysWhileThePanelIsOpen() async throws {
+        let (server, store) = try await insightStore { $0.state.editInstruments { $0.files["s1"] = self.files(#"{"path":"a.rs","times":1}"#) } }
+        defer { server.stop(); store.stop() }
+        store.open(agent: "s1", panel: .files)
+        await store.seen.load("s1")
+        #expect(store.seen.shown("s1")?.neverIsKnown == true)
+        guard case .object(var answer) = files(#"{"path":"a.rs","times":1}"#) else { return }
+        answer["never_known"] = false
+        answer["notes"] = .array(["The kept list was set aside."])
+        server.state.editInstruments { [answer] in $0.files["s1"] = .object(answer) }
+        await store.seen.load("s1")
+        #expect(store.seen.shown("s1")?.neverIsKnown == false)
+        // Core says it once: the next answer does not have it.
+        server.state.editInstruments { $0.files["s1"] = self.files(#"{"path":"a.rs","times":2}"#) }
+        await store.seen.load("s1")
+        #expect(store.seen.notes("s1") == ["The kept list was set aside."])
+        store.closePanel()
+        #expect(store.seen.notes("s1").isEmpty)
+    }
+
     @Test func closingThePanelOrGoingElsewhereClearsTheSearch() async throws {
         let (server, store) = try await insightStore { $0.state.editInstruments { $0.files["s1"] = self.files(#"{"path":"a.rs","times":1}"#) } }
         defer { server.stop(); store.stop() }

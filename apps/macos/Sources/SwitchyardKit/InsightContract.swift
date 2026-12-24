@@ -54,6 +54,9 @@ public struct BranchPull: Decodable, Sendable, Equatable {
     public var number: Int
     public var state: String
     public var url: String
+    public init(number: Int, state: String, url: String) { self.number = number; self.state = state; self.url = url }
+    /// An identifier, not a count: no separator.
+    public var words: String { "#\(number) \(CopyText.visible(state))" }
 }
 
 public struct BranchRow: Decodable, Sendable, Equatable, Identifiable {
@@ -148,8 +151,10 @@ public struct SeenFiles: Decodable, Sendable, Equatable {
     public var never: [String]
     public var neverTotal: Int
     public var more: SeenMore?
+    public var neverKnown: Bool?
+    public var notes: [String]?
     enum CodingKeys: String, CodingKey {
-        case tool, readsKnown = "reads_known", since, read, changed, created, unreadChanged = "unread_changed", never, neverTotal = "never_total", more
+        case tool, readsKnown = "reads_known", since, read, changed, created, unreadChanged = "unread_changed", never, neverTotal = "never_total", more, neverKnown = "never_known", notes
     }
 }
 
@@ -230,6 +235,7 @@ public struct ListeningPort: Decodable, Sendable, Equatable {
     public var address: String
     public var openToNetwork: Bool
     enum CodingKeys: String, CodingKey { case port, address, openToNetwork = "open_to_network" }
+    public init(port: Int, address: String, openToNetwork: Bool) { self.port = port; self.address = address; self.openToNetwork = openToNetwork }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
         port = try c.decode(Int.self, forKey: .port)
@@ -327,6 +333,7 @@ public struct LeftOut: Codable, Sendable, Equatable {
 public struct BundleCounted: Codable, Sendable, Equatable {
     public var done: Int
     public var total: Int
+    public init(done: Int, total: Int) { self.done = done; self.total = total }
 }
 
 public struct LogBundle: Codable, Sendable, Equatable, Identifiable {
@@ -365,6 +372,9 @@ public struct Account: Codable, Sendable, Equatable, Hashable {
         public var region: String?
         public var profile: String?
         public var source: String?
+        /// When AWS answered what `state` says; a later read of the files does not renew it.
+        public var askedAt: Date?
+        enum CodingKeys: String, CodingKey { case state, account, principal, region, profile, source, askedAt = "asked_at" }
     }
     public struct Kube: Codable, Sendable, Equatable, Hashable {
         public var context: String

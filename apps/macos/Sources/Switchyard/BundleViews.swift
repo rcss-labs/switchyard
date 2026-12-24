@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import SwitchyardKit
 
@@ -40,15 +41,11 @@ private struct BundleCard: View {
                 }
                 if let reason = bundle.reason { plain(reason) }
                 plain(bundle.path, mono: true)
-                if let from = bundle.from, let to = bundle.to {
-                    plain("Logs from \(from.formatted(date: .abbreviated, time: .shortened)) to \(to.formatted(date: .abbreviated, time: .shortened))")
-                } else if bundle.state == .ready {
-                    plain("The time span is not known.")
-                }
+                if let times = bundle.timeWords { plain(times) }
                 if let stopped = bundle.stopped { plain(stopped, color: ItemTone.attention.ink) }
                 list("Folders", (bundle.folders ?? []).map { ($0.path, "\($0.files) files · \(CopyFigures.size($0.bytes))") })
                 list("Lines that say error or warning", (bundle.errors ?? []).map { ($0.path, "\($0.errors) errors · \($0.warnings) warnings") })
-                if let counted = bundle.countedWords { plain(counted, color: .secondary) }
+                if let errors = bundle.errorWords { plain(errors, color: .secondary) }
                 list("Largest files", (bundle.largest ?? []).map { ($0.path, CopyFigures.size($0.bytes)) })
                 if let left = bundle.leftOut, !left.isEmpty {
                     Text("Left out").font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 4)
@@ -57,12 +54,18 @@ private struct BundleCard: View {
                         ForEach(Array((entry.names ?? []).enumerated()), id: \.offset) { _, name in plain(name, mono: true) }
                     }
                 }
-                ForEach(bundle.notes ?? [], id: \.self) { plain($0, color: .secondary) }
+                ForEach(bundle.shownNotes, id: \.self) { plain($0, color: .secondary) }
                 if bundle.state == .ready && !(bundle.notes ?? []).contains("The agent can read everything in this bundle.") {
                     plain("The agent can read everything in this bundle.", color: .secondary)
                 }
                 if let problem = model.problems[bundle.id] { plain(problem, color: ItemTone.attention.ink) }
-                if model.canTell(session.id, bundle.id) { Button("Tell the agent") { Task { await model.tell(session.id, bundle.id) } }.controlSize(.small) }
+                if bundle.canBeTold {
+                    HStack {
+                        Button("Tell the agent") { Task { await model.tell(session.id, bundle.id) } }
+                        Button("Copy path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(bundle.path, forType: .string) }
+                    }
+                    .controlSize(.small)
+                }
             }
         }
     }

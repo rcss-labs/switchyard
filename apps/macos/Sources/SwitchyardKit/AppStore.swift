@@ -205,7 +205,7 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() }; if route == .plan { plan.entered() } else if oldValue == .plan { plan.left(byOwner: !routingByItself) } }; if case .agent(let id) = route { used(id) }; leftInstruments(); branches.forgetProblems(); running.forgetProblems(); persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() }; if route == .plan { plan.entered() } else if oldValue == .plan { plan.left(byOwner: !routingByItself) }; leftInstruments(); branches.forgetError(); running.forgetError() }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
@@ -390,7 +390,7 @@ public final class AppStore {
         limits.supported = caps.contains(Capabilities.limits)
         if limits.supported { Task { await limits.load() } }
         plan.supported = caps.contains(Capabilities.plan)
-        if plan.supported { Task { await plan.load() } }
+        if plan.supported { Task { await plan.connected() } }
         else if route == .plan { route = .inbox }
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
@@ -537,6 +537,7 @@ public final class AppStore {
         self.viewStateStore = viewState
         usage.changed = { [unowned self] in persist() }
         machine.changed = { [unowned self] in persist() }
+        bundles.changed = { [unowned self] in persist() }
         if let saved = viewState?.load() { apply(saved) }
         itemActions.store = self
         templates.store = self
@@ -576,6 +577,7 @@ public final class AppStore {
         if let column = s.usageSortColumn.flatMap(UsageColumn.init(rawValue:)) { usage.sort = UsageSort(column: column, ascending: s.usageSortAscending ?? false) }
         machine.period = s.machinePeriod.flatMap(MachinePeriod.init(rawValue:)) ?? machine.period
         toolsSection = s.toolsSection.flatMap(ToolsSection.init(rawValue:)) ?? toolsSection
+        bundles.restore(toTell: s.bundlesToTell ?? [], untold: s.bundlesUntold ?? [])
         restoring = false
         if case .agent = route { routeNeedsCheck = true }
     }
@@ -601,6 +603,7 @@ public final class AppStore {
         s.usageSortAscending = usage.sort.ascending
         s.machinePeriod = machine.period.rawValue
         s.toolsSection = toolsSection.rawValue
+        (s.bundlesToTell, s.bundlesUntold) = bundles.owed
         store.save(s)
     }
 
@@ -1042,6 +1045,7 @@ public final class AppStore {
             if pulls.supported { withdrawPullNotices(id, all: true) }
             if directTerminal { terminalEnded(id) }
             dropFromList([id])
+            bundles.forget(id)
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
         case .projectsChanged: Task { await reloadProjects() }

@@ -197,6 +197,7 @@ struct MachineView: View {
         let graphHeight: CGFloat = wide ? max(180, (viewHeight - 560) / 2) : 130
         return ScrollView {
             VStack(spacing: 20) {
+                if store.running.supported && !store.running.shownRows.isEmpty { LeftRunningCard(visible: windowVisible) }
                 SideBySide(rightWidth: 320, threshold: 1040) {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 2), spacing: 12) {
                         ForEach(board.graphs) { ResourceGraph(graph: $0, selectedName: board.selectedName, height: graphHeight).equatable() }
@@ -205,7 +206,7 @@ struct MachineView: View {
                         sessions(board, model)
                         if let note = OtherComputers.machineNote(store.sessions) { Text(note).font(.caption).foregroundStyle(.secondary).padding(.top, 6) }
                     }
-                    if store.running.supported { LeftRunningCard(visible: windowVisible) }
+                    if store.running.supported && store.running.shownRows.isEmpty { LeftRunningCard(visible: windowVisible) }
                     if let docker = model.docker, docker.state == .running { containers(docker, model) }
                 } right: {
                     if let id = model.selectedContainerId, let c = model.docker?.containers.first(where: { $0.id == id }) {

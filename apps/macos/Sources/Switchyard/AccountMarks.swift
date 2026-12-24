@@ -51,7 +51,7 @@ struct AccountPreviewLine: View {
                     if parts.isEmpty { Text("nothing it needs an account for").font(.caption).foregroundStyle(.secondary) }
                     else { AccountLine(parts: parts) }
                     if account.aws?.state == "not_asked" {
-                        Button("Ask AWS") { Task { await model.preview(repo: repo, host: there, askAws: true) } }
+                        Button(model.isAskingPreview(repo: repo, host: there) ? "Asking AWS…" : "Ask AWS") { Task { await model.preview(repo: repo, host: there, askAws: true) } }
                             .controlSize(.small).disabled(model.isAskingPreview(repo: repo, host: there)).fixedSize()
                     }
                 } else {

@@ -135,6 +135,8 @@ import FakeCoreKit
 
     @Test func anUpdateKeepsWhatTheOwnerOpened() async throws {
         let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        // On the screen: closed, it is read only once a minute.
+        store.route = .plan
         store.plan.setOpen("s:s-release:upload", false)
         var new = fixture
         new.groups[0].title = "Version 4.14.1"
@@ -241,7 +243,7 @@ import FakeCoreKit
         store.sessions = [release]
         #expect(store.plan.action(of: newer) == .nothing(nil))
         var lost = waits[1]; lost.step = "no such step"
-        #expect(store.plan.action(of: lost) == .nothing(nil))
+        #expect(store.plan.action(of: lost) == .nothing("that step is no longer in the plan"))
         #expect(store.plan.has(goal: "s:s-release:upload", step: "review"))
         #expect(!store.plan.has(goal: "s:s-release:upload", step: "no such step"))
     }
@@ -260,16 +262,54 @@ import FakeCoreKit
         #expect(await waitUntil { server.state.planSeenCount == moved + 1 })
     }
 
-    @Test func aSeenThatFailedIsSentAgain() async throws {
+    /// Sent later it would mark as seen what the owner never looked at.
+    @Test func aSeenThatFailedIsNotSentLater() async throws {
         let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
         server.override = { method, _ in method == "plan.seen" ? .failure(RPCFailure(-32603, "disk full")) : nil }
         await store.plan.markSeen()
         server.override = nil
         server.broadcast(.planChanged)
+        store.route = .plan
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(server.state.planSeenCount == 0)
+        store.route = .inbox
         #expect(await waitUntil { server.state.planSeenCount == 1 })
+    }
+
+    @Test func aClosedScreenAsksWithoutLookingAndNotOftenerThanItsInterval() async throws {
+        let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        // At the connection.
+        #expect(server.state.planLooks == [false])
+        store.plan.closedInterval = .seconds(1)
+        for _ in 0..<3 { server.broadcast(.planChanged); try await Task.sleep(for: .milliseconds(40)) }
+        // Once more when the interval is over, so that what changed last is counted.
+        #expect(await waitUntil { server.state.planLooks.count == 2 })
+        try await Task.sleep(for: .milliseconds(1300))
+        #expect(server.state.planLooks == [false, false])
+        store.route = .plan
+        #expect(await waitUntil { server.state.planLooks == [false, false, true] })
         server.broadcast(.planChanged)
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(server.state.planSeenCount == 1)
+        #expect(await waitUntil { server.state.planLooks == [false, false, true, true] })
+        // A window that was closed is not the screen shown.
+        store.plan.left()
+        try await Task.sleep(for: .milliseconds(1300))
+        await store.plan.load()
+        #expect(await waitUntil { server.state.planLooks.last == false })
+    }
+
+    @Test func aWordThisAppDoesNotKnowIsShownAsItIs() throws {
+        let step = try CoreJSON.decoder.decode(PlanStep.self, from: Data(
+            #"{"id":"a","title":"A","state":"reviewing","source":"ticket","said":{"state":"parked","at":"2026-12-24T10:00:00Z"}}"#.utf8))
+        #expect(step.shownSource == "ticket")
+        let said = step.detail(now: date("2026-12-24T11:00:00Z"), agent: nil)
+        #expect(said.hasPrefix("reviewing"))
+        #expect(said.contains("the agent said parked"))
+        #expect(!said.contains("to come"))
+        #expect(PlanStep("b", "B", .done, source: .tag).shownSource == "tag")
+        var wait = fixture.waits[0]
+        #expect(wait.unknownKind == nil)
+        wait.kind = "approval"
+        #expect(wait.unknownKind == "approval")
     }
 
     @Test func anOlderCoreShowsNothing() async throws {

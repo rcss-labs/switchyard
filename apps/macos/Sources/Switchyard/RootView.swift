@@ -420,7 +420,9 @@ private struct AgentRow: View {
                 Text("·")
                 Text(verbatim: session.state == .waitingOnMe ? AgentAsk.words(for: session) : session.state.label)
                 if store.running.supported, let servers = session.running, servers > 0 {
-                    Text(servers == 1 ? "· 1 server" : "· \(servers) servers")
+                    // Leads to "Left running", where each can be opened or stopped.
+                    Button(servers == 1 ? "· 1 server" : "· \(servers) servers") { store.route = .machine }
+                        .buttonStyle(.plain).underline().help("Shows what is left running")
                 }
             }
             .font(.caption2).foregroundStyle(.secondary).lineLimit(1)

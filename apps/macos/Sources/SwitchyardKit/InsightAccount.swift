@@ -11,6 +11,8 @@ public struct AccountPart: Equatable, Sendable, Identifiable {
 }
 
 extension Account.Aws {
+    public func askedWords(now: Date) -> String? { askedAt.map { "asked at \(LimitClock.text($0, now: now))" } }
+
     public var hint: String? {
         guard state == "expired" else { return nil }
         return profile.map { "Run `aws sso login --profile \(CopyText.visible($0))`." } ?? "Log in to AWS again."
