@@ -45,13 +45,14 @@ public:
     Q_INVOKABLE void tell(const QString &id, const QString &session);
 
 signals:
+    void opened(); ///< Core took what openTunnel asked for
     void changed();
     void linkRequested(const QString &url);
     void copyRequested(const QString &text);
 
 private:
     void read();
-    void send(const QString &method, const QJsonObject &params);
+    void send(const QString &method, const QJsonObject &params, bool form = false);
     void take(const QJsonObject &answer);
     QJsonObject byId(const QString &id) const;
     void say(const QString &what);

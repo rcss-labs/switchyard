@@ -15,6 +15,16 @@ Kirigami.Page {
     readonly property bool dark: Kirigami.Theme.backgroundColor.hslLightness < 0.5
     readonly property font mono: Kirigami.Theme.fixedWidthFont
     property string unfolded: ""
+    // A line too tall for the view is shown whole in a pane of its own.
+    property string pane: ""
+    function unfold(key, text) {
+        const columns = Math.max(20, (view.width - Kirigami.Units.gridUnit * 14) / metrics.averageCharacterWidth)
+        const rows = text.split("\n").reduce((n, part) => n + Math.max(1, Math.ceil(part.length / columns)), 0)
+        const tall = rows > view.screen * 0.7
+        pane = tall ? text : ""
+        unfolded = tall ? "" : key
+    }
+    function fold() { pane = ""; unfolded = "" }
     Kirigami.Theme.colorSet: Kirigami.Theme.View
     Kirigami.Theme.inherit: false
     Accessible.name: "Logs"
@@ -31,7 +41,8 @@ Kirigami.Page {
         for (let i = 0; i < toggles.count; ++i) toggles.itemAt(i).checked = reader.levels.includes(toggles.itemAt(i).modelData)
     }
     Component.onCompleted: syncControls()
-    Connections { target: page.reader; function onControlsChanged() { page.syncControls(); page.unfolded = "" } }
+    Connections { target: page.reader; function onControlsChanged() { page.syncControls(); page.fold() }
+        function onForgot() { page.fold() } }
     function levels() { return ["error", "warning", "info", "debug", "other"].filter((l, i) => toggles.itemAt(i).checked) }
     function search() { reader.filter(words.text, pattern.checked, levels()) }
     function openTyped() { reader.open(path.text, at.currentIndex > 0 ? at.currentText : "") }
@@ -151,6 +162,7 @@ Kirigami.Page {
                 Plain { objectName: "logMatches"; visible: text !== ""; height: Kirigami.Units.gridUnit * 2; verticalAlignment: Text.AlignVCenter; text: page.reader.matches }
             }
 
+            FontMetrics { id: metrics; font: page.mono }
             RowLayout {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
@@ -164,7 +176,6 @@ Kirigami.Page {
                     activeFocusOnTab: true
                     readonly property real lineHeight: Math.ceil(metrics.height) + 2
                     readonly property int screen: Math.max(1, Math.floor(height / lineHeight))
-                    FontMetrics { id: metrics; font: page.mono }
                     onScreenChanged: page.reader.setVisibleLines(screen)
                     Component.onCompleted: page.reader.setVisibleLines(screen)
                     WheelHandler { onWheel: (event) => page.reader.scrollBy(-event.angleDelta.y / 40) }
@@ -199,7 +210,8 @@ Kirigami.Page {
                                         view.forceActiveFocus()
                                         page.reader.select(line.row.at, mouse.modifiers & Qt.ShiftModifier)
                                         // A click unfolds any line, wrapped; a click with Shift only selects.
-                                        if (!(mouse.modifiers & Qt.ShiftModifier)) page.unfolded = line.open ? "" : line.key
+                                        if (mouse.modifiers & Qt.ShiftModifier) return
+                                        if (line.open) page.fold(); else page.unfold(line.key, line.row.all !== "" ? line.row.all : line.row.text)
                                     }
                                 }
                                 Row {
@@ -235,6 +247,29 @@ Kirigami.Page {
                     position: page.reader.total > view.screen ? (page.reader.first - 1) / (page.reader.total - view.screen) * (1 - size) : 0
                     onPositionChanged: if (pressed && size < 1) page.reader.scrollTo(1 + position / (1 - size) * (page.reader.total - view.screen))
                 }
+            }
+
+            RowLayout {
+                objectName: "logPane"
+                visible: page.pane !== ""
+                Layout.fillWidth: true
+                Layout.preferredHeight: page.height * 0.35
+                Layout.maximumHeight: page.height * 0.35
+                QQC2.ScrollView {
+                    id: paneScroll
+                    Layout.fillWidth: true
+                    Layout.fillHeight: true
+                    QQC2.TextArea {
+                        objectName: "logPaneText"
+                        textFormat: TextEdit.PlainText
+                        readOnly: true
+                        selectByMouse: true
+                        wrapMode: TextEdit.WrapAnywhere
+                        font: page.mono
+                        text: page.pane
+                    }
+                }
+                QQC2.ToolButton { objectName: "logPaneClose"; Layout.alignment: Qt.AlignTop; icon.name: "window-close"; Accessible.name: "Close the line"; onClicked: page.fold() }
             }
 
             RowLayout {

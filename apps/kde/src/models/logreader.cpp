@@ -61,7 +61,7 @@ void LogReaderController::poll()
             return;
         }
         const QJsonObject o = r.result.toObject();
-        if (!m_problem.isEmpty()) {
+        if (m_problem == m_readProblem && !m_problem.isEmpty()) {
             m_problem.clear();
             emit changed();
         }
@@ -107,11 +107,14 @@ void LogReaderController::reread()
             emit changed();
             return;
         }
-        took(r.result.toObject().value("file").toObject());
+        const QJsonObject file = r.result.toObject().value("file").toObject();
+        if (const qint64 g = file.value("generation").toInteger(); g && g < m_generation) return; // overtaken
+        took(file);
         dropCache();
         m_problem.clear();
         if (search == m_search && !m_filter.isEmpty()) {
             if (!r.result.toObject().contains("filter")) { // replaced or forgotten: asked for again
+                m_after = state();
                 m_wanted = {};
                 sendFilter();
                 emit changed();
@@ -129,20 +132,51 @@ void LogReaderController::reread()
 void LogReaderController::reopen()
 {
     const QString path = m_file.value("path").toString(), host = m_file.value("host").toString();
-    const qint64 place = m_filter.isEmpty() ? m_first : 1;
+    keep(state());
     if (m_current >= 0) m_tabs.removeAt(m_current);
     reset();
     open(path, host);
-    m_first = place;
-    emit moved();
 }
 
 void LogReaderController::stash()
 {
     if (m_current < 0) return;
     // A filter still asked for is asked again when the tab is filtered again.
-    m_tabs[m_current] = {m_file, m_filter, m_filter.isEmpty() ? QJsonObject() : m_wanted, m_words, m_pattern, m_follow,
-                         m_levels, m_spanFrom, m_spanTo, m_first, m_anchor, m_point, ++m_looks};
+    m_tabs[m_current] = state();
+    m_tabs[m_current].looked = ++m_looks;
+}
+
+LogReaderController::Tab LogReaderController::state() const
+{
+    return {m_file, m_filter, m_filter.isEmpty() ? QJsonObject() : m_wanted, m_words, m_pattern, m_follow,
+            m_levels, m_spanFrom, m_spanTo, m_first, m_anchor, m_point, 0, m_generation};
+}
+
+QString LogReaderController::keyOf(const QJsonObject &file) { return file.value("host").toString() + '\n' + file.value("path").toString(); }
+
+void LogReaderController::keep(const Tab &tab) { m_kept.insert(keyOf(tab.file), tab); }
+
+void LogReaderController::apply(const Tab &tab)
+{
+    m_words = tab.words;
+    m_pattern = tab.pattern;
+    m_levels = tab.levels;
+    m_spanFrom = tab.spanFrom;
+    m_spanTo = tab.spanTo;
+    m_follow = tab.follow;
+    const bool filtering = !tab.words.isEmpty() || !tab.levels.isEmpty() || tab.spanFrom.isValid();
+    if (filtering) {
+        m_after = tab;
+        sendFilter();
+    } else {
+        m_place = tab.first;
+        m_anchor = tab.anchor;
+        m_point = tab.point;
+        bringBack();
+    }
+    watch();
+    emit selectionChanged();
+    emit controlsChanged();
 }
 
 void LogReaderController::restore(const Tab &tab)
@@ -159,6 +193,7 @@ void LogReaderController::restore(const Tab &tab)
     m_first = tab.first;
     m_anchor = tab.anchor;
     m_point = tab.point;
+    m_generation = tab.generation;
 }
 
 /// Nothing shown; answers on their way land nowhere.
@@ -168,6 +203,7 @@ void LogReaderController::reset()
     ++m_search;
     m_current = -1;
     restore({});
+    m_after.reset();
     m_problem.clear();
     m_said.clear();
     m_stale = false;
@@ -236,6 +272,7 @@ void LogReaderController::open(const QString &path, const QString &host)
             return;
         }
         m_file = r.result.toObject();
+        m_generation = m_file.value("generation").toInteger();
         m_tabs << Tab{m_file};
         m_tabs.last().looked = ++m_looks;
         m_current = int(m_tabs.size()) - 1;
@@ -244,10 +281,16 @@ void LogReaderController::open(const QString &path, const QString &host)
             for (int i = 1; i < m_current; ++i)
                 if (m_tabs.at(i).looked < m_tabs.at(oldest).looked) oldest = i;
             m_rpc(QStringLiteral("logs.close"), {{"id", m_tabs.at(oldest).file.value("id")}}, [](const RpcResult &) {});
+            keep(m_tabs.at(oldest));
             m_tabs.removeAt(oldest);
             --m_current;
         }
         emit changed();
+        if (const auto kept = m_kept.constFind(keyOf(m_file)); kept != m_kept.constEnd()) {
+            const Tab tab = *kept;
+            m_kept.erase(kept);
+            apply(tab);
+        }
         show();
     });
 }
@@ -257,6 +300,7 @@ void LogReaderController::close()
     if (!m_supported) m_tabs.clear();
     else if (!m_file.isEmpty()) {
         m_rpc(QStringLiteral("logs.close"), {{"id", m_file.value("id")}}, [](const RpcResult &) {});
+        m_kept.remove(keyOf(m_file));
         if (m_current >= 0) m_tabs.removeAt(m_current);
     }
     const int next = std::min(std::max(0, m_current), int(m_tabs.size()) - 1);
@@ -265,8 +309,44 @@ void LogReaderController::close()
     announce();
 }
 
+bool LogReaderController::current(const QJsonValue &value)
+{
+    const qint64 generation = value.toInteger();
+    if (!generation || generation == m_generation) return true; // a Core that does not say, or nothing new
+    if (generation < m_generation) return false;
+    const bool first = !m_generation;
+    m_generation = generation;
+    if (first) return true;
+    if (!m_place) m_place = m_first; // back into the file as far as it goes
+    m_anchor = m_point = 0;
+    if (!m_filter.isEmpty()) // what it matched was in the old file
+        m_filter = {{"filter_id", m_filter.value("filter_id")}, {"state", "searching"}, {"matches", 0}, {"generation", generation}};
+    dropCache();
+    m_lines.set({});
+    emit selectionChanged();
+    emit forgot();
+    return true;
+}
+
+// Core refused a number of a file that is no more.
+void LogReaderController::readAnew(const QString &said)
+{
+    if (!said.isEmpty()) say(said);
+    m_anchor = m_point = 0;
+    emit selectionChanged();
+    dropCache();
+    m_lines.set({});
+    emit forgot();
+    reread();
+}
+
 void LogReaderController::took(const QJsonObject &file)
 {
+    if (file.value("generation").toInteger()) { // Core counts: nothing else needs to be guessed
+        current(file.value("generation"));
+        m_file = file;
+        return;
+    }
     const auto anew = [](const QJsonObject &f) { return f.value("notes").toArray().contains(QString(kReadAnew)); };
     const bool replaced = file.value("lines").toInteger() < m_file.value("lines").toInteger()
                           || file.value("bytes").toInteger() < m_file.value("bytes").toInteger()
@@ -283,9 +363,10 @@ void LogReaderController::took(const QJsonObject &file)
 // A replaced file is read from its start: the view goes back to its place as the lines arrive.
 void LogReaderController::bringBack()
 {
-    if (!m_place || !m_filter.isEmpty()) return;
+    if (!m_place) return;
     const qint64 place = m_place;
-    if (qint64(total()) >= place + m_visible - 1 || m_file.value("state").toString() != "reading") m_place = 0;
+    const bool more = m_filter.isEmpty() ? m_file.value("state").toString() == "reading" : m_filter.value("state").toString() == "searching";
+    if (qint64(total()) >= place + m_visible - 1 || !more) m_place = 0;
     move(double(place));
 }
 
@@ -296,10 +377,12 @@ void LogReaderController::logChanged(const QJsonObject &file)
         m_stale = true;
         return;
     }
-    const qint64 before = qint64(total());
+    if (const qint64 g = file.value("generation").toInteger(); g && g < m_generation) return; // older news
+    const qint64 before = qint64(total()), was = m_generation;
     const bool atEnd = m_first >= before - m_visible + 1;
     took(file);
     emit changed();
+    if (was && m_generation > was && !m_filter.isEmpty()) return reread(); // the matches of the new file
     if (m_filter.isEmpty()) {
         if (m_place) bringBack();
         else if (m_follow && atEnd && qint64(total()) > before) move(total());
@@ -314,12 +397,16 @@ void LogReaderController::filterChanged(const QString &id, const QJsonObject &fi
         m_stale = true;
         return;
     }
+    const qint64 was = m_generation;
     const qint64 before = qint64(total());
     const bool atEnd = m_first >= before - m_visible + 1;
+    if (!current(filter.value("generation"))) return;
     m_filter = filter;
     emit changed();
-    if (m_follow && atEnd && qint64(total()) > before) move(total());
+    if (m_place) bringBack();
+    else if (m_follow && atEnd && qint64(total()) > before) move(total());
     show();
+    if (was && m_generation > was) reread(); // the file's own figures too
 }
 
 void LogReaderController::dropCache()
@@ -423,17 +510,24 @@ void LogReaderController::fetch(bool exact)
     const qint64 from = std::max<qint64>(1, exact ? m_first : m_first - 100);
     QJsonObject params{{"id", m_file.value("id")}, {"from_line", from}, {"count", std::min(kBlock, m_visible + 250)}};
     if (!m_filter.isEmpty()) params.insert("filter_id", m_filter.value("filter_id"));
+    if (m_generation) params.insert("generation", m_generation);
     const int log = m_log, search = m_search, reading = m_reading;
     m_rpc(QStringLiteral("logs.lines"), params, [this, log, search, reading, from](const RpcResult &r) {
         if (log != m_log || search != m_search || reading != m_reading) return; // of another log, filter or file: it lands nowhere
         m_fetching = false;
         if (!r.ok) {
-            m_problem = r.errorMessage;
+            if (r.errorCode == -32013) return readAnew(QString());
+            m_problem = m_readProblem = r.errorMessage;
             emit changed();
             return;
         }
         const QJsonObject o = r.result.toObject();
-        if (!m_problem.isEmpty()) {
+        const qint64 g = o.value("generation").toInteger();
+        if (g && g != m_generation) { // older is dropped; newer is read again from the start
+            if (g > m_generation && current(o.value("generation"))) reread();
+            return;
+        }
+        if (m_problem == m_readProblem && !m_problem.isEmpty()) {
             m_problem.clear();
             emit changed();
         }
@@ -488,17 +582,7 @@ void LogReaderController::sendFilter()
     if (params.size() == 1) { // nothing to filter by: every line again
         // A filter with nothing set is how Core is told to end the search.
         if (searching || !m_filter.isEmpty()) m_rpc(QStringLiteral("logs.filter"), params, [](const RpcResult &) {});
-        // The place stays: the line of the selected match, or of the top one.
-        const qint64 line = m_filter.isEmpty() ? 0 : m_anchor ? lineAt(m_anchor) : lineAt(m_first);
-        ++m_reading;
-        m_fetching = false;
-        m_filter = {};
-        restart();
-        if (line) {
-            m_anchor = m_point = line;
-            move(double(line - m_visible / 3));
-            emit selectionChanged();
-        }
+        dropFilter();
         show();
         emit changed();
         return;
@@ -509,18 +593,51 @@ void LogReaderController::sendFilter()
         if (log != m_log || search != m_search) return;
         m_fetching = false;
         if (!r.ok) {
-            m_problem = r.errorMessage; // a pattern that does not compile: what was shown stays
+            m_problem = r.errorMessage; // a pattern that does not compile
+            m_after.reset();
             m_wanted = {};
+            // The old matches do not stand under the new words.
+            if (!m_filter.isEmpty()) {
+                m_rpc(QStringLiteral("logs.filter"), {{"id", m_file.value("id")}}, [](const RpcResult &) {});
+                dropFilter();
+            }
             emit changed();
             show();
             return;
         }
+        if (!current(r.result.toObject().value("generation"))) return reread();
         m_filter = r.result.toObject();
         restart();
         m_lines.set({});
+        if (m_after) { // the same filter again: its place and selection too
+            m_place = m_after->first;
+            m_anchor = m_after->anchor;
+            m_point = m_after->point;
+            m_after.reset();
+            bringBack();
+            emit selectionChanged();
+        }
         emit changed();
         show();
     });
+}
+
+// Every line again, the place staying: the line of the selected match, or of the top one.
+void LogReaderController::dropFilter()
+{
+    const qint64 line = m_filter.isEmpty() ? 0 : m_anchor ? lineAt(m_anchor) : lineAt(m_first);
+    ++m_reading;
+    m_fetching = false;
+    m_filter = {};
+    dropCache();
+    m_first = 1;
+    m_anchor = m_point = 0;
+    emit moved();
+    if (line) {
+        m_anchor = m_point = line;
+        move(double(line - m_visible / 3));
+    }
+    emit selectionChanged();
 }
 
 QString LogReaderController::matches() const
@@ -682,6 +799,7 @@ void LogReaderController::give(const QString &session, bool everything)
         params.insert("from_line", std::min(m_anchor, m_point));
         params.insert("to_line", std::max(m_anchor, m_point));
     }
+    if (m_generation) params.insert("generation", m_generation);
     // Nothing is put into a line the owner has not sent.
     if (m_terminals->lineStands(session)) {
         say(QuestionsController::lineStandsText());
@@ -699,6 +817,7 @@ void LogReaderController::give(const QString &session, bool everything)
         const auto steps = r.ok ? stepsFromJson(r.result.toObject().value("type").toArray()) : std::nullopt;
         if (!steps) {
             m_terminals->typeSteps(session, terminal, {}, [](const QString &) {}); // gives the terminal back
+            if (log == m_log && !r.ok && r.errorCode == -32013) return readAnew(QStringLiteral("The file was replaced. Nothing was given."));
             if (log == m_log) say(r.ok ? QStringLiteral("This app does not know how to type its path. Nothing was typed.") : r.errorMessage);
             return;
         }
@@ -724,9 +843,14 @@ void LogReaderController::copyFrom(qint64 next, qint64 to, const QStringList &ha
 {
     QJsonObject params{{"id", m_file.value("id")}, {"from_line", next}, {"count", std::min<qint64>(kBlock, to - next + 1)}};
     if (!m_filter.isEmpty()) params.insert("filter_id", m_filter.value("filter_id"));
+    if (m_generation) params.insert("generation", m_generation);
     const int log = m_log, search = m_search;
-    m_rpc(QStringLiteral("logs.lines"), params, [this, log, search, next, to, had, bytes, wanted](const RpcResult &r) {
+    const qint64 of = m_generation;
+    m_rpc(QStringLiteral("logs.lines"), params, [this, log, search, of, next, to, had, bytes, wanted](const RpcResult &r) {
         if (log != m_log || search != m_search) return;
+        const QString replaced = QStringLiteral("The file was replaced. Nothing was copied.");
+        const qint64 g = r.ok ? r.result.toObject().value("generation").toInteger() : 0;
+        if (r.errorCode == -32013 || of != m_generation || (g && g != of)) return readAnew(replaced);
         if (!r.ok) return say(r.errorMessage);
         QStringList text = had;
         qint64 size = bytes, at = next;

@@ -150,10 +150,13 @@ private slots:
         done.insert("matches", 1300);
         e.env.daemon.logFilterChanged("L1", done);
         QTRY_COMPARE(e.log->matches(), QString("1,300 matches"));
-        // A pattern that does not compile says so, and what was shown stays.
+        // A pattern that does not compile says so, and the old matches do not stand under it.
         e.log->filter("(", true, {});
         QTRY_VERIFY(!e.log->problem().isEmpty());
-        QCOMPARE(e.log->total(), 1300.0);
+        QVERIFY(!e.log->filtered());
+        QCOMPARE(e.log->total(), 10000000.0);
+        QTRY_COMPARE(e.last("logs.filter").keys(), QStringList{"id"});
+        QCOMPARE(e.log->words(), QString("("));
         e.log->filter("", false, {});
         QTRY_COMPARE(e.log->total(), 10000000.0);
         QVERIFY(!e.log->filtered());
@@ -176,6 +179,7 @@ private slots:
     {
         Env e;
         e.env.daemon.logFile.remove("notes"); // not replaced yet
+        e.env.daemon.logFile.remove("generation"); // a Core that does not say it
         e.open();
         e.log->scrollTo(1000);
         QTRY_COMPARE(e.row(0).value("number").toString(), QString("1,000"));
@@ -199,6 +203,182 @@ private slots:
             e.env.daemon.logChanged(file);
             QTRY_COMPARE(e.log->selectedFrom(), 0.0);
         }
+    }
+
+    // What Core says of a file that was read anew: the generation alone, with nothing else to see it by.
+    static void replace(Env &e, int generation, qint64 lines)
+    {
+        QJsonObject file = e.env.daemon.logsOpen.value("L1");
+        file.insert("generation", generation);
+        file.insert("lines", lines);
+        e.env.daemon.logsOpen.insert("L1", file);
+        e.env.daemon.logTotal = lines;
+    }
+
+    void everyReplacementIsSeenByItsGeneration()
+    {
+        Env e;
+        e.open();
+        e.log->scrollTo(1000);
+        QTRY_COMPARE(e.row(0).value("number").toString(), QString("1,000"));
+        for (int generation = 2; generation <= 3; ++generation) { // bigger each time, and never seen "reading"
+            e.log->select(1002, false);
+            replace(e, generation, 10000000 + generation * 100);
+            e.env.daemon.logChanged(e.env.daemon.logsOpen.value("L1"));
+            QTRY_COMPARE(e.log->selectedFrom(), 0.0);
+            QTRY_COMPARE(e.last("logs.lines").value("generation").toInt(), generation);
+            QTRY_COMPARE(e.log->lines()->rowCount(), 20);
+            QCOMPARE(e.log->first(), 1000.0);
+        }
+        // Older news changes nothing.
+        e.log->select(1002, false);
+        QJsonObject old = e.env.daemon.logsOpen.value("L1");
+        old.insert("generation", 2);
+        old.insert("lines", 5);
+        e.env.daemon.logChanged(old);
+        QTest::qWait(100);
+        QCOMPARE(e.log->total(), 10000300.0);
+        QCOMPARE(e.log->selectedFrom(), 1002.0);
+    }
+
+    void aLateAnswerOfTheOldFileIsDropped()
+    {
+        Env e;
+        e.open();
+        e.env.daemon.logLinesDeferred = true;
+        e.log->scrollTo(5000);
+        QTRY_COMPARE(e.env.server.countOf("logs.lines"), 2);
+        e.env.daemon.logLinesDeferred = false;
+        replace(e, 2, 10000100);
+        e.env.daemon.logChanged(e.env.daemon.logsOpen.value("L1"));
+        QTRY_COMPARE(e.row(0).value("number").toString(), QString("5,000"));
+        e.env.server.release("logs.lines", FakeReply::ok(QJsonObject{{"first", 5000}, {"generation", 1},
+                             {"lines", QJsonArray{QJsonObject{{"n", 5000}, {"text", "of the old file"}}}}}));
+        QTest::qWait(100);
+        QCOMPARE(e.log->lines()->rowCount(), 20);
+        QVERIFY(e.row(0).value("text").toString() != "of the old file");
+    }
+
+    void theFiltersCountsOfTheOldFileAreForgotten()
+    {
+        Env e;
+        e.open();
+        e.log->filter("timeout", false, {});
+        QTRY_COMPARE(e.log->total(), 1240.0);
+        e.env.daemon.logMatches.insert("matches", 30);
+        replace(e, 2, 10000100);
+        e.env.daemon.logChanged(e.env.daemon.logsOpen.value("L1"));
+        QTRY_COMPARE(e.log->total(), 30.0);
+        QJsonObject old = e.env.daemon.logMatches;
+        old.insert("generation", 1);
+        old.insert("matches", 1240);
+        e.env.daemon.logFilterChanged("L1", old);
+        QTest::qWait(100);
+        QCOMPARE(e.log->total(), 30.0);
+    }
+
+    void nothingOfAnotherFileIsCopiedOrGiven()
+    {
+        StubTerminals terminals;
+        Env e;
+        e.env.controller.question()->setTerminals(&terminals);
+        e.open();
+        const QString agent = e.env.controller.liveAgents().first().toMap().value("id").toString();
+        QSignalSpy copied(e.log, &LogReaderController::copyRequested);
+        e.log->select(3, false);
+        replace(e, 2, 10000100); // and no word of it yet
+        e.log->copySelected();
+        QTRY_COMPARE(e.log->said(), QString("The file was replaced. Nothing was copied."));
+        QCOMPARE(e.last("logs.lines").contains("generation"), true);
+        QTRY_COMPARE(e.log->selectedFrom(), 0.0);
+        QCOMPARE(copied.size(), 0);
+        QTRY_COMPARE(e.last("logs.lines").value("generation").toInt(), 2);
+        e.log->select(3, false);
+        replace(e, 3, 10000200);
+        e.log->give(agent, false);
+        QTRY_COMPARE(e.log->said(), QString("The file was replaced. Nothing was given."));
+        QCOMPARE(e.last("logs.give").value("generation").toInt(), 2);
+        QCOMPARE(terminals.all(), QString());
+        QTRY_COMPARE(e.log->selectedFrom(), 0.0);
+    }
+
+    void underAFilterTheSelectionIsGivenByMatchNumbers()
+    {
+        StubTerminals terminals;
+        Env e;
+        e.env.controller.question()->setTerminals(&terminals);
+        e.open();
+        e.log->filter("timeout", false, {});
+        QTRY_COMPARE(e.log->total(), 1240.0);
+        e.log->select(2, false);
+        e.log->select(4, true);
+        e.log->give(e.env.controller.liveAgents().first().toMap().value("id").toString(), false);
+        QTRY_VERIFY(terminals.all().contains("api-lines.log"));
+        const QJsonObject sent = e.last("logs.give");
+        QCOMPARE(sent.value("filter_id").toString(), QString("f1"));
+        QCOMPARE(sent.value("from_line").toInt(), 2);
+        QCOMPARE(sent.value("to_line").toInt(), 4);
+    }
+
+    void whatWasSetIsKeptWhenCoreForgotTheLog()
+    {
+        Env e;
+        e.open();
+        e.log->filter("timeout", false, {"error"});
+        QTRY_COMPARE(e.log->total(), 1240.0);
+        e.log->scrollTo(500);
+        QTRY_COMPARE(e.row(0).value("number").toString(), QString("3,500"));
+        e.log->select(502, false);
+        // Where the log begins moves while it is read: it is the same log.
+        QJsonObject file = e.env.daemon.logsOpen.value("L1");
+        file.insert("from", "2026-12-20T00:00:00Z");
+        e.env.daemon.logChanged(file);
+        QTest::qWait(100);
+        QCOMPARE(e.log->selectedFrom(), 502.0);
+        e.env.daemon.logGone = true; // Core restarted
+        e.log->setSupported(true);
+        QTRY_COMPARE(e.env.server.countOf("logs.open"), 2);
+        QTRY_COMPARE(e.env.server.countOf("logs.filter"), 2);
+        QCOMPARE(e.last("logs.filter").value("words").toString(), QString("timeout"));
+        QCOMPARE(e.last("logs.filter").value("levels").toArray(), QJsonArray{"error"});
+        QTRY_COMPARE(e.log->first(), 500.0);
+        QCOMPARE(e.log->selectedFrom(), 502.0);
+        QCOMPARE(e.log->words(), QString("timeout"));
+    }
+
+    void followIsKeptWhenCoreForgotTheLog()
+    {
+        Env e;
+        e.open();
+        e.log->setFollow(true);
+        e.env.daemon.logGone = true;
+        e.log->setSupported(true);
+        QTRY_COMPARE(e.env.server.countOf("logs.open"), 2);
+        e.env.daemon.logGone = false;
+        QTRY_VERIFY(e.log->follow());
+        QTRY_COMPARE(e.log->first(), 9999981.0);
+    }
+
+    void aLogThatAFifthPushedOutComesBackAsItWas()
+    {
+        Env e;
+        e.open();
+        e.log->filter("timeout", false, {});
+        QTRY_COMPARE(e.log->total(), 1240.0);
+        e.log->scrollTo(300);
+        for (const char *path : {"/b.log", "/c.log", "/d.log", "/e.log"}) {
+            e.log->open(path);
+            QTRY_COMPARE(e.log->file().value("path").toString(), QString(path));
+        }
+        QCOMPARE(e.log->tabs().size(), 4);
+        e.log->open("/var/log/app/api.log");
+        QTRY_COMPARE(e.log->words(), QString("timeout"));
+        QTRY_COMPARE(e.log->first(), 300.0);
+        // Closed by the owner, it is forgotten.
+        e.log->close();
+        e.log->open("/var/log/app/api.log");
+        QTRY_VERIFY(!e.log->file().isEmpty());
+        QCOMPARE(e.log->words(), QString());
     }
 
     void takingTheFilterAwayGoesToTheSelectedOrTopMatch()

@@ -34,6 +34,7 @@ void FakeDaemon::seedLogs()
     logFile = fixture(QStringLiteral("log_files")).array().at(1).toObject();
     logTotal = 10000000;
     logFile.insert("lines", logTotal);
+    logFile.insert("generation", 1);
     logFile.insert("from", "2026-12-23T00:00:00Z");
     if (!capabilities.contains("logs")) capabilities << "logs";
 }
@@ -99,22 +100,39 @@ void FakeDaemon::install019()
     });
     m_server.setHandler("logs.lines", [this](const QJsonObject &p) {
         if (logLinesDeferred) return FakeReply::defer();
-        return FakeReply::ok(logLines(p));
+        const QJsonValue generation = logsOpen.value(p.value("id").toString()).value("generation");
+        if (p.contains("generation") && p.value("generation") != generation) return FakeReply::error(-32013, "the file was read anew");
+        QJsonObject out = logLines(p);
+        if (!generation.isUndefined()) out.insert("generation", generation);
+        return FakeReply::ok(out);
     });
     m_server.setHandler("logs.filter", [this](const QJsonObject &p) {
         if (p.value("pattern").toString() == "(") return FakeReply::error(-32602, "the pattern does not compile");
         logMatches = fixture(QStringLiteral("log_get")).object().value("filter").toObject();
         logMatches.insert("filter_id", QStringLiteral("f%1").arg(++filtersAsked));
+        const QJsonValue generation = logsOpen.value(p.value("id").toString()).value("generation");
+        if (!generation.isUndefined()) logMatches.insert("generation", generation);
         return FakeReply::ok(logMatches);
     });
     m_server.setHandler("logs.get", [this](const QJsonObject &p) {
         if (logGone) return FakeReply::error(-32001, "this log is closed");
         QJsonObject out{{"file", logsOpen.value(p.value("id").toString())}};
-        if (p.contains("filter_id") && p.value("filter_id") == logMatches.value("filter_id")) out.insert("filter", logMatches);
+        if (p.contains("filter_id") && p.value("filter_id") == logMatches.value("filter_id")) {
+            const QJsonValue generation = logsOpen.value(p.value("id").toString()).value("generation");
+            if (!generation.isUndefined()) logMatches.insert("generation", generation);
+            out.insert("filter", logMatches);
+        }
         return FakeReply::ok(out);
     });
     m_server.setHandler("logs.at", [this](const QJsonObject &) { return FakeReply::ok(QJsonObject{{"line", 5000000}}); });
-    m_server.setHandler("logs.give", [this](const QJsonObject &) {
+    m_server.setHandler("logs.give", [this](const QJsonObject &p) {
+        if (p.contains("generation") && p.value("generation") != logsOpen.value(p.value("id").toString()).value("generation"))
+            return FakeReply::error(-32013, "the file was read anew");
+        // As Core counts: with a filter the numbers are those of matches.
+        if (p.contains("filter_id") && p.value("filter_id") != logMatches.value("filter_id"))
+            return FakeReply::error(-32001, "no such filter");
+        const qint64 all = p.contains("filter_id") ? logMatches.value("matches").toInteger() : logTotal;
+        if (p.value("to_line").toInteger() > all) return FakeReply::error(-32602, "there are not that many lines");
         QJsonObject out = attached({"/tmp/api-lines.log"});
         return FakeReply::ok(QJsonObject{{"file", out.value("files").toArray().at(0)}, {"type", out.value("type")}, {"cut", logGiveCut}});
     });

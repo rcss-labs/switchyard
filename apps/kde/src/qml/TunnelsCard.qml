@@ -14,6 +14,8 @@ Panel {
     property bool adding: false
     // A tunnel goes through a host: this computer is none.
     readonly property var hosts: app.hostNames.filter((h) => h !== "local")
+    // The form stays, with what was typed, until Core has taken it.
+    Connections { target: card.tunnels; function onOpened() { card.adding = false } }
     component Plain: QQC2.Label { textFormat: Text.PlainText; wrapMode: Text.Wrap }
 
     Repeater {
@@ -41,7 +43,7 @@ Panel {
             enabled: card.hosts.length > 0
             objectName: "tunnelOpenNew"
             text: "Open tunnel"
-            onClicked: if (card.tunnels.openTunnel(host.currentText, target.text, port.text, local.text, name.text)) card.adding = false
+            onClicked: card.tunnels.openTunnel(host.currentText, target.text, port.text, local.text, name.text)
         }
     }
     Plain { objectName: "tunnelProblem"; visible: text !== ""; Layout.fillWidth: true; color: Brand.tone(Kirigami.Theme.backgroundColor.hslLightness < 0.5, "bad", Kirigami.Theme.textColor); text: card.tunnels.problem }

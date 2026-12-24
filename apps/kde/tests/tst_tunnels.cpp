@@ -111,6 +111,21 @@ private slots:
         QCOMPARE(link.size(), 0);
     }
 
+    // "New tunnel" closes only when Core has taken it.
+    void aNewTunnelIsDoneOnlyWhenCoreAnswered()
+    {
+        Env e;
+        e.show();
+        QSignalSpy done(e.tunnels, &TunnelsController::opened);
+        e.env.daemon.tunnelFailure = {-32005, QStringLiteral("local port 9000 is taken")};
+        QVERIFY(e.tunnels->openTunnel("build-box", "", "9000", "", ""));
+        QTRY_COMPARE(e.tunnels->problem(), QString("local port 9000 is taken"));
+        QCOMPARE(done.size(), 0);
+        e.env.daemon.tunnelFailure.reset();
+        QVERIFY(e.tunnels->openTunnel("build-box", "", "9000", "", ""));
+        QTRY_COMPARE(done.size(), 1);
+    }
+
     void itIsReadOnlyWhileShownAndAfterAChange()
     {
         Env e;

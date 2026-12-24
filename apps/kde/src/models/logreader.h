@@ -2,6 +2,7 @@
 // Times are the clock as the log wrote it: formatted in UTC, never local. A log's text is plain, never markup.
 #pragma once
 
+#include <QHash>
 #include <QJsonObject>
 #include <QTimer>
 #include <QVariantMap>
@@ -96,6 +97,7 @@ signals:
     void moved();
     void selectionChanged();
     void controlsChanged();
+    void forgot(); ///< the lines shown are of a file that is no more
     void copyRequested(const QString &text);
 
 private:
@@ -119,6 +121,10 @@ private:
     /// The line of the file at a place of the view; 0 when it is not held.
     qint64 lineAt(qint64 place) const;
     void copyFrom(qint64 next, qint64 to, const QStringList &had, qint64 bytes, qint64 wanted);
+    /// False for news of a file older than the one known; a newer one forgets all of the old.
+    bool current(const QJsonValue &generation);
+    void readAnew(const QString &said);
+    void dropFilter();
 
     /// One open log, while another is shown.
     struct Tab {
@@ -129,9 +135,19 @@ private:
         QDateTime spanFrom, spanTo;
         qint64 first = 1, anchor = 0, point = 0;
         int looked = 0;
+        qint64 generation = 0;
     };
     void stash();
     void restore(const Tab &tab);
+    Tab state() const; ///< of the shown one
+    /// What the owner set on a log Core no longer has, put back when it is opened again.
+    void keep(const Tab &tab);
+    void apply(const Tab &tab);
+    static QString keyOf(const QJsonObject &file);
+    QHash<QString, Tab> m_kept;
+    std::optional<Tab> m_after; ///< place and selection to take once the filter is there
+    qint64 m_generation = 0;    ///< of the file shown; 0 when Core does not say
+    QString m_readProblem;      ///< a problem a good reading takes away
     void reset();
     void announce();
     QList<Tab> m_tabs;

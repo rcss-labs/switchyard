@@ -6579,6 +6579,63 @@ void theTimelineNamesThePieceUnderThePointer()
     QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, at);
     QTRY_COMPARE(s.controller.timeline()->picked().value("session").toString(), QString("a29"));
 }
+
+// A line too tall for the view is shown whole in a pane of its own, which scrolls.
+void aVeryLongLogLineIsReadInAPane()
+{
+    Harness s(true, false);
+    s.daemon.seedLogs();
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.server.setHandler("logs.lines", [](const QJsonObject &) {
+        return FakeReply::ok(QJsonObject{{"first", 1}, {"generation", 1}, {"lines", QJsonArray{QJsonObject{
+            {"n", 1}, {"text", QString("pool exhausted ").repeated(4300) + "THE-CAUSE"}}}}});
+    });
+    s.controller.selectAgent("");
+    s.controller.setSection("logs");
+    QTRY_VERIFY(shown(s, "logPath"));
+    s.controller.logReader()->open("/var/log/app/api.log");
+    QTRY_VERIFY(shown(s, "logLine"));
+    s.settle(300);
+    auto *line = s.itemNamed("logLine");
+    const qreal folded = line->height();
+    QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, {}, line->mapToScene(QPointF(300, folded / 2)).toPoint());
+    QTRY_VERIFY(shown(s, "logPane"));
+    s.settle(500);
+    auto *text = s.itemNamed("logPaneText");
+    QVERIFY(text->property("text").toString().endsWith("THE-CAUSE"));
+    QVERIFY(text->height() > s.itemNamed("logPane")->height() * 2); // there is something to scroll
+    QVERIFY(sceneRect(s.itemNamed("logPane")).bottom() <= sceneRect(s.itemNamed("logPage")).bottom());
+    QCOMPARE(line->height(), folded);
+    s.shot("log-pane");
+    click(s, "logPaneClose");
+    QTRY_VERIFY(!shown(s, "logPane"));
+}
+
+// What was typed into "New tunnel" stays, with the error, until Core takes it.
+void theNewTunnelFormStaysUntilCoreAnswered()
+{
+    Harness s(true, false);
+    s.daemon.seedTunnels();
+    s.daemon.tunnelFailure = {-32005, QStringLiteral("local port 9000 is taken")};
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.openMachine();
+    QTRY_VERIFY(shown(s, "tunnel_t1"));
+    s.scrollTo("tunnelNew");
+    click(s, "tunnelNew");
+    QTRY_VERIFY(shown(s, "tunnelOpenNew"));
+    s.itemNamed("tunnelPort")->setProperty("text", "9000");
+    s.scrollTo("tunnelOpenNew");
+    click(s, "tunnelOpenNew");
+    QTRY_VERIFY(::textOf(s, "tunnelProblem").contains("is taken"));
+    s.settle(200);
+    QVERIFY(shown(s, "tunnelOpenNew"));
+    QCOMPARE(s.itemNamed("tunnelPort")->property("text").toString(), QString("9000"));
+    s.daemon.tunnelFailure.reset();
+    click(s, "tunnelOpenNew");
+    QTRY_VERIFY(!shown(s, "tunnelOpenNew"));
+}
 };
 
 int main(int argc, char **argv)

@@ -61,18 +61,19 @@ void TunnelsController::read()
     });
 }
 
-void TunnelsController::send(const QString &method, const QJsonObject &params)
+void TunnelsController::send(const QString &method, const QJsonObject &params, bool form)
 {
     m_problem.clear();
     m_said.clear();
     emit changed();
     const int asked = ++m_asked;
-    m_rpc(method, params, [this, asked](const RpcResult &r) {
+    m_rpc(method, params, [this, asked, form](const RpcResult &r) {
         if (!r.ok) {
             m_problem = r.errorMessage;
             emit changed();
             return;
         }
+        if (form) emit opened();
         if (asked <= m_taken) return;
         m_taken = asked;
         take(r.result.toObject());
@@ -206,7 +207,7 @@ bool TunnelsController::openTunnel(const QString &host, const QString &target, c
     if (!name.trimmed().isEmpty()) params.insert("name", name.trimmed());
     // Core gives a target that has a tunnel no second one.
     const QString there = from ? QString() : idOf(host, params.value("target_host").toString("127.0.0.1"), to);
-    send(QStringLiteral("tunnels.open"), params);
+    send(QStringLiteral("tunnels.open"), params, true);
     if (!there.isEmpty() && byId(there).value("state").toString() != "lost") say(nameOf(byId(there)) + " is there already.");
     return true;
 }
