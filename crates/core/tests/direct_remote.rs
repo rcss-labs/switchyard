@@ -962,6 +962,33 @@ fn without_ops(host: &RemoteHost, ops: &'static [&'static str]) {
     });
 }
 
+#[tokio::test]
+async fn a_bundle_whose_upload_fails_leaves_nothing_on_the_host() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        let started = RemoteHost::start(&root, "/usr/bin/false");
+        // A Runner that takes the parts and cannot unpack them.
+        without_ops(&started, &["unpack_bundle"]);
+        host = Some(started);
+    })
+    .await;
+    rig.add_host("box").await;
+    let _host = host.unwrap();
+    let file = picked(&rig, "a.log", 700 * 1024);
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "x", "bundles": [file]}))
+        .await;
+    assert_eq!(s["state"], "running", "{s}");
+    let incoming = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard/incoming");
+    common::direct::until("the parts are gone", || !incoming.exists()).await;
+    let listed = rig
+        .ok("bundles.list", json!({"session_id": id_of(&s)}))
+        .await;
+    assert_eq!(listed[0]["state"], "failed", "{listed}");
+}
+
 fn later(rig: &Rig, minutes: i64) {
     rig.cfg
         .clock_ahead

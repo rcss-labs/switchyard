@@ -721,6 +721,10 @@ impl Engine {
             tokio::spawn(async move { engine.prepare(id, req).await });
             return to_value(&updated);
         }
+        // Unpacking takes longer than a call may: the retry goes on by itself.
+        if self.unpacks_on_retry(&session, start_over) {
+            return self.retry_in_background(id, start_over);
+        }
         // Resumes the conversation. Only the owner may give it up and run the prompt again.
         if let Err(e) = self.resume_session(id, start_over).await {
             let reason = e.reason().to_string();
@@ -737,6 +741,39 @@ impl Engine {
             s.ended_at = None;
             true
         })?)
+    }
+
+    fn retry_in_background(&self, id: &str, start_over: bool) -> ApiResult {
+        let note = self.retry_note(id);
+        let noted = note
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| super::own_file::write(&note, b""));
+        noted.map_err(|e| conflict(format!("the retry could not be noted: {e}")))?;
+        let updated = self.update_session(id, |s| {
+            s.state = SessionState::Preparing;
+            s.failure_reason = None;
+            s.ended_at = None;
+            true
+        })?;
+        let (engine, id) = (self.arc(), id.to_string());
+        tokio::spawn(async move {
+            let outcome = engine.resume_session(&id, start_over).await;
+            let _ = std::fs::remove_file(engine.retry_note(&id));
+            match outcome {
+                Ok(()) => {
+                    let _ = engine.update_session(&id, |s| {
+                        let preparing = s.state == SessionState::Preparing;
+                        if preparing {
+                            s.state = SessionState::Running;
+                        }
+                        preparing
+                    });
+                }
+                Err(e) => engine.fail_session(&id, e.reason()),
+            }
+        });
+        to_value(&updated)
     }
 
     pub(crate) async fn sessions_discard(&self, id: &str) -> ApiResult {
@@ -1010,6 +1047,11 @@ impl Engine {
         }
         for session in sessions {
             match session.state {
+                // A retry of an agent that was prepared before: nothing of it is undone.
+                SessionState::Preparing if self.retry_note(&session.id).exists() => {
+                    let _ = std::fs::remove_file(self.retry_note(&session.id));
+                    self.fail_session(&session.id, "Switchyard was restarted during the retry");
+                }
                 SessionState::Preparing => {
                     // The task that was preparing it died with Core: undo and fail visibly.
                     let created = Created {

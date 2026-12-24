@@ -5,11 +5,11 @@
 //! instead of a wait without end. A save writes a new file and renames it over the old one.
 
 use crate::{Result, WorkspaceError};
-use std::ffi::CString;
+use std::ffi::{CStr, CString, OsString};
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path};
 
 fn refused(what: &str, why: &str) -> WorkspaceError {
@@ -221,6 +221,80 @@ impl Dir {
     /// Flushes the directory's entries (a rename or a new name) to disk.
     pub fn sync(&self) -> Result<()> {
         cvt(unsafe { libc::fsync(self.fd.as_raw_fd()) })?;
+        Ok(())
+    }
+
+    /// The names in this folder.
+    pub fn names(&self) -> Result<Vec<OsString>> {
+        // Its own handle: the place in a listing is shared by copies of one.
+        let dot = CString::new(".").expect("no NUL");
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY;
+        let fd = open_at(self.fd.as_raw_fd(), &dot, flags, 0)?;
+        let stream = unsafe { libc::fdopendir(fd.as_raw_fd()) };
+        if stream.is_null() {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        // The stream owns it now, and closes it.
+        std::mem::forget(fd);
+        let mut names = Vec::new();
+        loop {
+            let entry = unsafe { libc::readdir(stream) };
+            if entry.is_null() {
+                break;
+            }
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+            if name != b"." && name != b".." {
+                names.push(OsString::from_vec(name.to_vec()));
+            }
+        }
+        unsafe { libc::closedir(stream) };
+        Ok(names)
+    }
+
+    fn unlink_raw(&self, name: &CStr, flags: libc::c_int) -> std::io::Result<()> {
+        cvt(unsafe { libc::unlinkat(self.fd.as_raw_fd(), name.as_ptr(), flags) }).map(|_| ())
+    }
+
+    /// Removes an empty folder; a link of that name is not one.
+    pub fn rmdir(&self, name: &str) -> Result<()> {
+        Ok(self.unlink_raw(&c_name(name)?, libc::AT_REMOVEDIR)?)
+    }
+
+    fn folder_below(&self, path: &[CString]) -> std::io::Result<Dir> {
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+        let mut dir = Dir {
+            fd: self.fd.try_clone()?,
+        };
+        for name in path {
+            dir.fd = open_at(dir.fd.as_raw_fd(), name, flags, 0)?;
+        }
+        Ok(dir)
+    }
+
+    /// Removes all that is in this folder. A link is removed and never followed, and only two
+    /// folders are open at a time, however deep it is.
+    pub fn remove_contents(&self) -> Result<()> {
+        // A folder is looked at once, and removed when what was below it is gone.
+        let mut open: Vec<(Vec<CString>, bool)> = vec![(Vec::new(), false)];
+        while let Some((path, emptied)) = open.pop() {
+            if emptied {
+                if let Some((name, above)) = path.split_last() {
+                    self.folder_below(above)?
+                        .unlink_raw(name, libc::AT_REMOVEDIR)?;
+                }
+                continue;
+            }
+            let dir = self.folder_below(&path)?;
+            open.push((path.clone(), true));
+            for name in dir.names()? {
+                let name = CString::new(name.into_vec()).expect("no NUL in a name");
+                if dir.unlink_raw(&name, 0).is_err() {
+                    let mut below = path.clone();
+                    below.push(name);
+                    open.push((below, false));
+                }
+            }
+        }
         Ok(())
     }
 
