@@ -447,6 +447,7 @@ calls! {
         PlanReport(switchyard_proto::PlanReport) = "plan.report",
         PlanStep(switchyard_proto::PlanStepSet) = "plan.step",
         PlanShow(switchyard_proto::PlanShow) = "plan.show",
+        PlanEdit(switchyard_proto::PlanEdit) = "plan.edit",
     }
 }
 
@@ -914,6 +915,7 @@ mod tests {
             PLAN_REPORT,
             PLAN_STEP,
             PLAN_SHOW,
+            PLAN_EDIT,
             HOOK_STATUS_LINE,
             COLLISIONS_NOTES,
             COLLISIONS_DIFF,

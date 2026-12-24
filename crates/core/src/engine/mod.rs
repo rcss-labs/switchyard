@@ -477,6 +477,7 @@ impl Api for Engine {
             Call::LimitsGet => self.limits_get().await,
             Call::PlanGet => self.plan_get(),
             Call::PlanSeen => self.plan_seen(),
+            Call::PlanEdit(p) => self.plan_edit(p),
             Call::PlanReport(p) => self.plan_report(p),
             Call::PlanStep(p) => self.plan_step(p),
             Call::PlanShow(p) => self.plan_show(&p.session_id),

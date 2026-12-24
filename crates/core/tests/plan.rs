@@ -6,7 +6,7 @@ use common::direct::*;
 use common::Client;
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
-use switchyard_proto::{Plan, PlanSource, PlanState, PlanWaitKind, StepSource};
+use switchyard_proto::{Plan, PlanSource, PlanState, PlanWaitKind, SessionState, StepSource};
 
 const EVERY_KIND: &str = include_str!("fixtures/plan.json");
 const VERSIONS: &str = include_str!("fixtures/plan_versions.json");
@@ -642,4 +642,176 @@ async fn a_change_of_an_agent_tells_the_apps() {
     // It stops and waits: nobody asked for the plan, and the apps hear of it.
     rig.event(&id, "Stop", json!({})).await;
     told(&mut app).await;
+}
+
+// ----- what the owner added -----
+
+async fn edit(rig: &mut Rig, op: Value) -> Value {
+    rig.ok("plan.edit", op).await
+}
+
+fn goal_titled<'a>(plan: &'a Value, title: &str) -> &'a Value {
+    let goals = plan["groups"].as_array().unwrap().iter();
+    let mut goals = goals.flat_map(|g| g["goals"].as_array().unwrap());
+    goals
+        .find(|g| g["title"] == title)
+        .unwrap_or_else(|| panic!("no goal {title}: {plan}"))
+}
+
+/// An owner's group "Q3" with a goal "Uploads"; answers their ids.
+async fn owners_goal(rig: &mut Rig) -> (String, String) {
+    let plan = edit(rig, json!({"op": "add_group", "title": "Q3"})).await;
+    let group_id = group(&plan, "Q3")["id"].as_str().unwrap().to_string();
+    let add = json!({"op": "add_goal", "group": group_id, "title": "Uploads"});
+    let plan = edit(rig, add).await;
+    let goal_id = goal_titled(&plan, "Uploads")["id"].as_str().unwrap();
+    (group_id, goal_id.to_string())
+}
+
+#[tokio::test]
+async fn an_agent_assigned_to_a_goal_counts_there() {
+    let mut rig = rig().await;
+    let (first, other) = (agent(&mut rig).await, agent(&mut rig).await);
+    report(&mut rig, &first, stated(&[("a", "done"), ("b", "todo")])).await;
+    report(&mut rig, &other, stated(&[("a", "running")])).await;
+    let (_, uploads) = owners_goal(&mut rig).await;
+    for id in [&first, &other] {
+        let op = json!({"op": "assign", "session_id": id, "goal": uploads});
+        edit(&mut rig, op).await;
+    }
+    let plan = get(&mut rig).await;
+    let goal = goal_titled(&plan, "Uploads");
+    assert_eq!(goal["source"], "owner");
+    assert_eq!(goal["session_ids"], json!([first, other]));
+    assert_eq!((&goal["done"], &goal["total"]), (&json!(1), &json!(3)));
+    // Their own goals are this one now; steps of the same id stay apart.
+    assert_eq!(plan["groups"].as_array().unwrap().len(), 1, "{plan}");
+    let ids: BTreeSet<&str> = goal["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids.len(), 3, "{goal}");
+
+    // The owner's word on a step, and taking it back.
+    let b = format!("{first}:b");
+    let set = json!({"op": "set_step", "goal": uploads, "step": b, "state": "done"});
+    let plan = edit(&mut rig, set).await;
+    let said = step(&plan, &b);
+    assert_eq!(
+        (&said["state"], &said["source"]),
+        (&json!("done"), &json!("owner")),
+        "{said}"
+    );
+    assert_eq!(said["note"], "set by you");
+    let back = json!({"op": "set_step", "goal": uploads, "step": b, "state": null});
+    assert_eq!(step(&edit(&mut rig, back).await, &b)["state"], "todo");
+
+    // Kept over a restart, and undone.
+    rig.stop_core().await;
+    rig.start_core().await;
+    let plan = get(&mut rig).await;
+    assert_eq!(goal_titled(&plan, "Uploads")["total"], 3, "{plan}");
+    let plan = edit(&mut rig, json!({"op": "unassign", "session_id": first})).await;
+    assert_eq!(goal_titled(&plan, "Uploads")["total"], 1);
+    assert_eq!(goal_titled(&plan, "Upload in parts")["total"], 2);
+}
+
+#[tokio::test]
+async fn the_owner_renames_moves_orders_and_hides() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    report(&mut rig, &id, stated(&[("a", "todo")])).await;
+    let (group_id, uploads) = owners_goal(&mut rig).await;
+    let plan = get(&mut rig).await;
+    let upload = goal_titled(&plan, "Upload in parts")["id"].clone();
+
+    let rename = json!({"op": "rename", "id": upload, "title": "Big\nfiles"});
+    let plan = edit(&mut rig, rename).await;
+    assert_eq!(goal_titled(&plan, "Big files")["id"], upload);
+    let into = json!({"op": "move", "id": upload, "group": group_id, "before": uploads});
+    let plan = edit(&mut rig, into).await;
+    let titles: Vec<&str> = group(&plan, "Q3")["goals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(titles, ["Big files", "Uploads"], "{plan}");
+    assert_eq!(plan["groups"].as_array().unwrap().len(), 1, "{plan}");
+
+    assert_eq!(plan["counts"]["todo"], 1);
+    let plan = edit(&mut rig, json!({"op": "hide", "id": upload})).await;
+    assert_eq!(goal_titled(&plan, "Big files")["hidden"], true);
+    assert_eq!(plan["counts"]["todo"], 0);
+    let plan = edit(&mut rig, json!({"op": "show", "id": upload})).await;
+    assert!(goal_titled(&plan, "Big files").get("hidden").is_none());
+
+    let (code, _) = rig
+        .err(
+            "plan.edit",
+            json!({"op": "rename", "id": "o:99", "title": "x"}),
+        )
+        .await;
+    assert_eq!(code, -32001);
+    let (code, _) = rig
+        .err("plan.edit", json!({"op": "add_group", "title": "  "}))
+        .await;
+    assert_eq!(code, -32602);
+}
+
+#[tokio::test]
+async fn only_the_owners_own_goals_can_be_deleted() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    report(&mut rig, &id, stated(&[("a", "todo")])).await;
+    let (group_id, uploads) = owners_goal(&mut rig).await;
+    let plan = get(&mut rig).await;
+    let theirs = goal_titled(&plan, "Upload in parts")["id"].clone();
+    let (code, _) = rig
+        .err("plan.edit", json!({"op": "delete", "id": theirs}))
+        .await;
+    assert_eq!(code, -32005);
+
+    let assign = json!({"op": "assign", "session_id": id, "goal": uploads});
+    edit(&mut rig, assign).await;
+    // The group goes with its goal, and the agent is on its own again.
+    let plan = edit(&mut rig, json!({"op": "delete", "id": group_id})).await;
+    assert_eq!(goal_titled(&plan, "Upload in parts")["total"], 1);
+    assert_eq!(plan["groups"].as_array().unwrap().len(), 1, "{plan}");
+}
+
+#[tokio::test]
+async fn a_removed_agent_leaves_its_finished_steps_in_an_owners_goal() {
+    let mut rig = rig().await;
+    let (first, other) = (agent(&mut rig).await, agent(&mut rig).await);
+    report(&mut rig, &first, stated(&[("a", "done"), ("b", "todo")])).await;
+    report(&mut rig, &other, stated(&[("c", "done")])).await;
+    let (_, uploads) = owners_goal(&mut rig).await;
+    let assign = json!({"op": "assign", "session_id": first, "goal": uploads});
+    edit(&mut rig, assign).await;
+    let store = rig.store();
+    for id in [&first, &other] {
+        let mut stored = store.get_session(id).unwrap().unwrap();
+        stored.state = SessionState::Done;
+        store.upsert_session(&stored).unwrap();
+    }
+    let before = changed(&get(&mut rig).await).len();
+    let removed = rig
+        .ok("sessions.remove", json!({"ids": [first, other]}))
+        .await;
+    assert_eq!(removed["removed"], json!([first, other]), "{removed}");
+    let plan = get(&mut rig).await;
+    let goal = goal_titled(&plan, "Uploads");
+    assert_eq!(
+        (&goal["done"], &goal["total"]),
+        (&json!(1), &json!(1)),
+        "{plan}"
+    );
+    assert_eq!(goal["session_ids"], json!([]));
+    assert_eq!(goal["steps"][0]["id"], format!("{first}:a"));
+    // The one that was not assigned left nothing, and nothing of this is news.
+    assert_eq!(plan["groups"].as_array().unwrap().len(), 1, "{plan}");
+    assert_eq!(changed(&plan).len(), before, "{plan}");
 }

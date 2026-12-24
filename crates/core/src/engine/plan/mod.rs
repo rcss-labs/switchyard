@@ -5,6 +5,7 @@ mod after;
 mod changes;
 mod derived;
 mod observed;
+mod owner;
 mod stated;
 mod text;
 
@@ -64,6 +65,7 @@ struct Kept {
     /// The plan was put together once: nothing is news before that.
     composed: bool,
     seen_at: Option<DateTime<Utc>>,
+    owner: owner::Owner,
     /// In a file of its own.
     #[serde(skip)]
     log: VecDeque<PlanChange>,
@@ -103,8 +105,13 @@ impl Planner {
 /// What a step is known by over time. A stated step keeps its history when it moves in the plan.
 fn key(goal: &str, step: &PlanStep) -> String {
     match &step.session_id {
-        Some(session) if goal.starts_with("s:") => format!("{session}\n{}", step.id),
-        _ => format!("{goal}\n{}", step.id),
+        // By its agent and its own id, wherever the owner has put it.
+        Some(session) => {
+            let id = step.id.strip_prefix(session.as_str());
+            let id = id.and_then(|rest| rest.strip_prefix(':'));
+            format!("{session}\n{}", id.unwrap_or(&step.id))
+        }
+        None => format!("{goal}\n{}", step.id),
     }
 }
 
@@ -366,13 +373,21 @@ impl Engine {
         ));
 
         let Kept {
+            stated,
+            after,
             marks,
             goals,
             composed,
             log,
+            owner,
             ..
         } = &mut *kept;
-        let mut moved = !*composed;
+        let there: HashSet<&str> = seen.iter().map(|a| a.session.id.as_str()).collect();
+        let held = (stated.len(), after.len(), owner.clone());
+        stated.retain(|session, _| there.contains(session.as_str()));
+        after.retain(|session, _| there.contains(session.as_str()));
+        let mut groups = owner.arrange(groups, &there, marks, now);
+        let mut moved = !*composed || held != (stated.len(), after.len(), owner.clone());
         let mut present = HashSet::new();
         for group in &mut groups {
             for goal in &mut group.goals {
