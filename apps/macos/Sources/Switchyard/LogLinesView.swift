@@ -18,8 +18,7 @@ struct LogLinesList: NSViewRepresentable {
         view.onScroll = { model.scroll(to: $0, of: tab) }
         view.onSelect = { model.select($0, extending: $1, in: tab) }
         view.onCopy = copy
-        let days = tab.file.from.flatMap { from in tab.file.to.map { LogClock.full($0).prefix(10) != LogClock.full(from).prefix(10) } } ?? false
-        view.show(.init(total: tab.total, top: tab.top, lines: tab.lines, selection: tab.selection, digits: String(max(1, tab.file.lines)).count, withDay: days))
+        view.show(.init(total: tab.total, top: tab.top, lines: tab.lines, selection: tab.selection, digits: String(max(1, tab.file.lines)).count, withDay: tab.coversDays))
         // Another log, or one seen again: the model is told the height once more.
         view.tellRows(of: tab.key)
     }
@@ -41,6 +40,8 @@ final class LogLinesView: NSView {
     var onCopy: () -> Void = {}
     private(set) var shown = Shown()
     private let scroller = NSScroller()
+    /// The log on screen, and the one whose height the model was told.
+    private var wanted: UUID?
     private var told: UUID?
     private var toldRows = 0
     private var scrolled: CGFloat = 0
@@ -70,15 +71,20 @@ final class LogLinesView: NSView {
     func show(_ new: Shown) {
         guard new != shown else { return }
         shown = new
-        let end = max(1, new.total - rows + 1)
-        scroller.isEnabled = end > 1
-        scroller.knobProportion = new.total > 0 ? min(1, CGFloat(rows) / CGFloat(new.total)) : 1
-        scroller.doubleValue = end > 1 ? Double(new.top - 1) / Double(end - 1) : 0
+        placeKnob()
         needsDisplay = true
         NSAccessibility.post(element: self, notification: .layoutChanged)
     }
 
+    private func placeKnob() {
+        let end = max(1, shown.total - rows + 1)
+        scroller.isEnabled = end > 1
+        scroller.knobProportion = shown.total > 0 ? min(1, CGFloat(rows) / CGFloat(shown.total)) : 1
+        scroller.doubleValue = end > 1 ? Double(shown.top - 1) / Double(end - 1) : 0
+    }
+
     func tellRows(of tab: UUID) {
+        wanted = tab
         guard rows > 0, told != tab || toldRows != rows else { return }
         told = tab
         toldRows = rows
@@ -90,7 +96,8 @@ final class LogLinesView: NSView {
         super.layout()
         let width = NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)
         scroller.frame = NSRect(x: bounds.width - width, y: 0, width: width, height: bounds.height)
-        if let told { tellRows(of: told) }
+        if let wanted { tellRows(of: wanted) }
+        placeKnob()
         needsDisplay = true
     }
 

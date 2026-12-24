@@ -140,4 +140,20 @@ import FakeCoreKit
         await store.timeline.load()
         #expect(store.timeline.data == nil && server.state.reach.called("timeline.get").isEmpty)
     }
+
+    @Test func theClickedPieceFollowsTheNextReading() async throws {
+        let (server, store, _) = try await reachStore(); defer { server.stop(); store.stop() }
+        await store.timeline.load()
+        let turn = fixture.lanes[0].pieces.last!
+        store.timeline.selected = .init(sessionId: "s-retry", piece: turn)
+        var newer = fixture
+        newer.lanes[0].pieces[newer.lanes[0].pieces.count - 1].to = turn.to + 600
+        server.state.reach.timeline = newer
+        await store.timeline.load()
+        #expect(store.timeline.selected?.piece == newer.lanes[0].pieces.last)
+        newer.lanes.removeFirst()
+        server.state.reach.timeline = newer
+        await store.timeline.load()
+        #expect(store.timeline.selected == nil)
+    }
 }

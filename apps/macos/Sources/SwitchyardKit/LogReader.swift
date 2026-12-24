@@ -32,6 +32,18 @@ import Observation
     public var total: Int { filter?.matches ?? file.lines }
     var end: Int { max(1, total - rows + 1) }
 
+    /// A span of time in the words of a chip: with the day when the log has more than one.
+    public func spanWords(_ from: Date, _ to: Date) -> String {
+        let days = coversDays
+        func words(_ date: Date) -> String { days ? LogClock.line(date, withDay: true) : String(LogClock.full(date).suffix(8)) }
+        return "\(words(from)) to \(words(to))"
+    }
+
+    public var coversDays: Bool {
+        guard let from = file.from, let to = file.to else { return false }
+        return LogClock.full(from).prefix(10) != LogClock.full(to).prefix(10)
+    }
+
     public var matchWords: String? {
         guard let filter else { return nil }
         let count = filter.matches == 1 ? "1 match" : "\(filter.matches.formatted()) matches"
@@ -107,9 +119,9 @@ import Observation
     func take(_ file: LogFile) {
         guard let tab = tabs.first(where: { $0.file.id == file.id }) else { return }
         let replaced = file.lines < tab.file.lines || (file.notes ?? []).count > (tab.file.notes ?? []).count
-        if replaced, tab.filter == nil { forget(tab) }
+        if replaced { forget(tab) }
         tab.file = file
-        if tab.follow { tab.top = tab.end }
+        settle(tab)
         Task { await fill(tab) }
     }
 
@@ -117,8 +129,10 @@ import Observation
         guard let tab = tabs.first(where: { $0.file.id == id }) else { return }
         // Its answer may still be on the way.
         guard tab.filter?.filterId == filter.filterId else { tab.early = filter; return }
+        // Fewer matches than before: the file was searched anew.
+        if filter.matches < tab.filter?.matches ?? 0 { forget(tab) }
         tab.filter = filter
-        if tab.follow { tab.top = tab.end }
+        settle(tab)
         Task { await fill(tab) }
     }
 
@@ -148,12 +162,16 @@ import Observation
             tab.filter = nil
             if !tab.query.isEmpty { await apply(tab.query, to: tab) }
             tab.top = top
+            settle(tab)
             tab.problem = nil
             await fill(tab)
         } catch {
             tab.problem = error.localizedDescription
         }
     }
+
+    /// At the end while following; never so far down that rows of the screen stay empty.
+    private func settle(_ tab: LogTab) { tab.top = tab.follow ? tab.end : min(tab.top, tab.end) }
 
     private func forget(_ tab: LogTab) {
         tab.generation += 1
@@ -169,7 +187,7 @@ import Observation
     public func setRows(_ rows: Int, of tab: LogTab) {
         guard rows != tab.rows else { return }
         tab.rows = rows
-        if tab.follow { tab.top = tab.end }
+        settle(tab)
         Task { await fill(tab) }
     }
 
@@ -248,6 +266,8 @@ import Observation
             tab.filter = nil
             tab.problem = nil
             tab.top = min(max(1, line), tab.end)
+            // A filter with nothing set ends the search that may still run.
+            if number > 1 { _ = try? await store.client.filterLog(tab.file.id, query) }
             return await fill(tab)
         }
         do {

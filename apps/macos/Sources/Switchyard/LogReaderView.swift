@@ -85,7 +85,7 @@ private struct LogPage: View {
             actions(model)
         }
         .onAppear { query = tab.query }
-        .onChange(of: tab.query) { _, new in query = new }
+        .onChange(of: tab.query) { old, new in query = query.taking(new, since: old) }
     }
 
     private var status: some View {
@@ -150,33 +150,56 @@ private struct LogPage: View {
         .accessibilityLabel("Lines over time, \(tab.file.name): from \(LogClock.full(buckets.start)) to \(LogClock.full(buckets.time(of: count)))")
     }
 
+    /// One row, or two in a narrow window.
     private func filters(_ model: LogReaderModel) -> some View {
-        HStack(spacing: 8) {
-            TextField(query.pattern ? "Pattern" : "Words", text: $query.text)
-                .textFieldStyle(.roundedBorder).frame(minWidth: 140)
-                .onSubmit { Task { await model.apply(query, to: tab) } }
-            Toggle("pattern", isOn: $query.pattern).toggleStyle(ChoiceToggleStyle())
-                .onChange(of: query.pattern) { if !query.text.isEmpty, query.pattern != tab.query.pattern { Task { await model.apply(query, to: tab) } } }
-            ForEach(LogLevel.allCases, id: \.self) { level in
-                Toggle(level.title, isOn: Binding(get: { query.levels.contains(level) }, set: { on in
-                    if on { query.levels.insert(level) } else { query.levels.remove(level) }
-                    Task { await model.apply(query, to: tab) }
-                }))
-                .toggleStyle(ChoiceToggleStyle()).fixedSize()
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                searched(model)
+                narrowed(model)
+                Spacer(minLength: 0)
+                moving(model)
             }
-            if let from = query.from, let to = query.to {
-                Button { query.from = nil; query.to = nil; Task { await model.apply(query, to: tab) } } label: {
-                    Label("\(LogClock.full(from).suffix(8)) to \(LogClock.full(to).suffix(8))", systemImage: "xmark")
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) { searched(model) }
+                HStack(spacing: 8) {
+                    narrowed(model)
+                    Spacer(minLength: 0)
+                    moving(model)
                 }
-                .controlSize(.small).fixedSize().accessibilityLabel("Show every time")
             }
-            if !tab.query.isEmpty { Button("Clear") { query = LogQuery(); Task { await model.apply(query, to: tab) } }.controlSize(.small).fixedSize() }
-            if let words = tab.matchWords { Text(verbatim: words).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit() }
-            Spacer(minLength: 0)
-            TextField("Go to time", text: $time).textFieldStyle(.roundedBorder).frame(width: 110)
-                .onSubmit { Task { await model.jump(to: time, in: tab) } }
-            Toggle("Follow", isOn: Binding(get: { tab.follow }, set: { model.setFollow($0, of: tab) })).toggleStyle(ChoiceToggleStyle()).fixedSize()
         }
+    }
+
+    @ViewBuilder private func searched(_ model: LogReaderModel) -> some View {
+        TextField(query.pattern ? "Pattern" : "Words", text: $query.text)
+            .textFieldStyle(.roundedBorder).frame(minWidth: 140, idealWidth: 160)
+            .onSubmit { Task { await model.apply(query, to: tab) } }
+        Toggle("pattern", isOn: $query.pattern).toggleStyle(ChoiceToggleStyle()).fixedSize()
+            .onChange(of: query.pattern) { if !query.text.isEmpty, query.pattern != tab.query.pattern { Task { await model.apply(query, to: tab) } } }
+        ForEach(LogLevel.allCases, id: \.self) { level in
+            Toggle(level.title, isOn: Binding(get: { query.levels.contains(level) }, set: { on in
+                if on { query.levels.insert(level) } else { query.levels.remove(level) }
+                Task { await model.apply(query, to: tab) }
+            }))
+            .toggleStyle(ChoiceToggleStyle()).fixedSize()
+        }
+    }
+
+    @ViewBuilder private func narrowed(_ model: LogReaderModel) -> some View {
+        if let from = query.from, let to = query.to {
+            Button { query.from = nil; query.to = nil; Task { await model.apply(query, to: tab) } } label: {
+                Label(tab.spanWords(from, to), systemImage: "xmark")
+            }
+            .controlSize(.small).fixedSize().accessibilityLabel("Show every time")
+        }
+        if !tab.query.isEmpty { Button("Clear") { query = LogQuery(); Task { await model.apply(query, to: tab) } }.controlSize(.small).fixedSize() }
+        if let words = tab.matchWords { Text(verbatim: words).font(.caption).foregroundStyle(.secondary).lineLimit(1).monospacedDigit() }
+    }
+
+    @ViewBuilder private func moving(_ model: LogReaderModel) -> some View {
+        TextField("Go to time", text: $time).textFieldStyle(.roundedBorder).frame(width: 110)
+            .onSubmit { Task { await model.jump(to: time, in: tab) } }
+        Toggle("Follow", isOn: Binding(get: { tab.follow }, set: { model.setFollow($0, of: tab) })).toggleStyle(ChoiceToggleStyle()).fixedSize()
     }
 
     /// The clicked line in full, with the fields of a JSON line.

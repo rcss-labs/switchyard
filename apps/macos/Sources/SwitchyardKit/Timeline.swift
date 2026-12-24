@@ -262,6 +262,18 @@ public final class TimelineModel {
         waitingReading = nil
         shownSpan = span
         if data != answer { data = answer }
+        follow(answer)
+    }
+
+    /// The clicked piece as the new reading has it: it grows, and the span moves over it.
+    private func follow(_ answer: Timeline) {
+        guard let selected else { return }
+        let old = selected.piece
+        func shared(_ piece: TimelinePiece) -> TimeInterval { min(piece.to, old.to).timeIntervalSince(max(piece.from, old.from)) }
+        let piece = answer.lanes.first { $0.sessionId == selected.sessionId }?.pieces
+            .filter { $0.kind == old.kind && shared($0) > 0 }.max { shared($0) < shared($1) }
+        let new = piece.map { Selected(sessionId: selected.sessionId, piece: $0) }
+        if new != selected { self.selected = new }
     }
 
     public func choose(_ span: TimelineSpan) async {

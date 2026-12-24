@@ -167,4 +167,68 @@ import FakeCoreKit
         let lines: LogLines = FakeReach.fixture("log_lines.json")
         #expect(lines.lines[1].more == true && lines.lines[3].cutWords?.hasPrefix("cut, ") == true)
     }
+
+    @Test(arguments: [false, true]) func aReplacedFileForgetsItsLinesAndBringsThePlaceBackIntoIt(filtered: Bool) async throws {
+        let (server, store, _, tab) = try await opened(10_000); defer { server.stop(); store.stop() }
+        if filtered {
+            var query = LogQuery(); query.levels = [.error]
+            await store.logReader.apply(query, to: tab)
+        }
+        store.logReader.scroll(to: 80, of: tab)
+        store.logReader.select(80, extending: false, in: tab)
+        #expect(await waitUntil { tab.lines[80] != nil })
+        let shorter = server.state.reach.changeLog(tab.file.id) { $0.lines = 40; $0.notes = ["the file was replaced; read anew"] }
+        // Core searches the new file again and says how many it has now.
+        var again = tab.filter
+        again?.matches = 1
+        if let again { server.state.reach.putFilter(again) }
+        server.broadcast(.logChanged(file: shorter))
+        if let again { server.broadcast(.logFilterChanged(id: tab.file.id, filter: again)) }
+        #expect(await waitUntil { tab.total == (filtered ? 1 : 40) && tab.top == (filtered ? 1 : 11) })
+        #expect(tab.selection == nil && tab.clicked == nil)
+        #expect(await waitUntil { tab.lines.count == (filtered ? 1 : 40) })
+    }
+
+    @Test func aGrowingWindowAtTheEndLeavesNoRowsEmpty() async throws {
+        let (server, store, _, tab) = try await opened(1000); defer { server.stop(); store.stop() }
+        store.logReader.scroll(to: 1000, of: tab)
+        #expect(tab.top == 971)
+        store.logReader.setRows(50, of: tab)
+        #expect(tab.top == 951)
+        #expect(await waitUntil { tab.lines[951] != nil && tab.lines[1000] != nil })
+    }
+
+
+    @Test func whatIsTypedWhileAnAnswerIsOnItsWayStays() {
+        let old = LogQuery()
+        var sent = old; sent.text = "time"; sent.levels = [.error]
+        var field = sent; field.text = "timeout"
+        let kept = field.taking(sent, since: old)
+        #expect(kept.text == "timeout" && kept.levels == [.error])
+        // A field nobody touched says what Core was asked.
+        #expect(old.taking(sent, since: old) == sent)
+        #expect(sent.taking(LogQuery(), since: sent) == LogQuery())
+    }
+
+    @Test func aDraggedSpanNamesTheDayWhenTheLogHasMoreThanOne() {
+        var file = LogFile(id: "l1", path: "/var/log/app.log")
+        let start = FakeReach.logStart
+        file.from = start
+        file.to = start + 100
+        let tab = LogTab(file)
+        #expect(tab.spanWords(start, start + 60) == "\(LogClock.full(start).suffix(8)) to \(LogClock.full(start + 60).suffix(8))")
+        tab.file.to = start + 2 * 86400
+        #expect(tab.spanWords(start, start + 86400) == "\(LogClock.line(start, withDay: true)) to \(LogClock.line(start + 86400, withDay: true))")
+    }
+
+    @Test func clearingEndsCoresSearch() async throws {
+        let (server, store, _, tab) = try await opened(1000); defer { server.stop(); store.stop() }
+        var query = LogQuery(); query.text = "line"
+        await store.logReader.apply(query, to: tab)
+        await store.logReader.apply(LogQuery(), to: tab)
+        #expect(server.state.reach.called("logs.filter").last == .object(["id": .string(tab.file.id)]))
+        #expect(tab.filter == nil && tab.total == 1000)
+        // Back at the line that was on top: the first match.
+        #expect(await waitUntil { tab.top == 100 && tab.lines[100]?.n == 100 })
+    }
 }

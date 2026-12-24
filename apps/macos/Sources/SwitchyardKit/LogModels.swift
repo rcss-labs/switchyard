@@ -139,6 +139,17 @@ public struct LogQuery: Equatable, Sendable {
     public init() {}
     public var isEmpty: Bool { text.isEmpty && levels.isEmpty && from == nil && to == nil }
 
+    /// What the fields say after an answer about `new`: a field the owner changed since `old` was shown stays theirs.
+    public func taking(_ new: LogQuery, since old: LogQuery) -> LogQuery {
+        var result = self
+        if text == old.text { result.text = new.text }
+        if pattern == old.pattern { result.pattern = new.pattern }
+        if levels == old.levels { result.levels = new.levels }
+        if from == old.from { result.from = new.from }
+        if to == old.to { result.to = new.to }
+        return result
+    }
+
     func params(_ id: String) -> JSONValue {
         var p: [String: JSONValue] = ["id": .string(id)]
         if !text.isEmpty { p[pattern ? "pattern" : "words"] = .string(text) }

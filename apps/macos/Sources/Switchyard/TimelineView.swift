@@ -117,6 +117,8 @@ struct AgentTimelineView: View {
                 .font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 8)
             }
         }
+        // Lanes scrolled away from under a resting pointer send no "left". The next move holds again.
+        .onScrollGeometryChange(for: CGFloat.self, of: { $0.contentOffset.y }) { _, _ in model.pointerLeft() }
     }
 
     private var legend: some View {

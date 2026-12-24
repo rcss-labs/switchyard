@@ -95,6 +95,11 @@ public final class FakeReach: @unchecked Sendable {
             guard let file = logs[text("id")] else { throw gone }
             if text("pattern") == "(" { throw RPCFailure(-32602, "regex parse error: unclosed group") }
             made += 1
+            // Nothing set: no filter, and the running search ends.
+            if case .object(let asked) = params, asked.count == 1 {
+                filters = [:]
+                return try JSONValue(encoding: LogFilter(filterId: "f\(made)", state: .ready, matches: 0))
+            }
             let filter = LogFilter(filterId: "f\(made)", state: .ready, matches: file.lines / 100, matchedBytes: file.lines, searchedBytes: file.bytes)
             filters[filter.filterId] = filter
             return try JSONValue(encoding: filter)
