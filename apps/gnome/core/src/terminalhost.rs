@@ -334,7 +334,56 @@ const NAMES_SHOWN: usize = 5;
 
 /// The question to ask before quitting, or None when nothing would be interrupted (or when Core
 /// predates the direct terminal: nothing runs here).
+/// The question to ask before quitting, or None when nothing would be lost.
 pub fn quit_dialog(state: &AppState, reason: QuitReason) -> Option<QuitDialog> {
+    let untold = untold_words(state);
+    match stops_agents(state, reason) {
+        Some(mut dialog) => {
+            if let Some(untold) = untold {
+                dialog.body.push_str(&format!("\n\n{untold}"));
+            }
+            Some(dialog)
+        }
+        None => untold.map(|body| QuitDialog {
+            heading: match reason {
+                QuitReason::Quit => "Quit Switchyard?".into(),
+                QuitReason::Update => "Update now?".into(),
+            },
+            body,
+            quit_label: match reason {
+                QuitReason::Quit => "Quit",
+                QuitReason::Update => "Update",
+            },
+            cancel_label: "Cancel",
+            names: vec![],
+        }),
+    }
+}
+
+/// The bundles whose agents have not heard of them: after a quit nobody tells them.
+fn untold_words(state: &AppState) -> Option<String> {
+    let lines: Vec<String> = state
+        .insight
+        .untold()
+        .iter()
+        .map(|(session, bundle)| {
+            let agent = state.agents.get(session).map(|s| s.name.as_str());
+            format!(
+                "\u{201c}{}\u{201d} was not told of the bundle {}.",
+                crate::copies::visible(agent.unwrap_or("An agent")),
+                crate::copies::visible(bundle)
+            )
+        })
+        .collect();
+    (!lines.is_empty()).then(|| {
+        format!(
+            "{}\nThe card of a bundle offers \u{201c}Tell the agent\u{201d}.",
+            lines.join("\n")
+        )
+    })
+}
+
+fn stops_agents(state: &AppState, reason: QuitReason) -> Option<QuitDialog> {
     if !state.direct_terminal() {
         return None;
     }

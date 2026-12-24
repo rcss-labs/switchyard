@@ -1,0 +1,46 @@
+{
+  "repos": [
+    {
+      "repo": "/home/sam/code/shop",
+      "name": "shop",
+      "base": "main",
+      "fetched_at": "2026-12-24T06:00:00Z",
+      "rows": [
+        {
+          "session_id": "s-checkout",
+          "branch": "fix/checkout-timeout",
+          "head": "3f2a91c",
+          "ahead": 4,
+          "behind": 12,
+          "unpushed": 2,
+          "has_remote": true,
+          "changed": 3,
+          "untracked": 1,
+          "last_commit": {"subject": "fix: retry the payment call once", "at": "2026-12-24T08:40:00Z"},
+          "pull": {"number": 41, "state": "open", "url": "https://github.com/example/shop/pull/41"}
+        },
+        {
+          "session_id": "s-search",
+          "branch": "fix/checkout-timeout",
+          "head": "3f2a91c",
+          "has_remote": false,
+          "changed": 0,
+          "untracked": 0,
+          "in_progress": "a rebase is not finished",
+          "same_branch_as": ["s-checkout"],
+          "merged_by": "s-checkout"
+        },
+        {"session_id": "s-slow", "has_remote": false}
+      ]
+    },
+    {
+      "repo": "/srv/infra",
+      "host": "build-box",
+      "name": "infra",
+      "fetching": true,
+      "error": "git fetch failed: could not read from the remote",
+      "rows": []
+    }
+  ],
+  "not_listed": ["old-box"]
+}

@@ -31,6 +31,11 @@ pub enum Change {
     TerminalWanted(String),
     /// Core asks this app to type the line after a limit reset, and to say what it did.
     TerminalType(crate::limits::TypeRequest),
+    /// A bundle this app added to a running agent is ready: the agent is told (`bundles.told`).
+    TellBundle {
+        session_id: String,
+        id: String,
+    },
 }
 
 /// How `runs.stop_all` ended, from the app's side.
@@ -105,6 +110,16 @@ struct Inner {
     lists_asked: AtomicU64,
     /// Numbers the `collisions.list` calls.
     collisions_asked: AtomicU64,
+    /// The plan screen is on show.
+    plan_shown: std::sync::atomic::AtomicBool,
+    /// The window is minimised.
+    plan_paused: std::sync::atomic::AtomicBool,
+    plan_mark: Mutex<plan::Mark>,
+    /// Numbers the questions for the plan, and the newest answered one.
+    /// The last reading for the screen was answered: it shows what there is.
+    plan_looked: std::sync::atomic::AtomicBool,
+    plan_asked: AtomicU64,
+    plan_taken: AtomicU64,
     /// The `terminal_type` requests that were taken up; a repeated one is ignored.
     typed_ids: Mutex<HashSet<String>>,
 }
@@ -123,6 +138,8 @@ fn close(attempt: Arc<Attempt>) {
 }
 
 mod copies;
+mod insight;
+mod plan;
 mod tickets;
 
 /// A running `connectors.connect`. An older Core has nothing to cancel.
@@ -164,6 +181,12 @@ impl Controller {
                 connectors_asked: AtomicU64::new(0),
                 lists_asked: AtomicU64::new(0),
                 collisions_asked: AtomicU64::new(0),
+                plan_shown: Default::default(),
+                plan_paused: Default::default(),
+                plan_mark: Default::default(),
+                plan_looked: Default::default(),
+                plan_asked: AtomicU64::new(0),
+                plan_taken: AtomicU64::new(0),
                 typed_ids: Mutex::default(),
             }
         });
@@ -329,6 +352,7 @@ impl Controller {
                 self.register_terminals();
                 self.load_all();
                 self.read_copies_again();
+                self.read_insight_again();
                 self.probe_answer_support();
                 self.probe_connect_support();
                 self.load_projects();
@@ -371,9 +395,22 @@ impl Controller {
                     }
                     return;
                 }
+                let reload_running = matches!(event, Event::RunningChanged {});
+                let reload_branches = matches!(event, Event::BranchesChanged {});
+                let tools_of = match &event {
+                    Event::ToolboxChanged { session_id } => Some(session_id.clone()),
+                    _ => None,
+                };
+                // Looked at after the event is applied.
+                let tell_of = match &event {
+                    Event::BundleChanged { session_id, .. } => Some(session_id.clone()),
+                    Event::SessionChanged(session) => Some(session.id.clone()),
+                    _ => None,
+                };
                 let reload_collisions = matches!(event, Event::CollisionsChanged {});
                 let reload_inbox = matches!(event, Event::InboxChanged { .. });
                 // A project that was opened is listed again.
+                let reload_plan = matches!(event, Event::PlanChanged {});
                 let reload_teach = match &event {
                     Event::TeachChanged { project, .. } => {
                         Some(project.clone()).filter(|p| self.snapshot().teach.contains_key(p))
@@ -397,8 +434,25 @@ impl Controller {
                 if reload_inbox {
                     self.load_inbox();
                 }
+                if let Some(session) = tell_of {
+                    self.tell_waiting(&session);
+                }
+                if reload_running {
+                    self.load_running();
+                }
+                if reload_branches {
+                    self.load_branches();
+                }
+                if tools_of.is_some()
+                    && self.inner.state.lock().unwrap().insight.toolbox.shown() == tools_of.as_ref()
+                {
+                    self.load_toolbox(false);
+                }
                 if reload_collisions {
                     self.load_collisions();
+                }
+                if reload_plan {
+                    self.plan_changed();
                 }
                 if let Some(project) = reload_teach {
                     self.load_teach(&project, false);
@@ -1361,6 +1415,7 @@ impl Controller {
         self.load_update_status();
         self.probe_remove_support();
         self.load_watch();
+        self.plan_after_connect();
     }
 
     /// The cards of two agents and the limits, from a Core that has them.

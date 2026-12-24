@@ -12,6 +12,7 @@ use crate::jump::Jump;
 use crate::leaving::Leaving;
 use crate::machine::MachineView;
 use crate::notify::{Desktop, Notifications};
+use crate::plan::PlanView;
 use crate::questions_page::QuestionsPage;
 use crate::search_page::SearchPage;
 use crate::settings::SettingsView;
@@ -57,12 +58,14 @@ pub struct MainWindow {
     actions_slot: gtk::Box,
     inbox: Rc<InboxView>,
     questions: Rc<QuestionsPage>,
+    plan: Rc<PlanView>,
     answering: Rc<Answering>,
     jump: Rc<Jump>,
     extensions: Rc<ExtensionsView>,
     usage: Rc<UsageView>,
     machine: Rc<MachineView>,
     search: Rc<SearchPage>,
+    branches: Rc<crate::branches_page::BranchesPage>,
     sidebar_page: adw::NavigationPage,
     agent: Rc<AgentView>,
     settings: Rc<SettingsView>,
@@ -90,6 +93,11 @@ pub struct MainWindow {
     terminals: Rc<Terminals>,
     /// Agents are being stopped for a quit: the question is answered, nothing else may start a quit.
     stopping: Cell<bool>,
+}
+
+/// Minimised, or otherwise nothing of it is drawn.
+fn away(state: gtk::gdk::ToplevelState) -> bool {
+    state.intersects(gtk::gdk::ToplevelState::MINIMIZED | gtk::gdk::ToplevelState::SUSPENDED)
 }
 
 impl MainWindow {
@@ -160,6 +168,7 @@ impl MainWindow {
         let agent = AgentView::new(ctx.clone(), answering.clone());
         let questions = QuestionsPage::new(ctx.clone(), answering.clone());
         questions.attach_keys(&window);
+        let plan = PlanView::new(ctx.clone(), answering.clone());
         let settings = SettingsView::new(ctx.clone());
         let disconnected = DisconnectedView::new(controller.socket_path());
 
@@ -180,11 +189,14 @@ impl MainWindow {
         stack.add_named(&inbox.root, Some("inbox"));
         stack.add_named(&agent.root, Some("agent"));
         stack.add_named(&questions.root, Some("questions"));
+        stack.add_named(&plan.root, Some("plan"));
         stack.add_named(&settings.root, Some("settings"));
         stack.add_named(&extensions.root, Some("extensions"));
         stack.add_named(&usage.root, Some("usage"));
         stack.add_named(&machine.root, Some("machine"));
         stack.add_named(&search.root, Some("search"));
+        let branches = crate::branches_page::BranchesPage::new(ctx.clone());
+        stack.add_named(&branches.root, Some("branches"));
 
         let window_title = adw::WindowTitle::new("Inbox", "");
         let title_stack = gtk::Stack::new();
@@ -294,12 +306,14 @@ impl MainWindow {
             actions_slot,
             inbox,
             questions,
+            plan,
             answering,
             jump,
             extensions,
             usage,
             machine,
             search,
+            branches,
             sidebar_page,
             agent,
             settings,
@@ -322,6 +336,33 @@ impl MainWindow {
         });
 
         *jumping.borrow_mut() = Rc::downgrade(&win);
+
+        // Nothing of the instruments is read while the window is out of sight.
+        let watched = win.ctx.controller.clone();
+        win.window
+            .connect_visible_notify(move |window| watched.set_away(!window.is_visible()));
+        let watched = win.ctx.controller.clone();
+        win.window.connect_realize(move |window| {
+            let surface = window.surface();
+            let Some(surface) = surface.and_then(|s| s.downcast::<gtk::gdk::Toplevel>().ok())
+            else {
+                return;
+            };
+            let watched = watched.clone();
+            surface.connect_state_notify(move |surface| {
+                let away = away(surface.state());
+                watched.set_away(away);
+                watched.plan_pause(away);
+            });
+        });
+
+        // A window that is closed away shows no plan; one that comes back does.
+        let weak = Rc::downgrade(&win);
+        win.window.connect_visible_notify(move |_| {
+            if let Some(win) = weak.upgrade() {
+                win.ctx.command(UiCommand::Refresh);
+            }
+        });
 
         // Remember the window and sidebar size. Closing the window hides it (see `close_action`): the agents
         // run in the app's terminals, which keep running.
@@ -358,7 +399,8 @@ impl MainWindow {
                     });
                     return gtk::glib::Propagation::Stop;
                 }
-                // The app goes with this window.
+                // The app goes with this window, and the screen is left with it.
+                win.plan.set_shown(false);
                 win.notifications.withdraw_questions();
             }
             gtk::glib::Propagation::Proceed
@@ -391,6 +433,9 @@ impl MainWindow {
                     Change::TerminalType(request) => {
                         crate::limit_typing::type_after(&win.answering, request)
                     }
+                    Change::TellBundle { session_id, id } => {
+                        crate::bundle_tell::tell(&win.ctx, &win.terminals, &session_id, &id)
+                    }
                 }
             }
         });
@@ -407,6 +452,11 @@ impl MainWindow {
 
         win.refresh();
         win
+    }
+
+    /// Before what a clicked notification opens.
+    pub fn notice_clicked(&self) {
+        self.plan.leaving_by_notice(self.window.is_active());
     }
 
     pub fn present(&self) {
@@ -451,8 +501,17 @@ impl MainWindow {
                 self.select(Selection::Extensions, None);
                 self.extensions.show_files();
             }
+            UiCommand::OpenPlan => self.select(Selection::Plan, None),
+            UiCommand::OpenWorker(id, worker) => {
+                self.select(Selection::Agent(id), Some(Panel::Workers));
+                self.agent.show_worker(&worker);
+            }
             UiCommand::OpenUsage => self.select(Selection::Usage, None),
             UiCommand::OpenMachine => self.select(Selection::Machine, None),
+            UiCommand::TellBundle(session, id) => {
+                crate::bundle_tell::tell(&self.ctx, &self.terminals, &session, &id)
+            }
+            UiCommand::OpenBranches => self.select(Selection::Branches, None),
             UiCommand::OpenSearch => {
                 self.select(Selection::Search, None);
                 self.search.focus_words();
@@ -519,7 +578,9 @@ impl MainWindow {
             Selection::Extensions => SavedSelection::Extensions,
             Selection::Usage => SavedSelection::Usage,
             Selection::Machine => SavedSelection::Machine,
+            Selection::Plan => SavedSelection::Plan,
             Selection::Search => SavedSelection::Search,
+            Selection::Branches => SavedSelection::Branches,
             Selection::Settings(page) => SavedSelection::Settings {
                 page: page.name().to_string(),
             },
@@ -563,12 +624,14 @@ impl MainWindow {
             }
             JumpAction::Teach(project) => self.command(UiCommand::Teach(project)),
             JumpAction::Questions => self.command(UiCommand::OpenQuestions),
+            JumpAction::Branches => self.command(UiCommand::OpenBranches),
             JumpAction::RefreshInbox => self.inbox.check_sources(),
             JumpAction::SearchOldWork => {
                 // The list, not a conversation that was left open.
                 self.search.back();
                 self.command(UiCommand::OpenSearch);
             }
+            JumpAction::Plan => self.command(UiCommand::OpenPlan),
             JumpAction::CheckUpdates => crate::updates::check_now(&self.ctx, || {}),
             JumpAction::Finish(id) => {
                 let state = self.ctx.controller.snapshot();
@@ -625,11 +688,13 @@ impl MainWindow {
         match viewstate::resolve_selection(saved.as_ref(), state) {
             SavedSelection::Inbox => Selection::Inbox,
             SavedSelection::Questions => Selection::Questions,
+            SavedSelection::Plan => Selection::Plan,
             SavedSelection::Agent { id } => Selection::Agent(id),
             SavedSelection::Extensions => Selection::Extensions,
             SavedSelection::Usage => Selection::Usage,
             SavedSelection::Machine => Selection::Machine,
             SavedSelection::Search => Selection::Search,
+            SavedSelection::Branches => Selection::Branches,
             SavedSelection::Settings { page } => {
                 Selection::Settings(SettingsPage::from_name(&page).unwrap_or(SettingsPage::General))
             }
@@ -718,6 +783,7 @@ impl MainWindow {
                 }
             }
             Some("usage") => self.select(Selection::Usage, None),
+            Some("branches") => self.select(Selection::Branches, None),
             Some("collisions") => self.handle(UiCommand::OpenCollisions),
             Some("limits") => {
                 self.select(Selection::Inbox, None);
@@ -778,6 +844,7 @@ impl MainWindow {
                 self.select(Selection::Extensions, None);
                 crate::extensions::install_dialog(&self.ctx, &self.extensions.root);
             }
+            Some("plan") => self.select(Selection::Plan, None),
             Some("settings") => {
                 let page = parts
                     .next()
@@ -1057,6 +1124,9 @@ impl MainWindow {
         }
 
         let mut selection = self.selected();
+        // The plan is read only while it is what the owner sees.
+        self.plan
+            .set_shown(selection == Selection::Plan && self.window.is_visible());
         // Core resumes the agent the owner is looking at first.
         self.ctx.controller.set_on_screen(match &selection {
             Selection::Agent(id) => Some(id.clone()),
@@ -1077,6 +1147,10 @@ impl MainWindow {
                     "Inbox",
                     &format!("{} unseen", state.inbox_unseen()),
                 );
+            }
+            Selection::Plan => {
+                self.plan.refresh(&state);
+                self.show_page("plan", "Plan", "");
             }
             Selection::Questions => {
                 self.questions.refresh(&state);
@@ -1099,6 +1173,10 @@ impl MainWindow {
                 self.show_page("machine", "Machine", "");
             }
             Selection::Search => self.show_page("search", "Search old work", ""),
+            Selection::Branches => {
+                self.branches.refresh(&state);
+                self.show_page("branches", "Branches", "");
+            }
             Selection::Settings(page) => {
                 self.settings.refresh(&state);
                 self.show_page("settings", "Settings", page.label());
@@ -1229,6 +1307,8 @@ impl MainWindow {
     pub fn quit_app(self: &Rc<Self>) {
         self.when_quit_allowed(None, QuitReason::Quit, |win| {
             win.notifications.withdraw_questions();
+            // The screen is left with the app.
+            win.plan.set_shown(false);
             win.app.quit()
         });
     }
@@ -1358,6 +1438,7 @@ impl MainWindow {
         self.ctx.save_view();
         match crate::updates::start_again_after_exit() {
             Ok(()) => {
+                self.plan.set_shown(false);
                 self.notifications.withdraw_questions();
                 self.app.quit()
             }
@@ -1418,5 +1499,18 @@ fn scroll_to(root: &gtk::Widget, name: &str) {
 fn click(root: &gtk::Widget, name: &str) {
     if let Some(button) = find(root, name).and_downcast::<gtk::Button>() {
         button.emit_clicked();
+    }
+}
+
+#[cfg(test)]
+mod away_tests {
+    use super::away;
+    use gtk::gdk::ToplevelState;
+
+    #[test]
+    fn minimised_and_suspended_are_away() {
+        assert!(away(ToplevelState::MINIMIZED | ToplevelState::FOCUSED));
+        assert!(away(ToplevelState::SUSPENDED));
+        assert!(!away(ToplevelState::MAXIMIZED | ToplevelState::FOCUSED));
     }
 }

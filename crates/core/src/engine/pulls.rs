@@ -98,8 +98,14 @@ impl Pulls {
         gates.entry(id.to_string()).or_default().clone()
     }
 
+    /// How long GitHub still limits requests.
+    pub(super) fn limit_left(&self) -> Option<Duration> {
+        let until = (*self.limited.lock().unwrap())?;
+        until.checked_duration_since(Instant::now())
+    }
+
     /// Why nothing is asked of GitHub now, in words.
-    fn limit(&self) -> Option<IntakeError> {
+    pub(super) fn limit(&self) -> Option<IntakeError> {
         let until = (*self.limited.lock().unwrap())?;
         let left = until.checked_duration_since(Instant::now())?;
         Some(IntakeError::RateLimited {
@@ -109,7 +115,7 @@ impl Pulls {
         })
     }
 
-    fn note_limit(&self, error: &IntakeError) {
+    pub(super) fn note_limit(&self, error: &IntakeError) {
         if let IntakeError::RateLimited { retry_after, .. } = error {
             *self.limited.lock().unwrap() = Some(Instant::now() + *retry_after);
         }
@@ -166,6 +172,31 @@ impl Engine {
     /// The pull request of an agent as it was last read.
     pub(super) fn pull_known(&self, id: &str) -> Option<switchyard_proto::PullRequest> {
         self.pulls.view(id).pull
+    }
+
+    /// The pull request of an agent as it was last read, and the commit its merge made.
+    pub(super) fn pull_read(
+        &self,
+        id: &str,
+    ) -> Option<(switchyard_proto::PullRequest, Option<String>)> {
+        self.pulls.with(id, |f| {
+            let read = f.read.as_ref()?;
+            Some((read.pull.clone(), read.merge_commit.clone()))
+        })
+    }
+}
+
+/// The one word of a pull request's state, for the timeline.
+fn timeline_state(pull: &PullRequest) -> &'static str {
+    let failed = pull.checks.iter().any(|c| c.state == CheckState::Failed);
+    match pull.state {
+        PullState::Merged => "merged",
+        PullState::Closed => "closed",
+        _ if failed => "checks failed",
+        _ if pull.merge_state == Some(MergeState::Ready) => "ready to merge",
+        _ if needs_you(pull) => "needs you",
+        PullState::Draft => "draft",
+        _ => "open",
     }
 }
 
@@ -424,10 +455,16 @@ impl Engine {
         });
         if let Ok(read) = &read {
             self.tell(&session, read);
+            let state = timeline_state(&read.pull);
+            let since = session.created_at;
+            let opened = read.opened_at;
+            self.timeline
+                .pull_request(id, &read.pull, state, opened, since, self.now());
             self.needs_owner(id, needs_you(&read.pull));
         }
         if changed {
             let view = self.pulls.view(id);
+            self.plan.touch();
             self.bus.publish(&Event::PullRequestChanged(Box::new(view)));
         }
     }
@@ -568,6 +605,7 @@ impl Engine {
             Some(_) => self.follow_held(&p.id, true).await,
             None => {
                 let view = self.pulls.view(&p.id);
+                self.plan.touch();
                 self.bus.publish(&Event::PullRequestChanged(Box::new(view)));
             }
         }

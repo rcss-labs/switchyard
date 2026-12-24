@@ -11,7 +11,7 @@ public enum JumpAction: Equatable, Sendable {
     case newFromTemplate(String)
     /// `key`: of the question that was listed, so that Yes never goes to another.
     case answerYes(session: String, key: String)
-    case questions, refreshInbox, checkUpdates, searchOldWork
+    case questions, refreshInbox, checkUpdates, searchOldWork, plan, branches
     case finish(String)
     /// "What agents should know" of a project.
     case teach(String)
@@ -121,8 +121,10 @@ extension AppStore {
             }
         }
         if !asking.isEmpty || !typed.isEmpty { act("questions", "Questions", .questions) }
+        if plan.supported { act("plan", "Plan", .plan) }
         if search.supported { act("search", "Search old work", .searchOldWork) }
         act("refresh", "Refresh Inbox", .refreshInbox)
+        if branches.supported { act("branches", "Branches", .branches) }
         if copies.supported { act("free-disk", "Free disk space", .settings(pane: "Disk")) }
         if !typed.isEmpty {
             for session in sessions where session.state != .done && session.workspaceKind != .scratch {
@@ -186,7 +188,9 @@ extension AppStore {
             showNewAgent = true
         case .answerYes(let id, let key): Task { await answer(.yes(auto: false), session: id, question: key) }
         case .questions: route = .questions
+        case .plan: route = .plan
         case .searchOldWork: search.close(); route = .search
+        case .branches: route = .branches
         case .refreshInbox: Task { let errors = await refreshInbox(); if !errors.isEmpty { showToast(errors.joined(separator: "\n"), isError: true) } }
         case .checkUpdates: Task { await checkForUpdates() }
         case .teach(let project): Task { await teach.open(project) }

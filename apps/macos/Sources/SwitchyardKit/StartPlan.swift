@@ -41,6 +41,7 @@ public final class StartPlan: Identifiable {
 
     init(_ ids: [String], store: AppStore) {
         self.store = store
+        files.takesBundles = store.bundles.supported
         lines = ids.compactMap { store.shownItem($0) }.map { item in
             let agent = item.sessionId.flatMap { store.session($0) }?.name
             return StartLine(item: item, agentName: agent, included: agent == nil)
@@ -165,6 +166,26 @@ public final class StartPlan: Identifiable {
         return !chosen.isEmpty && chosen.allSatisfy { status(of: $0) == .started }
     }
 
+    /// The accounts the lines will work as differ by repository and computer only.
+    public struct AccountChoice: Equatable, Sendable, Identifiable {
+        public var repo: String?
+        public var host: String?
+        public var lines: [String]
+        public var id: String { "\(repo ?? "")\n\(host ?? "")" }
+    }
+
+    public var accountChoices: [AccountChoice] {
+        var choices: [AccountChoice] = []
+        for line in lines where line.included {
+            let path = repo(of: line.id), computer = host(of: line.id)
+            let repo = path.isEmpty ? (needsFolder && !folder.isEmpty ? folder : nil) : path
+            let host = computer == localHostName ? nil : computer
+            if let i = choices.firstIndex(where: { $0.repo == repo && $0.host == host }) { choices[i].lines.append(line.id) }
+            else { choices.append(AccountChoice(repo: repo, host: host, lines: [line.id])) }
+        }
+        return choices
+    }
+
     // MARK: Suggestions
 
     public func close() {
@@ -234,10 +255,15 @@ public final class StartPlan: Identifiable {
                 remoteControl: RemoteControlChoice.toSend(agent: agent, setting: store.settings.remoteControl, choice: template?.remoteControl))
             return (id, line.sessionId, request)
         }
+        if store.instrumentsKnown { files.takesBundles = store.bundles.supported }
         let attached = store.attachmentsSupported ? files.paths : []
+        let bundled = store.bundles.supported ? files.bundlePaths : []
         let outgoing: [(id: String, session: String?, request: CreateSession)] = work.map { item in
             var request = item.request
-            if !attached.isEmpty, !withoutFiles.contains(item.id) { request.attachments = attached }
+            if !withoutFiles.contains(item.id) {
+                if !attached.isEmpty { request.attachments = attached }
+                if !bundled.isEmpty { request.bundles = bundled }
+            }
             return (item.id, item.session, request)
         }
         for item in outgoing {

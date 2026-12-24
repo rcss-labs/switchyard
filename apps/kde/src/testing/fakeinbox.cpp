@@ -38,7 +38,7 @@ const char *const kTicket = R"json({
   {"key":"DO-4633","title":"Copy the data and compare the counts","chip":{"text":"In Progress","tone":"info"},"url":"https://example.atlassian.net/browse/DO-4633"},
   {"key":"DO-4634","title":"Switch the services over","chip":{"text":"To Do","tone":"neutral"},"url":"https://example.atlassian.net/browse/DO-4634"}]},
  {"title":"Linked issues","count":"1","links":[{"key":"blocks DO-4700","title":"Turn off the old EC2 instance","chip":{"text":"To Do","tone":"neutral"},"url":"https://example.atlassian.net/browse/DO-4700"}]},
- {"title":"Attachments","count":"1","links":[{"title":"mongo-queries.txt","chip":{"text":"12 KB","tone":"neutral"},"url":"https://example.atlassian.net/rest/api/3/attachment/content/1"}]},
+ {"title":"Attachments","count":"1","links":[{"title":"mongo-queries.txt","attachment_id":"1","chip":{"text":"12 KB","tone":"neutral"},"url":"https://example.atlassian.net/rest/api/3/attachment/content/1"}]},
  {"title":"Comments","count":"14","note":"12 older comments are in Jira","comments":[
   {"author":"Dana Levi","at":"2026-12-21T09:10:00Z","markdown":"The queries are listed in the attachment. Two of them use `$where`."},
   {"author":"Omer Katz","at":"2026-12-22T14:32:00Z","markdown":"I rewrote both. The log of the last run:\n\n```\n2026-12-22T14:20:11Z compare orders: 418220 documents, 0 differences\n```\n\nReady when you are."}]}

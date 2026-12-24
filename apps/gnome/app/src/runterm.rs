@@ -298,12 +298,14 @@ echo THE-LAST-LINE
         crate::pull_tests::the_pull_request_panel();
         crate::search_tests::search_old_work();
         crate::watch_tests::circles_collisions_and_limits();
+        crate::plan_tests::the_plan_screen();
         crate::jump_tests::the_jump_field();
         crate::item_actions_tests::changing_items();
         crate::templates_tests::templates();
         crate::start_tests::starting_several();
         crate::later_tests::progress_tickets_lessons_and_files();
         crate::copies_tests::freeing_the_disk();
+        crate::insight_tests::the_instruments_on_agents();
     }
 
     fn a_chosen_container_survives_a_refresh_and_the_filter_works() {

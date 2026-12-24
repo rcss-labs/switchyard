@@ -103,6 +103,9 @@ impl Engine {
             .or_else(|| source.as_ref().map(|s| s.title.clone()))
             .unwrap_or_else(|| "Untitled agent".into());
         let session = Session {
+            account: None,
+            files: None,
+            running: 0,
             id: id.clone(),
             name,
             source_item_id: req.source_item_id.clone(),
@@ -295,6 +298,10 @@ impl Engine {
             .then(|| session.conversation_id.clone())
             .flatten();
         let files = self.first_attachments(&session, &ws).await?;
+        let bundles = match resume {
+            Some(_) => Default::default(),
+            None => self.first_bundles(&session, &req.bundles).await,
+        };
         let mut options = LaunchOptions {
             first_prompt: match resume {
                 Some(_) => req.first_prompt.clone(),
@@ -305,6 +312,7 @@ impl Engine {
             images: Vec::new(),
         };
         files.add_to(&mut options);
+        bundles.add_to(&mut options);
         let idle = options.resume.is_some() && options.first_prompt.is_none();
         created.launched = true;
         self.launch_agent(&session, &ws, &options).await?;
@@ -431,6 +439,28 @@ impl Engine {
                         spec.executable.clone(),
                     )
                     .await);
+        // A Runner that is older does not know `yard plan`: its agents are told nothing.
+        let told = self.settings().plan_reports && self.runner_keeps_plans(&session.host);
+        if told {
+            let text = super::plan::plan_text(&yard);
+            let takes = session.agent == AgentKind::Claude
+                || ws
+                    .codex_takes_instructions(
+                        &session.path,
+                        options.codex_home.clone(),
+                        spec.executable.clone(),
+                    )
+                    .await;
+            if takes {
+                spec.instructions = Some(text);
+            } else if spec.resume.is_none() {
+                // Else it ends the first message of a new agent.
+                let message = spec.first_prompt.take();
+                spec.first_prompt = message
+                    .filter(|m| !m.trim().is_empty())
+                    .map(|m| format!("{m}\n\n{text}"));
+            }
+        }
         let private = self.private_dir(session, ws).await?;
         if session.agent == AgentKind::Claude {
             let path = format!("{private}/claude-settings.json");
@@ -481,6 +511,7 @@ impl Engine {
             return; // it still works in that folder
         }
         self.take_back_attachments(&session, &ws).await;
+        self.take_back_bundles(&session, &ws).await;
         if let Some((repo, path)) = &created.worktree {
             let _ = ws.remove_worktree(repo, path, true).await;
         }
@@ -612,7 +643,7 @@ impl Engine {
             .any(|h| h.name == host && h.status == HostStatus::NeedsUpdate)
     }
 
-    fn workers_ask(&self, session: &Session) -> WorkersAsk {
+    pub(super) fn workers_ask(&self, session: &Session) -> WorkersAsk {
         let alive = matches!(
             session.terminal,
             TerminalStatus::Live | TerminalStatus::Elsewhere
@@ -690,6 +721,10 @@ impl Engine {
             tokio::spawn(async move { engine.prepare(id, req).await });
             return to_value(&updated);
         }
+        // Unpacking takes longer than a call may: the retry goes on by itself.
+        if self.unpacks_on_retry(&session, start_over) {
+            return self.retry_in_background(id, start_over);
+        }
         // Resumes the conversation. Only the owner may give it up and run the prompt again.
         if let Err(e) = self.resume_session(id, start_over).await {
             let reason = e.reason().to_string();
@@ -706,6 +741,39 @@ impl Engine {
             s.ended_at = None;
             true
         })?)
+    }
+
+    pub(super) fn retry_in_background(&self, id: &str, start_over: bool) -> ApiResult {
+        let note = self.retry_note(id);
+        let noted = note
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| super::own_file::write(&note, b""));
+        noted.map_err(|e| conflict(format!("the retry could not be noted: {e}")))?;
+        let updated = self.update_session(id, |s| {
+            s.state = SessionState::Preparing;
+            s.failure_reason = None;
+            s.ended_at = None;
+            true
+        })?;
+        let (engine, id) = (self.arc(), id.to_string());
+        tokio::spawn(async move {
+            let outcome = engine.resume_session(&id, start_over).await;
+            let _ = std::fs::remove_file(engine.retry_note(&id));
+            match outcome {
+                Ok(()) => {
+                    let _ = engine.update_session(&id, |s| {
+                        let preparing = s.state == SessionState::Preparing;
+                        if preparing {
+                            s.state = SessionState::Running;
+                        }
+                        preparing
+                    });
+                }
+                Err(e) => engine.fail_session(&id, e.reason()),
+            }
+        });
+        to_value(&updated)
     }
 
     pub(crate) async fn sessions_discard(&self, id: &str) -> ApiResult {
@@ -894,6 +962,7 @@ impl Engine {
         // What goes with a worktree or a scratch folder needs no removal of its own.
         if session.workspace_kind == WorkspaceKind::Folder {
             self.take_back_attachments(&session, &ws).await;
+            self.take_back_bundles(&session, &ws).await;
         }
         if steps.remove_worktree && has_branch {
             if let Some(repo) = &session.repo_path {
@@ -978,6 +1047,11 @@ impl Engine {
         }
         for session in sessions {
             match session.state {
+                // A retry of an agent that was prepared before: nothing of it is undone.
+                SessionState::Preparing if self.retry_note(&session.id).exists() => {
+                    let _ = std::fs::remove_file(self.retry_note(&session.id));
+                    self.fail_session(&session.id, "Switchyard was restarted during the retry");
+                }
                 SessionState::Preparing => {
                     // The task that was preparing it died with Core: undo and fail visibly.
                     let created = Created {
@@ -1172,6 +1246,10 @@ impl Engine {
         if options.resume.is_none() {
             let files = self.first_attachments(&session, &ws).await.map_err(Keep)?;
             files.add_to(&mut options);
+            let paths = self.load_request(id).map(|r| r.bundles).unwrap_or_default();
+            self.first_bundles(&session, &paths)
+                .await
+                .add_to(&mut options);
         }
         let fresh = options.resume.is_none();
         self.launch_agent(&session, &ws, &options)

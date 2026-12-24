@@ -18,6 +18,12 @@ struct AgentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.bottom, 4)
                     .accessibilityLabel(line)
             }
+            // Its height is kept from the start: what arrives later never changes the size of the terminal.
+            if store.accounts.supported {
+                AccountLine(parts: store.accountParts(of: session))
+                    .frame(maxWidth: .infinity, alignment: .leading).frame(height: AccountLine.height).clipped()
+                    .padding(.horizontal, 12).padding(.bottom, 4)
+            }
             if let stop = session.limitStop {
                 TimelineView(.everyMinute) { time in
                     Label(stop.line(now: time.date), systemImage: "gauge.with.needle").font(.callout).foregroundStyle(ItemTone.attention.ink)
@@ -44,6 +50,8 @@ struct AgentView: View {
                 AgentPanelStrip(session: session)
             }
         }
+        // Whether the strip has a bundle icon.
+        .task(id: "\(session.id) \(store.connection == .connected) \(store.bundles.supported)") { await store.bundles.load(session.id) }
         // A Slack item's name starts with an id that nobody reads.
         .navigationTitle(store.sourceItem(session.sourceItemId)?.source == .slack ? store.title(for: session) : session.name)
         // However the panel was closed, typing goes to the agent again.

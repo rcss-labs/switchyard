@@ -83,7 +83,7 @@ fn pushed_session_events_reach_the_state_and_notices_reach_the_listener() {
             .expect("a change")
         {
             Change::Notice(n) => break n,
-            Change::State | Change::TerminalWanted(_) | Change::TerminalType(_) => continue,
+            _ => continue,
         }
     };
     assert_eq!(notice.session_id, Some(session.id));
@@ -122,7 +122,7 @@ fn a_notice_of_a_question_comes_after_the_session_that_shows_it() {
             .expect("a change")
         {
             Change::Notice(n) => break n,
-            Change::State | Change::TerminalWanted(_) | Change::TerminalType(_) => continue,
+            _ => continue,
         }
     };
     assert_eq!(notice.question_id.as_ref(), Some(&question));

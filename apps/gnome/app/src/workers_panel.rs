@@ -151,6 +151,8 @@ pub struct WorkersPane {
     open: RefCell<Option<Rc<Details>>>,
     ctx: Rc<Ctx>,
     model: RefCell<Model>,
+    /// A worker to choose once it is listed.
+    wanted: RefCell<Option<String>>,
     /// Counts the watches: an answer for an earlier one is dropped.
     generation: Cell<u64>,
     interval: Cell<Duration>,
@@ -226,6 +228,7 @@ impl WorkersPane {
             open: RefCell::default(),
             ctx,
             model: RefCell::default(),
+            wanted: RefCell::default(),
             generation: Cell::new(0),
             interval: Cell::new(INTERVAL),
             redraws: Cell::new(0),
@@ -385,6 +388,14 @@ impl WorkersPane {
                 self.canvas.show(&model.workers, model.selected.as_deref());
                 self.redraws.set(self.redraws.get() + 1);
                 self.root.set_visible_child_name("diagram");
+            }
+        }
+        let wanted = self.wanted.borrow().clone();
+        if let Some(worker) = wanted {
+            let listed = self.model.borrow().workers.iter().any(|w| w.id == worker);
+            if listed {
+                self.wanted.borrow_mut().take();
+                self.select(Some(&worker));
             }
         }
         // The head of the open details follows its box.
@@ -571,6 +582,16 @@ impl WorkersPane {
     }
 
     /// For screenshots: opens the details of a box, or shows everything.
+    /// Chooses the worker now, or when it is first listed.
+    pub fn want(self: &Rc<Self>, worker: &str) {
+        let listed = self.model.borrow().workers.iter().any(|w| w.id == worker);
+        if listed {
+            self.select(Some(worker));
+        } else {
+            *self.wanted.borrow_mut() = Some(worker.to_string());
+        }
+    }
+
     pub fn open_for_screen(self: &Rc<Self>, what: &str) {
         match what {
             "fit" => self.canvas.fit_all(),

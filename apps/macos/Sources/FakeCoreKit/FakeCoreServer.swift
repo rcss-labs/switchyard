@@ -19,6 +19,12 @@ public final class FakeCoreServer: @unchecked Sendable {
         set { lock.withLock { _delays = newValue } }
     }
     /// Test hook: handle a method yourself. Return nil to fall through to the sample state.
+    /// By method: how long an answer is held back after it is made.
+    public var lateDelays: [String: Duration] {
+        get { lock.withLock { _lateDelays } }
+        set { lock.withLock { _lateDelays = newValue } }
+    }
+    private var _lateDelays: [String: Duration] = [:]
     public var override: (@Sendable (String, JSONValue) -> Result<JSONValue, RPCFailure>?)? {
         get { lock.withLock { _override } }
         set { lock.withLock { _override = newValue } }
@@ -106,6 +112,13 @@ public final class FakeCoreServer: @unchecked Sendable {
         guard let params = try? JSONValue(encoding: event),
               let data = try? CoreJSON.encoder.encode(JSONValue.object(["jsonrpc": "2.0", "method": "event", "params": params]))
         else { return }
+        send(data)
+    }
+
+    /// What a newer Core might send, as it stands.
+    public func broadcast(line: String) { send(Data(line.utf8)) }
+
+    private func send(_ data: Data) {
         let targets = lock.withLock { clients.values.filter(\.subscribed) }
         for c in targets { try? c.connection.send(data) }
     }
@@ -146,6 +159,8 @@ public final class FakeCoreServer: @unchecked Sendable {
             catch let f as RPCFailure { outcome = .failure(f) }
             catch { outcome = .failure(RPCFailure(-32603, "\(error)")) }
         }
+        // The answer is made already: it is old when it arrives.
+        if let d = lateDelays[method] { try? await Task.sleep(for: d) }
         switch outcome {
         case .success(let v): send(["jsonrpc": "2.0", "id": .number(idNum), "result": v], to: client)
         case .failure(let f):

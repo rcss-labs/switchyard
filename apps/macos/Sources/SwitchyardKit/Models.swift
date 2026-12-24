@@ -69,6 +69,8 @@ public enum Capabilities {
     public static let pulls = "pulls", search = "search"
     public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
     public static let circles = "circles", collisions = "collisions", limits = "limits", copies = "copies"
+    public static let plan = "plan"
+    public static let branches = "branches", filesSeen = "files_seen", toolbox = "toolbox", running = "running", bundles = "bundles", account = "account"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
     case awsRole = "aws_role", onePassword = "one_password", keychain, kwallet
@@ -260,6 +262,10 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
     public var copyRemovedAt: Date?
     /// The agent stopped for a limit of its plan.
     public var limitStop: LimitStop?
+    /// How many files it read and changed, how many of its servers listen, and what it works as. nil from a Core without them.
+    public var files: SeenCounts?
+    public var running: Int?
+    public var account: Account?
 
     /// The session without what changes with every event of the agent.
     var ignoringActivity: Session { var s = self; s.lastEventAt = nil; s.lastMessage = nil; s.progress = nil; return s }
@@ -298,7 +304,7 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         case failureReason = "failure_reason", usesLfs = "uses_lfs", remoteControl = "remote_control"
         case terminal, interruption, lastMessage = "last_message", lastEventAt = "last_event_at"
         case otherAgents = "other_agents", question, pinned, progress, pullNeedsYou = "pull_needs_you"
-        case circles, circlesQuiet = "circles_quiet", limitStop = "limit_stop", copyRemovedAt = "copy_removed_at"
+        case circles, circlesQuiet = "circles_quiet", limitStop = "limit_stop", copyRemovedAt = "copy_removed_at", files, running, account
     }
     public func encode(to e: Encoder) throws {
         var c = e.container(keyedBy: CodingKeys.self)
@@ -328,6 +334,9 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         if circlesQuiet { try c.encode(true, forKey: .circlesQuiet) }
         try c.encodeIfPresent(limitStop, forKey: .limitStop)
         try c.encodeIfPresent(copyRemovedAt, forKey: .copyRemovedAt)
+        try c.encodeIfPresent(files, forKey: .files)
+        try c.encodeIfPresent(running, forKey: .running)
+        try c.encodeIfPresent(account, forKey: .account)
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -364,6 +373,9 @@ public struct Session: Codable, Sendable, Equatable, Hashable, Identifiable {
         circlesQuiet = (try? c.decodeIfPresent(Bool.self, forKey: .circlesQuiet)) ?? false
         limitStop = (try? c.decodeIfPresent(LimitStop.self, forKey: .limitStop)) ?? nil
         copyRemovedAt = (try? c.decodeIfPresent(Date.self, forKey: .copyRemovedAt)) ?? nil
+        files = (try? c.decodeIfPresent(SeenCounts.self, forKey: .files)) ?? nil
+        running = (try? c.decodeIfPresent(Int.self, forKey: .running)) ?? nil
+        account = (try? c.decodeIfPresent(Account.self, forKey: .account)) ?? nil
     }
 }
 
@@ -587,6 +599,12 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
     public var limitNotices: Bool?
     public var continueAfterLimit: Bool?
     public var suggestAgentByLimits: Bool?
+    /// Agents are told the command that states their plan. nil from an older Core.
+    public var planReports: Bool?
+    /// Instruments on agents. nil from an older Core.
+    public var askAwsIdentity: Bool?
+    public var accountMarks: [AccountMark]?
+    public var toolboxNames: [String]?
     public init() {}
     enum CodingKeys: String, CodingKey {
         case pollIntervalSeconds = "poll_interval_seconds", jiraBaseUrl = "jira_base_url", jiraEmail = "jira_email"
@@ -598,6 +616,8 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         case remoteControl = "remote_control", stepLists = "step_lists", ticketCheck = "ticket_check"
         case teachSuggestions = "teach_suggestions", noticeCircles = "notice_circles", limitNotices = "limit_notices"
         case continueAfterLimit = "continue_after_limit", suggestAgentByLimits = "suggest_agent_by_limits"
+        case planReports = "plan_reports"
+        case askAwsIdentity = "ask_aws_identity", accountMarks = "account_marks", toolboxNames = "toolbox_names"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -625,6 +645,10 @@ public struct CoreSettings: Codable, Sendable, Equatable, Hashable {
         limitNotices = (try? c.decodeIfPresent(Bool.self, forKey: .limitNotices)) ?? nil
         continueAfterLimit = (try? c.decodeIfPresent(Bool.self, forKey: .continueAfterLimit)) ?? nil
         suggestAgentByLimits = (try? c.decodeIfPresent(Bool.self, forKey: .suggestAgentByLimits)) ?? nil
+        planReports = (try? c.decodeIfPresent(Bool.self, forKey: .planReports)) ?? nil
+        askAwsIdentity = (try? c.decodeIfPresent(Bool.self, forKey: .askAwsIdentity)) ?? nil
+        accountMarks = (try? c.decodeIfPresent([AccountMark].self, forKey: .accountMarks)) ?? nil
+        toolboxNames = (try? c.decodeIfPresent([String].self, forKey: .toolboxNames)) ?? nil
     }
 }
 
@@ -769,8 +793,13 @@ public enum Event: Codable, Sendable, Equatable {
     case connectorsChanged
     case templatesChanged
     case collisionsChanged
+    case planChanged
     case copiesChanged(Copies)
     case limitsChanged(Limits)
+    case branchesChanged
+    case runningChanged
+    case toolboxChanged(sessionId: String)
+    case bundleChanged(sessionId: String, bundle: LogBundle)
     case terminalType(TerminalTypeRequest)
     case ticketCheckChanged(TicketCheck)
     case teachChanged(project: String, open: Int)
@@ -779,6 +808,7 @@ public enum Event: Codable, Sendable, Equatable {
 
     enum TypeKey: String, CodingKey { case type, data }
     struct RemovedData: Codable { var id: String }
+    struct BundleData: Codable { var sessionId: String; var bundle: LogBundle; enum CodingKeys: String, CodingKey { case sessionId = "session_id", bundle } }
     struct TeachData: Codable { var project: String; var open: Int }
     struct NoticeSession: Codable { var sessionId: String; enum CodingKeys: String, CodingKey { case sessionId = "session_id" } }
     struct InboxData: Codable { var unseen: UInt32 }
@@ -804,8 +834,15 @@ public enum Event: Codable, Sendable, Equatable {
             let data = try c.decode(TeachData.self, forKey: .data)
             self = .teachChanged(project: data.project, open: data.open)
         case "collisions_changed": self = .collisionsChanged
+        case "plan_changed": self = .planChanged
         case "copies_changed": self = .copiesChanged(try c.decode(Copies.self, forKey: .data))
         case "limits_changed": self = .limitsChanged(try c.decode(Limits.self, forKey: .data))
+        case "branches_changed": self = .branchesChanged
+        case "running_changed": self = .runningChanged
+        case "toolbox_changed": self = .toolboxChanged(sessionId: try c.decode(NoticeSession.self, forKey: .data).sessionId)
+        case "bundle_changed":
+            let data = try c.decode(BundleData.self, forKey: .data)
+            self = .bundleChanged(sessionId: data.sessionId, bundle: data.bundle)
         case "terminal_type":
             // A step this app does not know fails the whole event: nothing of it is typed.
             self = .terminalType(try c.decode(TerminalTypeRequest.self, forKey: .data))
@@ -837,6 +874,11 @@ public enum Event: Codable, Sendable, Equatable {
         case .terminalType(let request): try c.encode("terminal_type", forKey: .type); try c.encode(request, forKey: .data)
         case .copiesChanged(let copies): try c.encode("copies_changed", forKey: .type); try c.encode(copies, forKey: .data)
         case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .planChanged: try c.encode("plan_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .branchesChanged: try c.encode("branches_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .runningChanged: try c.encode("running_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .toolboxChanged(let id): try c.encode("toolbox_changed", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
+        case .bundleChanged(let id, let bundle): try c.encode("bundle_changed", forKey: .type); try c.encode(BundleData(sessionId: id, bundle: bundle), forKey: .data)
         case .teachChanged(let project, let open): try c.encode("teach_changed", forKey: .type); try c.encode(TeachData(project: project, open: open), forKey: .data)
         case .ticketCheckChanged(let check): try c.encode("ticket_check_changed", forKey: .type); try c.encode(check, forKey: .data)
         case .templatesChanged: try c.encode("templates_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
@@ -894,6 +936,8 @@ public struct CreateSession: Codable, Sendable, Equatable {
     public var remoteControl: Bool?
     /// Files of this computer that the agent gets with its first message.
     public var attachments: [String]?
+    /// Archives of this computer that Core unpacks for the agent.
+    public var bundles: [String]?
 
     public init(name: String? = nil, workspace: WorkspaceRequest, sourceItemId: String? = nil, agent: AgentKind? = nil,
                 host: String? = nil, firstPrompt: String? = nil, remoteControl: Bool? = nil) {
@@ -903,7 +947,7 @@ public struct CreateSession: Codable, Sendable, Equatable {
     }
     enum CodingKeys: String, CodingKey {
         case name, workspace, sourceItemId = "source_item_id", agent, host
-        case firstPrompt = "first_prompt", remoteControl = "remote_control", attachments
+        case firstPrompt = "first_prompt", remoteControl = "remote_control", attachments, bundles
     }
     public func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -916,6 +960,7 @@ public struct CreateSession: Codable, Sendable, Equatable {
         // Codex cannot do it for a single agent; nothing is sent, whatever the form held.
         if agent != .codex { try c.encodeIfPresent(remoteControl, forKey: .remoteControl) }
         if attachments?.isEmpty == false { try c.encode(attachments, forKey: .attachments) }
+        if bundles?.isEmpty == false { try c.encode(bundles, forKey: .bundles) }
     }
 }
 

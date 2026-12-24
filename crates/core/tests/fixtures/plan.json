@@ -1,0 +1,315 @@
+{
+ "groups": [
+  {
+   "id": "g1",
+   "title": "Version 4.14",
+   "source": "stated",
+   "goals": [
+    {
+     "id": "s:s-release:upload",
+     "title": "Upload large files in parts",
+     "source": "stated",
+     "session_ids": [
+      "s-release"
+     ],
+     "done": 3,
+     "total": 8,
+     "steps": [
+      {
+       "id": "design",
+       "title": "Design",
+       "state": "done",
+       "source": "stated",
+       "session_id": "s-release",
+       "since": "2026-12-24T07:40:00Z"
+      },
+      {
+       "id": "tests",
+       "title": "Tests for files over 2 GB",
+       "state": "running",
+       "source": "stated",
+       "session_id": "s-release",
+       "worker": "a-12",
+       "by": "test writer",
+       "since": "2026-12-24T09:12:00Z"
+      },
+      {
+       "id": "parts",
+       "title": "Send the file in parts",
+       "state": "done",
+       "source": "list",
+       "session_id": "s-release",
+       "since": "2026-12-24T08:55:00Z",
+       "said": {
+        "state": "running",
+        "at": "2026-12-24T08:30:00Z"
+       }
+      },
+      {
+       "id": "review",
+       "title": "Review by you",
+       "state": "waiting",
+       "source": "stated",
+       "session_id": "s-release",
+       "waiting_for": "you",
+       "since": "2026-12-24T09:30:00Z"
+      },
+      {
+       "id": "pr",
+       "title": "Pull request #415",
+       "state": "done",
+       "source": "pull",
+       "session_id": "s-release",
+       "since": "2026-12-24T09:02:00Z",
+       "link": {
+        "kind": "pull",
+        "text": "#415",
+        "url": "https://github.com/acme/shop-api/pull/415"
+       }
+      },
+      {
+       "id": "checks",
+       "title": "Checks",
+       "state": "failed",
+       "source": "check",
+       "session_id": "s-release",
+       "since": "2026-12-24T09:20:00Z",
+       "note": "unit tests (linux) failed",
+       "said": {
+        "state": "done",
+        "at": "2026-12-24T09:05:00Z"
+       },
+       "link": {
+        "kind": "check",
+        "text": "unit tests (linux)",
+        "url": "https://github.com/acme/shop-api/pull/415/checks"
+       }
+      },
+      {
+       "id": "docs",
+       "title": "Describe the new setting",
+       "state": "skipped",
+       "source": "stated",
+       "session_id": "s-release"
+      },
+      {
+       "id": "tag",
+       "title": "Tag v4.14.0",
+       "state": "todo",
+       "source": "tag",
+       "session_id": "s-release"
+      }
+     ],
+     "stated_at": "2026-12-24T09:30:00Z"
+    },
+    {
+     "id": "o:1",
+     "title": "Release notes",
+     "source": "owner",
+     "session_ids": [],
+     "done": 1,
+     "total": 1,
+     "steps": [
+      {
+       "id": "write",
+       "title": "Write them",
+       "state": "done",
+       "source": "owner",
+       "since": "2026-12-24T06:00:00Z",
+       "note": "set by you"
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "id": "p:shop-api",
+   "title": "shop-api",
+   "source": "project",
+   "goals": [
+    {
+     "id": "a:s-upload",
+     "title": "Retry a failed upload",
+     "source": "project",
+     "session_ids": [
+      "s-upload"
+     ],
+     "done": 1,
+     "total": 3,
+     "steps": [
+      {
+       "id": "work",
+       "title": "The agent's work",
+       "state": "running",
+       "source": "session",
+       "session_id": "s-upload",
+       "since": "2026-12-24T09:00:00Z",
+       "note": "Running cargo test upload"
+      },
+      {
+       "id": "w:a-3",
+       "title": "Subagent: update the callers",
+       "state": "running",
+       "source": "worker",
+       "session_id": "s-upload",
+       "worker": "a-3",
+       "by": "update the callers",
+       "since": "2026-12-24T09:25:00Z"
+      },
+      {
+       "id": "w:ended",
+       "title": "14 subagents finished, 1 failed",
+       "state": "done",
+       "source": "worker",
+       "session_id": "s-upload",
+       "since": "2026-12-24T09:10:00Z"
+      }
+     ]
+    },
+    {
+     "id": "a:s-certs",
+     "title": "Renew the certificates",
+     "source": "project",
+     "session_ids": [
+      "s-certs"
+     ],
+     "done": 2,
+     "total": 3,
+     "steps": [
+      {
+       "id": "list-1",
+       "title": "Read the expiry dates",
+       "state": "running",
+       "source": "stated",
+       "session_id": "s-certs",
+       "stale": true,
+       "since": "2026-12-24T09:10:00Z"
+      },
+      {
+       "id": "rel",
+       "title": "Release v4.13.0",
+       "state": "done",
+       "source": "release",
+       "session_id": "s-certs",
+       "since": "2026-12-23T18:00:00Z",
+       "link": {
+        "kind": "release",
+        "text": "v4.13.0",
+        "url": "https://github.com/acme/shop-api/releases/tag/v4.13.0"
+       }
+      },
+      {
+       "id": "tagged",
+       "title": "Tag v4.13.0",
+       "state": "done",
+       "source": "tag",
+       "session_id": "s-certs",
+       "since": "2026-12-23T17:55:00Z",
+       "link": {
+        "kind": "tag",
+        "text": "v4.13.0"
+       }
+      }
+     ],
+     "stated_at": "2026-12-24T09:10:00Z"
+    },
+    {
+     "id": "a:s-scratch",
+     "title": "Try the new client",
+     "source": "project",
+     "session_ids": [
+      "s-scratch"
+     ],
+     "done": 1,
+     "total": 1,
+     "steps": [
+      {
+       "id": "work",
+       "title": "The agent's work",
+       "state": "done",
+       "source": "session",
+       "session_id": "s-scratch",
+       "since": "2026-12-22T10:00:00Z"
+      }
+     ],
+     "folded": true
+    },
+    {
+     "id": "o:2",
+     "title": "Old idea",
+     "source": "owner",
+     "session_ids": [],
+     "done": 0,
+     "total": 0,
+     "steps": [],
+     "hidden": true
+    }
+   ]
+  },
+  {
+   "id": "o:3",
+   "title": "Later",
+   "source": "owner",
+   "goals": []
+  }
+ ],
+ "counts": {
+  "done": 8,
+  "running": 3,
+  "waiting": 1,
+  "failed": 1,
+  "todo": 1,
+  "skipped": 1,
+  "stale": 1
+ },
+ "seen_at": "2026-12-24T07:30:00Z",
+ "changes": [
+  {
+   "at": "2026-12-24T09:30:00Z",
+   "group": "g1",
+   "goal": "s:s-release:upload",
+   "step": "review",
+   "title": "Review by you",
+   "to": "waiting"
+  },
+  {
+   "at": "2026-12-24T09:20:00Z",
+   "group": "g1",
+   "goal": "s:s-release:upload",
+   "step": "checks",
+   "title": "Checks",
+   "from": "running",
+   "to": "failed"
+  }
+ ],
+ "waits": [
+  {
+   "kind": "question",
+   "session_id": "s-upload",
+   "title": "Retry a failed upload",
+   "text": "Wants to run a command: make",
+   "since": "2026-12-24T09:28:00Z",
+   "question_id": "q-7"
+  },
+  {
+   "kind": "step",
+   "session_id": "s-release",
+   "title": "Review by you",
+   "since": "2026-12-24T09:30:00Z",
+   "goal": "s:s-release:upload",
+   "step": "review"
+  },
+  {
+   "kind": "pull",
+   "session_id": "s-release",
+   "title": "Upload large files in parts",
+   "text": "Ready to merge",
+   "since": "2026-12-24T09:35:00Z",
+   "url": "https://github.com/acme/shop-api/pull/415"
+  }
+ ],
+ "notes": [
+  "The tags of shop-web could not be read."
+ ],
+ "taught_text": "Switchyard shows your plan to the person you work for. When you have made a plan, and when a step changes, run: '/usr/local/bin/yard' plan set (JSON on stdin) or '/usr/local/bin/yard' plan step ID STATE."
+}

@@ -3,8 +3,11 @@
 //! loaded from Core when opened, in a panel over the terminal.
 
 use crate::answering::Answering;
+use crate::bundles_tab::BundlesTab;
 use crate::ctx::{signature, Ctx, SettingsPage, UiCommand};
 use crate::dialogs;
+use crate::environment_tab::EnvironmentTab;
+use crate::files_tab::FilesTab;
 use crate::panel::PanelHost;
 use crate::pull_panel::PullPane;
 use crate::question::QuestionView;
@@ -27,6 +30,9 @@ use serde_json::json;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use switchyard_proto::*;
+use switchyard_proto::{
+    CAPABILITY_ACCOUNT, CAPABILITY_BUNDLES, CAPABILITY_FILES_SEEN, CAPABILITY_TOOLBOX,
+};
 
 struct MarkdownPane {
     root: gtk::ScrolledWindow,
@@ -70,6 +76,10 @@ pub struct AgentView {
     copy_removed: crate::copies::RemovedBar,
     panels: Rc<PanelHost>,
     workers: Rc<WorkersPane>,
+    files: Rc<FilesTab>,
+    environment: Rc<EnvironmentTab>,
+    bundles: Rc<BundlesTab>,
+    marks: gtk::Button,
     pull: Rc<PullPane>,
     /// The address field of the Info panel, while it has one.
     pull_address: RefCell<Option<adw::EntryRow>>,
@@ -118,6 +128,8 @@ impl AgentView {
         folder_note.set_margin_top(4);
         folder_note.set_margin_bottom(4);
         root.append(&folder_note);
+        let marks = crate::account_marks::line();
+        root.append(&marks);
         let copy_removed = crate::copies::RemovedBar::new(ctx.clone());
         root.append(&copy_removed.root);
         root.append(&banner);
@@ -168,6 +180,9 @@ impl AgentView {
         column.append(&info);
         let info_scroller = scrolled(&clamped(&column, 760));
         let workers = WorkersPane::new(ctx.clone());
+        let files = FilesTab::new(ctx.clone());
+        let environment = EnvironmentTab::new(ctx.clone());
+        let bundles = BundlesTab::new(ctx.clone());
         let watch = Watch::new(ctx.clone(), answering.clone());
         let pull = PullPane::new(ctx.clone(), answering);
         let panels = PanelHost::new(
@@ -179,12 +194,22 @@ impl AgentView {
                 (Panel::Info, info_scroller.clone().upcast()),
                 (Panel::Workers, workers.root.clone().upcast()),
                 (Panel::PullRequest, pull.root.clone().upcast()),
+                (Panel::Files, files.root.clone().upcast()),
+                (Panel::Environment, environment.root.clone().upcast()),
+                (Panel::Bundles, bundles.root.clone().upcast()),
             ],
         );
         root.append(&panels.root);
 
         watch_slot.append(&watch.root);
-        panels.set_offered(Panel::PullRequest, false);
+        for panel in [
+            Panel::PullRequest,
+            Panel::Files,
+            Panel::Environment,
+            Panel::Bundles,
+        ] {
+            panels.set_offered(panel, false);
+        }
         let view = Rc::new(AgentView {
             root,
             header,
@@ -198,6 +223,10 @@ impl AgentView {
             copy_removed,
             panels,
             workers,
+            files,
+            environment,
+            bundles,
+            marks,
             pull,
             watch,
             pull_address: RefCell::default(),
@@ -237,6 +266,12 @@ impl AgentView {
         view.panels.set_on_changed(move |panel| {
             if let Some(v) = weak.upgrade() {
                 v.panel_changed(panel);
+            }
+        });
+        let weak = Rc::downgrade(&view);
+        view.marks.connect_clicked(move |_| {
+            if let Some(v) = weak.upgrade() {
+                v.panels.set_open(Some(Panel::Environment));
             }
         });
         let weak = Rc::downgrade(&view);
@@ -294,6 +329,9 @@ impl AgentView {
             set_text(&self.diff_view, "");
             clear_box(&self.rules);
             self.workers.set_agent(id);
+            self.files.set_agent(id);
+            self.environment.set_agent(id);
+            self.bundles.set_agent(id);
             self.question.set_agent(id);
             // Whatever was open belonged to the agent before.
             self.panels.set_open(None);
@@ -326,6 +364,8 @@ impl AgentView {
         self.terminals.prune(&live);
         self.refresh_header(state, &session);
         self.refresh_folder_note(&session);
+        crate::account_marks::update(&self.marks, state, &session);
+        self.refresh_insight(state);
         self.copy_removed.update(state, &session);
         self.watch.refresh(state);
         self.refresh_banner(&session);
@@ -358,6 +398,24 @@ impl AgentView {
         }
         self.steps.watch(Some(&session));
         self.terminals.show(&session, false);
+    }
+
+    /// The panels of the instruments, each only when Core has it.
+    fn refresh_insight(&self, state: &AppState) {
+        let toolbox = state.has(CAPABILITY_TOOLBOX) || state.has(CAPABILITY_ACCOUNT);
+        for (panel, offered) in [
+            (Panel::Files, state.has(CAPABILITY_FILES_SEEN)),
+            (Panel::Environment, toolbox),
+            (Panel::Bundles, state.has(CAPABILITY_BUNDLES)),
+        ] {
+            self.panels.set_offered(panel, offered);
+            if !offered && self.panels.open() == Some(panel) {
+                self.panels.set_open(None);
+            }
+        }
+        self.files.refresh(state);
+        self.environment.refresh(state);
+        self.bundles.refresh(state);
     }
 
     /// The strip has "Pull request" once one is known, marked while it waits for the owner.
@@ -430,6 +488,11 @@ impl AgentView {
     }
 
     /// For screenshots: `filled`, `fit` or the id of a box of the Workers panel.
+    /// Chooses the subagent in the panel, as soon as Core has told of it.
+    pub fn show_worker(&self, worker: &str) {
+        self.workers.want(worker);
+    }
+
     pub fn workers_screen(&self, what: &str) {
         match what {
             "filled" => self.panels.toggle_fill(),
@@ -697,7 +760,12 @@ impl AgentView {
                 },
             ),
             // These ask Core themselves, for as long as they are on screen.
-            Panel::Workers | Panel::PullRequest => {}
+            // These read for themselves while they are on show.
+            Panel::Workers
+            | Panel::PullRequest
+            | Panel::Files
+            | Panel::Environment
+            | Panel::Bundles => {}
             Panel::Info => {
                 let (this2, id2) = (this.clone(), id.clone());
                 let session = self.session(&self.ctx.controller.snapshot());

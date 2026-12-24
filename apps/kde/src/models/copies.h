@@ -17,6 +17,9 @@
 
 namespace sy {
 
+/// A path or a name from outside as it reads: line breaks and turned text are spelled out.
+QString shownText(const QString &text);
+
 /// Ids in the order of their rows, changed step by step, so that a list keeps the rows that stay.
 class CopyIds : public QAbstractListModel {
     Q_OBJECT

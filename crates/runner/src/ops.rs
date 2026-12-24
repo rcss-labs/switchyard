@@ -17,12 +17,14 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use switchyard_proto::{error_code, AgentKind, RpcError, RuleFile, WorkerDetail, Workers};
 use switchyard_usage::DayTable;
+use switchyard_workspace::branch_facts::BranchFacts;
 use switchyard_workspace::copies::{
     folder_size, with_low_disk_priority, CopyAsk, CopyFacts, FolderSize, Removed,
 };
 use switchyard_workspace::git::Changes;
 use switchyard_workspace::git::{self, Git};
 use switchyard_workspace::rules;
+use switchyard_workspace::running::{Found, StopError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpError(pub String);
@@ -229,12 +231,29 @@ pub enum Op {
         path: String,
         profiles: Vec<AwsProfile>,
     },
+    /// Whether `-c developer_instructions=…` reaches this Codex and replaces nothing of the
+    /// owner's.
+    CodexTakesInstructions {
+        cwd: String,
+        #[serde(default)]
+        executable: Option<String>,
+        #[serde(default)]
+        codex_home: Option<String>,
+    },
     /// Token totals per day of these sessions, from the CLIs' own logs. `days` is the calendar of
     /// Core's computer, `zone` its name in the marks.
     Usage {
         sessions: Vec<UsageAsk>,
         zone: String,
         days: DayTable,
+    },
+    /// The tags of a repository: those that hold `commit`, and which of `names` there are.
+    TagsWith {
+        repo: String,
+        #[serde(default)]
+        commit: Option<String>,
+        #[serde(default)]
+        names: Vec<String>,
     },
     /// The agent's subagents and background commands, from the CLI's logs.
     Workers {
@@ -261,6 +280,35 @@ pub enum Op {
     Attachments {
         folder: String,
     },
+    /// Where the branch of a folder stands.
+    BranchFacts {
+        path: String,
+        with_base: bool,
+    },
+    /// The files git tracks in a folder; `under`: of these folders alone, not of those below.
+    TrackedFiles {
+        path: String,
+        under: Vec<String>,
+    },
+    /// The owner's button in "Branches".
+    Fetch {
+        repo: String,
+    },
+    /// Processes of agents, by their mark or their folder (`running.list`).
+    Running {
+        /// Session id and its folder.
+        folders: Vec<(String, String)>,
+    },
+    /// The owner's "Stop" on one process.
+    StopRunning {
+        pid: u32,
+        start: u64,
+        force: bool,
+    },
+    /// What an agent gets: questions run in its folder (`ask.rs`).
+    Ask {
+        ask: Box<crate::ask::Ask>,
+    },
     /// One part of a copy there.
     PutAttachment {
         folder: String,
@@ -276,6 +324,40 @@ pub enum Op {
     },
     IsDir {
         path: String,
+    },
+    /// One part of an archive that is on Core's computer.
+    PutBundlePart {
+        folder: String,
+        id: String,
+        offset: u64,
+        /// Base64.
+        data: String,
+        last: bool,
+    },
+    /// Starts to unpack an archive of this computer into the folder; without `source`, the one
+    /// whose parts were put.
+    UnpackBundle {
+        folder: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        name: String,
+    },
+    /// How far these unpackings are.
+    Bundles {
+        folder: String,
+        ids: Vec<String>,
+    },
+    /// The folders of bundles that are there, to make a damaged list anew.
+    BundleFolders {
+        folder: String,
+    },
+    /// Cancels the unpacking and removes the bundle.
+    RemoveBundle {
+        folder: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
     },
     /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
     HasTranscript {
@@ -669,7 +751,9 @@ impl LocalBackend {
                 // An older Codex refuses to start with a setting it does not know: then it is
                 // left alone, as when the configuration names the tool.
                 let chosen = executable.map(PathBuf::from).filter(|p| p.is_file());
-                let knows = crate::check::codex_knows_plan_tool(
+                // `tools.update_plan` is there from 0.152.
+                let knows = crate::check::codex_at_least(
+                    (0, 152),
                     chosen.as_deref(),
                     &self.programs,
                     &self.home,
@@ -683,6 +767,25 @@ impl LocalBackend {
                     .unwrap_or_else(|| self.programs.codex_home(&self.home));
                 json!(crate::codex_config::names_plan_tool(&home, Path::new(&cwd)))
             }
+            Op::CodexTakesInstructions {
+                cwd,
+                codex_home,
+                executable,
+            } => {
+                let chosen = executable.map(PathBuf::from).filter(|p| p.is_file());
+                // Seen to arrive with 0.163.
+                let takes = crate::check::codex_at_least(
+                    (0, 163),
+                    chosen.as_deref(),
+                    &self.programs,
+                    &self.home,
+                    std::time::Duration::from_secs(3),
+                );
+                let home = codex_home
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.programs.codex_home(&self.home));
+                json!(takes && !crate::codex_config::names_instructions(&home, Path::new(&cwd)))
+            }
             Op::Usage {
                 sessions,
                 zone,
@@ -694,6 +797,13 @@ impl LocalBackend {
                     |ask| usage::read(&claude_home, &codex_home, &self.data_dir, ask, &zone, &days);
                 json!(sessions.iter().filter_map(read).collect::<Vec<_>>())
             }
+            Op::TagsWith {
+                repo,
+                commit,
+                names,
+            } => json!(self
+                .git()
+                .tags_with(Path::new(&repo), commit.as_deref(), &names)?),
             Op::Workers { ask } => json!(self.workers.workers(
                 &self.programs.claude_home(&self.home),
                 &self.programs.codex_home(&self.home),
@@ -734,6 +844,26 @@ impl LocalBackend {
             }
             Op::IsDir { path } => json!(Path::new(&path).is_dir()),
             Op::Attachments { folder } => json!(crate::attachments::list(&folder)?),
+            Op::BranchFacts { path, with_base } => {
+                json!(self.git().branch_facts(&p(&path), with_base))
+            }
+            Op::TrackedFiles { path, under } => {
+                json!(self.git().tracked_files(&p(&path), &under))
+            }
+            Op::Fetch { repo } => match self.git().fetch(&p(&repo)) {
+                Ok(()) => Value::Null,
+                Err(why) => json!(why),
+            },
+            Op::Running { folders } => {
+                let folders: Vec<_> = folders.into_iter().map(|(s, f)| (s, p(&f))).collect();
+                json!(switchyard_workspace::running::running(&folders))
+            }
+            Op::StopRunning { pid, start, force } => {
+                json!(switchyard_workspace::running::stop(pid, start, force).err())
+            }
+            Op::Ask { ask } => {
+                crate::ask::answer(&ask, &self.programs).map_err(|e| OpError(e.to_string()))?
+            }
             Op::PutAttachment {
                 folder,
                 name,
@@ -748,6 +878,11 @@ impl LocalBackend {
                 crate::attachments::remove(&folder, &names)?;
                 json!({})
             }
+            op @ (Op::PutBundlePart { .. }
+            | Op::UnpackBundle { .. }
+            | Op::Bundles { .. }
+            | Op::BundleFolders { .. }
+            | Op::RemoveBundle { .. }) => crate::bundles::run(op)?,
             Op::Rules { agent, repo, cwd } => {
                 json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))
             }
@@ -842,7 +977,7 @@ impl Executor for OpExecutor {
 pub struct Workspace(pub Arc<dyn Backend>);
 
 impl Workspace {
-    async fn typed<T: serde::de::DeserializeOwned>(&self, op: Op) -> OpResult<T> {
+    pub(crate) async fn typed<T: serde::de::DeserializeOwned>(&self, op: Op) -> OpResult<T> {
         let value = self.0.run(op).await?;
         serde_json::from_value(value).map_err(|e| OpError(format!("unexpected result: {e}")))
     }
@@ -1076,6 +1211,20 @@ impl Workspace {
         .await
         .unwrap_or(true)
     }
+    pub async fn codex_takes_instructions(
+        &self,
+        cwd: &str,
+        codex_home: Option<String>,
+        executable: Option<String>,
+    ) -> bool {
+        self.typed(Op::CodexTakesInstructions {
+            executable,
+            cwd: cwd.into(),
+            codex_home,
+        })
+        .await
+        .unwrap_or(false)
+    }
     pub async fn find_codex_conversation(
         &self,
         session_id: &str,
@@ -1111,6 +1260,23 @@ impl Workspace {
         })
         .await
     }
+    pub async fn tags_with(
+        &self,
+        repo: &str,
+        commit: Option<String>,
+        names: Vec<String>,
+    ) -> OpResult<switchyard_proto::TagsFound> {
+        let op = Op::TagsWith {
+            repo: repo.into(),
+            commit,
+            names,
+        };
+        match self.typed(op).await {
+            // One that is too old tells of no tag.
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(Default::default()),
+            found => found,
+        }
+    }
     /// A Runner that is too old to read them is like logs that are not understood.
     pub async fn workers(&self, ask: WorkersAsk) -> OpResult<Workers> {
         match self.typed(Op::Workers { ask }).await {
@@ -1129,6 +1295,56 @@ impl Workspace {
         match self.typed(op).await {
             Err(e) if e.0 == NEEDS_UPDATE => Ok(WorkerDetail::default()),
             found => found,
+        }
+    }
+    /// `None`: not a folder of a git work tree. A Runner too old to look is an error.
+    pub async fn branch_facts(&self, path: &str, with_base: bool) -> OpResult<Option<BranchFacts>> {
+        self.typed(Op::BranchFacts {
+            path: path.into(),
+            with_base,
+        })
+        .await
+    }
+    /// `None`: a Runner too old to look.
+    pub async fn running(&self, folders: Vec<(String, String)>) -> OpResult<Option<Vec<Found>>> {
+        match self.typed(Op::Running { folders }).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(None),
+            found => found.map(Some),
+        }
+    }
+    /// What kept the process from being signalled, if anything.
+    pub async fn stop_running(
+        &self,
+        pid: u32,
+        start: u64,
+        force: bool,
+    ) -> OpResult<Option<StopError>> {
+        self.typed(Op::StopRunning { pid, start, force }).await
+    }
+    /// `None`: not a folder of git, or too many files to list, or a Runner too old to say.
+    pub async fn tracked_files(
+        &self,
+        path: &str,
+        under: Vec<String>,
+    ) -> OpResult<Option<Vec<String>>> {
+        let op = Op::TrackedFiles {
+            path: path.into(),
+            under,
+        };
+        match self.typed(op).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(None),
+            found => found,
+        }
+    }
+    /// What git said when it did not work.
+    pub async fn fetch(&self, repo: &str) -> OpResult<Option<String>> {
+        self.typed(Op::Fetch { repo: repo.into() }).await
+    }
+    /// `None`: the Runner there is too old to be asked.
+    pub async fn ask(&self, ask: crate::ask::Ask) -> OpResult<Option<Value>> {
+        match self.typed(Op::Ask { ask: Box::new(ask) }).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(None),
+            answered => answered.map(Some),
         }
     }
     pub async fn forget_session(&self, session_id: &str) -> OpResult<()> {

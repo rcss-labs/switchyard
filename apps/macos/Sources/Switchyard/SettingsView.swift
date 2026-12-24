@@ -198,6 +198,26 @@ private struct SourcesPane: View {
     }
 }
 
+/// "Let agents state their plan", with the words they are told. Not shown for a Core without plans.
+private struct PlanReportsRow: View {
+    @Environment(AppStore.self) private var store
+    @Binding var on: Bool?
+
+    var body: some View {
+        if on != nil, store.plan.supported {
+            Toggle("Let agents state their plan", isOn: Binding(get: { on ?? true }, set: { on = $0 }))
+            Text("The Plan screen then also shows what is still to come. Applies to agents started or continued from now on. Nothing is written into the settings of Claude Code or Codex.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let taught = store.plan.plan?.taughtText, !taught.isEmpty {
+                Text("What they are told:").font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: taught).font(.caption.monospaced()).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                    .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.primary.opacity(0.05)))
+            }
+        }
+    }
+}
+
 private struct AgentsPane: View {
     @Environment(AppStore.self) private var store
     @State private var editing: RepoConfig?
@@ -212,6 +232,7 @@ private struct AgentsPane: View {
                         Text("Applies to agents started or continued from now on. Nothing is written into the settings of Claude Code or Codex.")
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
+                    PlanReportsRow(on: draft.planReports)
                     if draft.wrappedValue.noticeCircles != nil {
                         Toggle("Notify when an agent seems to go in circles", isOn: Binding(get: { draft.wrappedValue.noticeCircles ?? true }, set: { draft.wrappedValue.noticeCircles = $0 }))
                         Text("Off: the bar is shown all the same. Nothing ever stops an agent.")
@@ -235,6 +256,7 @@ private struct AgentsPane: View {
                             .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                     }
                 }
+                AccountSettings(draft: draft)
                 Section("Programs") {
                     ProgramRow(agent: .claude, path: draft.claudePath)
                     ProgramRow(agent: .codex, path: draft.codexPath)

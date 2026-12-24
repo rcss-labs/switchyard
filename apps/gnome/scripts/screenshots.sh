@@ -259,11 +259,28 @@ for scheme in ${SCHEMES:-light dark}; do
     NO_CORE=1 WAIT=3 shot disconnected "$scheme" inbox
     # Progress, the ticket check, what agents should know, pictures and files.
     printf 'one\ntwo\n' >"$work/notes.txt"
+    printf 'x' >"$work/node-3.tar.gz"
     WAIT=7 shot later-progress "$scheme" "agent:ag-docdb:info" --later
     WAIT=7 GROUPING=project shot later-sidebar "$scheme" "agent:ag-certs" --later --projects
     WAIT=7 shot later-ready "$scheme" "inbox:item-do-4702" --later
     WAIT=7 shot later-teach "$scheme" "teach:/home/dev/IdeaProjects/infra" --later --projects
     WAIT=7 shot later-new-agent "$scheme" "new-agent::$work/notes.txt" --later
     WAIT=7 shot later-settings "$scheme" "settings:agents" --later
+    # Instruments on agents. SIZE=1440x2000 shows the whole Machine screen with "Left running".
+    WAIT=7 shot insight-branches "$scheme" branches --insight
+    WINDOW=360x900 WAIT=7 shot insight-branches-narrow "$scheme" branches --insight
+    WAIT=7 shot insight-files "$scheme" "agent:ag-docdb:files" --insight
+    WAIT=7 shot insight-environment "$scheme" "agent:ag-docdb:environment" --insight
+    WINDOW=360x900 WAIT=7 shot insight-environment-narrow "$scheme" "agent:ag-docdb:environment" --insight
+    WAIT=7 shot insight-bundles "$scheme" "agent:ag-docdb:bundles" --insight
+    WAIT=7 shot insight-running "$scheme" machine --insight
+    WAIT=7 shot insight-new-agent "$scheme" "new-agent::$work/node-3.tar.gz" --insight --later
+    WAIT=7 shot insight-settings "$scheme" "settings:general" --insight
+    WINDOW=1100x600 WAIT=7 shot insight-low-window "$scheme" "agent:ag-docdb" --insight
+    WAIT=8 shot insight-start-sheet "$scheme" "start:item-do-4710,item-gh-231,item-gh-240" --insight
+    # The plan screen: every state and source, and a long run of three versions.
+    WAIT=7 shot plan "$scheme" plan --plan
+    WAIT=7 shot plan-versions "$scheme" plan --plan-versions
+    WAIT=7 WINDOW=360x900 shot plan-narrow "$scheme" plan --plan
 done
 echo "screenshots in $out"

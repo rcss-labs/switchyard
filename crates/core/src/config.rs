@@ -60,6 +60,8 @@ pub struct CoreConfig {
     /// How often `machine.status` samples the computer; `None` turns sampling off (tests).
     pub machine_interval: Option<Duration>,
     pub docker: DockerConfig,
+    /// How often the servers of agents are counted for their rows; `None` only when asked.
+    pub running_interval: Option<Duration>,
     pub updates: crate::engine::updates::UpdateConfig,
 }
 
@@ -157,6 +159,7 @@ impl CoreConfig {
             usage_interval: Duration::from_secs(60),
             machine_interval: Some(Duration::from_secs(10)),
             docker: DockerConfig::standard(),
+            running_interval: Some(Duration::from_secs(60)),
             updates: crate::engine::updates::UpdateConfig::for_this_system(),
         })
     }

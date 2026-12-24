@@ -317,12 +317,12 @@ fn parent_of(_pid: i32) -> Option<i32> {
 
 /// The folder a process stands in.
 #[cfg(target_os = "linux")]
-fn folder_of(pid: i32) -> Option<PathBuf> {
+pub(crate) fn folder_of(pid: i32) -> Option<PathBuf> {
     fs::read_link(format!("/proc/{pid}/cwd")).ok()
 }
 
 #[cfg(target_os = "macos")]
-fn folder_of(pid: i32) -> Option<PathBuf> {
+pub(crate) fn folder_of(pid: i32) -> Option<PathBuf> {
     use std::os::unix::ffi::OsStrExt;
     let size = std::mem::size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
     // SAFETY: plain data, filled by the system as far as `size`.
@@ -351,19 +351,19 @@ fn folder_of(pid: i32) -> Option<PathBuf> {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn folder_of(_pid: i32) -> Option<PathBuf> {
+pub(crate) fn folder_of(_pid: i32) -> Option<PathBuf> {
     None
 }
 
 /// The environment of a process, empty when the system hides it.
 #[cfg(target_os = "linux")]
-fn environment_of(pid: i32, buffer: &mut Vec<u8>) -> &[u8] {
+pub(crate) fn environment_of(pid: i32, buffer: &mut Vec<u8>) -> &[u8] {
     *buffer = fs::read(format!("/proc/{pid}/environ")).unwrap_or_default();
     buffer
 }
 
 #[cfg(target_os = "macos")]
-fn environment_of(pid: i32, buffer: &mut Vec<u8>) -> &[u8] {
+pub(crate) fn environment_of(pid: i32, buffer: &mut Vec<u8>) -> &[u8] {
     let mut name = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
     let mut length = buffer.len();
     // SAFETY: `length` says how much of the buffer may be written, and nothing is set.
@@ -384,7 +384,7 @@ fn environment_of(pid: i32, buffer: &mut Vec<u8>) -> &[u8] {
 }
 
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
-fn environment_of(_pid: i32, _buffer: &mut Vec<u8>) -> &[u8] {
+pub(crate) fn environment_of(_pid: i32, _buffer: &mut Vec<u8>) -> &[u8] {
     &[]
 }
 

@@ -1,0 +1,23 @@
+{
+  "rows": [
+    {
+      "id": "local:4021:1735030000", "kind": "process", "name": "node", "chain": ["npm", "node"],
+      "ports": [{"port": 5173, "address": "127.0.0.1"}],
+      "folder": "/home/sam/code/shop", "since": "2026-12-24T07:00:00Z", "memory_bytes": 182452224,
+      "session_id": "s-checkout", "session_name": "Checkout timeout", "session_state": "running",
+      "by": "mark", "below": 2
+    },
+    {
+      "id": "build-box:881:1735020000", "host": "build-box", "kind": "process", "name": "python3",
+      "ports": [{"port": 8000, "address": "0.0.0.0", "open_to_network": true}],
+      "session_id": "s-gone", "ended_at": "2026-12-23T18:00:00Z", "by": "folder", "can_force": true
+    },
+    {
+      "id": "container:5be21c", "kind": "container", "name": "shop-db",
+      "ports": [{"port": 5432, "address": "127.0.0.1"}],
+      "session_id": "s-checkout", "session_name": "Checkout timeout", "session_state": "done",
+      "by": "container", "container": {"name": "shop-db", "image": "postgres:16.4"}
+    }
+  ],
+  "not_listed": ["old-box"]
+}

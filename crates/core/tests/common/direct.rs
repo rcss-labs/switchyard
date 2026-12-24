@@ -123,6 +123,7 @@ pub fn config(root: &Path) -> CoreConfig {
         copy_remove_limit: Duration::from_secs(1800),
         usage_interval: Duration::from_secs(3600),
         machine_interval: None,
+        running_interval: None,
         docker: switchyard_core::config::DockerConfig::off(),
         updates: UpdateConfig {
             first_check: Duration::from_secs(3600),
@@ -668,6 +669,8 @@ pub struct RemoteHost {
     stop: Option<tokio::sync::watch::Sender<bool>>,
     /// Why agents of an earlier version may still work there, for the next `start_runner`.
     pub old_agents: Option<String>,
+    /// What the Runner says its version is, for the next `start_runner`; else this one.
+    pub version: Option<String>,
 }
 
 /// Ends what one session left behind. Never everything that has a mark: on this computer that
@@ -726,6 +729,7 @@ impl RemoteHost {
             run_dir: root.join("boxrun"),
             stop: None,
             old_agents: None,
+            version: None,
         };
         for dir in [&host.home, &host.run_dir] {
             std::fs::create_dir_all(dir).unwrap();
@@ -747,6 +751,9 @@ impl RemoteHost {
         use switchyard_runner::server::{Runner, RunnerConfig};
         let mut config = RunnerConfig::in_dir(&self.run_dir);
         config.old_agents = self.old_agents.clone();
+        if let Some(version) = &self.version {
+            config.version = version.clone();
+        }
         config.sweeper = Arc::new(SessionSweeper(switchyard_runner::runs::MarkerSweeper::new(
             self.run_dir.clone(),
         )));

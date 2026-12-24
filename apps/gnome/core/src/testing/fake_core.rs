@@ -226,6 +226,8 @@ pub struct FakeData {
     pub method_delays: HashMap<String, Duration>,
     /// Circles, collisions and limits; None is an older Core.
     pub watch: Option<super::FakeWatch>,
+    /// The plan screen. `None`: a Core without it.
+    pub plan: Option<switchyard_proto::Plan>,
     /// Changing items and templates.
     pub tickets: super::FakeTickets,
     pub later: super::FakeLater,
@@ -237,6 +239,7 @@ pub struct FakeData {
     pub failing_after_first: Vec<String>,
     served_once: Vec<String>,
     next_id: u32,
+    pub insight: super::fake_insight::FakeInstruments,
 }
 
 impl Default for FakeData {
@@ -289,6 +292,7 @@ impl Default for FakeData {
             wanted_on_register: vec![],
             tickets: Default::default(),
             later: Default::default(),
+            insight: Default::default(),
             workers: BTreeMap::new(),
             tool_files: vec![],
             extension_warnings: Some(vec![]),
@@ -309,6 +313,7 @@ impl Default for FakeData {
             copies: None,
             search: None,
             watch: None,
+            plan: None,
             method_delays: HashMap::new(),
             list_delay: Duration::ZERO,
             requests: vec![],
@@ -1032,7 +1037,8 @@ fn handle(data: &mut FakeData, method_name: &str, params: &Value) -> (Outcome, V
         data.served_once.push(method_name.to_string());
     }
     let mut events = Vec::new();
-    let outcome = dispatch(data, method_name, params, &mut events);
+    let outcome = super::fake_plan::answer(data, method_name, params)
+        .unwrap_or_else(|| dispatch(data, method_name, params, &mut events));
     (outcome, events)
 }
 
@@ -1087,6 +1093,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 can.push(CAPABILITY_COPIES);
             }
             can.extend(data.later.capabilities());
+            can.extend(data.insight.capabilities());
+            if data.plan.is_some() {
+                can.push(switchyard_proto::CAPABILITY_PLAN);
+            }
             if !can.is_empty() {
                 ping["capabilities"] = json!(can);
             }
@@ -1293,6 +1303,9 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 ended_at: None,
                 usage: TokenUsage::default(),
                 copy_removed_at: Default::default(),
+                files: None,
+                running: 0,
+                account: None,
             };
             data.sessions.push(session.clone());
             if let Some(message) = data.tickets.create_lost.remove(&asked) {
@@ -1570,6 +1583,10 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
         }
         n if n.starts_with("templates.") => super::fake_tickets::dispatch(data, n, params, events),
         n if n.starts_with("copies.") => super::fake_copies::dispatch(data, n, params, events),
+        BRANCHES_LIST | BRANCHES_FETCH | SESSIONS_FILES | SESSIONS_TOOLBOX
+        | AGENTS_REFRESH_PATH | SESSIONS_ACCOUNT | ACCOUNTS_PREVIEW | RUNNING_LIST
+        | RUNNING_STOP | BUNDLES_LIST | BUNDLES_ADD | BUNDLES_FROM_TICKET | BUNDLES_CANCEL
+        | BUNDLES_REMOVE | BUNDLES_TOLD => super::fake_insight::dispatch(data, name, params),
         INBOX_ACT | INBOX_PEOPLE | INBOX_DRAFT_COMMENT => {
             super::fake_tickets::dispatch(data, name, params, events)
         }

@@ -706,6 +706,11 @@ impl Engine {
         Some(shown)
     }
 
+    /// The step lists and the last action of an agent, ended or not.
+    pub(super) fn progress_known(&self, id: &str) -> SessionProgress {
+        self.knowing(id, |entry| entry.known.whole())
+    }
+
     pub(super) fn sessions_progress(&self, id: &str) -> ApiResult {
         self.session(id)?;
         to_value(&self.knowing(id, |entry| entry.known.whole()))

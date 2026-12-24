@@ -9,7 +9,7 @@ struct AgentPanelStrip: View {
 
     var body: some View {
         VStack(spacing: 6) {
-            ForEach(AgentPanel.allCases.filter { $0 != .pull || store.hasPull(session) }) { PanelIcon(panel: $0, needsOwner: $0 == .pull && store.pullNeedsOwner(session.id)) }
+            ForEach(AgentPanel.allCases.filter { store.offers($0, session) }) { PanelIcon(panel: $0, needsOwner: $0 == .pull && store.pullNeedsOwner(session.id)) }
             Spacer(minLength: 0)
         }
         .padding(.vertical, 8)
@@ -126,6 +126,9 @@ private struct PanelCard: View {
         case .info: InfoTab(session: session)
         case .workers: WorkersTab(session: session)
         case .pull: PullTab(session: session)
+        case .files: FilesTab(session: session)
+        case .environment: EnvironmentTab(session: session)
+        case .bundles: BundlesTab(session: session)
         }
     }
 }

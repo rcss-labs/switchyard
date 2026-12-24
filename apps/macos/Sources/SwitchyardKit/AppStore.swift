@@ -36,11 +36,13 @@ public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
 
 public enum Route: Hashable, Sendable {
     case questions
+    case plan
     case inbox
     case search
     case agent(String)
     case usage
     case machine
+    case branches
     case extensions
     case hosts
     case settings
@@ -48,11 +50,13 @@ public enum Route: Hashable, Sendable {
     public var saved: String {
         switch self {
         case .questions: return "questions"
+        case .plan: return "plan"
         case .inbox: return "inbox"
         case .search: return "search"
         case .agent(let id): return "agent:\(id)"
         case .usage: return "usage"
         case .machine: return "machine"
+        case .branches: return "branches"
         case .extensions: return "extensions"
         case .hosts: return "hosts"
         case .settings: return "settings"
@@ -60,7 +64,7 @@ public enum Route: Hashable, Sendable {
     }
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
-        else { self = [Route.questions, .search, .usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
+        else { self = [Route.questions, .plan, .search, .usage, .machine, .branches, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
     }
 }
 
@@ -72,7 +76,7 @@ public enum ToolsSection: String, CaseIterable, Identifiable, Sendable {
 
 /// What can be opened in a panel over an agent's terminal.
 public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
-    case brief, diff, rules, info, workers, pull
+    case brief, diff, rules, info, workers, pull, files, environment, bundles
     public var id: String { rawValue }
     public var title: String { self == .pull ? "Pull request" : rawValue.capitalized }
     /// The SF Symbol of its icon in the strip.
@@ -84,12 +88,15 @@ public enum AgentPanel: String, CaseIterable, Identifiable, Sendable {
         case .info: return "info.circle"
         case .workers: return "point.3.connected.trianglepath.dotted"
         case .pull: return "arrow.triangle.pull"
+        case .files: return "doc.on.doc"
+        case .environment: return "wrench.and.screwdriver"
+        case .bundles: return "shippingbox"
         }
     }
 
     /// 440 points, 720 for a diff or the workers, and never more than the terminal area it covers. Filled, all of it.
     public static func width(for panel: AgentPanel, available: CGFloat, filled: Bool = false) -> CGFloat {
-        max(0, filled ? available : min(panel == .diff || panel == .workers ? 720 : panel == .pull ? 560 : 440, available))
+        max(0, filled ? available : min(panel == .diff || panel == .workers ? 720 : panel == .pull || panel == .environment || panel == .files ? 560 : 440, available))
     }
 
     /// How far a card on the terminal area moves aside for the open panel. It stays put when what would be left
@@ -198,7 +205,7 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() } }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() }; if route == .plan { plan.entered() } else if oldValue == .plan { plan.left(byOwner: !routingByItself) }; leftInstruments(); branches.forgetError(); running.forgetError() }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
@@ -208,6 +215,7 @@ public final class AppStore {
             questions.closedByItself = nil
             panelFilled = false
             if oldValue == .workers { workers.select(nil) }
+            leftInstruments()
         }
     }
     /// The open panel fills the terminal area.
@@ -227,7 +235,21 @@ public final class AppStore {
     public let tells = TellModel()
     public let collisions = CollisionsModel()
     public let limits = LimitsModel()
+    public let plan = PlanModel()
+    /// Whether the app was in front before the present event; the app sets it.
+    @ObservationIgnored public var wasInFront: @MainActor () -> Bool = { true }
+    /// The route changes without the owner having done anything in this app.
+    @ObservationIgnored private var routingByItself = false
     public let copies = CopiesModel()
+    // Instruments on agents (docs/api.md).
+    public let branches = BranchesModel()
+    public let seen = SeenFilesModel()
+    public let toolbox = ToolboxModel()
+    public let running = RunningModel()
+    public let bundles = BundlesModel()
+    public let accounts = AccountsModel()
+    /// Core said what it can do, since this connection.
+    public private(set) var instrumentsKnown = false
     /// The agents into which the words after a reset are being typed now, and the requests taken up.
     @ObservationIgnored var typingAfterLimit: Set<String> = []
     @ObservationIgnored var limitRequests: Set<String> = []
@@ -364,8 +386,12 @@ public final class AppStore {
         collisions.supported = caps.contains(Capabilities.collisions)
         if collisions.supported { Task { await collisions.load() } }
         copies.supported = caps.contains(Capabilities.copies)
+        takeInstruments(caps)
         limits.supported = caps.contains(Capabilities.limits)
         if limits.supported { Task { await limits.load() } }
+        plan.supported = caps.contains(Capabilities.plan)
+        if plan.supported { Task { await plan.connected() } }
+        else if route == .plan { route = .inbox }
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -377,6 +403,23 @@ public final class AppStore {
                 self.pumpTerminalStarts()
             }
         }
+    }
+
+    private func leftInstruments() {
+        seen.leave()
+        toolbox.forgetProblems()
+        accounts.forgetProblems()
+        bundles.forgetProblems()
+    }
+
+    private func takeInstruments(_ caps: some Collection<String>) {
+        branches.supported = caps.contains(Capabilities.branches)
+        seen.supported = caps.contains(Capabilities.filesSeen)
+        toolbox.supported = caps.contains(Capabilities.toolbox)
+        running.supported = caps.contains(Capabilities.running)
+        bundles.supported = caps.contains(Capabilities.bundles)
+        accounts.supported = caps.contains(Capabilities.account)
+        instrumentsKnown = true
     }
 
     private func routeChanged() {
@@ -494,6 +537,7 @@ public final class AppStore {
         self.viewStateStore = viewState
         usage.changed = { [unowned self] in persist() }
         machine.changed = { [unowned self] in persist() }
+        bundles.changed = { [unowned self] in persist() }
         if let saved = viewState?.load() { apply(saved) }
         itemActions.store = self
         templates.store = self
@@ -502,7 +546,14 @@ public final class AppStore {
         tells.store = self
         collisions.store = self
         limits.store = self
+        plan.store = self
         copies.store = self
+        branches.store = self
+        seen.store = self
+        toolbox.store = self
+        running.store = self
+        bundles.store = self
+        accounts.store = self
     }
 
     private func apply(_ s: ViewState) {
@@ -526,6 +577,7 @@ public final class AppStore {
         if let column = s.usageSortColumn.flatMap(UsageColumn.init(rawValue:)) { usage.sort = UsageSort(column: column, ascending: s.usageSortAscending ?? false) }
         machine.period = s.machinePeriod.flatMap(MachinePeriod.init(rawValue:)) ?? machine.period
         toolsSection = s.toolsSection.flatMap(ToolsSection.init(rawValue:)) ?? toolsSection
+        bundles.restore(toTell: s.bundlesToTell ?? [], untold: s.bundlesUntold ?? [])
         restoring = false
         if case .agent = route { routeNeedsCheck = true }
     }
@@ -551,6 +603,7 @@ public final class AppStore {
         s.usageSortAscending = usage.sort.ascending
         s.machinePeriod = machine.period.rawValue
         s.toolsSection = toolsSection.rawValue
+        (s.bundlesToTell, s.bundlesUntold) = bundles.owed
         store.save(s)
     }
 
@@ -579,7 +632,7 @@ public final class AppStore {
                 guard let self else { return }
                 self.connection = state
                 if state == .connected { self.openSupported = true; self.endRestartWait(); await self.reloadAll() }
-                else { self.copies.connectionLost(); self.beginRestartWaitIfInstalling() }
+                else { self.instrumentsKnown = false; self.copies.connectionLost(); self.beginRestartWaitIfInstalling() }
             }
         })
         tasks.append(Task { [weak self] in
@@ -992,6 +1045,7 @@ public final class AppStore {
             if pulls.supported { withdrawPullNotices(id, all: true) }
             if directTerminal { terminalEnded(id) }
             dropFromList([id])
+            bundles.forget(id)
         case .inboxChanged: Task { await reloadInbox() }
         case .extensionsChanged: Task { await reloadExtensions() }
         case .projectsChanged: Task { await reloadProjects() }
@@ -1002,7 +1056,12 @@ public final class AppStore {
         case .templatesChanged: Task { await templates.reload() }
         case .copiesChanged(let new): copies.take(new)
         case .collisionsChanged: Task { await collisions.load() }
+        case .planChanged: Task { await plan.load() }
         case .limitsChanged(let new): limits.take(new)
+        case .branchesChanged: branches.changed()
+        case .runningChanged: running.changed()
+        case .toolboxChanged(let id): toolbox.changed(id)
+        case .bundleChanged(let id, let bundle): bundles.take(id, bundle)
         case .terminalType(let request): typeAfterLimit(request)
         case .ticketCheckChanged(let check): ticketChecks.take(check)
         case .teachChanged(let project, let open): teach.changed(project, open: open)
@@ -1170,6 +1229,8 @@ public final class AppStore {
 
     /// What a click on a notification shows.
     public func openFromNotice(kind: NoticeKind, sessionId: String?, connector: String? = nil) {
+        routingByItself = !wasInFront()
+        defer { routingByItself = false }
         if kind == .connectorRefused {
             focusedConnector = connector.flatMap(ConnectorService.init(rawValue:)) ?? sourceProblems.first?.service
             route = .settings

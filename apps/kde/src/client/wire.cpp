@@ -253,6 +253,9 @@ std::optional<Session> Session::fromJson(const QJsonObject &o)
     s.pinned = flag(o, "pinned", false);
     s.copyRemovedAt = parseTime(o.value("copy_removed_at"));
     if (const auto q = o.value("question"); q.isObject()) s.question = Question::fromJson(q.toObject());
+    if (o.value("files").isObject()) s.files = o.value("files").toObject();
+    if (o.value("account").isObject()) s.account = o.value("account").toObject();
+    s.running = o.value("running").toInt();
     return s;
 }
 QJsonObject Session::toJson() const
@@ -284,6 +287,9 @@ QJsonObject Session::toJson() const
     if (!otherAgents.isEmpty()) o.insert("other_agents", QJsonArray::fromStringList(otherAgents));
     if (question) o.insert("question", question->toJson());
     if (pinned) o.insert("pinned", true);
+    if (files) o.insert("files", *files);
+    if (running) o.insert("running", running);
+    if (account) o.insert("account", *account);
     if (copyRemovedAt.isValid()) o.insert("copy_removed_at", formatTime(copyRemovedAt));
     return o;
 }
@@ -536,11 +542,23 @@ std::optional<Event> Event::fromJson(const QJsonObject &o)
     } else if (type == QLatin1String("terminal_type")) {
         e.type = Type::TerminalType;
         e.data = data;
+    } else if (type == QLatin1String("plan_changed")) {
+        e.type = Type::PlanChanged;
     } else if (type == QLatin1String("teach_changed")) {
         e.type = Type::TeachChanged;
         e.data = data;
     } else if (type == QLatin1String("copies_changed")) {
         e.type = Type::CopiesChanged;
+        e.data = data;
+    } else if (type == QLatin1String("branches_changed")) {
+        e.type = Type::BranchesChanged;
+    } else if (type == QLatin1String("running_changed")) {
+        e.type = Type::RunningChanged;
+    } else if (type == QLatin1String("toolbox_changed")) {
+        e.type = Type::ToolboxChanged;
+        e.data = data;
+    } else if (type == QLatin1String("bundle_changed")) {
+        e.type = Type::BundleChanged;
         e.data = data;
     } else if (type == QLatin1String("templates_changed")) {
         e.type = Type::TemplatesChanged;
@@ -585,6 +603,7 @@ QJsonObject CreateSessionRequest::toJson() const
     putIf(o, "host", host);
     putIf(o, "first_prompt", firstPrompt);
     if (!attachments.isEmpty()) o.insert("attachments", QJsonArray::fromStringList(attachments));
+    if (!bundles.isEmpty()) o.insert("bundles", QJsonArray::fromStringList(bundles));
     if (remoteControl) o.insert("remote_control", *remoteControl);
     return o;
 }

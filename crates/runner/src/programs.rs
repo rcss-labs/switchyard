@@ -83,6 +83,25 @@ impl ProgramFinder {
         self.ask(|known| known.at.elapsed() < ASK_AGAIN_AFTER)
     }
 
+    /// What a new terminal of the owner that is opened in `folder` has now; `None` when the shell
+    /// does not say. Nothing of it is kept.
+    pub fn environment_in(&self, folder: &Path) -> Option<Env> {
+        let Some(shell) = self.shell.as_deref() else {
+            return Some(self.environment());
+        };
+        let said = [&["-l", "-i", "-c"][..], &["-l", "-c"]]
+            .iter()
+            .find_map(|flags| {
+                ask_shell(shell, flags, &self.home, folder, &self.base, self.timeout)
+            })?;
+        Some(self.complete(said))
+    }
+
+    /// Asks the shell again now, for the agents that start later.
+    pub fn refresh(&self) {
+        self.ask(|_| false);
+    }
+
     /// Where the owner's Codex keeps its things, as the last answer of the shell says: this is
     /// looked up every minute, and a shell is not started for that.
     pub fn codex_home(&self, home: &Path) -> PathBuf {
@@ -161,7 +180,16 @@ impl ProgramFinder {
             // zsh and bash read the files that most installers change only when interactive.
             [&["-l", "-i", "-c"][..], &["-l", "-c"]]
                 .iter()
-                .find_map(|flags| ask_shell(shell, flags, &self.home, &self.base, self.timeout))
+                .find_map(|flags| {
+                    ask_shell(
+                        shell,
+                        flags,
+                        &self.home,
+                        &self.home,
+                        &self.base,
+                        self.timeout,
+                    )
+                })
         });
         if said.is_none() && self.shell.is_some() {
             tracing::warn!("the shell did not say its environment; using what is known");
@@ -220,6 +248,7 @@ fn ask_shell(
     shell: &Path,
     flags: &[&str],
     home: &Path,
+    folder: &Path,
     base: &OsString,
     timeout: Duration,
 ) -> Option<Env> {
@@ -235,7 +264,11 @@ fn ask_shell(
         .env("HOME", home)
         .env("PATH", base)
         .env("TERM", "dumb")
-        .current_dir(if home.is_dir() { home } else { Path::new("/") })
+        .current_dir(if folder.is_dir() {
+            folder
+        } else {
+            Path::new("/")
+        })
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

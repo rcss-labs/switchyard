@@ -29,6 +29,8 @@ enum Scenario {
             await NextTour.run(model: model, dir: dir)
         case "copies":
             await CopiesTour.run(model: model, dir: dir)
+        case "insight":
+            await InsightTour.run(model: model, dir: dir)
         case "watch":
             await WatchTour.run(model: model, dir: dir)
         case "inbox":

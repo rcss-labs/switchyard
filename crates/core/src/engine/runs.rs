@@ -422,6 +422,7 @@ impl Engine {
             cwd,
         } = built;
         let mut env = own.clone();
+        let added = own.clone();
         if session.host == LOCAL_HOST {
             if !cwd.is_dir() {
                 return Err(format!("{} is not an existing directory", cwd.display()));
@@ -453,6 +454,9 @@ impl Engine {
             argv[0] = program.to_string_lossy().into_owned();
             env = whole;
         } // else the Runner there adds the owner's environment and finds the program
+        let whole = (session.host == LOCAL_HOST).then(|| env.clone());
+        self.agent_envs.started(&session.id, added, whole);
+        self.account_at_start(&session.id);
         let restart = {
             let mut inner = self.runs();
             let slot = inner.slot(&session.id);
@@ -731,6 +735,13 @@ impl Engine {
         }
         if stale.is_none() && self.runs().slot(id).offer.is_some() {
             return Ok(()); // made while we waited
+        }
+        // Unpacking takes longer than a claim may: it goes on by itself.
+        if stale.is_none() && self.unpacks_on_retry(&session, false) {
+            self.retry_in_background(id, false)?;
+            return Err(conflict(
+                "the agent is getting its log bundle; it starts when that is done",
+            ));
         }
         let result = match stale {
             // Not resumed: an agent that has not started yet, with its first prompt.

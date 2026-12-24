@@ -5,11 +5,17 @@
 //! shell string). Async callers should wrap calls in `spawn_blocking`.
 
 pub mod branch;
+pub mod branch_facts;
+pub mod bundle;
+mod bundle_summary;
+mod bundle_zip;
+
 pub mod copies;
 pub mod git;
 pub mod launch;
 pub mod reporting;
 pub mod rules;
+pub mod running;
 pub mod safeio;
 
 use std::path::PathBuf;
