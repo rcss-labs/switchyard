@@ -104,6 +104,30 @@ fn the_row_and_info_say_how_far_an_agent_is() {
     // Outside text stays plain text.
     assert!(says(&sidebar.root, "18 min \u{b7} Writing <b>the</b> test"));
     assert!(says(&sidebar.root, "1 of 3"));
+    // The next action changes the words of the row and leaves the row where it is.
+    let name = format!("agent:{id}");
+    let row = named(sidebar.root.upcast_ref(), &name);
+    let mut session = controller.snapshot().agents[&id].clone();
+    let progress = session.progress.as_mut().unwrap();
+    progress.done = 2;
+    progress.current = Some("Running the tests".into());
+    core.push_event(&Event::SessionChanged(session.clone()));
+    pump_until("the next step", || {
+        sidebar.refresh(&controller.snapshot());
+        says(&sidebar.root, "Running the tests")
+    });
+    assert!(says(&sidebar.root, "2 of 3"));
+    assert!(
+        named(sidebar.root.upcast_ref(), &name) == row,
+        "the row is kept"
+    );
+    session.progress = None;
+    core.push_event(&Event::SessionChanged(session));
+    pump_until("no progress", || {
+        sidebar.refresh(&controller.snapshot());
+        !there(&sidebar.root, "sy-progress-count") && !says(&sidebar.root, "Running the tests")
+    });
+    assert!(named(sidebar.root.upcast_ref(), &name) == row);
     window.destroy();
     controller.stop();
     drop(core);
@@ -493,18 +517,59 @@ fn what_is_pasted_on_a_terminal_is_copied_and_typed_without_return() {
             .is_some_and(|t| t.contains("'/work/.switchyard/attachments/shot.png'"))
     });
     assert!(!there(&page.root(), "sy-files-bar"));
+    // The program may show a picture as words of its own: the line still has it.
+    terminal.reset(true, true);
+    pump_until_idle();
+    assert!(page.terminals.input_has_text(&page.id));
+
+    // Copying may take long: by then the owner types somewhere else, and keeps the keyboard.
+    let other = dir.path().join("late.png");
+    std::fs::write(&other, "x").unwrap();
+    let elsewhere = named(&page.root(), "sy-panel-pull");
+    page._core.data().later.late.insert(
+        "sessions.attach".into(),
+        std::time::Duration::from_millis(600),
+    );
+    copy(&terminal, &[&other]);
+    terminal.activate_action("files.paste", None).unwrap();
+    pump_until_idle();
+    elsewhere.grab_focus();
+    pump_until("the late path", || {
+        terminal
+            .text_format(vte::Format::Text)
+            .is_some_and(|t| t.contains("attachments/late.png'"))
+    });
+    pump_until_idle();
+    assert!(elsewhere.has_focus(), "the keyboard stays where it is");
 
     // A folder is pasted as the terminal pastes it: nothing is copied.
     copy(&terminal, &[dir.path()]);
     terminal.activate_action("files.paste", None).unwrap();
     pump_until_idle();
-    assert_eq!(sent(&page._core.data(), "sessions.attach").len(), 1);
+    assert_eq!(sent(&page._core.data(), "sessions.attach").len(), 2);
 
     copy(&terminal, &[&file]);
     page._core.data().later.attach_failure = Some((-32602, "shot.png: too large".into()));
     terminal.activate_action("files.paste", None).unwrap();
     pump_until("the reason", || says(&page.root(), "shot.png: too large"));
-    assert_eq!(sent(&page._core.data(), "sessions.attach").len(), 2);
+    assert_eq!(sent(&page._core.data(), "sessions.attach").len(), 3);
+
+    // A picture is written first and then copied like a file.
+    page._core.data().later.attach_failure = None;
+    let pixels = glib::Bytes::from_owned(vec![0u8; 16]);
+    let picture = gdk::MemoryTexture::new(2, 2, gdk::MemoryFormat::R8g8b8a8, &pixels, 8);
+    crate::attach_ui::give(
+        &page.ctx,
+        &page.terminals,
+        &page.id,
+        crate::attach_ui::Given::Picture(picture.upcast()),
+    );
+    pump_until("the picture in the terminal", || {
+        terminal
+            .text_format(vte::Format::Text)
+            .is_some_and(|t| t.contains("attachments/picture-"))
+    });
+    assert_eq!(sent(&page._core.data(), "sessions.attach").len(), 4);
 
     // The agent shows a dialog: what is pasted would answer it.
     {
@@ -522,8 +587,55 @@ fn what_is_pasted_on_a_terminal_is_copied_and_typed_without_return() {
     });
     terminal.activate_action("files.paste", None).unwrap();
     pump_until("to be told", || says(&page.root(), "Answer that first."));
-    assert_eq!(sent(&page._core.data(), "sessions.attach").len(), 2);
+    assert_eq!(sent(&page._core.data(), "sessions.attach").len(), 4);
     page.close();
+}
+
+fn a_dragged_folder_is_not_taken_by_a_terminal() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("a.txt");
+    std::fs::write(&file, "a").unwrap();
+    let list =
+        |path: &std::path::Path| gdk::FileList::from_array(&[gio::File::for_path(path)]).to_value();
+    assert!(crate::attach_ui::takes(&list(&file), true));
+    assert!(!crate::attach_ui::takes(&list(dir.path()), true));
+    // A form says what is wrong with it.
+    assert!(crate::attach_ui::takes(&list(dir.path()), false));
+}
+
+fn a_large_picture_is_written_aside_and_only_for_the_owner() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let (core, controller, ctx, _) = rig_with_agent(dir.path(), |data| data.later.on = true);
+    let part = crate::attach_ui::FilesPart::new(&ctx).unwrap();
+    let picture = || -> gdk::Texture {
+        let (width, height) = (1500, 1500);
+        let pixels = glib::Bytes::from_owned(vec![128u8; width * height * 4]);
+        gdk::MemoryTexture::new(
+            width as i32,
+            height as i32,
+            gdk::MemoryFormat::R8g8b8a8,
+            &pixels,
+            width * 4,
+        )
+        .upcast()
+    };
+    assert!(part.take(crate::attach_ui::Given::Picture(picture())));
+    assert!(part.set.borrow().is_empty(), "not written on the main loop");
+    pump_until("the chip", || !part.set.borrow().is_empty());
+    // A start pressed before it is written waits for it.
+    assert!(part.take(crate::attach_ui::Given::Picture(picture())));
+    let paths = part.take_paths();
+    assert_eq!(paths.len(), 2);
+    for path in &paths {
+        let meta = std::fs::metadata(path).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert!(meta.len() > 0);
+    }
+    part.sent(None);
+    part.closed();
+    controller.stop();
+    drop(core);
 }
 
 /// The files are kept while a line still has to start, and "without" also holds for the lines the
@@ -571,6 +683,8 @@ fn several_starts_keep_the_files_until_started_and_can_leave_them_out() {
 }
 
 pub(crate) fn progress_tickets_lessons_and_files() {
+    a_dragged_folder_is_not_taken_by_a_terminal();
+    a_large_picture_is_written_aside_and_only_for_the_owner();
     several_starts_keep_the_files_until_started_and_can_leave_them_out();
     the_row_and_info_say_how_far_an_agent_is();
     a_half_written_question_keeps_its_ticket_on_screen();

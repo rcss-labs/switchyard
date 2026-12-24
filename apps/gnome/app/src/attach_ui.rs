@@ -12,6 +12,8 @@ use app_core::{RpcError, RpcResult};
 use gtk::{gdk, gio, glib, pango};
 use serde_json::json;
 use std::cell::{Cell, RefCell};
+use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -47,30 +49,96 @@ pub fn sweep() {
     }
 }
 
-/// The picture as a file of this app's own.
-pub fn write_picture(texture: &gdk::Texture) -> Result<PathBuf, String> {
-    static NUMBER: AtomicU32 = AtomicU32::new(1);
-    let folder = pictures_folder();
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-    let number = NUMBER.fetch_add(1, Ordering::Relaxed);
-    let path = folder.join(format!("picture-{number}.png"));
-    texture.save_to_png(&path).map_err(|e| e.to_string())?;
-    Ok(path)
+/// A picture on its way into a file of this app's own. A large one takes a second, so it is
+/// encoded and written aside.
+struct Writing {
+    path: PathBuf,
+    thread: std::thread::JoinHandle<Result<(), String>>,
+}
+
+impl Writing {
+    /// The receiver is told when the file is there, or cannot be.
+    fn start(texture: gdk::Texture) -> Result<(Writing, async_channel::Receiver<()>), String> {
+        static NUMBER: AtomicU32 = AtomicU32::new(1);
+        let folder = pictures_folder();
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&folder)
+            .map_err(|e| e.to_string())?;
+        let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+        let path = folder.join(format!("picture-{number}.png"));
+        let (tell, told) = async_channel::bounded(1);
+        let target = path.clone();
+        let thread = std::thread::spawn(move || {
+            let written = save(&texture, &target).map_err(|e| e.to_string());
+            let _ = tell.try_send(());
+            written
+        });
+        Ok((Writing { path, thread }, told))
+    }
+
+    /// Waits for the file.
+    fn finish(self) -> Result<PathBuf, String> {
+        match self.thread.join() {
+            Ok(Ok(())) => Ok(self.path),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err("the picture could not be written".into()),
+        }
+    }
+}
+
+/// What is on the clipboard may be private: the file is the owner's alone.
+fn save(texture: &gdk::Texture, path: &Path) -> std::io::Result<()> {
+    let png = texture.save_to_png_bytes();
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(0o600)
+        .open(path)?;
+    file.write_all(&png)
 }
 
 fn local_paths(list: &gdk::FileList) -> Vec<PathBuf> {
     list.files().iter().filter_map(|f| f.path()).collect()
 }
 
+/// Whether a drop of this is taken at all.
+pub(crate) fn takes(value: &glib::Value, files_only: bool) -> bool {
+    value.get::<gdk::Texture>().is_ok()
+        || value.get::<gdk::FileList>().is_ok_and(|list| {
+            let paths = local_paths(&list);
+            match files_only {
+                true => all_files(&paths),
+                false => !paths.is_empty(),
+            }
+        })
+}
+
 /// A drop on `widget`: files of this computer, or a picture. Anything else is left to whoever
 /// takes it.
-fn drop_target(widget: &impl IsA<gtk::Widget>, take: impl Fn(Given) -> bool + 'static) {
+fn drop_target(
+    widget: &impl IsA<gtk::Widget>,
+    files_only: bool,
+    take: impl Fn(Given) -> bool + 'static,
+) {
     let target = gtk::DropTarget::new(glib::Type::INVALID, gdk::DragAction::COPY);
     // A picture is asked for first: dragged from a web page it comes with an address, which is
     // no file.
     target.set_types(&[gdk::Texture::static_type(), gdk::FileList::static_type()]);
     target.set_propagation_phase(gtk::PropagationPhase::Capture);
+    // Read while it is dragged over, so that what cannot be used is not taken and then ignored.
+    target.set_preload(true);
+    target.connect_value_notify(move |target| {
+        if target.value().is_some_and(|v| !takes(&v, files_only)) {
+            target.reject();
+        }
+    });
     target.connect_drop(move |_, value, _, _| {
+        if !takes(value, files_only) {
+            return false;
+        }
         if let Ok(texture) = value.get::<gdk::Texture>() {
             return take(Given::Picture(texture));
         }
@@ -132,6 +200,8 @@ pub struct FilesPart {
     skip: Cell<bool>,
     /// Calls on their way that name these files.
     busy: Cell<u32>,
+    /// Pictures that are not written yet, with their sizes.
+    writing: RefCell<Vec<(Writing, (i32, i32))>>,
 }
 
 impl FilesPart {
@@ -165,6 +235,7 @@ impl FilesPart {
             without,
             skip: Cell::new(false),
             busy: Cell::new(0),
+            writing: RefCell::new(vec![]),
         });
         let weak = Rc::downgrade(&part);
         add.connect_clicked(move |button| {
@@ -203,7 +274,8 @@ impl FilesPart {
     }
 
     /// What a start names; the call is counted until `sent`.
-    pub fn take_paths(&self) -> Vec<String> {
+    pub fn take_paths(self: &Rc<Self>) -> Vec<String> {
+        self.written(None);
         self.busy.set(self.busy.get() + 1);
         match self.skip.get() {
             true => vec![],
@@ -235,6 +307,11 @@ impl FilesPart {
 
     /// The form is closed: the files go, unless a start on its way still names them.
     pub fn closed(&self) {
+        for (writing, _) in self.writing.take() {
+            if let Ok(path) = writing.finish() {
+                let _ = std::fs::remove_file(path);
+            }
+        }
         if self.busy.get() == 0 {
             self.set.borrow_mut().clear();
         }
@@ -243,7 +320,7 @@ impl FilesPart {
     /// Drop and Ctrl+V anywhere on `form`; text pasted into a field stays the field's.
     pub fn accept_on(self: &Rc<Self>, form: &impl IsA<gtk::Widget>) {
         let weak = Rc::downgrade(self);
-        drop_target(form, move |given| {
+        drop_target(form, false, move |given| {
             let Some(part) = weak.upgrade() else {
                 return false;
             };
@@ -292,16 +369,52 @@ impl FilesPart {
                     added |= self.set.borrow_mut().add(&path, size, false);
                 }
             }
-            Given::Picture(texture) => match write_picture(&texture) {
-                Ok(path) => {
-                    let size = (texture.width(), texture.height());
-                    added |= self.set.borrow_mut().add(&path, Some(size), true);
+            Given::Picture(texture) => {
+                let size = (texture.width(), texture.height());
+                match Writing::start(texture) {
+                    Ok((writing, told)) => {
+                        let path = writing.path.clone();
+                        self.writing.borrow_mut().push((writing, size));
+                        let weak = Rc::downgrade(self);
+                        glib::spawn_future_local(async move {
+                            let _ = told.recv().await;
+                            match weak.upgrade() {
+                                Some(part) => part.written(Some(&path)),
+                                None => drop(std::fs::remove_file(path)),
+                            }
+                        });
+                        added = true;
+                    }
+                    Err(e) => self.ctx.toast(&format!("Could not keep the picture: {e}")),
                 }
-                Err(e) => self.ctx.toast(&format!("Could not keep the picture: {e}")),
-            },
+            }
         }
         self.draw();
         added
+    }
+
+    /// Adds the picture that was written to `path`, or waits for every one.
+    fn written(self: &Rc<Self>, path: Option<&Path>) {
+        let ready: Vec<_> = {
+            let mut writing = self.writing.borrow_mut();
+            let (ready, rest) = writing
+                .drain(..)
+                .partition(|(w, _)| path.is_none_or(|p| w.path == p));
+            *writing = rest;
+            ready
+        };
+        if ready.is_empty() {
+            return;
+        }
+        for (writing, size) in ready {
+            match writing.finish() {
+                Ok(path) => {
+                    self.set.borrow_mut().add(&path, Some(size), true);
+                }
+                Err(e) => self.ctx.toast(&format!("Could not keep the picture: {e}")),
+            }
+        }
+        self.draw();
     }
 
     fn draw(self: &Rc<Self>) {
@@ -365,7 +478,7 @@ pub fn accept_on_terminal(
     };
     let taker: Rc<dyn Fn(Given) -> bool> = Rc::new(taker);
     let (ctx_drop, take) = (ctx.clone(), taker.clone());
-    drop_target(terminal, move |given| {
+    drop_target(terminal, true, move |given| {
         ctx_drop.controller.snapshot().has(CAPABILITY_ATTACHMENTS) && take(given)
     });
     // The menu's Paste comes here too.
@@ -414,10 +527,6 @@ pub fn give(ctx: &Rc<Ctx>, terminals: &Rc<Terminals>, id: &str, given: Given) {
         ctx.toast("There is no terminal to paste into: nothing was copied.");
         return;
     };
-    let blocked = |ctx: &Ctx, id: &str| {
-        let state = ctx.controller.snapshot();
-        state.agents.get(id).and_then(block)
-    };
     // A dialog on the agent's screen would take what is pasted: nothing is copied for it.
     if let Some(why) = blocked(ctx, id) {
         ctx.giving.borrow_mut().refuse(id, why);
@@ -425,53 +534,106 @@ pub fn give(ctx: &Rc<Ctx>, terminals: &Rc<Terminals>, id: &str, given: Given) {
         return;
     }
     terminals.owner_gave(id);
-    // Removes a picture of this app's own when it goes, after the call.
-    let mut files = FileSet::default();
-    let paths = match given {
-        Given::Files(paths) => paths
-            .iter()
-            .map(|p| p.to_string_lossy().into_owned())
-            .collect::<Vec<_>>(),
-        Given::Picture(texture) => match write_picture(&texture) {
-            Ok(path) => {
-                files.add(&path, None, true);
-                vec![path.to_string_lossy().into_owned()]
-            }
-            Err(e) => {
-                ctx.toast(&format!("Could not keep the picture: {e}"));
-                return;
-            }
-        },
-    };
     ctx.giving.borrow_mut().begin(id);
     terminals.sync_files(id);
-    let (ctx2, id2) = (ctx.clone(), id.to_string());
-    let terminals = Rc::downgrade(terminals);
-    let params = AttachFiles {
+    let to = To {
+        ctx: ctx.clone(),
+        terminals: Rc::downgrade(terminals),
         id: id.to_string(),
-        paths,
+        terminal,
     };
-    ctx.call(
-        method::SESSIONS_ATTACH,
-        json!(params),
-        move |result: RpcResult<Attached>| {
-            drop(files);
-            let same = terminals
-                .upgrade()
-                .and_then(|t| t.typable(&id2))
-                .is_some_and(|now| now == terminal);
-            let why = match same {
-                true => blocked(&ctx2, &id2),
-                false => Some(TERMINAL_CHANGED),
-            };
-            let text = ctx2.giving.borrow_mut().finish(&id2, result.as_ref(), why);
-            if let Some(text) = text {
-                terminal.paste_text(&text);
-                terminal.grab_focus();
+    match given {
+        Given::Files(paths) => {
+            let paths = paths.iter().map(|p| p.to_string_lossy().into_owned());
+            to.attach(paths.collect(), FileSet::default());
+        }
+        Given::Picture(texture) => match Writing::start(texture) {
+            Ok((writing, told)) => {
+                glib::spawn_future_local(async move {
+                    let _ = told.recv().await;
+                    match writing.finish() {
+                        Ok(path) => {
+                            // Removes the picture when it goes, after the call.
+                            let mut files = FileSet::default();
+                            files.add(&path, None, true);
+                            to.attach(vec![path.to_string_lossy().into_owned()], files);
+                        }
+                        Err(e) => to.not_kept(e),
+                    }
+                });
             }
-            if let Some(terminals) = terminals.upgrade() {
-                terminals.sync_files(&id2);
-            }
+            Err(e) => to.not_kept(e),
         },
-    );
+    }
+}
+
+/// The terminal a paste was made on.
+struct To {
+    ctx: Rc<Ctx>,
+    terminals: std::rc::Weak<Terminals>,
+    id: String,
+    terminal: vte::Terminal,
+}
+
+impl To {
+    fn not_kept(&self, why: String) {
+        let error = RpcError::Local(format!("Could not keep the picture: {why}"));
+        self.ctx
+            .giving
+            .borrow_mut()
+            .finish(&self.id, Err(&error), None);
+        if let Some(terminals) = self.terminals.upgrade() {
+            terminals.sync_files(&self.id);
+        }
+    }
+
+    fn attach(self, paths: Vec<String>, files: FileSet) {
+        let params = AttachFiles {
+            id: self.id.clone(),
+            paths,
+        };
+        let ctx = self.ctx.clone();
+        ctx.call(
+            method::SESSIONS_ATTACH,
+            json!(params),
+            move |result: RpcResult<Attached>| {
+                drop(files);
+                self.answered(result);
+            },
+        );
+    }
+
+    fn answered(&self, result: RpcResult<Attached>) {
+        let terminals = self.terminals.upgrade();
+        let same = terminals
+            .as_ref()
+            .and_then(|t| t.typable(&self.id))
+            .is_some_and(|now| now == self.terminal);
+        let why = match same {
+            true => blocked(&self.ctx, &self.id),
+            false => Some(TERMINAL_CHANGED),
+        };
+        let text = self
+            .ctx
+            .giving
+            .borrow_mut()
+            .finish(&self.id, result.as_ref(), why);
+        let Some(terminals) = terminals else {
+            return;
+        };
+        if let Some(text) = text {
+            terminals.paste_path(&self.id, &self.terminal, &text);
+            // The answer may be late: the keyboard is not taken from where the owner types now.
+            let focus = self.terminal.root().and_then(|r| r.focus());
+            if focus.is_none_or(|f| f == *self.terminal.upcast_ref::<gtk::Widget>()) {
+                self.terminal.grab_focus();
+            }
+        }
+        terminals.sync_files(&self.id);
+    }
+}
+
+/// A dialog on the agent's screen would take what is pasted.
+fn blocked(ctx: &Ctx, id: &str) -> Option<&'static str> {
+    ctx.controller.snapshot().agents.get(id).and_then(block)
 }

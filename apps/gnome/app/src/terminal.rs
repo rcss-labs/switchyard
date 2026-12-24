@@ -617,6 +617,16 @@ impl Terminals {
         self.typing_after_limit.borrow_mut().remove(id);
     }
 
+    /// Pastes the path of a file that was given for this agent; it counts as text in its line.
+    pub fn paste_path(&self, id: &str, terminal: &vte::Terminal, text: &str) {
+        terminal.paste_text(text);
+        self.inputs
+            .borrow_mut()
+            .entry(id.to_string())
+            .or_default()
+            .attached();
+    }
+
     /// Whether the owner has text in the input line of this agent's terminal.
     pub fn input_has_text(&self, id: &str) -> bool {
         let Some(terminal) = self.typable(id) else {
