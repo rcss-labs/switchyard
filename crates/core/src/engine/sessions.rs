@@ -744,7 +744,7 @@ impl Engine {
         })?)
     }
 
-    fn retry_in_background(&self, id: &str, start_over: bool) -> ApiResult {
+    pub(super) fn retry_in_background(&self, id: &str, start_over: bool) -> ApiResult {
         let note = self.retry_note(id);
         let noted = note
             .parent()

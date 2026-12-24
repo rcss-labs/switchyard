@@ -8,7 +8,6 @@ use super::sessions::LaunchOptions;
 use super::*;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
@@ -20,6 +19,7 @@ use switchyard_proto::{
     NoticeKind, SourceItem, SourceKind, Step, LOCAL_HOST,
 };
 use switchyard_runner::ops::NEEDS_UPDATE;
+use switchyard_runner::ATTACHMENT_PART;
 use switchyard_workspace::bundle::{ARCHIVE_BYTES, SUMMARY};
 use tokio::sync::watch;
 
@@ -79,8 +79,6 @@ pub(super) struct Bundles {
     lock: Mutex<()>,
     /// By the bundle's id.
     jobs: Mutex<HashMap<String, Arc<Job>>>,
-    /// The agents whose list was damaged and is not made anew yet.
-    lost: Mutex<HashSet<String>>,
 }
 
 fn has_ended(state: BundleState) -> bool {
@@ -119,6 +117,23 @@ fn failed(mut bundle: Bundle, reason: String) -> Bundle {
     bundle.total = None;
     bundle.files = 0;
     bundle.bytes = 0;
+    bundle
+}
+
+/// Where a list that could not be read is moved to.
+fn broken(list: &Path) -> PathBuf {
+    let mut name = list.as_os_str().to_owned();
+    name.push(".broken");
+    name.into()
+}
+
+/// A bundle of a list that is made anew.
+fn rebuilt(name: &str, path: String) -> Bundle {
+    let mut bundle = empty(&uuid::Uuid::new_v4().to_string(), name);
+    bundle.path = path;
+    bundle.state = BundleState::Ready;
+    bundle.notes =
+        vec!["The list of bundles was damaged and was made anew from the folders.".into()];
     bundle
 }
 
@@ -237,10 +252,22 @@ impl Engine {
         let damaged = std::fs::read(&file)
             .is_ok_and(|bytes| serde_json::from_slice::<Vec<Record>>(&bytes).is_err());
         if damaged {
-            let mut lost = self.bundles.lost.lock().unwrap();
-            lost.insert(session_id.to_string());
+            // Noted on the disk, before the list is moved: a restart must not forget it.
+            if let Err(e) = super::own_file::write(&self.lost_note(session_id), b"") {
+                tracing::warn!(session = %session_id, "the damage is not noted: {e}");
+            }
         }
         super::own_file::read(&file)
+    }
+
+    fn lost_note(&self, session_id: &str) -> PathBuf {
+        self.bundle_file(session_id).with_extension("lost")
+    }
+
+    /// Whether the list was damaged and is not made anew yet.
+    fn is_lost(&self, session_id: &str) -> bool {
+        let file = self.bundle_file(session_id);
+        self.lost_note(session_id).exists() || (!file.exists() && broken(&file).exists())
     }
 
     /// The bundles that the apps see.
@@ -252,36 +279,49 @@ impl Engine {
     /// Makes a damaged list anew from the folders that are there.
     async fn heal_bundles(&self, session: &Session) {
         self.records(&session.id);
-        if !self.bundles.lost.lock().unwrap().contains(&session.id) || session.path.is_empty() {
+        if !self.is_lost(&session.id) || session.path.is_empty() {
             return;
         }
         let Ok(ws) = self.workspace(&session.host) else {
             return;
         };
         // A host that is away is asked again the next time.
-        let Ok(folders) = ws.bundle_folders(&session.path).await else {
+        let (Ok(folders), Ok(attached)) = (
+            ws.bundle_folders(&session.path).await,
+            ws.attachments(&session.path).await,
+        ) else {
             return;
         };
-        if !self.bundles.lost.lock().unwrap().remove(&session.id) {
-            return;
-        }
-        self.change_records(&session.id, |records| {
-            for (name, files, bytes) in folders {
-                let path = format!(".switchyard/bundles/{name}");
-                if records.iter().any(|r| r.bundle.path == path) {
-                    continue;
-                }
-                let mut bundle = empty(&uuid::Uuid::new_v4().to_string(), &name);
-                bundle.path = path;
-                bundle.state = BundleState::Ready;
+        let mut found: Vec<Bundle> = folders
+            .into_iter()
+            .map(|(name, files, bytes)| {
+                let mut bundle = rebuilt(&name, format!(".switchyard/bundles/{name}"));
                 bundle.files = u32::try_from(files).unwrap_or(u32::MAX);
                 bundle.bytes = bytes;
-                bundle.notes = vec![
-                    "The list of bundles was damaged and was made anew from the folders.".into(),
-                ];
-                records.push(Record::new(bundle, None));
+                bundle
+            })
+            .collect();
+        // An archive that was given as it is lies with the attachments, which are all noted.
+        let copies = self.attached_names(&session.id);
+        for name in attached {
+            if copies.contains(&name) || name == ".gitignore" || name.starts_with(ATTACHMENT_PART) {
+                continue;
+            }
+            let mut bundle = rebuilt(&name, format!(".switchyard/attachments/{name}"));
+            bundle.state = BundleState::GivenAsIs;
+            bundle.reason = Some("It was given to the agent as it is.".into());
+            bundle.files = 1;
+            bundle.notes.push("Its size is not known.".into());
+            found.push(bundle);
+        }
+        self.change_records(&session.id, |records| {
+            for bundle in found {
+                if !records.iter().any(|r| r.bundle.path == bundle.path) {
+                    records.push(Record::new(bundle, None));
+                }
             }
         });
+        let _ = std::fs::remove_file(self.lost_note(&session.id));
     }
 
     /// Follows the unpackings that have not ended and are not followed, as after a start.
@@ -320,7 +360,8 @@ impl Engine {
         let mut records = self.records(session_id);
         let result = change(&mut records);
         let file = self.bundle_file(session_id);
-        if records.is_empty() {
+        // An empty list beside a damaged one says that it was made anew.
+        if records.is_empty() && !broken(&file).exists() {
             let _ = std::fs::remove_file(file);
             return result;
         }
@@ -353,11 +394,19 @@ impl Engine {
 
     /// Keeps what is new of a bundle that is still there, and tells the apps.
     fn update_bundle(&self, session_id: &str, job: &Job, bundle: Bundle) {
+        // One that is followed and not listed was lost with a damaged list.
+        let wanted = !job.cancelled() && self.session(session_id).is_ok();
         let changed = self.change_records(session_id, |records| {
             let found = records.iter_mut().find(|r| r.bundle.id == bundle.id);
             match found {
                 Some(record) if record.bundle != bundle => {
                     record.bundle = bundle.clone();
+                    true
+                }
+                None if wanted => {
+                    // The list made anew may have its folder under another id already.
+                    records.retain(|r| bundle.path.is_empty() || r.bundle.path != bundle.path);
+                    records.push(Record::new(bundle.clone(), None));
                     true
                 }
                 _ => false,
@@ -899,5 +948,7 @@ impl Engine {
         }
         let _ = std::fs::remove_file(self.bundle_file(&session.id));
         let _ = std::fs::remove_file(self.retry_note(&session.id));
+        let _ = std::fs::remove_file(self.lost_note(&session.id));
+        let _ = std::fs::remove_file(broken(&self.bundle_file(&session.id)));
     }
 }

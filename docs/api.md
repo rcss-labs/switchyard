@@ -526,7 +526,8 @@ Bundle {id, name, path, state, reason?, done?, total?, files, bytes, from?, to?,
 - Finish, removal and a start that fails take the bundles out of a folder of the owner, as attachments.
 - An unpacking that Core's or the Runner's restart interrupted is found at Core's start, cleaned, and ends as `failed` with a `notice`.
 - `sessions.retry` of an agent that never started and still has archives to unpack answers at once with `preparing`. A bundle that the owner removed is not unpacked again.
-- A list of bundles that cannot be read is kept as `.broken` and made anew from the folders that are there.
+- A list of bundles that cannot be read is kept as `.broken` and made anew from the folders that are there and the archives that were given as they are (without their size); a restart in between does not lose it.
+- `runs.claim` for an agent that never started and still has archives to unpack answers -32005 at once and unpacks as `sessions.retry` does.
 - Errors: -32602 with `{path, reason}` (not a file, too large, not enough disk); -32005 the agent is over, has no folder yet, or its Runner is too old; -32012 not connected; -32011 the Jira connector; -32001 an unknown item, attachment or bundle.
 
 ### Account
