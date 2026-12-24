@@ -147,7 +147,9 @@ impl Engine {
 
         if let (Some(ws), switchyard_proto::WorkspaceKind::Folder) = (ws, session.workspace_kind) {
             self.take_back_attachments(session, ws).await;
+            self.take_back_bundles(session, ws).await;
         }
+        self.forget_bundles(session, ws).await;
         if let (Some(ws), true) = (ws, session.host != LOCAL_HOST) {
             if let Err(e) = ws.forget_session(id).await {
                 tracing::warn!(session = %id, "files left on {}: {}", session.host, e.0);

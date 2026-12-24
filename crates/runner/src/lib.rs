@@ -6,6 +6,7 @@
 mod attachments;
 pub use attachments::PART as ATTACHMENT_PART;
 pub mod bridge;
+mod bundles;
 pub mod caller;
 pub mod check;
 pub mod codex_config;

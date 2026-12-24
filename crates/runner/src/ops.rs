@@ -272,6 +272,36 @@ pub enum Op {
     IsDir {
         path: String,
     },
+    /// One part of an archive that is on Core's computer.
+    PutBundlePart {
+        folder: String,
+        id: String,
+        offset: u64,
+        /// Base64.
+        data: String,
+        last: bool,
+    },
+    /// Starts to unpack an archive of this computer into the folder; without `source`, the one
+    /// whose parts were put.
+    UnpackBundle {
+        folder: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+        name: String,
+    },
+    /// How far these unpackings are.
+    Bundles {
+        folder: String,
+        ids: Vec<String>,
+    },
+    /// Cancels the unpacking and removes the bundle.
+    RemoveBundle {
+        folder: String,
+        id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
     /// Does Claude have a transcript for this conversation under `~/.claude/projects`?
     HasTranscript {
         id: String,
@@ -740,6 +770,10 @@ impl LocalBackend {
                 crate::attachments::remove(&folder, &names)?;
                 json!({})
             }
+            op @ (Op::PutBundlePart { .. }
+            | Op::UnpackBundle { .. }
+            | Op::Bundles { .. }
+            | Op::RemoveBundle { .. }) => crate::bundles::run(op)?,
             Op::Rules { agent, repo, cwd } => {
                 json!(rules::discover(agent, &self.home, &p(&repo), &p(&cwd)))
             }
@@ -834,7 +868,7 @@ impl Executor for OpExecutor {
 pub struct Workspace(pub Arc<dyn Backend>);
 
 impl Workspace {
-    async fn typed<T: serde::de::DeserializeOwned>(&self, op: Op) -> OpResult<T> {
+    pub(crate) async fn typed<T: serde::de::DeserializeOwned>(&self, op: Op) -> OpResult<T> {
         let value = self.0.run(op).await?;
         serde_json::from_value(value).map_err(|e| OpError(format!("unexpected result: {e}")))
     }

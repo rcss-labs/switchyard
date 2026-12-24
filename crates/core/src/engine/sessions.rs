@@ -287,6 +287,10 @@ impl Engine {
             .then(|| session.conversation_id.clone())
             .flatten();
         let files = self.first_attachments(&session, &ws).await?;
+        let bundles = match resume {
+            Some(_) => Default::default(),
+            None => self.first_bundles(&session, &req.bundles).await,
+        };
         let mut options = LaunchOptions {
             first_prompt: match resume {
                 Some(_) => req.first_prompt.clone(),
@@ -297,6 +301,7 @@ impl Engine {
             images: Vec::new(),
         };
         files.add_to(&mut options);
+        bundles.add_to(&mut options);
         let idle = options.resume.is_some() && options.first_prompt.is_none();
         created.launched = true;
         self.launch_agent(&session, &ws, &options).await?;
@@ -473,6 +478,7 @@ impl Engine {
             return; // it still works in that folder
         }
         self.take_back_attachments(&session, &ws).await;
+        self.take_back_bundles(&session, &ws).await;
         if let Some((repo, path)) = &created.worktree {
             let _ = ws.remove_worktree(repo, path, true).await;
         }
@@ -886,6 +892,7 @@ impl Engine {
         // What goes with a worktree or a scratch folder needs no removal of its own.
         if session.workspace_kind == WorkspaceKind::Folder {
             self.take_back_attachments(&session, &ws).await;
+            self.take_back_bundles(&session, &ws).await;
         }
         if steps.remove_worktree && has_branch {
             if let Some(repo) = &session.repo_path {
@@ -1163,6 +1170,10 @@ impl Engine {
         if options.resume.is_none() {
             let files = self.first_attachments(&session, &ws).await.map_err(Keep)?;
             files.add_to(&mut options);
+            let paths = self.load_request(id).map(|r| r.bundles).unwrap_or_default();
+            self.first_bundles(&session, &paths)
+                .await
+                .add_to(&mut options);
         }
         let fresh = options.resume.is_none();
         self.launch_agent(&session, &ws, &options)
