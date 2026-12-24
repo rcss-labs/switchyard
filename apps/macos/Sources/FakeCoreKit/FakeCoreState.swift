@@ -93,6 +93,14 @@ public final class FakeCoreState: @unchecked Sendable {
     public var copiesStopFinishes = false
     /// `copies.restore` is refused with this.
     public var restoreRefusal: String?
+    /// `plan.*`, offered when set.
+    public var planEnabled = false {
+        didSet { if planEnabled { settings.planReports = true } }
+    }
+    public var plan = Plan()
+    /// The `plan.edit` calls, as their parameters.
+    public var planEdits: [JSONValue] = []
+    public var planSeenCount = 0
     /// `limits.get`, offered when set.
     public var limitsEnabled = false {
         didSet { if limitsEnabled { settings.continueAfterLimit = false; settings.suggestAgentByLimits = false; settings.limitNotices = true } }
@@ -370,6 +378,7 @@ public final class FakeCoreState: @unchecked Sendable {
             if search.enabled { capabilities.append(.string(Capabilities.search)) }
             if copiesEnabled { capabilities.append(.string(Capabilities.copies)) }
             if limitsEnabled { capabilities.append(.string(Capabilities.limits)) }
+            if planEnabled { capabilities.append(.string(Capabilities.plan)) }
             if collisionsEnabled { capabilities.append(.string(Capabilities.collisions)) }
             if circlesEnabled { capabilities.append(.string(Capabilities.circles)) }
             if attachmentsEnabled { capabilities.append(.string(Capabilities.attachments)) }
@@ -450,6 +459,8 @@ public final class FakeCoreState: @unchecked Sendable {
             return try handleCopies(method: method, params: params)
         case "sessions.tell", "sessions.circles", "sessions.circles_quiet", "collisions.list", "collisions.notes", "collisions.diff", "collisions.quiet", "limits.get", "terminals.typed":
             return try handleWatch(method: method, params: params)
+        case "plan.get", "plan.seen", "plan.edit", "plan.ask":
+            return try handlePlan(method: method, params: params)
         case "sessions.attach":
             guard attachmentsEnabled else { throw RPCFailure(-32601, "unknown method \(method)") }
             guard case .array(let list)? = params["paths"] else { throw RPCFailure(-32602, "missing paths") }

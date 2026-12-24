@@ -36,6 +36,7 @@ public enum AgentGroup: String, CaseIterable, Sendable, Identifiable {
 
 public enum Route: Hashable, Sendable {
     case questions
+    case plan
     case inbox
     case search
     case agent(String)
@@ -48,6 +49,7 @@ public enum Route: Hashable, Sendable {
     public var saved: String {
         switch self {
         case .questions: return "questions"
+        case .plan: return "plan"
         case .inbox: return "inbox"
         case .search: return "search"
         case .agent(let id): return "agent:\(id)"
@@ -60,7 +62,7 @@ public enum Route: Hashable, Sendable {
     }
     public init(saved: String) {
         if saved.hasPrefix("agent:") { self = .agent(String(saved.dropFirst(6))) }
-        else { self = [Route.questions, .search, .usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
+        else { self = [Route.questions, .plan, .search, .usage, .machine, .extensions, .hosts, .settings].first { $0.saved == saved } ?? .inbox }
     }
 }
 
@@ -198,7 +200,7 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() } }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() }; if route == .plan { plan.entered() } else if oldValue == .plan { plan.left() } }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
@@ -227,6 +229,7 @@ public final class AppStore {
     public let tells = TellModel()
     public let collisions = CollisionsModel()
     public let limits = LimitsModel()
+    public let plan = PlanModel()
     public let copies = CopiesModel()
     /// The agents into which the words after a reset are being typed now, and the requests taken up.
     @ObservationIgnored var typingAfterLimit: Set<String> = []
@@ -366,6 +369,9 @@ public final class AppStore {
         copies.supported = caps.contains(Capabilities.copies)
         limits.supported = caps.contains(Capabilities.limits)
         if limits.supported { Task { await limits.load() } }
+        plan.supported = caps.contains(Capabilities.plan)
+        if plan.supported { Task { await plan.load() } }
+        else if route == .plan { route = .inbox }
         coreIsTooOld = !directTerminal
         guard directTerminal, !isRestarting else { return }
         try? await client.registerTerminal(clientId: terminalClientId, onScreen: onScreenAgent)
@@ -502,6 +508,7 @@ public final class AppStore {
         tells.store = self
         collisions.store = self
         limits.store = self
+        plan.store = self
         copies.store = self
     }
 
@@ -1002,6 +1009,7 @@ public final class AppStore {
         case .templatesChanged: Task { await templates.reload() }
         case .copiesChanged(let new): copies.take(new)
         case .collisionsChanged: Task { await collisions.load() }
+        case .planChanged: Task { await plan.load() }
         case .limitsChanged(let new): limits.take(new)
         case .terminalType(let request): typeAfterLimit(request)
         case .ticketCheckChanged(let check): ticketChecks.take(check)
