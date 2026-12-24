@@ -455,7 +455,8 @@ fn stays(kind: PieceKind) -> bool {
 }
 
 /// Makes pieces shorter than `resolution` part of what is beside them: several `mixed`, one
-/// alone the longer neighbour.
+/// alone the longer neighbour. A wait or a failure takes nothing in: what has no other
+/// neighbour stays as it is.
 fn joined(pieces: &[Piece], resolution: Duration) -> Vec<Piece> {
     let short = |p: &Piece| p.to - p.from < resolution && !stays(p.kind);
     let mut runs: Vec<Piece> = Vec::new();
@@ -482,11 +483,10 @@ fn joined(pieces: &[Piece], resolution: Duration) -> Vec<Piece> {
             out.push(piece);
             continue;
         }
-        let before = out.last().filter(|p| p.to == piece.from);
-        let after = rest.peek().filter(|p| p.from == piece.to);
-        let worth = |p: &Piece| (!stays(p.kind), length(p));
+        let before = out.last().filter(|p| p.to == piece.from && !stays(p.kind));
+        let after = rest.peek().filter(|p| p.from == piece.to && !stays(p.kind));
         let earlier = match (before, after) {
-            (Some(a), Some(b)) => worth(a) >= worth(b),
+            (Some(a), Some(b)) => length(a) >= length(b),
             (Some(_), None) => true,
             (None, Some(_)) => false,
             (None, None) => {
@@ -506,21 +506,26 @@ fn joined(pieces: &[Piece], resolution: Duration) -> Vec<Piece> {
     same_merged(out)
 }
 
-/// Waits closer to each other than `resolution`, with all that is between them, are one.
+/// Waits closer to each other than `resolution`, with all that is between them, are one, as
+/// long as all that one takes in stays under `resolution`. A failure is never taken in.
 fn waits_joined(pieces: Vec<Piece>, resolution: Duration) -> Vec<Piece> {
     let mut out: Vec<Piece> = Vec::new();
     // Where the last wait is, while what follows it has no break.
     let mut wait: Option<usize> = None;
+    // What that one has taken in that was no wait.
+    let mut added = Duration::zero();
     for piece in pieces {
-        if out.last().is_some_and(|last| last.to != piece.from) {
+        let broken = out.last().is_some_and(|last| last.to != piece.from);
+        if broken || piece.kind == PieceKind::Failed {
             wait = None;
         }
         if piece.kind != PieceKind::Waited {
             out.push(piece);
             continue;
         }
-        match wait.filter(|&i| piece.from - out[i].to < resolution) {
+        match wait.filter(|&i| added + (piece.from - out[i].to) < resolution) {
             Some(i) => {
+                added += piece.from - out[i].to;
                 out.truncate(i + 1);
                 let first = &mut out[i];
                 if piece.to - piece.from > first.to - first.from {
@@ -531,6 +536,7 @@ fn waits_joined(pieces: Vec<Piece>, resolution: Duration) -> Vec<Piece> {
             }
             None => {
                 wait = Some(out.len());
+                added = Duration::zero();
                 out.push(piece);
             }
         }
@@ -851,7 +857,14 @@ fn build(input: Input) -> Timeline {
         .filter(|s| s.state == SessionState::WaitingOnMe)
         .any(|s| written - s.from > MOMENT)
     {
-        let date = written.with_timezone(&chrono::Local).format("%-d %B %Y");
+        // The hour says something where the log began inside what was asked for.
+        let inside = first_line.is_some_and(|began| began < get.to);
+        let format = if inside {
+            "%-d %B %Y, %H:%M"
+        } else {
+            "%-d %B %Y"
+        };
+        let date = written.with_timezone(&chrono::Local).format(format);
         notes.push(format!(
             "Before {date} Switchyard did not record whether an agent asked or had finished."
         ));
@@ -918,5 +931,70 @@ impl Engine {
         .await
         .map_err(internal)??;
         to_value(&timeline)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Pieces of any kind and length, one after the other, now and then with a break.
+    fn lane(seed: &mut u64) -> Vec<Piece> {
+        let mut next = |below: u64| {
+            *seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (*seed >> 33) % below
+        };
+        let mut at = DateTime::<Utc>::from_timestamp(0, 0).unwrap();
+        let kinds = [
+            PieceKind::Worked,
+            PieceKind::Waited,
+            PieceKind::Failed,
+            PieceKind::YourTurn,
+            PieceKind::Ended,
+        ];
+        (0..next(40))
+            .map(|_| {
+                if next(8) == 0 {
+                    at += Duration::seconds(1 + next(500) as i64);
+                }
+                let from = at;
+                let longest = [20, 2000][next(2) as usize];
+                at += Duration::seconds(1 + next(longest) as i64);
+                let kind = kinds[next(5) as usize];
+                Piece {
+                    from,
+                    to: at,
+                    kind,
+                    reason: (kind == PieceKind::Waited).then_some(WaitingReason::Question),
+                    step: None,
+                }
+            })
+            .collect()
+    }
+
+    fn time(pieces: &[Piece], kind: PieceKind) -> Duration {
+        let of = pieces.iter().filter(|p| p.kind == kind);
+        of.fold(Duration::zero(), |sum, p| sum + (p.to - p.from))
+    }
+
+    #[test]
+    fn drawing_adds_next_to_nothing_to_the_waits_and_hides_no_failure() {
+        let mut seed = 7;
+        for round in 0..5000 {
+            let pieces = lane(&mut seed);
+            let resolution = Duration::seconds([1, 30, 600, 4000][round % 4]);
+            let drawn = lane_drawn(pieces.clone(), resolution, resolution);
+            let waits = drawn.iter().filter(|p| p.kind == PieceKind::Waited);
+            let allowed = time(&pieces, PieceKind::Waited) + resolution * waits.count() as i32;
+            assert!(
+                time(&drawn, PieceKind::Waited) <= allowed,
+                "{pieces:?} {drawn:?}"
+            );
+            assert!(
+                time(&drawn, PieceKind::Failed) == time(&pieces, PieceKind::Failed),
+                "{pieces:?} {drawn:?}"
+            );
+            assert!(drawn.windows(2).all(|w| w[0].to <= w[1].from), "{drawn:?}");
+        }
     }
 }

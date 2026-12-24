@@ -745,17 +745,21 @@ fn one_zip_entry(
             return Ok(());
         }
     };
-    let kind = entry.mode & u32::from(libc::S_IFMT);
-    let is = |mode: libc::mode_t| kind == u32::from(mode);
-    if is(libc::S_IFLNK) {
+    // The bits as the ZIP format stores them, the same on every system.
+    const KIND: u32 = 0o170_000;
+    const LINK: u32 = 0o120_000;
+    const FILE: u32 = 0o100_000;
+    const FOLDER: u32 = 0o040_000;
+    let kind = entry.mode & KIND;
+    if kind == LINK {
         sink.left_out(LeftOutReason::Link, &entry.name, 1);
         return Ok(());
     }
-    if kind != 0 && !is(libc::S_IFREG) && !is(libc::S_IFDIR) {
+    if kind != 0 && kind != FILE && kind != FOLDER {
         sink.left_out(LeftOutReason::NotAFile, &entry.name, 1);
         return Ok(());
     }
-    if is(libc::S_IFDIR) || entry.name.ends_with(['/', '\\']) || parts.is_empty() {
+    if kind == FOLDER || entry.name.ends_with(['/', '\\']) || parts.is_empty() {
         sink.folder(&parts)?;
         return Ok(());
     }
