@@ -2004,6 +2004,68 @@ async fn a_closed_pull_request_does_not_keep_a_tag_from_being_done() {
     step_when(&mut rig, "tag", |s| s["state"] == "done").await;
 }
 
+/// An agent with the pull requests `numbers`, a plan that names them and `tag`, and a release
+/// of it, in a repository where v4.13.0 is from before the merge that v4.14.0 holds.
+async fn named_beside_a_tag(rig: &mut Rig, numbers: &[u64], tag: &'static str, merged: bool) {
+    let repository = rig.dir.join("tool");
+    let commit = tagged_repository(&repository);
+    rig.change(|w| {
+        // Pull request 7 is merged or not; 8 is open beside a merged one.
+        let mut eight = w.clone();
+        eight.state = "open";
+        w.releases = vec![tag];
+        if merged {
+            w.state = "merged";
+            w.merged_as = commit;
+        }
+        w.eight = Some(Box::new(eight));
+    });
+    rig.agent(
+        "s1",
+        json!({"repo_path": repository.display().to_string(), "workspace_kind": "worktree"}),
+    );
+    let mut steps = vec![
+        json!({"id": "tag", "title": "Tag", "state": "done", "tag": tag}),
+        json!({"id": "rel", "title": "Publish", "state": "done", "release": tag}),
+    ];
+    for number in numbers {
+        let url = format!("https://github.com/acme/tool/pull/{number}");
+        rig.ok("pulls.set_url", json!({"id": "s1", "url": url}))
+            .await;
+        rig.ok("plan.get", json!({})).await;
+        steps.push(
+            json!({"id": format!("pr-{number}"), "title": "Pull request",
+            "state": "running", "pull": number}),
+        );
+    }
+    let plan = json!({"goals": [{"id": "g", "title": "G", "steps": steps}]});
+    rig.ok("plan.report", json!({"session_id": "s1", "plan": plan}))
+        .await;
+}
+
+#[tokio::test]
+async fn a_tag_with_none_of_the_work_of_its_group_stays_to_come_while_that_is_open() {
+    let mut rig = rig().await;
+    named_beside_a_tag(&mut rig, &[7], "v4.13.0", false).await;
+    for id in ["tag", "rel"] {
+        let step = step_when(&mut rig, id, |s| s.get("note").is_some()).await;
+        assert_eq!(step["state"], "todo", "{step}");
+        assert_eq!(step["note"], "v4.13.0 exists but does not hold #7");
+        assert_eq!(step["said"]["state"], "done");
+    }
+}
+
+#[tokio::test]
+async fn a_tag_that_holds_a_merge_of_its_group_stays_done_when_another_is_opened() {
+    let mut rig = rig().await;
+    named_beside_a_tag(&mut rig, &[7, 8], "v4.14.0", true).await;
+    for (id, source) in [("tag", "tag"), ("rel", "release")] {
+        let step = step_when(&mut rig, id, |s| s["source"] == source).await;
+        assert_eq!(step["state"], "done", "{step}");
+        assert!(step.get("note").is_none(), "{step}");
+    }
+}
+
 #[tokio::test]
 async fn notes_say_until_when_github_limits_requests() {
     let mut rig = rig().await;

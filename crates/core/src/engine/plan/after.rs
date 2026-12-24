@@ -281,12 +281,11 @@ impl Engine {
                 continue;
             };
             for group in &stated.plan.groups {
-                let merged = observed::merged_in(group, agent, &records);
+                let named = observed::named_in(group, agent, &records);
                 let steps = group.goals.iter().flat_map(|g| &g.steps);
                 for name in steps.flat_map(|s| [&s.tag, &s.release]).flatten() {
                     round.wanted.names.insert(name.clone());
-                    for commit in merged
-                        .iter()
+                    for commit in observed::merged(&named)
                         .filter(|r| recent(r))
                         .filter_map(|r| r.commit.clone())
                     {
