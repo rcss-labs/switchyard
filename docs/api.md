@@ -510,11 +510,21 @@ Bundle {id, name, path, state, reason?, done?, total?, files, bytes, from?, to?,
         stopped?, counted?: {done, total}, notes?: string[]}
 ```
 
-- `state`: `unpacking`, `counting`, `ready`, `failed`, `cancelled`, `given_as_is`.
-- `given_as_is`: Core cannot unpack it (a password, a format such as `.7z` or `.tar.xz`, damaged from the start). It is not refused: the file is an attachment of the agent as it is, `path` says where, and `reason` is a sentence for the card.
-- `left_out.reason`: `leaves_folder`, `link`, `not_a_file`, `too_deep`, `over_limit`, `archive_inside`, `unreadable`. `names` at most 20.
-- Errors: -32602 with `{path, reason}` (not a file, too large, not enough disk); -32005 the agent is over, has no folder yet, or its Runner is too old; -32012 not connected; -32011 the Jira connector.
-- A start with `bundles` waits for the unpacking; a bundle that fails does not stop the start.
+- `state`: `unpacking`, `counting`, `ready`, `failed`, `cancelled`, `given_as_is`. `ready`, `failed`, `cancelled` and `given_as_is` are ends.
+- `path` is relative to the agent's folder: `.switchyard/bundles/NAME`, or `.switchyard/attachments/NAME` for `given_as_is`. It is empty while Core still brings the file to a host or from Jira, and stays empty when that fails.
+- `.zip`, `.tar`, `.tar.gz`, `.tgz`, a `.gz` of one file and a plain file are taken; the content says which it is, not only the name. `SUMMARY.md` is in the bundle's folder; git sees none of it.
+- Without `on_host` the path is on Core's computer. For an agent on a host Core sends the file through the link, up to 200 MB. With `on_host: true` it is a path on the agent's computer.
+- `bundles.add` checks and starts before it answers when the file is on the agent's computer; `done` and `total` count entries, and `total` is known for a zip only.
+- Limits: 1 GB the archive, 1 GB a file, 2 GB and 20,000 entries a bundle, counted as written. At any of them the unpacking stops and `stopped` says so; of a tar the number of entries left is not known. Free disk of the archive's size and 1 GB is needed.
+- Names: a leading `./` is not a part of the name; a part called `.git` becomes `.git_`, so that git runs nothing of the archive's. Files are 0600 and folders 0700.
+- `given_as_is`: Core cannot unpack it (a password, a format such as `.7z` or `.tar.xz`, a compression of a zip other than deflate, damaged from the start). It is not refused: the file is an attachment of the agent as it is, without the limits of attachments, `path` says where, and `reason` is a sentence for the card.
+- `left_out.reason`: `leaves_folder`, `link`, `not_a_file`, `too_deep`, `over_limit`, `archive_inside`, `unreadable`. `names` at most 20, cut at 200.
+- `bundles.cancel` and `bundles.remove` do the same: they stop the unpacking, delete what it wrote and drop the bundle from the list, in any state. A last `bundle_changed` with `state: cancelled` is sent for one that had not ended.
+- `bundles.told`: one paste of one line with the folder, the number of files, the times and the summary's path; -32005 unless the bundle is `ready` or `given_as_is`.
+- A start with `bundles` (paths on Core's computer) waits for the unpacking and ends the first message with one line a bundle. A bundle that fails does not stop the start: it stays in the list as `failed` with its reason, and a `notice` of kind `agent_failed` titled "NAME: log bundle not unpacked" says why.
+- Finish, removal and a start that fails take the bundles out of a folder of the owner, as attachments.
+- An unpacking that Core's or the Runner's restart interrupted ends as `failed` and leaves nothing.
+- Errors: -32602 with `{path, reason}` (not a file, too large, not enough disk); -32005 the agent is over, has no folder yet, or its Runner is too old; -32012 not connected; -32011 the Jira connector; -32001 an unknown item, attachment or bundle.
 
 ### Account
 

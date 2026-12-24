@@ -4,6 +4,7 @@
 mod actions;
 mod admin;
 mod attach;
+mod bundles;
 mod circles;
 mod collisions;
 mod connectors;
@@ -164,6 +165,8 @@ pub struct Engine {
     copies: copies::OldCopies,
     /// One copy of attached files at a time for an agent.
     attaching: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The log bundles that are unpacked now.
+    bundles: bundles::Bundles,
     /// What is known of the agents' pull requests.
     pulls: pulls::Pulls,
     /// The index of old conversations.
@@ -210,6 +213,7 @@ impl Engine {
             teach,
             copies,
             attaching: Mutex::default(),
+            bundles: Default::default(),
             pulls,
             search,
             workers: Arc::default(),
@@ -288,6 +292,7 @@ impl Engine {
     pub async fn start(self: &Arc<Self>) -> Result<(), RpcError> {
         self.seed().map_err(store_err)?;
         self.suggest.clear_leftovers();
+        self.drop_bundle_downloads();
         self.digests.clear_leftovers();
         self.checks.headless.clear_leftovers();
         self.teach.headless.clear_leftovers();
@@ -451,6 +456,7 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_ATTACHMENTS,
             switchyard_proto::CAPABILITY_COPIES,
             switchyard_proto::CAPABILITY_PLAN,
+            switchyard_proto::CAPABILITY_BUNDLES,
         ]
         .map(str::to_string)
         .to_vec()
@@ -547,6 +553,11 @@ impl Api for Engine {
             Call::TeachAdd(p) => self.teach_add(p).await,
             Call::TeachRefuse(p) => self.teach_refuse(p),
             Call::SessionsAttach(p) => self.sessions_attach(p).await,
+            Call::BundlesAdd(p) => self.bundles_add(p).await,
+            Call::BundlesFromTicket(p) => self.bundles_from_ticket(p).await,
+            Call::BundlesList(p) => self.bundles_list(&p),
+            Call::BundlesCancel(p) | Call::BundlesRemove(p) => self.bundles_remove(&p).await,
+            Call::BundlesTold(p) => self.bundles_told(&p),
             Call::InboxOpen(p) => self.inbox_open(&p.id).await,
             Call::InboxAct(p) => self.inbox_act(p).await,
             Call::InboxPeople(p) => self.inbox_people(p).await,
