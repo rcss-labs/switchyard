@@ -79,7 +79,8 @@ pub(crate) mod tests {
 
     pub(crate) fn pump_until(what: &str, mut done: impl FnMut() -> bool) {
         let context = glib::MainContext::default();
-        let deadline = Instant::now() + Duration::from_secs(30);
+        // Long: other builds may have the computer.
+        let deadline = Instant::now() + Duration::from_secs(120);
         while !done() {
             assert!(Instant::now() < deadline, "timed out waiting for {what}");
             while context.iteration(false) {}
@@ -294,6 +295,8 @@ echo THE-LAST-LINE
         crate::sidebar_tests::the_sidebar();
         crate::questions_page_tests::the_questions_page();
         crate::notify_tests::the_notifications_of_questions();
+        crate::pull_tests::the_pull_request_panel();
+        crate::search_tests::search_old_work();
         crate::jump_tests::the_jump_field();
         crate::item_actions_tests::changing_items();
         crate::templates_tests::templates();

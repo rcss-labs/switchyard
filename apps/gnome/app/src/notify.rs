@@ -5,6 +5,7 @@
 
 use crate::answering::{Answering, Outcome};
 use crate::ctx::Ctx;
+use crate::pull_notices::PullNotices;
 use adw::prelude::*;
 use app_core::asknotice::{AskNotice, ALREADY_ANSWERED};
 use app_core::connectors::Service;
@@ -111,6 +112,7 @@ pub struct Notifications {
     /// The questions whose notifications are out: session id to question key.
     out: RefCell<HashMap<String, String>>,
     counter: Cell<u64>,
+    pulls: PullNotices,
 }
 
 impl Notifications {
@@ -129,11 +131,12 @@ impl Notifications {
             answering,
             out: RefCell::default(),
             counter: Cell::new(0),
+            pulls: PullNotices::default(),
         })
     }
 
     pub fn show(&self, notice: &Notice, connector: Option<Service>) {
-        if !self.ask(notice) {
+        if !self.pulls.show(notice, &*self.sink) && !self.ask(notice) {
             self.plain(notice, connector);
         }
     }
@@ -230,6 +233,7 @@ impl Notifications {
         if !state.is_connected() || !state.loaded_once {
             return;
         }
+        self.pulls.sync(&state, &*self.sink);
         let mut ended = vec![];
         self.out.borrow_mut().retain(|id, key| {
             let still = state
@@ -262,8 +266,13 @@ impl Notifications {
         self.ctx.save_view();
     }
 
+    pub fn pull_opened(&self, session: &str) {
+        self.pulls.opened(session, &*self.sink);
+    }
+
     /// The app goes: nothing could answer them.
     pub fn withdraw_questions(&self) {
+        self.pulls.withdraw_all(&*self.sink);
         let out: Vec<(String, String)> = self.out.borrow_mut().drain().collect();
         for (id, key) in out {
             self.sink.withdraw(&ask_id(&id, &key));

@@ -23,6 +23,7 @@ pub enum SavedSelection {
     Extensions,
     Usage,
     Machine,
+    Search,
 }
 
 /// The colour scheme the owner chose. Kept by the client, not by Core, and applied at once.
@@ -280,7 +281,11 @@ mod tests {
     #[test]
     fn usage_and_machine_are_restored_like_any_other_page() {
         let state = loaded();
-        for page in [SavedSelection::Usage, SavedSelection::Machine] {
+        for page in [
+            SavedSelection::Usage,
+            SavedSelection::Machine,
+            SavedSelection::Search,
+        ] {
             assert_eq!(resolve_selection(Some(&page), &state), page);
         }
         let json = serde_json::to_string(&SavedSelection::Machine).unwrap();

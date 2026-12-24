@@ -216,6 +216,12 @@ pub struct FakeData {
     pub holds_prompt: bool,
     /// Agents whose terminal Core asks for as soon as an app registers.
     pub wanted_on_register: Vec<String>,
+    /// `pulls.*`; None answers method-not-found and says no such capability, like an older Core.
+    pub pulls: Option<super::FakePulls>,
+    /// `search.*`; None is an older Core.
+    pub search: Option<super::FakeSearch>,
+    /// How long a method takes to answer; other calls are not held up.
+    pub method_delays: HashMap<String, Duration>,
     /// Changing items and templates.
     pub tickets: super::FakeTickets,
     /// Every request seen, in order. Parameters are kept so tests can check what was sent.
@@ -293,6 +299,9 @@ impl Default for FakeData {
             open_supported: true,
             open_errors: HashMap::new(),
             open_delays: HashMap::new(),
+            pulls: None,
+            search: None,
+            method_delays: HashMap::new(),
             list_delay: Duration::ZERO,
             requests: vec![],
             failing_methods: vec![],
@@ -604,21 +613,26 @@ fn serve_connection(
                 method::INBOX_OPEN => request.params["id"]
                     .as_str()
                     .and_then(|id| guard.open_delays.get(id).copied()),
-                other => guard.tickets.delay(other, &request.params),
+                other => guard
+                    .method_delays
+                    .get(other)
+                    .copied()
+                    .or_else(|| guard.tickets.delay(other, &request.params)),
             }
         };
         if let Some(delay) = delay.filter(|d| !d.is_zero()) {
             // Answered later from its own thread, so the other calls of this connection go on.
             let (data, id, params) = (data.clone(), request.id, request.params.clone());
+            // Seen when it arrives, not when it is answered.
+            data.lock()
+                .unwrap()
+                .requests
+                .push((request.method.clone(), params.clone()));
             if let Ok(mut late) = writer.try_clone() {
                 let name = request.method.clone();
                 std::thread::spawn(move || {
                     std::thread::sleep(delay);
-                    let (outcome, _) = {
-                        let mut guard = data.lock().unwrap();
-                        guard.requests.push((name.clone(), params.clone()));
-                        handle(&mut guard, &name, &params)
-                    };
+                    let (outcome, _) = handle(&mut data.lock().unwrap(), &name, &params);
                     let reply = match outcome {
                         Ok(value) => Response::ok(id, value),
                         Err((code, message)) => Response::err(Some(id), code, message),
@@ -1041,9 +1055,18 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
                 "version": format!("{}-fake", data.update.status.current_version)
             });
             // An older Core, without the terminals, says nothing of what it can.
+            let mut can = vec![];
             if data.direct_terminal {
-                ping["capabilities"] =
-                    json!([CAPABILITY_DIRECT_TERMINAL, crate::state::CAPABILITY_FAKE]);
+                can.extend([CAPABILITY_DIRECT_TERMINAL, crate::state::CAPABILITY_FAKE]);
+            }
+            if data.pulls.is_some() {
+                can.push(CAPABILITY_PULLS);
+            }
+            if data.search.is_some() {
+                can.push(CAPABILITY_SEARCH);
+            }
+            if !can.is_empty() {
+                ping["capabilities"] = json!(can);
             }
             ok(ping)
         }
@@ -1858,6 +1881,14 @@ fn dispatch(data: &mut FakeData, name: &str, params: &Value, events: &mut Vec<Ev
             events.push(Event::ExtensionsChanged {});
             ok(json!({}))
         }
+        n if n.starts_with("pulls.") => match &mut data.pulls {
+            Some(pulls) => pulls.answer(n, params, &mut data.sessions, events),
+            None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
+        },
+        n if n.starts_with("search.") => match &mut data.search {
+            Some(search) => search.answer(n, params, &mut data.sessions, events),
+            None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),
+        },
         "connectors.list" => match &data.connectors {
             Some(list) => ok(json!(list)),
             None => Err((error_code::METHOD_NOT_FOUND, "method not found".into())),

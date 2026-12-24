@@ -47,6 +47,7 @@ pub(crate) struct Page {
     pub(crate) view: Rc<AgentView>,
     pub(crate) terminals: Rc<Terminals>,
     window: gtk::Window,
+    pub(crate) ctx: Rc<crate::ctx::Ctx>,
     pub(crate) id: String,
     _dir: tempfile::TempDir,
 }
@@ -57,7 +58,7 @@ impl Page {
         let (core, controller, ctx, id) = rig_with_agent(dir.path(), edit);
         let terminals = Terminals::new(ctx.clone());
         let answering = crate::answering::Answering::new(ctx.clone(), terminals.clone());
-        let view = AgentView::new(ctx, answering);
+        let view = AgentView::new(ctx.clone(), answering);
         let window = gtk::Window::new();
         window.set_default_size(width, 700);
         window.set_child(Some(&view.root));
@@ -72,9 +73,15 @@ impl Page {
             view,
             terminals,
             window,
+            ctx,
             id,
             _dir: dir,
         }
+    }
+
+    /// The toasts so far.
+    pub(crate) fn said(&self) -> Vec<String> {
+        self.ctx.said.borrow().clone()
     }
 
     pub(crate) fn root(&self) -> gtk::Widget {
@@ -151,7 +158,11 @@ fn press_escape(card: &gtk::Widget, modifiers: gdk::ModifierType) -> bool {
 }
 
 pub(crate) fn a_panel_lies_over_the_terminal_which_never_changes_size() {
-    let page = Page::new(1200, |_| {});
+    // With an agent that has a pull request, so the strip has every icon.
+    let page = Page::new(1200, |data| {
+        data.sessions[0].pr_url = Some("https://github.com/acme/shop-api/pull/415".into());
+        data.pulls = Some(app_core::testing::FakePulls::default());
+    });
     let terminal = running_terminal(&page);
     let size = || {
         (
