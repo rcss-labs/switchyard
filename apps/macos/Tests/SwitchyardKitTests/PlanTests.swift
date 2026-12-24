@@ -100,8 +100,15 @@ import FakeCoreKit
     }
 
     @Test func aStepOpensWhatItStandsFor() throws {
-        #expect(Plan.target(of: try step("s:s-release:upload", "pr", in: fixture)) == .pull("s-release"))
-        #expect(Plan.target(of: try step("s:s-release:upload", "checks", in: fixture)) == .pull("s-release"))
+        // The panel only when it holds that very pull request.
+        let held = "https://github.com/acme/shop-api/pull/415"
+        for id in ["pr", "checks"] {
+            let step = try step("s:s-release:upload", id, in: fixture)
+            #expect(Plan.target(of: step, heldPull: held) == .pull("s-release"))
+            let other = Plan.target(of: step, heldPull: "https://github.com/acme/shop-api/pull/41")
+            #expect(other == .link(URL(string: step.link!.url!)!))
+            #expect(Plan.target(of: step) == other)
+        }
         #expect(Plan.target(of: try step("s:s-release:upload", "tests", in: fixture)) == .worker(session: "s-release", worker: "a-12"))
         #expect(Plan.target(of: try step("s:s-release:upload", "design", in: fixture)) == .agent("s-release"))
         #expect(Plan.target(of: try step("a:s-certs", "rel", in: fixture)) == .link(URL(string: "https://github.com/acme/shop-api/releases/tag/v4.13.0")!))
@@ -164,6 +171,105 @@ import FakeCoreKit
             ["op": "move", "id": "s:s-release:upload", "group": "g1", "before": "o:1"],
             ["op": "set_step", "goal": "o:1", "step": "write", "state": .null],
         ])
+    }
+
+    @Test func theStatesWordsNeverLoseWhoAndSinceWhen() throws {
+        let now = date("2026-12-24T09:12:20Z")
+        let running = try step("s:s-release:upload", "tests", in: fixture)
+        let long = Session(id: "s-release", name: String(repeating: "a very long agent name ", count: 9))
+        #expect(running.detail(now: now, agent: long) == "running · \(long.name.prefix(39))… · test writer · just now")
+        var waiting = try step("a:s-certs", "list-1", in: fixture)
+        waiting.state = .waiting; waiting.waitingFor = "the other pull request"; waiting.said = nil
+        var agent = Session(id: "s-certs", name: "Certs"); agent.state = .done
+        let at = LimitClock.text(date("2026-12-24T09:10:00Z"), now: now)
+        #expect(waiting.detail(now: now, agent: agent) == "said waiting for the other pull request at \(at); the agent ended")
+    }
+
+    @Test func aCountThatIsNotSentIsNothingAndStaleStepsAreSaid() throws {
+        let counts = try CoreJSON.decoder.decode(PlanCounts.self, from: Data(#"{"done":2}"#.utf8))
+        #expect(counts == PlanCounts(done: 2))
+        var plan = fixture
+        #expect(plan.counts.stale == 1)
+        #expect(plan.staleLine == "1 said running, its agent stopped")
+        plan.counts.stale = 0
+        #expect(plan.staleLine == nil)
+    }
+
+    @Test func aClosedGoalSaysWhatFailedAndWhatWaitsForYou() throws {
+        let rows = fixture.layout(showFinished: false, showHidden: false, open: ["s:s-release:upload": false]).main
+        let header = try #require(rows.compactMap { if case .goal(let goal, _) = $0, goal.id == "s:s-release:upload" { goal } else { nil } }.first)
+        #expect(header.failed == 1 && header.forYou == 1)
+    }
+
+    @Test func aGroupWhoseGoalsAreAllHiddenCanBeShown() {
+        var plan = versions
+        plan.groups[1].goals[0].hidden = true; plan.groups[1].goals[1].hidden = true
+        #expect(!ids(plan.layout(showFinished: false, showHidden: false).main).contains("group:g4.13"))
+        #expect(plan.layout(showFinished: false, showHidden: true).main.contains(.group(id: "g4.13", title: "Version 4.13", source: .stated, hidden: true)))
+    }
+
+    @Test func aTileGoesToTheNextStepOfItsState() async throws {
+        let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        store.plan.markTime = .milliseconds(300)
+        store.plan.setOpen("s:s-release:upload", false)
+        store.plan.next(.failed)
+        let checks = Plan.rowId(goal: "s:s-release:upload", step: "checks")
+        #expect(store.plan.marked == checks && store.plan.focus == checks)
+        #expect(store.plan.open["s:s-release:upload"] == true)
+        #expect(await waitUntil { store.plan.marked == nil })
+        var seen: [String?] = []
+        for _ in 0..<4 { store.plan.next(.running); seen.append(store.plan.marked) }
+        // The stale one is not running.
+        let first = Plan.rowId(goal: "s:s-release:upload", step: "tests")
+        #expect(seen == [first, Plan.rowId(goal: "a:s-upload", step: "work"), Plan.rowId(goal: "a:s-upload", step: "w:a-3"), first])
+    }
+
+    @Test func aWaitThatLeadsNowhereHasNoButton() async throws {
+        let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        var release = Session(id: "s-release", name: "Release")
+        release.prUrl = "https://github.com/acme/shop-api/pull/415"
+        store.sessions = [release, Session(id: "s-upload", name: "Upload")]
+        let waits = fixture.waits
+        #expect(store.plan.action(of: waits[0]) == .answer("s-upload"))
+        #expect(store.plan.action(of: waits[1]) == .show(goal: "s:s-release:upload", step: "review"))
+        #expect(store.plan.action(of: waits[2]) == .pull("s-release"))
+        store.sessions = []
+        #expect(store.plan.action(of: waits[0]) == .nothing("this agent is gone"))
+        #expect(store.plan.action(of: waits[2]) == .link(URL(string: waits[2].url!)!))
+        var newer = waits[2]; newer.kind = "approval"; newer.url = nil
+        #expect(store.plan.action(of: newer) == .nothing("this agent is gone"))
+        store.sessions = [release]
+        #expect(store.plan.action(of: newer) == .nothing(nil))
+        var lost = waits[1]; lost.step = "no such step"
+        #expect(store.plan.action(of: lost) == .nothing(nil))
+        #expect(store.plan.has(goal: "s:s-release:upload", step: "review"))
+        #expect(!store.plan.has(goal: "s:s-release:upload", step: "no such step"))
+    }
+
+    @Test(arguments: [(false, 0), (true, 1)])
+    func aNotificationMovesSeenOnlyFromAnAppThatWasInFront(inFront: Bool, moved: Int) async throws {
+        let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        store.wasInFront = { inFront }
+        store.route = .plan
+        store.openFromNotice(kind: .agentFinished, sessionId: "s1")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(server.state.planSeenCount == moved)
+        // The owner's own choice always counts.
+        store.route = .plan
+        store.route = .inbox
+        #expect(await waitUntil { server.state.planSeenCount == moved + 1 })
+    }
+
+    @Test func aSeenThatFailedIsSentAgain() async throws {
+        let (server, store, _) = try await loaded(); defer { server.stop(); store.stop() }
+        server.override = { method, _ in method == "plan.seen" ? .failure(RPCFailure(-32603, "disk full")) : nil }
+        await store.plan.markSeen()
+        server.override = nil
+        server.broadcast(.planChanged)
+        #expect(await waitUntil { server.state.planSeenCount == 1 })
+        server.broadcast(.planChanged)
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(server.state.planSeenCount == 1)
     }
 
     @Test func anOlderCoreShowsNothing() async throws {

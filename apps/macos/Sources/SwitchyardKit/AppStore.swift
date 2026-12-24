@@ -200,7 +200,7 @@ public final class AppStore {
                            restarting: restartingSince != nil, updatedTo: coreUpdatedTo)
     }
 
-    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() }; if route == .plan { plan.entered() } else if oldValue == .plan { plan.left() } }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
+    public var route: Route = .inbox { didSet { if route != oldValue { panel = nil; closeQuestion(); questions.closedByItself = nil; if route == .questions { enteredQuestions() }; if route == .plan { plan.entered() } else if oldValue == .plan { plan.left(byOwner: !routingByItself) } }; if case .agent(let id) = route { used(id) }; persist(); routeChanged() } }
     /// The panel open over the terminal of the agent on screen. Not saved: every agent starts at its terminal.
     public private(set) var panel: AgentPanel? {
         didSet {
@@ -230,6 +230,10 @@ public final class AppStore {
     public let collisions = CollisionsModel()
     public let limits = LimitsModel()
     public let plan = PlanModel()
+    /// Whether the app was in front before the present event; the app sets it.
+    @ObservationIgnored public var wasInFront: @MainActor () -> Bool = { true }
+    /// The route changes without the owner having done anything in this app.
+    @ObservationIgnored private var routingByItself = false
     public let copies = CopiesModel()
     /// The agents into which the words after a reset are being typed now, and the requests taken up.
     @ObservationIgnored var typingAfterLimit: Set<String> = []
@@ -1178,6 +1182,8 @@ public final class AppStore {
 
     /// What a click on a notification shows.
     public func openFromNotice(kind: NoticeKind, sessionId: String?, connector: String? = nil) {
+        routingByItself = !wasInFront()
+        defer { routingByItself = false }
         if kind == .connectorRefused {
             focusedConnector = connector.flatMap(ConnectorService.init(rawValue:)) ?? sourceProblems.first?.service
             route = .settings

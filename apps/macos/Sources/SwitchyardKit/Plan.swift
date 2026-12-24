@@ -15,10 +15,24 @@ public struct PlanGoalHeader: Equatable, Sendable {
     public var statedAt: Date?
     public var hidden: Bool
     public var open: Bool
+    /// Said beside a closed goal's count.
+    public var failed = 0
+    public var forYou = 0
+}
+
+/// What the button beside a wait does.
+public enum PlanWaitAction: Equatable, Sendable {
+    case answer(String)
+    case show(goal: String, step: String)
+    case pull(String)
+    case link(URL)
+    /// Why there is no button.
+    case nothing(String?)
 }
 
 public enum PlanRow: Identifiable, Equatable, Sendable {
-    case group(id: String, title: String, source: PlanSource)
+    /// `hidden`: all its goals are.
+    case group(id: String, title: String, source: PlanSource, hidden: Bool = false)
     case goal(PlanGoalHeader, last: Bool)
     /// The finished steps before the present one, when they are many.
     case earlier(goal: String, count: Int, open: Bool, last: Bool)
@@ -26,7 +40,7 @@ public enum PlanRow: Identifiable, Equatable, Sendable {
 
     public var id: String {
         switch self {
-        case .group(let id, _, _): "group:\(id)"
+        case .group(let id, _, _, _): "group:\(id)"
         case .goal(let goal, _): "goal:\(goal.id)"
         case .earlier(let goal, _, _, _): "earlier:\(goal)"
         case .step(let goal, let step, _): Plan.rowId(goal: goal, step: step.id)
@@ -62,15 +76,21 @@ extension Plan {
             let goals = group.goals.filter { showHidden || $0.hidden != true }
             // A group whose goals are all hidden is hidden with them.
             if goals.isEmpty, !group.goals.isEmpty { continue }
-            var rows: [PlanRow] = [.group(id: group.id, title: group.title, source: group.source)]
+            var rows: [PlanRow] = [.group(id: group.id, title: group.title, source: group.source,
+                                          hidden: !group.goals.isEmpty && group.goals.allSatisfy { $0.hidden == true })]
             // Stable: the order of Core, or of the owner, within each half.
             for goal in goals.filter({ !$0.isFinished }) + goals.filter(\.isFinished) {
                 let isOpen = open[goal.id] ?? (goal.folded == true ? showFinished : !goal.isNotStarted)
                 let lead = isOpen ? goal.steps.prefix { $0.state == .done || $0.state == .skipped }.count : 0
                 let folds = lead > Self.earlierShown && lead < goal.steps.count
                 let steps = !isOpen ? [] : folds && !earlier.contains(goal.id) ? Array(goal.steps.dropFirst(lead)) : goal.steps
+                // A question names no goal: it is its agent's.
+                let forYou = waits.filter { wait in
+                    wait.goal == goal.id || (wait.goal == nil && wait.kind == "question" && goal.sessionIds.contains(wait.sessionId))
+                }.count
                 rows.append(.goal(PlanGoalHeader(id: goal.id, group: group.id, title: goal.title, source: goal.source, sessionIds: goal.sessionIds,
-                                                 done: goal.done, total: goal.total, statedAt: goal.statedAt, hidden: goal.hidden == true, open: isOpen),
+                                                 done: goal.done, total: goal.total, statedAt: goal.statedAt, hidden: goal.hidden == true, open: isOpen,
+                                                 failed: goal.steps.filter { $0.state == .failed && $0.stale != true }.count, forYou: forYou),
                                   last: steps.isEmpty && !folds))
                 if folds { rows.append(.earlier(goal: goal.id, count: lead, open: earlier.contains(goal.id), last: steps.isEmpty)) }
                 for (i, step) in steps.enumerated() { rows.append(.step(goal: goal.id, step, last: i == steps.count - 1)) }
@@ -101,6 +121,16 @@ extension Plan {
         return "\(since): \(said.joined(separator: ", "))."
     }
 
+    /// Steps that are counted neither as running nor as waiting: their agent does not work.
+    public var staleLine: String? {
+        let count = counts.stale
+        guard count > 0 else { return nil }
+        let stale = groups.flatMap(\.goals).flatMap(\.steps).filter { $0.stale == true }
+        let waiting = stale.filter { $0.state == .waiting }.count
+        let said = waiting == 0 ? "running" : waiting == stale.count ? "waiting" : "running or waiting"
+        return "\(count) said \(said), \(count == 1 ? "its agent" : "their agents") stopped"
+    }
+
     public static func ago(_ date: Date, now: Date) -> String {
         let seconds = Int(now.timeIntervalSince(date))
         if seconds < 60 { return "just now" }
@@ -115,9 +145,16 @@ extension Plan {
         return url
     }
 
-    public static func target(of step: PlanStep) -> PlanTarget {
+    /// Whether the address is this pull request or a page of it.
+    static func holds(_ pull: String?, _ url: String?) -> Bool {
+        guard let pull, let url else { return false }
+        return url == pull || ["/", "#", "?"].contains { url.hasPrefix(pull + $0) }
+    }
+
+    public static func target(of step: PlanStep, heldPull: String? = nil) -> PlanTarget {
         if let link = step.link {
-            if link.kind == "pull" || link.kind == "check", let session = step.sessionId { return .pull(session) }
+            // The agent's panel only when it shows that very pull request, not a later or another one.
+            if link.kind == "pull" || link.kind == "check", let session = step.sessionId, holds(heldPull, link.url) { return .pull(session) }
             if let url = web(link.url) { return .link(url) }
         }
         guard let session = step.sessionId else { return .nothing }
@@ -138,7 +175,7 @@ extension PlanStep {
         var parts: [String] = []
         // Stated as running or waiting, and its agent does not work: nothing is claimed about it.
         if stale == true {
-            let what = switch agent?.state {
+            let gone = switch agent?.state {
             case nil: "is gone"
             case .waitingOnMe: "waits for you"
             case .done: "ended"
@@ -146,12 +183,13 @@ extension PlanStep {
             default: "does not work"
             }
             let at = (said?.at ?? since).map { " at \(time($0))" } ?? ""
-            parts.append("said \(state.rawValue)\(at); the agent \(what)")
+            let waited = state == .waiting ? (waitingFor ?? (source == .session ? "you" : nil)).map { " for \($0)" } ?? "" : ""
+            parts.append("said \(state.rawValue)\(waited)\(at); the agent \(gone)")
         } else {
             switch state {
             case .running:
                 parts.append("running")
-                if let agent { parts.append(agent.name) }
+                if let agent { parts.append(agent.name.count > 40 ? "\(agent.name.prefix(39))…" : agent.name) }
                 if let by, !title.localizedCaseInsensitiveContains(by) { parts.append(by) }
                 if let since { parts.append(Self.duration(since, now: now)) }
             case .waiting:
@@ -170,6 +208,7 @@ extension PlanStep {
 
     private static func duration(_ since: Date, now: Date) -> String {
         let minutes = max(0, Int(now.timeIntervalSince(since) / 60))
+        if minutes == 0 { return "just now" }
         if minutes < 60 { return "\(minutes) min" }
         return minutes < 1440 ? "\(minutes / 60) h \(minutes % 60) min" : "\(minutes / 1440) days"
     }
@@ -189,6 +228,14 @@ public final class PlanModel {
     public var showChanges = false
     /// The row to scroll to.
     public var focus: String?
+    /// The row that was just gone to.
+    public private(set) var marked: String?
+    @ObservationIgnored public var markTime = Duration.seconds(2)
+    @ObservationIgnored private var marks = 0
+    /// The step that a tile last went to, by state.
+    @ObservationIgnored private var cursor: [PlanState: String] = [:]
+    /// A "seen" that did not arrive: it is sent again with the next reading.
+    @ObservationIgnored private var unsent = false
     /// The agents that are being asked for their plan.
     public private(set) var asking: Set<String> = []
 
@@ -205,10 +252,53 @@ public final class PlanModel {
         Task { await load() }
     }
 
-    public func left() {
+    /// Goes to the next step of this state, in the order of the screen with everything open.
+    public func next(_ state: PlanState) {
+        guard let plan else { return }
+        let goals = plan.groups.flatMap(\.goals).map(\.id)
+        let all = plan.layout(showFinished: true, showHidden: true, open: Dictionary(goals.map { ($0, true) }) { first, _ in first },
+                              earlier: Set(goals))
+        let found: [(row: String, goal: String, step: String)] = (all.main + all.notStarted).compactMap { row in
+            guard case .step(let goal, let step, _) = row, step.state == state, step.stale != true else { return nil }
+            return (row.id, goal, step.id)
+        }
+        guard !found.isEmpty else { return }
+        let last = found.firstIndex { $0.row == cursor[state] }
+        let next = found[last.map { ($0 + 1) % found.count } ?? 0]
+        cursor[state] = next.row
+        reveal(goal: next.goal, step: next.step)
+    }
+
+    public func has(goal: String, step: String) -> Bool {
+        plan?.groups.flatMap(\.goals).contains { $0.id == goal && $0.steps.contains { $0.id == step } } == true
+    }
+
+    /// The pull request that the agent's panel shows.
+    private func heldPull(_ session: String) -> String? {
+        guard let store, let agent = store.session(session) else { return nil }
+        return store.pulls.views[session]?.pull?.url ?? agent.prUrl
+    }
+
+    public func action(of wait: PlanWait) -> PlanWaitAction {
+        let there = store?.session(wait.sessionId) != nil
+        let nothing = PlanWaitAction.nothing(there ? nil : "this agent is gone")
+        switch wait.kind {
+        case "question": return there ? .answer(wait.sessionId) : nothing
+        case "step":
+            guard let goal = wait.goal, let step = wait.step, has(goal: goal, step: step) else { return nothing }
+            return .show(goal: goal, step: step)
+        case "pull" where there && (wait.url == nil || Plan.holds(heldPull(wait.sessionId), wait.url)):
+            return .pull(wait.sessionId)
+        // Also a kind that this app does not know yet.
+        default: return Plan.web(wait.url).map { .link($0) } ?? nothing
+        }
+    }
+
+    /// "Seen" moves only when the owner left by their own act.
+    public func left(byOwner: Bool = true) {
         guard visible else { return }
         visible = false
-        guard plan != nil else { return }
+        guard byOwner, plan != nil else { return }
         Task { await markSeen() }
     }
 
@@ -226,9 +316,18 @@ public final class PlanModel {
     }
 
     /// A failed call keeps what is shown.
-    public func load() async { try? await call { try await $0.plan() } }
+    public func load() async {
+        if unsent {
+            await markSeen()
+            if !unsent { return }
+        }
+        try? await call { try await $0.plan() }
+    }
 
-    public func markSeen() async { try? await call { try await $0.planSeen() } }
+    public func markSeen() async {
+        unsent = false
+        do { try await call { try await $0.planSeen() } } catch { unsent = true }
+    }
 
     public func edit(_ edit: PlanEdit) async {
         _ = await store?.run { try await call { try await $0.planEdit(edit) } }
@@ -245,6 +344,13 @@ public final class PlanModel {
         open[goal] = true
         earlier.insert(goal)
         focus = Plan.rowId(goal: goal, step: step)
+        marked = focus
+        marks += 1
+        let number = marks
+        Task {
+            try? await Task.sleep(for: markTime)
+            if number == marks { marked = nil }
+        }
     }
 
     /// Goes where the step points; the answer is a web page for the browser to show.
@@ -253,13 +359,11 @@ public final class PlanModel {
         guard let store else { return nil }
         // An agent that was removed has no page any more.
         func there(_ id: String) -> Bool { store.session(id) != nil }
-        switch Plan.target(of: step) {
+        switch Plan.target(of: step, heldPull: step.sessionId.flatMap { heldPull($0) }) {
         case .agent(let id): if there(id) { store.open(agent: id) }
         case .worker(let id, let worker):
             if there(id) { store.open(agent: id, panel: .workers); store.workers.select(worker) }
-        case .pull(let id):
-            guard there(id) else { return Plan.web(step.link?.url) }
-            store.open(agent: id, panel: .pull)
+        case .pull(let id): store.open(agent: id, panel: .pull)
         case .link(let url): return url
         case .nothing: break
         }

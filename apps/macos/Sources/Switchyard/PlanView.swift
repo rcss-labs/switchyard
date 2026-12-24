@@ -80,7 +80,11 @@ struct PlanView: View {
         }
         .navigationTitle("Plan")
         .onAppear { store.plan.entered() }
-        .onDisappear { store.plan.left() }
+        // Leaving for another screen is told by the route. This is the window: closed, hidden, shown again.
+        .background(WindowShown { shown in
+            if !shown { store.plan.left() }
+            else if store.route == .plan { store.plan.entered() }
+        })
         // What keeps Core reading the subagents of all agents, while the screen can be seen.
         .task {
             while !Task.isCancelled {
@@ -110,6 +114,7 @@ struct PlanView: View {
         return VStack(alignment: .leading, spacing: 10) {
             head(plan)
             tiles(plan.counts)
+            if let stale = plan.staleLine { Text(stale).font(.callout).foregroundStyle(.secondary) }
             since(plan, now: now)
             HStack(alignment: .top, spacing: 14) {
                 ScrollViewReader { scroll in
@@ -131,8 +136,14 @@ struct PlanView: View {
                     }
                 }
                 if wide {
-                    ScrollView { LazyVStack(alignment: .leading, spacing: 0) { side(plan, layout, now: now) }.padding(.bottom, 16) }
-                        .frame(width: 290)
+                    ScrollViewReader { scroll in
+                        ScrollView { LazyVStack(alignment: .leading, spacing: 0) { side(plan, layout, now: now) }.padding(.bottom, 16) }
+                            // A step that is not started is in this column.
+                            .onChange(of: model.focus) { _, focus in
+                                if let focus { DispatchQueue.main.async { scroll.scrollTo(focus, anchor: .center) } }
+                            }
+                    }
+                    .frame(width: 290)
                 }
             }
         }
@@ -155,22 +166,27 @@ struct PlanView: View {
 
     private func tiles(_ counts: PlanCounts) -> some View {
         HStack(spacing: 8) {
-            tile(counts.done, "done", .green)
-            tile(counts.running, "running", Brand.orangeText)
-            tile(counts.waiting, "waiting", .primary)
-            tile(counts.failed, "failed", counts.failed > 0 ? .red : .primary)
-            tile(counts.todo, "to come", .primary)
+            tile(.done, counts.done, "done", .green)
+            tile(.running, counts.running, "running", Brand.orangeText)
+            tile(.waiting, counts.waiting, "waiting", .primary)
+            tile(.failed, counts.failed, "failed", counts.failed > 0 ? .red : .primary)
+            tile(.todo, counts.todo, "to come", .primary)
         }
     }
 
-    private func tile(_ count: Int, _ word: String, _ color: Color) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("\(count)").font(.title2.weight(.bold).monospacedDigit()).foregroundStyle(color)
-            Text(word).font(.caption).foregroundStyle(.secondary)
+    private func tile(_ state: PlanState, _ count: Int, _ word: String, _ color: Color) -> some View {
+        Button { store.plan.next(state) } label: {
+            VStack(alignment: .leading, spacing: 0) {
+                Text("\(count)").font(.title2.weight(.bold).monospacedDigit()).foregroundStyle(color)
+                Text(word).font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+            .contentShape(Rectangle())
         }
-        .padding(.horizontal, 10).padding(.vertical, 6)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.05)))
+        .buttonStyle(.plain).disabled(count == 0)
+        .help("Go to the next step that is \(word)")
         .accessibilityElement(children: .combine)
     }
 
@@ -196,21 +212,30 @@ struct PlanView: View {
     private func changes(_ plan: Plan, now: Date) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             ForEach(Array(plan.changes.enumerated()), id: \.offset) { _, change in
-                Button { store.plan.reveal(goal: change.goal, step: change.step) } label: {
+                if store.plan.has(goal: change.goal, step: change.step) {
+                    Button { store.plan.reveal(goal: change.goal, step: change.step) } label: { line(change, now: now) }
+                        .buttonStyle(.plain)
+                } else {
                     HStack(spacing: 8) {
-                        Text(LimitClock.text(change.at, now: now)).monospacedDigit().foregroundStyle(.secondary)
-                        StateMark(state: change.to)
-                        Text(verbatim: plain(change.title)).lineLimit(1)
-                        Text(change.to == .todo ? "to come" : change.to.rawValue).foregroundStyle(.secondary)
-                        Spacer(minLength: 0)
+                        line(change, now: now)
+                        Text("no longer in the plan").font(.caption).foregroundStyle(.tertiary).lineLimit(1).fixedSize()
                     }
-                    .font(.callout).contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
             }
         }
         .padding(10)
         .background(RoundedRectangle(cornerRadius: 8).strokeBorder(Color.primary.opacity(0.12)))
+    }
+
+    private func line(_ change: PlanChange, now: Date) -> some View {
+        HStack(spacing: 8) {
+            Text(LimitClock.text(change.at, now: now)).monospacedDigit().foregroundStyle(.secondary)
+            StateMark(state: change.to)
+            Text(verbatim: plain(change.title)).lineLimit(1)
+            Text(change.to == .todo ? "to come" : change.to.rawValue).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+            Spacer(minLength: 0)
+        }
+        .font(.callout).contentShape(Rectangle())
     }
 
     /// What waits for the owner, then what is not started.
@@ -235,16 +260,24 @@ struct PlanView: View {
         }
     }
 
+    /// The group, and the goals in it that were hidden one by one.
+    private func show(group id: String) {
+        let goals = store.plan.plan?.groups.first { $0.id == id }?.goals.map(\.id) ?? []
+        Task { for id in [id] + goals { await store.plan.edit(.show(id: id)) } }
+    }
+
     @ViewBuilder private func row(_ row: PlanRow, now: Date) -> some View {
         switch row {
-        case .group(let id, let title, let source):
+        case .group(let id, let title, let source, let hidden):
             HStack(spacing: 8) {
                 Text(verbatim: plain(title)).font(.headline).lineLimit(1).help(title)
+                if hidden { Text("hidden").font(.caption).foregroundStyle(.tertiary).fixedSize() }
                 Spacer(minLength: 8)
                 Menu {
                     Button("New goal…") { ask(.goal(group: id)) }
                     Button("Rename…") { ask(.rename(id: id, title: title)) }
-                    Button("Hide") { Task { await store.plan.edit(.hide(id: id)) } }
+                    if hidden { Button("Show") { show(group: id) } }
+                    else { Button("Hide") { Task { await store.plan.edit(.hide(id: id)) } } }
                     if source == .owner { Button("Delete", role: .destructive) { Task { await store.plan.edit(.delete(id: id)) } } }
                 } label: { Image(systemName: "ellipsis.circle") }
                     .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().accessibilityLabel("Group \(title)")
@@ -310,6 +343,14 @@ private struct PlanGoalRow: View {
             .help(([goal.title] + agents.map { "Agent: \(store.title(for: $0))" }).joined(separator: "\n"))
             .accessibilityValue(goal.open ? "open" : "closed")
             if goal.statedAt == nil, let agent = living.first, living.count == 1 { askButton(agent) }
+            // What a closed goal would hide.
+            if !goal.open, goal.failed > 0 {
+                Text("\(goal.failed) failed").font(.caption.weight(.semibold)).foregroundStyle(.red).fixedSize()
+            }
+            if !goal.open, goal.forYou > 0 {
+                Text(goal.forYou == 1 ? "1 waits for you" : "\(goal.forYou) wait for you")
+                    .font(.caption.weight(.semibold)).foregroundStyle(Brand.orangeText).fixedSize()
+            }
             Text("\(goal.done) of \(goal.total)").font(.caption.weight(.semibold).monospacedDigit()).foregroundStyle(.secondary).fixedSize()
             Menu {
                 ForEach(agents) { agent in
@@ -328,10 +369,13 @@ private struct PlanGoalRow: View {
                         }
                     }
                 }
-                if goal.source == .owner {
+                // Where agents can be assigned: the owner's goals, and any goal that more than one works for.
+                if goal.source == .owner || goal.sessionIds.count > 1 {
                     ForEach(agents) { agent in
                         Button("Remove \(store.title(for: agent)) from this goal") { Task { await store.plan.edit(.unassign(session: agent.id)) } }
                     }
+                }
+                if goal.source == .owner {
                     Divider()
                     Button("Delete", role: .destructive) { Task { await store.plan.edit(.delete(id: goal.id)) } }
                 }
@@ -353,7 +397,7 @@ private struct PlanGoalRow: View {
     }
 }
 
-private struct PlanStepRow: View {
+struct PlanStepRow: View {
     @Environment(AppStore.self) private var store
     let goal: String
     let step: PlanStep
@@ -367,12 +411,19 @@ private struct PlanStepRow: View {
             Button(action: open) {
                 HStack(spacing: 8) {
                     StateMark(state: step.stale == true ? .todo : step.state)
-                    Text(verbatim: plain(step.title)).strikethrough(step.state == .skipped).foregroundStyle(past ? .secondary : .primary)
-                        .lineLimit(1).layoutPriority(1)
-                    if let word = step.source.word { Text(word).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).fixedSize() }
-                    Spacer(minLength: 8)
-                    Text(verbatim: plain(detail)).font(.caption).monospacedDigit()
-                        .foregroundStyle(step.state == .failed ? Color.red : Color.secondary).lineLimit(1).truncationMode(.tail)
+                    // One line when all of it fits; else the title is cut and who, since when and why go below it.
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 8) {
+                            title(past: past)
+                            Spacer(minLength: 8)
+                            words(detail).lineLimit(1)
+                        }
+                        VStack(alignment: .leading, spacing: 1) {
+                            title(past: past)
+                            words(detail).fixedSize(horizontal: false, vertical: true)
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
                 .font(.callout).contentShape(Rectangle())
             }
@@ -381,10 +432,14 @@ private struct PlanStepRow: View {
             .accessibilityElement(children: .combine)
             if step.state == .waiting, step.waitingFor == "you" || step.source == .session, let agent, agent.question != nil {
                 Button("Answer") { store.plan.answer(agent.id) }.buttonStyle(SignalButtonStyle(compact: true))
+                    .accessibilityLabel("Answer, \(step.title)").fixedSize()
             } else if step.state == .failed, Plan.target(of: step) != .nothing {
-                Button("Open", action: open).buttonStyle(QuietButtonStyle())
+                Button("Open", action: open).buttonStyle(QuietButtonStyle()).accessibilityLabel("Open, \(step.title)").fixedSize()
             }
         }
+        .background(RoundedRectangle(cornerRadius: 5)
+            .fill(Color.accentColor.opacity(store.plan.marked == Plan.rowId(goal: goal, step: step.id) ? 0.22 : 0))
+            .padding(.horizontal, -5))
         .contextMenu {
             Menu("Set the state") {
                 ForEach(PlanState.allCases, id: \.self) { state in
@@ -393,6 +448,18 @@ private struct PlanStepRow: View {
             }
             if step.source == .owner { Button("Take my word back") { set(nil) } }
         }
+    }
+
+    private func title(past: Bool) -> some View {
+        HStack(spacing: 8) {
+            Text(verbatim: plain(step.title)).strikethrough(step.state == .skipped).foregroundStyle(past ? .secondary : .primary)
+                .lineLimit(1)
+            if let word = step.source.word { Text(word).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).fixedSize() }
+        }
+    }
+
+    private func words(_ detail: String) -> some View {
+        Text(verbatim: plain(detail)).font(.caption).monospacedDigit().foregroundStyle(step.state == .failed ? Color.red : Color.secondary)
     }
 
     private func open() {
@@ -422,17 +489,21 @@ private struct PlanWaitRow: View {
                     .font(.caption).foregroundStyle(.secondary).lineLimit(3)
             }
             Spacer(minLength: 4)
-            switch wait.kind {
-            case "question" where agent != nil:
-                Button("Answer") { store.plan.answer(wait.sessionId) }.buttonStyle(SignalButtonStyle(compact: true))
-            case "step" where wait.goal != nil && wait.step != nil:
-                Button("Show") { store.plan.reveal(goal: wait.goal!, step: wait.step!) }.buttonStyle(QuietButtonStyle())
-            case "pull":
-                Button("Open") {
-                    if agent != nil { store.open(agent: wait.sessionId, panel: .pull) }
-                    else if let text = wait.url, let url = URL(string: text), url.scheme == "https" { NSWorkspace.shared.open(url) }
-                }.buttonStyle(QuietButtonStyle())
-            default: EmptyView()
+            switch store.plan.action(of: wait) {
+            case .answer(let session):
+                Button("Answer") { store.plan.answer(session) }.buttonStyle(SignalButtonStyle(compact: true))
+                    .accessibilityLabel("Answer, \(wait.title)")
+            case .show(let goal, let step):
+                Button("Show") { store.plan.reveal(goal: goal, step: step) }.buttonStyle(QuietButtonStyle())
+                    .accessibilityLabel("Show, \(wait.title)")
+            case .pull(let session):
+                Button("Open") { store.open(agent: session, panel: .pull) }.buttonStyle(QuietButtonStyle())
+                    .accessibilityLabel("Open, \(wait.title)")
+            case .link(let url):
+                Button("Open") { NSWorkspace.shared.open(url) }.buttonStyle(QuietButtonStyle())
+                    .accessibilityLabel("Open, \(wait.title)")
+            case .nothing(let why):
+                if let why { Text(why).font(.caption).foregroundStyle(.tertiary) }
             }
         }
         .help(([wait.title] + about).joined(separator: "\n"))
@@ -440,5 +511,34 @@ private struct PlanWaitRow: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(RoundedRectangle(cornerRadius: 9).fill(Color.primary.opacity(0.045)))
         .padding(.bottom, 6)
+    }
+}
+
+/// Tells whether the window that holds it is shown: a closed or hidden window keeps its views.
+private struct WindowShown: NSViewRepresentable {
+    let changed: (Bool) -> Void
+    func makeNSView(context: Context) -> Watcher { Watcher() }
+    func updateNSView(_ view: Watcher, context: Context) { view.changed = changed }
+
+    final class Watcher: NSView {
+        var changed: (Bool) -> Void = { _ in }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let center = NotificationCenter.default
+            center.removeObserver(self)
+            guard let window else { return }
+            for name in [NSWindow.willCloseNotification, NSWindow.didMiniaturizeNotification] {
+                center.addObserver(self, selector: #selector(hid), name: name, object: window)
+            }
+            for name in [NSWindow.didBecomeKeyNotification, NSWindow.didDeminiaturizeNotification] {
+                center.addObserver(self, selector: #selector(shown), name: name, object: window)
+            }
+            center.addObserver(self, selector: #selector(hid), name: NSApplication.didHideNotification, object: nil)
+            center.addObserver(self, selector: #selector(shown), name: NSApplication.didUnhideNotification, object: nil)
+        }
+
+        @objc private func hid() { changed(false) }
+        @objc private func shown() { changed(true) }
     }
 }

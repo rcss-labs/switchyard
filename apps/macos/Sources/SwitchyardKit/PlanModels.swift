@@ -109,11 +109,17 @@ public struct PlanGroup: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct PlanCounts: Codable, Sendable, Equatable {
-    public var done = 0, running = 0, waiting = 0, failed = 0, todo = 0, skipped = 0
+    public var done = 0, running = 0, waiting = 0, failed = 0, todo = 0, skipped = 0, stale = 0
     public init(done: Int = 0, running: Int = 0, waiting: Int = 0, failed: Int = 0, todo: Int = 0, skipped: Int = 0) {
         self.done = done; self.running = running; self.waiting = waiting; self.failed = failed; self.todo = todo; self.skipped = skipped
     }
-    public var total: Int { done + running + waiting + failed + todo + skipped }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        func count(_ key: CodingKeys) throws -> Int { try c.decodeIfPresent(Int.self, forKey: key) ?? 0 }
+        done = try count(.done); running = try count(.running); waiting = try count(.waiting); failed = try count(.failed)
+        todo = try count(.todo); skipped = try count(.skipped); stale = try count(.stale)
+    }
+    public var total: Int { stale + done + running + waiting + failed + todo + skipped }
 }
 
 public struct PlanChange: Codable, Sendable, Equatable {

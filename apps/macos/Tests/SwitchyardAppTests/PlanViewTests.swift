@@ -16,6 +16,39 @@ import FakeCoreKit
         return Plan(groups: [PlanGroup("v", "Version 9", goals: goals)], counts: PlanCounts(running: 50, todo: 1950))
     }
 
+    /// Who, since when and why are never pushed out: they get a line of their own.
+    @Test func aLongTitleSendsTheStatesWordsToASecondLine() {
+        let store = AppStore(client: CoreClient(socketPath: "/tmp/sy-plan-none.sock"), notifier: SilentNotifier())
+        func height(_ title: String) -> CGFloat {
+            let step = PlanStep("a", title, .failed, since: Date(), note: "the linker was not found")
+            let row = NSHostingController(rootView: PlanStepRow(goal: "g", step: step, now: Date()).environment(store))
+            return row.sizeThatFits(in: CGSize(width: 500, height: 2000)).height
+        }
+        #expect(height(String(repeating: "Package for every desktop ", count: 6)) > height("Package") * 1.4)
+    }
+
+    @Test func closingTheWindowMovesSeen() async throws {
+        _ = NSApplication.shared
+        let server = FakeCoreServer(socketPath: "/tmp/sy-plan-close-\(getpid()).sock")
+        server.state.planEnabled = true
+        server.state.plan = FakeCoreState.planFixture("plan.json")
+        try server.start(); defer { server.stop() }
+        let store = AppStore(client: CoreClient(socketPath: server.socketPath), notifier: SilentNotifier())
+        store.start(); defer { store.stop() }
+        for _ in 0..<100 where store.plan.plan == nil { try await Task.sleep(for: .milliseconds(50)) }
+        store.route = .plan
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentViewController = NSHostingController(rootView: PlanView().environment(store))
+        window.orderFrontRegardless()
+        window.setFrameOrigin(NSPoint(x: -30_000, y: -30_000))
+        try await Task.sleep(for: .milliseconds(500))
+        #expect(server.state.planSeenCount == 0)
+        window.close()
+        for _ in 0..<40 where server.state.planSeenCount == 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(server.state.planSeenCount == 1)
+    }
+
     private func scrollView(_ view: NSView) -> NSScrollView? {
         if let found = view as? NSScrollView, (found.documentView?.frame.height ?? 0) > 2000 { return found }
         return view.subviews.lazy.compactMap { scrollView($0) }.first
