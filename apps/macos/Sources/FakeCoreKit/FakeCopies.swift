@@ -33,7 +33,9 @@ extension FakeCoreState {
                 guard copies.removed.contains(where: { $0.id == id }) else { throw RPCFailure(-32001, "no such removed copy") }
                 copies.removed.removeAll { $0.id == id }
             case "copies.build_names":
-                copyCalls.append("build_names \(params["project"]?.stringValue ?? "") \(strings("names").joined(separator: ","))")
+                let project = params["project"]?.stringValue ?? ""
+                copyCalls.append("build_names \(project) \(strings("names").joined(separator: ","))")
+                copies.buildNames = (copies.buildNames ?? [:]).merging([project: strings("names")]) { $1 }
             case "copies.list":
                 // For pictures: after "Measure again" the second copy holds a new file.
                 if copiesStopFinishes, params["measure"]?.boolValue == true, let all = copies.copies, all.count > 1 {

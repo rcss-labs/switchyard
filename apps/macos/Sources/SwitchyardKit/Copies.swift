@@ -33,7 +33,8 @@ public struct CopyReason: Codable, Sendable, Equatable, Hashable {
         let n = count ?? 0
         func many(_ one: String, _ more: String) -> String { n == 1 ? "1 \(one)" : "\(n) \(more)" }
         switch kind {
-        case "agent": return "an agent is working here"
+        // With a count it is not one of Switchyard's agents but a program that stands in the folder.
+        case "agent": return count == nil ? "an agent is working here" : "a program is working in this folder"
         case "changed": return many("file changed", "files changed")
         case "untracked": return many("new file", "new files")
         case "ignored": return many("file git ignores", "files git ignores") + (names.isEmpty ? "" : ": " + names.map(CopyText.visible).joined(separator: ", "))
@@ -143,23 +144,54 @@ public struct RemovedCopy: Codable, Sendable, Equatable, Identifiable {
     public var bytes: Int?
     public var removedAt: Date
     public var sessionId: String?
+    /// The removal was asked for and it is not known yet what became of it.
+    public var notKnown = false
     public init(_ id: String, project: String, path: String, host: String = "local", branch: String? = nil, head: String = "abc",
                 bytes: Int? = nil, removedAt: Date = Date(), session: String? = nil) {
         self.id = id; self.host = host; self.project = project; self.path = path; self.branch = branch; self.head = head
         self.bytes = bytes; self.removedAt = removedAt; self.sessionId = session
     }
-    enum CodingKeys: String, CodingKey { case id, host, project, path, branch, head, bytes, removedAt = "removed_at", sessionId = "session_id" }
+    enum CodingKeys: String, CodingKey { case id, host, project, path, branch, head, bytes, removedAt = "removed_at", sessionId = "session_id", notKnown = "not_known" }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        host = try c.decode(String.self, forKey: .host)
+        project = try c.decode(String.self, forKey: .project)
+        path = try c.decode(String.self, forKey: .path)
+        branch = try c.decodeIfPresent(String.self, forKey: .branch)
+        head = try c.decode(String.self, forKey: .head)
+        bytes = try c.decodeIfPresent(Int.self, forKey: .bytes)
+        removedAt = try c.decode(Date.self, forKey: .removedAt)
+        sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
+        notKnown = try c.decodeIfPresent(Bool.self, forKey: .notKnown) ?? false
+    }
     public var label: String {
         let base = "\(CopyText.visible((project as NSString).lastPathComponent)) · \(CopyText.visible(branch ?? (path as NSString).lastPathComponent))"
         return host == "local" ? base : "\(base) · on \(CopyText.visible(host))"
     }
 }
 
+public enum FreeState: String, Codable, Sendable, Equatable {
+    case removed, kept, notKnown = "not_known"
+    public init(from d: Decoder) throws { self = FreeState(rawValue: try d.singleValueContainer().decode(String.self)) ?? .notKnown }
+}
+
 public struct FreeResult: Codable, Sendable, Equatable {
     public var id: String
+    public var state: FreeState
     public var removed: Bool
     public var reason: String?
-    public init(_ id: String, removed: Bool, reason: String? = nil) { self.id = id; self.removed = removed; self.reason = reason }
+    public init(_ id: String, removed: Bool, reason: String? = nil, state: FreeState? = nil) {
+        self.id = id; self.removed = removed; self.reason = reason; self.state = state ?? (removed ? .removed : .kept)
+    }
+    enum CodingKeys: String, CodingKey { case id, state, removed, reason }
+    public init(from d: Decoder) throws {
+        let c = try d.container(keyedBy: CodingKeys.self)
+        id = try c.decode(String.self, forKey: .id)
+        removed = try c.decode(Bool.self, forKey: .removed)
+        reason = try c.decodeIfPresent(String.self, forKey: .reason)
+        state = try c.decodeIfPresent(FreeState.self, forKey: .state) ?? (removed ? .removed : .kept)
+    }
 }
 
 public struct FreeJob: Codable, Sendable, Equatable {
@@ -169,10 +201,13 @@ public struct FreeJob: Codable, Sendable, Equatable {
     public var freedBytes: Int
     public var results: [FreeResult]
     public var stopping: Bool
-    public init(total: Int, done: Int = 0, current: String? = nil, freed: Int = 0, results: [FreeResult] = [], stopping: Bool = false) {
+    /// nil while it runs.
+    public var finishedAt: Date?
+    public init(total: Int, done: Int = 0, current: String? = nil, freed: Int = 0, results: [FreeResult] = [], stopping: Bool = false, finished: Date? = nil) {
+        self.finishedAt = finished
         self.total = total; self.done = done; self.current = current; self.freedBytes = freed; self.results = results; self.stopping = stopping
     }
-    enum CodingKeys: String, CodingKey { case total, done, current, freedBytes = "freed_bytes", results, stopping }
+    enum CodingKeys: String, CodingKey { case total, done, current, freedBytes = "freed_bytes", results, stopping, finishedAt = "finished_at" }
 }
 
 public struct Copies: Codable, Sendable, Equatable {
@@ -186,6 +221,9 @@ public struct Copies: Codable, Sendable, Equatable {
     public var removed: [RemovedCopy]
     public var job: FreeJob?
     public var notListed: [String]
+    /// By project: the names the owner counts as build output.
+    /// There whenever `copies` is.
+    public var buildNames: [String: [String]]?
     public init(_ copies: [WorkCopy]?, state: String = "ready", removed: [RemovedCopy] = [], job: FreeJob? = nil, notListed: [String] = []) {
         self.state = state; self.copies = copies; self.removed = removed; self.job = job; self.notListed = notListed
         count = copies?.count ?? 0
@@ -194,7 +232,7 @@ public struct Copies: Codable, Sendable, Equatable {
         removableBytes = copies?.filter(\.removable).compactMap(\.bytes).reduce(0, +) ?? 0
     }
     enum CodingKeys: String, CodingKey {
-        case state, count, bytes, removableCount = "removable_count", removableBytes = "removable_bytes", copies, removed, job, notListed = "not_listed"
+        case state, count, bytes, removableCount = "removable_count", removableBytes = "removable_bytes", copies, removed, job, notListed = "not_listed", buildNames = "build_names"
     }
     public init(from d: Decoder) throws {
         let c = try d.container(keyedBy: CodingKeys.self)
@@ -207,6 +245,7 @@ public struct Copies: Codable, Sendable, Equatable {
         removed = try c.decodeIfPresent([RemovedCopy].self, forKey: .removed) ?? []
         job = try c.decodeIfPresent(FreeJob.self, forKey: .job)
         notListed = try c.decodeIfPresent([String].self, forKey: .notListed) ?? []
+        buildNames = try c.decodeIfPresent([String: [String]].self, forKey: .buildNames)
     }
 }
 
@@ -268,6 +307,14 @@ public struct CopiesConfirmation: Equatable, Sendable {
     /// Asked for one copy from its own menu.
     public var only: String?
     public var chosen: [WorkCopy] { rows.filter { !excluded.contains($0.id) } }
+    /// What deleting the chosen folders means, and which of them can come back.
+    public var warning: String {
+        let kinds = Set((chosen.isEmpty ? rows : chosen).map(\.kind))
+        var out = ["The folders are deleted, with their build files."]
+        if kinds.contains(.worktree) { out.append("Branches and commits stay. A worktree can be brought back for 7 days.") }
+        if kinds.contains(.scratch) { out.append("A scratch folder cannot be brought back.") }
+        return out.joined(separator: " ")
+    }
 }
 
 public enum CopyRowState: Equatable, Sendable { case removing, waiting, unknown, kept(String) }
@@ -285,8 +332,6 @@ extension CoreClient {
 @MainActor @Observable
 public final class CopiesModel {
     @ObservationIgnored weak var store: AppStore?
-    /// Where the build names this app added are remembered: Core does not tell them.
-    @ObservationIgnored public var defaults: UserDefaults = .standard
     public internal(set) var supported = false
     /// nil until the first list arrived.
     public private(set) var list: [WorkCopy]?
@@ -300,6 +345,11 @@ public final class CopiesModel {
     public private(set) var sending = false
     public private(set) var restoring: Set<String> = []
     public private(set) var problems: [String: String] = [:]
+    public private(set) var buildNames: [String: [String]] = [:]
+    /// A job that ended before this is old news.
+    @ObservationIgnored var startedAt = Date()
+    /// Sent and not answered yet, by project.
+    @ObservationIgnored private var sendingNames: [String: [Set<String>]] = [:]
     private var loads = 0
     public var loading: Bool { loads > 0 }
 
@@ -333,36 +383,49 @@ public final class CopiesModel {
         all ? rows : rows.enumerated().filter { $0.offset < 3 || rowState($0.element.id) != nil }.map(\.element)
     }
 
+    /// What the button frees.
+    public var freeable: [WorkCopy] { removable(nil) }
+
+    /// Asked to be removed, and neither this app nor Core knows what became of it.
+    private func isOpen(_ id: String) -> Bool {
+        unknown.contains(id) || removed.contains { $0.id == id && $0.notKnown } || job?.results.contains { $0.id == id && $0.state == .notKnown } == true
+    }
+
+    /// The job, unless it ended before this app started.
+    private var recentJob: FreeJob? { job.flatMap { job in job.finishedAt.map { $0 >= startedAt } ?? true ? job : nil } }
+
     public var busy: Bool { sending || running || !unknown.isEmpty }
 
     public func rowState(_ id: String) -> CopyRowState? {
-        if unknown.contains(id) { return .unknown }
+        if running && job?.current == id { return .removing }
+        if isOpen(id) { return .unknown }
         let result = job?.results.first { $0.id == id }
-        if running {
-            if job?.current == id { return .removing }
-            if result == nil && requested.contains(id) { return .waiting }
-        }
-        if sending && requested.contains(id) { return .waiting }
-        if let result, !result.removed, job?.results != dismissed { return .kept(result.reason ?? "it was kept") }
+        if (running || sending) && result == nil && requested.contains(id) { return .waiting }
+        if let result, result.state == .kept, recentJob != nil, job?.results != dismissed { return .kept(result.reason ?? "it was kept") }
         return nil
     }
 
     public var resultText: String? {
-        guard let job, job.current == nil, !job.results.isEmpty, job.results != dismissed else { return nil }
-        let removedCount = job.results.filter(\.removed).count
+        guard unknown.isEmpty, let job = recentJob, job.current == nil, !job.results.isEmpty, job.results != dismissed else { return nil }
+        let removedCount = job.results.filter { $0.state == .removed }.count
+        let kept = job.results.filter { $0.state == .kept }, open = job.results.filter { $0.state == .notKnown }
+        func name(_ result: FreeResult) -> String { labels[result.id] ?? "a copy" }
         var parts: [String] = []
-        if removedCount == 0 { parts.append("Nothing was removed.") }
-        else if job.freedBytes > 0 { parts.append("Freed \(CopyFigures.size(job.freedBytes)).") }
-        else { parts.append("Removed \(CopyFigures.count(removedCount)).") }
-        let kept = job.results.filter { !$0.removed }
+        if removedCount > 0 { parts.append(job.freedBytes > 0 ? "Freed \(CopyFigures.size(job.freedBytes))." : "Removed \(CopyFigures.count(removedCount)).") }
+        else if open.isEmpty { parts.append("Nothing was removed.") }
         if !kept.isEmpty {
             var names = kept.prefix(5).map { result in
                 var reason = CopyText.visible(result.reason ?? "it was kept")
                 while reason.hasSuffix(".") { reason.removeLast() }
-                return "\(labels[result.id] ?? "a copy"), \(reason)"
+                return "\(name(result)), \(reason)"
             }.joined(separator: "; ")
             if kept.count > 5 { names += "; and \(kept.count - 5) more" }
             parts.append("\(CopyFigures.count(kept.count)) \(kept.count == 1 ? "was" : "were") kept: \(names).")
+        }
+        if !open.isEmpty {
+            var names = open.prefix(5).map(name).joined(separator: "; ")
+            if open.count > 5 { names += "; and \(open.count - 5) more" }
+            parts.append("\(CopyFigures.count(open.count)): not known yet whether \(open.count == 1 ? "it was" : "they were") removed (\(names)).")
         }
         if job.stopping && job.total > job.results.count { parts.append("Stopped before the other \(job.total - job.results.count).") }
         return parts.joined(separator: " ")
@@ -397,6 +460,7 @@ public final class CopiesModel {
             removed = new.removed
             measuring = new.state == "measuring"
             notListed = new.notListed
+            if let names = new.buildNames { buildNames = names }
             if running { gone.formUnion(new.job?.results.filter(\.removed).map(\.id) ?? []) }
             problems = problems.filter { key, _ in key.hasPrefix("agent:") || new.removed.contains { $0.id == key } }
         }
@@ -437,7 +501,7 @@ public final class CopiesModel {
 
     // MARK: Freeing
 
-    private func removable(_ only: String?) -> [WorkCopy] { rows.filter { $0.removable && (only == nil || $0.id == only) } }
+    private func removable(_ only: String?) -> [WorkCopy] { rows.filter { $0.removable && !isOpen($0.id) && (only == nil || $0.id == only) } }
 
     public func askFree(_ only: String? = nil) {
         guard !busy, connected else { return }
@@ -455,7 +519,7 @@ public final class CopiesModel {
     /// The list is not what the owner was shown: other copies can go, or freeing one does something else.
     public var confirmationChanged: Bool {
         guard let confirmation else { return false }
-        func what(_ rows: [WorkCopy]) -> Set<String> { Set(rows.map { "\($0.id)\u{0}\($0.finishesAgent)\u{0}\($0.path)" }) }
+        func what(_ rows: [WorkCopy]) -> Set<String> { Set(rows.map { "\($0.id)\u{0}\($0.finishesAgent)\u{0}\($0.path)\u{0}\($0.branch ?? "")" }) }
         return what(confirmation.rows) != what(removable(confirmation.only))
     }
 
@@ -480,6 +544,8 @@ public final class CopiesModel {
         sending = true
         requested = Set(ids)
         dismissed = nil
+        // The results of an earlier job say nothing about this one.
+        job = nil
         notice = nil
         asked += 1
         let number = asked
@@ -498,9 +564,10 @@ public final class CopiesModel {
     }
 
     private func lost(_ ids: Set<String>) {
-        unknown.formUnion(ids.subtracting(gone))
+        // What already has a result keeps it.
+        unknown.formUnion(ids.subtracting(gone).subtracting(job?.results.map(\.id) ?? []))
         requested = []
-        job = nil
+        job?.current = nil
         lostAt = asked
         guard !unknown.isEmpty else { return }
         notice = "Core did not answer: it is not known whether the copies were removed. The list is read again when Core answers."
@@ -527,7 +594,7 @@ public final class CopiesModel {
     // MARK: Bringing back
 
     public func restore(_ id: String) async {
-        guard let store, !running, removed.contains(where: { $0.id == id }), restoring.insert(id).inserted else { return }
+        guard let store, !running, removed.contains(where: { $0.id == id && !$0.notKnown }), restoring.insert(id).inserted else { return }
         defer { restoring.remove(id) }
         problems[id] = nil
         asked += 1
@@ -556,6 +623,10 @@ public final class CopiesModel {
             problems[key] = error ?? "Switchyard cannot bring this copy back any more."
             return
         }
+        if entry.notKnown {
+            problems[key] = "It is not known yet whether it was removed."
+            return
+        }
         await restore(entry.id)
     }
 
@@ -568,21 +639,19 @@ public final class CopiesModel {
 
     // MARK: Build output
 
-    private static let namesKey = "copies.buildNames"
-
-    /// Core replaces a project's names with what it is sent and does not tell them: the ones added here before
+    /// Core replaces a project's names with what it is sent: the ones it has, and the ones still on their way,
     /// are sent again with the new one.
     public func countAsBuild(_ name: String, project: String) async {
         guard let store, !project.isEmpty, let base = Self.buildName(name) else { return }
-        var all = defaults.dictionary(forKey: Self.namesKey) as? [String: [String]] ?? [:]
-        let names = Set(all[project] ?? []).union([base]).sorted()
+        let names = (sendingNames[project] ?? []).reduce(Set(buildNames[project] ?? [])) { $0.union($1) }.union([base])
+        sendingNames[project, default: []].append(names)
+        defer {
+            if let at = sendingNames[project]?.firstIndex(of: names) { sendingNames[project]?.remove(at: at) }
+        }
         asked += 1
         let number = asked
-        do {
-            apply(try await store.client.setBuildNames(project, names), number)
-            all[project] = names
-            defaults.set(all, forKey: Self.namesKey)
-        } catch { notice = error.localizedDescription }
+        do { apply(try await store.client.setBuildNames(project, names.sorted()), number) }
+        catch { notice = error.localizedDescription }
     }
 
     /// The file or folder name of an ignored path; nil when it cannot be sent as one (a name Core cut at 200).

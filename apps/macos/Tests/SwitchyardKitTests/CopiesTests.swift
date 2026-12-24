@@ -47,7 +47,6 @@ import FakeCoreKit
         server.state.copies = Copies(copies ?? sample, removed: removed)
         try server.start()
         let store = makeStore(server: server)
-        store.copies.defaults = freshDefaults()
         store.start()
         #expect(await waitUntil { store.hasLoaded })
         if enabled { #expect(await waitUntil { store.copies.supported }) }
@@ -188,6 +187,60 @@ import FakeCoreKit
         await freeing.value
     }
 
+    @Test func aRemovalThatIsNotKnownIsNeitherKeptNorBroughtBack() async throws {
+        var entry = RemovedCopy("a", project: "/p/shop", path: "/w/shop/a", branch: "fix-a")
+        entry.notKnown = true
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        let results = [FreeResult("a", removed: false, reason: "not known yet: no answer", state: .notKnown),
+                       FreeResult("b", removed: false, reason: "1 new file")]
+        store.copies.take(Copies(sample, removed: [entry], job: FreeJob(total: 2, done: 2, results: results, finished: Date())))
+        #expect(store.copies.rowState("a") == .unknown)
+        #expect(!store.copies.freeable.contains { $0.id == "a" })
+        let text = try #require(store.copies.resultText)
+        #expect(text == "1 copy was kept: shop · fix-b, 1 new file. 1 copy: not known yet whether it was removed (shop · fix-a).")
+        store.copies.dismissResult()
+        #expect(store.copies.rowState("a") == .unknown)
+        await store.copies.restore("a")
+        #expect(server.state.copyCalls.isEmpty)
+    }
+
+    @Test func whatEndedBeforeTheAppStartedIsNotReported() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.copies.take(Copies(sample, job: FreeJob(total: 1, done: 1, results: [FreeResult("a", removed: false, reason: "1 new file")],
+                                                      finished: Date(timeIntervalSinceNow: -3600))))
+        #expect(store.copies.resultText == nil && store.copies.rowState("a") == nil)
+    }
+
+    @Test func aProgramInTheFolderAChangedBranchAndAScratchFolderAreSaidAsTheyAre() async throws {
+        #expect(CopyReason("agent").words == "an agent is working here")
+        #expect(CopyReason("agent", count: 1).words == "a program is working in this folder")
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.copies.askFree()
+        #expect(store.copies.confirmation?.warning.contains("A worktree can be brought back for 7 days.") == true)
+        #expect(store.copies.confirmation?.warning.contains("scratch") == false)
+        var new = sample; new[0].branch = "another"
+        store.copies.take(Copies(new))
+        #expect(store.copies.confirmationChanged)
+        let scratch = WorkCopy("s", project: "", path: "/s/1", kind: .scratch, merged: .empty)
+        store.copies.cancel()
+        store.copies.take(Copies([scratch]))
+        store.copies.askFree()
+        #expect(store.copies.confirmation?.warning.contains("A scratch folder cannot be brought back.") == true)
+        #expect(store.copies.confirmation?.warning.contains("7 days") == false)
+    }
+
+    @Test func whatHadAResultKeepsItWhenTheConnectionDrops() async throws {
+        let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        store.copies.askFree()
+        await store.copies.confirm()
+        store.copies.take(Copies(nil, job: FreeJob(total: 3, done: 2, current: "c",
+                                                   results: [FreeResult("a", removed: true), FreeResult("b", removed: false, reason: "1 new file")])))
+        store.copies.connectionLost()
+        #expect(store.copies.rowState("c") == .unknown)
+        #expect(store.copies.rowState("b") == .kept("1 new file"))
+        #expect(!store.copies.rows.contains { $0.id == "a" })
+    }
+
     @Test func aRemovedCopyIsBroughtBackOnceAlsoFromTheAgentsPage() async throws {
         let gone = [RemovedCopy("r", project: "/p/shop", path: "/w/shop/r", branch: "done", session: "s1")]
         let (server, store) = try await loaded(removed: gone); defer { server.stop(); store.stop() }
@@ -206,11 +259,19 @@ import FakeCoreKit
         #expect(store.copies.removed.isEmpty && store.copies.problems["r"] == nil)
     }
 
-    @Test func aBuildNameIsAddedToTheOnesAddedBefore() async throws {
+    /// Core replaces a project's names with what it is sent: the ones it has are sent again.
+    @Test func aBuildNameIsAddedToTheOnesCoreHas() async throws {
         let (server, store) = try await loaded(); defer { server.stop(); store.stop() }
+        server.state.copies.buildNames = ["/p/shop": [".cache"], "/p/other": ["tmp"]]
+        await store.copies.load()
         await store.copies.countAsBuild(".idea/", project: "/p/shop")
-        await store.copies.countAsBuild("sub/.cache", project: "/p/shop")
-        #expect(server.state.copyCalls == ["build_names /p/shop .idea", "build_names /p/shop .cache,.idea"])
+        #expect(server.state.copyCalls == ["build_names /p/shop .cache,.idea"])
+        // A second name before the first is answered must not drop it.
+        server.delays = ["copies.build_names": .milliseconds(200)]
+        async let one: Void = store.copies.countAsBuild("a", project: "/p/shop")
+        async let two: Void = store.copies.countAsBuild("b", project: "/p/shop")
+        _ = await (one, two)
+        #expect(store.copies.buildNames["/p/shop"] == [".cache", ".idea", "a", "b"])
     }
 
     @Test func theCardAndTheJumpNeedTheCapability() async throws {

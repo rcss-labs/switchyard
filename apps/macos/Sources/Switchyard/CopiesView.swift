@@ -168,7 +168,7 @@ struct CopiesPane: View {
     }
 
     @ViewBuilder private func foot(_ model: CopiesModel, rows: [WorkCopy]) -> some View {
-        let removable = rows.filter(\.removable)
+        let removable = model.freeable
         HStack(spacing: 8) {
             if let job = model.job, job.current != nil {
                 ProgressView(value: Double(job.done), total: Double(max(job.total, 1))).frame(width: 120)
@@ -200,10 +200,14 @@ struct CopiesPane: View {
                         if let problem = model.problems[copy.id] { Text(verbatim: problem).font(.caption).foregroundStyle(ItemTone.bad.ink).textSelection(.enabled) }
                     }
                     Spacer(minLength: 8)
-                    Button(model.restoring.contains(copy.id) ? "Bringing back…" : "Bring back") { Task { await model.restore(copy.id) } }
-                        .buttonStyle(QuietButtonStyle())
-                        .disabled(model.restoring.contains(copy.id) || model.job?.current != nil || store.connection != .connected)
-                        .help(model.job?.current != nil ? "Possible when the copies are freed" : "Makes the folder again on its branch. Build files are built again.")
+                    if copy.notKnown {
+                        Text("Not known yet whether it was removed").font(.caption.weight(.semibold)).foregroundStyle(ItemTone.attention.ink)
+                    } else {
+                        Button(model.restoring.contains(copy.id) ? "Bringing back…" : "Bring back") { Task { await model.restore(copy.id) } }
+                            .buttonStyle(QuietButtonStyle())
+                            .disabled(model.restoring.contains(copy.id) || model.job?.current != nil || store.connection != .connected)
+                            .help(model.job?.current != nil ? "Possible when the copies are freed" : "Makes the folder again on its branch. Build files are built again.")
+                    }
                 }
             }
         }
@@ -226,7 +230,7 @@ struct CopiesConfirmationSheet: View {
             let chosen = confirmation.chosen, changed = model.confirmationChanged
             VStack(alignment: .leading, spacing: 10) {
                 Text(confirmation.only == nil ? "Free disk space" : "Free this copy").font(.headline)
-                Text("The folders are deleted, with their build files. Branches and commits stay. A worktree can be brought back for 7 days.")
+                Text(confirmation.warning)
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
@@ -240,6 +244,7 @@ struct CopiesConfirmationSheet: View {
                                     Text(verbatim: copy.label).font(.callout.weight(.semibold)).lineLimit(1).truncationMode(.middle)
                                     Text(verbatim: CopyText.visible(copy.path)).font(.caption.monospaced()).foregroundStyle(.secondary)
                                         .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                                    if copy.kind == .scratch { Text("A scratch folder: it cannot be brought back").font(.caption).foregroundStyle(ItemTone.attention.ink) }
                                     if copy.finishesAgent { Text("Its agent will be finished").font(.caption).foregroundStyle(ItemTone.attention.ink) }
                                 }
                                 Spacer(minLength: 8)
@@ -283,10 +288,12 @@ struct CopyRemovedBar: View {
         if let at = session.copyRemovedAt {
             // Offered as long as Core offers it; a scratch folder cannot be made again.
             let offered = store.copies.supported && session.workspaceKind != .scratch && Date().timeIntervalSince(at) < 7 * 86_400
+                && store.copies.removedCopy(of: session)?.notKnown != true
             HStack(spacing: 8) {
                 Image(systemName: "trash").foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Its copy was removed on \(at.formatted(date: .abbreviated, time: .omitted))").fontWeight(.semibold)
+                    if session.workspaceKind == .scratch { Text("A scratch folder cannot be brought back.").foregroundStyle(.secondary) }
                     if let problem = store.copies.problem(of: session) { Text(verbatim: problem).foregroundStyle(ItemTone.bad.ink).textSelection(.enabled).lineLimit(3) }
                 }
                 Spacer(minLength: 8)
