@@ -66,6 +66,18 @@ pub struct FolderSize {
 /// What is allocated on disk below `root`: links are not followed, a file with several names
 /// counts once. `None` when it is no folder.
 pub fn folder_size(root: &Path, limit: Duration) -> Option<FolderSize> {
+    measure(root, limit, device)
+}
+
+/// The device something is on; another one in tests.
+type Device = fn(&fs::Metadata, &Path) -> u64;
+
+fn device(meta: &fs::Metadata, _path: &Path) -> u64 {
+    meta.dev()
+}
+
+/// What is mounted there is another disk: it is not counted.
+fn measure(root: &Path, limit: Duration, device: Device) -> Option<FolderSize> {
     let deadline = Instant::now() + limit;
     let top = fs::symlink_metadata(root).ok()?;
     if !top.is_dir() {
@@ -96,6 +108,9 @@ pub fn folder_size(root: &Path, limit: Duration) -> Option<FolderSize> {
             let Ok(meta) = fs::symlink_metadata(entry.path()) else {
                 continue;
             };
+            if device(&meta, &entry.path()) != device(&top, root) {
+                continue;
+            }
             if meta.nlink() > 1 && !meta.is_dir() && !linked.insert((meta.dev(), meta.ino())) {
                 continue;
             }
@@ -109,6 +124,37 @@ pub fn folder_size(root: &Path, limit: Duration) -> Option<FolderSize> {
         bytes,
         complete: Instant::now() <= deadline,
     })
+}
+
+/// The first folder below `root` on which another disk is mounted; removing `root` would go
+/// into it. Links are not followed.
+fn mounted_below(root: &Path, device: Device) -> std::io::Result<Option<PathBuf>> {
+    let own = device(&fs::symlink_metadata(root)?, root);
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(folder) = stack.pop() {
+        for entry in fs::read_dir(folder)? {
+            let path = entry?.path();
+            let meta = fs::symlink_metadata(&path)?;
+            if device(&meta, &path) != own {
+                return Ok(Some(path));
+            }
+            if meta.is_dir() {
+                stack.push(path);
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// An error when removing `root` would delete what is on another disk.
+pub(crate) fn only_one_disk(root: &Path) -> Result<()> {
+    match mounted_below(root, device)? {
+        None => Ok(()),
+        Some(at) => Err(crate::WorkspaceError::Keeps(format!(
+            "another disk is mounted in it, at {}",
+            at.display()
+        ))),
+    }
 }
 
 /// Runs `work` with the lowest disk priority for this thread.
@@ -160,6 +206,86 @@ pub fn agent_process_runs(session_ids: &[String], below: Option<&Path>) -> bool 
                 .as_ref()
                 .is_none_or(|top| folder_of(pid).is_some_and(|at| at.starts_with(top)))
     })
+}
+
+/// Whether any process of this computer's user stands in the folder, also one that hides
+/// which agent it is of, as the programs of macOS do. What this process started itself (its
+/// own git) does not count.
+fn process_stands_in(path: &Path) -> bool {
+    let Ok(top) = fs::canonicalize(path) else {
+        return false;
+    };
+    let own = i32::try_from(std::process::id()).unwrap_or(0);
+    let started_here = |mut pid: i32| {
+        for _ in 0..64 {
+            if pid == own {
+                return true;
+            }
+            match parent_of(pid) {
+                Some(parent) if parent > 1 => pid = parent,
+                _ => break,
+            }
+        }
+        false
+    };
+    all_processes()
+        .into_iter()
+        .any(|pid| folder_of(pid).is_some_and(|at| at.starts_with(&top)) && !started_here(pid))
+}
+
+#[cfg(target_os = "linux")]
+fn all_processes() -> Vec<i32> {
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|e| e.file_name().to_string_lossy().parse().ok())
+        .collect()
+}
+
+#[cfg(target_os = "linux")]
+fn parent_of(pid: i32) -> Option<i32> {
+    let stat = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+    let after = &stat[stat.rfind(')')? + 1..];
+    after.split_whitespace().nth(1)?.parse().ok()
+}
+
+#[cfg(target_os = "macos")]
+fn all_processes() -> Vec<i32> {
+    let mut pids = vec![0 as libc::pid_t; 16 * 1024];
+    let size = std::mem::size_of_val(&pids[..]) as libc::c_int;
+    // SAFETY: the buffer is as long as it is said to be.
+    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
+    pids.truncate(usize::try_from(count).unwrap_or(0));
+    pids
+}
+
+#[cfg(target_os = "macos")]
+fn parent_of(pid: i32) -> Option<i32> {
+    let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
+    // SAFETY: plain data, filled by the system as far as `size`.
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let answer = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDTBSDINFO,
+            0,
+            std::ptr::addr_of_mut!(info).cast(),
+            size,
+        )
+    };
+    (answer == size).then(|| info.pbi_ppid as i32)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn all_processes() -> Vec<i32> {
+    Vec::new()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn parent_of(_pid: i32) -> Option<i32> {
+    None
 }
 
 /// The folder a process stands in.
@@ -219,11 +345,7 @@ fn any_environment(mut found: impl FnMut(i32, &[u8]) -> bool) -> bool {
 
 #[cfg(target_os = "macos")]
 fn any_environment(mut found: impl FnMut(i32, &[u8]) -> bool) -> bool {
-    let mut pids = vec![0 as libc::pid_t; 16 * 1024];
-    let size = std::mem::size_of_val(&pids[..]) as libc::c_int;
-    // SAFETY: the buffer is as long as it is said to be.
-    let count = unsafe { libc::proc_listallpids(pids.as_mut_ptr().cast(), size) };
-    pids.truncate(usize::try_from(count).unwrap_or(0));
+    let pids = all_processes();
     let mut buffer = vec![0u8; 1024 * 1024];
     pids.into_iter().any(|pid| {
         if u32::try_from(pid).is_ok_and(|pid| pid == std::process::id()) {
@@ -285,7 +407,10 @@ pub fn reason_words(reason: &Reason) -> String {
         n => format!("{n} {more}"),
     };
     match reason.kind {
-        ReasonKind::Agent => "an agent is working here".into(),
+        ReasonKind::Agent => match reason.count {
+            Some(_) => "a program is working in this folder".into(),
+            None => "an agent is working here".into(),
+        },
         ReasonKind::Changed => many("file changed", "files changed"),
         ReasonKind::Untracked => many("new file", "new files"),
         ReasonKind::Ignored => format!(
@@ -408,11 +533,16 @@ struct Listed {
 impl Git {
     /// The linked worktrees of a repository; the checkout itself is not one.
     fn linked(&self, repo: &Path) -> Result<Vec<Listed>> {
-        let args = ["worktree", "list", "--porcelain", "-z"];
-        let out = self.output(repo, &args, &[], QUICK)?;
-        let text = String::from_utf8_lossy(out.stdout()?);
+        let args = ["worktree", "list", "--porcelain"];
+        let mut zero = args.to_vec();
+        zero.push("-z");
+        // Git before 2.36 has no `-z`; a path with a line break is then not found, and stays.
+        let (text, between) = match self.listing(repo, &zero) {
+            Ok(fields) => (fields.join("\0"), '\0'),
+            Err(_) => (self.listing(repo, &args)?.concat(), '\n'),
+        };
         let mut all: Vec<Listed> = Vec::new();
-        for field in text.split('\0') {
+        for field in text.split(between) {
             if let Some(path) = field.strip_prefix("worktree ") {
                 all.push(Listed {
                     path: path.into(),
@@ -475,6 +605,10 @@ impl Git {
         // A live agent elsewhere may have gone into the copy, or left a process in it.
         if agent_process_runs(&in_folder, None) || agent_process_runs(&live, Some(path)) {
             facts.only_here.insert(0, reason(ReasonKind::Agent));
+        } else if process_stands_in(path) {
+            let mut found = reason(ReasonKind::Agent);
+            found.count = Some(1);
+            facts.only_here.insert(0, found);
         }
         if unknown {
             facts.only_here.push(reason(ReasonKind::Unreadable));
@@ -577,22 +711,9 @@ impl Git {
             only_here.push(counted(ReasonKind::Commits, commits, &[]));
         }
 
-        let detached = self
-            .output(path, &["symbolic-ref", "-q", "HEAD"], &[1], QUICK)?
-            .code
-            != 0;
-        if detached {
-            let refs = [
-                "for-each-ref",
-                "--contains",
-                "HEAD",
-                "--count=1",
-                "refs/heads",
-                "refs/remotes",
-            ];
-            if self.run(path, &refs)?.is_empty() {
-                only_here.push(reason(ReasonKind::NoBranch));
-            }
+        let stray = self.stray_commits(path)?;
+        if stray.files > 0 {
+            only_here.push(counted(ReasonKind::NoBranch, stray.files, &stray.names));
         }
 
         let git_dir = PathBuf::from(self.run(path, &["rev-parse", "--absolute-git-dir"])?);
@@ -737,6 +858,7 @@ impl Git {
             });
         }
         let path = Path::new(&ask.path);
+        only_one_disk(path).map_err(|e| e.to_string())?;
         match ask.kind {
             CopyKind::Scratch => {
                 discard_scratch(Path::new(&ask.root), path).map_err(|e| e.to_string())?
@@ -1033,8 +1155,10 @@ mod tests {
         commit(&path, "b.txt", "1");
         assert_eq!(kinds(&ask), [ReasonKind::Commits, ReasonKind::NoBranch]);
         assert!(remove(&ask).is_err() && path.exists());
-        // Detached at a commit that a branch has: nothing to lose.
+        // Gone elsewhere, only the log still names it, until a branch has it.
         run(&path, &["checkout", "-q", "--detach", "main"]);
+        assert_eq!(kinds(&ask), [ReasonKind::NoBranch]);
+        run(&path, &["branch", "-q", "saved", "HEAD@{1}"]);
         assert_eq!(kinds(&ask), []);
     }
 
@@ -1292,5 +1416,102 @@ mod tests {
         let cut = folder_size(&dir, std::time::Duration::ZERO).unwrap();
         assert!(!cut.complete && cut.bytes < size.bytes, "{cut:?}");
         assert_eq!(folder_size(&dir.join("link"), limit), None);
+    }
+
+    #[test]
+    fn a_commit_that_only_the_log_of_the_copy_holds_keeps_it() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        run(&path, &["checkout", "-q", "--detach"]);
+        commit(&path, "lost.txt", "work");
+        run(&path, &["checkout", "-q", "feat"]);
+        assert_eq!(kinds(&ask), [ReasonKind::NoBranch]);
+        assert!(facts(&ask).only_here[0].names[0].contains("lost.txt"));
+        assert!(remove(&ask).is_err() && path.exists());
+    }
+
+    /// Also one whose environment the system hides, as a shell of macOS.
+    #[test]
+    fn any_process_that_stands_in_a_copy_keeps_it() {
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        // Left behind by its parent, as a server that an agent started.
+        let out = Command::new("/bin/sh")
+            .args(["-c", "sleep 60 >/dev/null 2>&1 & echo $!"])
+            .current_dir(&path)
+            .output()
+            .unwrap();
+        let pid: i32 = String::from_utf8_lossy(&out.stdout).trim().parse().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let found = facts(&ask).only_here;
+        let removed = remove(&ask);
+        // SAFETY: the process that was started above.
+        unsafe { libc::kill(pid, libc::SIGKILL) };
+        let why: Vec<String> = found.iter().map(reason_words).collect();
+        assert_eq!(why, ["a program is working in this folder"]);
+        assert!(removed.is_err() && path.exists());
+    }
+
+    /// Git before 2.36 knows no `worktree list -z`.
+    #[test]
+    fn an_older_git_lists_the_worktrees_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = world();
+        let (path, ask) = w.copy("feat");
+        run(
+            &w.repo,
+            &[
+                "worktree",
+                "lock",
+                "--reason",
+                "mine",
+                path.to_str().unwrap(),
+            ],
+        );
+        let real = Command::new("/bin/sh")
+            .args(["-c", "command -v git"])
+            .output()
+            .unwrap();
+        let real = String::from_utf8_lossy(&real.stdout).trim().to_string();
+        let old = w.dir.join("old");
+        put(
+            &old,
+            "git",
+            &format!(
+                "#!/bin/sh\ncase \"$*\" in *'worktree list'*' -z'*) \
+                 echo \"error: unknown switch 'z'\" >&2; exit 129;; esac\nexec {real} \"$@\"\n"
+            ),
+        );
+        fs::set_permissions(old.join("git"), fs::Permissions::from_mode(0o755)).unwrap();
+        let path_var = format!("{}:{}", old.display(), std::env::var("PATH").unwrap());
+        let git = Git::new([("PATH".to_string(), path_var)].into());
+        let found = git.copy_facts(&ask).expect("a copy");
+        assert_eq!(found.branch.as_deref(), Some("feat"));
+        assert_eq!(found.only_here[0].kind, ReasonKind::Locked);
+        assert_eq!(
+            git.copies_under(&w.repo, &w.root),
+            [path.to_string_lossy().into_owned()]
+        );
+    }
+
+    /// A folder on another disk, as far as the walk is told.
+    fn on_another_disk(meta: &fs::Metadata, path: &Path) -> u64 {
+        match path.file_name().is_some_and(|n| n == "mounted") {
+            true => meta.dev() + 1,
+            false => meta.dev(),
+        }
+    }
+
+    #[test]
+    fn another_mounted_disk_is_neither_measured_nor_removed() {
+        let tmp = TempDir::new().unwrap();
+        let dir = tmp.path().join("copy");
+        put(&dir, "a", "x");
+        put(&dir, "target/mounted/huge", &"x".repeat(2_000_000));
+        let size = measure(&dir, Duration::from_secs(30), on_another_disk).unwrap();
+        assert!(size.complete && size.bytes < 1_000_000, "{size:?}");
+        let at = mounted_below(&dir, on_another_disk).unwrap();
+        assert_eq!(at, Some(dir.join("target/mounted")));
+        assert_eq!(mounted_below(&dir, |m, _| m.dev()).unwrap(), None);
     }
 }

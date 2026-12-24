@@ -253,6 +253,7 @@ impl Git {
             return Err(WorkspaceError::Dirty(path.to_path_buf()));
         }
         if path.exists() {
+            crate::copies::only_one_disk(path)?;
             let changed = self.hidden_changes(path)?;
             if changed.files > 0 {
                 return Err(WorkspaceError::Keeps(changed.said("changed")));
@@ -541,17 +542,6 @@ pub(crate) struct Out {
 }
 
 impl Out {
-    /// The whole standard output, or an error when it was cut off.
-    pub(crate) fn stdout(&self) -> Result<&[u8]> {
-        match self.over_cap {
-            true => Err(WorkspaceError::Command {
-                program: "git".into(),
-                message: "its answer is too long".into(),
-            }),
-            false => Ok(&self.stdout),
-        }
-    }
-
     pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.stdout).trim_end().to_string()
     }
