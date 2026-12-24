@@ -4,7 +4,8 @@ use app_core::plan::{self, Opens};
 use app_core::testing::{sample_data, sample_plan, FakeData};
 use chrono::{DateTime, FixedOffset};
 use common::*;
-use std::time::Duration;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use switchyard_proto::{Event, PlanEdit, PlanState, SessionState};
 
 fn now() -> DateTime<FixedOffset> {
@@ -25,20 +26,130 @@ fn gets(r: &Rig, method: &str) -> usize {
         .count()
 }
 
+fn looked(r: &Rig) -> Option<serde_json::Value> {
+    r.core.last_params("plan.get").map(|p| p["look"].clone())
+}
+
+fn pause() {
+    std::thread::sleep(Duration::from_millis(150));
+}
+
 #[test]
-fn the_plan_is_read_only_while_the_screen_is_shown_and_after_a_reconnect() {
+fn while_the_screen_is_closed_the_mark_is_read_without_looking_at_most_once_a_minute() {
     let r = rig(data());
     start_and_load(&r);
+    wait_for_state(&r.controller, "plan", |s| s.plan.is_some());
+    assert_eq!(gets(&r, "plan.get"), 1);
+    assert_eq!(looked(&r), Some(false.into()));
+
     r.core.push_event(&Event::PlanChanged {});
-    std::thread::sleep(Duration::from_millis(150));
-    assert_eq!(gets(&r, "plan.get"), 0);
+    pause();
+    assert_eq!(gets(&r, "plan.get"), 1, "read a moment ago");
+    r.controller
+        .plan_tick(Instant::now() + Duration::from_secs(30));
+    pause();
+    assert_eq!(gets(&r, "plan.get"), 1);
+    r.controller
+        .plan_tick(Instant::now() + Duration::from_secs(61));
+    wait_until("the change that waited", || gets(&r, "plan.get") == 2);
+    r.controller
+        .plan_tick(Instant::now() + Duration::from_secs(130));
+    pause();
+    assert_eq!(gets(&r, "plan.get"), 2, "nothing has changed");
 
     r.controller.plan_show();
-    wait_for_state(&r.controller, "plan", |s| s.plan.is_some());
+    wait_until("the look", || gets(&r, "plan.get") == 3);
+    assert_ne!(looked(&r), Some(false.into()));
     r.core.push_event(&Event::PlanChanged {});
-    wait_until("read after a change", || gets(&r, "plan.get") == 2);
+    wait_until("read after a change", || gets(&r, "plan.get") == 4);
     r.core.kick_clients();
-    wait_until("read after a reconnect", || gets(&r, "plan.get") == 3);
+    wait_until("read after a reconnect", || gets(&r, "plan.get") == 5);
+}
+
+#[test]
+fn nothing_is_read_while_the_window_is_minimised() {
+    let r = rig(data());
+    start_and_load(&r);
+    r.controller.plan_show();
+    wait_until("shown", || gets(&r, "plan.get") >= 2);
+    pause();
+    let before = gets(&r, "plan.get");
+    r.controller.plan_pause(true);
+    r.core.push_event(&Event::PlanChanged {});
+    r.controller.load_plan();
+    r.controller.read_plan_quietly();
+    r.controller
+        .plan_tick(Instant::now() + Duration::from_secs(61));
+    pause();
+    assert_eq!(gets(&r, "plan.get"), before);
+    r.controller.plan_pause(false);
+    wait_until("read on return", || gets(&r, "plan.get") == before + 1);
+}
+
+#[test]
+fn an_answer_that_says_the_same_changes_nothing() {
+    let r = rig(data());
+    start_and_load(&r);
+    r.controller.plan_show();
+    wait_until("shown", || gets(&r, "plan.get") >= 2);
+    wait_for_state(&r.controller, "plan", |s| s.plan.is_some());
+    pause();
+    let first = r.controller.snapshot().plan.clone().unwrap();
+    let before = gets(&r, "plan.get");
+    r.controller.load_plan();
+    wait_until("asked again", || gets(&r, "plan.get") == before + 1);
+    pause();
+    let same = r.controller.snapshot().plan.clone().unwrap();
+    assert!(Arc::ptr_eq(&first, &same));
+    r.core.data().plan.as_mut().unwrap().groups[0].title = "Other".into();
+    r.controller.load_plan();
+    wait_for_state(&r.controller, "the other", |s| {
+        s.plan
+            .as_ref()
+            .is_some_and(|p| p.groups[0].title == "Other" && p.number > first.number)
+    });
+}
+
+#[test]
+fn a_plan_that_cannot_be_read_is_said() {
+    let mut data = data();
+    data.failing_methods.push("plan.get".into());
+    let r = rig(data);
+    start_and_load(&r);
+    r.controller.plan_show();
+    wait_for_state(&r.controller, "why", |s| s.plan_error.is_some());
+    r.core.data().failing_methods.clear();
+    r.controller.load_plan();
+    wait_for_state(&r.controller, "read", |s| {
+        s.plan.is_some() && s.plan_error.is_none()
+    });
+}
+
+#[test]
+fn words_of_a_later_core_show_as_they_are() {
+    let mut value = serde_json::to_value(data().plan.unwrap()).unwrap();
+    let goal = &mut value["groups"][0]["goals"][0];
+    goal["source"] = "imported".into();
+    goal["steps"][0]["state"] = "paused".into();
+    goal["steps"][0]["source"] = "crystal_ball".into();
+    value["waits"][0]["kind"] = "approval".into();
+    value["changes"][0]["to"] = "paused".into();
+    let read = plan::read(value).unwrap();
+    let id = read.groups[0].goals[0].id.clone();
+    let step = &read.groups[0].goals[0].steps[0];
+    assert_eq!(
+        read.step_detail(&id, step, None, now()).split(' ').next(),
+        Some("paused")
+    );
+    assert_eq!(read.source_word(&id, step), "crystal ball");
+    assert!(read.source_counts().contains(&("crystal ball", 1)));
+    assert_eq!(read.wait_word(0), Some("approval"));
+    assert!(read.change_detail(0, now()).starts_with("paused"));
+    assert!(read.since_line(now()).unwrap().contains("1 changed"));
+    assert_eq!(
+        plan::next_step(&read, PlanState::Todo, None).map(|s| s.1),
+        Some("tag".into())
+    );
 }
 
 #[test]
@@ -295,14 +406,12 @@ fn the_tiles_are_counts_of_steps_and_a_goal_says_how_many_are_done() {
 }
 
 #[test]
-fn the_mark_counts_open_questions_and_the_other_waits() {
+fn the_mark_counts_the_waits_of_the_plan() {
     let r = rig(data());
     start_and_load(&r);
-    let questions = plan::waits_mark(&r.controller.snapshot());
-    r.controller.plan_show();
     wait_for_state(&r.controller, "plan", |s| s.plan.is_some());
-    // The fixture has a step and a pull request that wait, besides a question.
-    assert_eq!(plan::waits_mark(&r.controller.snapshot()), questions + 2);
+    let waits = data().plan.unwrap().waits.len();
+    assert_eq!(plan::waits_mark(&r.controller.snapshot()), waits);
 }
 
 #[test]

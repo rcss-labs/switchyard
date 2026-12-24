@@ -107,6 +107,9 @@ struct Inner {
     collisions_asked: AtomicU64,
     /// The plan screen is on show.
     plan_shown: std::sync::atomic::AtomicBool,
+    /// The window is minimised.
+    plan_paused: std::sync::atomic::AtomicBool,
+    plan_mark: Mutex<plan::Mark>,
     /// Numbers the questions for the plan, and the newest answered one.
     /// A `plan.seen` that did not reach Core.
     seen_owed: std::sync::atomic::AtomicBool,
@@ -173,6 +176,8 @@ impl Controller {
                 lists_asked: AtomicU64::new(0),
                 collisions_asked: AtomicU64::new(0),
                 plan_shown: Default::default(),
+                plan_paused: Default::default(),
+                plan_mark: Default::default(),
                 seen_owed: Default::default(),
                 plan_asked: AtomicU64::new(0),
                 plan_taken: AtomicU64::new(0),
