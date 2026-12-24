@@ -6165,6 +6165,12 @@ void answerOnThePlanOpensTheAgentsQuestion()
     QVERIFY(s.waitConnected());
     openPlanScreen(s);
     const QString asking = s.controller.plan()->waits().at(0).toMap().value("session").toString();
+    Question question;
+    question.id = "q1";
+    question.kind = "choice";
+    s.daemon.ask(asking, question);
+    QTRY_COMPARE(s.controller.plan()->waits().at(0).toMap().value("action").toString(), QString("Answer"));
+    s.settle();
     auto *card = s.itemNamed("planWait_question");
     QVERIFY(card);
     auto *answer = within(card, "planWaitDo");

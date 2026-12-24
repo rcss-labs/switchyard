@@ -71,6 +71,13 @@ void PlanRows::set(const QList<Row> &rows)
     if (before != rowCount()) emit countChanged();
 }
 
+void PlanRows::update(int row, const QVariantMap &data)
+{
+    if (row < 0 || row >= m_rows.size() || m_rows[row].data == data) return;
+    m_rows[row].data = data;
+    emit dataChanged(index(row), index(row), {RowRole});
+}
+
 int PlanRows::rowOf(const QString &key) const
 {
     for (int i = 0; i < m_rows.size(); ++i)
@@ -80,7 +87,20 @@ int PlanRows::rowOf(const QString &key) const
 
 namespace {
 /// An agent's text on one line; it is shown as plain text and cut where it does not fit.
-QString line(const QJsonValue &v) { return v.toString().simplified(); }
+/// Marks that turn the direction of a text are spelled out: they can make a line read as something else.
+QString shown(const QString &text)
+{
+    QString out;
+    for (const QChar c : text.simplified()) {
+        const char16_t u = c.unicode();
+        if (u == 0x061C || u == 0x200E || u == 0x200F || (u >= 0x202A && u <= 0x202E) || (u >= 0x2066 && u <= 0x2069))
+            out += QStringLiteral("\\u{%1}").arg(uint(u), 4, 16, QLatin1Char('0'));
+        else
+            out += c;
+    }
+    return out;
+}
+QString line(const QJsonValue &v) { return shown(v.toString()); }
 QDateTime timeOf(const QJsonValue &v) { return QDateTime::fromString(v.toString(), Qt::ISODateWithMs); }
 
 QString clockText(const QDateTime &at, const QDateTime &now)
@@ -127,10 +147,6 @@ PlanController::PlanController(RpcFunction rpc, SessionLookup session, Questions
         tick();
         read();
     });
-    // A "seen" that did not arrive is sent again.
-    m_again.setSingleShot(true);
-    m_again.setInterval(5000);
-    connect(&m_again, &QTimer::timeout, this, &PlanController::seen);
     m_unmark.setSingleShot(true);
     m_unmark.setInterval(1500);
     connect(&m_unmark, &QTimer::timeout, this, [this] {
@@ -144,17 +160,72 @@ PlanController::PlanController(RpcFunction rpc, SessionLookup session, Questions
     });
     m_later.setSingleShot(true);
     m_later.setInterval(100);
-    connect(&m_later, &QTimer::timeout, this, &PlanController::tick);
+    connect(&m_later, &QTimer::timeout, this, &PlanController::agentsTick);
 }
 
 void PlanController::tick()
 {
     rebuild();
+    tellAbove();
+}
+
+void PlanController::tellAbove()
+{
     // What is above and beside the list is made anew by a change, so only a real one says so.
     const QVariantList now{sinceLine(), waits(), changes()};
     if (now == m_above) return;
     m_above = now;
     emit changed();
+}
+
+/// What of an agent the screen shows: its name, its state and whether it asks.
+QString PlanController::signature(const QString &session) const
+{
+    const auto s = m_session(session);
+    return s ? QStringLiteral("%1 %2 %3").arg(int(s->state)).arg(s->question ? s->question->id : QString(), s->name) : QString();
+}
+
+// Agents report often: only the lines of one whose name, state or question changed are made again.
+void PlanController::agentsTick()
+{
+    QSet<QString> changed;
+    for (auto it = m_asShown.begin(); it != m_asShown.end(); ++it) {
+        const QString now = signature(it.key());
+        if (now == it.value()) continue;
+        it.value() = now;
+        changed << it.key();
+    }
+    if (changed.isEmpty()) return;
+    for (int i = 0; i < m_rows.rowCount(); ++i) {
+        QVariantMap row = m_rows.at(i);
+        const QString kind = row.value("kind").toString();
+        if (kind == "step" && changed.contains(row.value("agent").toString())) {
+            const QString goal = row.value("goal").toString(), id = row.value("step").toString();
+            for (const auto &step : goalById(goal).value("steps").toArray()) {
+                if (step.toObject().value("id").toString() != id) continue;
+                const QVariant last = row.value("last");
+                row = stepRow(goal, step.toObject());
+                if (last.isValid()) row.insert("last", last);
+                m_rows.update(i, row);
+                break;
+            }
+        } else if (kind == "goal") {
+            const QJsonObject goal = goalById(row.value("id").toString());
+            const QJsonArray ids = goal.value("session_ids").toArray();
+            if (std::none_of(ids.begin(), ids.end(), [&](const QJsonValue &v) { return changed.contains(v.toString()); })) continue;
+            row.insert("sessions", sessionsOf(goal));
+            m_rows.update(i, row);
+        }
+    }
+    tellAbove();
+}
+
+QVariantList PlanController::sessionsOf(const QJsonObject &goal) const
+{
+    QVariantList out;
+    for (const auto &value : goal.value("session_ids").toArray())
+        if (const auto s = m_session(value.toString())) out << QVariantMap{{"id", s->id}, {"name", shown(s->name)}, {"askable", !ended(s)}};
+    return out;
 }
 
 void PlanController::setSupported(bool on)
@@ -199,7 +270,6 @@ void PlanController::setShown(bool shown)
     if (shown == m_shown) return;
     m_shown = shown;
     if (shown) {
-        m_again.stop(); // the owner looks again: leaving will tell
         m_readThisVisit = false;
         rebuild(); // what was read before, with the times of now
         emit changed(); // and with the agents as they are now: the mark may have read before they were there
@@ -237,12 +307,10 @@ void PlanController::read()
 
 void PlanController::seen()
 {
-    if (!m_supported) return;
+    // Not sent again later when it fails, and not while the last reading failed: it would mark as seen what was never shown.
+    if (!m_supported || !m_unread.isEmpty()) return;
     const int asked = ++m_asked;
-    m_rpc(QStringLiteral("plan.seen"), {}, [this, asked](const RpcResult &r) {
-        if (!r.ok) m_again.start();
-        take(asked, r);
-    });
+    m_rpc(QStringLiteral("plan.seen"), {}, [this, asked](const RpcResult &r) { take(asked, r); });
 }
 
 void PlanController::markSeen() { seen(); }
@@ -344,7 +412,9 @@ QVariantMap PlanController::stepRow(const QString &goal, const QJsonObject &step
     } else if (state == "running") {
         head = QStringLiteral("running");
         who = line(step.value("by"));
-        if (who.isEmpty() && s) who = "agent " + s->name.simplified();
+        // What Core observes itself is not run by an agent.
+        const QString source = step.value("source").toString();
+        if (who.isEmpty() && s && source != "check" && source != "pull" && source != "tag") who = "agent " + shown(s->name);
         if (since.isValid()) tail = lasted(since, now);
     } else if (state == "waiting") {
         head = what.isEmpty() ? QStringLiteral("waiting") : QStringLiteral("waits for");
@@ -359,8 +429,12 @@ QVariantMap PlanController::stepRow(const QString &goal, const QJsonObject &step
     if (!tail.isEmpty()) text += QStringLiteral(" \u00b7 ") + tail;
     QString said;
     if (const QJsonObject word = step.value("said").toObject(); !word.isEmpty())
-        said = "the agent said " + stateWord(word.value("state").toString()) + " at " + clockText(timeOf(word.value("at")), now);
+        {
+        const QDateTime when = timeOf(word.value("at"));
+        said = "the agent said " + stateWord(word.value("state").toString()) + (when.isValid() ? " at " + clockText(when, now) : QString());
+    }
     return {{"kind", "step"},
+            {"agent", session},
             {"goal", goal},
             {"step", id},
             {"title", line(step.value("title"))},
@@ -404,7 +478,7 @@ void PlanController::rebuild()
         }
         const bool over = shownGoals > 0 && done == shownGoals;
         const bool mine = group.value("source").toString() == "owner";
-        if (unfinished.isEmpty() && finished.isEmpty() && !mine) continue;
+        if (unfinished.isEmpty() && finished.isEmpty() && !mine && !over) continue; // a finished one stays as a line
         QString note;
         if (over) note = QStringLiteral("done");
         else if (shownGoals == 0) note = QString();
@@ -416,11 +490,7 @@ void PlanController::rebuild()
         for (const QJsonObject &goal : unfinished + finished) {
             const QString id = goal.value("id").toString();
             const bool open = m_open.value(id, !allDone(goal) && !goal.value("folded").toBool());
-            QVariantList sessions;
-            for (const auto &value : goal.value("session_ids").toArray()) {
-                const auto s = m_session(value.toString());
-                if (s) sessions << QVariantMap{{"id", s->id}, {"name", s->name.simplified()}, {"askable", !ended(s)}};
-            }
+            const QVariantList sessions = sessionsOf(goal);
             const QDateTime stated = timeOf(goal.value("stated_at"));
             const QJsonArray steps = goal.value("steps").toArray();
             QStringList alerts;
@@ -469,9 +539,31 @@ void PlanController::rebuild()
         }
     }
     m_rows.set(out + finishedGroups);
+    // Of every agent the plan names, what was shown of it.
+    m_asShown.clear();
+    const auto note = [this](const QString &id) {
+        if (!id.isEmpty() && !m_asShown.contains(id)) m_asShown.insert(id, signature(id));
+    };
+    for (const auto &group : m_plan.value("groups").toArray())
+        for (const auto &goal : group.toObject().value("goals").toArray()) {
+            for (const auto &id : goal.toObject().value("session_ids").toArray()) note(id.toString());
+            for (const auto &step : goal.toObject().value("steps").toArray()) note(step.toObject().value("session_id").toString());
+        }
+    for (const auto &wait : m_plan.value("waits").toArray()) note(wait.toObject().value("session_id").toString());
 }
 
 QVariantMap PlanController::counts() const { return m_plan.value("counts").toObject().toVariantMap(); }
+
+QString PlanController::otherCounts() const
+{
+    const QJsonObject counts = m_plan.value("counts").toObject();
+    QStringList out;
+    if (const int n = counts.value("skipped").toInt(); n > 0) out << QStringLiteral("%1 skipped").arg(n);
+    static const QStringList own{"done", "running", "waiting", "failed", "todo", "skipped", "stale"};
+    for (auto it = counts.begin(); it != counts.end(); ++it)
+        if (!own.contains(it.key()) && it.value().toInt() > 0) out << QStringLiteral("%1 %2").arg(it.value().toInt()).arg(shown(it.key()));
+    return out.join(QStringLiteral(" \u00b7 "));
+}
 
 QString PlanController::summary() const
 {
@@ -537,7 +629,7 @@ QVariantList PlanController::changes() const
                            {"step", change.value("step").toString()},
                            {"title", line(change.value("title"))},
                            {"goalTitle", line(goalById(change.value("goal").toString()).value("title"))},
-                           {"text", clockText(timeOf(change.value("at")), now) + QStringLiteral(" \u00b7 ") + stateWord(change.value("to").toString())
+                           {"text", (timeOf(change.value("at")).isValid() ? clockText(timeOf(change.value("at")), now) + QStringLiteral(" \u00b7 ") : QString()) + stateWord(change.value("to").toString())
                                        + (leads ? QString() : QStringLiteral(" \u00b7 no longer in the plan"))}};
     }
     return out;
@@ -553,7 +645,8 @@ QVariantList PlanController::waits() const
         const QString kind = wait.value("kind").toString();
         QString action, why;
         if (kind == "question") {
-            if (s) action = QStringLiteral("Answer");
+            if (s && s->question) action = QStringLiteral("Answer");
+            else if (s) why = QStringLiteral("already answered");
             else why = QStringLiteral("its agent is gone");
         } else if (kind == "pull") {
             if (s || !wait.value("url").toString().isEmpty()) action = QStringLiteral("Open");
@@ -574,8 +667,8 @@ QVariantList PlanController::waits() const
                            {"title", line(wait.value("title"))},
                            {"text", kind == "question" || kind == "step" || kind == "pull" ? line(wait.value("text"))
                                     : wait.contains("text") ? kind + ": " + line(wait.value("text")) : kind},
-                           {"agent", s ? s->name.simplified() : QString()},
-                           {"since", "since " + clockText(timeOf(wait.value("since")), now)},
+                           {"agent", s ? shown(s->name) : QString()},
+                           {"since", timeOf(wait.value("since")).isValid() ? "since " + clockText(timeOf(wait.value("since")), now) : QString()},
                            {"goal", wait.value("goal").toString()},
                            {"step", wait.value("step").toString()},
                            {"url", wait.value("url").toString()}};
@@ -780,6 +873,11 @@ void PlanController::ask(const QString &session)
         say(asked);
         return;
     }
+    if (m_terminals->lineStands(session)) {
+        say(QuestionsController::lineStandsText());
+        return;
+    }
+    const quint64 seen = m_terminals->inputsOf(session);
     const quint64 terminal = m_terminals->reserve(session);
     if (terminal == 0) {
         say(m_terminals->canType(session) ? QStringLiteral("Something else is being typed into this terminal. Nothing was sent.")
@@ -792,7 +890,7 @@ void PlanController::ask(const QString &session)
         m_asks.remove(session);
         say(problem.isEmpty() ? QStringLiteral("Asked.") : problem);
     };
-    m_rpc(QStringLiteral("plan.ask"), {{"session_id", session}}, [this, session, terminal, finish, asks, asked](const RpcResult &r) {
+    m_rpc(QStringLiteral("plan.ask"), {{"session_id", session}}, [this, session, terminal, seen, finish, asks, asked](const RpcResult &r) {
         const auto steps = r.ok ? stepsFromJson(r.result.toObject().value("type").toArray()) : std::nullopt;
         if (steps && asks()) { // it began to ask meanwhile
             m_terminals->typeSteps(session, terminal, {}, [](const QString &) {});
@@ -800,7 +898,7 @@ void PlanController::ask(const QString &session)
             return;
         }
         if (steps) {
-            m_terminals->typeSteps(session, terminal, *steps, finish);
+            m_terminals->typeMessage(session, terminal, *steps, seen, finish);
             return;
         }
         m_terminals->typeSteps(session, terminal, {}, [](const QString &) {}); // gives the terminal back

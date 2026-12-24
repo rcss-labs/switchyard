@@ -574,6 +574,31 @@ void QuestionsController::typeSteps(const QString &id, quint64 terminal, const Q
     typeNext(typing);
 }
 
+bool QuestionsController::lineStands(const QString &id) const
+{
+    if (!m_terminals) return false;
+    const TerminalUse use = m_terminals->use(id);
+    return use.inputAt.isValid() && !use.lastWasReturn;
+}
+
+void QuestionsController::typeMessage(const QString &id, quint64 terminal, const QList<TerminalStep> &steps, quint64 seen,
+                                      std::function<void(const QString &)> done)
+{
+    const auto pasted = std::make_shared<int>(0); // the app's own, as of the last step asked about
+    const auto touched = [this, id, seen, pasted] { return inputsOf(id) != seen + quint64(*pasted); };
+    if (touched()) {
+        typeSteps(id, terminal, {}, [](const QString &) {}); // gives the terminal back
+        done(lineStandsText());
+        return;
+    }
+    typeSteps(id, terminal, steps,
+              [touched, done](const QString &problem) { done(!problem.isEmpty() && touched() ? lineStandsText() : problem); },
+              [touched, pasted](int typed) {
+                  *pasted = typed;
+                  return touched();
+              });
+}
+
 void QuestionsController::ownerAnsweredInTerminal(const QString &id)
 {
     const auto s = m_session(id);
