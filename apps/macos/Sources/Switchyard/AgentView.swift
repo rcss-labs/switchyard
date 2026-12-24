@@ -117,7 +117,7 @@ private struct HeaderRow: View {
 }
 
 /// At most one row, and only when something needs attention.
-private struct BannerRow: View {
+struct BannerRow: View {
     @Environment(AppStore.self) private var store
     @AppStorage("settings.pane") private var settingsPane = "General"
     @Environment(AppModel.self) private var model
@@ -149,7 +149,8 @@ private struct BannerRow: View {
                     Text("Agent failed").fontWeight(.semibold)
                     let reason = Text(session.failureReason ?? "Look at the terminal for the cause, then retry.").foregroundStyle(.secondary)
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
-                    ViewThatFits(in: .vertical) { reason; ScrollView { reason } }.frame(maxHeight: 160)
+                    // As tall as the reason, up to a limit: a frame with only a limit would take all of it.
+                    UpTo(height: 160) { ScrollView { reason }.scrollBounceBehavior(.basedOnSize) }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .layoutPriority(1)
