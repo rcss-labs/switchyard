@@ -38,10 +38,14 @@ import FakeCoreKit
             let json = #"{"id":"r",\#(place)"kind":"process","name":"vite","by":"tree","chain":[],"ports":[{"address":"\#(address)","port":5173,"open_to_network":false}]}"#
             return try CoreJSON.decoder.decode(RunningRow.self, from: Data(json.utf8))
         }
-        #expect(try row("0.0.0.0", host: "box").tunnel == TunnelRequest(host: "box", targetHost: "127.0.0.1", targetPort: 5173, name: "vite"))
-        #expect(try row("::1", host: "box").tunnel?.targetHost == "::1")
-        #expect(try row("10.0.0.4", host: "box").tunnel?.targetHost == "10.0.0.4")
-        #expect(try row("0.0.0.0", host: nil).tunnel == nil)
+        func tunnel(_ address: String, host: String?) throws -> TunnelRequest? {
+            let row = try row(address, host: host)
+            return row.tunnel(to: row.ports[0])
+        }
+        #expect(try tunnel("0.0.0.0", host: "box") == TunnelRequest(host: "box", targetHost: "127.0.0.1", targetPort: 5173, name: "vite"))
+        #expect(try tunnel("::1", host: "box")?.targetHost == "::1")
+        #expect(try tunnel("10.0.0.4", host: "box")?.targetHost == "10.0.0.4")
+        #expect(try tunnel("0.0.0.0", host: nil) == nil)
     }
 
     @Test func openHereShowsThePageOnceTheTunnelAnswers() async throws {

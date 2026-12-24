@@ -100,8 +100,8 @@ public struct TunnelRequest: Equatable, Sendable {
 
 extension RunningRow {
     /// The tunnel that reaches this server of a host: nil for a row of this computer or without a port.
-    public var tunnel: TunnelRequest? {
-        guard let host, let port = ports.first else { return nil }
+    public func tunnel(to port: ListeningPort) -> TunnelRequest? {
+        guard let host else { return nil }
         let address = port.address
         // A server that listens on one address only is reached there.
         let target = ["0.0.0.0", "::", "*"].contains(address) || address.hasPrefix("127.") ? "127.0.0.1" : address
@@ -122,6 +122,8 @@ public final class TunnelsModel {
     public internal(set) var supported = false
     public private(set) var view: Tunnels?
     public private(set) var error: String?
+    /// The form for a new one is open.
+    public var adding = false
     /// The card is on screen: else a change is not read.
     @ObservationIgnored public var shown = false
     @ObservationIgnored public var openPage: @MainActor (URL) -> Void = { _ in }

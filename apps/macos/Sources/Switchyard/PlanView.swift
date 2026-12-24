@@ -454,7 +454,7 @@ struct PlanStepRow: View {
         HStack(spacing: 8) {
             Text(verbatim: plain(step.title)).strikethrough(step.state == .skipped).foregroundStyle(past ? .secondary : .primary)
                 .lineLimit(1)
-            if let word = step.source.word { Text(word).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).fixedSize() }
+            if let word = step.shownSource { Text(word).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).fixedSize() }
         }
     }
 
@@ -480,7 +480,7 @@ private struct PlanWaitRow: View {
     var body: some View {
         let agent = store.session(wait.sessionId)
         let goal = wait.goal.flatMap { id in plan.groups.flatMap(\.goals).first { $0.id == id }?.title }
-        let about = [wait.text, goal, agent.map { store.title(for: $0) }].compactMap { $0 }.filter { $0 != wait.title }
+        let about = [wait.unknownKind, wait.text, goal, agent.map { store.title(for: $0) }].compactMap { $0 }.filter { $0 != wait.title }
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             StateMark(state: .waiting)
             VStack(alignment: .leading, spacing: 2) {

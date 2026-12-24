@@ -3,11 +3,17 @@
 
 use super::*;
 use std::time::{Duration, Instant};
-use switchyard_proto::{RefreshPath, SessionToolbox, Toolbox, ToolboxState, LOCAL_HOST};
+use switchyard_proto::{
+    RefreshPath, SessionToolbox, Toolbox, ToolboxState, VariableRow, LOCAL_HOST,
+};
 use switchyard_runner::ask::{Ask, Question};
 
 /// How long an answer stays good.
 const KEPT: Duration = Duration::from_secs(600);
+
+fn not_connected(host: &str, why: &str) -> String {
+    format!("{host} is not connected ({why}); this is what was last read.")
+}
 
 #[derive(Default)]
 pub(crate) struct Toolboxes(Mutex<HashMap<String, Looked>>);
@@ -58,14 +64,19 @@ impl Engine {
     }
 
     async fn read_toolbox(&self, session: &Session) {
-        let toolbox = self
-            .ask_toolbox(session)
-            .await
-            .unwrap_or_else(|why| Toolbox {
-                state: ToolboxState::NotKnown,
-                notes: vec![why],
-                ..Default::default()
-            });
+        let answer = self.ask_toolbox(session).await;
+        let last = self
+            .toolboxes
+            .lock()
+            .get(&session.id)
+            .map(|looked| looked.toolbox.clone())
+            .unwrap_or_default();
+        // What was last read stays, with its time.
+        let toolbox = answer.unwrap_or_else(|why| Toolbox {
+            state: ToolboxState::NotKnown,
+            notes: vec![why],
+            ..last
+        });
         self.toolboxes.lock().insert(
             session.id.clone(),
             Looked {
@@ -80,8 +91,14 @@ impl Engine {
     }
 
     async fn ask_toolbox(&self, session: &Session) -> Result<Toolbox, String> {
-        let ws = self.workspace(&session.host).map_err(|e| e.message)?;
+        let ws = self.workspace(&session.host).map_err(|e| {
+            match e.code == error_code::CONNECTOR_UNREACHABLE {
+                true => not_connected(&session.host, &e.message),
+                false => e.message,
+            }
+        })?;
         let env = self.agent_environment(session, &ws).await?;
+        let env_sources = env.sources.clone();
         let ask = Ask {
             cwd: session.path.clone(),
             env: env.env,
@@ -90,8 +107,34 @@ impl Engine {
                 sources: env.sources,
             },
         };
-        match ws.ask(ask).await.map_err(|e| e.0)? {
-            Some(answer) => serde_json::from_value(answer).map_err(|e| e.to_string()),
+        let answer = ws
+            .ask(ask)
+            .await
+            .map_err(|e| match session.host == LOCAL_HOST {
+                true => e.0,
+                false => not_connected(&session.host, &e.0),
+            })?;
+        match answer {
+            Some(answer) => {
+                let mut toolbox: Toolbox =
+                    serde_json::from_value(answer).map_err(|e| e.to_string())?;
+                if env.now {
+                    let note = "Switchyard was restarted: this is what a start would get now.";
+                    toolbox.notes.push(note.into());
+                }
+                for name in env.unread {
+                    let source = env_sources.get(&name).cloned();
+                    toolbox.variables.retain(|v| v.name != name);
+                    toolbox.variables.push(VariableRow {
+                        name,
+                        source,
+                        differs: false,
+                        only_agent: false,
+                    });
+                }
+                toolbox.variables.sort_by(|a, b| a.name.cmp(&b.name));
+                Ok(toolbox)
+            }
             None => Err(format!(
                 "Update Switchyard on {} to see its tools.",
                 session.host

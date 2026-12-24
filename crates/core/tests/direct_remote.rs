@@ -962,6 +962,33 @@ fn without_ops(host: &RemoteHost, ops: &'static [&'static str]) {
     });
 }
 
+#[tokio::test]
+async fn a_bundle_whose_upload_fails_leaves_nothing_on_the_host() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        let started = RemoteHost::start(&root, "/usr/bin/false");
+        // A Runner that takes the parts and cannot unpack them.
+        without_ops(&started, &["unpack_bundle"]);
+        host = Some(started);
+    })
+    .await;
+    rig.add_host("box").await;
+    let _host = host.unwrap();
+    let file = picked(&rig, "a.log", 700 * 1024);
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "x", "bundles": [file]}))
+        .await;
+    assert_eq!(s["state"], "running", "{s}");
+    let incoming = std::path::Path::new(s["path"].as_str().unwrap()).join(".switchyard/incoming");
+    common::direct::until("the parts are gone", || !incoming.exists()).await;
+    let listed = rig
+        .ok("bundles.list", json!({"session_id": id_of(&s)}))
+        .await;
+    assert_eq!(listed[0]["state"], "failed", "{listed}");
+}
+
 fn later(rig: &Rig, minutes: i64) {
     rig.cfg
         .clock_ahead
@@ -1178,4 +1205,97 @@ async fn a_removal_that_outlasts_the_wait_is_not_told_as_kept() {
     }
     assert_eq!(list["job"]["results"][0]["removed"], true, "{list}");
     assert!(list["removed"][0].get("not_known").is_none(), "{list}");
+}
+
+#[tokio::test]
+async fn agents_of_an_older_runner_are_not_told_the_plan_command() {
+    let (mut rig, mut host) = remote().await;
+    host.stop_runner().await;
+    rig.wait_host_down("box").await;
+    // It speaks the same protocol, and is from before the plan screen.
+    host.version = Some("0.1.1".into());
+    host.start_runner();
+    let shown = rig.wait_host("box", "connected").await;
+    assert_eq!(shown["daemon_version"], "0.1.1");
+    let run = running(&mut rig, &host).await;
+    let argv = run.launch["argv"].to_string();
+    assert!(!argv.contains("plan set"), "{argv}");
+    let (code, message) = rig.err("plan.ask", json!({"session_id": run.id})).await;
+    assert_eq!(code, -32005, "{message}");
+    assert!(message.contains("update Switchyard on box"), "{message}");
+}
+
+#[tokio::test]
+async fn agents_of_a_present_runner_are_told_the_plan_command() {
+    let (mut rig, host) = remote().await;
+    let run = running(&mut rig, &host).await;
+    let argv = run.launch["argv"].to_string();
+    assert!(argv.contains("plan set"), "{argv}");
+    rig.ok("plan.ask", json!({"session_id": run.id})).await;
+}
+
+#[tokio::test]
+async fn an_older_runner_is_not_listed() {
+    let mut host = None;
+    let mut rig = rig_with(|c| {
+        let root = c.home.parent().unwrap().to_path_buf();
+        c.ssh_binary = RemoteHost::ssh(&root);
+        host = Some(RemoteHost::start(&root, "/usr/bin/false"));
+    })
+    .await;
+    let host = host.unwrap();
+    without_ops(&host, &["branch_facts"]);
+    rig.add_host("box").await;
+    rig.scratch(json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    for _ in 0..200 {
+        let list = rig.ok("branches.list", json!({})).await;
+        if list["not_listed"] == json!(["box"]) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the host is never said to be left out");
+}
+
+#[tokio::test]
+async fn an_account_of_a_host_that_is_not_connected_is_the_last_one_read() {
+    let (mut rig, mut host) = remote().await;
+    let s = rig
+        .scratch(json!({"host": "box", "first_prompt": "x"}))
+        .await;
+    let id = id_of(&s);
+    let before = rig.ok("sessions.account", json!({"id": id})).await;
+    host.stop_runner().await;
+    rig.wait_host("box", "disconnected").await;
+    let after = rig
+        .ok("sessions.account", json!({"id": id, "refresh": true}))
+        .await;
+    assert_eq!(after["read_at"], before["read_at"], "{after}");
+    assert!(
+        after["notes"].to_string().contains("not connected"),
+        "{after}"
+    );
+    let files = rig
+        .ok("sessions.files", json!({"id": id, "against": "all"}))
+        .await;
+    assert_eq!(files["never_known"], false, "{files}");
+    let mut tools = Value::Null;
+    for _ in 0..200 {
+        tools = rig.ok("sessions.toolbox", json!({"id": id})).await;
+        if tools["state"] != "reading" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(tools["state"], "not_known", "{tools}");
+    assert!(
+        tools["notes"].to_string().contains("not connected"),
+        "{tools}"
+    );
+    let preview = rig.ok("accounts.preview", json!({"host": "box"})).await;
+    assert!(
+        preview["notes"].to_string().contains("not connected"),
+        "{preview}"
+    );
 }

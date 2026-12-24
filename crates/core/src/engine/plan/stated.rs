@@ -5,7 +5,8 @@ use serde_json::Value;
 use std::collections::HashSet;
 use switchyard_proto::{PlanState, PullRef, StatedGoal, StatedGroup, StatedPlan, StatedStep};
 
-pub(super) const BYTES: usize = 256 * 1024;
+/// Room for 2000 steps with full titles; a Runner passes lines of up to this and a little more.
+pub(super) const BYTES: usize = 1_000_000;
 const GROUPS: usize = 20;
 const GOALS: usize = 200;
 const STEPS: usize = 2000;
@@ -131,11 +132,46 @@ fn goals(value: &Value, path: &str, seen: &mut Seen) -> Result<Vec<StatedGoal>, 
         .collect()
 }
 
+/// The step at which a plan that is too long passes the limit.
+fn too_long_at(value: &Value) -> String {
+    let goals: Vec<(String, &Value)> = match value["groups"].as_array() {
+        Some(groups) => groups
+            .iter()
+            .enumerate()
+            .flat_map(|(g, group)| {
+                let goals = group["goals"].as_array().into_iter().flatten();
+                goals
+                    .enumerate()
+                    .map(move |(n, goal)| (format!("groups[{g}].goals[{n}]"), goal))
+            })
+            .collect(),
+        None => value["goals"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+            .map(|(n, goal)| (format!("goals[{n}]"), goal))
+            .collect(),
+    };
+    let mut length = 0;
+    let mut last = String::new();
+    for (path, goal) in goals {
+        for (n, step) in goal["steps"].as_array().into_iter().flatten().enumerate() {
+            length += step.to_string().len();
+            last = format!("{path}.steps[{n}]");
+            if length > BYTES {
+                return last;
+            }
+        }
+    }
+    last
+}
+
 /// The whole plan, or nothing of it. A plan of goals alone is one group without id and title,
 /// which is shown under the agent's name.
 pub(super) fn read(value: &Value) -> Result<StatedPlan, Refused> {
     if value.to_string().len() > BYTES {
-        return refused("", "at most 256 KB");
+        return refused(too_long_at(value), "the plan is over 1 MB from here on");
     }
     if !value.is_object() {
         return refused("", "an object with \"groups\" is expected");

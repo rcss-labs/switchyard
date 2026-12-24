@@ -7,11 +7,10 @@ import SwitchyardKit
 struct TunnelsCard: View {
     @Environment(AppStore.self) private var store
     let visible: Bool
-    @State private var adding = false
 
     var body: some View {
         let model = store.tunnels
-        Panel(title: "Tunnels", trailing: { Button("New tunnel…") { adding = true }.controlSize(.small).disabled(store.hosts.isEmpty) }) {
+        Panel(title: "Tunnels", trailing: { Button("New tunnel…") { model.adding = true }.controlSize(.small).disabled(store.hosts.isEmpty) }) {
             if let error = model.error { Text(verbatim: CopyText.visible(error)).font(.caption).foregroundStyle(ItemTone.bad.ink) }
             if store.hosts.isEmpty { Text("A tunnel goes through a host. Add one on the Hosts screen.").foregroundStyle(.secondary) }
             if let view = model.view {
@@ -39,7 +38,6 @@ struct TunnelsCard: View {
             if visible { await model.load() }
         }
         .onDisappear { model.shown = false }
-        .sheet(isPresented: $adding) { NewTunnelSheet() }
     }
 }
 
@@ -87,7 +85,7 @@ private struct TunnelLine: View {
     }
 }
 
-private struct NewTunnelSheet: View {
+struct NewTunnelSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var host = ""

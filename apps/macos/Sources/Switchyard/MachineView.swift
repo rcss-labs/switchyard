@@ -170,12 +170,14 @@ struct MachineView: View {
             }
         }
         .navigationTitle("Machine")
+        .sheet(isPresented: Binding(get: { store.tunnels.adding }, set: { store.tunnels.adding = $0 })) { NewTunnelSheet() }
         .background(WindowVisibility { windowVisible = $0 })
         .onAppear { if model.board == nil { Task { await model.refresh() } }; model.setVisible(windowVisible) }
         .onChange(of: windowVisible) { _, visible in model.setVisible(visible) }
         .onDisappear { model.setVisible(false) }
     }
 
+    private var runningFirst: Bool { store.running.supported && !store.running.shownRows.isEmpty }
     private var knownAgents: Set<String> { Set(store.sessions.map(\.id)) }
     private func agentName(_ id: String) -> String { store.session(id)?.name ?? "Not available" }
 
@@ -198,6 +200,9 @@ struct MachineView: View {
         let graphHeight: CGFloat = wide ? max(180, (viewHeight - 560) / 2) : 130
         return ScrollView {
             VStack(spacing: 20) {
+                if runningFirst { LeftRunningCard(visible: windowVisible) }
+                // "Left running" leads while it has rows; the tunnels come after it.
+                if runningFirst && store.tunnels.supported { TunnelsCard(visible: windowVisible) }
                 SideBySide(rightWidth: 320, threshold: 1040) {
                     LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12, alignment: .top), count: 2), spacing: 12) {
                         ForEach(board.graphs) { ResourceGraph(graph: $0, selectedName: board.selectedName, height: graphHeight).equatable() }
@@ -206,8 +211,8 @@ struct MachineView: View {
                         sessions(board, model)
                         if let note = OtherComputers.machineNote(store.sessions) { Text(note).font(.caption).foregroundStyle(.secondary).padding(.top, 6) }
                     }
-                    if store.running.supported { LeftRunningCard(visible: windowVisible) }
-                    if store.tunnels.supported { TunnelsCard(visible: windowVisible) }
+                    if store.running.supported && store.running.shownRows.isEmpty { LeftRunningCard(visible: windowVisible) }
+                    if store.tunnels.supported && !runningFirst { TunnelsCard(visible: windowVisible) }
                     if let docker = model.docker, docker.state == .running { containers(docker, model) }
                 } right: {
                     if let id = model.selectedContainerId, let c = model.docker?.containers.first(where: { $0.id == id }) {

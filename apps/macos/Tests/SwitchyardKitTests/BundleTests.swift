@@ -126,6 +126,123 @@ import FakeCoreKit
         #expect(store.bundles.problems["b1"] == nil)
     }
 
+    @Test func aBundleWhoseReadyEventWasMissedIsToldWhenTheListShowsItAndOnlyOnce() async throws {
+        let (server, store) = try await insightStore { $0.state.editInstruments { $0.bundles["s1"] = [] } }
+        defer { server.stop(); store.stop() }
+        let terminal = RecordingTerminal()
+        store.questions.terminal = { _ in terminal }
+        await store.bundles.add([try file("logs.zip")], to: "s1")
+        // The connection was away: nothing was broadcast.
+        server.state.setBundle("s1", ready())
+        await store.bundles.load("s1")
+        #expect(await waitUntil { !terminal.typed.isEmpty })
+        await store.bundles.load("s1")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(server.calls("bundles.told").count == 1)
+    }
+
+    @Test func whatIsStillOwedIsKeptOverAStartOfTheApp() async throws {
+        let archive = try file("logs.zip")
+        let saved = UserDefaultsViewStateStore(defaults: freshDefaults())
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        server.state.editInstruments { $0.offered = FakeInstruments.all }
+        server.state.directTerminalEnabled = true
+        try server.start(); defer { server.stop() }
+        func app() async -> AppStore {
+            let store = makeStore(server: server, viewState: saved)
+            store.start()
+            #expect(await waitUntil { store.hasLoaded && store.instrumentsKnown })
+            return store
+        }
+        let first = await app()
+        await first.bundles.add([archive], to: "s1")
+        first.stop()
+        server.state.setBundle("s1", ready())
+        // No terminal yet after the start: it is offered, not lost.
+        let second = await app()
+        await second.bundles.load("s1")
+        #expect(await waitUntil { second.bundles.canTell("s1", "b1") })
+        second.stop()
+        let third = await app()
+        let terminal = RecordingTerminal()
+        third.questions.terminal = { _ in terminal }
+        await third.bundles.load("s1")
+        #expect(third.bundles.canTell("s1", "b1"))
+        await third.bundles.tell("s1", "b1")
+        #expect(terminal.typed.count == 1)
+        third.stop()
+        let fourth = await app(); defer { fourth.stop() }
+        fourth.questions.terminal = { _ in terminal }
+        await fourth.bundles.load("s1")
+        try await Task.sleep(for: .milliseconds(200))
+        #expect(!fourth.bundles.canTell("s1", "b1"))
+        #expect(terminal.typed.count == 1)
+    }
+
+    @Test func everyKindOfArchiveAndRotatedLogsGoAsBundles() async throws {
+        #expect(["a.rar", "a.tbz", "a.txz", "a.bz2", "a.xz", "a.zst", "a.7z", "app.log.1", "App.LOG.12", "app.log.2.gz"].allSatisfy(LogBundle.takes))
+        #expect(!["notes.1", "app.log.old.txt", "v1.2"].contains(where: LogBundle.takes))
+        let marks: [[UInt8]] = [[0x50, 0x4B, 3, 4], [0x1F, 0x8B], [0x37, 0x7A, 0xBC, 0xAF, 0x27, 0x1C], Array("Rar!".utf8) + [0x1A, 7],
+                                [0xFD, 0x37, 0x7A, 0x58, 0x5A, 0], [0x28, 0xB5, 0x2F, 0xFD], Array("BZh9".utf8)]
+        let files = AttachedFiles()
+        files.takesBundles = true
+        for mark in marks + [[]] {
+            let path = try file("dump", bytes: 0)
+            try Data(mark).write(to: URL(fileURLWithPath: path))
+            let handle = try FileHandle(forWritingTo: URL(fileURLWithPath: path))
+            try handle.truncate(atOffset: UInt64(AttachedFiles.maxFileBytes + 1))
+            // A tar names itself further in.
+            if mark.isEmpty { try handle.seek(toOffset: 257); try handle.write(contentsOf: Data("ustar".utf8)) }
+            try handle.close()
+            files.add([path])
+        }
+        #expect(files.bundlePaths.count == marks.count + 1, "\(files.chips.map { $0.problem ?? "taken" })")
+        let plain = try file("dump.bin", bytes: AttachedFiles.maxFileBytes + 1)
+        files.add([plain])
+        #expect(files.chips.last?.problem == "Larger than 25 MB.")
+    }
+
+    @Test func timesNotRecognisedNoErrorLinesAndNotCountedAreSaidApart() throws {
+        var bundle = try CoreJSON.decoder.decode(LogBundle.self, from: CoreJSON.encoder.encode(ready()))
+        bundle.notes = ["The agent can read everything in this bundle.", "No times were recognised in the files."]
+        #expect(bundle.timeWords == "Times not recognised.")
+        #expect(bundle.errorWords == "No error or warning lines.")
+        #expect(bundle.shownNotes == ["The agent can read everything in this bundle."])
+        bundle.counted = BundleCounted(done: 0, total: 4)
+        #expect(bundle.errorWords == "Error lines not counted.")
+        bundle.counted = BundleCounted(done: 2, total: 4)
+        #expect(bundle.errorWords == "errors counted in 2 of 4 files")
+        bundle.state = .givenAsIs
+        #expect(bundle.timeWords == nil)
+        bundle.counted = nil
+        #expect(bundle.errorWords == nil)
+    }
+
+    @Test func aReadyBundleCanBeToldAgainAndTwoClicksSendOnce() async throws {
+        let (server, store) = try await insightStore { $0.state.editInstruments { $0.bundles["s1"] = [self.ready()] } }
+        defer { server.stop(); store.stop() }
+        let terminal = RecordingTerminal()
+        store.questions.terminal = { _ in terminal }
+        server.lateDelays = ["bundles.told": .milliseconds(200)]
+        async let one: Void = store.bundles.tell("s1", "b1")
+        async let two: Void = store.bundles.tell("s1", "b1")
+        _ = await (one, two)
+        #expect(server.calls("bundles.told").count == 1)
+        server.lateDelays = [:]
+        await store.bundles.tell("s1", "b1")
+        #expect(server.calls("bundles.told").count == 2)
+    }
+
+    @Test func aFolderNamedLikeAnArchiveIsNoBundle() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString)/x.zip")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let files = AttachedFiles()
+        files.takesBundles = true
+        files.add([folder.path])
+        #expect(files.bundlePaths.isEmpty && files.paths.isEmpty)
+        #expect(files.chips.first?.problem == "A folder cannot be attached.")
+    }
+
     @Test func anOldListDoesNotUndoWhatAnEventSaid() async throws {
         let (server, store) = try await insightStore { $0.state.editInstruments { $0.bundles["s1"] = [self.ready("b1", state: "unpacking")] } }
         defer { server.stop(); store.stop() }

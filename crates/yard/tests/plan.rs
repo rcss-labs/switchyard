@@ -68,10 +68,10 @@ fn plan_set_prints_the_reason_and_ends_with_two() {
     let (_, err, code) = yard(&dir.path().join("none"), &["set"], "{\"groups\": [}");
     assert_eq!(code, Some(2), "{err}");
     assert!(err.contains("line 1"), "{err}");
-    let long = format!("\"{}\"", "x".repeat(300 * 1024));
+    let long = format!("\"{}\"", "x".repeat(2 * 1024 * 1024));
     let (_, err, code) = yard(&dir.path().join("none"), &["set"], &long);
     assert_eq!(code, Some(2), "{err}");
-    assert!(err.contains("256 KB"), "{err}");
+    assert!(err.contains("2 MB"), "{err}");
 }
 
 #[test]
@@ -121,4 +121,15 @@ fn a_step_and_the_plan_go_to_core_and_back() {
     let shown: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(shown, json!({"groups": []}));
     assert_eq!(said.join().unwrap()["method"], "plan.show");
+}
+
+#[test]
+fn a_plan_without_steps_is_said_to_be_taken_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("core.sock");
+    let said = core(&socket, json!({"result": {"steps": 0}}));
+    let (out, err, code) = yard(&socket, &["set"], r#"{"groups": []}"#);
+    assert_eq!(code, Some(0), "{err}");
+    assert!(out.contains("taken back"), "{out}");
+    said.join().unwrap();
 }

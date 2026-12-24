@@ -76,11 +76,12 @@ impl Engine {
         let session = sessions.get(&found.session_id);
         let over = session.is_none_or(|s| !super::runs::is_live(s.state));
         // Without a port only what an agent that is over left behind: nobody expects it.
-        if found.ports.is_empty() && !(found.by == RunningBy::Mark && over) {
-            return None;
-        }
+        // One that was asked to end stays until it has, for "Stop by force".
         let id = format!("{host}:{}:{}", found.pid, found.start);
         let asked = self.running.asked.lock().unwrap().get(&id).copied();
+        if found.ports.is_empty() && !(found.by == RunningBy::Mark && over) && asked.is_none() {
+            return None;
+        }
         let mut row = RunningRow {
             can_force: asked.is_some_and(|at| self.now() - at >= FORCE_AFTER),
             id,
@@ -263,6 +264,15 @@ impl Engine {
             return Err(gone());
         };
         let ws = self.workspace(host)?;
+        // Only what is a row now is signalled. For the rest, a start time that no process has
+        // leaves the Runner only to say whether it may be signalled at all.
+        let listed = self
+            .read_running()
+            .await
+            .rows
+            .iter()
+            .any(|r| r.kind == RunningKind::Process && r.id == id);
+        let start = if listed { start } else { u64::MAX };
         let refused = ws
             .stop_running(pid, start, force)
             .await

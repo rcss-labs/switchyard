@@ -142,6 +142,14 @@ PlanWait  {kind, session_id, title, text?, since, question_id?, url?}
 - The text for the agent costs it about 150 tokens for each start.
 - Differs from "See how far each agent is" (0.1.12): that is the list of one agent in its row. This is all agents together, with goals above the steps, the steps that come after the agent's own work, and what changed since the owner looked.
 
+**Rules added after the review of Core** (one agent that goes through several versions):
+
+- What was observed is kept by pull request (address, merge commit) and by repository (tags, releases), so it stays done. A named tag or release that exists is done; a merged pull request named in the same group and not held by it, or an open one while none of the group is merged, keeps it to come, with a note. A step stated again under another id, with the same title, goal and state, is no news.
+- Steps Core sees carry the pull request number or the tag in their id; earlier pull requests fold into one line each; a stated plan keeps what no step speaks of as "Seen by Switchyard".
+- A plan without steps takes the plan back. A waiting step is stale only when its agent has ended.
+- Tags and releases are read once for a repository, not again once found, and not for work finished more than 7 days ago. A stated pull request that is not the present one is read once, and again only while it is open.
+- The limit is 1 MB and a refusal names the place; a failed write is tried again; a broken `plan.json` is said once and never overwritten.
+
 **Review focus:** a plan of 2000 steps; the same id twice; a plan stated by a subagent while its parent states another; `yard plan set` twice at once; a title with markup, a newline or Hebrew; a step tied to a pull request of another repository; a pull request merged by squash, then tagged; a tag made before the merge; 50 agents with 20 subagents each while the screen is open; "seen" pressed in one app while another shows the screen; an agent removed while it is assigned to an owner's goal; the taught text with a path of `yard` that holds a space; an older Core with a newer `yard`.
 
 ## Open for the owner

@@ -438,14 +438,16 @@ Six capabilities: `branches`, `files_seen`, `toolbox`, `running`, `bundles`, `ac
 ```
 branches.list {} -> Branches
 branches.fetch {repo, host?} -> Branches            (at once; the result as an event)
-Branches  {repos: [{repo, host?, name, base?, fetched_at?, fetching?, error?, rows: BranchRow[]}], not_listed?: string[]}
+Branches  {repos: [{repo, host?, name, base?, fetched_at?, fetching?, error?, rows: BranchRow[]}], not_listed?: string[],
+           reading?: bool}
 BranchRow {session_id, branch?, head?, ahead?, behind?, unpushed?, has_remote, changed?, untracked?,
            in_progress?, last_commit?: {subject, at}, same_branch_as?: string[], merged_by?, pull?: {number, state, url}}
 ```
 
-- Read when asked and then every 30 seconds while a client keeps asking; nothing is read while nobody looks. `branches_changed {}` at most once in 2 seconds.
-- `base` is absent for a scratch folder: only branch and changes are told. A worktree that does not answer has only `session_id` and `has_remote`.
-- `has_remote: false`: the branch is not pushed at all. No `branch`: a detached head, at `head`. `merged_by`: the agent whose pull request already merged this branch.
+- `branches.list` answers at once with what is kept (empty at the first call) and reads in the background when that is 25 seconds old; `branches_changed {}` follows the first read and every change, at most once in 2 seconds. Nothing is read while nobody looks. A read ends within 10 seconds.
+- `reading: true`: nothing was read since Core started, so empty lists say nothing yet. It is left out from the end of the first read on, also when that found nothing or failed; `branches_changed` follows that read in every case.
+- `base` is absent for a scratch folder: only branch and changes are told. A worktree that does not answer or is gone has only `session_id` and `has_remote`.
+- `has_remote: false`: no branch of this name on the remote (an upstream of another name, such as `origin/main`, does not count). No `branch`: a detached head, at `head`; during a rebase it is the branch being rebased. `merged_by`: the agent whose pull request already merged this branch.
 - `fetched_at` is the last fetch; Core never fetches by itself. `not_listed`: hosts whose Runner is too old or not connected.
 - Errors: -32005 a fetch already runs or the host is not connected; -32001 an unknown repository.
 
@@ -454,11 +456,13 @@ BranchRow {session_id, branch?, head?, ahead?, behind?, unpushed?, has_remote, c
 ```
 sessions.files {id, against?: "near" | "given" | "all", query?} -> SeenFiles
 SeenFiles {tool, reads_known, since?, read: SeenFile[], changed: SeenFile[], created: SeenFile[],
-           unread_changed: string[], never: string[], never_total, more?: {read?, changed?, created?, never?}}
+           unread_changed: string[], never: string[], never_total, never_known?, notes?: string[],
+           more?: {read?, changed?, created?, never?}}
 SeenFile  {path, times, partial?, first_at?, last_at?, workers?: string[], by_command?}
 Session.files?  {read, changed}
 ```
 
+- `never_known: false`: which files were never opened cannot be told (no git folder, too many files, a host that does not answer). `notes`: sentences for the owner, each sent once.
 - `reads_known: false` (Codex): `read` is empty because it cannot be told, not because nothing was read.
 - Paths are relative to the agent's folder; an absolute path is outside it. `by_command`: git sees a change that no tool call names; it has no times.
 - `since`: the list counts from here. `more`: how many entries are not sent. At most 500 of each list.
@@ -474,8 +478,10 @@ agents.refresh_path {host?} -> {}
 settings: toolbox_names: string[]                   (at most 50, [A-Za-z0-9._+-] only)
 ```
 
-- Only names of variables are sent, never a value.
-- `problem`: why there is no version, for example "no answer in 5 seconds".
+- Only names of variables are sent, never a value. `version` is the tool's name and a number (`node 20.1.0`), never a text of the program.
+- A host that is not connected: `state: "not_known"` with the last answer, its `read_at` and a note.
+- After a restart of Core the environment is what a start would get now, and a note says so; a look reads no stored credential and writes no file.
+- `problem`: why there is no version: "no answer in 5 seconds", "answered, no version", "it did not say its version".
 - -32602 for a name of `toolbox_names` with another character.
 
 ### Left running
@@ -491,9 +497,9 @@ Session.running?   (rows with ports; left out when 0)
 ```
 
 - Read every 10 seconds while a client asks. TCP only. Command lines are never sent.
-- `running.stop` ends exactly the row: that one process (not its parent or children), or that one container. `can_force`: it was asked to stop 5 seconds ago and is still there; `force: true` kills it.
+- `running.stop` looks the row up again (-32001 when it is not one now) and ends exactly it: that one process (not its parent or children), or that one container. `can_force`: it was asked to stop 5 seconds ago and is still there; `force: true` kills it.
 - No `session_name` with a `session_id`: the agent was removed.
-- Errors: -32001 it already ended; -32005 the system refused the signal (its words); -32012 the host is not connected.
+- Errors: -32001 it already ended or is no row; -32005 the system refused the signal, or the process is another user's (the system's words); -32012 the host is not connected.
 - Core changes a container only for this method, on the owner's click.
 
 ### Log bundles
@@ -511,19 +517,22 @@ Bundle {id, name, path, state, reason?, done?, total?, files, bytes, from?, to?,
 ```
 
 - `state`: `unpacking`, `counting`, `ready`, `failed`, `cancelled`, `given_as_is`. `ready`, `failed`, `cancelled` and `given_as_is` are ends.
-- `path` is relative to the agent's folder: `.switchyard/bundles/NAME`, or `.switchyard/attachments/NAME` for `given_as_is`. It is empty while Core still brings the file to a host or from Jira, and stays empty when that fails.
+- `path` is relative to the agent's folder: `.switchyard/bundles/NAME`, or `.switchyard/attachments/NAME` for `given_as_is`. It is empty while Core still brings the file to a host or from Jira, and empty for one that failed.
 - `.zip`, `.tar`, `.tar.gz`, `.tgz`, a `.gz` of one file and a plain file are taken; the content says which it is, not only the name. `SUMMARY.md` is in the bundle's folder; git sees none of it.
 - Without `on_host` the path is on Core's computer. For an agent on a host Core sends the file through the link, up to 200 MB. With `on_host: true` it is a path on the agent's computer.
 - `bundles.add` checks and starts before it answers when the file is on the agent's computer; `done` and `total` count entries, and `total` is known for a zip only.
 - Limits: 1 GB the archive, 1 GB a file, 2 GB and 20,000 entries a bundle, counted as written. At any of them the unpacking stops and `stopped` says so; of a tar the number of entries left is not known. Free disk of the archive's size and 1 GB is needed.
-- Names: a leading `./` is not a part of the name; a part called `.git` becomes `.git_`, so that git runs nothing of the archive's. Files are 0600 and folders 0700.
+- Names: a leading `./` is not a part of the name; a part called `.git` becomes `.git_`, and a `HEAD` that ends up beside `objects` and `refs`, or beside `commondir`, becomes `HEAD_` (in any case of letters; `notes` and the summary say so), so that git runs nothing of the archive's. Files are 0600 and folders 0700.
+- Zip names that are neither UTF-8 nor marked as UTF-8 are read as CP437. Sparse files of PAX tar are left out as `unreadable`, and a tar behind the end of the first is read too; `notes` says when something behind the end was not read.
 - `given_as_is`: Core cannot unpack it (a password, a format such as `.7z` or `.tar.xz`, a compression of a zip other than deflate, damaged from the start). It is not refused: the file is an attachment of the agent as it is, without the limits of attachments, `path` says where, and `reason` is a sentence for the card.
 - `left_out.reason`: `leaves_folder`, `link`, `not_a_file`, `too_deep`, `over_limit`, `archive_inside`, `unreadable`. `names` at most 20, cut at 200.
 - `bundles.cancel` and `bundles.remove` do the same: they stop the unpacking, delete what it wrote and drop the bundle from the list, in any state. A last `bundle_changed` with `state: cancelled` is sent for one that had not ended.
 - `bundles.told`: one paste of one line with the folder, the number of files, the times and the summary's path; -32005 unless the bundle is `ready` or `given_as_is`.
-- A start with `bundles` (paths on Core's computer) waits for the unpacking and ends the first message with one line a bundle. A bundle that fails does not stop the start: it stays in the list as `failed` with its reason, and a `notice` of kind `agent_failed` titled "NAME: log bundle not unpacked" says why.
+- A start with `bundles` (paths on Core's computer) answers at once with the session `preparing`; the agent is started when the unpacking has ended, which `bundle_changed` and `bundles.list` show meanwhile, and the first message with one line a bundle. A bundle that fails does not stop the start: it stays in the list as `failed` with its reason, and a `notice` of kind `agent_failed` titled "NAME: log bundle not unpacked" says why.
 - Finish, removal and a start that fails take the bundles out of a folder of the owner, as attachments.
-- An unpacking that Core's or the Runner's restart interrupted ends as `failed` and leaves nothing.
+- An unpacking that Core's or the Runner's restart interrupted is found at Core's start, cleaned, and ends as `failed` with a `notice`.
+- `sessions.retry` of an agent that never started and still has archives to unpack answers at once with `preparing`. A bundle that the owner removed is not unpacked again.
+- A list of bundles that cannot be read is kept as `.broken` and made anew from the folders that are there.
 - Errors: -32602 with `{path, reason}` (not a file, too large, not enough disk); -32005 the agent is over, has no folder yet, or its Runner is too old; -32012 not connected; -32011 the Jira connector; -32001 an unknown item, attachment or bundle.
 
 ### Account
@@ -532,14 +541,16 @@ Bundle {id, name, path, state, reason?, done?, total?, files, bytes, from?, to?,
 Session.account?  Account
 sessions.account {id, refresh?: bool, ask_aws?: bool} -> Account
 accounts.preview {repo?, host?, ask_aws?: bool} -> Account
-Account {read_at, aws?: {state, account?, principal?, region?, profile?, source?}, kube?: {context, cluster?, namespace?},
+Account {read_at, aws?: {state, account?, principal?, region?, profile?, source?, asked_at?}, kube?: {context, cluster?, namespace?},
          github?: {login, host, source?}, git?: {name?, email?}, docker_context?, computer, notes?: string[]}
 settings: ask_aws_identity: bool (true), account_marks: [{kind, value, name, colour}]
 ```
 
 - `aws.state`: `known`, `not_asked`, `expired` (say `aws sso login --profile PROFILE`), `no_credentials`, `no_answer`, `no_tool`.
 - AWS is asked (`sts get-caller-identity`) once when an agent starts or is continued, only when its environment names AWS and `ask_aws_identity` is on, and on `ask_aws: true`.
+- The questions have no terminal and `BROWSER=/usr/bin/false`, which on macOS does not stop a browser (Python falls through to the system's, helpers call `open`). So an AWS profile whose own `credential_process` opens a browser (granted, aws-vault) can open one when the question is sent at a start, for at most 10 seconds. `ask_aws_identity: false` switches the question off.
 - `account_marks.kind`: `aws_account`, `kube_context`, `github_login`; `colour` is a project colour.
+- `sessions.account` and `accounts.preview` end within 12 seconds. A host that is not connected, or an answer that does not come in time, is not an error: the last answer with its `read_at` and a note.
 - This is what the agent starts with; a command may choose another profile or context.
 
 ## Suggested repository
@@ -567,7 +578,7 @@ Neither CLI keeps a conversation (`--no-session-persistence`, `--ephemeral`).
 Capability `plan`: every agent's goals and steps on one screen. It only shows; nothing here holds back or checks what an agent does.
 
 ```
-plan.get    {} -> Plan
+plan.get    {look?: bool} -> Plan             look: true when left out
 plan.seen   {} -> Plan                        "Mark as seen", and when the screen is left
 plan.report {session_id, plan} -> {steps}     what `yard plan set` calls
 plan.step   {session_id, id, state, note?, waiting_for?} -> {}
@@ -586,12 +597,20 @@ PlanWait   {kind, session_id, title, text?, since, question_id?, url?, goal?, st
 
 - `state`: `todo`, `running`, `waiting`, `done`, `failed`, `skipped`. `source` of a step: `stated`, `list`, `worker`, `session`, `pull`, `check`, `tag`, `release`, `owner`; of a group or goal: `stated`, `project`, `owner`. `link.kind`: `pull`, `check`, `tag`, `release`. `PlanWait.kind`: `question`, `step` (with `goal` and `step`), `pull`.
 - Group and goal ids are Core's and opaque. A step id is unique within its goal: address a step by both.
-- `said` is the agent's word when what is observed differs. `stale`: stated as running or waiting, and its agent does not work. `folded`: all done for a day. `stated_at`: when its agent last stated the goal.
+- `said` is the agent's word when what is observed differs. `stale`: only the agent's word says so and the agent says otherwise: stated as running and it does not work, or stated as waiting and it has ended. One that waits and has not ended is waiting. `folded`: all done for a day. `stated_at`: when its agent last stated the goal.
 - `counts`: every step of a goal that is not hidden is in exactly one count, so they add up to the number of steps. A `stale` step is in `stale` (left out when 0), not in `running` or `waiting`.
-- `changes`: what changed since `seen_at`, newest first, at most 200. Each step at most once: `from` is its state at `seen_at` (absent for a new step), `to` its state now, `at` its latest change. A step that went and came back to the same state is not listed. (Core's log on disk keeps every turn.)
+- `changes`: what changed since `seen_at`, newest first, at most 200. Each step at most once: `from` is its state at `seen_at` (absent for a new step), `to` its state now, `at` its latest change. A step that went and came back to the same state is not listed, nor is one whose step is gone. (Core's log on disk keeps every turn.)
 - Always there: of a `PlanWait` `kind`, `session_id`, `title`, `since`; of kind `question` also `question_id`, of `step` also `goal` and `step`, of `pull` also `url`. Of a `PlanStep.link` `kind` and `text`, and `url` of a `pull`, `check` or `release` link (a `tag` link has none). Open a pull request by that `url`: an agent can have several over time, and its panel shows only the present one.
+- What was observed stays. Core keeps each pull request of an agent by its address, with its merge commit and the tags and releases found for it, also over restarts: a step seen as merged, tagged or released stays done when the agent goes on. A step that names a `tag` or a `release` is done when that exists, whatever goal it stands in. It stays to come, with the `note` "v4.13.0 exists but does not hold #8", when a merged pull request that a step of the same group names is not in it, or when the group names pull requests of which none is merged and one is open; closed pull requests and those of other groups do not count. The `link.text` of a pull request of another repository names it (`acme/other#7`).
+- Ids of what Core sees: `pull:N`, `checks:N`, `merge:N`, `tag:NAME`, `release:NAME`, `w:ID`, `w:ended`. Subagents that are over fold into the one `w:ended` step, whose `note` names the failed ones (`Failed: Try the old way`). A pull request the agent has left behind is one `pull:N` step, titled for example "Pull request #7: merged, v4.13.0".
+- An agent that stated a plan keeps what is seen and that no step of it speaks of (pull requests, checks, merge, tag, release, subagents at work and ended): a last goal `a:SESSION` (source `project`), titled "Seen by Switchyard", in the group of its present work.
+- An owner's goal is always shown: when its group is gone, in a group of its own (source `owner`) with the old title; `delete` works for both.
+- A `pull` wait's `since` is when it became ready to merge. A read of GitHub that finds nothing new sends no `plan_changed`.
+- `notes` also says, until `plan.seen`, while GitHub limits requests, from what time Core goes on; and that the plan kept before could not be read (it is set aside as `plan.json.broken`, later ones as `.broken.2` and so on).
 - `taught_text`: what agents are told while the setting `plan_reports` ("Let agents state their plan", on unless switched off) is on; Settings shows it.
 - `plan_changed {}` follows a change, at most once in 2 seconds; then call `plan.get`. While the screen is visible, also call it every 10 seconds: that keeps Core reading the subagents of all agents.
+- While the screen is closed, an app that shows the number of `waits` on its mark calls `plan.get {look: false}`, when it connects and on `plan_changed`, at most once a minute: Core answers from what it holds and starts no reading of subagents, tags, releases or pull requests.
+- An app shows a `state`, `source` or wait `kind` that it does not know by its plain word, and never fails the whole plan over one.
 - `plan.edit` ops: `add_group {title}`, `add_goal {group, title}`, `rename {id, title}`, `move {id, group?, before?}`, `assign {session_id, goal}`, `unassign {session_id}`, `hide {id}`, `show {id}`, `set_step {goal, step, state}` (`state: null` takes it back), `delete {id}`.
 - Errors: -32001 an unknown session, goal or step; -32602 a plan that does not fit, `data` `{path, reason}`; -32005 an edit of what the owner did not make.
 - Without the capability an app shows no Plan entry.
@@ -613,7 +632,9 @@ yard plan show         what Switchyard holds for this agent, as JSON
 ```
 
 - `by` names the subagent that does it. `pull` (number or address), `tag` and `release` tie a step to what Core observes.
-- At most 256 KB, 20 groups, 200 goals, 2000 steps, 200 characters a title, 500 a note. Over a limit, an unknown state or no JSON: nothing is taken, the reason and the place are printed, and `yard` ends with 2. Step ids are the agent's own, unique in its plan; a step that keeps its id keeps its history. A subagent states its parent's plan.
+- A plan without steps means no plan: the stated one is dropped and the derived goal is back. That is how an agent takes its plan back; `yard` says so.
+- `yard plan set` ends with 2 when stdin is a terminal, or does not end within 10 seconds.
+- At most 1 MB, 20 groups, 200 goals, 2000 steps, 200 characters a title, 500 a note. Over a limit, an unknown state or no JSON: nothing is taken, the reason and the place are printed, and `yard` ends with 2. Step ids are the agent's own, unique in its plan; a step that keeps its id keeps its history. A subagent states its parent's plan.
 - Against a Core without the capability, `yard plan` says so and ends with 0.
 
 ### How an agent hears of it
@@ -622,8 +643,8 @@ While `plan_reports` is on, an agent that is started or continued is told of the
 
 - Claude Code: `--append-system-prompt`.
 - Codex 0.163 or newer: `-c developer_instructions=…`. An older Codex, or a `config.toml` (the owner's, the system's or the repository's) that sets `developer_instructions` itself: the text ends the first message of a new agent instead, and a continued one gets nothing. A continued conversation keeps the instructions it was started with.
-- An agent of a host whose Runner is older gets nothing; its goals are derived.
-- `plan.ask` types the same text into a running agent.
+- An agent of a host whose Runner is older gets nothing; its goals are derived. Core asks the Runner's version (`daemon_version`), not the link protocol.
+- `plan.ask` types the same text into a running agent; for an older Runner it is refused with "update Switchyard on HOST".
 
 Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary home against a stand-in API: the text reaches the model at start and on `resume`. Whether a real model then calls the command was not tried.
 
