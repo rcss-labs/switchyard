@@ -440,8 +440,7 @@ impl Engine {
                     )
                     .await);
         // A Runner that is older does not know `yard plan`: its agents are told nothing.
-        let told = self.settings().plan_reports
-            && (session.host == LOCAL_HOST || !self.host_needs_update(&session.host));
+        let told = self.settings().plan_reports && self.runner_keeps_plans(&session.host);
         if told {
             let text = super::plan::plan_text(&yard);
             let takes = session.agent == AgentKind::Claude
