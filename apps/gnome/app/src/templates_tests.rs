@@ -245,6 +245,131 @@ fn a_ticket_fills_its_blanks_and_names_the_branch() {
     screen.close();
 }
 
+/// A key in a blank or a card picked while the start is on its way starts no second agent.
+fn one_start_at_a_time() {
+    for to_agent in [false, true] {
+        let screen = Screen::new(Default::default(), |data| {
+            data.tickets.create_delay = std::time::Duration::from_millis(500);
+        });
+        screen.until("the templates", |s| {
+            s.controller.snapshot().templates.loaded().is_some()
+        });
+        let dialog = if to_agent {
+            let d = crate::dialogs::send_to_agent(&screen.ctx, &screen.window, "item-do-4710");
+            let d = d.unwrap();
+            card(&d, "write-tests");
+            d
+        } else {
+            let d = crate::dialogs::new_agent(&screen.ctx, &screen.window, "", Some("write-tests"));
+            pump_until_idle();
+            row(&d, "sy-new-repo").set_text("/home/sam/code/infra");
+            d
+        };
+        row(&dialog, "sy-blank-what to test").set_text("the parser");
+        let start = button(&dialog, "sy-start");
+        start.emit_clicked();
+        row(&dialog, "sy-blank-what to test").set_text("the parsers");
+        assert!(!start.is_sensitive(), "to agent: {to_agent}");
+        card(&dialog, "empty");
+        assert!(!start.is_sensitive());
+        start.emit_clicked();
+        screen.until("the agent to be asked for", |s| {
+            !s.sent("sessions.create").is_empty()
+        });
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        screen.settle();
+        assert_eq!(
+            screen.sent("sessions.create").len(),
+            1,
+            "to agent: {to_agent}"
+        );
+        screen.close();
+    }
+}
+
+/// A template that names no repository leaves the suggestion for the ticket to arrive.
+fn a_card_keeps_the_suggested_repository() {
+    let screen = Screen::new(Default::default(), |data| {
+        data.suggest_delay = std::time::Duration::from_millis(500);
+        let answer = serde_json::json!({
+            "primary": {"name": "billing", "path": "/home/sam/code/billing"},
+            "confidence": "high",
+            "reason": "The ticket names it.",
+            "method": "link",
+        });
+        let answer = serde_json::from_value(answer).unwrap();
+        data.suggest = app_core::testing::FakeSuggest::Answer(answer);
+    });
+    screen.until("the templates", |s| {
+        s.controller.snapshot().templates.loaded().is_some()
+    });
+    let open =
+        || crate::dialogs::send_to_agent(&screen.ctx, &screen.window, "item-do-4710").unwrap();
+    let repo = |d: &adw::Dialog| {
+        let row: adw::EntryRow = named(d.upcast_ref(), "sy-send-repo").downcast().unwrap();
+        row.text().to_string()
+    };
+    let plain = open();
+    let before = repo(&plain);
+    screen.until("the suggestion", |s| {
+        !s.sent("workspace.suggest").is_empty()
+    });
+    screen.settle();
+    let suggested = repo(&plain);
+    assert_ne!(suggested, before, "the fake suggests another one");
+    plain.force_close();
+    let picked = open();
+    card(&picked, "write-tests");
+    screen.until("the suggestion", |s| s.sent("workspace.suggest").len() == 2);
+    screen.settle();
+    assert_eq!(repo(&picked), suggested);
+    picked.force_close();
+    screen.close();
+}
+
+/// Typing changes only the row it is about, and moving keeps the keyboard in the list.
+fn the_list_is_not_made_anew_at_every_key() {
+    let screen = screen();
+    let (page, window) = settings(&screen);
+    let find = |id: &str| named(page.root.upcast_ref(), id);
+    let first = find("review-pull-request");
+    let other = find("find-bug");
+    row(&page.root, "sy-template-name").set_text("Re");
+    row(&page.root, "sy-template-name").set_text("Rev");
+    assert!(find("review-pull-request") == first, "the same row");
+    assert!(find("find-bug") == other);
+    button(&page.root, "sy-template-revert").emit_clicked();
+
+    other.grab_focus();
+    page.move_to("find-bug", 0);
+    redraw(&screen, &page, "the new order", || {
+        screen.ctx.templates.borrow().list()[0].id == "find-bug"
+    });
+    let focus = gtk::prelude::GtkWindowExt::focus(&window);
+    assert!(focus.is_some_and(|f| f.ancestor(gtk::ListBox::static_type()).is_some()));
+    window.destroy();
+    screen.close();
+}
+
+fn a_list_that_could_not_be_read_says_why() {
+    let screen = Screen::new(Default::default(), |data| {
+        data.tickets.list_failure = Some("the database is locked".into());
+    });
+    screen.until("the failure", |s| {
+        s.controller.snapshot().templates != app_core::state::Remote::NotAsked
+    });
+    let (page, window) = settings(&screen);
+    let status = all(page.root.upcast_ref(), &|w| {
+        w.downcast_ref::<adw::StatusPage>()
+            .is_some_and(|s| s.title() == "No templates")
+    });
+    let said = status[0].clone().downcast::<adw::StatusPage>().unwrap();
+    let said = said.description().unwrap_or_default();
+    assert!(said.contains("database is locked"), "{said}");
+    window.destroy();
+    screen.close();
+}
+
 fn a_huge_line_is_cut_in_the_preview() {
     let label = crate::template_editor::message_label();
     let line = "x".repeat(2_000_000);
@@ -253,6 +378,10 @@ fn a_huge_line_is_cut_in_the_preview() {
 }
 
 pub(crate) fn templates() {
+    one_start_at_a_time();
+    a_card_keeps_the_suggested_repository();
+    the_list_is_not_made_anew_at_every_key();
+    a_list_that_could_not_be_read_says_why();
     a_huge_line_is_cut_in_the_preview();
     a_ticket_fills_its_blanks_and_names_the_branch();
     a_blank_is_asked_for_and_what_is_typed_survives_other_cards();
