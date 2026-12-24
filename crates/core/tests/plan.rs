@@ -846,3 +846,52 @@ async fn asking_for_a_plan_is_typed_into_the_terminal() {
     assert!(paste.contains("/usr/bin/true plan set"), "{asked}");
     assert_eq!(asked["type"][1], json!({"key": "enter"}));
 }
+
+#[tokio::test]
+async fn a_stale_step_is_counted_once_as_stale() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    rig.event(&id, "UserPromptSubmit", json!({"prompt": "go"}))
+        .await;
+    let steps = [("a", "running"), ("b", "waiting"), ("c", "done")];
+    report(&mut rig, &id, stated(&steps)).await;
+    rig.event(&id, "Stop", json!({})).await;
+    let counts = get(&mut rig).await["counts"].clone();
+    let want = json!({"done": 1, "running": 0, "waiting": 0, "failed": 0,
+        "todo": 0, "skipped": 0, "stale": 2});
+    assert_eq!(counts, want);
+}
+
+#[tokio::test]
+async fn a_step_is_listed_once_from_how_it_was_seen() {
+    let mut rig = rig().await;
+    let id = agent(&mut rig).await;
+    let steps = [("a", "todo"), ("b", "todo")];
+    report(&mut rig, &id, stated(&steps)).await;
+    set(&mut rig, &id, "a", "running").await;
+    later(&rig, 10);
+    set(&mut rig, &id, "b", "running").await;
+    later(&rig, 10);
+    set(&mut rig, &id, "a", "done").await;
+    // It went and came back.
+    set(&mut rig, &id, "b", "todo").await;
+    let plan = get(&mut rig).await;
+    assert_eq!(changed(&plan), [change("a", "todo", "done")]);
+
+    later(&rig, 10);
+    rig.ok("plan.seen", json!({})).await;
+    later(&rig, 10);
+    set(&mut rig, &id, "a", "failed").await;
+    let plan = get(&mut rig).await;
+    assert_eq!(changed(&plan), [change("a", "done", "failed")]);
+
+    // A step that is new since then stays new, whatever it did since.
+    let more = stated(&[("a", "failed"), ("b", "todo"), ("c", "done")]);
+    later(&rig, 10);
+    report(&mut rig, &id, more).await;
+    later(&rig, 10);
+    set(&mut rig, &id, "c", "failed").await;
+    let newest = changed(&get(&mut rig).await)[0].clone();
+    assert_eq!(newest, change("c", "", "failed"));
+    assert_eq!(changed(&get(&mut rig).await).len(), 2);
+}

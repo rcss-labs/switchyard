@@ -61,19 +61,33 @@ pub(super) fn keep(log: &mut VecDeque<PlanChange>, change: PlanChange) {
     }
 }
 
-/// The changes since the owner looked, newest first.
+/// The changes since the owner looked, newest first: each step once, from how it was then to how
+/// it is now. One that went and came back is not among them.
 pub(super) fn since(
     log: &VecDeque<PlanChange>,
     seen_at: Option<DateTime<Utc>>,
     now: DateTime<Utc>,
 ) -> Vec<PlanChange> {
     let oldest = now - chrono::TimeDelta::days(DAYS);
-    log.iter()
+    let news = log
+        .iter()
         .rev()
-        .filter(|c| c.at >= oldest && seen_at.is_none_or(|seen| c.at > seen))
-        .take(SHOWN)
-        .cloned()
-        .collect()
+        .filter(|c| c.at >= oldest && seen_at.is_none_or(|seen| c.at > seen));
+    let mut steps: Vec<PlanChange> = Vec::new();
+    let mut at: HashMap<(&str, &str), usize> = HashMap::new();
+    for change in news {
+        match at.get(&(change.goal.as_str(), change.step.as_str())) {
+            // An earlier turn of one that is listed says where it came from.
+            Some(&listed) => steps[listed].from = change.from,
+            None => {
+                at.insert((&change.goal, &change.step), steps.len());
+                steps.push(change.clone());
+            }
+        }
+    }
+    steps.retain(|c| c.from != Some(c.to));
+    steps.truncate(SHOWN);
+    steps
 }
 
 pub(in crate::engine) async fn plan_loop(engine: Arc<Engine>) {

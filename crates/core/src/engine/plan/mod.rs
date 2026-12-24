@@ -122,6 +122,7 @@ fn counts(groups: &[PlanGroup]) -> PlanCounts {
     let goals = groups.iter().flat_map(|g| &g.goals).filter(|g| !g.hidden);
     for step in goals.flat_map(|g| &g.steps) {
         *match step.state {
+            _ if step.stale => &mut counts.stale,
             PlanState::Todo => &mut counts.todo,
             PlanState::Running => &mut counts.running,
             PlanState::Waiting => &mut counts.waiting,
