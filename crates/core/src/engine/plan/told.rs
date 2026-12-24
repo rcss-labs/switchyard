@@ -16,8 +16,44 @@ pub(in crate::engine) fn plan_text(yard: &str) -> String {
          state: todo, running, waiting, done, failed or skipped. A step may also have by (the \
          subagent), waiting_for, note, pull (number), tag, release. Sending it again replaces it; \
          `{yard} plan step ID STATE` changes one step. The screen is current when you call this \
-         as your plan is made and when a step changes."
+         as your plan is made and when a step changes. When a step waits for the user, set \
+         \"waiting_for\":\"you\"."
     )
+}
+
+/// Whether a step's `waiting_for` names the owner, in the ways an agent puts it.
+pub(super) fn means_owner(whom: &str) -> bool {
+    let whom = whom.to_lowercase().replace('\u{2019}', "'");
+    let whom = whom.split_whitespace().collect::<Vec<_>>().join(" ");
+    const ALONE: [&str; 8] = [
+        "you",
+        "user",
+        "the user",
+        "me",
+        "human",
+        "the human",
+        "owner",
+        "the owner",
+    ];
+    const ASKED: [&str; 9] = [
+        "answer",
+        "approval",
+        "review",
+        "decision",
+        "input",
+        "reply",
+        "confirmation",
+        "go-ahead",
+        "ok",
+    ];
+    let theirs = ["the owner's ", "owner's ", "the user's ", "user's "];
+    let of = ["your ", "user ", "the user ", "owner ", "the owner "];
+    ALONE.contains(&whom.as_str())
+        || theirs.iter().any(|start| whom.starts_with(start))
+        || of
+            .iter()
+            .filter_map(|start| whom.strip_prefix(start))
+            .any(|asked| ASKED.contains(&asked))
 }
 
 /// As a shell takes it.
@@ -114,5 +150,13 @@ mod tests {
             "{text}"
         );
         assert!(plan_text("/usr/bin/yard").contains("`/usr/bin/yard plan set`"));
+    }
+
+    #[test]
+    fn the_text_says_how_to_wait_for_the_user_and_the_docs_show_it() {
+        let text = plan_text("yard");
+        assert!(text.contains("\"waiting_for\":\"you\""), "{text}");
+        let docs = include_str!("../../../../../docs/api.md");
+        assert!(docs.contains(&text), "docs/api.md does not show: {text}");
     }
 }

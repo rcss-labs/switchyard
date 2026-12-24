@@ -218,6 +218,15 @@ impl Store {
         Ok(())
     }
 
+    /// Whether a session of this id was ever here, removed ones included.
+    pub fn knows_session(&self, id: &str) -> Result<bool> {
+        Ok(self.conn().query_row(
+            "SELECT EXISTS (SELECT 1 FROM session_history WHERE session_id = ?1)",
+            [id],
+            |r| r.get(0),
+        )?)
+    }
+
     /// `usage.history` for the days `from..=to` (docs/api.md, "Usage history"). The caller says
     /// when the first day begins and when the last one ends, in its calendar; times are counted
     /// inside that period, up to `now` at most.
