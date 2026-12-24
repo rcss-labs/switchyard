@@ -14,6 +14,10 @@ public final class FakeReach: @unchecked Sendable {
     public var logLines = 1000
     /// Added to every line: the file holds something else now.
     public var rewritten = ""
+    /// False: a Core that does not count how often a file was read anew.
+    public var generations = true
+    /// Core has opened a file and not read any of it yet.
+    public var opensReading = false
     public private(set) var logs: [String: LogFile] = [:]
     public private(set) var filters: [String: LogFilter] = [:]
     private var made = 0
@@ -58,6 +62,10 @@ public final class FakeReach: @unchecked Sendable {
             calls.append((method, params))
         }
         let gone = RPCFailure(-32001, "not found")
+        // Line numbers of another reading of the file are refused.
+        if method == "logs.lines" || method == "logs.give", let asked = number("generation"), let file = logs[text("id")], asked != file.generation {
+            throw RPCFailure(-32013, "the file was replaced")
+        }
         switch method {
         case "timeline.get":
             return try JSONValue(encoding: timeline ?? Self.fixture("timeline.json"))
@@ -82,6 +90,8 @@ public final class FakeReach: @unchecked Sendable {
             made += 1
             var file = LogFile(id: "l\(made)", path: text("path"), host: params["host"]?.stringValue, bytes: logLines * 80, readBytes: logLines * 80, lines: logLines)
             file.from = Self.logStart
+            file.generation = generations ? 1 : nil
+            if opensReading { file.state = .reading; file.lines = 0; file.readBytes = 0 }
             logs[file.id] = file
             return try JSONValue(encoding: file)
         case "logs.get":
@@ -96,7 +106,7 @@ public final class FakeReach: @unchecked Sendable {
             let total = step == 1 ? file.lines : filters[text("filter_id")]?.matches ?? 0
             let first = max(1, number("from_line") ?? 1), last = min(total, first + min(500, number("count") ?? 0) - 1)
             let lines = first <= last ? (first...last).map { n -> LogLine in var line = Self.line(n * step); line.text += rewritten; return line } : []
-            return try JSONValue(encoding: LogLines(lines: lines, first: first, total: total))
+            return try JSONValue(encoding: LogLines(lines: lines, first: first, total: total, generation: file.generation))
         case "logs.filter":
             guard let file = logs[text("id")] else { throw gone }
             if text("pattern") == "(" { throw RPCFailure(-32602, "regex parse error: unclosed group") }
@@ -106,7 +116,8 @@ public final class FakeReach: @unchecked Sendable {
                 filters = [:]
                 return try JSONValue(encoding: LogFilter(filterId: "f\(made)", state: .ready, matches: 0))
             }
-            let filter = LogFilter(filterId: "f\(made)", state: .ready, matches: file.lines / 100, matchedBytes: file.lines, searchedBytes: file.bytes)
+            var filter = LogFilter(filterId: "f\(made)", state: .ready, matches: file.lines / 100, matchedBytes: file.lines, searchedBytes: file.bytes)
+            filter.generation = file.generation
             filters[filter.filterId] = filter
             return try JSONValue(encoding: filter)
         case "logs.at":
@@ -114,6 +125,8 @@ public final class FakeReach: @unchecked Sendable {
             let line = Int(date.timeIntervalSince(Self.logStart).rounded(.up))
             return .object(["line": .number(Double(max(1, text("filter_id").isEmpty ? line : (line + 99) / 100)))])
         case "logs.give":
+            // With `filter_id` the numbers count its matches: a filter Core does not have is refused.
+            if !text("filter_id").isEmpty, filters[text("filter_id")] == nil { throw gone }
             let path = "/Users/me/.switchyard/attachments/log.txt"
             return .object(["file": .object(["name": "log.txt", "path": .string(path), "bytes": 100, "kind": "file"]),
                             "type": .array([.object(["paste": .string("'\(path)'")])])])

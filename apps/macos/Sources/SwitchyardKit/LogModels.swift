@@ -62,12 +62,14 @@ public struct LogFile: Codable, Sendable, Equatable, Identifiable {
     public var buckets: LogBuckets?
     public var growing: Bool?
     public var notes: [String]?
+    /// Higher each time Core read the file anew. Nil: this Core does not count.
+    public var generation: Int?
 
     public init(id: String, path: String, host: String? = nil, bytes: Int = 0, readBytes: Int = 0, state: LogState = .ready, lines: Int = 0) {
         self.id = id; self.path = path; self.host = host; self.bytes = bytes; self.readBytes = readBytes; self.state = state; self.lines = lines
     }
 
-    enum CodingKeys: String, CodingKey { case id, path, host, bytes, readBytes = "read_bytes", state, lines, from, to, format, buckets, growing, notes }
+    enum CodingKeys: String, CodingKey { case id, path, host, bytes, readBytes = "read_bytes", state, lines, from, to, format, buckets, growing, notes, generation }
 
     public var name: String { CopyText.visible((path as NSString).lastPathComponent) }
 
@@ -110,7 +112,10 @@ public struct LogLines: Codable, Sendable, Equatable {
     public var lines: [LogLine]
     public var first: Int
     public var total: Int?
-    public init(lines: [LogLine], first: Int, total: Int? = nil) { self.lines = lines; self.first = first; self.total = total }
+    public var generation: Int?
+    public init(lines: [LogLine], first: Int, total: Int? = nil, generation: Int? = nil) {
+        self.lines = lines; self.first = first; self.total = total; self.generation = generation
+    }
 }
 
 public enum LogFilterState: String, Codable, Sendable, Equatable {
@@ -126,12 +131,13 @@ public struct LogFilter: Codable, Sendable, Equatable {
     public var matchedBytes: Int?
     public var searchedBytes: Int
     public var buckets: LogBuckets?
+    public var generation: Int?
 
     public init(filterId: String, state: LogFilterState, matches: Int, matchedBytes: Int? = nil, searchedBytes: Int = 0) {
         self.filterId = filterId; self.state = state; self.matches = matches; self.matchedBytes = matchedBytes; self.searchedBytes = searchedBytes
     }
 
-    enum CodingKeys: String, CodingKey { case filterId = "filter_id", state, matches, matchedBytes = "matched_bytes", searchedBytes = "searched_bytes", buckets }
+    enum CodingKeys: String, CodingKey { case filterId = "filter_id", state, matches, matchedBytes = "matched_bytes", searchedBytes = "searched_bytes", buckets, generation }
 }
 
 /// What the owner asks to see. Nothing set: every line.
@@ -207,9 +213,10 @@ extension CoreClient {
         let result: Result = try await call("logs.get", params: .object(p))
         return (result.file, result.filter)
     }
-    public func logLines(_ id: String, from: Int, count: Int, filter: String?) async throws -> LogLines {
+    public func logLines(_ id: String, from: Int, count: Int, filter: String?, generation: Int?) async throws -> LogLines {
         var p: [String: JSONValue] = ["id": .string(id), "from_line": .number(Double(from)), "count": .number(Double(count))]
         if let filter { p["filter_id"] = .string(filter) }
+        if let generation { p["generation"] = .number(Double(generation)) }
         return try await call("logs.lines", params: .object(p))
     }
     public func filterLog(_ id: String, _ query: LogQuery) async throws -> LogFilter { try await call("logs.filter", params: query.params(id)) }
@@ -220,10 +227,11 @@ extension CoreClient {
         let result: Result = try await call("logs.at", params: .object(p))
         return result.line
     }
-    public func giveLog(_ id: String, to session: String, lines: ClosedRange<Int>?, filter: String?) async throws -> LogGiven {
+    public func giveLog(_ id: String, to session: String, lines: ClosedRange<Int>?, filter: String?, generation: Int?) async throws -> LogGiven {
         var p: [String: JSONValue] = ["id": .string(id), "session_id": .string(session)]
         if let lines { p["from_line"] = .number(Double(lines.lowerBound)); p["to_line"] = .number(Double(lines.upperBound)) }
         if let filter { p["filter_id"] = .string(filter) }
+        if let generation { p["generation"] = .number(Double(generation)) }
         return try await call("logs.give", params: .object(p))
     }
     public func closeLog(_ id: String) async throws { try await call("logs.close", params: ["id": .string(id)]) }

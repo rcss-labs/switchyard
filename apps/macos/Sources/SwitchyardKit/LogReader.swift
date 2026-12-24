@@ -24,14 +24,21 @@ import Observation
     @ObservationIgnored var clickedNumber: Int?
     @ObservationIgnored var rows = 0
     /// Grows when what a position stands for changes: an answer of before is dropped.
-    @ObservationIgnored var generation = 0
+    @ObservationIgnored var epoch = 0
+    /// Opened again, at a place the new Core may not have read up to yet.
+    @ObservationIgnored var held = false
+    @ObservationIgnored var reopening = false
+    /// Core refused what is searched for: nothing matches it, and nothing of before stands under it.
+    public internal(set) var refused = false
+    /// Core's `generation` of the file that the lines on screen are of; nil with a Core that does not count.
+    @ObservationIgnored var reading: Int?
     @ObservationIgnored var asked = 0
     @ObservationIgnored var filling = false
     @ObservationIgnored var early: LogFilter?
 
-    init(_ file: LogFile) { self.file = file }
+    init(_ file: LogFile) { self.file = file; reading = file.generation }
 
-    public var total: Int { filter?.matches ?? file.lines }
+    public var total: Int { refused ? 0 : filter?.matches ?? file.lines }
     var end: Int { max(1, total - rows + 1) }
 
     /// A span of time in the words of a chip: with the day when the log has more than one.
@@ -119,9 +126,11 @@ import Observation
     // MARK: What Core tells
 
     func take(_ file: LogFile) {
-        guard let tab = tabs.first(where: { $0.file.id == file.id }) else { return }
-        let replaced = file.lines < tab.file.lines || file.readBytes < tab.file.readBytes || (file.notes ?? []).count > (tab.file.notes ?? []).count
-        if replaced { forget(tab) }
+        guard let tab = tabs.first(where: { $0.file.id == file.id }), heard(file.generation, by: tab) else { return }
+        // A Core that does not count its readings: what became smaller was replaced.
+        if file.generation == nil, file.lines < tab.file.lines || file.readBytes < tab.file.readBytes || (file.notes ?? []).count > (tab.file.notes ?? []).count {
+            forget(tab)
+        }
         tab.file = file
         settle(tab)
         Task { await fill(tab) }
@@ -131,11 +140,44 @@ import Observation
         guard let tab = tabs.first(where: { $0.file.id == id }) else { return }
         // Its answer may still be on the way.
         guard tab.filter?.filterId == filter.filterId else { tab.early = filter; return }
+        let reading = tab.reading
+        guard heard(filter.generation, by: tab) else { return }
         // Fewer matches than before: the file was searched anew.
-        if filter.matches < tab.filter?.matches ?? 0 { forget(tab) }
+        if filter.generation == nil, filter.matches < tab.filter?.matches ?? 0 { forget(tab) }
         tab.filter = filter
         settle(tab)
-        Task { await fill(tab) }
+        Task {
+            // Heard of a new reading from the search first: the file's own figures are still the old ones.
+            if tab.reading != reading { await reread(tab) }
+            await fill(tab)
+        }
+    }
+
+    /// Whether what speaks of this reading of the file is to be taken. A newer one than on screen: every line,
+    /// match and count of before is forgotten.
+    private func heard(_ generation: Int?, by tab: LogTab) -> Bool {
+        guard let generation else { return true }
+        if let known = tab.reading {
+            guard generation >= known else { return false }
+            if generation > known {
+                forget(tab)
+                tab.filter?.matches = 0
+                tab.filter?.matchedBytes = nil
+                tab.filter?.searchedBytes = 0
+                tab.filter?.buckets = nil
+                tab.filter?.state = .searching
+                tab.filter?.generation = generation
+            }
+        }
+        tab.reading = generation
+        return true
+    }
+
+    /// The file and its search as Core has them now.
+    private func reread(_ tab: LogTab) async {
+        guard let store, let now = try? await store.client.log(tab.file.id, filter: tab.filter?.filterId) else { return }
+        take(now.file)
+        if let filter = now.filter { take(filter, of: tab.file.id) }
     }
 
     /// After a new connection: what was missed is read again.
@@ -146,8 +188,8 @@ import Observation
             guard let store else { return }
             do {
                 let now = try await store.client.log(tab.file.id, filter: tab.filter?.filterId)
-                if let filter = now.filter { tab.filter = filter }
                 take(now.file)
+                if let filter = now.filter { take(filter, of: tab.file.id) }
             } catch CoreError.rpc(let code, _) where code == CoreError.notFoundCode {
                 await reopen(tab)
             } catch {}
@@ -156,16 +198,22 @@ import Observation
 
     /// Core forgot it (it or a Runner started again): the file is opened again, at the same place.
     private func reopen(_ tab: LogTab) async {
-        guard let store else { return }
+        guard let store, !tab.reopening else { return }
+        tab.reopening = true
+        defer { tab.reopening = false }
         do {
             tab.file = try await store.client.openLog(tab.file.path, host: tab.file.host)
-            let top = tab.top
+            let top = tab.top, follow = tab.follow, selection = tab.selection, clicked = tab.clicked, anchor = tab.anchor, number = tab.clickedNumber
             forget(tab)
+            tab.reading = tab.file.generation
             tab.filter = nil
+            tab.problem = nil
             if !tab.query.isEmpty { await apply(tab.query, to: tab) }
             tab.top = top
+            tab.follow = follow
+            (tab.selection, tab.clicked, tab.anchor, tab.clickedNumber) = (selection, clicked, anchor, number)
+            tab.held = true
             settle(tab)
-            tab.problem = nil
             await fill(tab)
         } catch {
             tab.problem = error.localizedDescription
@@ -173,10 +221,15 @@ import Observation
     }
 
     /// At the end while following; never so far down that rows of the screen stay empty.
-    private func settle(_ tab: LogTab) { tab.top = tab.follow ? tab.end : min(tab.top, tab.end) }
+    private func settle(_ tab: LogTab) {
+        if tab.held, tab.file.state != .reading, tab.filter?.state != .searching { tab.held = false }
+        // Nor do lines or matches that are not counted yet move the place.
+        if tab.follow { tab.top = tab.end }
+        else if !tab.held, tab.total > 0 { tab.top = min(tab.top, tab.end) }
+    }
 
     private func forget(_ tab: LogTab) {
-        tab.generation += 1
+        tab.epoch += 1
         tab.lines = [:]
         tab.selection = nil
         tab.clicked = nil
@@ -196,6 +249,7 @@ import Observation
 
     /// The owner scrolls: following ends when they leave the end.
     public func scroll(to position: Int, of tab: LogTab) {
+        tab.held = false
         let top = min(max(1, position), tab.end)
         if top < tab.end { tab.follow = false }
         guard top != tab.top else { return }
@@ -214,17 +268,25 @@ import Observation
             if tab.lines.keys.contains(where: { $0 < low || $0 > high }) { tab.lines = tab.lines.filter { $0.key >= low && $0.key <= high } }
             guard let first = (low...high).first(where: { tab.lines[$0] == nil }),
                   let last = (low...high).last(where: { tab.lines[$0] == nil }) else { return }
-            let generation = tab.generation
+            let epoch = tab.epoch
             do {
-                let answer = try await store.client.logLines(tab.file.id, from: first, count: min(500, last - first + 1), filter: tab.filter?.filterId)
-                guard generation == tab.generation else { continue }
+                let answer = try await store.client.logLines(tab.file.id, from: first, count: min(500, last - first + 1), filter: tab.filter?.filterId, generation: tab.reading)
+                guard epoch == tab.epoch else { continue }
+                guard heard(answer.generation, by: tab) else { return }
+                if epoch != tab.epoch { await reread(tab); continue }
                 for (i, line) in answer.lines.enumerated() { tab.lines[answer.first + i] = line }
                 if let total = answer.total { grew(tab, to: total) }
                 tab.problem = nil
                 // Nothing for the first one asked: asking again would give the same.
-                if tab.lines[first] == nil, generation == tab.generation, first >= tab.top - tab.rows { return }
+                if tab.lines[first] == nil, epoch == tab.epoch, first >= tab.top - tab.rows { return }
             } catch CoreError.rpc(let code, let message) {
-                guard generation == tab.generation else { continue }
+                guard epoch == tab.epoch else { continue }
+                if code == CoreError.logReplacedCode {
+                    await reread(tab)
+                    // Nothing new was learnt: asking again would be refused again.
+                    if epoch == tab.epoch { return }
+                    continue
+                }
                 if code == CoreError.notFoundCode { tab.filling = false; await reopen(tab) }
                 else { tab.problem = message }
                 return
@@ -248,9 +310,13 @@ import Observation
     /// While following: Core looks for new lines only while the reader asks.
     public func poll() async {
         guard shown, let store, let tab = current, tab.follow, tab.rows > 0 else { return }
-        let generation = tab.generation
-        guard let answer = try? await store.client.logLines(tab.file.id, from: max(1, tab.total), count: min(500, tab.rows), filter: tab.filter?.filterId),
-              generation == tab.generation, let total = answer.total, total > tab.total else { return }
+        let epoch = tab.epoch
+        let answer: LogLines
+        do { answer = try await store.client.logLines(tab.file.id, from: max(1, tab.total), count: min(500, tab.rows), filter: tab.filter?.filterId, generation: tab.reading) }
+        catch CoreError.rpc(let code, _) where code == CoreError.logReplacedCode { return await reread(tab) }
+        catch CoreError.rpc(let code, _) where code == CoreError.notFoundCode { return await reopen(tab) }
+        catch { return }
+        guard epoch == tab.epoch, let total = answer.total, total > tab.total else { return }
         grew(tab, to: total)
         await fill(tab)
     }
@@ -261,11 +327,13 @@ import Observation
         guard let store else { return }
         tab.asked += 1
         let number = tab.asked
+        tab.held = false
         if query.isEmpty {
             // Back to all lines: at the selected match, else at the line that was on top.
             let picked = tab.filter == nil ? nil : tab.clickedNumber
             let line = tab.filter == nil ? tab.top : picked ?? tab.lines[tab.top]?.n ?? 1
             forget(tab)
+            tab.refused = false
             tab.query = query
             tab.filter = nil
             tab.problem = nil
@@ -281,14 +349,27 @@ import Observation
             if let early = tab.early, early.filterId == filter.filterId { filter = early }
             tab.early = nil
             forget(tab)
+            tab.refused = false
+            // A search of a reading that is gone: Core runs it again, and tells what it finds then.
+            if !heard(filter.generation, by: tab) { filter.matches = 0; filter.matchedBytes = nil; filter.buckets = nil; filter.state = .searching; filter.generation = tab.reading }
             tab.query = query
             tab.filter = filter
             tab.follow = false
             tab.problem = nil
             tab.top = 1
             await fill(tab)
-        } catch CoreError.rpc(_, let message) {
-            if number == tab.asked { tab.problem = message }
+        } catch CoreError.rpc(let code, let message) {
+            guard number == tab.asked else { return }
+            tab.problem = message
+            // The old matches do not stand under the new words.
+            if code == -32602, tab.filter != nil {
+                let line = tab.lines[tab.top]?.n ?? 1
+                forget(tab)
+                tab.filter = nil
+                tab.query = query
+                tab.refused = true
+                tab.top = line
+            }
         } catch {
             if number == tab.asked { tab.problem = error.localizedDescription }
         }
@@ -297,10 +378,10 @@ import Observation
     /// The first line, or match, at or after this time.
     public func jump(to time: Date, in tab: LogTab) async {
         guard let store else { return }
-        let generation = tab.generation
+        let epoch = tab.epoch
         do {
             let place = try await store.client.logPlace(tab.file.id, at: time, filter: tab.filter?.filterId)
-            guard generation == tab.generation else { return }
+            guard epoch == tab.epoch else { return }
             await go(to: place, in: tab)
         } catch {
             tab.problem = error.localizedDescription
@@ -321,7 +402,7 @@ import Observation
         let line = min(line, max(1, tab.file.lines))
         guard tab.filter != nil else { return await go(to: line, in: tab) }
         // Matches are found by time: the one of that line.
-        guard let store, let answer = try? await store.client.logLines(tab.file.id, from: line, count: 1, filter: nil) else { return }
+        guard let store, let answer = try? await store.client.logLines(tab.file.id, from: line, count: 1, filter: nil, generation: tab.reading) else { return }
         guard let time = answer.lines.first?.at else {
             tab.problem = "Line \(line) has no time: take the filter away to go to it."
             return
@@ -373,12 +454,20 @@ import Observation
             return store.showToast("\(name): its terminal is not open in this app. Nothing was written.", isError: true)
         }
         guard terminal.lineClear else { return store.showToast("\(name): \(AppStore.lineInTheWay)", isError: true) }
-        let generation = tab.generation, selection = tab.selection
-        guard await stillShows(tab, selection ?? 1...max(1, tab.total)), generation == tab.generation else {
-            return store.showToast("The file has changed since these lines were shown. Nothing was written.", isError: true)
+        let epoch = tab.epoch, selection = tab.selection, reading = tab.reading
+        let given: LogGiven
+        do {
+            guard try await stillShows(tab, selection ?? 1...max(1, tab.total), reading: reading), epoch == tab.epoch else {
+                return store.showToast("The file has changed since these lines were shown. Nothing was written.", isError: true)
+            }
+            given = try await store.client.giveLog(tab.file.id, to: session, lines: selection, filter: tab.filter?.filterId, generation: reading)
+        } catch CoreError.rpc(let code, _) where code == CoreError.logReplacedCode {
+            store.showToast("The file was replaced. Nothing was given.", isError: true)
+            return await reread(tab)
+        } catch {
+            return store.showToast(error.localizedDescription, isError: true)
         }
-        guard let given = await store.run({ try await store.client.giveLog(tab.file.id, to: session, lines: selection, filter: tab.filter?.filterId) }) else { return }
-        guard generation == tab.generation else {
+        guard epoch == tab.epoch else {
             return store.showToast("The file changed while it was written. Nothing was pasted.", isError: true)
         }
         if let why = await store.paste(given.type, into: session) {
@@ -390,10 +479,10 @@ import Observation
     }
 
     /// Core reads the file as it is now: what is on screen of this range must still say the same.
-    private func stillShows(_ tab: LogTab, _ range: ClosedRange<Int>) async -> Bool {
+    private func stillShows(_ tab: LogTab, _ range: ClosedRange<Int>, reading: Int?) async throws -> Bool {
         let held = tab.lines.filter { range.contains($0.key) }
         guard let store, let first = held.keys.min() else { return true }
-        guard let now = try? await store.client.logLines(tab.file.id, from: first, count: min(500, held.keys.max()! - first + 1), filter: tab.filter?.filterId) else { return false }
+        let now = try await store.client.logLines(tab.file.id, from: first, count: min(500, held.keys.max()! - first + 1), filter: tab.filter?.filterId, generation: reading)
         return held.allSatisfy { position, line in
             let i = position - now.first
             return i >= now.lines.count || (i >= 0 && now.lines[i].n == line.n && now.lines[i].text == line.text)
@@ -404,11 +493,21 @@ import Observation
     public func copyText(_ tab: LogTab) async -> String? {
         guard let store, let selection = tab.selection else { return nil }
         var text: [String] = [], size = 0, next = selection.lowerBound
-        let generation = tab.generation, held = tab.lines
+        let epoch = tab.epoch, held = tab.lines, reading = tab.reading
         while next <= selection.upperBound {
-            guard let answer = await store.run({ try await store.client.logLines(tab.file.id, from: next, count: min(500, selection.upperBound - next + 1), filter: tab.filter?.filterId) }),
-                  !answer.lines.isEmpty else { return nil }
-            guard generation == tab.generation, answer.lines.enumerated().allSatisfy({ i, line in held[next + i].map { $0.n == line.n && $0.text == line.text } ?? true }) else {
+            let answer: LogLines
+            do {
+                answer = try await store.client.logLines(tab.file.id, from: next, count: min(500, selection.upperBound - next + 1), filter: tab.filter?.filterId, generation: reading)
+            } catch CoreError.rpc(let code, _) where code == CoreError.logReplacedCode {
+                store.showToast("The file was replaced. Nothing was copied.", isError: true)
+                await reread(tab)
+                return nil
+            } catch {
+                store.showToast(error.localizedDescription, isError: true)
+                return nil
+            }
+            guard !answer.lines.isEmpty else { return nil }
+            guard epoch == tab.epoch, answer.lines.enumerated().allSatisfy({ i, line in held[next + i].map { $0.n == line.n && $0.text == line.text } ?? true }) else {
                 store.showToast("The file has changed since these lines were shown. Nothing was copied.", isError: true)
                 return nil
             }
