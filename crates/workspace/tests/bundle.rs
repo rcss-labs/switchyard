@@ -694,6 +694,16 @@ fn the_time_span_is_found_in_four_formats() {
 }
 
 #[test]
+fn a_year_the_log_does_not_write_is_said() {
+    let w = World::new();
+    let b = w.unpack("a.log", b"Jan  1 10:00:00 host app: up\n");
+    assert!(b.from.is_some());
+    assert!(b.notes.iter().any(|n| n.contains("no year")), "{b:?}");
+    let b = w.unpack("b.log", b"2026-01-01 10:00:00 up\n");
+    assert!(!b.notes.iter().any(|n| n.contains("no year")), "{b:?}");
+}
+
+#[test]
 fn error_lines_are_counted_by_file() {
     let w = World::new();
     let api = "ERROR a\nfatal: b\n[Critical] c\nwarn d\nWARNING e\nterror error_count\n\
