@@ -430,6 +430,11 @@ impl AgentView {
     }
 
     /// For screenshots: `filled`, `fit` or the id of a box of the Workers panel.
+    /// Chooses the subagent in the panel, as soon as Core has told of it.
+    pub fn show_worker(&self, worker: &str) {
+        self.workers.want(worker);
+    }
+
     pub fn workers_screen(&self, what: &str) {
         match what {
             "filled" => self.panels.toggle_fill(),

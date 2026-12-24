@@ -38,6 +38,7 @@ pub struct SettingsView {
     /// The programs group of the Agents page; its lines follow Core without a rebuild, which would
     /// lose what was typed.
     programs_group: RefCell<Option<Rc<ProgramsGroup>>>,
+    plan_row: RefCell<Option<adw::SwitchRow>>,
     /// The connector cards of the page shown, which follow Core without a rebuild.
     cards: RefCell<Vec<Rc<CardView>>>,
     sources_live: RefCell<Option<SourcesLive>>,
@@ -140,6 +141,15 @@ struct LaterSwitches {
     steps: Option<adw::SwitchRow>,
     check: Option<adw::SwitchRow>,
     teach: Option<adw::SwitchRow>,
+    plan: Option<adw::SwitchRow>,
+}
+
+/// The switch of the plan, with the exact text that agents are told.
+fn show_taught(row: &adw::SwitchRow, state: &AppState) {
+    let taught = state.plan.as_ref().map(|p| p.taught_text.as_str());
+    if let Some(text) = taught.filter(|t| !t.is_empty()) {
+        row.set_subtitle(&format!("Agents that Switchyard starts are told: {text}"));
+    }
 }
 
 impl LaterSwitches {
@@ -152,6 +162,9 @@ impl LaterSwitches {
         }
         if let Some(row) = &self.teach {
             settings.teach_suggestions = row.is_active();
+        }
+        if let Some(row) = &self.plan {
+            settings.plan_reports = row.is_active();
         }
     }
 }
@@ -186,12 +199,24 @@ fn later_switches(state: &AppState, settings: &Settings) -> LaterSwitches {
         settings.teach_suggestions,
         "sy-setting-teach",
     );
-    let group = [&steps, &check, &teach]
+    let plan = row(
+        switchyard_proto::CAPABILITY_PLAN,
+        "Let agents state their plan",
+        "",
+        settings.plan_reports,
+        "sy-setting-plan",
+    );
+    if let Some(row) = &plan {
+        // The text holds a path and quotes: plain text.
+        row.set_use_markup(false);
+        show_taught(row, state);
+    }
+    let group = [&steps, &check, &teach, &plan]
         .iter()
         .any(|r| r.is_some())
         .then(|| {
             let group = group("Help from agents", "");
-            for row in [&steps, &check, &teach].into_iter().flatten() {
+            for row in [&steps, &check, &teach, &plan].into_iter().flatten() {
                 group.add(row);
             }
             group
@@ -201,6 +226,7 @@ fn later_switches(state: &AppState, settings: &Settings) -> LaterSwitches {
         steps,
         check,
         teach,
+        plan,
     }
 }
 
@@ -299,6 +325,7 @@ impl SettingsView {
             page_signature: Cell::new(0),
             update_group: RefCell::new(None),
             programs_group: RefCell::new(None),
+            plan_row: Default::default(),
             cards: RefCell::new(vec![]),
             sources_live: RefCell::new(None),
             limits_live: RefCell::new(None),
@@ -485,6 +512,10 @@ impl SettingsView {
             if let Some(group) = self.programs_group.borrow().as_ref() {
                 group.refresh(&state.programs);
             }
+        }
+        let plan_row = self.plan_row.borrow().clone();
+        if let Some(row) = plan_row {
+            show_taught(&row, state);
         }
         for card in self.cards.borrow().iter() {
             card.refresh(state);
@@ -884,6 +915,11 @@ impl SettingsView {
             let collected = programs.clone();
             *self.programs_group.borrow_mut() = Some(programs);
             let help = later_switches(state, settings);
+            self.plan_row.replace(help.plan.clone());
+            if help.plan.is_some() && state.plan.is_none() {
+                // Once: the text comes with the plan.
+                self.ctx.controller.load_plan();
+            }
             if let Some(group) = &help.group {
                 column.append(group);
             }

@@ -265,5 +265,9 @@ for scheme in ${SCHEMES:-light dark}; do
     WAIT=7 shot later-teach "$scheme" "teach:/home/dev/IdeaProjects/infra" --later --projects
     WAIT=7 shot later-new-agent "$scheme" "new-agent::$work/notes.txt" --later
     WAIT=7 shot later-settings "$scheme" "settings:agents" --later
+    # The plan screen: every state and source, and a long run of three versions.
+    WAIT=7 shot plan "$scheme" plan --plan
+    WAIT=7 shot plan-versions "$scheme" plan --plan-versions
+    WAIT=7 WINDOW=360x900 shot plan-narrow "$scheme" plan --plan
 done
 echo "screenshots in $out"

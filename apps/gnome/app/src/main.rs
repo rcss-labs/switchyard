@@ -42,6 +42,9 @@ mod notify_tests;
 mod panel;
 #[cfg(test)]
 mod panel_tests;
+mod plan;
+#[cfg(test)]
+mod plan_tests;
 mod programs;
 mod pull_notices;
 mod pull_panel;
