@@ -256,6 +256,10 @@ pub enum Op {
     Attachments {
         folder: String,
     },
+    /// What an agent gets: questions run in its folder (`ask.rs`).
+    Ask {
+        ask: Box<crate::ask::Ask>,
+    },
     /// One part of a copy there.
     PutAttachment {
         folder: String,
@@ -726,6 +730,9 @@ impl LocalBackend {
             }
             Op::IsDir { path } => json!(Path::new(&path).is_dir()),
             Op::Attachments { folder } => json!(crate::attachments::list(&folder)?),
+            Op::Ask { ask } => {
+                crate::ask::answer(&ask, &self.programs).map_err(|e| OpError(e.to_string()))?
+            }
             Op::PutAttachment {
                 folder,
                 name,
@@ -1114,6 +1121,13 @@ impl Workspace {
         match self.typed(op).await {
             Err(e) if e.0 == NEEDS_UPDATE => Ok(WorkerDetail::default()),
             found => found,
+        }
+    }
+    /// `None`: the Runner there is too old to be asked.
+    pub async fn ask(&self, ask: crate::ask::Ask) -> OpResult<Option<Value>> {
+        match self.typed(Op::Ask { ask: Box::new(ask) }).await {
+            Err(e) if e.0 == NEEDS_UPDATE => Ok(None),
+            answered => answered.map(Some),
         }
     }
     pub async fn forget_session(&self, session_id: &str) -> OpResult<()> {

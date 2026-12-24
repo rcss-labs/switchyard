@@ -1,8 +1,10 @@
 //! The orchestration engine: implements the [`Api`] over the store, workspace operations,
 //! secrets broker and intake. Split by concern; this file holds shared state and helpers.
 
+mod account;
 mod actions;
 mod admin;
+mod agent_env;
 mod attach;
 mod circles;
 mod collisions;
@@ -35,6 +37,7 @@ mod teach_files;
 mod tell;
 mod templates;
 mod tool_files;
+mod toolbox;
 pub mod updates;
 mod usage;
 mod usage_history;
@@ -107,6 +110,10 @@ fn is_over(state: SessionState) -> bool {
 type WorktreeLocks = HashMap<(String, String), Arc<tokio::sync::Mutex<()>>>;
 
 pub struct Engine {
+    /// What each agent was given (agent_env.rs).
+    agent_envs: agent_env::AgentEnvs,
+    accounts: account::Accounts,
+    toolboxes: toolbox::Toolboxes,
     pub(crate) cfg: CoreConfig,
     pub(crate) store: Arc<Store>,
     pub(crate) bus: EventBus,
@@ -206,6 +213,9 @@ impl Engine {
             checks,
             teach,
             copies,
+            agent_envs: Default::default(),
+            accounts: Default::default(),
+            toolboxes: Default::default(),
             attaching: Mutex::default(),
             pulls,
             search,
@@ -444,6 +454,8 @@ impl Api for Engine {
             switchyard_proto::CAPABILITY_TEACH,
             switchyard_proto::CAPABILITY_ATTACHMENTS,
             switchyard_proto::CAPABILITY_COPIES,
+            switchyard_proto::CAPABILITY_ACCOUNT,
+            switchyard_proto::CAPABILITY_TOOLBOX,
         ]
         .map(str::to_string)
         .to_vec()
@@ -477,6 +489,10 @@ impl Api for Engine {
             Call::SessionsCircles(p) => self.sessions_circles(&p.id),
             Call::SessionsCirclesQuiet(p) => self.sessions_circles_quiet(&p.id, p.quiet),
             Call::SessionsProgress(p) => self.sessions_progress(&p.id),
+            Call::SessionsAccount(p) => self.sessions_account(p).await,
+            Call::AccountsPreview(p) => self.accounts_preview(p).await,
+            Call::SessionsToolbox(p) => self.sessions_toolbox(p),
+            Call::AgentsRefreshPath(p) => self.agents_refresh_path(p).await,
             Call::SessionsPin(p) => self.sessions_pin(&p.id, p.pinned),
             Call::ProjectsList => self.projects_list(),
             Call::CopiesList(p) => self.copies_list(p.measure).await,
