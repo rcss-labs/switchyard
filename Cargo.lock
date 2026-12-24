@@ -1468,6 +1468,7 @@ dependencies = [
  "async-trait",
  "base64",
  "chrono",
+ "futures-util",
  "pulldown-cmark",
  "reqwest",
  "serde",
