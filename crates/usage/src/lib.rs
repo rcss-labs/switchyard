@@ -717,6 +717,85 @@ fn codex_by(
         .collect()
 }
 
+// ---------------------------------------------------------------- the plan's limits
+
+/// One window of the plan's limits, as Codex logs it.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CodexWindow {
+    /// Which window it is; its place in the log does not say.
+    pub minutes: u32,
+    pub used_percent: f64,
+    pub resets_at: Option<DateTime<Utc>>,
+}
+
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct CodexLimits {
+    pub windows: Vec<CodexWindow>,
+    pub plan: Option<String>,
+    /// There are bought credits left.
+    pub credits: Option<bool>,
+    pub as_of: DateTime<Utc>,
+}
+
+fn event_of(raw: &str, kind: &str) -> Option<(Value, DateTime<Utc>)> {
+    // Most lines are not one of these; they are not parsed.
+    if !raw.contains(kind) {
+        return None;
+    }
+    let mut line: Value = serde_json::from_str(raw).ok()?;
+    if line["type"] != "event_msg" || line["payload"]["type"] != kind {
+        return None;
+    }
+    let at = line["timestamp"].as_str()?.parse().ok()?;
+    Some((line["payload"].take(), at))
+}
+
+/// The newest figures of the plan's limits in a log, or in the end of one.
+pub fn codex_rate_limits(text: &str) -> Option<CodexLimits> {
+    text.lines().rev().find_map(|raw| {
+        let (payload, at) = event_of(raw, "token_count")?;
+        let limits = &payload["rate_limits"];
+        let window = |w: &Value| {
+            let resets_at = w["resets_at"]
+                .as_i64()
+                .and_then(|s| DateTime::from_timestamp(s, 0))
+                // Versions before 0.50.
+                .or_else(|| {
+                    let left = w["resets_in_seconds"].as_i64()?;
+                    at.checked_add_signed(chrono::TimeDelta::try_seconds(left)?)
+                });
+            Some(CodexWindow {
+                minutes: w["window_minutes"].as_u64().unwrap_or(0).try_into().ok()?,
+                used_percent: w["used_percent"].as_f64()?,
+                resets_at,
+            })
+        };
+        let windows: Vec<CodexWindow> = [&limits["primary"], &limits["secondary"]]
+            .into_iter()
+            .filter_map(window)
+            .collect();
+        // At a reached limit both are null: the figures from before still say it.
+        (!windows.is_empty()).then(|| CodexLimits {
+            windows,
+            plan: limits["plan_type"].as_str().map(str::to_string),
+            credits: limits["credits"]["has_credits"]
+                .as_bool()
+                .map(|has| has || limits["credits"]["unlimited"] == true),
+            as_of: at,
+        })
+    })
+}
+
+/// When the last turn of a log ended because of a limit of the plan, if it did.
+pub fn codex_stopped_for_limit(text: &str) -> Option<DateTime<Utc>> {
+    let last = text
+        .lines()
+        .rev()
+        .find_map(|raw| event_of(raw, "task_complete").or_else(|| event_of(raw, "task_started")));
+    let (payload, at) = last?;
+    (payload["error"]["codex_error_info"] == "usage_limit_exceeded").then_some(at)
+}
+
 pub fn parse_claude_file(
     path: &Path,
     day: Option<NaiveDate>,

@@ -6,7 +6,7 @@ Chosen by the owner on 2026-12-23 from the page "Switchyard: 31 ideas": numbers 
 
 Facts are marked **(documented)**, **(seen here)** for this computer on 2026-12-23 with Claude Code 2.1.357, Codex 0.163.0 and git 2.54 (field names only, never text of a conversation), **(source)** for the Codex repository at `rust-v0.163.0`, **(assumed)** for what must be tested first. Documentation: `code.claude.com/docs/en/<page>`, `learn.chatgpt.com/docs/<page>`, `git-scm.com/docs`.
 
-A new method serves both 25 and 36: `sessions.tell {id, text}` -> `{type: Step[]}`, the steps (`paste`, `enter`) an app types into the terminal of an agent that is working, as for `sessions.answer`. -32005 while the agent asks something in its terminal or its program is not running; -32602 for empty text or more than 16 KB. Assumed: both tools queue a message typed while they work and take it at the next step (seen here for Claude Code as a queued entry in its log; to be tested with Codex).
+A new method serves both 25 and 36: `sessions.tell {id, text}` -> `{type: Step[]}`, the steps (`paste`, `enter`) an app types into the terminal of an agent that is working, as for `sessions.answer`. -32005 while the agent asks something in its terminal or its program is not running; -32602 for empty text or more than 16 KB. Both tools queue a message typed while they work and take it after the running tool call, in the same turn (seen here, both). For both, a `UserPromptSubmit` hook reports it then.
 
 ## 25. Notice when an agent goes in circles
 
@@ -17,7 +17,7 @@ A new method serves both 25 and 36: `sessions.tell {id, text}` -> `{type: Step[]
 
 The mark of the folder: `git rev-parse HEAD` and `git --no-optional-locks status --porcelain=v2 -z`, hashed together with size and time of the files it names. `--no-optional-locks` keeps git from writing the index (documented: git, `GIT_OPTIONAL_LOCKS`; tested here: the index file is the same before and after). A folder that is no git repository has no second sign, and the first is told without "nothing changed".
 
-Codex has no hook for a failed call (source: 12 events, no `PostToolUseFailure`). Assumed: its `PostToolUse` carries the exit code of a command in `tool_response`. Where it does not, Codex agents get only the second sign; the document of the release says which.
+Codex has no hook for a failed call (source: 12 events, no `PostToolUseFailure`). Its `PostToolUse` does **not** carry the exit code: `tool_response` is the output text alone (seen here). So Codex agents get only the second sign. The exit code does stand in Codex's log (`item_completed` of a `CommandExecution`), but the Runner's reader of workers does not read that record, and no reader is built for it.
 
 **Behaviour.**
 
@@ -92,7 +92,7 @@ collisions.quiet {id, scope} -> Collision[]      (scope: "pair", "file" or "undo
 **Facts.**
 
 - **Claude Code tells the percentage in one documented place only: the input of a status line command**, `rate_limits.five_hour` and `rate_limits.seven_day`, each `{used_percentage, resets_at}` (0 to 100; seconds since 1970). Only for a claude.ai Pro or Max login, only after the first answer of a session; each part may be missing (documented: statusline; from 2.1.80).
-- Its log has no percentage. Seen here, not documented: when a limit is reached, a line carries `quotaLimits {status, rateLimitType, resetsAt, overageStatus, …}` (seen values: `rejected`, `five_hour`). The hook `StopFailure` has `error: rate_limit` without a time (documented: hooks; assumed that the limit of the plan arrives this way too).
+- Its log has no percentage. Seen here, not documented: when a limit is reached, a line carries `quotaLimits {status, rateLimitType, resetsAt, overageStatus, …}` (seen values: `rejected`, `five_hour`). The hook `StopFailure` has `error: rate_limit` without a time (documented: hooks; seen here: the limit of the plan arrives this way too). Claude Code then continues by itself at the reset: a `Notification` of type `quota_auto_resume_fired`, then a `UserPromptSubmit` of its own, which is not the owner writing (seen here).
 - **Claude Code already continues by itself**: "Continuing automatically at 3:45pm", setting `autoContinueAtUsageLimit`, on by default in a terminal with a claude.ai login; not for a reset more than 24 hours away, at most three times in a row, and after a long sleep of the computer it needs Return; `Notification` of type `quota_auto_resume_fired`, `_stale`, `_disabled` (documented: interactive-mode, hooks; from 2.1.234).
 - There is no documented address to ask Anthropic for the usage. `/usage` shows it in the terminal only.
 - **Codex writes its limits into its log** with every `token_count` event: `rate_limits {primary, secondary, plan_type, credits, limit_id, rate_limit_reached_type, …}`, a window being `{used_percent, window_minutes, resets_at}` (source: `protocol/src/protocol.rs`; seen here with these names; versions before 0.50 wrote `resets_in_seconds`). Which window is the 5 hours is told by `window_minutes`, not by its place. Its app server has `account/rateLimits/read` (documented: app-server).
@@ -101,8 +101,8 @@ collisions.quiet {id, scope} -> Collision[]      (scope: "pair", "file" or "undo
 **How Core learns them.**
 
 - **Codex**: the Runner part that reads usage also keeps the newest `rate_limits` of the logs of the agents, and at the start of Core of the newest log on the computer (its last 64 KB).
-- **Claude Code**: Switchyard's settings file for an agent (`--settings`, where its hooks are) gets a `statusLine` that runs `yard statusline`. It reads the input, hands `rate_limits` to Core, **then runs the status line command the owner has configured, with the same input, and prints what that prints**: the owner sees the same line as in any terminal. With no command of the owner it prints nothing. Assumed, to be tested before anything else of 40: that the settings file of the command line wins over the owner's files for `statusLine`; that an empty answer shows no line; that the owner's command is found in the user, project and local settings as Claude Code would. If one of these fails, Claude Code gets no percentage and the panel shows what follows.
-- **What is shown when the percentage is not told** (an API key, a Team plan, no Claude agent since the last reset, or the test above failed): "Claude Code does not tell how much is left", and what is known: "Limit reached, new at 18:00" from `StopFailure` and the log, or nothing. Never an estimate from tokens.
+- **Claude Code**: Switchyard's settings file for an agent (`--settings`, where its hooks are) gets a `statusLine` that runs `yard statusline`. It reads the input, hands `rate_limits` to Core, **then runs the status line command the owner has configured, with the same input, and prints what that prints**: the owner sees the same line as in any terminal. With no command of the owner it prints nothing. Tested (seen here): the settings file of the command line wins over the user, project and local files; the owner's command is, in this order, that of the local, the project and the user settings, run with `/bin/sh -c`; project settings are those of the folder the agent starts in, and in a worktree the local settings of the main checkout count too. **An empty answer prints no text but leaves one blank row above the footer** (without a `statusLine` there is none). Accepted: Switchyard sets its status line also for an owner without one, because the percentage is what this feature is for.
+- **What is shown when the percentage is not told** (an API key, a Team plan, or no Claude agent since the last reset): "Claude Code does not tell how much is left", and what is known: "Limit reached, new at 18:00" from `StopFailure` and the log, or nothing. Never an estimate from tokens.
 
 **Behaviour.**
 
@@ -149,14 +149,14 @@ terminal_type {session_id, client_id, steps: Step[], reason: "limit_reset"}     
 ## Open for the owner
 
 - Nothing needs an answer before work starts. Decided here, to be overruled if wanted: the percentage of Claude Code is read through a status line that passes the owner's own line on unchanged (TypeSafe, choice among this, the log alone without a percentage, and a paid request every few minutes: 1.00 for this); both switches of 40 are off at first.
-- If the test of the status line fails, the first row of the mockup cannot be kept for Claude Code and becomes "limit reached, new at …" only.
+- The test of the status line passed but for one point: an owner without a status line of their own sees one blank row in Switchyard's Claude Code agents.
 
 ## Tasks
 
 **Core first:**
 
 1. `crates/proto/src/model.rs`, `rpc.rs`, `docs/api.md`: `sessions.tell`, the types above, capabilities `circles`, `collisions`, `limits`, the notices, the settings. Accepted when old fixtures still parse.
-2. **A test of the facts, before the rest of 40** (`scripts/check-limits.sh`, run by hand, result written into `docs/api.md`): the three assumptions about `statusLine`; `StopFailure` at a plan limit; the exit code in Codex's `PostToolUse`; a message typed while each tool works.
+2. **A test of the facts, before the rest of 40** (`scripts/check-limits.sh`, run by hand, result written into `docs/api.md`): the three points about `statusLine`; `StopFailure` at a plan limit; the exit code in Codex's `PostToolUse`; a message typed while each tool works.
 3. Tell: `crates/core/src/engine/questions.rs`. Tests `crates/core/tests/questions.rs`: `tell_gives_paste_and_enter_for_a_working_agent`, `tell_is_refused_while_a_dialog_is_open`.
 4. Circles: `crates/core/src/engine/circles.rs`, `hooks.rs`, `crates/workspace/src/git.rs` (`folder_mark`), `crates/runner/src/ops.rs`. Tests `crates/core/tests/circles.rs`: `the_same_error_four_times_in_ten_minutes_is_said_once`, `numbers_and_paths_in_an_error_do_not_make_it_new`, `a_change_of_a_file_ends_it`, `quiet_stays_quiet_after_a_restart`, `no_change_needs_thirty_minutes_and_thirty_calls`, `nothing_is_ever_sent_or_stopped`; `crates/workspace`: `a_mark_leaves_the_index_byte_for_byte`.
 5. Collisions: `crates/core/src/engine/collisions.rs`, `crates/workspace/src/git.rs` (`changed_lines`), `ops.rs`. Tests `crates/core/tests/collisions.rs`: `touching_ranges_collide_and_distant_ones_are_apart`, `different_starts_are_compared_only_when_the_base_left_the_file_alone`, `a_new_file_in_both_collides_whole`, `lock_files_make_no_notice`, `quiet_for_a_pair_and_for_a_file`, `agents_on_two_computers_are_not_compared`; `crates/workspace`: `changed_lines_leaves_index_and_worktree_alone`.

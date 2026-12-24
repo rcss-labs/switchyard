@@ -57,15 +57,16 @@ pub fn collect_rollouts(dir: &Path, depth: u8, out: &mut Vec<PathBuf>) {
 
 /// Codex's logs of one conversation below a `CODEX_HOME`. A resume names the file.
 pub fn rollouts_of(codex_home: &Path, conversation: &str) -> Vec<PathBuf> {
-    let ending = format!("-{conversation}.jsonl");
     let mut files = Vec::new();
     collect_rollouts(&codex_home.join("sessions"), 0, &mut files);
-    files.retain(|f| {
-        f.file_name()
-            .and_then(|n| n.to_str())
-            .is_some_and(|n| n.ends_with(&ending))
-    });
+    files.retain(|file| is_of(file, conversation));
     files
+}
+
+pub(crate) fn is_of(rollout: &Path, conversation: &str) -> bool {
+    let ending = format!("-{conversation}.jsonl");
+    let name = rollout.file_name().and_then(|n| n.to_str());
+    name.is_some_and(|n| n.ends_with(&ending))
 }
 
 /// `<projects>/<project-dir>/<session-id>.jsonl`; Claude names the file after `--session-id`.

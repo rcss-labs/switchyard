@@ -1437,6 +1437,7 @@ dependencies = [
  "switchyard-secrets",
  "switchyard-store",
  "switchyard-update",
+ "switchyard-usage",
  "switchyard-workspace",
  "tempfile",
  "thiserror",

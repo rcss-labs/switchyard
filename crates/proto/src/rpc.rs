@@ -2,6 +2,7 @@
 //! Framing: one JSON object per line (LF), UTF-8.
 
 use crate::model::*;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -113,6 +114,26 @@ pub enum Event {
     TerminalWanted {
         session_id: String,
     },
+    /// Files that two agents change: the list or a card changed; clients re-list.
+    CollisionsChanged {},
+    /// At most every 30 seconds.
+    LimitsChanged(crate::watch::Limits),
+    /// The client with this `client_id` is asked to type `steps` into the terminal of this agent,
+    /// and answers with `terminals.typed`. It does not type when the session shows no
+    /// `limit_stop` any more, or when the owner pressed a key or pasted in that terminal since
+    /// `submitted_at`.
+    TerminalType {
+        /// Named in the answer.
+        type_id: String,
+        /// When the agent last took a message. Absent: not known, so any input of the owner
+        /// since the terminal started counts.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        submitted_at: Option<DateTime<Utc>>,
+        session_id: String,
+        client_id: String,
+        steps: Vec<Step>,
+        reason: String,
+    },
     /// An entry of `connectors.list` changed; clients re-list.
     ConnectorsChanged {},
     /// Skills, plugins or marketplaces changed; clients re-list.
@@ -169,7 +190,28 @@ pub enum NoticeKind {
     PullRequestReview,
     PullRequestReady,
     PullRequestMerged,
+    /// An agent seems to go in circles; once in a turn.
+    AgentInCircles,
+    /// Two agents changed the same lines of a file; once for a pair and file.
+    AgentsSameFile,
+    /// A limit will be full soon, or is nearly full.
+    LimitNear,
+    LimitReached,
+    /// Switchyard continued agents after a limit had reset.
+    LimitContinued,
+    /// The limit of a stopped agent is over, and nothing was typed: it waits for the owner.
+    LimitWaits,
 }
+
+/// Core watches for circles: `Session.circles`, `sessions.circles`, `sessions.tell`.
+pub const CAPABILITY_CIRCLES: &str = "circles";
+/// Core has `collisions.*` and `sessions.tell`.
+pub const CAPABILITY_COLLISIONS: &str = "collisions";
+/// Core has `limits.get` and `sessions.tell`.
+pub const CAPABILITY_LIMITS: &str = "limits";
+
+/// `terminal_type.reason`: the limit has reset.
+pub const TYPE_LIMIT_RESET: &str = "limit_reset";
 
 /// In `capabilities` of `system.ping`: Core has `pulls.*`.
 pub const CAPABILITY_PULLS: &str = "pulls";
@@ -208,6 +250,15 @@ pub mod method {
     pub const SESSIONS_WORKER: &str = "sessions.worker";
     pub const HOOK_EVENT: &str = "hook.event";
     pub const HOOK_ANSWER: &str = "hook.answer";
+    pub const HOOK_STATUS_LINE: &str = "hook.status_line";
+    pub const SESSIONS_TELL: &str = "sessions.tell";
+    pub const SESSIONS_CIRCLES: &str = "sessions.circles";
+    pub const SESSIONS_CIRCLES_QUIET: &str = "sessions.circles_quiet";
+    pub const COLLISIONS_LIST: &str = "collisions.list";
+    pub const COLLISIONS_DIFF: &str = "collisions.diff";
+    pub const COLLISIONS_QUIET: &str = "collisions.quiet";
+    pub const COLLISIONS_NOTES: &str = "collisions.notes";
+    pub const LIMITS_GET: &str = "limits.get";
     pub const SESSIONS_ANSWER: &str = "sessions.answer";
     pub const CREDS_AWS: &str = "creds.aws";
     pub const CREDS_GIT: &str = "creds.git";
@@ -277,6 +328,8 @@ pub mod method {
     pub const RUNS_ADOPT: &str = "runs.adopt";
     pub const RUNS_STOP_ALL: &str = "runs.stop_all";
     pub const TERMINALS_REGISTER: &str = "terminals.register";
+    /// The answer to the event `terminal_type`.
+    pub const TERMINALS_TYPED: &str = "terminals.typed";
     pub const SESSIONS_CONTINUE: &str = "sessions.continue";
     pub const HOSTS_CHECK: &str = "hosts.check";
     pub const WORKSPACE_SUGGEST: &str = "workspace.suggest";
@@ -391,6 +444,23 @@ pub struct RegisterTerminal {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_screen: Option<String>,
 }
+
+/// `terminals.typed`: what the app did with a `terminal_type` it got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TerminalTyped {
+    pub type_id: String,
+    pub typed: bool,
+    /// Why not: `owner_input`, `no_mark`, `no_terminal` or `failed`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// `TerminalTyped.reason`: the owner pressed a key or pasted since the last message.
+pub const NOT_TYPED_OWNER_INPUT: &str = "owner_input";
+/// The session shows no `limit_stop` any more.
+pub const NOT_TYPED_NO_MARK: &str = "no_mark";
+pub const NOT_TYPED_NO_TERMINAL: &str = "no_terminal";
+pub const NOT_TYPED_FAILED: &str = "failed";
 
 /// One agent CLI on a host, as `hosts.check` found it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
