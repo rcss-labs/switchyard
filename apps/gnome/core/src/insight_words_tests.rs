@@ -38,7 +38,7 @@ fn a_number_that_is_not_known_is_said_so_and_never_zero() {
         "{}",
         repos[0].fetched
     );
-    let all: Vec<String> = repos[0].rows.iter().map(|r| r.facts.join("; ")).collect();
+    let all: Vec<String> = repos[0].rows.iter().map(|r| r.facts()).collect();
     let first = all.iter().find(|f| f.contains("4 ahead")).expect("numbers");
     for said in [
         "4 ahead, 12 behind main",
@@ -214,7 +214,10 @@ fn what_runs_says_whose_it_is() {
         rows[0].facts.contains("npm > node")
             && rows[0].facts.contains("2 processes below it will go on")
     );
-    assert_eq!(rows[0].open.as_deref(), Some("http://localhost:5173"));
+    assert_eq!(
+        rows[0].open,
+        [("Open".into(), "http://localhost:5173".into())]
+    );
     assert!(rows[1]
         .title
         .contains("all addresses: reachable from the network"));
@@ -228,7 +231,7 @@ fn what_runs_says_whose_it_is() {
         "{}",
         rows[1].whose
     );
-    assert!(rows[1].open.is_none() && rows[1].address.is_some());
+    assert!(rows[1].open.is_empty() && rows[1].address.is_some());
     assert!(rows[1].force);
     assert!(
         rows[1].whose.contains("it ended on 23 December"),
@@ -331,19 +334,36 @@ fn a_problem_line_goes_on_the_next_success_and_on_a_switch() {
     insight.set_bundle_problem("a", Some("too large".into()));
     insight.show_bundles(Some("b".into()));
     assert_eq!(insight.bundle_problem("a"), None, "on a switch");
-    insight.set_stop_note("r", Some("refused".into()));
-    insight
-        .fetch_problems
-        .insert(("/r".into(), None), "busy".into());
-    let (_, n) = {
-        insight.running.show(Some(()));
-        insight.running.begin().unwrap()
-    };
-    insight.running_read(n, Ok(Running::default()));
-    assert_eq!(insight.stop_note("r"), None);
+}
+
+/// Why it did not work stays while the row does.
+#[test]
+fn why_stop_or_fetch_failed_stays_until_the_row_goes() {
+    let mut data = sample_data();
+    enable_insight(&mut data);
+    let running = data.insight.running.clone();
+    let branches = data.insight.branches.clone();
+    let row = running.rows[0].id.clone();
+    let repo = (
+        branches.repos[0].repo.clone(),
+        branches.repos[0].host.clone(),
+    );
+    let mut insight = crate::insight::Insight::default();
+    insight.set_stop_note(&row, Some("refused".into()));
+    insight.fetch_problems.insert(repo.clone(), "busy".into());
+    insight.running.show(Some(()));
+    let (_, n) = insight.running.begin().unwrap();
+    insight.running_read(n, Ok(running));
     insight.branches.show(Some(()));
     let (_, n) = insight.branches.begin().unwrap();
+    insight.branches_read(n, Ok(branches));
+    assert_eq!(insight.stop_note(&row), Some("refused"));
+    assert!(insight.fetch_problems.contains_key(&repo));
+    let (_, n) = insight.running.begin().unwrap();
+    insight.running_read(n, Ok(Running::default()));
+    let (_, n) = insight.branches.begin().unwrap();
     insight.branches_read(n, Ok(Branches::default()));
+    assert_eq!(insight.stop_note(&row), None);
     assert!(insight.fetch_problems.is_empty());
 }
 
@@ -399,4 +419,131 @@ fn rows_held_under_the_pointer_keep_their_place() {
     let gone: Vec<bool> = held.iter().map(|h| h.1).collect();
     assert_eq!(gone.iter().filter(|g| **g).count(), 1);
     assert!(gone[0]);
+}
+
+#[test]
+fn what_a_bundle_could_not_tell_is_said_apart() {
+    let mut data = sample_data();
+    enable_insight(&mut data);
+    let mut bundle = data.insight.bundles.values().next().unwrap()[0].clone();
+    bundle.from = None;
+    bundle.errors = vec![];
+    bundle.counted = None;
+    let card = bundles::card(&bundle);
+    assert!(
+        card.status.contains("times not recognised"),
+        "{}",
+        card.status
+    );
+    let errors = |card: &bundles::Card| {
+        let section = card.sections.iter().find(|s| s.0 == "Errors and warnings");
+        section.unwrap().1.join("\n")
+    };
+    assert_eq!(errors(&card), "no error lines");
+    bundle.counted = Some(BundleCounted { done: 0, total: 40 });
+    let said = errors(&bundles::card(&bundle));
+    assert!(
+        said.contains("not counted") && !said.contains("no error lines"),
+        "{said}"
+    );
+}
+
+#[test]
+fn each_port_opens_at_its_address() {
+    let mut data = sample_data();
+    enable_insight(&mut data);
+    let mut list = data.insight.running.clone();
+    let port = list.rows[0].ports[0].clone();
+    let at = |address: &str, number| Port {
+        address: address.into(),
+        port: number,
+        ..port.clone()
+    };
+    list.rows[0].host = None;
+    list.rows[0].ports = vec![at("0.0.0.0", 80), at("192.168.1.4", 81), at("fd00::2", 82)];
+    let open = running::rows(&list, now()).remove(0).open;
+    let wanted = [
+        ("Open :80", "http://localhost:80"),
+        ("Open :81", "http://192.168.1.4:81"),
+        ("Open :82", "http://[fd00::2]:82"),
+    ];
+    let wanted: Vec<(String, String)> = wanted.map(|(a, b)| (a.into(), b.into())).into();
+    assert_eq!(open, wanted);
+}
+
+#[test]
+fn a_file_opens_only_here_and_in_a_known_folder() {
+    assert!(files_seen::can_open("local", "/w"));
+    assert!(!files_seen::can_open("build-box", "/w"));
+    assert!(!files_seen::can_open("local", ""));
+}
+
+#[test]
+fn this_computer_is_not_elsewhere() {
+    assert!(!crate::otherhosts::elsewhere("local"));
+    assert!(!crate::otherhosts::elsewhere(""));
+    assert!(crate::otherhosts::elsewhere("build-box"));
+}
+
+#[test]
+fn a_saved_branches_screen_falls_back_without_its_capability() {
+    use crate::viewstate::{resolve_selection, SavedSelection};
+    let mut state = state();
+    let saved = Some(&SavedSelection::Branches);
+    state.capabilities = vec![switchyard_proto::CAPABILITY_BRANCHES.into()];
+    assert_eq!(resolve_selection(saved, &state), SavedSelection::Branches);
+    state.capabilities.clear();
+    assert_ne!(resolve_selection(saved, &state), SavedSelection::Branches);
+}
+
+#[test]
+fn quitting_names_a_bundle_that_was_not_told() {
+    use crate::terminalhost::{quit_dialog, QuitReason};
+    let mut state = state();
+    let mut data = sample_data();
+    enable_insight(&mut data);
+    let (session, list) = data.insight.bundles.iter().next().unwrap();
+    state.insight.bundle_event(session, list[0].clone());
+    state.insight.tell_later(session, &list[0].id);
+    for agent in state.agents.values_mut() {
+        agent.state = switchyard_proto::SessionState::Done;
+    }
+    let dialog = quit_dialog(&state, QuitReason::Quit).expect("it asks");
+    assert!(dialog.body.contains("support-bundle"), "{}", dialog.body);
+    assert!(dialog.body.contains("Tell the agent"), "{}", dialog.body);
+    state.insight.told(session, &list[0].id);
+    assert_eq!(quit_dialog(&state, QuitReason::Quit), None);
+}
+
+/// Core answers at once after its start, with nothing read yet.
+#[test]
+fn nothing_read_yet_is_not_no_branch() {
+    let mut state = state();
+    let empty = |reading| Branches {
+        reading,
+        ..Branches::default()
+    };
+    state.insight.branches.value = Some(empty(true));
+    assert_eq!(
+        branches::nothing(&state),
+        Some("Reading the branches\u{2026}")
+    );
+    state.insight.branches.value = Some(empty(false));
+    assert_eq!(branches::nothing(&state), Some("No agent has a branch."));
+    state.insight.branches.value = None;
+    assert_eq!(
+        branches::nothing(&state),
+        Some("Reading the branches\u{2026}")
+    );
+    state.insight.branches.error = Some("no".into());
+    assert_eq!(branches::nothing(&state), None);
+}
+
+#[test]
+fn a_failed_bundle_has_no_path_to_copy() {
+    let mut data = sample_data();
+    enable_insight(&mut data);
+    let mut bundle = data.insight.bundles.values().next().unwrap()[3].clone();
+    bundle.path = String::new();
+    assert!(bundles::card(&bundle).path.is_empty());
 }

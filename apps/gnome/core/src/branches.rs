@@ -55,12 +55,28 @@ pub struct BranchView {
     pub agent: String,
     pub state: &'static str,
     pub branch: String,
-    pub facts: Vec<String>,
+    /// Against the base branch; the fixed places of a row, with the next two.
+    pub base: String,
+    pub behind: bool,
+    pub pushed: String,
+    pub unpushed: bool,
+    pub uncommitted: String,
+    /// What to watch for, each said in the warning colour.
+    pub warnings: Vec<String>,
     pub commit: Option<String>,
     pub pull: Option<String>,
     /// The name to copy, as it is.
     pub copy: Option<String>,
     pub needs_you: bool,
+}
+
+impl BranchView {
+    pub fn facts(&self) -> String {
+        let places = [&self.base, &self.pushed, &self.uncommitted];
+        let all = places.into_iter().chain(&self.warnings);
+        let said: Vec<&str> = all.map(String::as_str).filter(|w| !w.is_empty()).collect();
+        said.join("; ")
+    }
 }
 
 fn needs_you(row: &BranchRow) -> bool {
@@ -82,33 +98,38 @@ fn name_of(state: &AppState, id: &str) -> String {
     }
 }
 
-fn facts(state: &AppState, row: &BranchRow, base: Option<&str>) -> Vec<String> {
+/// Against the base, not pushed, uncommitted, and what to watch for.
+fn places(
+    state: &AppState,
+    row: &BranchRow,
+    base: Option<&str>,
+) -> (String, String, String, Vec<String>) {
     if silent(row) {
-        return vec!["not known".into()];
+        return ("not known".into(), String::new(), String::new(), vec![]);
     }
-    let mut facts = vec![];
     let base = base.map(|b| format!(" {}", visible(b))).unwrap_or_default();
     let against = base.as_str();
-    facts.push(match (row.ahead, row.behind) {
+    let ahead_behind = match (row.ahead, row.behind) {
         (Some(ahead), Some(behind)) => format!("{ahead} ahead, {behind} behind{against}"),
         (Some(ahead), None) => format!("{ahead} ahead, behind{against}: not known"),
         (None, Some(behind)) => format!("ahead: not known, {behind} behind{against}"),
         (None, None) if against.is_empty() => "ahead and behind: not known".into(),
         (None, None) => format!("ahead and behind{against}: not known"),
-    });
-    match row.unpushed {
-        _ if !row.has_remote => facts.push("not pushed at all".into()),
-        Some(0) => facts.push("all pushed".into()),
-        Some(n) => facts.push(format!("{n} not pushed")),
-        None => facts.push("not pushed: not known".into()),
-    }
-    facts.push(match (row.changed, row.untracked) {
+    };
+    let pushed = match row.unpushed {
+        _ if !row.has_remote => "not pushed at all".into(),
+        Some(0) => "all pushed".into(),
+        Some(n) => format!("{n} not pushed"),
+        None => "not pushed: not known".into(),
+    };
+    let uncommitted = match (row.changed, row.untracked) {
         (Some(0), Some(0)) => "nothing uncommitted".into(),
         (Some(changed), Some(new)) => format!("{changed} changed, {new} new"),
         (Some(changed), None) => format!("{changed} changed, new files: not known"),
         (None, Some(new)) => format!("changed files: not known, {new} new"),
         (None, None) => "changes: not known".into(),
-    });
+    };
+    let mut facts = vec![];
     facts.extend(row.in_progress.as_deref().map(visible));
     if !row.same_branch_as.is_empty() {
         let names: Vec<String> = row
@@ -124,7 +145,7 @@ fn facts(state: &AppState, row: &BranchRow, base: Option<&str>) -> Vec<String> {
             name_of(state, id)
         ));
     }
-    facts
+    (ahead_behind, pushed, uncommitted, facts)
 }
 
 fn pull_words(pull: &BranchPull) -> String {
@@ -134,7 +155,7 @@ fn pull_words(pull: &BranchPull) -> String {
         PullState::Merged => "merged",
         PullState::Closed => "closed",
     };
-    format!("Pull request #{} {state}", pull.number)
+    format!("#{} {state}", pull.number)
 }
 
 fn row_view(
@@ -148,6 +169,7 @@ fn row_view(
         (None, Some(head)) => format!("no branch, at {}", visible(head)),
         (None, None) => "branch: not known".into(),
     };
+    let (base, pushed, uncommitted, warnings) = places(state, row, base);
     BranchView {
         session_id: row.session_id.clone(),
         agent: name_of(state, &row.session_id),
@@ -156,7 +178,12 @@ fn row_view(
             .get(&row.session_id)
             .map_or("", |s| state_label(s.state)),
         branch,
-        facts: facts(state, row, base),
+        base,
+        behind: row.behind.is_some_and(|n| n > 0),
+        pushed,
+        unpushed: !silent(row) && (row.unpushed.is_some_and(|n| n > 0) || !row.has_remote),
+        uncommitted,
+        warnings,
         commit: row.last_commit.as_ref().map(|c| {
             format!(
                 "{} \u{b7} {}",
@@ -167,6 +194,18 @@ fn row_view(
         pull: row.pull.as_ref().map(pull_words),
         copy: row.branch.clone(),
         needs_you: needs_you(row),
+    }
+}
+
+/// What the screen says when it has no rows. An empty answer before Core has read anything is not
+/// "no branch".
+pub fn nothing(state: &AppState) -> Option<&'static str> {
+    let part = &state.insight.branches;
+    match &part.value {
+        None if part.error.is_some() => None,
+        Some(list) if !list.repos.is_empty() => None,
+        Some(list) if !list.reading => Some("No agent has a branch."),
+        _ => Some("Reading the branches\u{2026}"),
     }
 }
 
@@ -215,7 +254,10 @@ pub fn view(state: &AppState, now: DateTime<Utc>, sort: Sort) -> Vec<RepoView> {
                     Some(at) => format!("Remote as of the last fetch, {}.", relative_time(at, now)),
                     None => "The remote was never fetched here.".into(),
                 },
-                fetching: repo.fetching,
+                fetching: repo.fetching
+                    || state
+                        .insight
+                        .is_fetching(&(repo.repo.clone(), repo.host.clone())),
                 error: problem
                     .cloned()
                     .or_else(|| repo.error.as_deref().map(visible)),

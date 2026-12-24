@@ -576,9 +576,11 @@ fn paste_into(ctx: &Ctx, terminal: &vte::Terminal, take: Rc<dyn Fn(Given) -> boo
 }
 
 fn is_bundle_path(capabilities: &[String], path: &Path) -> bool {
-    path.file_name().is_some_and(|name| {
-        app_core::bundles::goes_as_bundle(capabilities, &name.to_string_lossy())
-    })
+    // A folder is never one, whatever its name.
+    !path.is_dir()
+        && path.file_name().is_some_and(|name| {
+            app_core::bundles::goes_as_bundle(capabilities, &name.to_string_lossy())
+        })
 }
 
 /// Has Core copy what was given and pastes the paths into the agent's terminal, without Return.
@@ -590,6 +592,10 @@ pub fn give(ctx: &Rc<Ctx>, terminals: &Rc<Terminals>, id: &str, given: Given) {
             let (bundles, rest): (Vec<PathBuf>, Vec<PathBuf>) = paths
                 .into_iter()
                 .partition(|p| is_bundle_path(&capabilities, p));
+            if !bundles.is_empty() && !ctx.controller.snapshot().is_connected() {
+                ctx.toast("Not connected: the bundle was not added. Drop it again.");
+                return;
+            }
             for path in &bundles {
                 ctx.controller
                     .add_bundle(id, &path.to_string_lossy(), false);

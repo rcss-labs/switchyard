@@ -1,7 +1,7 @@
 //! The "Bundles" panel: the log bundles an agent was given.
 
 use crate::ctx::{Ctx, UiCommand};
-use crate::insight_ui::{button, buttons, column, text, while_shown, Rows};
+use crate::insight_ui::{button, buttons, column, copy, text, while_shown, Rows};
 use crate::util::{clamped, scrolled};
 use adw::prelude::*;
 use app_core::bundles::{self, Card};
@@ -112,7 +112,7 @@ impl BundlesTab {
         let cards: Vec<(String, Card)> = list
             .into_iter()
             .flatten()
-            .map(|b| (b.id.clone(), bundles::card(b)))
+            .map(|b| (format!("{id}/{}", b.id), bundles::card(b)))
             .collect();
         self.rows.set(&cards, |card| self.card(&id, card).upcast());
     }
@@ -124,7 +124,10 @@ impl BundlesTab {
         held.add_css_class("sy-insight-card");
         held.append(&text(&card.title, "heading"));
         held.append(&text(&card.status, ""));
-        held.append(&text(&card.path, "caption monospace dim-label"));
+        // A failed bundle left nothing.
+        if !card.path.is_empty() {
+            held.append(&text(&card.path, "caption monospace dim-label"));
+        }
         if let Some(progress) = card.progress {
             let bar = gtk::ProgressBar::new();
             bar.set_fraction(progress);
@@ -151,6 +154,12 @@ impl BundlesTab {
                     ctx.command(UiCommand::TellBundle(session.clone(), id.clone()));
                 }
             }));
+        }
+        let path = card.path.clone();
+        let copy_path = button("Copy path", "sy-bundle-copy", move |b| copy(b, &path));
+        copy_path.set_tooltip_text(Some(&card.path));
+        if !card.path.is_empty() {
+            actions.push(copy_path);
         }
         actions.push(button(
             if cancel { "Cancel" } else { "Remove" },

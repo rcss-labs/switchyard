@@ -369,3 +369,37 @@ fn nothing_is_read_while_the_window_is_away() {
         calls(&rig, "running.list") == 1 && calls(&rig, "branches.list") == 1
     });
 }
+
+#[test]
+fn a_fetch_and_a_question_to_aws_are_made_once_while_they_run() {
+    let mut data = sample_data();
+    enable_insight(&mut data);
+    let id = data.sessions[0].id.clone();
+    let repo = data.insight.branches.repos[0].repo.clone();
+    for method in ["branches.fetch", "sessions.account"] {
+        data.method_delays
+            .insert(method.into(), std::time::Duration::from_millis(300));
+    }
+    let rig = rig(data);
+    start_and_load(&rig);
+    rig.controller.show_branches(true);
+    rig.controller.fetch_branches(&repo, None);
+    rig.controller.fetch_branches(&repo, None);
+    rig.controller.show_account(Some(id.clone()));
+    rig.controller.load_account(true, true);
+    assert_eq!(
+        rig.controller.snapshot().insight.asking_aws(),
+        Some(id.as_str())
+    );
+    rig.controller.load_account(true, true);
+    rig.controller.load_account(true, false);
+    wait_until("the answers", || {
+        rig.controller.snapshot().insight.asking_aws().is_none()
+    });
+    assert_eq!(calls(&rig, "branches.fetch"), 1);
+    assert_eq!(
+        calls(&rig, "sessions.account"),
+        2,
+        "the first read and the question"
+    );
+}

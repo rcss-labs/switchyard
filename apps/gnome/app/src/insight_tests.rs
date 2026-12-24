@@ -188,7 +188,11 @@ fn the_environment_panel_and_the_marks() {
         .contains(&"a-very-long-login-".repeat(8)));
     narrow("a long account", &line);
     bare.close();
-    let page = with_it(1000);
+    let page = Page::new(1000, |data| {
+        enable_insight(data);
+        let wait = std::time::Duration::from_millis(1500);
+        data.method_delays.insert("sessions.account".into(), wait);
+    });
     until(&page, "the marks", |root| {
         let marks = named(root, "sy-account-marks");
         marks.is_visible() && words(root).contains("AWS production")
@@ -213,12 +217,29 @@ fn the_environment_panel_and_the_marks() {
         1
     );
     click(&page.root(), "sy-look-again");
+    until(&page, "the button off while AWS is asked", |root| {
+        let again = named(root, "sy-look-again");
+        !again.is_sensitive() && words(&again).contains("Asking AWS")
+    });
     pump_until("to be asked again, AWS too", || {
         let sent = page._core.last_params("sessions.account");
         sent.is_some_and(|p| p["ask_aws"] == true)
     });
     click(&page.root(), "sy-use-path");
     pump_until("the PATH", || calls(&page, "agents.refresh_path") == 1);
+    pump_until("it to be said", || {
+        page.said().iter().any(|s| s.contains("is used from now"))
+    });
+    // A name with nothing to put it on is said at Save.
+    let marks = crate::account_marks::MarksEditor::new(&[]);
+    assert!(!marks.incomplete());
+    let half = switchyard_proto::AccountMark {
+        kind: switchyard_proto::MarkKind::AwsAccount,
+        value: String::new(),
+        name: "production".into(),
+        colour: switchyard_proto::ProjectColor::Pink,
+    };
+    assert!(crate::account_marks::MarksEditor::new(&[half]).incomplete());
     narrow("the environment", &named(&page.root(), "sy-environment"));
     page.close();
 }
@@ -254,6 +275,22 @@ fn a_dropped_archive_becomes_a_bundle() {
         said.contains("node-3.tar.gz") && said.contains("would leave the folder")
     });
     narrow("the bundles", &named(&page.root(), "sy-bundles"));
+    assert!(named(&named(&page.root(), "sy-bundle-b1"), "sy-bundle-copy").is_visible());
+    // A card that moves on keeps its button, and the keyboard with it.
+    let cancel = named(&named(&page.root(), "sy-bundle-b2"), "sy-bundle-drop");
+    assert!(cancel.grab_focus());
+    let mut moved = page._core.data().insight.bundles.values().next().unwrap()[1].clone();
+    moved.done = Some(777);
+    page._core.push_event(&Event::BundleChanged {
+        session_id: page.id.clone(),
+        bundle: Box::new(moved),
+    });
+    until(&page, "the progress", |root| words(root).contains("777"));
+    assert_eq!(
+        named(&named(&page.root(), "sy-bundle-b2"), "sy-bundle-drop"),
+        cancel
+    );
+    assert!(cancel.has_focus() || cancel.is_focus());
     crate::bundle_tell::tell(&page.ctx, &page.terminals, &page.id, "node-3");
     pump_until("the agent to be told", || {
         let screen = terminal.text_format(vte::Format::Text).unwrap_or_default();
@@ -270,6 +307,16 @@ fn a_dropped_archive_becomes_a_bundle() {
     until(&page, "a card to go", |root| {
         all(root, &|w| w.widget_name() == "sy-bundle-drop").len() == first - 1
     });
+    page._core.stop_accepting();
+    page._core.kick_clients();
+    pump_until("no connection", || {
+        !page.controller.snapshot().is_connected()
+    });
+    let second = dir.path().join("node-4.tar.gz");
+    std::fs::write(&second, b"x").unwrap();
+    let given = crate::attach_ui::Given::Files(vec![second]);
+    crate::attach_ui::give(&page.ctx, &page.terminals, &page.id, given);
+    assert!(page.said().iter().any(|s| s.contains("Drop it again")));
     page.close();
 }
 
@@ -293,6 +340,15 @@ fn what_was_left_running() {
         words(card.root.upcast_ref()).contains("npm > node")
     });
     narrow("left running", &card.root);
+    // Among other things of its page it comes first while it has rows.
+    let around = gtk::Box::new(gtk::Orientation::Vertical, 0);
+    window.set_child(None::<&gtk::Widget>);
+    around.append(&gtk::Label::new(Some("graphs")));
+    around.append(&card.root);
+    window.set_child(Some(&around));
+    pump_until_idle();
+    card.refresh(&page.controller.snapshot());
+    assert_eq!(around.first_child().as_ref(), Some(card.root.upcast_ref()));
     let root: gtk::Widget = card.root.clone().upcast();
     let stops = || all(&root, &|w| w.widget_name() == "sy-running-stop");
     let rows = stops().len();
@@ -322,7 +378,7 @@ fn what_was_left_running() {
         card.refresh(&page.controller.snapshot());
         stops().len() == rows - 1
     });
-    window.set_child(None::<&gtk::Widget>);
+    around.remove(&card.root);
     pump_until_idle();
     assert!(page.controller.snapshot().insight.running.shown().is_none());
     window.destroy();
@@ -341,6 +397,52 @@ fn the_branches_page() {
     });
     assert!(words(&root).contains("not pushed at all"));
     narrow("the branches", &branches.root);
+    // Narrow: two lines a row. Wide: one, with the same places in every row.
+    // Where each stands in its card: (left, middle).
+    let at = |root: &gtk::Widget, name: &str| {
+        all(root, &|w| w.widget_name() == name && w.is_mapped())
+            .iter()
+            .filter_map(|w| {
+                let mut card = w.parent()?;
+                while !card.has_css_class("card") {
+                    card = card.parent()?;
+                }
+                w.compute_bounds(&card)
+            })
+            .map(|b| (b.x() as i32, (b.y() + b.height() / 2.0) as i32))
+            .collect::<Vec<_>>()
+    };
+    let two_lines = |root: &gtk::Widget| {
+        let (agent, base) = (at(root, "sy-branch-open"), at(root, "sy-branch-base"));
+        !base.is_empty() && base.iter().zip(&agent).all(|(b, a)| b.1 > a.1 + 10)
+    };
+    pump_until("two lines", || two_lines(&root));
+    window.destroy();
+    let wide = crate::branches_page::BranchesPage::new(page.ctx.clone());
+    let wide_window = alone(&page, &wide.root, 1200);
+    let wide_root: gtk::Widget = wide.root.clone().upcast();
+    pump_until("one line with fixed places", || {
+        wide.refresh(&page.controller.snapshot());
+        let (agents, bases) = (
+            at(&wide_root, "sy-branch-open"),
+            at(&wide_root, "sy-branch-base"),
+        );
+        bases.len() > 1
+            && bases
+                .iter()
+                .zip(&agents)
+                .all(|(b, a)| b.0 == bases[0].0 && (b.1 - a.1).abs() < 8)
+    });
+    wide_window.destroy();
+    let branches = crate::branches_page::BranchesPage::new(page.ctx.clone());
+    let window = alone(&page, &branches.root, 360);
+    let root: gtk::Widget = branches.root.clone().upcast();
+    pump_until("them again", || {
+        branches.refresh(&page.controller.snapshot());
+        words(&root).contains("4 ahead")
+    });
+    pump_until_idle();
+    branches.refresh(&page.controller.snapshot());
     let kept = named(&root, &format!("sy-branch-{}", page.id));
     click(&root, "sy-fetch");
     pump_until("the fetch", || {
@@ -429,8 +531,13 @@ fn a_new_agent_gets_the_bundles() {
         path
     });
     assert!(files.take(crate::attach_ui::Given::Files(paths.to_vec())));
-    assert_eq!(files.bundle_paths(), [paths[0].to_string_lossy()]);
     assert_eq!(files.take_paths(), [paths[1].to_string_lossy()]);
+    // A folder is no bundle, whatever its name.
+    let folder = dir.path().join("x.zip");
+    std::fs::create_dir(&folder).unwrap();
+    files.take(crate::attach_ui::Given::Files(vec![folder]));
+    assert_eq!(files.bundle_paths(), [paths[0].to_string_lossy()]);
+    assert_eq!(files.bundle_paths().len(), 1);
     page.close();
 }
 
@@ -502,6 +609,13 @@ fn a_low_window_still_shows_four_agents() {
         });
         shown.count() >= 4
     });
+    // "2 servers" on an agent's row leads to where they are.
+    let sent = page.ctx.sent.borrow().len();
+    click(&root, "sy-row-servers");
+    assert!(matches!(
+        page.ctx.sent.borrow()[sent..],
+        [UiCommand::OpenMachine]
+    ));
     window.destroy();
     page.close();
 }

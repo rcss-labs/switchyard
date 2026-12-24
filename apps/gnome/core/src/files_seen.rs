@@ -107,6 +107,8 @@ pub fn note(files: &SeenFiles, list: List) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileRow {
+    /// Set by the screen from `can_open`.
+    pub open: bool,
     pub shown: String,
     pub facts: String,
     pub outside: bool,
@@ -130,6 +132,7 @@ fn row(path: &str, folder: &str, mut facts: Vec<String>) -> FileRow {
             false => format!("{}/{path}", folder.trim_end_matches('/')),
         },
         tell: None,
+        open: false,
     }
 }
 
@@ -182,4 +185,9 @@ pub fn rows(files: &SeenFiles, list: List, folder: &str, now: DateTime<Utc>) -> 
             })
             .collect(),
     }
+}
+
+/// "Open" is offered for an agent of this computer whose folder is known.
+pub fn can_open(host: &str, folder: &str) -> bool {
+    !crate::otherhosts::elsewhere(host) && !folder.is_empty()
 }

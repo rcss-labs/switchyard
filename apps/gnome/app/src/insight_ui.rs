@@ -91,8 +91,12 @@ impl Rows {
                 }
             };
             if held.sig != sig {
-                crate::util::clear_box(&held.holder);
-                held.holder.append(&build(item));
+                let new = build(item);
+                let kept = held.holder.first_child();
+                if !kept.is_some_and(|old| patch(&old, &new)) {
+                    crate::util::clear_box(&held.holder);
+                    held.holder.append(&new);
+                }
             }
             if held.holder.prev_sibling().as_ref() != after.as_ref().map(|b| b.upcast_ref()) {
                 self.root.reorder_child_after(&held.holder, after.as_ref());
@@ -104,6 +108,90 @@ impl Rows {
             self.root.remove(&gone.holder);
         }
         self.held.replace(now);
+    }
+}
+
+fn children(of: &gtk::Widget) -> Vec<gtk::Widget> {
+    std::iter::successors(of.first_child(), |w| w.next_sibling()).collect()
+}
+
+/// What makes two widgets the same thing. A button holds what its click does: its words and its
+/// tooltip name that, so only one with the same of both is kept.
+fn kind(widget: &gtk::Widget) -> String {
+    let does = widget.downcast_ref::<gtk::Button>();
+    let does = does.map(|b| (b.label(), b.tooltip_text()));
+    format!(
+        "{} {} {:?} {does:?}",
+        widget.type_(),
+        widget.widget_name(),
+        widget.css_classes()
+    )
+}
+
+/// Makes `old` say what `new` says, so that the keyboard stays where it is. False, with nothing
+/// changed, when `old` cannot become it.
+fn patch(old: &gtk::Widget, new: &gtk::Widget) -> bool {
+    if kind(old) != kind(new) {
+        return false;
+    }
+    if let (Some(old), Some(new)) = (
+        old.downcast_ref::<gtk::Label>(),
+        new.downcast_ref::<gtk::Label>(),
+    ) {
+        old.set_text(&new.text());
+        old.set_tooltip_text(new.tooltip_text().as_deref());
+    } else if let Some(bar) = old.downcast_ref::<gtk::ProgressBar>() {
+        let new = new.downcast_ref::<gtk::ProgressBar>();
+        bar.set_fraction(new.map_or(0.0, |new| new.fraction()));
+    } else if let Some(button) = old.downcast_ref::<gtk::Button>() {
+        // Its own words are part of its kind; a child given to it may say something new.
+        if button.label().is_none() {
+            let new = new.downcast_ref::<gtk::Button>().and_then(|b| b.child());
+            if let (Some(old), Some(new)) = (button.child(), new) {
+                patch(&old, &new);
+            }
+        }
+    } else if old.is::<gtk::Grid>() {
+        let (old, new) = (children(old), children(new));
+        if old.len() != new.len() || old.iter().zip(&new).any(|(a, b)| kind(a) != kind(b)) {
+            return false;
+        }
+        for (old, new) in old.iter().zip(&new) {
+            patch(old, new);
+        }
+    } else if let Some(line) = old.downcast_ref::<gtk::Box>() {
+        patch_box(line, new);
+    } else {
+        return false;
+    }
+    old.set_sensitive(new.get_sensitive());
+    old.set_visible(new.get_visible());
+    true
+}
+
+fn patch_box(old: &gtk::Box, new: &gtk::Widget) {
+    let mut rest = children(old.upcast_ref());
+    let mut after: Option<gtk::Widget> = None;
+    for fresh in children(new) {
+        let same = rest.iter().position(|w| kind(w) == kind(&fresh));
+        let child = match same.map(|at| rest.remove(at)) {
+            Some(child) if patch(&child, &fresh) => {
+                if child.prev_sibling() != after {
+                    old.reorder_child_after(&child, after.as_ref());
+                }
+                child
+            }
+            other => {
+                rest.extend(other);
+                fresh.unparent();
+                old.insert_child_after(&fresh, after.as_ref());
+                fresh
+            }
+        };
+        after = Some(child);
+    }
+    for gone in rest {
+        old.remove(&gone);
     }
 }
 

@@ -95,7 +95,10 @@ impl RunningCard {
             for said in running::not_listed(list) {
                 words(said.clone(), said);
             }
-            let hosts = state.agents.values().any(|s| !s.host.is_empty());
+            let hosts = state
+                .agents
+                .values()
+                .any(|s| app_core::otherhosts::elsewhere(&s.host));
             if hosts {
                 words(
                     "containers".into(),
@@ -134,6 +137,27 @@ impl RunningCard {
             Item::Words(words) => text(words, "dim-label").upcast(),
             Item::Running(row, note, gone) => self.row(row, note.as_deref(), *gone).upcast(),
         });
+        let rows = items.iter().any(|i| matches!(i.1, Item::Running(..)));
+        if !held {
+            self.place(rows);
+        }
+    }
+
+    /// While something runs it comes before all else on its page.
+    fn place(&self, first: bool) {
+        let Some(page) = self.root.parent().and_downcast::<gtk::Box>() else {
+            return;
+        };
+        let after = match first {
+            true => None,
+            false => page
+                .last_child()
+                .filter(|last| last != self.root.upcast_ref::<gtk::Widget>()),
+        };
+        let moves = first || after.is_some();
+        if moves && self.root.prev_sibling() != after {
+            page.reorder_child_after(&self.root, after.as_ref());
+        }
     }
 
     fn row(&self, row: &Row, note: Option<&str>, gone: bool) -> gtk::Box {
@@ -145,23 +169,30 @@ impl RunningCard {
         card.append(&text(&row.facts, "caption dim-label"));
         card.append(&text(&row.whose, ""));
         let mut actions = vec![];
-        if let Some(url) = row.open.clone() {
-            actions.push(button("Open", "sy-running-open", move |_| {
-                crate::util::open_uri(&url)
-            }));
+        for (words, url) in row.open.clone() {
+            let target = url.clone();
+            let open = button(&words, "sy-running-open", move |_| {
+                crate::util::open_uri(&target)
+            });
+            open.set_tooltip_text(Some(&url));
+            actions.push(open);
         }
         if let Some(address) = row.address.clone() {
-            actions.push(button("Copy address", "sy-running-copy", move |b| {
-                copy(b, &address)
-            }));
+            let target = address.clone();
+            let copied = button("Copy address", "sy-running-copy", move |b| copy(b, &target));
+            copied.set_tooltip_text(Some(&address));
+            actions.push(copied);
         }
         if let Some(session) = row.session.clone() {
             let ctx = Rc::downgrade(&self.ctx);
-            actions.push(button("Open agent", "sy-running-agent", move |_| {
+            let which = session.clone();
+            let agent = button("Open agent", "sy-running-agent", move |_| {
                 if let Some(ctx) = ctx.upgrade() {
-                    ctx.command(UiCommand::OpenAgent(session.clone(), None));
+                    ctx.command(UiCommand::OpenAgent(which.clone(), None));
                 }
-            }));
+            });
+            agent.set_tooltip_text(Some(&session));
+            actions.push(agent);
         }
         let (controller, id, force) = (self.ctx.controller.clone(), row.id.clone(), row.force);
         let stop = button(

@@ -398,7 +398,12 @@ impl Sidebar {
                             (&agent.id, agent_title(agent, state), row_detail(agent)),
                             (state_css(agent), state_label(agent.state)),
                             state.project_colors.get(project_path(agent)),
-                            (agent.pinned, project_path(agent), can_remove(state, agent)),
+                            (
+                                agent.pinned,
+                                project_path(agent),
+                                can_remove(state, agent),
+                                agent.running,
+                            ),
                         )
                     })
                     .collect();
@@ -471,7 +476,8 @@ impl Sidebar {
             self.list.append(&header_row);
             for &agent in &section.agents {
                 let color = state.project_colors.get(project_path(agent)).copied();
-                let row = agent_row(agent, &agent_title(agent, state), color);
+                let servers = servers_button(&self.ctx, agent.running);
+                let row = agent_row(agent, &agent_title(agent, state), color, servers);
                 set_progress(&row, agent);
                 let menu = agent_menu(state, agent, color);
                 attach_menu(&self.ctx, &row, menu, self.menu_watch());
@@ -940,10 +946,7 @@ fn row_detail(agent: &Session) -> String {
         }
         _ => state_label(agent.state).to_string(),
     };
-    let servers = app_core::running::count(agent.running)
-        .map(|servers| format!(" · {servers}"))
-        .unwrap_or_default();
-    format!("{} · {what}{servers}", agent_kind_label(agent.agent))
+    format!("{} · {what}", agent_kind_label(agent.agent))
 }
 
 fn circles_offered(state: &AppState) -> bool {
@@ -1000,7 +1003,26 @@ fn set_lines(holder: &gtk::Box, lines: &[String]) {
     }
 }
 
-fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::ListBoxRow {
+/// "2 servers" on a row leads to where they are listed.
+fn servers_button(ctx: &Rc<Ctx>, running: u32) -> Option<gtk::Button> {
+    let words = app_core::running::count(running)?;
+    let ctx = Rc::downgrade(ctx);
+    let button = crate::insight_ui::button(&words, "sy-row-servers", move |_| {
+        if let Some(ctx) = ctx.upgrade() {
+            ctx.command(UiCommand::OpenMachine);
+        }
+    });
+    button.add_css_class("caption");
+    button.add_css_class("sy-row-servers");
+    Some(button)
+}
+
+fn agent_row(
+    agent: &Session,
+    name: &str,
+    color: Option<ProjectColor>,
+    servers: Option<gtk::Button>,
+) -> gtk::ListBoxRow {
     let line = gtk::Box::new(gtk::Orientation::Horizontal, 10);
     line.set_margin_top(6);
     line.set_margin_bottom(6);
@@ -1029,7 +1051,17 @@ fn agent_row(agent: &Session, name: &str, color: Option<ProjectColor>) -> gtk::L
     sub.add_css_class("caption");
     sub.add_css_class("sy-secondary");
     sub.set_ellipsize(gtk::pango::EllipsizeMode::End);
-    text.append(&sub);
+    match servers {
+        None => text.append(&sub),
+        Some(servers) => {
+            let line = gtk::Box::new(gtk::Orientation::Horizontal, 4);
+            sub.set_hexpand(true);
+            sub.set_xalign(0.0);
+            line.append(&sub);
+            line.append(&servers);
+            text.append(&line);
+        }
+    }
     let marks = gtk::Box::new(gtk::Orientation::Vertical, 1);
     marks.set_widget_name("sy-marks");
     text.append(&marks);

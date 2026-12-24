@@ -95,6 +95,10 @@ pub struct Insight {
     pub bundles: Watched<String, Vec<Bundle>>,
     /// The window is minimised or hidden: nothing is read until it is back.
     pub away: bool,
+    /// The fetches that were asked for and not answered.
+    fetching: BTreeSet<(String, Option<String>)>,
+    /// The agent for which AWS is being asked.
+    asking_aws: Option<String>,
     /// Why "Stop" did not do it, by row.
     stop_notes: BTreeMap<String, String>,
     /// Why a fetch did not start, by repository and host.
@@ -108,6 +112,35 @@ pub struct Insight {
 }
 
 impl Insight {
+    /// False when this one is on its way already.
+    pub fn begin_fetch(&mut self, key: &(String, Option<String>)) -> bool {
+        self.fetching.insert(key.clone())
+    }
+
+    pub fn end_fetch(&mut self, key: &(String, Option<String>)) {
+        self.fetching.remove(key);
+    }
+
+    pub fn is_fetching(&self, key: &(String, Option<String>)) -> bool {
+        self.fetching.contains(key)
+    }
+
+    pub fn asking_aws(&self) -> Option<&str> {
+        self.asking_aws.as_deref()
+    }
+
+    pub fn set_asking_aws(&mut self, id: Option<String>) {
+        self.asking_aws = id;
+    }
+
+    /// The bundles not told yet: the agent, and the bundle's name.
+    pub fn untold(&self) -> Vec<(String, String)> {
+        self.to_tell
+            .iter()
+            .filter_map(|key| Some((key.0.clone(), self.heard.get(key)?.name.clone())))
+            .collect()
+    }
+
     pub fn stop_note(&self, id: &str) -> Option<&str> {
         self.stop_notes.get(id).map(String::as_str)
     }
@@ -155,15 +188,21 @@ impl Insight {
 
     /// A list that was read: what a failed "Stop" said has had its time.
     pub fn running_read(&mut self, number: u64, result: Result<Running, RpcError>) {
-        if result.is_ok() {
-            self.stop_notes.clear();
+        if let Ok(list) = &result {
+            self.stop_notes
+                .retain(|id, _| list.rows.iter().any(|row| row.id == *id));
         }
         self.running.take(number, &(), result);
     }
 
     pub fn branches_read(&mut self, number: u64, result: Result<Branches, RpcError>) {
-        if result.is_ok() {
-            self.fetch_problems.clear();
+        if let Ok(list) = &result {
+            self.fetch_problems.retain(|key, _| {
+                let repos = list.repos.iter();
+                repos
+                    .into_iter()
+                    .any(|r| r.repo == key.0 && r.host == key.1)
+            });
         }
         self.branches.take(number, &(), result);
     }

@@ -23,7 +23,8 @@ enum Item {
         fetching: bool,
         error: Option<String>,
     },
-    Agent(BranchView),
+    /// The row, and whether it takes two lines.
+    Agent(BranchView, bool),
 }
 
 pub struct BranchesPage {
@@ -31,6 +32,7 @@ pub struct BranchesPage {
     ctx: Rc<Ctx>,
     rows: Rows,
     sort: Cell<Sort>,
+    narrow: Cell<bool>,
 }
 
 impl BranchesPage {
@@ -55,13 +57,42 @@ impl BranchesPage {
         headings[0].set_active(true);
         root.append(&bar);
         let rows = Rows::new(8);
-        root.append(&scrolled(&clamped(&rows.root, 900)));
+        // No room for a row on one line: two.
+        let bin = adw::BreakpointBin::new();
+        bin.set_size_request(280, 200);
+        bin.set_vexpand(true);
+        bin.set_child(Some(&scrolled(&clamped(&rows.root, 1200))));
+        let breakpoint = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
+            adw::BreakpointConditionLengthType::MaxWidth,
+            860.0,
+            adw::LengthUnit::Px,
+        ));
+        bin.add_breakpoint(breakpoint.clone());
+        root.append(&bin);
         let page = Rc::new(BranchesPage {
             root,
             ctx: ctx.clone(),
             rows,
             sort: Cell::default(),
+            narrow: Cell::new(false),
         });
+        for narrow in [true, false] {
+            let weak = Rc::downgrade(&page);
+            let turn = move |_: &adw::Breakpoint| {
+                let weak = weak.clone();
+                // Not while GTK is laying the page out.
+                gtk::glib::idle_add_local_once(move || {
+                    if let Some(page) = weak.upgrade() {
+                        page.narrow.set(narrow);
+                        page.refresh(&page.ctx.controller.snapshot());
+                    }
+                });
+            };
+            match narrow {
+                true => breakpoint.connect_apply(turn),
+                false => breakpoint.connect_unapply(turn),
+            };
+        }
         for (sort, heading) in Sort::ALL.into_iter().zip(&headings) {
             heading.set_group((sort != Sort::NeedsYou).then(|| &headings[0]));
             let weak = Rc::downgrade(&page);
@@ -88,12 +119,8 @@ impl BranchesPage {
         if let Some(error) = &branches.error {
             words("error", error.clone());
         }
-        match &branches.value {
-            None if branches.error.is_none() => {
-                words("reading", "Reading the branches\u{2026}".into())
-            }
-            Some(list) if list.repos.is_empty() => words("none", "No agent has a branch.".into()),
-            _ => {}
+        if let Some(said) = branches::nothing(state) {
+            words("nothing", said.into());
         }
         for host in branches.value.iter().flat_map(|b| &b.not_listed) {
             let host = app_core::copies::visible(host);
@@ -125,7 +152,9 @@ impl BranchesPage {
                 },
             ));
             for row in rows {
-                items.push((format!("agent {at} {}", row.session_id), Item::Agent(row)));
+                let narrow = self.narrow.get();
+                let key = format!("agent {at} {} {narrow}", row.session_id);
+                items.push((key, Item::Agent(row, narrow)));
             }
         }
         self.rows.set(&items, |item| self.build(item));
@@ -168,46 +197,121 @@ impl BranchesPage {
                 head.append(&buttons([fetch]));
                 head.upcast()
             }
-            Item::Agent(row) => self.row(row).upcast(),
+            Item::Agent(row, narrow) => self.row(row, *narrow).upcast(),
         }
     }
 
-    fn row(&self, row: &BranchView) -> gtk::Box {
+    /// The same places in every row: agent, branch, against the base, not pushed, uncommitted,
+    /// pull request.
+    fn row(&self, row: &BranchView, narrow: bool) -> gtk::Box {
         let card = column(3, []);
         card.set_widget_name(&format!("sy-branch-{}", row.session_id));
         card.add_css_class("card");
         card.add_css_class("sy-insight-card");
-        card.append(&text(
-            &format!("{} \u{b7} {}", row.agent, row.state),
-            "heading",
-        ));
-        card.append(&text(&row.branch, "monospace"));
-        card.append(&text(
-            &row.facts.join(" \u{b7} "),
-            if row.needs_you { "" } else { "dim-label" },
-        ));
-        if let Some(commit) = &row.commit {
-            card.append(&text(commit, "caption dim-label"));
-        }
-        let mut actions = vec![];
-        let open = |label: &str, name: &str, panel: Option<Panel>| {
+        let open = |words: &str, css: &str, name: &str, tip: &str, panel: Option<Panel>| {
             let (ctx, id) = (Rc::downgrade(&self.ctx), row.session_id.clone());
-            button(label, name, move |_| {
+            let open = button("", name, move |_| {
                 if let Some(ctx) = ctx.upgrade() {
                     ctx.command(UiCommand::OpenAgent(id.clone(), panel));
                 }
-            })
+            });
+            open.set_child(Some(&cell(words, css)));
+            open.set_tooltip_text(Some(tip));
+            open
         };
-        actions.push(open("Open agent", "sy-branch-open", None));
+        let warns = |yes: bool| if yes { "warning" } else { "" };
+        let agent = format!("{} \u{b7} {}", row.agent, row.state);
+        let agent = open(&agent, "heading", "sy-branch-open", "Open agent", None);
+        let branch = gtk::Box::new(gtk::Orientation::Horizontal, 2);
+        let words = cell(&row.branch, "monospace");
+        words.set_tooltip_text(Some(&match &row.commit {
+            Some(commit) => format!("{}\n{commit}", row.branch),
+            None => row.branch.clone(),
+        }));
+        branch.append(&words);
         if let Some(name) = row.copy.clone() {
-            actions.push(button("Copy branch name", "sy-branch-copy", move |b| {
-                copy(b, &name)
-            }));
+            let tip = format!("Copy branch name {name}");
+            let copy_name = button("", "sy-branch-copy", move |b| copy(b, &name));
+            copy_name.set_icon_name("edit-copy-symbolic");
+            copy_name.set_tooltip_text(Some(&tip));
+            branch.append(&copy_name);
         }
-        if let Some(pull) = &row.pull {
-            actions.push(open(pull, "sy-branch-pull", Some(Panel::PullRequest)));
+        let base = cell(&row.base, warns(row.behind));
+        base.set_widget_name("sy-branch-base");
+        let pull: gtk::Widget = match &row.pull {
+            Some(pull) => open(
+                pull,
+                "accent",
+                "sy-branch-pull",
+                &format!("Open the pull request {pull}"),
+                Some(Panel::PullRequest),
+            )
+            .upcast(),
+            None => cell("", "").upcast(),
+        };
+        let cells: [gtk::Widget; 6] = [
+            agent.upcast(),
+            branch.upcast(),
+            base.upcast(),
+            cell(&row.pushed, warns(row.unpushed)).upcast(),
+            cell(&row.uncommitted, "").upcast(),
+            pull,
+        ];
+        let grid = gtk::Grid::new();
+        grid.set_column_homogeneous(true);
+        grid.set_column_spacing(4);
+        let [agent, branch, rest @ ..] = cells;
+        // Column and width of each, out of 19.
+        grid.attach(&agent, 0, 0, if narrow { 10 } else { 4 }, 1);
+        let (at, width) = if narrow { (10, 9) } else { (4, 4) };
+        grid.attach(&branch, at, 0, width, 1);
+        // Narrow: the rest is a second line of whole words.
+        let second = narrow.then(|| wrap_box(10, 2));
+        for (widget, (at, width)) in rest.into_iter().zip([(8, 4), (12, 2), (14, 3), (17, 2)]) {
+            match &second {
+                Some(line) => {
+                    line.append(&whole(widget));
+                }
+                None => grid.attach(&widget, at, 0, width, 1),
+            }
         }
-        card.append(&buttons(actions));
+        card.append(&grid);
+        if let Some(second) = second {
+            card.append(&second);
+        }
+        for warning in &row.warnings {
+            card.append(&text(warning, "warning caption"));
+        }
         card
     }
+}
+
+/// A cell outside the fixed places: as wide as its words.
+fn whole(cell: gtk::Widget) -> gtk::Widget {
+    let button = cell.downcast_ref::<gtk::Button>();
+    let label = button.and_then(|b| b.child()).unwrap_or(cell.clone());
+    if let Some(label) = label.downcast_ref::<gtk::Label>() {
+        label.set_ellipsize(gtk::pango::EllipsizeMode::None);
+        label.set_wrap(true);
+        label.set_width_chars(-1);
+        label.set_max_width_chars(-1);
+        label.set_hexpand(false);
+        label.set_visible(!label.text().is_empty());
+    }
+    cell
+}
+
+/// One line in a fixed place; what does not fit is on its tooltip.
+fn cell(words: &str, css: &str) -> gtk::Label {
+    let label = gtk::Label::new(Some(words));
+    label.set_xalign(0.0);
+    label.set_ellipsize(gtk::pango::EllipsizeMode::End);
+    label.set_width_chars(1);
+    label.set_max_width_chars(1);
+    label.set_hexpand(true);
+    label.set_tooltip_text(Some(words).filter(|w| !w.is_empty()));
+    for class in css.split(' ').filter(|c| !c.is_empty()) {
+        label.add_css_class(class);
+    }
+    label
 }

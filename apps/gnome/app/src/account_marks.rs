@@ -85,9 +85,11 @@ fn ask_preview(
     words: &gtk::Label,
     who: &str,
     current: impl FnOnce() -> bool + 'static,
+    answered: impl FnOnce() + 'static,
 ) {
     let (words, state, who) = (words.downgrade(), Rc::downgrade(ctx), who.to_string());
     ctx.call::<Account>(method::ACCOUNTS_PREVIEW, params, move |result| {
+        answered();
         let (Some(words), Some(ctx)) = (words.upgrade(), state.upgrade()) else {
             return;
         };
@@ -139,11 +141,13 @@ impl StartAccounts {
             .append(&crate::insight_ui::buttons([crate::insight_ui::button(
                 "Ask AWS",
                 "sy-ask-aws",
-                move |_| {
+                move |button| {
                     if let Some(this) = weak.upgrade() {
-                        let count = this.places.borrow().len();
-                        for (place, words) in this.places.borrow().clone() {
-                            this.ask(&place, &words, true, count);
+                        let places = this.places.borrow().clone();
+                        let count = places.len();
+                        let done = asking(button, count);
+                        for (place, words) in places {
+                            this.ask(&place, &words, true, count, done.clone());
                         }
                     }
                 },
@@ -170,7 +174,7 @@ impl StartAccounts {
                     Some((_, words)) if (old.len() > 1) == several => words.clone(),
                     _ => {
                         let words = crate::insight_ui::text("", "caption dim-label");
-                        self.ask(&place, &words, false, count);
+                        self.ask(&place, &words, false, count, || {});
                         words
                     }
                 };
@@ -187,6 +191,7 @@ impl StartAccounts {
         words: &gtk::Label,
         ask_aws: bool,
         count: usize,
+        answered: impl FnOnce() + 'static,
     ) {
         let Some(ctx) = self.ctx.upgrade() else {
             return;
@@ -214,7 +219,25 @@ impl StartAccounts {
                 app_core::copies::visible(&format!("In {name}{on}, an agent"))
             }
         };
-        ask_preview(&ctx, params, words, &who, || true);
+        ask_preview(&ctx, params, words, &who, || true, answered);
+    }
+}
+
+/// Whether AWS is asked too, and what to call when the answer is there.
+type Ask = dyn Fn(bool, Box<dyn FnOnce()>);
+
+/// The button is off while AWS is asked; on again after `answers` answers.
+fn asking(button: &gtk::Button, answers: usize) -> impl Fn() + Clone + 'static {
+    button.set_sensitive(false);
+    button.set_label("Asking AWS\u{2026}");
+    let left = Rc::new(Cell::new(answers));
+    let button = button.downgrade();
+    move || {
+        left.set(left.get().saturating_sub(1));
+        if let Some(button) = button.upgrade().filter(|_| left.get() == 0) {
+            button.set_label("Ask AWS");
+            button.set_sensitive(true);
+        }
     }
 }
 
@@ -233,10 +256,10 @@ pub fn preview(
     let words = crate::insight_ui::text("", "caption dim-label");
     root.append(&words);
     let asked = Rc::new(Cell::new(0u64));
-    let ask: Rc<dyn Fn(bool)> = Rc::new({
+    let ask: Rc<Ask> = Rc::new({
         let ctx = Rc::downgrade(ctx);
         let (repo, host, words) = (repo.downgrade(), host.downgrade(), words.downgrade());
-        move |ask_aws| {
+        move |ask_aws, answered: Box<dyn FnOnce()>| {
             let (Some(ctx), Some(repo), Some(host)) =
                 (ctx.upgrade(), repo.upgrade(), host.upgrade())
             else {
@@ -260,10 +283,9 @@ pub fn preview(
             let Some(words) = words.upgrade() else {
                 return;
             };
-            ask_preview(&ctx, params, &words, "This agent", move || {
-                // An older answer is about another folder.
-                asked.get() == number
-            });
+            // An older answer is about another folder.
+            let current = move || asked.get() == number;
+            ask_preview(&ctx, params, &words, "This agent", current, answered);
         }
     });
     // Not for every letter that is typed.
@@ -276,7 +298,7 @@ pub fn preview(
             let (waiting, ask) = (waiting.clone(), ask.clone());
             gtk::glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
                 if waiting.get() == turn {
-                    ask(false);
+                    ask(false, Box::new(|| {}));
                 }
             });
         }
@@ -288,9 +310,9 @@ pub fn preview(
     root.append(&crate::insight_ui::buttons([crate::insight_ui::button(
         "Ask AWS",
         "sy-ask-aws",
-        move |_| again(true),
+        move |button| again(true, Box::new(asking(button, 1))),
     )]));
-    ask(false);
+    ask(false, Box::new(|| {}));
     Some(root)
 }
 
@@ -403,6 +425,14 @@ impl MarksEditor {
         )]));
         self.list.append(&root);
         self.rows.borrow_mut().push(row);
+    }
+
+    /// A row says one of the two only: it is not kept, and that is said.
+    pub fn incomplete(&self) -> bool {
+        self.rows
+            .borrow()
+            .iter()
+            .any(|row| row.value.text().trim().is_empty() != row.name.text().trim().is_empty())
     }
 
     /// The rows that say both what and how it is called.

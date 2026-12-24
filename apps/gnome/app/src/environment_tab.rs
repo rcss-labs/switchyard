@@ -24,7 +24,8 @@ enum Item {
     Words(String, &'static str),
     Account(&'static str, String, Option<ProjectColor>),
     Tool(Tool),
-    LookAgain,
+    /// True while AWS is being asked.
+    LookAgain(bool),
     UseMyPath(Option<String>),
 }
 
@@ -62,7 +63,7 @@ impl EnvironmentTab {
                 }
             },
             // What is read on this computer alone; AWS is not asked.
-            Some((60, |controller| controller.load_account(false, false))),
+            Some((60, |controller| controller.load_account(true, false))),
         );
         tab
     }
@@ -83,7 +84,9 @@ impl EnvironmentTab {
         if state.has(CAPABILITY_TOOLBOX) {
             tool_items(state, &id, &mut items);
         }
-        items.push(Item::LookAgain);
+        items.push(Item::LookAgain(
+            state.insight.asking_aws() == Some(id.as_str()),
+        ));
         let items: Vec<(String, Item)> = items
             .into_iter()
             .enumerate()
@@ -159,18 +162,25 @@ impl EnvironmentTab {
                 ));
                 card.upcast()
             }
-            Item::LookAgain => {
+            Item::LookAgain(asking) => {
                 let controller = self.ctx.controller.clone();
-                buttons([button("Look again", "sy-look-again", move |_| {
-                    controller.load_account(true, true);
+                let words = if *asking {
+                    "Asking AWS\u{2026}"
+                } else {
+                    "Look again"
+                };
+                let again = button(words, "sy-look-again", move |_| {
                     controller.load_toolbox(true);
-                })])
-                .upcast()
+                    controller.load_account(true, true);
+                });
+                again.set_sensitive(!asking);
+                buttons([again]).upcast()
             }
             Item::UseMyPath(host) => {
                 let (ctx, host) = (self.ctx.clone(), host.clone());
                 let line = column(4, []);
-                line.append(&buttons([button(
+                let on = host.clone().unwrap_or_default();
+                let used = button(
                     "Use my terminal's PATH from now",
                     "sy-use-path",
                     move |_| {
@@ -178,14 +188,15 @@ impl EnvironmentTab {
                         let ctx = ctx.clone();
                         on_main(
                             move |done| controller.refresh_path(host.as_deref(), done),
-                            move |result: app_core::RpcResult<()>| {
-                                if let Err(e) = result {
-                                    ctx.toast(&app_core::copies::visible(&e.user_message()));
-                                }
+                            move |result: app_core::RpcResult<()>| match result {
+                                Ok(()) => ctx.toast("The PATH of your terminal is used from now."),
+                                Err(e) => ctx.toast(&app_core::copies::visible(&e.user_message())),
                             },
                         );
                     },
-                )]));
+                );
+                used.set_tooltip_text(Some(&on));
+                line.append(&buttons([used]));
                 line.append(&text(
                     "A running agent keeps the PATH it has.",
                     "caption dim-label",
@@ -235,7 +246,7 @@ fn tool_items(state: &AppState, id: &str, items: &mut Vec<Item>) {
         );
         if toolbox::path_differs(found) {
             let host = state.agents.get(id).map(|s| s.host.clone());
-            let host = host.filter(|h| !h.is_empty());
+            let host = host.filter(|h| app_core::otherhosts::elsewhere(h));
             items.push(Item::UseMyPath(host));
         }
     }

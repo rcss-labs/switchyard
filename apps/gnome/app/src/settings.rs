@@ -766,6 +766,7 @@ impl SettingsView {
                 suggest: suggest.clone(),
                 base: base.clone(),
             });
+        let said = self.ctx.clone();
         self.save_settings_bar(&column, base, move |s| {
             if let Some(row) = &tool_names {
                 s.toolbox_names = row
@@ -778,6 +779,9 @@ impl SettingsView {
             if let Some((ask, marks)) = &accounts {
                 s.ask_aws_identity = ask.is_active();
                 s.account_marks = marks.marks();
+                if marks.incomplete() {
+                    said.toast("A name without its account number, context or login is not kept.");
+                }
             }
             if let Some(row) = &circles {
                 s.notice_circles = row.is_active();

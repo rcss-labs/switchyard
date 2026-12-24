@@ -24,7 +24,7 @@ pub struct FilesTab {
     key: RefCell<Option<FilesKey>>,
     shown: Cell<bool>,
     /// The counts of the session when the files were last read.
-    seen: Cell<Option<(u32, u32)>>,
+    seen: Cell<Option<Option<(u32, u32)>>>,
 }
 
 impl FilesTab {
@@ -135,6 +135,7 @@ impl FilesTab {
                             key.query.clear();
                         }
                         tab.search.set_text("");
+                        tab.seen.set(None);
                     }
                     let key = tab.key.borrow().clone().filter(|_| shown);
                     controller.show_files(key);
@@ -183,8 +184,14 @@ impl FilesTab {
             .get(&key.id)
             .and_then(|s| s.files.as_ref())
             .map(|f| (f.read, f.changed));
-        if self.seen.replace(counts) != counts && state.insight.files.value.is_some() {
-            self.ctx.controller.load_files();
+        // Kept until there is a list: a change while the first is on its way is read after it.
+        match self.seen.get() {
+            None => self.seen.set(Some(counts)),
+            Some(before) if before != counts && state.insight.files.value.is_some() => {
+                self.seen.set(Some(counts));
+                self.ctx.controller.load_files();
+            }
+            Some(_) => {}
         }
         self.render(state);
     }
@@ -215,8 +222,13 @@ impl FilesTab {
             head.set_label(&label);
         }
         self.note.set_text(&files_seen::note(files, list));
-        let folder = state.agents.get(&key.id).map_or("", |s| s.path.as_str());
-        let rows = files_seen::rows(files, list, folder, Utc::now());
+        let agent = state.agents.get(&key.id);
+        let folder = agent.map_or("", |s| s.path.as_str());
+        let mut rows = files_seen::rows(files, list, folder, Utc::now());
+        let open = agent.is_some_and(|s| files_seen::can_open(&s.host, folder));
+        for row in &mut rows {
+            row.open = open;
+        }
         let none = match (key.query.is_empty(), list) {
             _ if !rows.is_empty() => String::new(),
             (_, List::Read) if !files.reads_known => String::new(),
@@ -254,7 +266,11 @@ fn file_row(ctx: &std::rc::Weak<Ctx>, row: &FileRow) -> gtk::Box {
     });
     let full = row.full.clone();
     let copy_path = button("Copy path", "sy-file-copy", move |b| copy(b, &full));
-    let mut actions = vec![open, copy_path];
+    let mut actions = vec![];
+    if row.open {
+        actions.push(open);
+    }
+    actions.push(copy_path);
     if let Some(sentence) = row.tell.clone() {
         let ctx = ctx.clone();
         actions.push(button("Tell the agent", "sy-file-tell", move |_| {

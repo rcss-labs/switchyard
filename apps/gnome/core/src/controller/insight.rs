@@ -94,6 +94,9 @@ impl Controller {
     pub fn fetch_branches(&self, repo: &str, host: Option<&str>) {
         let key = (repo.to_string(), host.map(str::to_string));
         let number = self.edit_insight(|i| {
+            if !i.begin_fetch(&key) {
+                return None;
+            }
             i.fetch_problems.remove(&key);
             i.branches.begin()
         });
@@ -104,10 +107,13 @@ impl Controller {
         }
         let this = self.clone();
         self.call_insight::<Branches>(method::BRANCHES_FETCH, params, move |result| {
-            this.edit_insight(|i| match result {
-                Ok(branches) => i.branches.take(number, &(), Ok(branches)),
-                Err(e) => {
-                    i.fetch_problems.insert(key, visible(&e.user_message()));
+            this.edit_insight(|i| {
+                i.end_fetch(&key);
+                match result {
+                    Ok(branches) => i.branches.take(number, &(), Ok(branches)),
+                    Err(e) => {
+                        i.fetch_problems.insert(key, visible(&e.user_message()));
+                    }
                 }
             });
         });
@@ -226,10 +232,24 @@ impl Controller {
     }
 
     pub fn load_account(&self, refresh: bool, ask_aws: bool) {
-        let params: fn(&String) -> Value = match (refresh, ask_aws) {
-            (false, false) => |id| json!({"id": id}),
-            (true, false) => |id| json!({"id": id, "refresh": true}),
-            _ => |id| json!({"id": id, "refresh": true, "ask_aws": true}),
+        // A read on the way of a question to AWS would pass its answer.
+        if self
+            .inner
+            .state
+            .lock()
+            .unwrap()
+            .insight
+            .asking_aws()
+            .is_some()
+        {
+            return;
+        }
+        if ask_aws {
+            return self.ask_aws();
+        }
+        let params: fn(&String) -> Value = match refresh {
+            true => |id| json!({"id": id, "refresh": true}),
+            false => |id| json!({"id": id}),
         };
         self.read(
             CAPABILITY_ACCOUNT,
@@ -237,6 +257,27 @@ impl Controller {
             |i| &mut i.account,
             params,
         );
+    }
+
+    fn ask_aws(&self) {
+        if !self.reads(CAPABILITY_ACCOUNT) {
+            return;
+        }
+        let Some((id, number)) = self.edit_insight(|i| {
+            let asked = i.account.begin();
+            i.set_asking_aws(asked.as_ref().map(|a| a.0.clone()));
+            asked
+        }) else {
+            return;
+        };
+        let params = json!({"id": id, "refresh": true, "ask_aws": true});
+        let this = self.clone();
+        self.call_insight::<Account>(method::SESSIONS_ACCOUNT, params, move |result| {
+            this.edit_insight(|i| {
+                i.set_asking_aws(None);
+                i.account.take(number, &id, result);
+            });
+        });
     }
 
     pub fn show_bundles(&self, id: Option<String>) {

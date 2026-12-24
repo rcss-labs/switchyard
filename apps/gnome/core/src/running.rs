@@ -13,8 +13,8 @@ pub struct Row {
     pub facts: String,
     pub whose: String,
     pub session: Option<String>,
-    /// `http://localhost:PORT`, on this computer only.
-    pub open: Option<String>,
+    /// Words and address of a button for each port, on this computer only.
+    pub open: Vec<(String, String)>,
     /// For a row of another computer: what to copy.
     pub address: Option<String>,
     pub force: bool,
@@ -53,6 +53,27 @@ fn whose(row: &RunningRow) -> String {
         RunningBy::Folder => format!("stands in the folder of {who}"),
         _ => who,
     }
+}
+
+fn open_buttons(ports: &[Port]) -> Vec<(String, String)> {
+    let several = ports.len() > 1;
+    ports
+        .iter()
+        .map(|p| {
+            let address = visible(&p.address);
+            // What listens on every address, or on this computer, is reached by its name.
+            let at = match address.as_str() {
+                "" | "*" | "0.0.0.0" | "::" | "127.0.0.1" | "::1" => "localhost".into(),
+                v6 if v6.contains(':') => format!("[{v6}]"),
+                _ => address,
+            };
+            let words = match several {
+                true => format!("Open :{}", p.port),
+                false => "Open".into(),
+            };
+            (words, format!("http://{at}:{}", p.port))
+        })
+        .collect()
 }
 
 pub fn rows(running: &Running, now: DateTime<Utc>) -> Vec<Row> {
@@ -99,9 +120,10 @@ pub fn rows(running: &Running, now: DateTime<Utc>) -> Vec<Row> {
                     .is_some()
                     .then(|| row.session_id.clone())
                     .flatten(),
-                open: port
-                    .filter(|_| local)
-                    .map(|p| format!("http://localhost:{}", p.port)),
+                open: match local {
+                    true => open_buttons(&row.ports),
+                    false => vec![],
+                },
                 address: port
                     .filter(|_| !local)
                     .map(|p| format!("{}:{}", visible(&p.address), p.port)),

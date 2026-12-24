@@ -71,6 +71,8 @@ fn status(bundle: &Bundle) -> String {
                     .to_string()
             };
             words.push(format!("logs from {} to {}", day(from), day(to)));
+        } else if bundle.state == BundleState::Ready {
+            words.push("times not recognised".into());
         }
         words.join(" \u{b7} ")
     };
@@ -117,6 +119,12 @@ pub fn card(bundle: &Bundle) -> Card {
         )
     });
     let mut errors: Vec<String> = errors.collect();
+    if errors.is_empty() && bundle.state == BundleState::Ready {
+        errors.push(match &bundle.counted {
+            Some(counted) if counted.done == 0 => "error lines not counted".into(),
+            _ => "no error lines".to_string(),
+        });
+    }
     if let Some(counted) = &bundle.counted {
         errors.push(format!(
             "counted in {} of {} files",
