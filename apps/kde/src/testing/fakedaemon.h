@@ -192,6 +192,17 @@ public:
     /// Sets the session's progress and pushes session_changed.
     void report(const QString &session, const sy::RunProgress &progress);
 
+    // The instruments on agents (fake015.cpp, docs/api.md "Instruments on agents"), answered from the fixtures of
+    // crates/core/tests/fixtures. `seedInsight` adds the capabilities and gives the demo agents their figures.
+    void installInsight();
+    void seedInsight();
+    QJsonObject branches, seenFiles, toolbox, running, account;
+    QList<QJsonObject> bundles;
+    QList<QJsonObject> fetches, fileAsks, toolboxAsks, pathRefreshes, stops, bundleAdds, accountAsks, previewAsks; // params
+    std::optional<QPair<int, QString>> stopFailure, bundleFailure;
+    bool stopDeferred = false, branchesDeferred = false, bundleDeferred = false;
+    void pushBundle(const QString &session, const QJsonObject &bundle);
+
     // copies.* (fakecopies.cpp, docs/api.md "Copies"). `seedCopies` adds the capability and invented copies. A job
     // goes on only when the test moves it with `moveJob` and `endJob`.
     void installCopies();

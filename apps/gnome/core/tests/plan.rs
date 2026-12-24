@@ -158,8 +158,7 @@ fn seen_moves_when_the_screen_is_left_and_not_before() {
     start_and_load(&r);
     // Never shown: nothing to have seen.
     r.controller.plan_hide();
-    r.controller.plan_show();
-    wait_for_state(&r.controller, "plan", |s| s.plan.is_some());
+    look(&r);
     assert_eq!(gets(&r, "plan.seen"), 0);
     r.controller.plan_hide();
     wait_for_state(&r.controller, "seen", |s| {
@@ -414,23 +413,72 @@ fn the_mark_counts_the_waits_of_the_plan() {
     assert_eq!(plan::waits_mark(&r.controller.snapshot()), waits);
 }
 
+/// Shows the screen and waits until the look has been answered.
+fn look(r: &Rig) {
+    let before = gets(r, "plan.get");
+    r.controller.plan_show();
+    wait_until("the look", || gets(r, "plan.get") > before);
+    pause();
+}
+
 #[test]
-fn a_look_that_could_not_be_told_is_told_again_but_not_while_looking() {
+fn a_look_that_could_not_be_told_is_not_told_later() {
     let mut data = data();
     data.failing_methods.push("plan.seen".into());
     let r = rig(data);
     start_and_load(&r);
-    r.controller.plan_show();
-    wait_for_state(&r.controller, "plan", |s| s.plan.is_some());
+    look(&r);
     r.controller.plan_hide();
-    wait_until("the first try", || gets(&r, "plan.seen") == 1);
-    std::thread::sleep(Duration::from_millis(100));
+    wait_until("the one try", || gets(&r, "plan.seen") == 1);
+    pause();
     r.core.data().failing_methods.clear();
-    r.controller.resend_seen();
-    wait_until("the second try", || gets(&r, "plan.seen") == 2);
-    std::thread::sleep(Duration::from_millis(100));
-    r.controller.resend_seen();
-    assert_eq!(gets(&r, "plan.seen"), 2, "told once");
+    r.core.kick_clients();
+    r.core.push_event(&Event::PlanChanged {});
+    r.controller
+        .plan_tick(Instant::now() + Duration::from_secs(61));
+    pause();
+    pause();
+    assert_eq!(
+        gets(&r, "plan.seen"),
+        1,
+        "what changed since was never seen"
+    );
+}
+
+#[test]
+fn leaving_after_a_reading_that_failed_tells_nothing() {
+    let r = rig(data());
+    start_and_load(&r);
+    wait_for_state(&r.controller, "the mark", |s| s.plan.is_some());
+    // What is on the screen is what the mark has read: the look itself fails.
+    r.core.data().failing_methods.push("plan.get".into());
+    look(&r);
+    r.controller.plan_hide();
+    pause();
+    assert_eq!(gets(&r, "plan.seen"), 0);
+
+    // Read once, then a change that cannot be read.
+    r.core.data().failing_methods.clear();
+    look(&r);
+    r.core.data().failing_methods.push("plan.get".into());
+    r.core.push_event(&Event::PlanChanged {});
+    wait_for_state(&r.controller, "why", |s| s.plan_error.is_some());
+    r.controller.plan_hide();
+    pause();
+    assert_eq!(gets(&r, "plan.seen"), 0);
+}
+
+#[test]
+fn what_changed_while_the_window_was_minimised_is_not_told_as_seen() {
+    let r = rig(data());
+    start_and_load(&r);
+    look(&r);
+    r.controller.plan_pause(true);
+    r.core.push_event(&Event::PlanChanged {});
+    pause();
+    r.controller.plan_hide();
+    pause();
+    assert_eq!(gets(&r, "plan.seen"), 0);
 }
 
 #[test]

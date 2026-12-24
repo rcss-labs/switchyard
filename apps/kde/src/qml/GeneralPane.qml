@@ -6,6 +6,7 @@ import org.kde.kirigami as Kirigami
 SettingsPane {
     id: pane
     title: "General"
+    saveName: "generalSave"
     function fill(settings) {
         poll.value = settings.poll_interval_seconds || 120
         agent.currentIndex = Math.max(0, ["claude", "codex"].indexOf(settings.default_agent || "claude"))
@@ -20,6 +21,7 @@ SettingsPane {
         limitNotices.checked = settings.limit_notices !== false
         continueAfterLimit.checked = settings.continue_after_limit === true
         suggestByLimits.checked = settings.suggest_agent_by_limits === true
+        insight.fill(settings)
         planReports.checked = settings.plan_reports !== false
     }
     // A Core without remote_control is not given one: saving keeps every field Core sent.
@@ -33,7 +35,8 @@ SettingsPane {
             app.circles.supported ? { notice_circles: noticeCircles.checked } : {},
             app.limits.supported ? { limit_notices: limitNotices.checked, continue_after_limit: continueAfterLimit.checked,
                                      suggest_agent_by_limits: suggestByLimits.checked } : {},
-            app.plan.supported ? { plan_reports: planReports.checked } : {})
+            app.plan.supported ? { plan_reports: planReports.checked } : {},
+            insight.collect())
     }
     function load() { keepingEdits(fill, collect) }
     // Kept apart from load(): configChanged fires for unrelated loads and must not wipe a path being typed.
@@ -184,6 +187,10 @@ SettingsPane {
         QQC2.TextField { id: scratch; objectName: "scratchFolders"; Kirigami.FormData.label: "Scratch folders:"; Layout.fillWidth: true; font.family: "monospace" }
         QQC2.TextField { id: graduate; Kirigami.FormData.label: "Graduated repos go to:"; Layout.fillWidth: true; font.family: "monospace" }
                 }
+            }
+            InsightSettings {
+                id: insight
+                Layout.fillWidth: true
             }
             Panel {
                 title: "Programs"

@@ -180,6 +180,10 @@ struct Session {
     bool circlesQuiet = false;           // "It is fine"
     int collisions = 0;                  // cards of two agents on one file that are not quiet
     std::optional<LimitStop> limitStop;
+    // Instruments on agents (docs/api.md): kept as Core sent them.
+    std::optional<QJsonObject> files;   ///< {read, changed}
+    int running = 0;                    ///< servers left running; left out when none
+    std::optional<QJsonObject> account; ///< Account
     static std::optional<Session> fromJson(const QJsonObject &o);
     QJsonObject toJson() const;
 };
@@ -515,7 +519,7 @@ inline constexpr int Disconnected = -1;
 } // namespace error_code
 
 struct Event {
-    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CollisionsChanged, LimitsChanged, PlanChanged, TunnelsChanged, LogChanged, LogFilterChanged, TerminalType, CopiesChanged };
+    enum class Type { SessionChanged, SessionRemoved, InboxChanged, HostChanged, Notice, ExtensionsChanged, UpdateChanged, TerminalWanted, ConnectorsChanged, ProjectsChanged, TemplatesChanged, PullRequestChanged, SearchIndexChanged, TicketCheckChanged, TeachChanged, CollisionsChanged, LimitsChanged, PlanChanged, TunnelsChanged, LogChanged, LogFilterChanged, TerminalType, CopiesChanged, BranchesChanged, RunningChanged, ToolboxChanged, BundleChanged };
     Type type = Type::Notice;
     Session session;     // SessionChanged
     Host host;           // HostChanged
@@ -554,6 +558,7 @@ struct CreateSessionRequest {
     QString sourceItemId, agent, host, firstPrompt;
     std::optional<bool> remoteControl; // Claude only; none: Core uses its setting
     QStringList attachments;           // absolute paths on Core's computer (capability "attachments")
+    QStringList bundles;               // archives Core unpacks before the agent starts (capability "bundles")
     QJsonObject toJson() const;
 };
 

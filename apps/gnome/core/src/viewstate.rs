@@ -25,6 +25,7 @@ pub enum SavedSelection {
     Usage,
     Machine,
     Search,
+    Branches,
 }
 
 /// The colour scheme the owner chose. Kept by the client, not by Core, and applied at once.
@@ -165,6 +166,9 @@ pub fn resolve_selection(saved: Option<&SavedSelection>, state: &AppState) -> Sa
     match saved {
         None => fallback(),
         Some(SavedSelection::Agent { id }) if !state.agents.contains_key(id) => fallback(),
+        Some(SavedSelection::Branches) if !state.has(switchyard_proto::CAPABILITY_BRANCHES) => {
+            fallback()
+        }
         Some(other) => other.clone(),
     }
 }

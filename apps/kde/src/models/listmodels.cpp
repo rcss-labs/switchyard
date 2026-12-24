@@ -41,7 +41,7 @@ int groupOrder(const QString &group)
 
 namespace AgentRole {
 enum { Id = Qt::UserRole + 1, Name, Agent, Host, WorkspaceKind, Branch, State, StateLabel, Group, WaitingReason,
-       SourceItemId, PrUrl, IsScratch, Path, WaitingWords, FinishedTurn, Pinned, RepoPath, ProjectColor,
+       SourceItemId, PrUrl, IsScratch, Path, WaitingWords, FinishedTurn, Pinned, RepoPath, ProjectColor, Account, Running, FilesSeen,
        ProgressLine, ProgressDone, ProgressTotal, WorkingSince, Circling };
 }
 
@@ -83,6 +83,9 @@ QVariant AgentTraits::data(const Session &s, int role)
     case AgentRole::PrUrl: return s.prUrl;
     case AgentRole::IsScratch: return s.workspaceKind == WorkspaceKind::Scratch;
     case AgentRole::Path: return s.path;
+    case AgentRole::Account: return s.account ? s.account->toVariantMap() : QVariantMap();
+    case AgentRole::Running: return s.running;
+    case AgentRole::FilesSeen: return s.files ? s.files->toVariantMap() : QVariantMap();
     case AgentRole::ProgressLine: return !s.progress ? QString() : s.progress->current.isEmpty() ? s.progress->activity : s.progress->current;
     case AgentRole::ProgressDone: return s.progress && s.progress->hasList ? s.progress->done : 0;
     case AgentRole::ProgressTotal: return s.progress && s.progress->hasList ? s.progress->total : 0;
@@ -358,6 +361,9 @@ QHash<int, QByteArray> AgentListModel::roleNames() const
     roles.insert(AgentRole::Pinned, "pinned");
     roles.insert(AgentRole::RepoPath, "repoPath");
     roles.insert(AgentRole::ProjectColor, "projectColor");
+    roles.insert(AgentRole::Account, "account");
+    roles.insert(AgentRole::Running, "running");
+    roles.insert(AgentRole::FilesSeen, "filesSeen");
     return roles;
 }
 

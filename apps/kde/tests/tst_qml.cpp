@@ -860,7 +860,7 @@ private slots:
         s.shot("41-update-whats-new");
         QMetaObject::invokeMethod(actionNamed(s, "whatsNewDialog"), "close");
         s.settle(400);
-        QVERIFY(!s.itemNamed("whatsNewText")->isVisible());
+        QTRY_VERIFY(!s.itemNamed("whatsNewText")->isVisible());
 
         s.daemon.update.phase = UpdatePhase::Downloading;
         s.daemon.update.progress = 42;
@@ -2354,8 +2354,9 @@ private slots:
         int widthOfOthers = 0, diffWidth = 0;
         for (const char *panel : kPanels) {
             click(s, QString("panelButton-") + panel);
+            // It slides in; under load that takes longer than any fixed wait.
+            QTRY_VERIFY2(!panelRect(s).isEmpty() && qAbs(panelRect(s).right() - host.right()) <= 1, panel);
             const QRect p = panelRect(s);
-            QVERIFY2(!p.isEmpty(), panel);
             QVERIFY(s.itemNamed(QString("panelButton-") + panel)->property("checked").toBool());
             QVERIFY(s.window->terminalHost()->isVisible());
             QCOMPARE(s.window->terminalHost()->geometry(), host);
@@ -2386,7 +2387,7 @@ private slots:
         QCOMPARE(panelRect(s).width(), narrow);
         QCOMPARE(s.window->terminalHost()->geometry(), host);
         click(s, "panelButton-workers"); // the same icon closes
-        QVERIFY(panelRect(s).isEmpty());
+        QTRY_VERIFY(panelRect(s).isEmpty());
         QVERIFY(terminalAt(s, QPoint(host.right() - 5, host.center().y())));
         QCOMPARE(s.window->terminalHost()->geometry(), host);
         s.shot("panel-closed");
@@ -5474,6 +5475,245 @@ private slots:
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 
+    static QString zipAndPicture(QTemporaryDir &dir, QObject *files)
+    {
+        QStringList paths;
+        for (const char *name : {"dump.zip", "shot.png"}) {
+            QFile f(dir.filePath(name));
+            if (!f.open(QIODevice::WriteOnly) || f.write("x") != 1) qFatal("no file");
+            paths << f.fileName();
+        }
+        QMetaObject::invokeMethod(files, "add", Q_ARG(QStringList, paths));
+        return paths.first();
+    }
+    static QStringList strings(const QJsonValue &list)
+    {
+        QStringList out;
+        for (const auto &v : list.toArray()) out << v.toString();
+        return out;
+    }
+
+    void theNewAgentsRequestCarriesArchivesAsBundles()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QQuickItem *chips = openSheetFor(s, "i2");
+        QVERIFY(chips);
+        QTemporaryDir dir;
+        const QString archive = zipAndPicture(dir, qvariant_cast<QObject *>(chips->property("files")));
+        QTRY_VERIFY(shown(s, "chip_1"));
+        click(s, "sheetButtonsAccept");
+        QTRY_COMPARE(s.daemon.creates.size(), 1);
+        QCOMPARE(strings(s.daemon.creates[0].value("bundles")), QStringList{archive});
+        QCOMPARE(strings(s.daemon.creates[0].value("attachments")), QStringList{dir.filePath("shot.png")});
+    }
+
+    void startingSeveralSaysTheAccountAndTakesBundles()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        s.daemon.seedCare();
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(s.controller.inbox()->rowCount() > 3);
+        QObject *sheet = s.window->quickWidget()->rootObject()->findChild<QObject *>("startSheet");
+        QMetaObject::invokeMethod(sheet, "start", Q_ARG(QVariant, QVariant(QStringList{"i2", "i4"})));
+        QTRY_VERIFY(shown(s, "attachButton"));
+        QTRY_VERIFY(shown(s, "lineMark_i2_aws") && shown(s, "lineMark_i4_aws"));
+        QVERIFY(!s.daemon.previewAsks.isEmpty());
+        for (const QJsonObject &asked : std::as_const(s.daemon.previewAsks)) QVERIFY(!asked.value("ask_aws").toBool());
+        // Each line asks for its own repository and computer.
+        QObject *plan = s.controller.startPlan();
+        const int before = s.daemon.previewAsks.size();
+        QMetaObject::invokeMethod(plan, "setRepo", Q_ARG(QString, "i2"), Q_ARG(QString, "/home/sam/code/other"));
+        QTRY_VERIFY(s.daemon.previewAsks.size() > before);
+        QCOMPARE(s.daemon.previewAsks.last().value("repo").toString(), QString("/home/sam/code/other"));
+        QTemporaryDir dir;
+        const QString archive = zipAndPicture(dir, qvariant_cast<QObject *>(s.itemNamed("attachmentChips")->property("files")));
+        QTRY_VERIFY(plan->property("canStart").toBool());
+        s.settle(300);
+        s.shot("start-several-account");
+        QMetaObject::invokeMethod(plan, "start");
+        QTRY_COMPARE(s.daemon.creates.size(), 2);
+        for (const QJsonObject &create : std::as_const(s.daemon.creates)) {
+            QCOMPARE(strings(create.value("bundles")), QStringList{archive});
+            QCOMPARE(strings(create.value("attachments")), QStringList{dir.filePath("shot.png")});
+        }
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aTicketsAttachmentIsGivenToTheChosenAgent()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "inboxRow_i1"));
+        s.settle(400);
+        click(s, "inboxRow_i1");
+        QTRY_VERIFY(s.itemNamed("giveBundle_1"));
+        s.scrollTo("giveBundle_1");
+        s.settle(400);
+        click(s, "giveBundle_1");
+        QTRY_VERIFY(shown(s, "giveTo_s1"));
+        s.settle(300);
+        click(s, "giveTo_s1");
+        QTRY_COMPARE(s.daemon.bundleAdds.size(), 1);
+        QCOMPARE(s.daemon.bundleAdds[0].value("session_id").toString(), QString("s1"));
+        QCOMPARE(s.daemon.bundleAdds[0].value("item_id").toString(), QString("i1"));
+        QCOMPARE(s.daemon.bundleAdds[0].value("attachment_id").toString(), QString("1"));
+        QTRY_VERIFY(shown(s, "bundle_ticket"));
+    }
+
+    void tellTheAgentSendsOnlyWhenTheOwnerDoes()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "panelButton-files"));
+        s.settle(400);
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filePath_read:src/pay.rs"));
+        QMetaObject::invokeMethod(s.itemNamed("filesList"), "positionViewAtEnd");
+        QTRY_VERIFY(shown(s, "fileTell_never:src/refund.rs"));
+        s.settle(300);
+        click(s, "fileTell_never:src/refund.rs");
+        QTRY_VERIFY(shown(s, "filesTellSend"));
+        s.settle(600); // the terminal is attached
+        QCOMPARE(s.daemon.tells.size(), 0);
+        click(s, "filesTellSend");
+        QTRY_COMPARE(s.daemon.tells.size(), 1);
+        QCOMPARE(s.daemon.tells[0].value("id").toString(), QString("s1"));
+        QCOMPARE(s.daemon.tells[0].value("text").toString(), QString("Read src/refund.rs before you go on."));
+    }
+
+    void closingTheFilesPanelForgetsTheSearch()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "panelButton-files"));
+        s.settle(400);
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filesSearch"));
+        s.itemNamed("filesSearch")->setProperty("text", "pay");
+        QTRY_COMPARE(s.daemon.fileAsks.last().value("query").toString(), QString("pay"));
+        click(s, "panelClose");
+        QTRY_VERIFY(!shown(s, "filesSearch"));
+        const int asked = s.daemon.fileAsks.size();
+        click(s, "panelButton-files");
+        QTRY_VERIFY(s.daemon.fileAsks.size() > asked);
+        QVERIFY(!s.daemon.fileAsks.last().contains("query"));
+        QCOMPARE(::textOf(s, "filesSearch"), QString());
+    }
+
+    void aBranchIsOneLineWithColumnsAndItsWarningsApart()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "branchesRow"));
+        click(s, "branchesRow");
+        QTRY_VERIFY(shown(s, "branchesList"));
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+        s.settle(300);
+        QList<QQuickItem *> lines;
+        for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+            if (item->objectName().startsWith("branchLine_") && item->isVisible()) lines << item;
+        QVERIFY(lines.size() >= 2);
+        const qreal one = lines.first()->height();
+        QList<int> columns;
+        for (auto *line : lines) {
+            QCOMPARE(line->height(), one);
+            QList<int> at;
+            for (auto *cell : line->childItems())
+                if (cell->objectName().startsWith("cell")) at << qRound(cell->x());
+            QVERIFY(at.size() >= 5);
+            if (columns.isEmpty()) columns = at;
+            else QCOMPARE(at, columns);
+        }
+        s.shot("branches-lines");
+    }
+
+    void theCountOfServersLeadsToLeftRunning()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "runningCount_s1"));
+        click(s, "runningCount_s1");
+        QTRY_VERIFY(shown(s, "leftRunning"));
+        QCOMPARE(s.controller.selectedAgentId(), QString());
+    }
+
+    void theRowsTooltipShowsMarkupAsWords()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QJsonObject kube = s.daemon.account.value("kube").toObject();
+        kube.insert("context", "<b>prod</b>");
+        s.daemon.account.insert("kube", kube);
+        s.daemon.sessions["s1"].account = s.daemon.account;
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(s.itemNamed("row_s1") && s.itemNamed("row_s1")->property("tip").toString().contains("prod"));
+        const QString tip = s.itemNamed("row_s1")->property("tip").toString();
+        QVERIFY2(!tip.contains("<b>"), qPrintable(tip));
+        QVERIFY(!Qt::mightBeRichText(tip));
+    }
+
+    void theAccountLineNeverChangesTheTerminalsHeight()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        const QJsonObject account = s.daemon.account;
+        openTerminalRunning(s, "exec sleep 100000");
+        QTRY_VERIFY(shown(s, "agentAccount"));
+        s.settle(400);
+        const QRect before = s.window->terminalHost()->geometry();
+        const qreal line = s.itemNamed("agentAccount")->height();
+        QJsonObject longer = account;
+        QJsonObject kube = longer.value("kube").toObject();
+        kube.insert("context", QString("arn:aws:eks:eu-west-1:123456789012:cluster/a-very-long-name-").repeated(6));
+        longer.insert("kube", kube);
+        Session agent = s.daemon.sessions["s3"];
+        agent.account = longer;
+        s.daemon.pushSession(agent);
+        QTRY_VERIFY(shown(s, "accountMark_kube"));
+        s.settle(400);
+        QCOMPARE(s.itemNamed("agentAccount")->height(), line);
+        QCOMPARE(s.window->terminalHost()->geometry(), before);
+        const auto *mark = s.itemNamed("accountMark_kube");
+        QVERIFY(mark->mapToItem(s.itemNamed("agentAccount"), QPointF(mark->width(), 0)).x() <= s.itemNamed("agentAccount")->width() + 1);
+        QVERIFY(s.itemNamed("agentAccount")->property("tip").toString().contains("a-very-long-name-"));
+    }
+
+    void atTheSmallestWindowFourAgentsFitInTheSidebar()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "branchesRow"));
+        s.smallestWindow();
+        QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+        auto *list = s.itemNamed("agentList");
+        QVERIFY(list);
+        const QRect viewport = sceneRect(list);
+        int whole = 0, lowest = viewport.top();
+        QList<QRect> rows;
+        for (const char *id : {"s1", "s2", "s3", "s4", "s5", "s6", "s7"})
+            if (auto *row = s.itemNamed(QString("row_") + id); row && row->isVisible() && viewport.contains(sceneRect(row))) rows << sceneRect(row);
+        whole = rows.size();
+        for (const QRect &r : std::as_const(rows)) lowest = qMax(lowest, r.bottom());
+        s.shot("sidebar-smallest");
+        QVERIFY2(whole >= 4, qPrintable(QString("%1 agents in %2").arg(whole).arg(viewport.height())));
+        // The plan screen adds a row of its own: there is room for it beside four agents.
+        QVERIFY2(viewport.bottom() - lowest >= s.itemNamed("branchesRow")->height(), qPrintable(QString::number(viewport.bottom() - lowest)));
+    }
+
     void whyNothingWasPastedIsSaidAboveTheTerminalAndGoes()
     {
         Harness s;
@@ -5711,6 +5951,115 @@ private slots:
         QTRY_VERIFY(dialog->property("visible").toBool());
         s.window->showAgent("s4", "terminal"); // a notification is activated
         QTRY_VERIFY(!dialog->property("visible").toBool());
+    }
+
+    // ---- instruments on agents (0.1.15) -------------------------------------------------------------------------------
+
+    void partsOfAnAgentAppearOnlyWithTheirCapability()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "panelButton-info"));
+        for (const char *name : {"panelButton-files", "panelButton-environment", "panelButton-bundles", "branchesRow", "agentAccount"})
+            QVERIFY2(!shown(s, name), name);
+    }
+
+    void theAgentsPanelsShowFilesEnvironmentAndBundles()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        // Words from outside that would be markup, two lines or right to left.
+        QJsonArray never{QString("src/<b>x</b>\n\u05e9\u05dc\u05d5\u05dd.rs"), "src/refund.rs"};
+        s.daemon.seenFiles.insert("never", never);
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "panelButton-files"));
+        QTRY_VERIFY(shown(s, "cardMark_aws") || shown(s, "accountMark_aws"));
+        s.settle(400);
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filePath_read:src/pay.rs"));
+        const QString odd = "filePath_never:src/<b>x</b>\n\u05e9\u05dc\u05d5\u05dd.rs";
+        auto *path = s.itemNamed(odd);
+        QVERIFY(path);
+        QCOMPARE(path->property("textFormat").toInt(), int(Qt::PlainText));
+        QVERIFY(path->property("text").toString().contains("<b>x</b>\\n"));
+        s.settle(400);
+        s.shot("files");
+        QMetaObject::invokeMethod(s.itemNamed("filesList"), "positionViewAtEnd"); // a small window shows the end only when asked
+        QTRY_VERIFY(shown(s, "fileTell_never:src/refund.rs"));
+        s.settle(300);
+        click(s, "fileTell_never:src/refund.rs");
+        QTRY_VERIFY(shown(s, "filesTell"));
+        QCOMPARE(s.itemNamed("filesTell")->property("text").toString(), QString("Read src/refund.rs before you go on."));
+        QCOMPARE(s.daemon.tells.size(), 0); // the owner sends it, or does not
+        click(s, "panelButton-environment");
+        QTRY_VERIFY(shown(s, "variable_GH_TOKEN"));
+        s.settle(400);
+        s.shot("environment");
+        click(s, "panelButton-bundles");
+        QTRY_VERIFY(shown(s, "bundle_b1"));
+        s.settle(400);
+        s.shot("bundles");
+    }
+
+    void branchesAndLeftRunningStopOnTheClick()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        QTRY_VERIFY(shown(s, "branchesRow"));
+        QTRY_VERIFY(shown(s, "runningCount_s1"));
+        s.settle(400);
+        click(s, "branchesRow");
+        QTRY_VERIFY(shown(s, "branchLine_row:|/home/sam/code/shop|s1"));
+        s.settle(400);
+        s.shot("branches");
+        s.controller.setSection("machine");
+        const QString node = "runningStop_local:4021:1735030000";
+        QTRY_VERIFY(s.itemNamed(node));
+        s.scrollTo("leftRunning");
+        s.settle(400);
+        s.shot("left-running");
+        click(s, node);
+        QTRY_COMPARE(s.daemon.stops.size(), 1);
+        QCOMPARE(s.daemon.stops[0].value("id").toString(), QString("local:4021:1735030000"));
+    }
+
+    void anAccountIsNamedInSettingsAndShownWhereTheAgentIs()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        s.daemon.seedInboxSamples();
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QTRY_VERIFY(shown(s, "markAdd"));
+        s.scrollTo("markAdd");
+        s.settle(400);
+        click(s, "markAdd");
+        QTRY_VERIFY(s.itemNamed("markValue_0"));
+        for (const auto &[name, text] : {std::pair{"markValue_0", "123456789012"}, std::pair{"markName_0", "production"}}) {
+            s.itemNamed(name)->forceActiveFocus();
+            for (const char c : QByteArray(text)) QTest::keyClick(s.window->quickWidget(), c);
+        }
+        s.scrollTo("toolboxNames");
+        s.shot("settings-accounts");
+        click(s, "generalSave");
+        QTRY_VERIFY(shown(s, "rowMark_s1_aws"));
+        QVERIFY(::textOf(s, "rowMark_s1_aws").startsWith("production"));
+        s.openInbox();
+        QTRY_VERIFY(shown(s, "inboxRow_i1"));
+        s.settle(400);
+        click(s, "inboxRow_i1");
+        QTRY_VERIFY(s.itemNamed("giveBundle_1"));
+        s.scrollTo("giveBundle_1");
+        s.settle(400);
+        s.shot("ticket-bundle");
+        s.newAgent();
+        QTRY_VERIFY(shown(s, "worksAs"));
+        QTRY_VERIFY(shown(s, "sheetMark_aws"));
+        s.settle(400);
+        s.shot("new-agent-account");
     }
 
 // ---- the plan screen --------------------------------------------------------------------------------------------------

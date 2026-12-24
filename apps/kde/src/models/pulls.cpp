@@ -317,13 +317,19 @@ void PullsController::send(const QStringList &checks, const QStringList &threads
     const bool ended = session->state == SessionState::Done || session->state == SessionState::Failed || session->state == SessionState::Review
                        || session->waitingReason == WaitingReason::Interrupted;
     m_notes.remove(id);
-    quint64 terminal = 0;
+    quint64 terminal = 0, seen = 0;
     if (!ended) {
         const auto ask = askOf(*session);
         if (ask && ask->kind != AgentAsk::Kind::Finished) {
             m_notes.insert(id, kAnswerFirst);
             return bump();
         }
+        // The message ends with Return and would take the owner's half-typed line along.
+        if (m_answers->lineStands(id)) {
+            m_notes.insert(id, QuestionsController::lineStandsText());
+            return bump();
+        }
+        seen = m_answers->inputsOf(id);
         // Before the call: Core's message must have somewhere to go.
         terminal = m_answers->reserve(id);
         if (terminal == 0) {
@@ -346,7 +352,7 @@ void PullsController::send(const QStringList &checks, const QStringList &threads
         if (sent && m_id == id) m_marked.clear();
         bump();
     };
-    m_rpc(QStringLiteral("pulls.send"), params, [this, id, terminal, finish](const RpcResult &r) {
+    m_rpc(QStringLiteral("pulls.send"), params, [this, id, terminal, seen, finish](const RpcResult &r) {
         const QJsonObject send = r.result.toObject();
         const bool continued = r.ok && send.value("continued").toBool();
         const auto steps = r.ok && !continued ? stepsFromJson(send.value("type").toArray()) : std::optional<QList<TerminalStep>>(QList<TerminalStep>());
@@ -356,7 +362,7 @@ void PullsController::send(const QStringList &checks, const QStringList &threads
         const QString done = continued ? QStringLiteral("The agent was continued with the message.") : QStringLiteral("Sent to the agent.");
         if (terminal == 0) return finish(problem.isEmpty() ? done : problem, problem.isEmpty());
         // Frees the agent also when there is nothing to type.
-        m_answers->typeSteps(id, terminal, steps.value_or(QList<TerminalStep>()), [finish, problem, done](const QString &notTyped) {
+        m_answers->typeMessage(id, terminal, steps.value_or(QList<TerminalStep>()), seen, [finish, problem, done](const QString &notTyped) {
             const QString why = !problem.isEmpty() ? problem : notTyped;
             finish(why.isEmpty() ? done : why, why.isEmpty());
         });

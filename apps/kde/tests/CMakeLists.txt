@@ -29,6 +29,7 @@ sy_test(tst_attachments switchyard_kde switchyard_testing)
 sy_test(tst_teach switchyard_kde switchyard_testing)
 sy_test(tst_copies switchyard_kde switchyard_testing)
 sy_test(tst_ticketcheck switchyard_kde switchyard_testing)
+sy_test(tst_agentinsight switchyard_kde switchyard_testing)
 
 add_executable(tst_qml tst_qml.cpp)
 target_link_libraries(tst_qml PRIVATE switchyard_kde switchyard_testing switchyard_ui switchyard_uiplugin Qt6::Test Qt6::QuickTest Qt6::QuickWidgets Qt6::QuickControls2 Qt6::Widgets)

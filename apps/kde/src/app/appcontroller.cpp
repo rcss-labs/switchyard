@@ -1,4 +1,6 @@
 #include "appcontroller.h"
+#include <QStandardPaths>
+#include <QDir>
 
 #include <utility>
 
@@ -97,7 +99,13 @@ AppController::AppController(QObject *parent)
       m_logReader([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, &m_questions),
       m_pulls([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); },
               [this](const QString &id) { return m_agents.find(id); }, &m_questions),
-      m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); })
+      m_search([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }),
+      m_branches([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
+      m_running([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
+      m_files([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
+      m_toolbox([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
+      m_account([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }),
+      m_bundles([this](const QString &m, const QJsonObject &p, std::function<void(const RpcResult &)> done) { callRpc(m, p, std::move(done)); }, [this](const QString &id) { return m_agents.find(id); }, [this](const QString &id) { return sy::hasDialog(session(id)); })
 {
     // What was typed for a sign that is over stays; only the note that something was sent goes with it.
     connect(&m_circles, &CirclesController::ended, this, [this](const QString &id) {
@@ -200,6 +208,16 @@ AppController::AppController(QObject *parent)
         m_teach.setSupported(m_client.hasCapability(QStringLiteral("teach")));
         m_copies.setSupported(m_client.hasCapability(QStringLiteral("copies")));
         m_attachments.setSupported(m_client.hasCapability(QStringLiteral("attachments")));
+        m_branches.setSupported(m_client.hasCapability(QStringLiteral("branches")));
+        m_running.setSupported(m_client.hasCapability(QStringLiteral("running")));
+        m_files.setSupported(m_client.hasCapability(QStringLiteral("files_seen")));
+        m_toolbox.setSupported(m_client.hasCapability(QStringLiteral("toolbox")));
+        m_account.setSupported(m_client.hasCapability(QStringLiteral("account")));
+        m_bundles.setSupported(m_client.hasCapability(QStringLiteral("bundles")));
+        m_attachments.setBundles(m_bundles.supported(), [this](const QString &agent, const QString &path) {
+            m_bundles.add(agent, path);
+            if (agent == m_selected) setPanel(QStringLiteral("bundles"));
+        });
     });
     // The pull request panel asks only while somebody can see it.
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
@@ -638,6 +656,7 @@ QVariantList AppController::jump(const QString &query, const QVariantList &pages
             add("Do", "teach", path, QStringLiteral("What agents should know: %1").arg(path.section('/', -1))).note = path;
     }
     if (m_copies.supported()) action("disk", "Free disk space");
+    if (m_branches.supported()) action("branches", "Branches of all agents");
     action("refresh", "Refresh Inbox");
     if (m_search.supported()) action("search", "Search old work");
     if (m_updateSupported) action("update", "Check for updates");
@@ -694,6 +713,7 @@ void AppController::onEvent(const Event &event)
         m_circles.took(event.session);
         m_collisions.took(event.session);
         m_limits.sessionChanged(event.session);
+        m_files.sessionChanged(event.session);
         if (onlyProgress) {
             m_progress.refresh();
             break;
@@ -736,6 +756,18 @@ void AppController::onEvent(const Event &event)
         break;
     case Event::Type::CopiesChanged:
         m_copies.take(event.data);
+        break;
+    case Event::Type::BranchesChanged:
+        m_branches.reload();
+        break;
+    case Event::Type::RunningChanged:
+        m_running.reload(); // nothing while the card is not looked at
+        break;
+    case Event::Type::ToolboxChanged:
+        m_toolbox.toolboxChanged(event.data.value("session_id").toString());
+        break;
+    case Event::Type::BundleChanged:
+        m_bundles.bundleChanged(event.data);
         break;
     case Event::Type::TeachChanged:
         m_teach.projectChanged(event.data.value("project").toString(), event.data.value("open").toInt());
@@ -897,6 +929,7 @@ void AppController::createAgent(const QVariantMap &r, const QJSValue &callback)
     req.firstPrompt = wireString(r, "firstPrompt");
     if (r.contains("remoteControl")) req.remoteControl = r.value("remoteControl").toBool();
     req.attachments = r.value("attachments").toStringList();
+    req.bundles = r.value("bundles").toStringList();
     call(method::SessionsCreate, req.toJson().toVariantMap(), callback);
 }
 
@@ -990,6 +1023,8 @@ QVariantMap AppController::agentMap(const Session &s) const
     m["usage"] = QVariantMap{{"inputTokens", double(s.usage.inputTokens)}, {"outputTokens", double(s.usage.outputTokens)},
                              {"cacheReadTokens", double(s.usage.cacheReadTokens)}, {"cacheWriteTokens", double(s.usage.cacheWriteTokens)},
                              {"costUsd", s.usage.estimatedCostUsd}};
+    m["account"] = s.account ? s.account->toVariantMap() : QVariantMap();
+    m["running"] = s.running;
     m["sourceItemId"] = s.sourceItemId;
     if (const auto item = m_inbox.find(s.sourceItemId)) {
         m["sourceTitle"] = item->title;
@@ -1189,6 +1224,34 @@ bool AppController::openFolder(const QString &agentId)
     if (!s || !folderActionFor(*s).enabled) return false;
     if (const QString code = m_opener->vsCode(); !code.isEmpty()) return m_opener->start(code, {s->path});
     return m_opener->openUrl(QUrl::fromLocalFile(s->path));
+}
+
+QVariantList AppController::bundleReceivers(const QString &itemId) const
+{
+    QVariantList own, others;
+    for (const Session &s : m_agents.all()) {
+        if (s.state == SessionState::Done || s.state == SessionState::Failed) continue;
+        (s.sourceItemId == itemId ? own : others) << QVariantMap{{"id", s.id}, {"name", s.name}};
+    }
+    return own + others;
+}
+
+QString AppController::editor() const
+{
+    if (const QString code = m_opener->vsCode(); !code.isEmpty()) return code;
+    // Never the desktop's default for the file: an agent's script or launcher must not run by a click.
+    for (const char *name : {"kate", "kwrite"})
+        if (const QString found = QStandardPaths::findExecutable(QLatin1String(name)); !found.isEmpty()) return found;
+    return {};
+}
+
+bool AppController::openAgentFile(const QString &agentId, const QString &path)
+{
+    const auto s = m_agents.find(agentId);
+    const QString program = editor();
+    if (!s || !isLocalHost(s->host) || path.isEmpty() || program.isEmpty()) return false;
+    const QString file = QDir::cleanPath(path.startsWith('/') ? path : s->path + '/' + path);
+    return m_opener->start(program, {file});
 }
 
 bool AppController::openLink(const QString &url) const

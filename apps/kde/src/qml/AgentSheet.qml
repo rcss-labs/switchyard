@@ -70,6 +70,7 @@ SyDialog {
         if (sheet.templateKey !== "") request.firstPrompt = sheet.use.message
         else if (!sheet.sourced) request.firstPrompt = prompt.text
         if (app.attachments.supported && chips.files && chips.files.paths.length > 0) request.attachments = chips.files.paths
+        if (app.bundles.supported && chips.files && chips.files.bundlePaths.length > 0) request.bundles = chips.files.bundlePaths
         return request
     }
     /// The computer of the agent cannot take files yet: the owner is asked whether to start without them.
@@ -367,6 +368,17 @@ SyDialog {
                 text: app.limits.toolName(sheet.limitSuggestion) + " has more left"
             }
             QQC2.ComboBox { id: hostBox; objectName: "hostBox"; Kirigami.FormData.label: "Host:"; model: sheet.hostChoices.map(h => app.hostNames.indexOf(h) < 0 ? h + " (not found)" : h) }
+
+            WorksAs {
+                objectName: "worksAs"
+                visible: app.account.supported
+                Kirigami.FormData.label: "Works as:"
+                Layout.fillWidth: true
+                Layout.preferredWidth: Kirigami.Units.gridUnit * 20
+                wanted: sheet.visible
+                repoPath: workspace.current === "worktree" ? repo.editText.trim() : workspace.current === "folder" ? folder.text.trim() : ""
+                host: sheet.chosenHost
+            }
 
             ColumnLayout {
                 objectName: "remoteControl"

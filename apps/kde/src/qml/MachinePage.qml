@@ -39,6 +39,9 @@ Kirigami.Page {
     Component.onCompleted: { machine.active = shown; app.tunnels.setShown(shown) }
     Component.onDestruction: machine.active = false
 
+    /// Left running is the first card.
+    function toTop() { scroll.contentItem.contentY = 0 }
+
     header: QQC2.ToolBar {
         position: QQC2.ToolBar.Header
         contentItem: RowLayout {
@@ -87,6 +90,11 @@ Kirigami.Page {
                         : "Asking Core for the machine load.")
                     helpfulAction: page.machine.state === "error" ? retry : null
                     Kirigami.Action { id: retry; text: "Try again"; icon.name: "view-refresh"; onTriggered: page.machine.refresh() }
+                }
+
+                LeftRunning {
+                    Layout.fillWidth: true
+                    looked: page.shown
                 }
 
                 GridLayout {

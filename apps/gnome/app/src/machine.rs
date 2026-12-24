@@ -61,6 +61,7 @@ pub struct MachineView {
     stale: adw::Banner,
     /// Said only while an agent runs on another computer.
     others: gtk::Label,
+    running: Rc<crate::running_card::RunningCard>,
     status: adw::StatusPage,
     cards: Vec<Rc<Card>>,
     table: Table,
@@ -683,6 +684,8 @@ impl MachineView {
         others.add_css_class("caption");
         others.set_visible(false);
         main.append(&others);
+        let running = crate::running_card::RunningCard::new(ctx.clone());
+        main.append(&running.root);
 
         let side_title = gtk::Label::new(None);
         side_title.set_xalign(0.0);
@@ -795,6 +798,7 @@ impl MachineView {
             stack,
             stale,
             others,
+            running,
             status,
             cards,
             table,
@@ -964,6 +968,7 @@ impl MachineView {
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
+        self.running.refresh(state);
         self.set_stale(state.machine.stale_reason());
         let note = app_core::otherhosts::not_measured(state.agents.values());
         self.others.set_visible(note.is_some());

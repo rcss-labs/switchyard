@@ -120,7 +120,9 @@ const StartPlan::View &StartPlan::view() const
     for (const Line &l : m_lines) {
         const QVariantMap use = m_template.isEmpty() ? QVariantMap() : useOf(l);
         const QString status = statusOf(l);
-        view.lines << QVariantMap{{"id", l.item.id}, {"ticket", readableId(l.item)}, {"title", l.item.title}, {"agentName", l.agentName},
+        const QString workspace = theTemplate().value("workspace").toString(), named = theTemplate().value("repo_path").toString();
+        const QString folder = workspace == "scratch" ? QString() : workspace == "folder" ? (named.isEmpty() ? m_folder.trimmed() : named) : repoOf(l).trimmed();
+        view.lines << QVariantMap{{"folder", folder}, {"id", l.item.id}, {"ticket", readableId(l.item)}, {"title", l.item.title}, {"agentName", l.agentName},
                                   {"included", l.included}, {"looking", l.looking}, {"repo", repoOf(l)}, {"agent", agentOf(l)},
                                   {"host", hostOf(l)}, {"branch", branchOf(l, &use)}, {"status", status}, {"error", errorOf(l)}};
         if (!l.included) continue;
@@ -160,6 +162,7 @@ bool StartPlan::ready(const Line &l, const QVariantMap *use) const
 void StartPlan::begin(const QStringList &items)
 {
     m_attachments.clear();
+    m_bundles.clear();
     ++m_plan;
     m_lines.clear();
     m_template.clear();
@@ -325,6 +328,7 @@ void StartPlan::launch(const QStringList &ids)
             const auto &remote = m_world.settings().remoteControl;
             if (request.agent == "claude" && remote) request.remoteControl = t.value("remote_control", *remote).toBool();
             request.attachments = m_attachments;
+            request.bundles = m_bundles;
             params = request.toJson();
         }
         l->error.clear();
