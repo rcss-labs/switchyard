@@ -41,6 +41,8 @@ fn shows(root: &gtk::Widget, text: &str) -> bool {
 }
 
 pub(crate) fn the_timeline_the_log_reader_and_the_tunnels() {
+    a_small_log_shows_its_lines_and_two_stay_open();
+    a_timeline_of_many_lanes_is_drawn_quickly();
     the_log_reader();
     the_timeline();
     the_tunnels();
@@ -270,5 +272,76 @@ fn the_tunnels() {
     pump_until("why nothing was typed", || {
         page.said().iter().any(|s| s.contains("input line"))
     });
+    window.close();
+}
+
+fn a_small_log_shows_its_lines_and_two_stay_open() {
+    let page = Page::new(900, |data| {
+        working(data);
+        data.tools.as_mut().unwrap().lines = 7;
+    });
+    let (view, window) = reader(&page);
+    let root: gtk::Widget = view.root.clone().upcast();
+    view.open_path("/var/log/small.log", None);
+    pump_until("all seven lines", || {
+        shows(&root, "request 4 served") && shows(&root, "request 7 served")
+    });
+    view.open_path("/var/log/other.log", None);
+    pump_until("the second log", || shows(&root, "/var/log/other.log"));
+    let chooser: gtk::DropDown = named(&root, "sy-log-chooser").downcast().unwrap();
+    assert_eq!(chooser.model().unwrap().n_items(), 2);
+    chooser.set_selected(0);
+    pump_until("the first log again", || shows(&root, "/var/log/small.log"));
+    window.close();
+}
+
+fn timeline_of(lanes: usize, pieces: usize, shift: i64) -> switchyard_proto::timeline::Timeline {
+    use chrono::{Duration, TimeZone, Utc};
+    let from = Utc.with_ymd_and_hms(2026, 12, 23, 0, 0, 0).unwrap() + Duration::seconds(shift);
+    let at = |i: usize| from + Duration::seconds((i * 86_400 / pieces) as i64);
+    let lanes: Vec<serde_json::Value> = (0..lanes)
+        .map(|lane| {
+            let pieces: Vec<serde_json::Value> = (0..pieces)
+                .map(|i| {
+                    let kind = ["worked", "waited", "your_turn"][i % 3];
+                    serde_json::json!({"from": at(i), "to": at(i + 1), "kind": kind})
+                })
+                .collect();
+            serde_json::json!({"session_id": format!("s{lane}"), "name": format!("agent {lane}"),
+                "pieces": pieces, "marks": [], "worked_seconds": 100, "waited_seconds": 100,
+                "your_turn_seconds": 100})
+        })
+        .collect();
+    app_core::timeline::read(
+        serde_json::json!({"from": from, "to": from + Duration::days(1),
+        "gaps": [], "lanes": lanes, "at_once": [],
+        "waited": {"seconds": 100, "added_seconds": 100}}),
+    )
+    .unwrap()
+}
+
+fn a_timeline_of_many_lanes_is_drawn_quickly() {
+    let page = Page::new(900, sample_tools);
+    let view = TimelineView::new(page.ctx.clone());
+    let window = window(&view.root, 1000);
+    let root: gtk::Widget = view.root.clone().upcast();
+    let context = gtk::glib::MainContext::default();
+    for (lanes, pieces, limit) in [(60, 150, 200), (200, 600, 1000)] {
+        view.put(timeline_of(lanes, pieces, 0));
+        pump_until_idle();
+        // What a refresh costs: the span moved on by half a minute.
+        let data = timeline_of(lanes, pieces, 30);
+        let started = std::time::Instant::now();
+        view.put(data);
+        while context.iteration(false) {}
+        let took = started.elapsed().as_millis();
+        eprintln!("timeline of {lanes} lanes of {pieces} pieces: {took} ms");
+        // The aim is `limit` (measured 73 ms and 882 ms in a debug build); three times that fails, so
+        // that a busy computer does not.
+        assert!(took < 3 * limit, "{took} ms for {lanes} lanes");
+        let canvases = all(&root, &|w| w.widget_name().starts_with("sy-timeline-lane:"));
+        assert_eq!(canvases.len(), lanes);
+        assert!(canvases[0].first_child().is_none(), "one widget a lane");
+    }
     window.close();
 }

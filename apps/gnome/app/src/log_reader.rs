@@ -165,8 +165,8 @@ impl LogReader {
             })
             .collect();
         filters.append(&linked);
-        let from = entry("sy-log-from", "From time", 10);
-        let to = entry("sy-log-to", "To time", 10);
+        let from = entry("sy-log-from", "From time", 12);
+        let to = entry("sy-log-to", "To time", 12);
         let jump = entry("sy-log-jump", "Go to time or line", 14);
         filters.append(&from);
         filters.append(&to);
@@ -515,6 +515,8 @@ impl LogReader {
         if let Some(id) = self.current.borrow().clone() {
             self.ctx.controller.refresh_log(&id);
         }
+        // An answer that did not come, or a height not yet known then, is made up for here.
+        self.draw_lines();
     }
 
     /// The "Open a log" dialog, with what is already known of it.
@@ -617,12 +619,14 @@ impl LogReader {
 
     /// Makes a log the one that is shown.
     fn show(&self, id: &str) {
+        let searched = self.reader().is_some_and(|r| r.borrow().filter().is_some());
         *self.current.borrow_mut() = Some(id.to_string());
         self.syncing.set(true);
         if let Some(reader) = self.reader() {
             let reader = reader.borrow();
             let filter = self.ctx.controller.snapshot().log_filters.get(id).cloned();
-            if filter.is_none() {
+            // Words of a search go with their log; words still being typed stay.
+            if filter.is_none() && searched {
                 self.words.set_text("");
                 self.from.set_text("");
                 self.to.set_text("");
@@ -1154,8 +1158,11 @@ impl LogReader {
             self.go_to_time(&id, from);
             return;
         }
-        self.from.set_text(&logs::clock(from));
-        self.to.set_text(&logs::clock(to));
+        let file = reader.borrow().file().clone();
+        let days = file.from.map(|t| t.date_naive()) != file.to.map(|t| t.date_naive());
+        let format = if days { "%m-%d %H:%M:%S" } else { "%H:%M:%S" };
+        self.from.set_text(&from.format(format).to_string());
+        self.to.set_text(&to.format(format).to_string());
         self.apply_filter();
     }
 
@@ -1183,9 +1190,19 @@ impl LogReader {
             params["filter_id"] = json!(filter.filter_id);
         }
         let me = self.me.clone();
+        let asked = (reader.borrow().generation(), Rc::downgrade(&reader));
         self.ctx
             .call::<Value>(method::LOGS_LINES, params, move |answer| {
                 let Some(view) = me.upgrade() else { return };
+                // The file or the search changed: these are not the lines that were chosen.
+                let same = asked
+                    .1
+                    .upgrade()
+                    .is_some_and(|r| r.borrow().generation() == asked.0);
+                if !same {
+                    view.ctx.toast("The log changed. Nothing was copied.");
+                    return;
+                }
                 match answer.map(logs::read_lines) {
                     Ok(Ok(lines)) => {
                         let text: Vec<&str> = lines.lines.iter().map(|l| l.text.as_str()).collect();

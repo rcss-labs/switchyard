@@ -2,6 +2,7 @@
 //! than one answer of lines, those around the screen. Times are the clock as the log wrote it and
 //! are formatted in UTC, never in the local zone. No GTK.
 
+use crate::copies::visible;
 use crate::plan::{each, plain, replace_unknown};
 use chrono::{DateTime, Datelike, NaiveDate, NaiveDateTime, NaiveTime, Utc};
 use serde_json::Value;
@@ -106,6 +107,7 @@ pub fn row_text(line: &LogLine) -> String {
         .take(ROW_CHARS)
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
+    let flat = visible(&flat);
     match line.cut {
         Some(all) => format!(
             "{flat} \u{2026} (cut, {} in all)",
@@ -118,7 +120,8 @@ pub fn row_text(line: &LogLine) -> String {
 
 /// The line as it is shown on its own, with all fields of a JSON line.
 pub fn whole_text(line: &LogLine) -> String {
-    let mut text = line.text.clone();
+    let spelled: Vec<String> = line.text.split('\n').map(visible).collect();
+    let mut text = spelled.join("\n");
     if let Some(fields) = &line.fields {
         let mut keys: Vec<&String> = fields.keys().collect();
         keys.sort_unstable();
@@ -146,16 +149,17 @@ pub fn parse_time(text: &str, base: Option<DateTime<Utc>>) -> Option<DateTime<Ut
             .or_else(|_| NaiveTime::parse_from_str(t, "%H:%M"))
             .ok()
     };
+    let date = |day: &str| {
+        NaiveDate::parse_from_str(day, "%Y-%m-%d")
+            .or_else(|_| NaiveDate::parse_from_str(&format!("{}-{day}", base.year()), "%Y-%m-%d"))
+            .ok()
+    };
     let at: NaiveDateTime = match text.split_once([' ', 'T']) {
-        Some((day, rest)) => {
-            let day = NaiveDate::parse_from_str(day, "%Y-%m-%d")
-                .or_else(|_| {
-                    NaiveDate::parse_from_str(&format!("{}-{day}", base.year()), "%Y-%m-%d")
-                })
-                .ok()?;
-            day.and_time(time(rest)?)
-        }
-        None => base.and_time(time(text)?),
+        Some((day, rest)) => date(day)?.and_time(time(rest)?),
+        None => match time(text) {
+            Some(time) => base.and_time(time),
+            None => date(text)?.and_time(NaiveTime::default()),
+        },
     };
     Some(at.and_utc())
 }
@@ -186,6 +190,10 @@ pub struct Reader {
     follow: bool,
     cursor: Option<u64>,
     anchor: u64,
+    /// The last question: from where.
+    last_from: u64,
+    /// An answer brought nothing new: these lines do not fit one answer.
+    stuck: bool,
 }
 
 impl Reader {
@@ -202,7 +210,14 @@ impl Reader {
             follow: false,
             cursor: None,
             anchor: 1,
+            last_from: 1,
+            stuck: false,
         }
+    }
+
+    /// Goes up when what the places stand for changes.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn file(&self) -> &LogFile {
@@ -243,7 +258,9 @@ impl Reader {
     }
 
     pub fn scroll_to(&mut self, top: u64) {
-        self.top = top.clamp(1, self.last_top());
+        let top = top.clamp(1, self.last_top());
+        self.stuck &= top == self.top;
+        self.top = top;
     }
 
     pub fn follow(&mut self, follow: bool) {
@@ -262,35 +279,58 @@ impl Reader {
         self.held.clear();
         self.first = 1;
         self.asked = None;
+        self.stuck = false;
     }
 
-    /// What Core says the file is now.
+    /// What Core says the file is now. One that shrank or was replaced is another file: what was
+    /// held, chosen and looked at means nothing in it.
     pub fn update(&mut self, file: LogFile) {
-        let replaced = file.lines < self.file.lines || file.id != self.file.id;
+        let other_start =
+            self.file.from.is_some() && file.from.is_some_and(|f| Some(f) != self.file.from);
+        let replaced = file.lines < self.file.lines
+            || file.bytes < self.file.bytes
+            || other_start
+            || file.id != self.file.id;
+        let at_end = self.top >= self.last_top();
+        let grew = file.lines > self.file.lines;
         self.file = file;
-        if replaced && self.filter.is_none() {
+        if replaced {
             self.forget();
             self.top = 1;
             self.cursor = None;
         }
-        if self.follow {
+        // Only new lines move the view, and only one that was at the end.
+        if self.follow && (grew && at_end || replaced) {
             self.top = self.last_top();
         }
     }
 
     pub fn set_filter(&mut self, filter: Option<LogFilter>) {
         let same = match (&self.filter, &filter) {
-            (Some(a), Some(b)) => a.filter_id == b.filter_id,
+            (Some(a), Some(b)) => a.filter_id == b.filter_id && b.matches >= a.matches,
             (None, None) => true,
             _ => false,
         };
+        // Taking the search away goes to the line of the chosen match, or of the top one.
+        let back = (filter.is_none() && !same).then(|| {
+            let chosen = self.cursor.and_then(|c| self.line(c)).map(|l| l.n);
+            (chosen, chosen.or_else(|| self.line(self.top).map(|l| l.n)))
+        });
+        let at_end = self.top >= self.last_top();
+        let grew = filter.as_ref().map_or(0, |f| f.matches) > self.total();
         self.filter = filter;
         if !same {
             self.forget();
             self.top = 1;
             self.cursor = None;
             self.follow = false;
-        } else if self.follow {
+            if let Some((chosen, Some(line))) = back {
+                self.scroll_to(line);
+                if let Some(chosen) = chosen {
+                    self.select(chosen, false);
+                }
+            }
+        } else if self.follow && grew && at_end {
             self.top = self.last_top();
         }
     }
@@ -302,18 +342,28 @@ impl Reader {
     }
 
     /// What to ask for, `(from_line, count, generation)`: nothing while the screen is held or a
-    /// question is on its way.
+    /// question is on its way. An answer may be cut short by its size: then from the top of the
+    /// screen, and on from what is held.
     pub fn want(&mut self) -> Option<(u64, u32, u64)> {
-        if self.asked.is_some() || self.total() == 0 {
+        if self.asked.is_some() || self.stuck || self.total() == 0 {
             return None;
         }
         let end = (self.top + self.rows).min(self.total() + 1);
-        if self.first <= self.top && self.first + self.held.len() as u64 >= end {
+        let held_to = self.first + self.held.len() as u64;
+        let has_top = !self.held.is_empty() && self.first <= self.top && self.top < held_to;
+        if has_top && held_to >= end {
             return None;
         }
-        let from = self.top.saturating_sub(self.rows).max(1);
+        let above = self.top.saturating_sub(self.rows).max(1);
+        let short = self.last_from == above && !self.held.is_empty() && held_to <= self.top;
+        let from = match (has_top, short) {
+            (true, _) => held_to,
+            (false, true) => self.top,
+            (false, false) => above,
+        };
         let count = (self.rows * 3).min(MOST_LINES) as u32;
         self.asked = Some(self.generation);
+        self.last_from = from;
         Some((from, count, self.generation))
     }
 
@@ -323,8 +373,24 @@ impl Reader {
             return false;
         }
         self.asked = None;
-        self.first = lines.first;
-        self.held = lines.lines;
+        let held_to = self.first + self.held.len() as u64;
+        let goes_on = !self.held.is_empty()
+            && lines.first == held_to
+            && self.first <= self.top
+            && self.top < held_to;
+        if goes_on {
+            self.stuck = lines.lines.is_empty();
+            self.held.extend(lines.lines);
+            // What is far above the screen is let go.
+            let above = self.top.saturating_sub(self.rows).max(self.first);
+            let drop = (above - self.first) as usize;
+            self.held.drain(..drop.min(self.held.len()));
+            self.first = above;
+        } else {
+            self.stuck = lines.lines.is_empty();
+            self.first = lines.first;
+            self.held = lines.lines;
+        }
         true
     }
 

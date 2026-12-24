@@ -44,6 +44,8 @@ pub fn plain(text: &str, most: usize) -> String {
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect();
+    // Characters that turn the text around are spelled out.
+    let line = crate::copies::visible(&line);
     match line.char_indices().nth(most) {
         None => line,
         Some(_) => {

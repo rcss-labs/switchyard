@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
+use std::time::{Duration, Instant};
 use switchyard_proto::method;
 use switchyard_proto::timeline::{Lane, LaneMarkKind, PieceKind, Timeline};
 
@@ -21,7 +22,9 @@ const NAME_WIDTH: i32 = 180;
 const SUMS_WIDTH: i32 = 170;
 /// Below this the names and the sums give up room to the lanes.
 const NARROW: i32 = 640;
-const NARROW_SIDE: i32 = 92;
+const NARROW_SIDE: i32 = 108;
+/// How long a pointer that moved keeps the lanes in their places.
+const HOLD: Duration = Duration::from_secs(3);
 const LANE_HEIGHT: i32 = 34;
 /// The seconds between two readings while the screen is shown.
 const EVERY: u32 = 30;
@@ -42,6 +45,8 @@ struct LaneRow {
     turn: gtk::Label,
     worked: gtk::Label,
     canvas: gtk::DrawingArea,
+    /// How it was written: not yet, or with narrow sides or wide ones.
+    written: Cell<Option<bool>>,
     lane: Rc<RefCell<Lane>>,
     /// The piece the keyboard is on.
     cursor: Rc<Cell<Option<usize>>>,
@@ -70,7 +75,10 @@ pub struct TimelineView {
     /// The number of the last question; an older answer is dropped.
     asked: Cell<u64>,
     shown: Cell<bool>,
-    pointed: Cell<bool>,
+    /// When the pointer last moved over the lanes.
+    moved: Cell<Option<Instant>>,
+    /// The span the lanes were last drawn for.
+    drawn: Cell<Option<Range>>,
     popover: RefCell<Option<gtk::Popover>>,
     me: Weak<TimelineView>,
 }
@@ -136,19 +144,18 @@ impl TimelineView {
         page.set_margin_bottom(12);
 
         let bar = wrap_box(12, 6);
-        let linked = gtk::Box::new(gtk::Orientation::Horizontal, 0);
-        linked.add_css_class("linked");
+        let choices = wrap_box(4, 4);
         let spans: Vec<gtk::ToggleButton> = SPANS
             .iter()
             .map(|(_, word)| {
                 let button = gtk::ToggleButton::with_label(word);
                 button.set_widget_name(&format!("sy-timeline-span:{word}"));
-                linked.append(&button);
+                choices.append(&button);
                 button
             })
             .collect();
         spans[1].set_active(true);
-        bar.append(&linked);
+        bar.append(&choices);
         let only_waited = gtk::CheckButton::with_label("Only agents that waited for you");
         only_waited.set_widget_name("sy-timeline-only");
         bar.append(&only_waited);
@@ -218,7 +225,8 @@ impl TimelineView {
             data: RefCell::default(),
             asked: Cell::new(0),
             shown: Cell::new(false),
-            pointed: Cell::new(false),
+            moved: Cell::new(None),
+            drawn: Cell::new(None),
             popover: RefCell::default(),
             me: me.clone(),
         });
@@ -246,15 +254,15 @@ impl TimelineView {
         });
         let motion = gtk::EventControllerMotion::new();
         let me = self.me.clone();
-        motion.connect_enter(move |_, _, _| {
+        motion.connect_motion(move |_, _, _| {
             if let Some(view) = me.upgrade() {
-                view.pointed.set(true);
+                view.moved.set(Some(Instant::now()));
             }
         });
         let me = self.me.clone();
         motion.connect_leave(move |_| {
             if let Some(view) = me.upgrade() {
-                view.pointed.set(false);
+                view.moved.set(None);
             }
         });
         lanes.add_controller(motion);
@@ -295,12 +303,15 @@ impl TimelineView {
     fn fit(&self) {
         let width = self.root.width();
         let narrow = width > 0 && width < NARROW;
-        self.narrow.set(narrow);
+        let changed = self.narrow.replace(narrow) != narrow;
         for row in &self.heads {
             sides(row, narrow);
         }
         for row in self.rows.borrow().values() {
             sides(&row.root, narrow);
+        }
+        if changed {
+            self.draw();
         }
     }
 
@@ -379,6 +390,11 @@ impl TimelineView {
         self.empty.set_visible(lanes.is_empty());
         self.empty.set_text("No agent did anything in this span.");
 
+        // A moving span draws every lane anew; otherwise only those that changed.
+        let range = Some((data.from, data.to));
+        let moved_span = self.drawn.replace(range) != range;
+        // Under a pointer that moved a moment ago nothing changes places.
+        let held = self.moved.get().is_some_and(|at| at.elapsed() < HOLD);
         let mut old = self.rows.take();
         let mut new = HashMap::new();
         let mut ordered = vec![];
@@ -386,7 +402,12 @@ impl TimelineView {
             let row = old
                 .remove(&lane.session_id)
                 .unwrap_or_else(|| self.row(lane));
-            self.update_row(&row, lane);
+            let short = Some(self.narrow.get());
+            if row.written.get() != short || *row.lane.borrow() != *lane {
+                self.update_row(&row, lane);
+            } else if moved_span {
+                row.canvas.queue_draw();
+            }
             new.insert(lane.session_id.clone(), row.clone());
             ordered.push(row);
         }
@@ -398,8 +419,7 @@ impl TimelineView {
             let widget: gtk::Widget = row.root.clone().upcast();
             if widget.parent().is_none() {
                 self.rows_box.insert_child_after(&widget, before.as_ref());
-            } else if !self.pointed.get() && widget.prev_sibling() != before {
-                // Under the pointer nothing changes places.
+            } else if !held && widget.prev_sibling() != before {
                 self.rows_box.reorder_child_after(&widget, before.as_ref());
             }
             before = Some(widget);
@@ -421,20 +441,15 @@ impl TimelineView {
         canvas.set_has_tooltip(true);
         canvas.set_widget_name(&format!("sy-timeline-lane:{}", lane.session_id));
         let sums = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        let waited = words(&[]);
+        let waited = cut_label(&[]);
         waited.set_widget_name("sy-timeline-waited");
         // "waited for you" first and strong, then "your turn", smaller.
-        let turn = words(&["caption"]);
+        let turn = cut_label(&["caption"]);
         turn.set_widget_name("sy-timeline-turn");
-        let worked = words(&["dim-label", "caption"]);
+        let worked = cut_label(&["dim-label", "caption"]);
         sums.append(&waited);
         sums.append(&turn);
         sums.append(&worked);
-        for label in [&waited, &turn, &worked] {
-            label.set_width_chars(1);
-            label.set_max_width_chars(1);
-            label.set_hexpand(true);
-        }
         let root = row_of(names.upcast_ref(), canvas.upcast_ref(), sums.upcast_ref());
         let row = Rc::new(LaneRow {
             root,
@@ -444,6 +459,7 @@ impl TimelineView {
             turn,
             worked,
             canvas,
+            written: Cell::new(None),
             lane: Rc::new(RefCell::new(lane.clone())),
             cursor: Rc::default(),
         });
@@ -454,6 +470,7 @@ impl TimelineView {
 
     fn update_row(&self, row: &LaneRow, lane: &Lane) {
         *row.lane.borrow_mut() = lane.clone();
+        row.written.set(Some(self.narrow.get()));
         let name = timeline::lane_name(lane);
         row.name.set_text(&name);
         row.name.set_tooltip_text(Some(&name));
@@ -475,12 +492,15 @@ impl TimelineView {
         row.place.set_text(&place.join(" \u{b7} "));
         row.root.set_opacity(if lane.removed { 0.6 } else { 1.0 });
         row.turn.set_visible(lane.your_turn_seconds > 0);
+        let short = self.narrow.get();
         row.turn.set_text(&format!(
-            "your turn {}",
+            "{} {}",
+            if short { "turn" } else { "your turn" },
             timeline::duration(lane.your_turn_seconds)
         ));
         row.waited.set_text(&format!(
-            "waited for you {}",
+            "{} {}",
+            if short { "waited" } else { "waited for you" },
             timeline::duration(lane.waited_seconds)
         ));
         if lane.waited_seconds > 0 {
@@ -494,6 +514,9 @@ impl TimelineView {
             "worked {}",
             timeline::duration(lane.worked_seconds)
         ));
+        for label in [&row.waited, &row.turn, &row.worked] {
+            label.set_tooltip_text(Some(&label.text()));
+        }
         row.canvas
             .update_property(&[gtk::accessible::Property::Label(&format!(
                 "{name}: {}, {}. Arrows go through it, Enter shows a piece.",
@@ -675,6 +698,13 @@ impl TimelineView {
         }
     }
 
+    /// An answer as if Core had given it.
+    #[cfg(test)]
+    pub(crate) fn put(&self, data: Timeline) {
+        *self.data.borrow_mut() = Some(Rc::new(data));
+        self.draw();
+    }
+
     #[cfg(test)]
     pub(crate) fn piece_popover(&self) -> Option<gtk::Widget> {
         self.popover.borrow().as_ref().and_then(|p| p.child())
@@ -853,7 +883,11 @@ fn draw_strip(
         let next = data.at_once.get(i + 1).map_or(data.to, |n| n.at);
         let (left, wide) = (x(now.at), (x(next) - x(now.at)).max(0.0));
         // Waiting stands on the floor, where it is compared at one look.
-        let waiting = f64::from(now.waiting) * unit;
+        // A wait is seen however short the bar would be.
+        let waiting = match now.waiting {
+            0 => 0.0,
+            n => (f64::from(n) * unit).max(3.0),
+        };
         waiting_colour(cr);
         cr.rectangle(left, height - waiting, wide, waiting);
         let _ = cr.fill();

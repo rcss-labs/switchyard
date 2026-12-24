@@ -254,3 +254,94 @@ fn clearing_a_search_tells_core_to_end_it() {
     );
     assert!(r.controller.snapshot().log_filters.is_empty());
 }
+
+fn search(matches: u64) -> LogFilter {
+    let mut filter = logs::read_filter(json_of(FILTER)).unwrap();
+    filter.matches = matches;
+    filter
+}
+
+/// Match `p` is line `p * 100`.
+fn matched(first: u64, count: u64) -> LogLines {
+    let lines: Vec<Value> = (first..first + count)
+        .map(|p| json!({"n": p * 100, "text": format!("line {}", p * 100)}))
+        .collect();
+    logs::read_lines(json!({"lines": lines, "first": first})).unwrap()
+}
+
+#[test]
+fn a_replaced_file_forgets_lines_selection_and_place_also_under_a_search() {
+    let mut reader = Reader::new(file(1000));
+    reader.set_rows(10);
+    reader.set_filter(Some(search(50)));
+    let (.., generation) = reader.want().unwrap();
+    reader.take(generation, matched(1, 30));
+    reader.scroll_to(20);
+    reader.select(21, false);
+    reader.update(file(5));
+    assert_eq!(
+        (reader.top(), reader.held(), reader.selection()),
+        (1, 0, None)
+    );
+    // The answer to a question of the old file is not taken.
+    assert!(!reader.take(generation, matched(1, 30)));
+}
+
+#[test]
+fn taking_the_search_away_goes_to_the_line_of_the_chosen_or_the_top_match() {
+    let mut reader = Reader::new(file(100_000));
+    reader.set_rows(10);
+    for (chosen, expected) in [(Some(5), 500), (None, 300)] {
+        reader.set_filter(Some(search(100)));
+        let (.., generation) = reader.want().unwrap();
+        reader.take(generation, matched(1, 30));
+        reader.scroll_to(3);
+        if let Some(place) = chosen {
+            reader.select(place, false);
+        }
+        reader.set_filter(None);
+        assert_eq!(reader.top(), expected);
+        assert_eq!(reader.cursor(), chosen.map(|_| expected));
+    }
+}
+
+#[test]
+fn an_answer_cut_short_is_not_asked_for_again_and_again() {
+    let mut reader = Reader::new(file(1000));
+    reader.set_rows(40);
+    reader.scroll_to(100);
+    let (from, _, generation) = reader.want().unwrap();
+    assert_eq!(from, 60);
+    // Long lines: the answer ends above the screen.
+    reader.take(generation, answer(60, 10));
+    let (from, _, generation) = reader.want().unwrap();
+    assert_eq!(from, 100, "from the top of the screen");
+    reader.take(generation, answer(100, 10));
+    let (from, _, generation) = reader.want().unwrap();
+    assert_eq!(from, 110, "and on from what is held");
+    reader.take(generation, answer(110, 10));
+    assert!(reader.line(100).is_some() && reader.line(119).is_some());
+    let (.., generation) = reader.want().unwrap();
+    reader.take(generation, answer(120, 0));
+    assert!(reader.want().is_none(), "nothing more comes");
+    assert!(reader.line(119).is_some());
+}
+
+#[test]
+fn a_date_alone_is_its_midnight_on_the_clock_of_the_log() {
+    let base = "2026-12-23T12:00:00Z".parse().unwrap();
+    let day = |text| logs::parse_time(text, Some(base)).map(logs::clock);
+    assert_eq!(day("2026-12-22"), Some("2026-12-22 00:00:00".into()));
+    assert_eq!(day("12-22"), Some("2026-12-22 00:00:00".into()));
+}
+
+#[test]
+fn turned_text_is_spelled_out() {
+    let lines = logs::read_lines(json!({"lines": [{"n": 1, "text": "user \u{202e}gnp.exe"}],
+        "first": 1}))
+    .unwrap()
+    .lines;
+    assert_eq!(logs::row_text(&lines[0]), "user \\u{202e}gnp.exe");
+    assert_eq!(logs::whole_text(&lines[0]), "user \\u{202e}gnp.exe");
+    assert_eq!(app_core::plan::plain("a\u{202e}b", 20), "a\\u{202e}b");
+}

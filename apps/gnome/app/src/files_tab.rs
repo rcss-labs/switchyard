@@ -272,15 +272,21 @@ fn file_row(ctx: &std::rc::Weak<Ctx>, row: &FileRow) -> gtk::Box {
         .is_some_and(|ctx| app_core::logs::supported(&ctx.controller.snapshot().capabilities));
     if row.open {
         actions.push(open);
-        // In the reader for big logs.
-        if logs {
-            let (ctx, full) = (ctx.clone(), row.full.clone());
-            actions.push(button("Read", "sy-file-read", move |_| {
-                if let Some(ctx) = ctx.upgrade() {
-                    ctx.command(UiCommand::ReadLog(full.clone(), None));
-                }
-            }));
-        }
+    }
+    // In the reader for big logs: a file of this computer, or of the agent's host.
+    let host = ctx.upgrade().and_then(|ctx| {
+        let state = ctx.controller.snapshot();
+        let agent = state.insight.files.of().map(|k| k.id.clone())?;
+        let host = state.agents.get(&agent)?.host.clone();
+        app_core::otherhosts::elsewhere(&host).then_some(host)
+    });
+    if logs && (row.open || host.is_some()) {
+        let (ctx, full) = (ctx.clone(), row.full.clone());
+        actions.push(button("Read", "sy-file-read", move |_| {
+            if let Some(ctx) = ctx.upgrade() {
+                ctx.command(UiCommand::ReadLog(full.clone(), host.clone()));
+            }
+        }));
     }
     actions.push(copy_path);
     if let Some(sentence) = row.tell.clone() {
