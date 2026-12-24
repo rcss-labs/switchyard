@@ -161,6 +161,7 @@ struct MachineView: View {
                 if board.isCollecting {
                     collecting(board)
                     if store.running.supported { UpTo(height: 260) { ScrollView { LeftRunningCard(visible: windowVisible).padding(16) } } }
+                    if store.tunnels.supported { UpTo(height: 260) { ScrollView { TunnelsCard(visible: windowVisible).padding(16) } } }
                 } else { content(board, model) }
             } else {
                 InsightMessage(phase: model.phase, unsupportedTitle: "Machine load is not available",
@@ -206,6 +207,7 @@ struct MachineView: View {
                         if let note = OtherComputers.machineNote(store.sessions) { Text(note).font(.caption).foregroundStyle(.secondary).padding(.top, 6) }
                     }
                     if store.running.supported { LeftRunningCard(visible: windowVisible) }
+                    if store.tunnels.supported { TunnelsCard(visible: windowVisible) }
                     if let docker = model.docker, docker.state == .running { containers(docker, model) }
                 } right: {
                     if let id = model.selectedContainerId, let c = model.docker?.containers.first(where: { $0.id == id }) {

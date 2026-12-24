@@ -67,6 +67,10 @@ private struct RunningLine: View {
                 if let url = address.open { Button("Open") { NSWorkspace.shared.open(url) }.controlSize(.small).help(url.absoluteString) }
                 else { Button("Copy address") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(address.copy, forType: .string) }.controlSize(.small) }
             }
+            if store.tunnels.supported, let request = row.tunnel, !model.ended.contains(row.id) {
+                Button("Open here") { Task { await store.tunnels.openHere(request) } }.controlSize(.small)
+                    .help("A tunnel to it, and its page in your browser").accessibilityLabel("Open here, \(CopyText.visible(row.name))")
+            }
             if !model.ended.contains(row.id) {
                 Button(row.canForce ? "Stop by force" : "Stop", role: .destructive) { Task { await model.stop(row, force: row.canForce) } }
                     .controlSize(.small).disabled(model.stopping.contains(row.id))

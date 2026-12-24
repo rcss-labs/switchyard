@@ -70,6 +70,7 @@ public enum Capabilities {
     public static let progress = "progress", ticketCheck = "ticket_check", teach = "teach", attachments = "attachments"
     public static let circles = "circles", collisions = "collisions", limits = "limits", copies = "copies"
     public static let plan = "plan"
+    public static let timeline = "timeline", tunnels = "tunnels", logs = "logs"
     public static let branches = "branches", filesSeen = "files_seen", toolbox = "toolbox", running = "running", bundles = "bundles", account = "account"
 }
 public enum CredentialKind: String, Codable, Sendable, CaseIterable, Hashable {
@@ -794,6 +795,9 @@ public enum Event: Codable, Sendable, Equatable {
     case templatesChanged
     case collisionsChanged
     case planChanged
+    case tunnelsChanged
+    case logChanged(file: LogFile)
+    case logFilterChanged(id: String, filter: LogFilter)
     case copiesChanged(Copies)
     case limitsChanged(Limits)
     case branchesChanged
@@ -808,6 +812,8 @@ public enum Event: Codable, Sendable, Equatable {
     enum TypeKey: String, CodingKey { case type, data }
     struct RemovedData: Codable { var id: String }
     struct BundleData: Codable { var sessionId: String; var bundle: LogBundle; enum CodingKeys: String, CodingKey { case sessionId = "session_id", bundle } }
+    struct LogData: Codable { var file: LogFile }
+    struct LogFilterData: Codable { var id: String; var filter: LogFilter }
     struct TeachData: Codable { var project: String; var open: Int }
     struct NoticeSession: Codable { var sessionId: String; enum CodingKeys: String, CodingKey { case sessionId = "session_id" } }
     struct InboxData: Codable { var unseen: UInt32 }
@@ -834,6 +840,11 @@ public enum Event: Codable, Sendable, Equatable {
             self = .teachChanged(project: data.project, open: data.open)
         case "collisions_changed": self = .collisionsChanged
         case "plan_changed": self = .planChanged
+        case "tunnels_changed": self = .tunnelsChanged
+        case "log_changed": self = .logChanged(file: try c.decode(LogData.self, forKey: .data).file)
+        case "log_filter_changed":
+            let data = try c.decode(LogFilterData.self, forKey: .data)
+            self = .logFilterChanged(id: data.id, filter: data.filter)
         case "copies_changed": self = .copiesChanged(try c.decode(Copies.self, forKey: .data))
         case "limits_changed": self = .limitsChanged(try c.decode(Limits.self, forKey: .data))
         case "branches_changed": self = .branchesChanged
@@ -873,6 +884,9 @@ public enum Event: Codable, Sendable, Equatable {
         case .copiesChanged(let copies): try c.encode("copies_changed", forKey: .type); try c.encode(copies, forKey: .data)
         case .collisionsChanged: try c.encode("collisions_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .planChanged: try c.encode("plan_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .tunnelsChanged: try c.encode("tunnels_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
+        case .logChanged(let file): try c.encode("log_changed", forKey: .type); try c.encode(LogData(file: file), forKey: .data)
+        case .logFilterChanged(let id, let filter): try c.encode("log_filter_changed", forKey: .type); try c.encode(LogFilterData(id: id, filter: filter), forKey: .data)
         case .branchesChanged: try c.encode("branches_changed", forKey: .type); try c.encode(Empty(), forKey: .data)
         case .toolboxChanged(let id): try c.encode("toolbox_changed", forKey: .type); try c.encode(NoticeSession(sessionId: id), forKey: .data)
         case .bundleChanged(let id, let bundle): try c.encode("bundle_changed", forKey: .type); try c.encode(BundleData(sessionId: id, bundle: bundle), forKey: .data)

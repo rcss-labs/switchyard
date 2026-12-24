@@ -89,6 +89,7 @@ public final class FakeCoreState: @unchecked Sendable {
     /// `copies.*`, offered when set.
     public var copiesEnabled = false
     var instruments = FakeInstruments()
+    public let reach = FakeReach()
     public var copies = Copies([])
     /// The params of the calls that change something, as "free a,b", "restore a", "build_names project a,b".
     public var copyCalls: [String] = []
@@ -383,6 +384,7 @@ public final class FakeCoreState: @unchecked Sendable {
             capabilities += lock.withLock { instruments.offered.sorted() }.map(JSONValue.string)
             if limitsEnabled { capabilities.append(.string(Capabilities.limits)) }
             if planEnabled { capabilities.append(.string(Capabilities.plan)) }
+            capabilities += reach.lock.withLock { reach.offered.sorted() }.map(JSONValue.string)
             if collisionsEnabled { capabilities.append(.string(Capabilities.collisions)) }
             if circlesEnabled { capabilities.append(.string(Capabilities.circles)) }
             if attachmentsEnabled { capabilities.append(.string(Capabilities.attachments)) }
@@ -631,6 +633,8 @@ public final class FakeCoreState: @unchecked Sendable {
             var by: [String: TokenUsage] = [:]
             for s in all { total.inputTokens += s.usage.inputTokens; total.outputTokens += s.usage.outputTokens; total.estimatedCostUsd += s.usage.estimatedCostUsd; by[s.id] = s.usage }
             return try enc(UsageSummary(total: total, bySession: by, unpricedModels: unpricedModels))
+        case let m where ["timeline.", "tunnels.", "logs."].contains(where: m.hasPrefix):
+            return try reach.handle(m, params)
         default: throw RPCFailure(-32601, "method not found: \(method)")
         }
     }

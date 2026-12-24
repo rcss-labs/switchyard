@@ -110,6 +110,11 @@ private struct PathLine: View {
         .contextMenu {
             Button("Copy path") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(path, forType: .string) }
             if let file { Button("Open") { WorkspaceOpener.openFile(file) } }
+            if store.logReader.supported {
+                Button("Open in the log reader") {
+                    store.openLog(outside ? path : (WorkspaceAction.folderPath(of: session) as NSString).appendingPathComponent(path), host: session.host)
+                }
+            }
         }
     }
 }
