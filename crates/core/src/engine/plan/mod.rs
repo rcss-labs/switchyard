@@ -532,8 +532,10 @@ impl Engine {
         }
     }
 
-    pub(super) fn plan_get(&self) -> ApiResult {
-        self.plan_look();
+    pub(super) fn plan_get(&self, p: switchyard_proto::PlanGet) -> ApiResult {
+        if p.look != Some(false) {
+            self.plan_look();
+        }
         to_value(&self.plan_refresh()?)
     }
 
