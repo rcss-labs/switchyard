@@ -9,6 +9,7 @@ use crate::markdown;
 use crate::source::{day, ensure_kind, Source, Token};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use futures_util::stream::{self, StreamExt, TryStreamExt};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -20,6 +21,8 @@ use switchyard_proto::model::{
 const SERVICE: &str = "github";
 const MAX_PAGES: usize = 10;
 const COMMENTS: usize = 30;
+/// Own pull requests read at the same time; GitHub slows down who asks for too much at once.
+const AT_ONCE: usize = 8;
 pub const DEFAULT_API_BASE: &str = "https://api.github.com";
 
 pub struct GithubSource {
@@ -197,11 +200,13 @@ impl Source for GithubSource {
                 Some("items"),
             )
             .await?;
-        for issue in &mine {
-            if let Some(item) = self.own_pr_item(issue).await? {
-                items.push(item);
-            }
-        }
+        // Each takes up to three requests. One after another they took longer than an app waits.
+        let own: Vec<Option<SourceItem>> = stream::iter(mine)
+            .map(|issue| async move { self.own_pr_item(&issue).await })
+            .buffered(AT_ONCE)
+            .try_collect()
+            .await?;
+        items.extend(own.into_iter().flatten());
 
         let assigned = self
             .get_all(
@@ -1121,6 +1126,59 @@ mod tests {
         assert_eq!(items[3].status, "checks failing");
         assert_eq!(items[4].status, "assigned");
         assert_eq!(items[4].id, "github:o/r#20");
+    }
+
+    /// GitHub that takes 300 ms for each answer; every own pull request has failing checks.
+    struct SlowGithub {
+        pulls: u64,
+        /// Requests under way: now, and the most at one time.
+        busy: std::sync::Mutex<(usize, usize)>,
+    }
+
+    #[async_trait]
+    impl HttpClient for SlowGithub {
+        async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
+            {
+                let mut busy = self.busy.lock().unwrap();
+                busy.0 += 1;
+                busy.1 = busy.1.max(busy.0);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            self.busy.lock().unwrap().0 -= 1;
+            let url = request.url.as_str();
+            let body = if url.contains("author%3A%40me") {
+                let mine = (1..=self.pulls).map(|n| issue("o/r", n, "mine", json!({})));
+                json!({"items": mine.collect::<Vec<_>>()})
+            } else if url.contains("/pulls/") {
+                json!({"review_comments": 0, "head": {"sha": "abc123"}})
+            } else if url.ends_with("/status") {
+                json!({"state": "failure"})
+            } else if url.contains("/issues?filter") {
+                json!([])
+            } else {
+                json!({"items": [], "check_runs": []})
+            };
+            Ok(HttpResponse::json(200, &body))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn many_own_pull_requests_are_read_well_within_the_time_an_app_waits() {
+        let github = Arc::new(SlowGithub {
+            pulls: 40,
+            busy: Default::default(),
+        });
+        let started = tokio::time::Instant::now();
+        let slow = GithubSource::new(github.clone(), Token::new("ghp_secret"));
+        let items = slow.poll().await.unwrap();
+        let ids: Vec<_> = items.iter().map(|i| i.external_id.clone()).collect();
+        let in_order: Vec<_> = (1..=40).map(|n| format!("o/r#{n}")).collect();
+        assert_eq!(ids, in_order);
+        // The apps give up after 30 seconds.
+        let took = started.elapsed();
+        assert!(took.as_secs() < 10, "{took:?}");
+        let most = github.busy.lock().unwrap().1;
+        assert!(most <= 8, "{most} requests at one time");
     }
 
     fn pull(body: &str) -> Value {

@@ -23,6 +23,12 @@ pub struct OwnBranch<'a> {
     pub published: Option<&'a str>,
 }
 
+/// The name of a base branch without the remote it was taken from: GitHub and the refs of a
+/// repository know `origin/dev` as `dev`.
+pub fn plain_base(base: &str) -> &str {
+    base.strip_prefix("origin/").unwrap_or(base)
+}
+
 /// The base branch of a repository: its name, and the revision to start from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Base {
@@ -47,21 +53,32 @@ impl Git {
             .collect()
     }
 
-    pub fn base_of(&self, repo: &Path) -> Option<Base> {
-        let head = |name: &str| {
-            self.run(repo, &["symbolic-ref", "--quiet", "--short", name])
-                .ok()
-        };
-        let there = head("refs/remotes/origin/HEAD")
-            .and_then(|name| Some(name.strip_prefix("origin/")?.to_string()));
+    fn head_name(&self, repo: &Path, head: &str) -> Option<String> {
+        self.run(repo, &["symbolic-ref", "--quiet", "--short", head])
+            .ok()
+    }
+
+    /// The default branch as `origin/HEAD` names it, or the usual one.
+    fn default_name(&self, repo: &Path) -> Option<String> {
         let exists = |name: &str| self.commit_of(repo, name).is_some();
-        let name = there.or_else(|| {
-            let usual = ["main", "master"];
-            let known = usual
+        // It can name a branch that was renamed there and is gone here.
+        let there = self
+            .head_name(repo, "refs/remotes/origin/HEAD")
+            .filter(|name| exists(&format!("refs/remotes/{name}")))
+            .and_then(|name| Some(name.strip_prefix("origin/")?.to_string()));
+        there.or_else(|| {
+            let known = ["main", "master"]
                 .into_iter()
                 .find(|n| exists(&format!("refs/remotes/origin/{n}")) || exists(n));
-            known.map(str::to_string).or_else(|| head("HEAD"))
-        })?;
+            known.map(str::to_string)
+        })
+    }
+
+    pub fn base_of(&self, repo: &Path) -> Option<Base> {
+        let exists = |name: &str| self.commit_of(repo, name).is_some();
+        let name = self
+            .default_name(repo)
+            .or_else(|| self.head_name(repo, "HEAD"))?;
         let remote = format!("origin/{name}");
         let rev = if exists(&format!("refs/remotes/{remote}")) {
             remote
@@ -69,6 +86,29 @@ impl Git {
             name.clone()
         };
         exists(&rev).then_some(Base { name, rev })
+    }
+
+    /// `configured` when it is there, otherwise the repository's default branch; either as the
+    /// local one, or as `origin/<name>` when it was never checked out. `None` when there is
+    /// neither, or when a clone does not say which branch is its default.
+    pub fn base_or_default(&self, repo: &Path, configured: &str) -> Option<String> {
+        let there = |name: &str| {
+            let remote = format!("origin/{name}");
+            if self.commit_of(repo, name).is_some() {
+                return Some(name.to_string());
+            }
+            self.commit_of(repo, &format!("refs/remotes/{remote}"))
+                .map(|_| remote)
+        };
+        there(configured).or_else(|| {
+            let default = self.default_name(repo).or_else(|| {
+                // What is checked out of a clone may be anybody's unfinished work.
+                let remotes = self.run(repo, &["remote"]).ok()?;
+                let own = remotes.is_empty();
+                own.then(|| self.head_name(repo, "HEAD")).flatten()
+            })?;
+            there(&default)
+        })
     }
 
     /// Brings the remote-tracking branches up to date. What cannot be fetched stays as it was.
