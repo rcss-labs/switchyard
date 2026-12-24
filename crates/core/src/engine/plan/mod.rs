@@ -8,8 +8,10 @@ mod observed;
 mod owner;
 mod stated;
 mod text;
+mod told;
 
 pub(super) use changes::plan_loop;
+pub(super) use told::plan_text;
 
 use super::*;
 use chrono::{DateTime, Utc};
@@ -467,7 +469,7 @@ impl Engine {
             notes,
             seen_at,
             changes,
-            ..Plan::default()
+            taught_text: plan_text(&self.cfg.yard_binary.to_string_lossy()),
         };
         self.plan_tell(&plan);
         Ok(plan)

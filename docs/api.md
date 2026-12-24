@@ -501,6 +501,17 @@ yard plan show         what Switchyard holds for this agent, as JSON
 - At most 256 KB, 20 groups, 200 goals, 2000 steps, 200 characters a title, 500 a note. Over a limit, an unknown state or no JSON: nothing is taken, the reason and the place are printed, and `yard` ends with 2. Step ids are the agent's own, unique in its plan; a step that keeps its id keeps its history. A subagent states its parent's plan.
 - Against a Core without the capability, `yard plan` says so and ends with 0.
 
+### How an agent hears of it
+
+While `plan_reports` is on, an agent that is started or continued is told of the command: about 100 words with the full path of `yard` on its computer, the shape of the plan and when to send it, and nothing about how to work (`taught_text` is what an agent of Core's computer gets). Nothing is written into `~/.claude`, `~/.codex` or the repository.
+
+- Claude Code: `--append-system-prompt`.
+- Codex 0.163 or newer: `-c developer_instructions=…`. An older Codex, or a `config.toml` (the owner's, the system's or the repository's) that sets `developer_instructions` itself: the text ends the first message of a new agent instead, and a continued one gets nothing. A continued conversation keeps the instructions it was started with.
+- An agent of a host whose Runner is older gets nothing; its goals are derived.
+- `plan.ask` types the same text into a running agent.
+
+Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary home against a stand-in API: the text reaches the model at start and on `resume`. Whether a real model then calls the command was not tried.
+
 ## Updates
 
 Core finds, downloads and installs new versions; clients only show `UpdateStatus` and offer "Update now".

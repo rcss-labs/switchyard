@@ -815,3 +815,17 @@ async fn a_removed_agent_leaves_its_finished_steps_in_an_owners_goal() {
     assert_eq!(plan["groups"].as_array().unwrap().len(), 1, "{plan}");
     assert_eq!(changed(&plan).len(), before, "{plan}");
 }
+
+#[tokio::test]
+async fn asking_for_a_plan_is_typed_into_the_terminal() {
+    let mut rig = rig().await;
+    let id = id_of(&rig.scratch(json!({"first_prompt": "x"})).await);
+    let (code, _) = rig.err("plan.ask", json!({"session_id": id})).await;
+    assert_eq!(code, -32005);
+    let _yard = rig.yard(&id).await;
+    rig.wait_terminal(&id, "elsewhere").await;
+    let asked = rig.ok("plan.ask", json!({"session_id": id})).await;
+    let paste = asked["type"][0]["paste"].as_str().unwrap();
+    assert!(paste.contains("/usr/bin/true plan set"), "{asked}");
+    assert_eq!(asked["type"][1], json!({"key": "enter"}));
+}

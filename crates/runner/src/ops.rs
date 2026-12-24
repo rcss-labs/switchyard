@@ -224,6 +224,15 @@ pub enum Op {
         path: String,
         profiles: Vec<AwsProfile>,
     },
+    /// Whether `-c developer_instructions=…` reaches this Codex and replaces nothing of the
+    /// owner's.
+    CodexTakesInstructions {
+        cwd: String,
+        #[serde(default)]
+        executable: Option<String>,
+        #[serde(default)]
+        codex_home: Option<String>,
+    },
     /// Token totals per day of these sessions, from the CLIs' own logs. `days` is the calendar of
     /// Core's computer, `zone` its name in the marks.
     Usage {
@@ -669,7 +678,9 @@ impl LocalBackend {
                 // An older Codex refuses to start with a setting it does not know: then it is
                 // left alone, as when the configuration names the tool.
                 let chosen = executable.map(PathBuf::from).filter(|p| p.is_file());
-                let knows = crate::check::codex_knows_plan_tool(
+                // `tools.update_plan` is there from 0.152.
+                let knows = crate::check::codex_at_least(
+                    (0, 152),
                     chosen.as_deref(),
                     &self.programs,
                     &self.home,
@@ -682,6 +693,25 @@ impl LocalBackend {
                     .map(PathBuf::from)
                     .unwrap_or_else(|| self.programs.codex_home(&self.home));
                 json!(crate::codex_config::names_plan_tool(&home, Path::new(&cwd)))
+            }
+            Op::CodexTakesInstructions {
+                cwd,
+                codex_home,
+                executable,
+            } => {
+                let chosen = executable.map(PathBuf::from).filter(|p| p.is_file());
+                // Seen to arrive with 0.163.
+                let takes = crate::check::codex_at_least(
+                    (0, 163),
+                    chosen.as_deref(),
+                    &self.programs,
+                    &self.home,
+                    std::time::Duration::from_secs(3),
+                );
+                let home = codex_home
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.programs.codex_home(&self.home));
+                json!(takes && !crate::codex_config::names_instructions(&home, Path::new(&cwd)))
             }
             Op::Usage {
                 sessions,
@@ -1075,6 +1105,20 @@ impl Workspace {
         })
         .await
         .unwrap_or(true)
+    }
+    pub async fn codex_takes_instructions(
+        &self,
+        cwd: &str,
+        codex_home: Option<String>,
+        executable: Option<String>,
+    ) -> bool {
+        self.typed(Op::CodexTakesInstructions {
+            executable,
+            cwd: cwd.into(),
+            codex_home,
+        })
+        .await
+        .unwrap_or(false)
     }
     pub async fn find_codex_conversation(
         &self,

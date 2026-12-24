@@ -174,26 +174,33 @@ impl Owner {
                 targets.insert(session.clone(), goal.to_string());
             }
         }
-        let mut taken: BTreeMap<String, Vec<PlanStep>> = BTreeMap::new();
+        // In the order of the agents, not of their ids.
+        let mut taken: Vec<(String, Vec<PlanStep>)> = Vec::new();
         for group in groups.iter_mut() {
             group.goals.retain_mut(|goal| {
                 let session = of_one(goal).filter(|s| targets.contains_key(*s));
                 let Some(session) = session.map(str::to_string) else {
                     return true;
                 };
-                let steps = taken.entry(session.clone()).or_default();
+                let at = match taken.iter().position(|(s, _)| *s == session) {
+                    Some(at) => at,
+                    None => {
+                        taken.push((session.clone(), Vec::new()));
+                        taken.len() - 1
+                    }
+                };
                 for mut step in goal.steps.drain(..) {
                     step.id = format!("{session}:{}", step.id);
-                    steps.push(step);
+                    taken[at].1.push(step);
                 }
                 false
             });
         }
-        for (session, target) in &targets {
-            let steps = taken.remove(session).unwrap_or_default();
+        for (session, steps) in taken {
+            let target = &targets[&session];
             let mut all = groups.iter_mut().flat_map(|g| &mut g.goals);
             if let Some(goal) = all.find(|g| g.id == *target) {
-                goal.session_ids.push(session.clone());
+                goal.session_ids.push(session);
                 goal.steps.extend(steps);
             }
         }
