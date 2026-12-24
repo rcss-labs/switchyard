@@ -34,6 +34,7 @@ public:
     QVariant data(const QModelIndex &index, int role) const override;
     QHash<int, QByteArray> roleNames() const override { return {{KeyRole, "key"}, {RowRole, "row"}}; }
     void set(const QList<Row> &rows);
+    void update(int row, const QVariantMap &data);
     Q_INVOKABLE int rowOf(const QString &key) const;
     Q_INVOKABLE QVariantMap at(int row) const { return row >= 0 && row < m_rows.size() ? m_rows[row].data : QVariantMap(); }
 
@@ -51,6 +52,8 @@ class PlanController : public QObject {
     Q_PROPERTY(sy::PlanRows *rows READ rows CONSTANT)
     Q_PROPERTY(QVariantMap counts READ counts NOTIFY changed)
     Q_PROPERTY(QString summary READ summary NOTIFY changed)
+    /// Skipped steps, and states this app does not know, with their counts.
+    Q_PROPERTY(QString otherCounts READ otherCounts NOTIFY changed)
     /// Steps said to run whose agent stopped, in words; empty when there is none.
     Q_PROPERTY(QString staleLine READ staleLine NOTIFY changed)
     /// The line just gone to, for a moment.
@@ -98,6 +101,7 @@ public:
     PlanRows *rows() { return &m_rows; }
     QVariantMap counts() const;
     QString summary() const;
+    QString otherCounts() const;
     QString sinceLine() const;
     QString staleLine() const;
     QString marked() const { return m_marked; }
@@ -105,7 +109,6 @@ public:
     Q_INVOKABLE int next(const QString &state);
     /// The page is about to change without the owner having looked: nothing is marked seen.
     void keepUnseen() { m_readThisVisit = false; }
-    void setRetry(int ms) { m_again.setInterval(ms); }
     QVariantList changes() const;
     QVariantList waits() const;
     int waitCount() const { return int(m_plan.value("waits").toArray().size()); }
@@ -156,6 +159,10 @@ private:
     void take(int asked, const RpcResult &result, bool looked = true);
     void rebuild();
     void tick();
+    void agentsTick();
+    void tellAbove();
+    QString signature(const QString &session) const;
+    QVariantList sessionsOf(const QJsonObject &goal) const;
     void mark(const QString &key);
     void openPullUrl(const QString &session, const QString &url);
     QJsonObject goalById(const QString &id) const;
@@ -174,10 +181,11 @@ private:
     bool m_window = true, m_glanceDue = false;
     QVariantList m_above;
     PlanRows m_rows;
+    QHash<QString, QString> m_asShown; ///< agent -> what the lines say of it
     QHash<QString, bool> m_open; ///< goals the owner opened or closed
     QHash<QString, QString> m_askStates;
     QSet<QString> m_asks;
-    QTimer m_poll, m_later, m_again, m_unmark, m_gap;
+    QTimer m_poll, m_later, m_unmark, m_gap;
     QString m_marked;
     QHash<QString, QString> m_gone; ///< state -> the step last gone to
 };

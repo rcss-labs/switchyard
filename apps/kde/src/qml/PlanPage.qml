@@ -212,7 +212,7 @@ Kirigami.Page {
                     }
                 }
                 Muted { objectName: "planStale"; visible: text !== ""; text: page.plan.staleLine }
-                Muted { visible: text !== ""; text: (page.plan.counts.skipped || 0) > 0 ? page.plan.counts.skipped + " skipped" : "" }
+                Muted { visible: text !== ""; text: page.plan.otherCounts }
                 RowLayout {
                     Layout.fillWidth: true
                     visible: page.plan.sinceLine !== ""
