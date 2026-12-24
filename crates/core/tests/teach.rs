@@ -848,3 +848,40 @@ async fn a_worktree_left_by_a_stopped_core_is_removed_at_start() {
     let listed = git(&rig.repo, &["worktree", "list"]);
     assert!(!listed.contains("wt-left"), "{listed}");
 }
+
+/// Core says at once what waits: an app that just started has no other way to know.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_that_registers_is_told_how_much_waits_and_nothing_is_looked_at() {
+    let mut rig = rig(&[("CLAUDE.md", "# Shop\n")]).await;
+    rig.proposed().await;
+    let looked_at = rig.ok("teach.list", json!({"project": rig.repo})).await["looked_at"].clone();
+    rig.stop().await;
+    rig.start().await;
+    rig.ok("events.subscribe", Value::Null).await;
+    rig.client
+        .send(2, "terminals.register", json!({"client_id": "app"}))
+        .await;
+    let (mut told, mut registered) = (None, false);
+    while told.is_none() || !registered {
+        let line = rig.client.recv().await.expect("Core");
+        registered |= line["id"] == 2;
+        if line["params"]["type"] == "teach_changed" {
+            told = Some(line["params"]["data"].clone());
+        }
+    }
+    assert_eq!(told, Some(json!({"project": rig.repo, "open": 1})));
+    // Registering again, as an app does when its screen changes, says nothing more.
+    rig.ok("terminals.register", json!({"client_id": "app"}))
+        .await;
+    let more = tokio::time::timeout(
+        std::time::Duration::from_millis(500),
+        rig.client.recv_forever(),
+    )
+    .await;
+    assert!(more.is_err(), "{more:?}");
+    let view = rig.ok("teach.list", json!({"project": rig.repo})).await;
+    assert_eq!(
+        (&view["state"], &view["looked_at"]),
+        (&json!("idle"), &looked_at)
+    );
+}
