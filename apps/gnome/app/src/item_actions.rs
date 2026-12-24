@@ -21,6 +21,10 @@ pub struct ActionsUi {
     /// Below the buttons, and never rebuilt, so that the field keeps the cursor when the item changes.
     pub writing: gtk::Box,
     blocked: gtk::Box,
+    /// Said while the item stays only for the words typed on it.
+    gone: gtk::Box,
+    discarded: RefCell<Option<Rc<dyn Fn()>>>,
+    menu_closed: RefCell<Option<Rc<dyn Fn()>>>,
     problem: gtk::Box,
     problem_text: gtk::Label,
     field: gtk::Box,
@@ -101,6 +105,17 @@ impl ActionsUi {
         close.set_valign(gtk::Align::Center);
         problem.append(&close);
         writing.append(&problem);
+        let gone = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        gone.set_widget_name("sy-act-gone");
+        gone.set_visible(false);
+        let said = dim_label("No longer in the Inbox.");
+        said.set_hexpand(true);
+        said.set_wrap(true);
+        let discard = gtk::Button::with_label("Discard my text");
+        discard.set_widget_name("sy-act-discard");
+        gone.append(&said);
+        gone.append(&discard);
+        writing.append(&gone);
 
         let field = gtk::Box::new(gtk::Orientation::Vertical, 8);
         field.add_css_class("sy-writing");
@@ -137,6 +152,9 @@ impl ActionsUi {
             ctx,
             writing,
             blocked,
+            gone,
+            discarded: RefCell::default(),
+            menu_closed: RefCell::default(),
             problem,
             problem_text,
             field,
@@ -156,6 +174,7 @@ impl ActionsUi {
             }
             let Some(id) = ui.item_id() else { return };
             let typed = buffer.text(&buffer.start_iter(), &buffer.end_iter(), true);
+            ui.name_item();
             ui.ctx.actions.borrow_mut().set_text(&id, &typed);
             ui.sync();
         });
@@ -189,6 +208,17 @@ impl ActionsUi {
             }
         });
         let weak = Rc::downgrade(&ui);
+        discard.connect_clicked(move |_| {
+            let Some(ui) = weak.upgrade() else { return };
+            let Some(id) = ui.item_id() else { return };
+            ui.ctx.actions.borrow_mut().set_text(&id, "");
+            ui.sync();
+            let discarded = ui.discarded.borrow().clone();
+            if let Some(discarded) = discarded {
+                discarded();
+            }
+        });
+        let weak = Rc::downgrade(&ui);
         close.connect_clicked(move |_| {
             let Some(ui) = weak.upgrade() else { return };
             if let Some(id) = ui.item_id() {
@@ -201,6 +231,64 @@ impl ActionsUi {
 
     fn item_id(&self) -> Option<String> {
         self.item.borrow().as_ref().map(|i| i.id.clone())
+    }
+
+    fn name_item(&self) {
+        if let Some(item) = self.item.borrow().as_ref() {
+            let mut actions = self.ctx.actions.borrow_mut();
+            actions.name_item(&item.id, &item.title);
+        }
+    }
+
+    /// The item as it was last drawn.
+    pub fn drawn_item(&self) -> Option<SourceItem> {
+        self.item.borrow().clone()
+    }
+
+    pub fn set_gone(&self, gone: bool) {
+        if self.gone.get_visible() != gone {
+            self.gone.set_visible(gone);
+            self.sync();
+        }
+    }
+
+    pub fn connect_discarded(&self, discarded: impl Fn() + 'static) {
+        *self.discarded.borrow_mut() = Some(Rc::new(discarded));
+    }
+
+    pub fn connect_menu_closed(&self, closed: impl Fn() + 'static) {
+        *self.menu_closed.borrow_mut() = Some(Rc::new(closed));
+    }
+
+    /// The status or the people list is open.
+    pub fn menu_open(&self) -> bool {
+        self.buttons.borrow().iter().any(|(_, widget)| {
+            let menu = widget.downcast_ref::<gtk::MenuButton>();
+            menu.and_then(|m| m.popover())
+                .is_some_and(|p| p.is_visible())
+        })
+    }
+
+    fn watch(self: &Rc<Self>, popover: &gtk::Popover) {
+        let weak = Rc::downgrade(self);
+        popover.connect_closed(move |_| {
+            let closed = weak
+                .upgrade()
+                .and_then(|ui| ui.menu_closed.borrow().clone());
+            if let Some(closed) = closed {
+                // Not from inside the popover that may go with the redraw.
+                glib::idle_add_local_once(move || closed());
+            }
+        });
+    }
+
+    /// The field lets go of the keyboard: what is typed next is not meant for another item.
+    pub fn keyboard_away(&self) {
+        if self.text.is_focus() {
+            if let Some(root) = self.text.root() {
+                root.set_focus(None::<&gtk::Widget>);
+            }
+        }
     }
 
     /// A button that sends `action` to the item it was made for.
@@ -341,7 +429,10 @@ impl ActionsUi {
         self.problem.set_visible(problem.is_some());
         self.problem_text.set_text(problem.as_deref().unwrap_or(""));
         self.writing.set_visible(
-            problem.is_some() || self.field.get_visible() || self.blocked.first_child().is_some(),
+            problem.is_some()
+                || self.gone.get_visible()
+                || self.field.get_visible()
+                || self.blocked.first_child().is_some(),
         );
     }
 
@@ -369,6 +460,7 @@ impl ActionsUi {
 
     fn ask_for_draft(self: &Rc<Self>) {
         let Some(id) = self.item_id() else { return };
+        self.name_item();
         if !self.ctx.actions.borrow_mut().begin_draft(&id) {
             return;
         }
@@ -450,6 +542,7 @@ impl ActionsUi {
             list.append(&row);
         }
         popover.set_child(Some(&list));
+        self.watch(&popover);
         button.set_popover(Some(&popover));
         set_content(&button, &current, false);
         button
@@ -559,6 +652,7 @@ impl ActionsUi {
             }
         });
         popover.set_child(Some(&column));
+        self.watch(&popover);
         popover.connect_show(move |_| {
             entry.grab_focus();
         });

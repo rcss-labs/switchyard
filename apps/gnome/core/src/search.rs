@@ -98,9 +98,13 @@ pub struct Search {
     shown: Option<usize>,
     /// The index is being filled for the first time, or again after "Delete the index".
     filling: bool,
+    /// The index was deleted, and Core has not been seen to read since.
+    emptied: bool,
     status_seen: bool,
     /// The agents that conversations were continued in here; an answer asked before knows none.
     continued: std::collections::HashMap<String, String>,
+    /// The agents there were at the last look.
+    agents: std::collections::BTreeSet<String>,
 }
 
 impl Search {
@@ -323,6 +327,23 @@ impl Search {
         self.problem = None;
     }
 
+    /// The agents there are now. True when one that was removed is no longer offered to be opened.
+    pub fn agents(&mut self, present: std::collections::BTreeSet<String>) -> bool {
+        let gone = |id: &String| self.agents.contains(id) && !present.contains(id);
+        let mut changed = false;
+        let hits = self.results.iter_mut().flat_map(|r| &mut r.hits);
+        let view = self.conversation.as_mut().map(|v| &mut v.session_id);
+        for session in hits.map(|h| &mut h.session_id).chain(view) {
+            if session.as_ref().is_some_and(&gone) {
+                *session = None;
+                changed = true;
+            }
+        }
+        self.continued.retain(|_, id| !gone(id));
+        self.agents = present;
+        changed
+    }
+
     /// An agent goes on with the conversation now.
     pub fn continued(&mut self, key: &str, session: &str) {
         self.continued.insert(key.into(), session.into());
@@ -339,6 +360,7 @@ impl Search {
     /// The index is deleted and built again.
     pub fn rebuilding(&mut self) {
         self.filling = true;
+        self.emptied = true;
     }
 
     /// Core told how the index is doing. True when the search has to be made again: after the
@@ -348,8 +370,14 @@ impl Search {
             self.filling = true;
         }
         if status.indexing {
+            self.emptied = false;
             return false;
         }
+        // It answers a rebuild before it reads: until then, an empty index is not a filled one.
+        if self.emptied && status.conversations == 0 {
+            return false;
+        }
+        self.emptied = false;
         std::mem::take(&mut self.filling) && list_shown && !self.words.trim().is_empty()
     }
 }
@@ -648,9 +676,19 @@ mod tests {
         assert!(!search.index(&status(true), true));
         assert!(!search.index(&status(false), true));
         search.rebuilding();
+        // Core answers the rebuild before it reads: the empty index is not the end of it.
+        assert!(!search.index(&status(false), true), "not begun");
         assert!(!search.index(&status(true), true));
         assert!(!search.index(&status(false), false), "not shown");
         assert!(!search.index(&status(false), true));
+        // A fill that was over before Core said that it had begun.
+        search.rebuilding();
+        let filled = SearchStatus {
+            conversations: 3,
+            ..status(false)
+        };
+        assert!(search.index(&filled, true));
+        assert!(!search.index(&filled, true));
     }
 
     #[test]
