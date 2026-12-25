@@ -1,38 +1,37 @@
 import QtQuick
 import QtQuick.Controls as QQC2
+import QtQuick.Dialogs
 import QtQuick.Layouts
+import QtQuick.Templates as T
 import org.kde.kirigami as Kirigami
 
 /// The reader for big logs (docs/api.md, "Logs"). It draws only the lines on screen: a list of ten million rows would
 /// pass what the scene can place (positions are floats), so the scroll bar here counts lines, not pixels.
-Kirigami.Page {
+Rectangle {
     id: page
     objectName: "logPage"
-    padding: 0
+    color: Look.page
     readonly property var reader: app.logReader
     readonly property var file: reader.file
     readonly property bool opened: file.path !== undefined
-    readonly property bool dark: Kirigami.Theme.backgroundColor.hslLightness < 0.5
     readonly property font mono: Kirigami.Theme.fixedWidthFont
     property string unfolded: ""
     // A line too tall for the view is shown whole in a pane of its own.
     property string pane: ""
     function unfold(key, text) {
-        const columns = Math.max(20, (view.width - Kirigami.Units.gridUnit * 14) / metrics.averageCharacterWidth)
+        const columns = Math.max(20, (view.width - Look.size(252)) / metrics.averageCharacterWidth)
         const rows = text.split("\n").reduce((n, part) => n + Math.max(1, Math.ceil(part.length / columns)), 0)
         const tall = rows > view.screen * 0.7
         pane = tall ? text : ""
         unfolded = tall ? "" : key
     }
     function fold() { pane = ""; unfolded = "" }
-    Kirigami.Theme.colorSet: Kirigami.Theme.View
-    Kirigami.Theme.inherit: false
     Accessible.name: "Logs"
 
     function levelInk(level) {
-        if (level === "error") return dark ? "#FF8F85" : "#B3261E"
-        if (level === "warning") return dark ? "#FFA14D" : Brand.orangeText
-        return Kirigami.Theme.textColor
+        if (level === "error") return Look.toneInk("bad")
+        if (level === "warning") return Look.toneInk("attention")
+        return Look.ink
     }
     // The controls say what filters the log that is shown.
     function syncControls() {
@@ -46,46 +45,72 @@ Kirigami.Page {
     function levels() { return ["error", "warning", "info", "debug", "other"].filter((l, i) => toggles.itemAt(i).checked) }
     function search() { reader.filter(words.text, pattern.checked, levels()) }
     function openTyped() { reader.open(path.text, at.currentIndex > 0 ? at.currentText : "") }
-    component Plain: QQC2.Label { textFormat: Text.PlainText }
+    component Plain: Words {}
 
-    header: QQC2.ToolBar {
-        position: QQC2.ToolBar.Header
-        contentItem: RowLayout {
-            spacing: Kirigami.Units.largeSpacing
-            Kirigami.Heading { level: 3; text: "Logs"; Layout.leftMargin: Kirigami.Units.smallSpacing }
-            QQC2.TextField { id: path; objectName: "logPath"; Layout.fillWidth: true; placeholderText: "Path of a log, or drop a file here"; onAccepted: page.openTyped() }
-            QQC2.ComboBox { id: at; objectName: "logHost"; visible: count > 1; model: ["This computer"].concat(app.hostNames.filter((h) => h !== "local")) }
-            QQC2.Button { objectName: "logOpen"; text: "Open"; onClicked: page.openTyped() }
-            QQC2.Button { objectName: "logClose"; visible: page.opened; text: "Close log"; onClicked: page.reader.close() }
-        }
-    }
     DropArea {
         anchors.fill: parent
         onDropped: (drop) => { if (drop.hasUrls) page.reader.open(app.localPath(drop.urls[0]), "") }
     }
 
+    FileDialog {
+        id: chooser
+        objectName: "logChooser"
+        title: "Open a log"
+        onAccepted: page.reader.open(app.localPath(selectedFile), "")
+    }
+
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: Kirigami.Units.largeSpacing
-        spacing: Kirigami.Units.smallSpacing
+        spacing: 0
+        PageHeader {
+            objectName: "logHeader"
+            title: "Logs"
+            sub: "Read a log, however big it is"
+            ActionButton { objectName: "logClose"; visible: page.opened; text: "Close log"; icon.name: "window-close"; onClicked: page.reader.close() }
+        }
+        Item {
+            Layout.fillWidth: true
+            implicitHeight: Look.control + Look.m * 2
+            RowLayout {
+                anchors { fill: parent; leftMargin: Look.xl; rightMargin: Look.xl }
+                spacing: Look.s
+                EntryField { id: path; objectName: "logPath"; mono: true; Layout.fillWidth: true; placeholderText: "Path of a log, or drop a file here"; Accessible.name: "Path of a log"; onAccepted: page.openTyped() }
+                Dropdown { id: at; objectName: "logHost"; Accessible.name: "Computer"; implicitWidth: 160; visible: count > 1; model: ["This computer"].concat(app.hostNames.filter((h) => h !== "local")) }
+                // A file dialog shows the files of this computer only.
+                ActionButton { objectName: "logChoose"; visible: at.currentIndex <= 0; text: "Choose\u2026"; icon.name: "document-open"; onClicked: chooser.open() }
+                ActionButton { objectName: "logOpen"; kind: "primary"; text: "Open"; onClicked: page.openTyped() }
+            }
+            Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: Look.line }
+        }
+
+    ColumnLayout {
+        Layout.fillWidth: true
+        Layout.fillHeight: true
+        Layout.margins: Look.xl
+        Layout.topMargin: Look.l
+        spacing: Look.s
         Plain { objectName: "logProblem"; visible: text !== ""; Layout.fillWidth: true; wrapMode: Text.Wrap; color: page.levelInk("error"); text: page.reader.problem }
-        Plain { visible: !page.opened; opacity: 0.7; text: "Open a log to read it, however big it is." }
+        EmptyNote { visible: !page.opened; Layout.fillWidth: true; Layout.topMargin: Look.xl * 2; iconName: "text-x-log"; title: "No log is open"; text: "Open a log to read it, however big it is." }
 
         // Several logs at once, as tabs.
         Flow {
             visible: page.reader.tabs.length > 1
             Layout.fillWidth: true
-            spacing: Kirigami.Units.smallSpacing
+            spacing: Look.s
             Repeater {
                 model: page.reader.tabs
-                QQC2.Button {
+                T.AbstractButton {
                     required property var modelData
                     required property int index
                     objectName: "logTab_" + index
-                    flat: !modelData.current
-                    down: modelData.current
-                    contentItem: Plain { text: parent.modelData.name; font.bold: parent.modelData.current; elide: Text.ElideMiddle }
-                    width: Math.min(implicitWidth, Kirigami.Units.gridUnit * 14)
+                    id: tab
+                    hoverEnabled: true
+                    implicitHeight: Look.control
+                    leftPadding: Look.m; rightPadding: Look.m
+                    implicitWidth: implicitContentWidth + leftPadding + rightPadding
+                    contentItem: Plain { text: tab.modelData.name; font.weight: tab.modelData.current ? Font.DemiBold : Font.Normal; elide: Text.ElideMiddle; verticalAlignment: Text.AlignVCenter }
+                    background: Rectangle { radius: Look.radius; color: tab.modelData.current ? Look.pick : tab.hovered ? Look.hover : "transparent"; border.width: tab.visualFocus ? 2 : 0; border.color: Look.focus }
+                    width: Math.min(implicitWidth, Look.size(252))
                     Accessible.name: modelData.name
                     onClicked: page.reader.showTab(index)
                 }
@@ -96,15 +121,16 @@ Kirigami.Page {
             visible: page.opened
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: Kirigami.Units.smallSpacing
+            spacing: Look.s
             RowLayout {
-                Plain { objectName: "logName"; Layout.fillWidth: true; Layout.preferredWidth: 0; elide: Text.ElideMiddle; font.bold: true; text: page.opened ? (page.file.host ? page.file.host + ": " : "") + page.file.path : "" }
-                Plain { objectName: "logRead"; opacity: 0.8; text: page.opened ? page.file.read : "" }
-                QQC2.CheckBox { objectName: "logFollow"; text: "Follow"; checked: page.reader.follow; onToggled: page.reader.follow = checked }
+                spacing: Look.m
+                Plain { objectName: "logName"; Layout.fillWidth: true; Layout.preferredWidth: 0; elide: Text.ElideMiddle; font.weight: Font.DemiBold; text: page.opened ? (page.file.host ? page.file.host + ": " : "") + page.file.path : "" }
+                Plain { objectName: "logRead"; quiet: true; text: page.opened ? page.file.read : "" }
+                ToggleOption { objectName: "logFollow"; text: "Follow"; checked: page.reader.follow; onToggled: page.reader.follow = checked }
             }
             Repeater {
                 model: page.opened ? page.file.notes : []
-                Plain { required property string modelData; Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.8; text: modelData }
+                Plain { required property string modelData; Layout.fillWidth: true; wrapMode: Text.Wrap; quiet: true; text: modelData }
             }
 
             // Lines over time; errors and warnings in their own colours. A click jumps, a drag keeps that time.
@@ -112,7 +138,7 @@ Kirigami.Page {
                 id: histogram
                 objectName: "logHistogram"
                 Layout.fillWidth: true
-                Layout.preferredHeight: Kirigami.Units.gridUnit * 3
+                Layout.preferredHeight: Look.size(54)
                 readonly property var bars: page.reader.bars
                 readonly property real slot: bars.length ? width / bars.length : width
                 Repeater {
@@ -122,12 +148,12 @@ Kirigami.Page {
                         required property var modelData
                         required property int index
                         x: index * histogram.slot; width: histogram.slot; height: histogram.height
-                        Rectangle { anchors.bottom: parent.bottom; width: Math.max(1, parent.width - 1); height: parent.height * slice.modelData.total; color: Qt.alpha(Kirigami.Theme.textColor, 0.25) }
+                        Rectangle { anchors.bottom: parent.bottom; width: Math.max(1, parent.width - 1); height: parent.height * slice.modelData.total; color: Qt.alpha(Look.ink, 0.25) }
                         Rectangle { id: errors; anchors.bottom: parent.bottom; width: Math.max(1, parent.width - 1); height: slice.modelData.errors > 0 ? Math.max(2, slice.height * slice.modelData.errors) : 0; color: page.levelInk("error") }
                         Rectangle { anchors.bottom: errors.top; width: Math.max(1, parent.width - 1); height: slice.modelData.warnings > 0 ? Math.max(2, slice.height * slice.modelData.warnings) : 0; color: page.levelInk("warning") }
                     }
                 }
-                Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Kirigami.Theme.highlightColor, 0.3) }
+                Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Look.focus, 0.3) }
                 MouseArea {
                     id: drag
                     property real from: 0
@@ -144,28 +170,35 @@ Kirigami.Page {
             }
 
             RowLayout {
-                QQC2.TextField { id: words; objectName: "logWords"; Layout.fillWidth: true; placeholderText: pattern.checked ? "Pattern" : "Words"; onAccepted: page.search() }
-                QQC2.CheckBox { id: pattern; objectName: "logPattern"; text: "pattern" }
-                QQC2.Button { objectName: "logSearch"; text: "Filter"; onClicked: page.search() }
-                QQC2.TextField { id: jump; objectName: "logJump"; Layout.preferredWidth: Kirigami.Units.gridUnit * 9; placeholderText: "Go to 14:02 or a line"; onAccepted: color = page.reader.goToTime(text) ? Kirigami.Theme.textColor : page.levelInk("error") }
+                spacing: Look.s
+                EntryField { id: words; objectName: "logWords"; iconName: "search"; Layout.fillWidth: true; placeholderText: pattern.checked ? "Pattern" : "Words"; Accessible.name: placeholderText; onAccepted: page.search() }
+                ToggleOption { id: pattern; objectName: "logPattern"; text: "pattern" }
+                ActionButton { objectName: "logSearch"; text: "Filter"; onClicked: page.search() }
+                EntryField { id: jump; objectName: "logJump"; Layout.preferredWidth: Look.size(180); implicitWidth: Look.size(180); placeholderText: "Go to 14:02 or a line"; Accessible.name: placeholderText; onAccepted: color = page.reader.goToTime(text) ? Look.ink : page.levelInk("error") }
             }
             Flow {
                 Layout.fillWidth: true
-                spacing: Kirigami.Units.largeSpacing
+                spacing: Look.l
                 Repeater {
                     id: toggles
                     model: ["error", "warning", "info", "debug", "other"]
-                    QQC2.CheckBox { required property string modelData; objectName: "level_" + modelData; text: modelData; onToggled: page.search() }
+                    ToggleOption { required property string modelData; objectName: "level_" + modelData; text: modelData; onToggled: page.search() }
                 }
-                QQC2.Button { text: "All times"; flat: true; onClicked: page.reader.clearSpan() }
-                QQC2.Button { objectName: "logClear"; visible: page.reader.filtered; text: "Clear"; flat: true; onClicked: page.reader.clearFilter() }
-                Plain { objectName: "logMatches"; visible: text !== ""; height: Kirigami.Units.gridUnit * 2; verticalAlignment: Text.AlignVCenter; text: page.reader.matches }
+                ActionButton { text: "All times"; kind: "ghost"; onClicked: page.reader.clearSpan() }
+                ActionButton { objectName: "logClear"; visible: page.reader.filtered; text: "Clear"; kind: "ghost"; onClicked: page.reader.clearFilter() }
+                Plain { objectName: "logMatches"; visible: text !== ""; height: Look.control; verticalAlignment: Text.AlignVCenter; text: page.reader.matches }
             }
 
             FontMetrics { id: metrics; font: page.mono }
-            RowLayout {
+            Rectangle {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                color: Look.card
+                radius: Look.radius
+                border.color: view.activeFocus ? Look.focus : Look.line
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: Look.xs
                 spacing: 0
                 Item {
                     id: view
@@ -174,6 +207,8 @@ Kirigami.Page {
                     Layout.fillHeight: true
                     clip: true
                     activeFocusOnTab: true
+                    Accessible.role: Accessible.List
+                    Accessible.name: "Lines of the log"
                     readonly property real lineHeight: Math.ceil(metrics.height) + 2
                     readonly property int screen: Math.max(1, Math.floor(height / lineHeight))
                     onScreenChanged: page.reader.setVisibleLines(screen)
@@ -203,7 +238,7 @@ Kirigami.Page {
                                 readonly property bool selected: row.at >= page.reader.selectedFrom && row.at <= page.reader.selectedTo
                                 width: view.width
                                 height: (open ? Math.max(view.lineHeight, lineText.height) : view.lineHeight) + (fieldsText.visible ? fieldsText.implicitHeight : 0)
-                                color: selected ? Qt.alpha(Kirigami.Theme.highlightColor, 0.3) : "transparent"
+                                color: selected ? Qt.alpha(Look.focus, 0.3) : "transparent"
                                 MouseArea {
                                     anchors.fill: parent
                                     onClicked: (mouse) => {
@@ -217,23 +252,24 @@ Kirigami.Page {
                                 Row {
                                     id: cells
                                     height: view.lineHeight
-                                    spacing: Kirigami.Units.largeSpacing
-                                    Plain { width: Kirigami.Units.gridUnit * 5.5; horizontalAlignment: Text.AlignRight; opacity: 0.5; font: page.mono; text: line.row.number }
-                                    Plain { width: Kirigami.Units.gridUnit * 4; opacity: 0.7; font: page.mono; text: line.row.time }
-                                    Plain { width: Kirigami.Units.gridUnit * 3.5; font: page.mono; color: page.levelInk(line.row.level); text: line.row.level === "other" ? "" : line.row.level }
-                                    Plain { visible: text !== ""; font: page.mono; opacity: 0.7; text: line.row.cut }
+                                    spacing: Look.m
+                                    Plain { width: Look.size(99); horizontalAlignment: Text.AlignRight; quiet: true; elide: Text.ElideNone; font: page.mono; text: line.row.number }
+                                    Plain { width: Look.size(72); quiet: true; font: page.mono; text: line.row.time }
+                                    Plain { width: Look.size(63); font: page.mono; color: page.levelInk(line.row.level); text: line.row.level === "other" ? "" : line.row.level }
+                                    Plain { visible: text !== ""; font: page.mono; quiet: true; text: line.row.cut }
                                     Plain {
                                         id: lineText
                                         objectName: "logText"
-                                        width: line.open ? Math.max(Kirigami.Units.gridUnit * 10, view.width - x) : implicitWidth
+                                        width: line.open ? Math.max(Look.size(180), view.width - x) : implicitWidth
                                         wrapMode: line.open ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
-                                        leftPadding: line.row.more ? Kirigami.Units.gridUnit * 2 : 0
+                                        elide: Text.ElideNone
+                                        leftPadding: line.row.more ? Look.size(36) : 0
                                         font: page.mono
                                         color: page.levelInk(line.row.level)
                                         text: line.open && line.row.all !== "" ? line.row.all : line.row.text
                                     }
                                 }
-                                Plain { id: fieldsText; visible: line.open && line.row.fields !== ""; y: line.height - implicitHeight; x: Kirigami.Units.gridUnit * 14; font: page.mono; opacity: 0.8; text: line.row.fields }
+                                Plain { id: fieldsText; visible: line.open && line.row.fields !== ""; y: line.height - implicitHeight; x: Look.size(252); font: page.mono; quiet: true; text: line.row.fields }
                             }
                         }
                     }
@@ -247,6 +283,7 @@ Kirigami.Page {
                     position: page.reader.total > view.screen ? (page.reader.first - 1) / (page.reader.total - view.screen) * (1 - size) : 0
                     onPositionChanged: if (pressed && size < 1) page.reader.scrollTo(1 + position / (1 - size) * (page.reader.total - view.screen))
                 }
+            }
             }
 
             RowLayout {
@@ -269,17 +306,18 @@ Kirigami.Page {
                         text: page.pane
                     }
                 }
-                QQC2.ToolButton { objectName: "logPaneClose"; Layout.alignment: Qt.AlignTop; icon.name: "window-close"; Accessible.name: "Close the line"; onClicked: page.fold() }
+                ActionButton { objectName: "logPaneClose"; Layout.alignment: Qt.AlignTop; kind: "ghost"; icon.name: "window-close"; tip: "Close the line"; onClicked: page.fold() }
             }
 
             RowLayout {
-                Plain { objectName: "logSaid"; Layout.fillWidth: true; wrapMode: Text.Wrap; opacity: 0.8; text: page.reader.said }
-                QQC2.Button { objectName: "logCopy"; text: "Copy"; enabled: page.reader.selectedFrom > 0; onClicked: page.reader.copySelected() }
-                QQC2.Button { objectName: "logGive"; text: "Give the selection\u2026"; enabled: page.reader.selectedFrom > 0; onClicked: picker.ask((session) => page.reader.give(session, false)) }
-                QQC2.Button { objectName: "logGiveAll"; visible: page.reader.filtered; text: "Give all matches (" + page.reader.matchedSize + ")\u2026"; onClicked: picker.ask((session) => page.reader.give(session, true)) }
+                Plain { objectName: "logSaid"; Layout.fillWidth: true; wrapMode: Text.Wrap; quiet: true; text: page.reader.said }
+                ActionButton { objectName: "logCopy"; text: "Copy"; enabled: page.reader.selectedFrom > 0; onClicked: page.reader.copySelected() }
+                ActionButton { objectName: "logGive"; text: "Give the selection\u2026"; enabled: page.reader.selectedFrom > 0; onClicked: picker.ask((session) => page.reader.give(session, false)) }
+                ActionButton { objectName: "logGiveAll"; visible: page.reader.filtered; text: "Give all matches (" + page.reader.matchedSize + ")\u2026"; onClicked: picker.ask((session) => page.reader.give(session, true)) }
             }
         }
         Item { Layout.fillHeight: true; visible: !page.opened }
+    }
     }
     AgentPicker { id: picker }
 }

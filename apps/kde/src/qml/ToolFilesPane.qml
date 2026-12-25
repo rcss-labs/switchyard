@@ -2,13 +2,14 @@ import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
+import QtQuick.Templates as T
 
 /// The global files of Claude Code and Codex, viewed and edited in place (tool_files.*).
 Item {
     id: pane
     objectName: "toolFilesPane"
     readonly property var files: app.toolFiles
-    readonly property bool narrow: width < Kirigami.Units.gridUnit * 44
+    readonly property bool narrow: width < Look.size(792)
 
     // The editor shows the text the way an editor keeps it (one kind of line end, ordinary spaces); only what the
     // owner types is applied to the file's text, so opening and saving never change what was not edited.
@@ -31,17 +32,16 @@ Item {
         function onSaveFinished(ok) { if (!ok && ask.opened) ask.busy = false }
     }
 
-    Kirigami.PlaceholderMessage {
+    EmptyNote {
         objectName: "filesMessage"
         anchors.centerIn: parent
-        width: parent.width - Kirigami.Units.gridUnit * 4
+        width: Math.min(560, parent.width - Look.xl * 2)
         visible: pane.files.state !== "ready"
-        icon.name: pane.files.state === "unsupported" ? "dialog-information" : pane.files.state === "error" ? "dialog-error" : "document-edit"
-        text: pane.files.state === "unsupported" ? "This Switchyard Core cannot open the global files"
+        iconName: pane.files.state === "unsupported" ? "dialog-information" : pane.files.state === "error" ? "dialog-error" : "document-edit"
+        title: pane.files.state === "unsupported" ? "This Switchyard Core cannot open the global files"
             : pane.files.state === "error" ? "Could not load the global files" : "Loading the global files"
-        explanation: app.plainText(pane.files.state === "ready" || pane.files.state === "loading" ? "" : pane.files.error)
-        helpfulAction: pane.files.state === "error" ? retry : null
-        Kirigami.Action { id: retry; text: "Try again"; icon.name: "view-refresh"; onTriggered: pane.files.refresh() }
+        text: app.plainText(pane.files.state === "ready" || pane.files.state === "loading" ? "" : pane.files.error)
+        ActionButton { visible: pane.files.state === "error"; text: "Try again"; icon.name: "view-refresh"; onClicked: pane.files.refresh() }
     }
 
     RowLayout {
@@ -52,59 +52,63 @@ Item {
         ListView {
             id: list
             objectName: "toolFileList"
-            Layout.preferredWidth: Math.max(Kirigami.Units.gridUnit * 14, Math.min(Kirigami.Units.gridUnit * 22, pane.width * 0.32))
+            Layout.preferredWidth: Math.max(Look.size(240), Math.min(Look.size(360), pane.width * 0.32))
             Layout.fillHeight: true
             clip: true
             model: pane.files.files
             section.property: "group"
-            section.delegate: QQC2.Label {
-                textFormat: Text.PlainText
+            Layout.leftMargin: Look.m
+            bottomMargin: Look.m
+            boundsBehavior: Flickable.StopAtBounds
+            section.delegate: Words {
                 required property string section
                 text: section
-                font.bold: true
-                leftPadding: Kirigami.Units.largeSpacing
-                topPadding: Kirigami.Units.largeSpacing
-                bottomPadding: Kirigami.Units.smallSpacing
-                opacity: 0.8
+                small: true
+                quiet: true
+                font.weight: Font.DemiBold
+                leftPadding: Look.m
+                topPadding: Look.l
+                bottomPadding: Look.xs
             }
-            QQC2.ScrollBar.vertical: QQC2.ScrollBar {}
-            delegate: QQC2.ItemDelegate {
+            QQC2.ScrollBar.vertical: ThinBar {}
+            delegate: T.ItemDelegate {
                 id: row
                 required property var modelData
-                width: ListView.view.width
+                width: ListView.view.width - Look.m
+                implicitHeight: implicitContentHeight + Look.s * 2
+                leftPadding: Look.m; rightPadding: Look.m; topPadding: Look.s; bottomPadding: Look.s
+                hoverEnabled: true
+                background: Rectangle { radius: Look.radius; color: row.highlighted ? Look.pick : row.hovered ? Look.hover : "transparent"; border.width: row.visualFocus ? 2 : 0; border.color: Look.focus }
                 highlighted: pane.files.selectedId === modelData.id
-                font: Kirigami.Theme.defaultFont
                 onClicked: pane.files.requestSelect(modelData.id)
                 Accessible.name: modelData.name + ", " + modelData.agentLabel + (modelData.unsaved ? ", not saved" : "")
                 contentItem: ColumnLayout {
                     spacing: 0
                     RowLayout {
                         Layout.fillWidth: true
-                        spacing: Kirigami.Units.smallSpacing
-                        QQC2.Label { textFormat: Text.PlainText; text: row.modelData.name; font.bold: true; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                        spacing: Look.s
+                        Words { text: row.modelData.name; font.weight: Font.DemiBold; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                         Rectangle {
                             objectName: "unsavedMark"
                             visible: row.modelData.unsaved
-                            implicitWidth: Kirigami.Units.smallSpacing * 1.6; implicitHeight: implicitWidth; radius: width / 2
+                            implicitWidth: Look.s; implicitHeight: implicitWidth; radius: width / 2
                             color: Brand.signalOrange
                             Accessible.name: "Not saved"
                         }
-                        Chip { text: row.modelData.agentLabel }
+                        Pill { text: row.modelData.agentLabel }
                     }
-                    QQC2.Label {
-                        textFormat: Text.PlainText
+                    Words {
                         Layout.fillWidth: true
                         text: row.modelData.problem !== "" ? row.modelData.problem : row.modelData.path
                         elide: Text.ElideMiddle
-                        font.family: row.modelData.problem !== "" ? Kirigami.Theme.smallFont.family : "monospace"
-                        font.pointSize: Kirigami.Theme.defaultFont.pointSize * 0.85
-                        color: row.modelData.problem !== "" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
-                        opacity: row.modelData.problem !== "" ? 1 : 0.7
+                        font.family: row.modelData.problem !== "" ? Application.font.family : "monospace"
+                        small: true
+                        color: row.modelData.problem !== "" ? Look.toneInk("bad") : Look.quiet
                     }
                 }
             }
         }
-        Kirigami.Separator { Layout.fillHeight: true }
+        Rectangle { Layout.fillHeight: true; implicitWidth: 1; color: Look.line }
 
         ColumnLayout {
             Layout.fillWidth: true
@@ -116,32 +120,34 @@ Item {
 
             RowLayout {
                 Layout.fillWidth: true
-                Layout.margins: Kirigami.Units.largeSpacing
-                spacing: Kirigami.Units.largeSpacing
+                Layout.margins: Look.l
+                Layout.rightMargin: Look.xl
+                spacing: Look.s
                 ColumnLayout {
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     spacing: 0
                     RowLayout {
-                        spacing: Kirigami.Units.smallSpacing
-                        Kirigami.Heading { textFormat: Text.PlainText; level: 4; text: pane.files.selected.name || ""; font.bold: true }
+                        spacing: Look.s
+                        Words { text: pane.files.selected.name || ""; font.pixelSize: Look.size(15); font.weight: Font.DemiBold }
                         Rectangle {
                             visible: pane.files.dirty
-                            implicitWidth: Kirigami.Units.smallSpacing * 1.6; implicitHeight: implicitWidth; radius: width / 2
+                            implicitWidth: Look.s; implicitHeight: implicitWidth; radius: width / 2
                             color: Brand.signalOrange
                         }
-                        QQC2.Label { visible: pane.files.dirty; text: "Not saved"; font: Kirigami.Theme.smallFont; opacity: 0.8 }
+                        Words { visible: pane.files.dirty; text: "Not saved"; small: true; quiet: true }
                     }
-                    QQC2.Label { textFormat: Text.PlainText; text: pane.files.selected.description || ""; font: Kirigami.Theme.smallFont; opacity: 0.7; elide: Text.ElideRight; Layout.fillWidth: true; Layout.minimumWidth: 0 }
+                    Words { text: pane.files.selected.description || ""; small: true; quiet: true; Layout.fillWidth: true; Layout.minimumWidth: 0 }
                 }
-                QQC2.Button {
+                ActionButton {
                     objectName: "revertButton"
                     text: "Revert"
                     icon.name: "document-revert"
                     enabled: pane.files.dirty && !pane.files.saving
                     onClicked: pane.files.revert()
                 }
-                PrimaryButton {
+                ActionButton {
+                    kind: "primary"
                     objectName: "saveFileButton"
                     text: pane.files.saving ? "Saving..." : "Save"
                     icon.name: "document-save"
@@ -149,7 +155,7 @@ Item {
                     onClicked: pane.files.save()
                 }
             }
-            Kirigami.Separator { Layout.fillWidth: true }
+            Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
 
             Kirigami.InlineMessage {
                 objectName: "conflictMessage"

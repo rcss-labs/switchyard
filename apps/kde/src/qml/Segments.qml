@@ -9,6 +9,13 @@ Rectangle {
     property string current: ""
     property string prefix: "segment-"
     signal picked(string id)
+    // A click checks its option by itself. The owner may refuse the pick, or ask first: then `current` decides again.
+    function follow(all) {
+        for (let i = 0; i < all.count; ++i) {
+            const option = all.itemAt(i)
+            option.checked = Qt.binding(() => seg.current === option.modelData.id)
+        }
+    }
     implicitHeight: Look.control
     implicitWidth: row.implicitWidth + 6
     radius: Look.radius + 1
@@ -18,6 +25,7 @@ Rectangle {
         x: 3; y: 3
         spacing: 2
         Repeater {
+            id: all
             model: seg.options
             T.AbstractButton {
                 id: option
@@ -30,7 +38,7 @@ Rectangle {
                 height: seg.height - 6
                 implicitWidth: label.implicitWidth + Look.size(26)
                 hoverEnabled: true
-                onClicked: seg.picked(modelData.id)
+                onClicked: { seg.picked(modelData.id); seg.follow(all) }
                 Accessible.role: Accessible.RadioButton
                 Accessible.name: text
                 contentItem: Item { Words { id: label; anchors.centerIn: parent; text: option.text; quiet: !option.checked; font.weight: Font.Medium } }
