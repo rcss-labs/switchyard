@@ -102,7 +102,7 @@ Rectangle {
                     height: Math.min(list.height, Math.max(0, list.count * page.rowHeight - list.contentY))
                     Repeater {
                         model: (page.axis.ticks || []).filter(t => t.kind === "time")
-                        Rectangle { required property var modelData; x: Math.round(modelData.x * grid.width); width: 1; height: grid.height; color: page.faint }
+                        Rectangle { required property var modelData; x: Math.round((modelData.line ?? modelData.x) * grid.width); width: 1; height: grid.height; color: page.faint }
                     }
                     Repeater {
                         model: page.axis.breaks || []
@@ -136,8 +136,12 @@ Rectangle {
                         anchors.fill: parent
                         hoverEnabled: true
                         cursorShape: Qt.SplitHCursor
-                        onPressed: (mouse) => from = mouse.x
-                        onReleased: (mouse) => { if (Math.abs(mouse.x - from) > 5) page.timeline.zoom(from / width, mouse.x / width) }
+                        onPressed: (mouse) => { from = mouse.x; page.timeline.drag(true) }
+                        onReleased: (mouse) => {
+                            if (Math.abs(mouse.x - from) > 5) page.timeline.zoom(from / width, mouse.x / width)
+                            page.timeline.drag(false)
+                        }
+                        onCanceled: page.timeline.drag(false)
                         Tip { visible: drag.containsMouse && !drag.pressed; text: drag.fold ? drag.fold.tip : "Drag across to look at that time only" }
                     }
                 }
@@ -178,10 +182,14 @@ Rectangle {
                         return { session: lane.key, x: p.x / lane.bar.width }
                     }
                     function pointer() { return list.mapFromItem(over.parent, over.point.position.x, over.point.position.y) }
+                    /// Beside the bars only the band of a break has words.
                     function tell() {
-                        const hit = over.hovered ? under(pointer()) : null
-                        tip.text = hit ? page.timeline.at(hit.session, hit.x) : ""
+                        const at = pointer(), hit = over.hovered ? under(at) : null
+                        tip.text = hit ? page.timeline.at(hit.session, hit.x)
+                                 : over.hovered && at.y < grid.height ? page.timeline.at("", (at.x - page.nameWidth) / ruler.width) : ""
                     }
+                    // What was let go under a resting pointer has other words.
+                    Connections { target: page.timeline; function onChanged() { Qt.callLater(list.tell) } }
                     onContentYChanged: tell()
                     Tip {
                         id: tip

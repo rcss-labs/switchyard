@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <optional>
+#include <utility>
 
 #include "models/spelled.h"
 
@@ -95,6 +96,7 @@ double roundBefore(double at, double axis)
 
 QList<LanePiece> barOf(const QList<LanePiece> &pieces, const TimeAxis &axis, double width)
 {
+    if (axis.fitted) return pieces;
     constexpr double narrow = 7 - 1e-6, near = 10 - 1e-6; // of pixels
     const auto asks = [](const LanePiece &p) { return p.kind == QLatin1String("waited"); };
     const auto pixels = [&](double a, double b) { return (axis.place(b) - axis.place(a)) * width; };
@@ -102,16 +104,28 @@ QList<LanePiece> barOf(const QList<LanePiece> &pieces, const TimeAxis &axis, dou
         if (p.to - p.from > last.to - last.from) last.index = p.index;
         last.to = std::max(last.to, p.to);
     };
+    // Whether two waits are one: mostly waited for, or no wider than any wait is drawn.
+    const auto joins = [&](const LanePiece &a, const LanePiece &b) {
+        if (pixels(a.to, b.from) >= near) return false;
+        const double waited = a.waited + b.waited;
+        return b.to - a.from - waited <= waited || pixels(a.from, b.to) <= narrowestWait + 1e-6;
+    };
+    const auto join = [&](LanePiece &wait, const LanePiece &p) {
+        if (p.from > wait.to) wait.waits += p.waits;
+        wait.waited += p.waited;
+        extend(wait, p);
+    };
     QList<LanePiece> out;
     const auto add = [&](const LanePiece &p) {
         if (out.isEmpty()) return out.append(p);
         LanePiece &last = out.last();
         const double between = pixels(last.to, p.from);
-        if (last.kind == p.kind && between < (asks(p) ? near : narrow)) return extend(last, p);
-        if (asks(p) && !asks(last) && out.size() > 1) {
+        if (asks(p) && asks(last) && joins(last, p)) return join(last, p);
+        if (last.kind == p.kind && !asks(p) && between < narrow) return extend(last, p);
+        if (asks(p) && !asks(last) && last.kind != QLatin1String("failed") && out.size() > 1) {
             LanePiece &wait = out[out.size() - 2];
-            if (asks(wait) && pixels(wait.to, p.from) < near) {
-                extend(wait, p);
+            if (asks(wait) && joins(wait, p)) {
+                join(wait, p);
                 out.removeLast();
                 return;
             }
@@ -130,7 +144,10 @@ QList<LanePiece> barOf(const QList<LanePiece> &pieces, const TimeAxis &axis, dou
         }
         out.append(p);
     };
-    for (const LanePiece &p : pieces) add(p);
+    for (LanePiece p : pieces) {
+        if (p.waits == 1) p.waited = p.to - p.from;
+        add(p);
+    }
     return out;
 }
 
@@ -227,8 +244,7 @@ void TimelineController::setShown(bool shown)
         read();
     } else {
         m_poll.stop();
-        m_held = false;
-        m_later.reset();
+        letGo();
     }
 }
 
@@ -251,17 +267,23 @@ void TimelineController::read()
               // Of another span, or older than what is shown. A slow one is shown while nothing newer came.
               if (asked < m_first || asked <= m_taken) return;
               m_taken = asked;
+              const bool held = (m_held || m_dragged) && !m_answer.isEmpty();
               if (!r.ok) {
+                  if (held) { // its line would move the lanes
+                      m_laterProblem = r.errorMessage;
+                      return;
+                  }
                   m_problem = r.errorMessage;
                   emit changed();
                   return;
               }
-              m_problem.clear();
               const QJsonObject answer = r.result.toObject();
-              if (m_held && !m_answer.isEmpty()) {
+              if (held) {
                   m_later = {answer, from};
+                  m_laterProblem = QString();
                   return;
               }
+              m_problem.clear();
               take(answer, from);
           });
 }
@@ -279,18 +301,37 @@ void TimelineController::hold(bool on)
     m_held = on;
     if (on) return m_release.start();
     m_release.stop();
-    if (!m_later) return;
-    const auto later = *m_later;
+    showLater();
+}
+
+void TimelineController::drag(bool on)
+{
+    m_dragged = on;
+    showLater();
+}
+
+void TimelineController::showLater()
+{
+    if (m_held || m_dragged || (!m_later && !m_laterProblem)) return;
+    const auto later = std::exchange(m_later, {});
+    if (const auto problem = std::exchange(m_laterProblem, {})) m_problem = *problem;
+    if (later) take(later->first, later->second);
+    else emit changed();
+}
+
+void TimelineController::letGo()
+{
+    m_held = m_dragged = false;
+    m_release.stop();
     m_later.reset();
-    take(later.first, later.second);
+    m_laterProblem.reset();
 }
 
 void TimelineController::setSpan(const QString &span)
 {
     if (span == m_span) return;
     m_span = span;
-    m_held = false;
-    m_later.reset();
+    letGo();
     unpick();
     m_first = m_asked + 1;
     emit changed();
@@ -365,7 +406,7 @@ void TimelineController::rebuild()
                 if (kind == "mixed") kind = QStringLiteral("worked"); // of an older Core, and too short to matter
                 if (!drawn.first) drawn.first = a;
                 drawn.all += b - a;
-                pieces << LanePiece{a, b, kind, i};
+                pieces << LanePiece{a, b, kind, i, p.value("waits").toInt(1), p.value("waited_seconds").toDouble()};
             }
             drawn.given = given;
             drawn.pieces = QVariant::fromValue(pieces);
@@ -412,6 +453,7 @@ void TimelineController::rebuildAxis()
     for (const auto &value : m_answer.value("breaks").toArray())
         given << qMakePair(secondsOf(value.toObject().value("from")), secondsOf(value.toObject().value("to")));
     m_time = TimeAxis(m_begins, secondsOf(m_answer.value("to")), given, breakPixels * m_letters / m_width);
+    m_time.fitted = m_answer.value("fit").toBool();
     QVariantList breaks;
     for (const TimeAxis::Break &one : m_time.breaks)
         breaks << QVariantMap{{"x", one.x}, {"width", one.width}, {"tip", "Nothing happened for " + roughly(one.to - one.from)}};
@@ -424,7 +466,7 @@ void TimelineController::rebuildAxis()
     m_axis = {{"time", QVariant::fromValue(m_time)}, {"breaks", breaks}, {"ticks", ticks()}, {"kinds", kinds}};
 }
 
-// Round local times that fit beside each other, the length of every break, and "now".
+// The length of every break, the first time of each stretch between them, "now", and round local times that fit beside those.
 QVariantList TimelineController::ticks() const
 {
     struct Label {
@@ -433,28 +475,77 @@ QVariantList TimelineController::ticks() const
     };
     QList<Label> labels;
     const double letter = 7 * m_letters, apart = 12 * m_letters;
-    const auto put = [&](double x, const QString &text, const QString &kind) {
-        const double wide = letter * double(text.size());
-        const double left = std::clamp(x * m_width - wide / 2, 0.0, std::max(0.0, m_width - wide));
+    const auto widthOf = [&](const QString &text) { return letter * double(text.size()); };
+    const auto putAt = [&](double left, const QString &text, const QString &kind) {
+        const double wide = widthOf(text);
+        left = std::clamp(left, 0.0, std::max(0.0, m_width - wide));
         for (const Label &other : std::as_const(labels))
             if (left < other.right + apart && left + wide + apart > other.left) return false;
-        labels << Label{left, left + wide, {{"x", x}, {"text", text}, {"kind", kind}}};
+        labels << Label{left, left + wide, {{"x", (left + wide / 2) / m_width}, {"text", text}, {"kind", kind}}};
+        return true;
+    };
+    const auto put = [&](double x, const QString &text, const QString &kind) {
+        if (!putAt(x * m_width - widthOf(text) / 2, text, kind)) return false;
+        labels.last().tick.insert("x", x);
         return true;
     };
     const QLocale english(QLocale::English);
-    if (m_span != "custom") put(1, QStringLiteral("now"), QStringLiteral("now"));
-    for (const TimeAxis::Break &one : m_time.breaks) put(one.x + one.width / 2, roughly(one.to - one.from), QStringLiteral("break"));
+    // A break always says its length. The last one leaves room for "now" as long as it still is over its band.
+    const QString now = m_span == "custom" ? QString() : QStringLiteral("now");
+    const double room = m_width - (now.isEmpty() ? 0 : widthOf(now) + apart);
+    for (const TimeAxis::Break &one : m_time.breaks) {
+        const QString text = roughly(one.to - one.from);
+        const double wide = widthOf(text), middle = (one.x + one.width / 2) * m_width - wide / 2;
+        const double aside = std::min(middle, room - wide);
+        const bool over = aside >= 0 && aside + wide >= one.x * m_width;
+        if (!over || !putAt(aside, text, QStringLiteral("break"))) putAt(middle, text, QStringLiteral("break"));
+    }
+    double kept = m_time.to - m_time.from;
+    for (const TimeAxis::Break &one : m_time.breaks) kept -= one.to - one.from;
     const double pixels = m_time.scale * m_width; // of a second
-    const QDate first = QDateTime::fromSecsSinceEpoch(qint64(m_time.from)).date(), last = QDateTime::fromSecsSinceEpoch(qint64(m_time.to)).date();
+    const auto local = [](double time) { return QDateTime::fromSecsSinceEpoch(qint64(time)); };
+    const QDate first = local(m_time.from).date(), last = local(m_time.to).date();
     static constexpr int steps[] = {60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 2 * 86400, 7 * 86400};
-    const bool days = m_time.to - m_time.from > 72 * 3600;
+    const bool days = kept > 72 * 3600;
     int step = steps[std::size(steps) - 1];
     for (const int one : steps)
         if (one * pixels >= 90 * m_letters && (!days || one >= 86400)) {
             step = one;
             break;
         }
-    QDate named; // the day that the last label with a day says
+    // Each stretch begins with the roundest time that is close to its beginning.
+    QList<double> dated; // the times whose labels say their day
+    for (qsizetype i = 0; i <= m_time.breaks.size(); ++i) {
+        const double begins = i ? m_time.breaks[i - 1].to : m_time.from, ends = i < m_time.breaks.size() ? m_time.breaks[i].from : m_time.to;
+        double time = 0;
+        for (int size = int(std::size(steps)) - 1; size >= 0 && !time; --size) {
+            const int one = steps[size];
+            if (one > std::min(step, 86400)) continue;
+            const double offset = local(begins).offsetFromUtc(), round = std::ceil((begins + offset) / one) * one - offset;
+            if (round < ends && (round - begins) * pixels <= 45 * m_letters) time = round;
+        }
+        if (!time) time = begins;
+        const QDateTime at = local(time);
+        QStringList texts;
+        if (first == last) texts << english.toString(at, QStringLiteral("HH:mm"));
+        else if (step >= 86400 && at.time() == QTime(0, 0)) texts << english.toString(at, QStringLiteral("d MMM"));
+        else texts << english.toString(at, QStringLiteral("d MMM HH:mm")) << english.toString(at, QStringLiteral("d MMM"));
+        const double x = m_time.place(time);
+        for (const QString &text : std::as_const(texts)) {
+            // Beside the length of the break it moves aside, but stays at its time.
+            const double beside = i ? (m_time.breaks[i - 1].x + m_time.breaks[i - 1].width) * m_width + apart : 0;
+            if (!put(x, text, QStringLiteral("time"))) {
+                if (!i || beside - x * m_width > 2 * apart || !putAt(std::max(beside, x * m_width - widthOf(text) / 2), text, QStringLiteral("time"))) continue;
+                labels.last().tick.insert("line", x);
+            }
+            if (first != last) dated << time;
+            break;
+        }
+    }
+    if (!now.isEmpty()) put(1, now, QStringLiteral("now"));
+    const auto named = [&](const QDate &day, double time) {
+        return std::any_of(dated.cbegin(), dated.cend(), [&](double one) { return one <= time && local(one).date() == day; });
+    };
     for (QDate day = first; day <= last; day = day.addDays(1)) {
         if (step >= 86400 && day.toJulianDay() % (step / 86400)) continue;
         for (int second = 0; second < 86400; second += step) {
@@ -463,10 +554,10 @@ QVariantList TimelineController::ticks() const
             if (time < m_time.from || time > m_time.to || m_time.breakAt(x)) continue;
             if (step >= 86400) {
                 put(x, english.toString(at, QStringLiteral("d MMM")), QStringLiteral("time"));
-            } else if (first != last && named != day && put(x, english.toString(at, QStringLiteral("d MMM HH:mm")), QStringLiteral("time"))) {
-                named = day;
-            } else if (first == last || named == day || day == first) {
+            } else if (first == last || named(day, time)) {
                 put(x, english.toString(at, QStringLiteral("HH:mm")), QStringLiteral("time"));
+            } else if (put(x, english.toString(at, QStringLiteral("d MMM HH:mm")), QStringLiteral("time"))) {
+                dated << time;
             }
         }
     }
@@ -527,9 +618,11 @@ QVariantList TimelineController::barOf(const QString &session) const
 QString TimelineController::words(const QString &session, const LanePiece &piece) const
 {
     const QJsonObject lane = m_lane.value(session), given = lane.value("pieces").toArray().at(piece.index).toObject();
-    QStringList out{when(piece.from, dated()) + " to " + when(piece.to, dated()) + " (" + lasted(qint64(piece.to - piece.from)) + "): "
-                    + kindWord(piece.kind, line(given.value("reason")))};
-    const QString step = line(given.value("step"));
+    const QString range = when(piece.from, dated()) + " to " + when(piece.to, dated());
+    const bool several = piece.waits > 1;
+    QStringList out{several ? range + QStringLiteral(": %1 waits, ").arg(piece.waits) + lasted(qint64(piece.waited)) + " in all"
+                            : range + " (" + lasted(qint64(piece.to - piece.from)) + "): " + kindWord(piece.kind, line(given.value("reason")))};
+    const QString step = several ? QString() : line(given.value("step"));
     if (!step.isEmpty()) out << "Step: " + step;
     int told = 0;
     for (const auto &value : lane.value("marks").toArray()) {
@@ -542,24 +635,35 @@ QString TimelineController::words(const QString &session, const LanePiece &piece
     return out.join('\n');
 }
 
-QString TimelineController::at(const QString &session, double x) const
+const LanePiece *TimelineController::pieceAt(const QList<LanePiece> &pieces, double x) const
 {
-    if (!m_lane.contains(session) || x < 0 || x > 1) return {};
-    const auto pieces = drawnOf(session);
-    if (pieces.isEmpty()) return {};
+    if (pieces.isEmpty()) return nullptr;
     const double pixel = 1.0 / m_width, first = m_time.place(pieces.first().from), last = std::max(m_time.place(pieces.last().to), first + 8 * pixel);
-    if (x < first || x > last) return {};
-    if (const TimeAxis::Break *one = m_time.breakAt(x)) return "Nothing happened for " + roughly(one->to - one->from);
+    if (x < first || x > last) return nullptr;
     // A wait is drawn over its neighbours, so it is found first.
     const LanePiece *found = nullptr;
     for (const LanePiece &p : pieces) {
         const bool asks = p.kind == QLatin1String("waited");
-        const double a = m_time.place(p.from), b = std::max(m_time.place(p.to), a + (asks ? narrowestWait : 1) * pixel);
+        // The last one fills the bar, which is never narrower than 8 pixels.
+        const double a = m_time.place(p.from), b = &p == &pieces.last() ? last : std::max(m_time.place(p.to), a + (asks ? narrowestWait : 1) * pixel);
         if (x < a || x > b) continue;
         found = &p;
         if (asks) break;
     }
-    if (found) return words(session, *found);
+    return found;
+}
+
+QString TimelineController::at(const QString &session, double x) const
+{
+    if (x < 0 || x > 1) return {};
+    const auto pieces = drawnOf(session);
+    const TimeAxis::Break *folded = m_time.breakAt(x);
+    // Only an agent that was there for a moment in it is drawn over the band.
+    if (folded && !(!pieces.isEmpty() && folded->holds(pieces.first().from, pieces.last().to) && pieceAt(pieces, x)))
+        return "Nothing happened for " + roughly(folded->to - folded->from);
+    if (pieces.isEmpty()) return {};
+    if (const LanePiece *found = pieceAt(pieces, x)) return words(session, *found);
+    if (x < m_time.place(pieces.first().from) || x > m_time.place(pieces.last().to)) return {};
     const double time = m_time.time(x);
     for (const auto &value : m_answer.value("gaps").toArray()) {
         const QJsonObject gap = value.toObject();
@@ -569,14 +673,21 @@ QString TimelineController::at(const QString &session, double x) const
     return {};
 }
 
+void TimelineController::keep(const QString &session, const QString &text, double time)
+{
+    m_pickedAt = time;
+    m_picked = {{"session", session}, {"title", m_lanes.at(m_lanes.rowOf(session)).value("name")}, {"text", text}, {"open", m_session(session).has_value()}};
+    emit pickedChanged();
+}
+
 void TimelineController::pick(const QString &session, double x)
 {
     const QString text = at(session, x);
     if (text.isEmpty()) return unpick();
-    m_pickedAt = m_time.time(x);
-    const auto s = m_session(session);
-    m_picked = {{"session", session}, {"title", m_lanes.at(m_lanes.rowOf(session)).value("name")}, {"text", text}, {"open", s.has_value()}};
-    emit pickedChanged();
+    // A wait is drawn wider than it was: what is kept is the piece, not the time under the pointer.
+    const auto pieces = drawnOf(session);
+    const LanePiece *piece = m_time.breakAt(x) ? nullptr : pieceAt(pieces, x);
+    keep(session, text, piece ? (piece->from + piece->to) / 2 : m_time.time(x));
 }
 
 void TimelineController::step(const QString &session, int by)
@@ -587,8 +698,8 @@ void TimelineController::step(const QString &session, int by)
     if (m_picked.value("session").toString() == session)
         for (int i = 0; i < pieces.size(); ++i)
             if (m_pickedAt >= pieces[i].from && m_pickedAt <= pieces[i].to) to = std::clamp(i + by, 0, int(pieces.size()) - 1);
-    const LanePiece &piece = pieces[to];
-    pick(session, m_time.place((std::max(piece.from, m_time.from) + piece.to) / 2));
+    // Not by its place: the middle of a piece may lie in a break.
+    keep(session, words(session, pieces[to]), (pieces[to].from + pieces[to].to) / 2);
 }
 
 void TimelineController::unpick()

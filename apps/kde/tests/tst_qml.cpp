@@ -9025,6 +9025,67 @@ void theTimelineNamesThePieceUnderThePointer()
     QTRY_COMPARE(s.controller.timeline()->picked().value("session").toString(), QString("a29"));
 }
 
+// The whole band tells how long nothing happened, the words under a resting pointer are those of what is shown, and a
+// drag over the axis holds the picture.
+void theTimelineTellsABreakOnItsWholeBand()
+{
+    Harness s(true, false);
+    s.daemon.seedTimeline();
+    s.daemon.timeline.insert("fit", true);
+    s.daemon.timeline.insert("from", "2026-12-23T12:00:00Z");
+    s.daemon.timeline.insert("breaks", QJsonArray{QJsonObject{{"from", "2026-12-23T20:00:00Z"}, {"to", "2026-12-24T06:00:00Z"}}});
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    auto *line = s.controller.timeline();
+    line->setClock([] { return QDateTime::fromString("2026-12-24T08:00:00Z", Qt::ISODate); });
+    s.controller.selectAgent("");
+    s.controller.setSection("timeline");
+    QTRY_VERIFY(shown(s, "lane_s-retry"));
+    s.settle(300);
+    auto *view = s.window->quickWidget();
+    auto *list = s.itemNamed("timelineList");
+    const auto words = [&] { return list->property("hoverText").toString(); };
+    const auto point = [&](const QPoint &at) {
+        QTest::mouseMove(view, at - QPoint(2, 0));
+        QTest::mouseMove(view, at);
+    };
+    // Between the bars of two rows, and beside a bar that ended before it.
+    const QRectF band = sceneRect(s.itemNamed("breakBand")), row = sceneRect(s.itemNamed("lane_s-retry"));
+    point(QPointF(band.center().x(), row.top() + 4).toPoint());
+    QTRY_COMPARE(words(), QString("Nothing happened for 10 h"));
+    point(QPointF(band.center().x(), row.center().y()).toPoint());
+    QTRY_COMPARE(words(), QString("Nothing happened for 10 h"));
+    // What arrives while the pointer rests is told after the picture was let go.
+    auto *bar = within(s.itemNamed("lane_s-retry"), "laneBar");
+    QRectF waited;
+    QMetaObject::invokeMethod(bar, "rectOf", Q_RETURN_ARG(QRectF, waited), Q_ARG(QString, QString("waited")));
+    line->setHold(300);
+    point(bar->mapToScene(waited.center()).toPoint());
+    QTRY_VERIFY(words().contains("waited for you"));
+    QJsonArray lanes = s.daemon.timeline.value("lanes").toArray();
+    QJsonObject lane = lanes.at(0).toObject();
+    QJsonArray pieces = lane.value("pieces").toArray();
+    QJsonObject piece = pieces.at(1).toObject();
+    piece.insert("kind", "limit");
+    pieces.replace(1, piece);
+    lane.insert("pieces", pieces);
+    lanes.replace(0, lane);
+    s.daemon.timeline.insert("lanes", lanes);
+    line->setEvery(50);
+    line->setSupported(true);
+    QTRY_VERIFY2(words().contains("stopped by a limit") || words().contains("limit"), qPrintable(words()));
+    // A drag that rests on the axis.
+    const QRectF axis = sceneRect(s.itemNamed("timelineDrag"));
+    QTest::mousePress(view, Qt::LeftButton, {}, QPointF(axis.left() + 100, axis.center().y()).toPoint());
+    QTest::mouseMove(view, QPointF(axis.left() + 200, axis.center().y()).toPoint());
+    s.daemon.timeline.insert("lanes", QJsonArray{});
+    QTest::qWait(500);
+    QCOMPARE(line->lanes()->rowCount(), 2);
+    QTest::mouseMove(view, QPointF(axis.left() + 101, axis.center().y()).toPoint());
+    QTest::mouseRelease(view, Qt::LeftButton, {}, QPointF(axis.left() + 101, axis.center().y()).toPoint());
+    QTRY_COMPARE(line->lanes()->rowCount(), 0);
+}
+
 // A line too tall for the view is shown whole in a pane of its own, which scrolls.
 void aVeryLongLogLineIsReadInAPane()
 {

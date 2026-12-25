@@ -17,6 +17,8 @@ struct LanePiece {
     double from = 0, to = 0;
     QString kind;
     int index = 0; ///< in Core's answer; of the longest where several are one
+    int waits = 1;     ///< that were joined into this one
+    double waited = 0; ///< of several: how long without what lies between them
     bool operator==(const LanePiece &) const = default;
 };
 
@@ -25,11 +27,13 @@ struct TimeAxis {
     struct Break {
         double from = 0, to = 0; ///< seconds since 1970
         double x = 0, width = 0; ///< on the axis
+        bool holds(double a, double b) const { return a >= from && b <= to; }
         bool operator==(const Break &) const = default;
     };
     double from = 0, to = 0;
     QList<Break> breaks; ///< in the order of time, apart from each other
     double scale = 0;    ///< of the axis for a second outside the breaks
+    bool fitted = false; ///< the pieces are as Core joined them for this picture
 
     TimeAxis() = default;
     /// `each` is the wanted width of a break. All together have at most a third of the axis.
@@ -41,7 +45,8 @@ struct TimeAxis {
 };
 
 /// The pieces as they are drawn on `width` pixels: what is too narrow to be read is part of what is beside it, never a
-/// wait, and waits close to each other are one. What Core has joined already stays as it is.
+/// wait. Waits close to each other are one, which takes in no more other time than was waited in it, or than the least width
+/// of a wait has room for. Pieces that Core has fitted stay as they are.
 QList<LanePiece> barOf(const QList<LanePiece> &pieces, const TimeAxis &axis, double width);
 /// A wait is never narrower.
 inline constexpr double narrowestWait = 6;
@@ -53,8 +58,8 @@ class TimelineController : public QObject {
     Q_PROPERTY(sy::PlanRows *lanes READ lanes CONSTANT)
     /// "6h", "24h", "7d", "30d" or "custom" (dragged).
     Q_PROPERTY(QString span READ span WRITE setSpan NOTIFY changed)
-    /// {time: TimeAxis, breaks: [{x, width, tip}], ticks: [{x, text, tip}], kinds: [string]}; x and width from 0 to 1.
-    /// `kinds` are those that are in the picture.
+    /// {time: TimeAxis, breaks: [{x, width, tip}], ticks: [{x, text, kind, line?}], kinds: [string]}; x and width from 0 to 1.
+    /// `line` is where the time of a label is that had to move aside. `kinds` are those that are in the picture.
     Q_PROPERTY(QVariantMap axis READ axis NOTIFY changed)
     Q_PROPERTY(QString sentence READ sentence NOTIFY changed)
     Q_PROPERTY(QString longest READ longest NOTIFY changed)
@@ -95,13 +100,16 @@ public:
     Q_INVOKABLE void pick(const QString &session, double x);
     /// Keeps the piece after the one that is kept of this lane, or before it.
     Q_INVOKABLE void step(const QString &session, int by);
-    /// The words for a place of a lane, x from 0 to 1: the piece and what happened in it. Empty beside the bar.
+    /// The words for a place of a lane, x from 0 to 1: the piece and what happened in it. Beside the bar, or for no
+    /// lane, only a break has words.
     Q_INVOKABLE QString at(const QString &session, double x) const;
     QVariantList barOf(const QString &session) const; ///< [{kind, x, width}]
     Q_INVOKABLE void unpick();
     Q_INVOKABLE void open(const QString &session);
     /// The pointer is over the lanes: what arrives waits, so nothing moves under it.
     Q_INVOKABLE void hold(bool on);
+    /// A drag over the axis: nothing moves until it ends, however long it rests.
+    Q_INVOKABLE void drag(bool on);
     void setClock(std::function<QDateTime()> clock) { m_now = std::move(clock); }
     void setEvery(int ms) { m_poll.setInterval(ms); }
     void setHold(int ms) { m_release.setInterval(ms); }
@@ -120,6 +128,10 @@ private:
     bool dated() const; ///< the axis has more than one day
     QList<LanePiece> drawnOf(const QString &session) const;
     QString words(const QString &session, const LanePiece &piece) const;
+    const LanePiece *pieceAt(const QList<LanePiece> &pieces, double x) const;
+    void keep(const QString &session, const QString &text, double time); ///< as picked
+    void showLater(); ///< what arrived while the picture was held, unless it still is
+    void letGo();     ///< without showing it
     /// A lane's pieces, kept while Core says the same.
     struct Drawn {
         QJsonArray given;
@@ -132,20 +144,21 @@ private:
     RpcFunction m_rpc;
     PlanController::SessionLookup m_session;
     std::function<QDateTime()> m_now;
-    bool m_supported = false, m_shown = false, m_held = false;
+    bool m_supported = false, m_shown = false, m_held = false, m_dragged = false;
     QString m_span = "24h", m_problem;
     QDateTime m_from, m_to; ///< of a dragged span
     TimeAxis m_time;
     bool m_shortOpen = false;
     int m_short = 0;      ///< agents of under a minute
     double m_begins = 0;  ///< of the axis
-    QDateTime m_askedFrom, m_shownFrom; ///< the beginning last asked for, and that of what is shown
+    QDateTime m_shownFrom; ///< the beginning asked for of what is shown
     double m_pickedAt = 0; ///< the middle of the piece that is kept
     double m_letters = 1;
     int m_readWidth = 0; ///< that the last reading was asked for
     int m_width = 800, m_asked = 0, m_taken = 0, m_first = 0; ///< m_first: the first reading of this span
     QJsonObject m_answer;
     std::optional<std::pair<QJsonObject, QDateTime>> m_later; ///< arrived while the pointer was over the lanes
+    std::optional<QString> m_laterProblem; ///< likewise; empty when a later reading went well
     QVariantMap m_axis, m_picked;
     PlanRows m_lanes;
     QTimer m_resized; ///< reads again when the axis has another width for a moment
