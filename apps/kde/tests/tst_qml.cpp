@@ -6,6 +6,7 @@
 #include <QScrollBar>
 #include <QQmlContext>
 #include <QQmlExpression>
+#include <QQmlProperty>
 #include <QAccessible>
 #include <QApplication>
 #include <csignal>
@@ -215,6 +216,30 @@ static void clickTerminal(Harness &s)
 }
 
 static QString textOf(Harness &s, const char *name) { auto *item = s.itemNamed(name); return item ? item->property("text").toString() : QString(); }
+
+/// A click on the close button of a message, wherever the message keeps it.
+static void closeMessage(Harness &s, const QString &name)
+{
+    auto *message = s.itemNamed(name);
+    QVERIFY2(message && message->isVisible(), qPrintable(name + " is not on screen"));
+    QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
+    s.settle(400); // the message grows in; the button is not in its place before
+    for (auto *item : visualItems(message)) {
+        if (!item->isVisible() || QQmlProperty::read(item, "icon.name").toString() != "dialog-close") continue;
+        QTest::mouseClick(s.window->quickWidget(), Qt::LeftButton, Qt::NoModifier, sceneRect(item).center());
+        s.settle(400);
+        return;
+    }
+    QFAIL(qPrintable(name + " has no close button"));
+}
+
+/// The nearest item above the named one that has this property.
+static QQuickItem *ownerOf(Harness &s, const QString &name, const char *property)
+{
+    auto *item = s.itemNamed(name);
+    while (item && item->metaObject()->indexOfProperty(property) < 0) item = item->parentItem();
+    return item;
+}
 
 /// Whether all of the item is where the owner can see it: inside the window and cut off by no scrolled area.
 static bool wholeOnScreen(Harness &s, const QString &name)
@@ -2822,6 +2847,33 @@ private slots:
         QTRY_VERIFY(shown(s, "startError_i9"));
         QTRY_VERIFY(wholeOnScreen(s, "startError_i9"));
         s.shot("start-several-refused-small");
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    void aClosedMessageComesBackWithTheNextOneAndAnUnreadOneSurvivesAChangeOfPage()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openInbox();
+        struct Case { const char *message; const char *property; QVariant value; };
+        const auto check = [&](const Case &c) {
+            auto *page = ownerOf(s, c.message, c.property);
+            QVERIFY(page);
+            page->setProperty(c.property, c.value);
+            QTRY_VERIFY2(shown(s, c.message), c.message);
+            s.openSettings("general");
+            if (QByteArray(c.message) == "changeNote") s.openSkills(); else s.openInbox();
+            QVERIFY2(shown(s, c.message), c.message); // not read yet
+            closeMessage(s, c.message);
+            QVERIFY2(!shown(s, c.message), c.message);
+            page->setProperty(c.property, c.value);
+            QTRY_VERIFY2(shown(s, c.message), c.message);
+        };
+        check({"inboxActionError", "actionError", QString("could not dismiss")});
+        closeMessage(s, "inboxActionError");
+        check({"inboxRefreshErrors", "refreshErrors", QStringList{"jira: timed out"}});
+        s.openSkills();
+        check({"changeNote", "changeNote", QString("Done.")});
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 

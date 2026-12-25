@@ -187,21 +187,21 @@ Item {
             text: app.plainText("Could not load the inbox: " + app.loadErrors.inbox)
             actions: Kirigami.Action { text: "Retry"; onTriggered: app.refreshInbox() }
         }
-        Kirigami.InlineMessage {
+        ClosableMessage {
             objectName: "inboxActionError"
             Layout.fillWidth: true
             visible: page.actionError !== ""
             type: Kirigami.MessageType.Error
             text: app.plainText(page.actionError)
-            showCloseButton: true
-            onVisibleChanged: if (!visible) page.actionError = ""
+            onDismissed: page.actionError = ""
         }
-        Kirigami.InlineMessage {
+        ClosableMessage {
+            objectName: "inboxRefreshErrors"
             Layout.fillWidth: true
             visible: page.refreshErrors.length > 0
             type: Kirigami.MessageType.Warning
             text: app.plainText("Some sources failed to refresh:\n" + page.refreshErrors.join("\n"))
-            showCloseButton: true
+            onDismissed: page.refreshErrors = []
         }
         Kirigami.Separator { Layout.fillWidth: true }
 

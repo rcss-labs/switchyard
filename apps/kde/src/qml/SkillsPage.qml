@@ -150,7 +150,7 @@ Item {
             QQC2.Button { objectName: "marketplacesButton"; text: "Marketplaces..."; icon.name: "applications-internet"; enabled: app.extensionsSupported; onClicked: marketplaces.open() }
             QQC2.ToolButton { icon.name: "view-refresh"; text: "Refresh"; display: QQC2.AbstractButton.IconOnly; onClicked: app.refreshExtensions(); QQC2.ToolTip.text: text; QQC2.ToolTip.visible: hovered }
         }
-        Kirigami.InlineMessage {
+        ClosableMessage {
             objectName: "changeNote"
             Layout.fillWidth: true
             Layout.leftMargin: Kirigami.Units.largeSpacing
@@ -158,8 +158,7 @@ Item {
             visible: page.changeNote !== ""
             type: Kirigami.MessageType.Positive
             text: app.plainText(page.changeNote)
-            showCloseButton: true
-            onVisibleChanged: if (!visible) page.changeNote = ""
+            onDismissed: page.changeNote = ""
         }
         Kirigami.InlineMessage {
             Layout.fillWidth: true
