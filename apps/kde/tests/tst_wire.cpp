@@ -1,4 +1,5 @@
 // The JSON below is written to match what serde produces for crates/proto (see rpc.rs and model.rs).
+#include <QJsonArray>
 #include <QJsonDocument>
 #include <QtTest>
 
@@ -267,6 +268,36 @@ private slots:
         QVERIFY(!off.checkForUpdates);
         QCOMPARE(off.toJson().value("check_for_updates").toBool(true), false);
         QVERIFY(Settings::fromJson(off.toJson()).checkForUpdates == false);
+    }
+
+    void yumdrakeSettingsAndItsSourceAreReadAndSaved()
+    {
+        const auto stored = Settings::fromJson({{"yumdrake_url", "https://yum.example.com"}, {"teach_open_agents", false},
+                                                {"enabled_sources", QJsonArray{"jira", "yumdrake"}}});
+        QCOMPARE(stored.yumdrakeUrl, QString("https://yum.example.com"));
+        QVERIFY(stored.teachOpenAgents && !*stored.teachOpenAgents);
+        QCOMPARE(stored.enabledSources, (QList<SourceKind>{SourceKind::Jira, SourceKind::Yumdrake}));
+        const auto again = Settings::fromJson(stored.toJson());
+        QCOMPARE(again.yumdrakeUrl, stored.yumdrakeUrl);
+        QCOMPARE(again.teachOpenAgents, stored.teachOpenAgents);
+        QCOMPARE(again.enabledSources, stored.enabledSources);
+        // A Core from before has neither: the app offers no switch and sends none back.
+        const auto older = Settings::fromJson(obj(R"({})"));
+        QVERIFY(!older.teachOpenAgents);
+        QVERIFY(!older.toJson().contains("teach_open_agents"));
+        QVERIFY(!older.toJson().contains("yumdrake_url"));
+    }
+
+    void aYumdrakeItemAndTheNoticeOfAnOpenedAgentAreRead()
+    {
+        const auto item = SourceItem::fromJson(obj(R"({"id":"i","source":"yumdrake","external_id":"yum.example.com/2/4812"})"));
+        QVERIFY(item && item->source == SourceKind::Yumdrake);
+        QCOMPARE(shortId(item->source, item->externalId), QString("#4812"));
+        QCOMPARE(shortId(SourceKind::Yumdrake, "localhost:18280/2/7"), QString("#7"));
+        QCOMPARE(shortId(SourceKind::Jira, "DO-1"), QString("DO-1"));
+        const auto notice = Event::fromJson(obj(R"({"type":"notice","data":{"kind":"agent_opened","title":"T","body":"","session_id":"s9"}})"));
+        QVERIFY(notice && notice->noticeKind == NoticeKind::AgentOpened);
+        QCOMPARE(notice->sessionId, QString("s9"));
     }
 
     void usageHistoryKeepsMissingModelAndNullTimesApart()

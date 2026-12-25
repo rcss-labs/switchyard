@@ -2,7 +2,7 @@ import QtQuick
 import QtQuick.Layouts
 import org.kde.kirigami as Kirigami
 
-/// Settings > Sources: a card each for Jira, GitHub and Slack, with whether it works, its switch and its options.
+/// Settings > Sources: a card each for Jira, GitHub, Slack and Yumdrake, with whether it works, its switch and its options.
 SettingsPane {
     id: pane
     title: "Sources"
@@ -16,11 +16,12 @@ SettingsPane {
         jira.checked = enabled.indexOf("jira") >= 0
         github.checked = enabled.indexOf("github") >= 0
         slack.checked = enabled.indexOf("slack") >= 0
+        yumdrake.checked = enabled.indexOf("yumdrake") >= 0
         if (jql.text !== draft.jira_jql) { jql.text = draft.jira_jql; jql.cursorPosition = 0 }
         if (emoji.text !== draft.slack_trigger_emoji) emoji.text = draft.slack_trigger_emoji
     }
     collect: () => {
-        const on = { jira: jira.checked, github: github.checked, slack: slack.checked }
+        const on = { jira: jira.checked, github: github.checked, slack: slack.checked, yumdrake: yumdrake.checked }
         const before = (shownAs && shownAs.enabled_sources) || []
         const enabled = before.filter(s => on[s] !== false)
         for (const s in on) if (on[s] && enabled.indexOf(s) < 0) enabled.push(s)
@@ -97,6 +98,43 @@ SettingsPane {
             wrapMode: Text.Wrap
             quiet: true
             text: "React to a message with this emoji and it comes into the Inbox, with the conversation around it and a summary. Messages you marked before Slack was connected, or before you changed the emoji, stay out."
+        }
+    }
+    ConnectorCard {
+        id: yumdrakeCard
+        service: "yumdrake"
+        logins: ["yumdrake", "yumdrake_agents"]
+        // A Core from before Yumdrake lists neither login.
+        visible: info.loaded === true
+        readonly property bool cliMissing: (app.connectors.cards["yumdrake_agents"] || {}).cliMissing === true
+        SwitchRow { id: yumdrake; switchName: "sourceSwitch-yumdrake"; label: "Failed runs in the Inbox" }
+        ColumnLayout {
+            visible: yumdrakeCard.cliMissing
+            Layout.fillWidth: true
+            Layout.margins: Look.l
+            spacing: Look.xs
+            Words {
+                objectName: "yumdrakeCliMissing"
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+                text: "The yumdrake command isn't installed here, so agents can't use it"
+                color: Look.toneInk("attention")
+            }
+            WebLink {
+                objectName: "yumdrakeReleases"
+                text: "Yumdrake CLI releases"
+                onClicked: app.openWebLink(app.connectors.releases)
+            }
+        }
+        Words {
+            objectName: "yumdrakeHelp"
+            Layout.fillWidth: true
+            Layout.leftMargin: Look.l
+            Layout.rightMargin: Look.l
+            Layout.bottomMargin: Look.m
+            wrapMode: Text.Wrap
+            quiet: true
+            text: "Agents can read every log their token allows. Give view_logs only for environments whose logs an AI may read."
         }
     }
 }

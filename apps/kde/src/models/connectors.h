@@ -20,12 +20,21 @@ struct Status {
     QString account, place, problem;
     QStringList missing;
     QDateTime checkedAt, workedAt;
+    /// What the token may do, "read_only" or "changes"; a sentence that is no problem; and whether the command
+    /// `yumdrake` is missing here. Only the Yumdrake entries say them.
+    QString access, note;
+    bool cliMissing = false;
     static Status fromJson(const QJsonObject &o);
 };
 
-/// "jira", "github", "slack", "onepassword".
+/// "jira", "github", "slack", "onepassword", and Yumdrake's two logins "yumdrake" and "yumdrake_agents".
 QStringList services();
 QString title(const QString &service);
+/// "Inbox" or "Agents" for Yumdrake's two logins, which share a card; empty for the others.
+QString loginName(const QString &service);
+/// `scheme://host[:port]` of what was pasted or typed; empty when it is no address Switchyard sends a token to.
+QString yumdrakeServer(const QString &pasted);
+QString yumdrakeReleases();
 /// Whether it feeds an Inbox source; 1Password feeds none.
 bool isSource(const QString &service);
 /// What the form asks for, in this order: "site", "email", "token".
@@ -43,6 +52,8 @@ struct Card {
     QStringList actions;
     /// What is wrong although the login works.
     QString note;
+    /// What Core says beside the state that is no problem.
+    QString about;
 };
 Card card(const QString &service, const Status &status, const QDateTime &now, const QTimeZone &zone);
 QString actionTitle(const QString &action);
