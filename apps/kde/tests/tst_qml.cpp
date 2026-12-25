@@ -1,6 +1,8 @@
 // Loads every QML file and drives the whole window against the fake Core. Any QML warning (missing property,
 // type error, binding loop, failed import) fails the test. Screenshots go to $SY_SCREENSHOT_DIR when set.
 #include "models/plan.h"
+#include <functional>
+#include <QQuickView>
 #include <QJsonDocument>
 #include <cmath>
 #include <QScrollBar>
@@ -276,12 +278,84 @@ private slots:
         QDirIterator it(":/qt/qml/Switchyard", {"*.qml"}, QDir::Files);
         while (it.hasNext()) {
             const QString path = it.next();
-            if (path.endsWith("Brand.qml")) continue; // singleton, instantiated by the files that use it
+            if (path.endsWith("Brand.qml") || path.endsWith("Look.qml")) continue; // singleton, instantiated by the files that use it
             QQmlComponent component(&engine, QUrl("qrc" + path));
             QVERIFY2(component.status() == QQmlComponent::Ready, qPrintable(path + ": " + component.errorString()));
             ++count;
         }
         QVERIFY(count >= 30);
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
+
+    // The shared components: what a click and the keyboard do, and that nothing they hold is cut off.
+    void sharedComponentsWorkAndKeepTheirContentsInside()
+    {
+        QQuickView view;
+        QQmlComponent component(view.engine());
+        component.setData(R"(
+            import QtQuick
+            import QtQuick.Layouts
+            import Switchyard
+            Item {
+                width: 420; height: 700
+                property string picked: "light"
+                property int answered: 0
+                property int saved: 0
+                ColumnLayout {
+                    anchors { fill: parent; margins: Look.xl }
+                    Segments { options: [{ id: "light", label: "Light" }, { id: "dark", label: "Dark" }]; current: parent.parent.picked; prefix: "pick-"; onPicked: (id) => parent.parent.picked = id }
+                    Card { title: "Title"
+                        SettingRow { objectName: "first"; label: "Name"; hint: "A long explanation that needs more than one line in a window as narrow as this one."; Toggle { objectName: "toggle"; Accessible.name: "Name" } }
+                        SettingRow { objectName: "second"; label: "Path"; below: true; EntryField { objectName: "path"; Layout.fillWidth: true; mono: true } }
+                    }
+                    AnswerChoice { objectName: "answer"; title: "One"; note: "What it means, in words that need more than a single line here."; Layout.fillWidth: true; onClicked: parent.parent.answered++ }
+                    EntryArea { objectName: "area"; Layout.fillWidth: true }
+                    ActionButton { objectName: "save"; kind: "primary"; text: "Save"; onClicked: parent.parent.saved++ }
+                }
+            })", QUrl("qrc:/components-test.qml"));
+        QScopedPointer<QObject> made(component.create());
+        QVERIFY2(made, qPrintable(component.errorString()));
+        auto *root = qobject_cast<QQuickItem *>(made.data());
+        root->setParentItem(view.contentItem());
+        view.resize(420, 700);
+        view.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&view));
+        // Items made by a Repeater are children of what shows them, not of the object tree.
+        const std::function<QList<QQuickItem *>(QQuickItem *)> within = [&](QQuickItem *top) {
+            QList<QQuickItem *> found;
+            for (QQuickItem *child : top->childItems()) found << child << within(child);
+            return found;
+        };
+        const auto named = [&](const QString &name) -> QQuickItem * {
+            for (QQuickItem *item : within(root)) if (item->objectName() == name) return item;
+            return nullptr;
+        };
+        const auto click = [&](const char *name) {
+            auto *item = named(name);
+            QVERIFY2(item, name);
+            QTest::mouseClick(&view, Qt::LeftButton, {}, item->mapToScene(QPointF(item->width() / 2, item->height() / 2)).toPoint());
+        };
+        click("pick-dark");
+        QCOMPARE(root->property("picked").toString(), "dark");
+        QVERIFY(named("pick-dark")->property("checked").toBool());
+        QVERIFY(!named("pick-light")->property("checked").toBool());
+        click("toggle");
+        QVERIFY(named("toggle")->property("checked").toBool());
+        click("answer");
+        QCOMPARE(root->property("answered").toInt(), 1);
+        named("save")->forceActiveFocus(Qt::TabFocusReason);
+        QTest::keyClick(&view, Qt::Key_Space);
+        QCOMPARE(root->property("saved").toInt(), 1);
+        for (const char *name : {"first", "second", "answer", "area"}) {
+            auto *item = named(name);
+            const QRectF outer = item->mapRectToScene(item->boundingRect());
+            const auto inside = within(item);
+            for (QQuickItem *child : inside) {
+                if (!child->isVisible() || !child->inherits("QQuickText")) continue;
+                const QRectF words = child->mapRectToScene(QRectF(0, 0, child->width(), child->implicitHeight()));
+                QVERIFY2(outer.adjusted(-0.5, -0.5, 0.5, 0.5).contains(words), name);
+            }
+        }
         QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
     }
 

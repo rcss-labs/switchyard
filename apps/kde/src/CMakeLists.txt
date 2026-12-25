@@ -67,7 +67,7 @@ set_target_properties(switchyard_kde PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 
 # The QML UI as a static module (URI Switchyard), also loaded by the QML tests.
-set_source_files_properties(qml/Brand.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
+set_source_files_properties(qml/Brand.qml qml/Look.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
 # Files live in qml/ but the module is flat: alias each to its base name so qrc:/qt/qml/Switchyard/Main.qml works.
 file(GLOB SY_QML_FILES RELATIVE ${CMAKE_CURRENT_SOURCE_DIR} CONFIGURE_DEPENDS qml/*.qml)
 foreach(f ${SY_QML_FILES})
@@ -81,6 +81,9 @@ qt_add_qml_module(switchyard_ui
     VERSION 1.0
     RESOURCE_PREFIX /qt/qml
     QML_FILES
+        qml/Look.qml qml/Words.qml qml/Glyph.qml qml/ActionButton.qml qml/Pill.qml qml/Toggle.qml qml/EntryField.qml qml/EntryArea.qml
+        qml/Dropdown.qml qml/Segments.qml qml/Card.qml qml/SettingRow.qml qml/NavRow.qml qml/PageHeader.qml qml/PageBody.qml
+        qml/ThinBar.qml qml/AnswerChoice.qml qml/EmptyNote.qml
         qml/AgentBanner.qml qml/QuestionDropdown.qml
         qml/Badge.qml
         qml/TextBlock.qml
