@@ -1,6 +1,7 @@
 //! Task brief rendering. The text of a ticket, PR or message goes into a fenced block whose fence
 //! is longer than any backtick run inside it, so that its own Markdown does not mix with ours.
 
+use crate::aws::{alarm_url, anomaly_url, cost_title, line, Alarm, Anomaly, AskedProfile};
 use crate::yumdrake::{parse_external_id, versions, HandoffGap, Run, FAILURES_SHOWN, NO_ANSWER};
 use switchyard_proto::model::{ItemComment, ItemLink, ItemSection, SourceItem, SourceKind};
 
@@ -75,6 +76,96 @@ pub fn render_yumdrake(
         }
     }
     out.push_str(&fenced(text.trim_end()));
+    out
+}
+
+const CAUSES_SHOWN: usize = 50;
+
+/// The brief of a firing alarm, for an agent that may use `profile`.
+pub fn render_alarm(alarm: &Alarm, profile: &str) -> String {
+    let mut text = format!("Alarm: {}\n", alarm.name);
+    if !alarm.description.is_empty() {
+        text.push_str(&format!("Description: {}\n", alarm.description));
+    }
+    text.push_str(&format!(
+        "Account: {}\nRegion: {}\nState: ALARM\nReason: {}\nSince: {}\nRule: {}\nURL: {}",
+        alarm.account_id,
+        alarm.region,
+        alarm.reason,
+        alarm.since.format("%Y-%m-%d %H:%M UTC"),
+        alarm.rule,
+        alarm_url(alarm)
+    ));
+    aws_brief(&text, profile, None)
+}
+
+/// The brief of an unusual cost. `spent` is the owner's profile for the account that spent most;
+/// without one the agent gets the profile that was asked about costs.
+pub fn render_anomaly(anomaly: &Anomaly, asked: &AskedProfile, spent: Option<&str>) -> String {
+    let mut text = format!("Cost anomaly: {}\n", cost_title(anomaly));
+    if !anomaly.service.is_empty() {
+        text.push_str(&format!("Service: {}\n", anomaly.service));
+    }
+    text.push_str(&format!("Since: {}\n", anomaly.start));
+    if let Some(end) = anomaly.end {
+        text.push_str(&format!("Last seen: {end}\n"));
+    }
+    text.push_str(&format!("Total impact: ${:.2}\n", anomaly.impact_usd));
+    if !anomaly.causes.is_empty() {
+        text.push_str("Causes:\n");
+    }
+    for cause in anomaly.causes.iter().take(CAUSES_SHOWN) {
+        let account = match (cause.account_id.as_str(), cause.account_name.as_str()) {
+            ("", _) => String::new(),
+            (id, "") => format!("account {id}"),
+            (id, name) => format!("account {id} ({name})"),
+        };
+        let amount = format!("${:.2}", cause.contribution_usd);
+        let parts = [
+            account.as_str(),
+            &cause.region,
+            &cause.service,
+            &cause.usage_type,
+            &amount,
+        ];
+        let parts: Vec<&str> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+        text.push_str(&format!("- {}\n", parts.join(", ")));
+    }
+    let more = anomaly.causes.len().saturating_sub(CAUSES_SHOWN);
+    if more > 0 {
+        text.push_str(&format!("- {more} more are in AWS\n"));
+    }
+    text.push_str(&format!("URL: {}", anomaly_url(anomaly)));
+    let account = anomaly.account();
+    match spent {
+        Some(profile) => aws_brief(&text, profile, None),
+        None => {
+            let other = account.filter(|account| *account != asked.account_id);
+            aws_brief(&text, &asked.profile, other)
+        }
+    }
+}
+
+/// Fences what AWS said and adds what is asked of the agent. `no_profile_for` is the account that
+/// spent most when `profile` is not one of its.
+fn aws_brief(text: &str, profile: &str, no_profile_for: Option<&str>) -> String {
+    let profile = line(profile);
+    let mut out = format!("# Task brief\n\n## Source: AWS\n\n{}", fenced(text));
+    out.push_str(&format!("\nUse the AWS profile {profile}.\n"));
+    if let Some(account) = no_profile_for {
+        // Outside the fence, so only a number is repeated.
+        let number = account.len() == 12 && account.chars().all(|c| c.is_ascii_digit());
+        let account = if number {
+            format!("account {account}, which")
+        } else {
+            "the account that".into()
+        };
+        out.push_str(&format!(
+            "There is no profile for {account} spent most: {profile} is the profile that was \
+             asked about costs.\n"
+        ));
+    }
+    out.push_str("Find the cause. Change nothing in AWS; propose a change to the code.\n");
     out
 }
 
