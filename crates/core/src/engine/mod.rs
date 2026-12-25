@@ -41,6 +41,7 @@ mod search;
 mod sessions;
 mod slack_marks;
 mod suggest;
+mod taught;
 mod teach;
 mod teach_files;
 mod tell;
@@ -170,6 +171,8 @@ pub struct Engine {
     worktree_locks: Mutex<WorktreeLocks>,
     /// What agents of each host opened lately (agents.rs).
     openings: agents::Openings,
+    /// What is kept of the taught text (taught.rs).
+    taught: taught::Kept,
     /// Serialises read-modify-write of the settings.
     settings_lock: Mutex<()>,
     /// Serialises read-modify-write of session rows.
@@ -286,6 +289,7 @@ impl Engine {
             acting: Mutex::default(),
             worktree_locks: Mutex::default(),
             openings: Default::default(),
+            taught: Default::default(),
             settings_lock: Mutex::new(()),
             stop: watch::channel(false).0,
             usage_ingest: usage::IngestState::default(),
@@ -366,6 +370,7 @@ impl Engine {
         tasks.push(tokio::spawn(running::running_loop(self.clone())));
         tasks.push(tokio::spawn(inbox::poll_loop(self.clone())));
         tasks.push(tokio::spawn(self.clone().watch_yumdrake_agents()));
+        tasks.push(tokio::spawn(taught::taught_loop(self.clone())));
         tasks.push(tokio::spawn(updates::update_loop(self.clone())));
         tasks.push(tokio::spawn(pulls::follow_loop(self.clone())));
         tasks.push(tokio::spawn(search::index_loop(self.clone())));

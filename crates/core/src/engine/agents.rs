@@ -48,8 +48,6 @@ fn kept_to_host(session: &CreateSession, host: &str) -> Result<(), RpcError> {
 
 impl Engine {
     /// Whether the Runner of a computer relays `agents.*`.
-    // For the text that tells an agent of these commands.
-    #[allow(dead_code)]
     pub(in crate::engine) fn runner_opens_agents(&self, host: &str) -> bool {
         self.runner_is_new_enough(host, BROUGHT_IN)
     }
@@ -75,7 +73,7 @@ impl Engine {
             Scope::Host(host) => {
                 kept_to_host(&session, host)?;
                 session.host = Some(host.clone());
-                self.open_for_host(host, session).await?
+                self.open_for_host(scope, host, &opener.id, session).await?
             }
             Scope::Local => {
                 session.host.get_or_insert_with(|| opener.host.clone());
@@ -93,9 +91,17 @@ impl Engine {
     }
 
     /// A new agent asked for over a host's link, within what one host may have.
-    async fn open_for_host(&self, host: &str, session: CreateSession) -> ApiResult {
+    async fn open_for_host(
+        &self,
+        scope: &Scope,
+        host: &str,
+        opener: &str,
+        session: CreateSession,
+    ) -> ApiResult {
         let openings = self.openings.of(host);
         let mut opened = openings.lock().await;
+        // It may have ended while others of its host were being opened.
+        self.opener(scope, opener)?;
         let sessions = self.store.list_sessions().map_err(store_err)?;
         let not_over = |s: &&Session| s.host == host && !is_over(s.state);
         if sessions.iter().filter(not_over).count() >= AGENTS_OF_A_HOST {
@@ -144,27 +150,68 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_runner_opens_agents_from_the_version_that_relays_them() {
+    async fn an_opener_that_ends_while_its_host_is_waited_for_opens_nothing() {
+        let dir = private_tempdir();
+        let engine = engine_in(dir.path());
+        let mut opener: Session = serde_json::from_value(json!({
+            "id": "opener", "name": "first", "agent": "claude", "host": "box",
+            "workspace_kind": "scratch", "path": "/tmp/x", "tmux_target": "",
+            "state": "running", "created_at": "2026-01-02T03:04:05Z"
+        }))
+        .unwrap();
+        engine.store.upsert_session(&opener).unwrap();
+        let openings = engine.openings.of("box");
+        let held = openings.lock().await;
+        let asking = engine.clone();
+        let asked = tokio::spawn(async move {
+            let session = serde_json::from_value(json!({"workspace": {"kind": "scratch"}}));
+            let asked = OpenAgent {
+                opener: "opener".into(),
+                session: session.unwrap(),
+            };
+            asking.agents_open(&Scope::Host("box".into()), asked).await
+        });
+        // It has passed the first check and waits for the host.
+        tokio::task::yield_now().await;
+        opener.state = switchyard_proto::SessionState::Done;
+        engine.store.upsert_session(&opener).unwrap();
+        drop(held);
+        let refused = asked.await.unwrap().unwrap_err();
+        assert_eq!(refused.message, "the agent that asks is not running");
+        assert_eq!(engine.store.list_sessions().unwrap().len(), 1);
+    }
+
+    fn private_tempdir() -> tempfile::TempDir {
         let dir = tempfile::Builder::new()
             .prefix("sc")
             .tempdir_in("/tmp")
             .unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+        dir
+    }
+
+    fn engine_in(dir: &std::path::Path) -> Arc<Engine> {
         let mut cfg = CoreConfig::from_env().unwrap();
-        cfg.home = dir.path().to_path_buf();
-        cfg.data_dir = dir.path().to_path_buf();
-        let store = Store::open(dir.path().join("db")).unwrap();
+        cfg.home = dir.to_path_buf();
+        cfg.data_dir = dir.to_path_buf();
+        let store = Store::open(dir.join("db")).unwrap();
         let http = switchyard_intake::FakeHttp::new(|_| {
             switchyard_intake::HttpResponse::json(200, &json!({}))
         });
-        let bus = EventBus::new();
-        let engine = Engine::new(
+        Engine::new(
             cfg,
             Arc::new(store),
             Arc::new(Broker::new(Arc::new(NoCommands))),
             Arc::new(http),
-            bus.clone(),
-        );
+            EventBus::new(),
+        )
+    }
+
+    #[tokio::test]
+    async fn a_runner_opens_agents_from_the_version_that_relays_them() {
+        let dir = private_tempdir();
+        let engine = engine_in(dir.path());
+        let bus = engine.bus.clone();
         let dispatcher = crate::dispatch::Dispatcher::new(engine.clone(), bus, "test".into());
         let links = Arc::new(HostLinks::new(
             Arc::new(dispatcher),
