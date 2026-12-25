@@ -44,6 +44,8 @@ struct World {
     one_token_id: bool,
     /// Yumdrake: a limited token that may not look at logs.
     no_logs: bool,
+    /// Yumdrake: the account behind the token is disabled, and the answer repeats the token.
+    disabled: bool,
 }
 
 #[derive(Default)]
@@ -175,6 +177,11 @@ fn yumdrake(
     if !good {
         let body = json!({"error": {"message": "invalid token"}});
         return Ok(HttpResponse::json(401, &body));
+    }
+    if world.disabled {
+        let said = format!("your account is disabled ({token})");
+        let body = json!({"error": {"message": said}});
+        return Ok(HttpResponse::json(403, &body));
     }
     let own = token == GOOD;
     let body = if url.ends_with("/api/v1/me") {
@@ -1402,4 +1409,91 @@ async fn a_refused_agents_token_is_told_once() {
     let notices = rig.notices().await;
     assert_eq!(notices.len(), 1, "{notices:?}");
     assert_eq!(notices[0]["connector"], "yumdrake_agents");
+}
+
+/// 401 says the token is wrong; 403 has Yumdrake's own reason.
+#[tokio::test]
+async fn a_403_of_yumdrake_shows_its_own_message() {
+    let mut rig = rig().await;
+    let said = "your account is disabled ([token])";
+    rig.connect_yumdrake("yumdrake", GOOD).await;
+    rig.world().disabled = true;
+    let entry = rig
+        .ok("connectors.check", json!({"name": "yumdrake"}))
+        .await;
+    assert_eq!(entry["state"], "refused", "{entry}");
+    assert_eq!(entry["problem"], said);
+    let params = json!({"name": "yumdrake_agents", "token": NEWER});
+    let error = rig.err("connectors.connect", params).await;
+    assert_eq!(error["data"]["field"], "token", "{error}");
+    assert_eq!(error["message"], said);
+    rig.world().disabled = false;
+    rig.world().revoked.insert(GOOD.into());
+    let entry = rig
+        .ok("connectors.check", json!({"name": "yumdrake"}))
+        .await;
+    assert_eq!(entry["problem"], "Yumdrake no longer accepts this token.");
+}
+
+#[tokio::test]
+async fn the_notice_of_a_refused_token_names_the_login() {
+    let mut rig = rig().await;
+    rig.connect_yumdrake("yumdrake", GOOD).await;
+    rig.connect_yumdrake("yumdrake_agents", NEWER).await;
+    rig.events().await;
+    rig.world().revoked.extend([GOOD.into(), NEWER.into()]);
+    for name in LOGINS {
+        rig.ok("connectors.check", json!({"name": name})).await;
+    }
+    let notices = rig.notices().await;
+    let titles: Vec<&str> = notices
+        .iter()
+        .map(|n| n["title"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        titles,
+        [
+            "Yumdrake's Inbox login is not connected any more",
+            "Yumdrake's agents' login is not connected any more",
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_token_saved_before_any_server_is_told_apart_from_one_of_another_server() {
+    let mut rig = rig().await;
+    let sentence = "Enter the token again: it was saved before a server was set.";
+    let params = json!({"name": "yumdrake", "token": GOOD});
+    rig.ok("connectors.set_token", params).await;
+    let change = json!({"settings": {"yumdrake_url": SERVER}});
+    rig.ok("settings.save", change).await;
+    let entry = rig
+        .ok("connectors.check", json!({"name": "yumdrake"}))
+        .await;
+    assert_eq!(entry["problem"], sentence, "{entry}");
+    let error = rig
+        .err("connectors.connect", json!({"name": "yumdrake"}))
+        .await;
+    assert_eq!(error["message"], sentence, "{error}");
+    assert_eq!(rig.services.requests.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn settings_save_stores_the_server_as_it_is_asked() {
+    let mut rig = rig().await;
+    rig.connect_yumdrake("yumdrake", GOOD).await;
+    let same = "HTTPS://Dana:made-up-password@Yum.Example.com:443/cli";
+    let change = json!({"settings": {"yumdrake_url": same}});
+    rig.ok("settings.save", change).await;
+    assert_eq!(rig.settings().await["yumdrake_url"], SERVER);
+    assert_eq!(rig.entry("yumdrake").await["state"], "connected");
+    for unreadable in ["http://yum.example.com", "yum example.com"] {
+        let change = json!({"settings": {"yumdrake_url": unreadable}});
+        let error = rig.err("settings.save", change).await;
+        assert_eq!(error["code"], -32602, "{unreadable}: {error}");
+        assert_eq!(rig.settings().await["yumdrake_url"], SERVER);
+    }
+    let change = json!({"settings": {"yumdrake_url": "  "}});
+    rig.ok("settings.save", change).await;
+    assert_eq!(rig.settings().await["yumdrake_url"], "");
 }

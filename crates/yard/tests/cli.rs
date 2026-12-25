@@ -479,6 +479,21 @@ fn connector_set_refuses_an_empty_token_before_calling_core() {
     assert!(core.requests.lock().unwrap().is_empty());
 }
 
+#[test]
+fn connector_list_keeps_the_longest_name_apart_from_its_state() {
+    let core = fake_core(|_| {
+        Reply::Result(json!([
+            {"name": "jira", "is_set": true},
+            {"name": "yumdrake_agents", "is_set": false},
+        ]))
+    });
+    let out = yard(&core.socket, &["connector", "list"], "", &[]);
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout),
+        "jira             set\nyumdrake_agents  not set\n"
+    );
+}
+
 struct FakeSsh {
     dir: tempfile::TempDir,
 }

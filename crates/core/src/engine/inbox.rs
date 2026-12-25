@@ -109,14 +109,17 @@ impl Engine {
         let name = kind_name(SourceKind::Yumdrake);
         let generation = self.connector_generation(name);
         let login = self.yumdrake_login(name).await.map_err(|lacks| {
-            if matches!(lacks, NoLogin::Server | NoLogin::OtherServer) {
+            if matches!(
+                lacks,
+                NoLogin::Server | NoLogin::OtherServer | NoLogin::SavedWithoutServer
+            ) {
                 self.lacking(name, generation, lacks.message());
             }
             format!("Yumdrake: {}", lacks.message())
         })?;
         let user_id = match login.user_id {
             Some(id) => id,
-            None => self.identify_yumdrake(&login).await?,
+            None => self.identify_yumdrake(&login, generation).await?,
         };
         let token = Token::new(login.token.expose());
         let source = YumdrakeSource::new(self.http.clone(), &login.server, user_id, token);
@@ -134,6 +137,10 @@ impl Engine {
 
     pub(super) async fn source_token(&self, kind: SourceKind) -> Result<Secret, String> {
         let service = service_name(kind_name(kind));
+        // Its stored value holds the server, too: only `yumdrake_login` takes it apart.
+        if kind == SourceKind::Yumdrake {
+            return Err(format!("{service}: its token is not read this way"));
+        }
         let broker = self.broker.clone();
         let token = super::blocking(self.cfg.secret_timeout, move || {
             broker.connector_token(kind)
