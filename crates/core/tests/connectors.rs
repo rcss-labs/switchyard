@@ -46,6 +46,8 @@ struct World {
     no_logs: bool,
     /// Yumdrake: the account behind the token is disabled, and the answer repeats the token.
     disabled: bool,
+    /// Yumdrake: something in front of it answers instead, with a sign-in page.
+    gateway: Option<u16>,
 }
 
 #[derive(Default)]
@@ -173,6 +175,13 @@ fn yumdrake(
 ) -> Result<HttpResponse, IntakeError> {
     if world.down {
         return Err(IntakeError::Transport("connection refused".into()));
+    }
+    if let Some(status) = world.gateway {
+        return Ok(HttpResponse {
+            status,
+            headers: Vec::new(),
+            body: b"<html>Sign in</html>".to_vec(),
+        });
     }
     if !good {
         let body = json!({"error": {"message": "invalid token"}});
@@ -1496,4 +1505,74 @@ async fn settings_save_stores_the_server_as_it_is_asked() {
     let change = json!({"settings": {"yumdrake_url": "  "}});
     rig.ok("settings.save", change).await;
     assert_eq!(rig.settings().await["yumdrake_url"], "");
+}
+
+#[tokio::test]
+async fn polls_answered_by_a_gateway_refuse_nothing() {
+    for status in [302, 401, 403, 404] {
+        let mut rig = rig().await;
+        rig.connect_yumdrake("yumdrake", GOOD).await;
+        rig.events().await;
+        rig.world().gateway = Some(status);
+        for _ in 0..3 {
+            rig.refresh().await;
+        }
+        let entry = rig.entry("yumdrake").await;
+        assert_eq!(entry["state"], "unreachable", "{status}: {entry}");
+        assert!(rig.notices().await.is_empty(), "{status}");
+        // In the form it is the address that is refused.
+        let params = json!({"name": "yumdrake", "site": SERVER, "token": GOOD});
+        let answer = rig.call("connectors.connect", params).await;
+        assert_eq!(answer["error"]["data"]["field"], "site", "{answer}");
+        let said = "This address is not a Yumdrake server.";
+        assert_eq!(answer["error"]["message"], said, "{answer}");
+    }
+}
+
+#[tokio::test]
+async fn a_gateway_does_not_refuse_a_token_that_nothing_has_named_yet() {
+    let mut rig = rig().await;
+    rig.connect_yumdrake("yumdrake", GOOD).await;
+    // Saved anew without a check, as from the command line: the poll first asks whose it is.
+    let token = json!({"name": "yumdrake", "token": GOOD});
+    rig.ok("connectors.set_token", token).await;
+    rig.events().await;
+    rig.world().gateway = Some(404);
+    let errors = rig.refresh().await;
+    assert!(
+        errors[0].starts_with("Yumdrake cannot be reached"),
+        "{errors:?}"
+    );
+    let entry = rig.entry("yumdrake").await;
+    assert_eq!(entry["state"], "unreachable", "{entry}");
+    assert!(rig.notices().await.is_empty());
+}
+
+#[tokio::test]
+async fn saving_without_a_token_leaves_a_source_that_is_off_off() {
+    for name in ["yumdrake", "jira"] {
+        let mut rig = rig().await;
+        match name {
+            "jira" => {
+                rig.connect_jira(GOOD).await;
+            }
+            _ => {
+                rig.connect_yumdrake(name, GOOD).await;
+            }
+        }
+        let off = json!({"settings": {"enabled_sources": []}});
+        rig.ok("settings.save", off).await;
+        // Edit, then Save with nothing typed: a check of the saved login.
+        rig.ok("connectors.connect", json!({"name": name})).await;
+        assert_eq!(rig.settings().await["enabled_sources"], json!([]), "{name}");
+        match name {
+            "jira" => {
+                rig.connect_jira(GOOD).await;
+            }
+            _ => {
+                rig.connect_yumdrake(name, GOOD).await;
+            }
+        }
+        assert_eq!(rig.settings().await["enabled_sources"], json!([name]));
+    }
 }

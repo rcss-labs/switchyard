@@ -24,11 +24,23 @@ pub struct Yumdrake {
     pub down: AtomicBool,
     pub revoked: AtomicBool,
     pub asked: AtomicUsize,
+    /// Something in front of the server answers every request itself.
+    pub gateway: Mutex<Option<(u16, &'static str)>>,
 }
 
 #[async_trait]
 impl HttpClient for Yumdrake {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
+        if let Some((status, body)) = *self.gateway.lock().unwrap() {
+            if request.url.ends_with("/api/v1/me") {
+                self.asked.fetch_add(1, Ordering::SeqCst);
+            }
+            return Ok(HttpResponse {
+                status,
+                headers: Vec::new(),
+                body: body.as_bytes().to_vec(),
+            });
+        }
         if !request.url.ends_with("/api/v1/me") {
             return Ok(HttpResponse::json(200, &json!({"runs": []})));
         }

@@ -288,8 +288,9 @@ impl Ctx {
     }
 
     /// Inside an agent the call says who asks: on a host that is the only way Core takes it.
-    /// Outside one, and with a Core that does not know the method, `otherwise` is called. A
-    /// Runner of a host that knows neither is too old.
+    /// Outside one, with a Core that does not know the method, and with an id that Core's own
+    /// socket does not know, `otherwise` is called. A Runner of a host that knows neither method
+    /// is too old.
     fn call_as_agent(
         &self,
         as_agent: impl FnOnce(String) -> (&'static str, Value),
@@ -306,12 +307,20 @@ impl Ctx {
             Err(CallError::Rpc(e)) if e.code == error_code::METHOD_NOT_FOUND => {
                 ask(otherwise.0, otherwise.1)
             }
+            // A terminal left from a removed session keeps its id. Core's own socket takes the
+            // plain call all the same; a host's link relays none, and then the id is at fault.
             Err(CallError::Rpc(e))
                 if e.code == error_code::NOT_FOUND && e.message == "session not found" =>
             {
-                return Err(Failure::new(
-                    "SWITCHYARD_SESSION_ID points to a session this Switchyard does not have",
-                ))
+                match ask(otherwise.0, otherwise.1) {
+                    Err(CallError::Rpc(e)) if e.code == error_code::METHOD_NOT_FOUND => {
+                        return Err(Failure::new(
+                            "SWITCHYARD_SESSION_ID points to a session this Switchyard does \
+                             not have",
+                        ))
+                    }
+                    answer => answer,
+                }
             }
             answer => answer,
         };

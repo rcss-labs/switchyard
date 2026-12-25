@@ -168,6 +168,11 @@ impl Engine {
             // Without an answer the item stays.
             let run = match source.run(number).await {
                 Ok(run) => run,
+                // Deleted there. Only Yumdrake's own 404 has a reason; a gateway's says nothing.
+                Err(IntakeError::Refused { status: 404, .. }) => {
+                    self.settle_run(&item.id);
+                    continue;
+                }
                 Err(error) if server_is_away(&error) => break,
                 Err(_) => continue,
             };

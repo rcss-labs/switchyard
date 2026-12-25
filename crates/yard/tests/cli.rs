@@ -462,9 +462,33 @@ fn an_agent_is_told_to_update_when_neither_method_is_known() {
     }
 }
 
+/// A terminal left from a removed session keeps its id. Core's own socket takes the plain
+/// calls all the same.
 #[test]
-fn an_unknown_opener_is_named_by_its_variable() {
-    let core = fake_core(|_| Reply::Error(-32001, "session not found"));
+fn an_unknown_opener_falls_back_on_cores_own_socket() {
+    for args in [["new"], ["list"]] {
+        let core = fake_core(|req| match req["method"].as_str() {
+            Some("agents.open" | "agents.list") => Reply::Error(-32001, "session not found"),
+            Some("sessions.create") => Reply::Result(session_json()),
+            _ => Reply::Result(json!([session_json()])),
+        });
+        let out = yard(&core.socket, &args, "", AS_AGENT);
+        assert!(out.status.success(), "{args:?}: {out:?}");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("sy-1"));
+        let asked = asked(&core);
+        assert_eq!(asked.len(), 2, "{asked:?}");
+        assert!(asked[1].0.starts_with("sessions."), "{asked:?}");
+        assert!(asked[1].1.get("opener").is_none());
+    }
+}
+
+/// A host's link relays no `sessions.*`.
+#[test]
+fn an_unknown_opener_is_named_by_its_variable_over_a_hosts_link() {
+    let core = fake_core(|req| match req["method"].as_str() {
+        Some("agents.open" | "agents.list") => Reply::Error(-32001, "session not found"),
+        _ => Reply::Error(-32601, "unknown method"),
+    });
     for args in [["new"], ["list"]] {
         let out = yard(&core.socket, &args, "", AS_AGENT);
         assert_eq!(out.status.code(), Some(1), "{args:?}");
@@ -476,6 +500,7 @@ fn an_unknown_opener_is_named_by_its_variable() {
     let core = fake_core(|_| Reply::Error(-32001, "inbox item not found"));
     let out = yard(&core.socket, &["new", "--source-item", "i"], "", AS_AGENT);
     assert!(String::from_utf8_lossy(&out.stderr).contains("inbox item not found"));
+    assert_eq!(core.requests.lock().unwrap().len(), 1);
 }
 
 #[test]

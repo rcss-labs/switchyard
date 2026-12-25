@@ -21,7 +21,6 @@ pub const FAILED_STATES: [&str; 3] = ["failed", "partially_succeeded", "needs_re
 const HANDOFF_WAIT: Duration = Duration::from_secs(10);
 /// The `HandoffGap::Failed` of a server that stayed silent.
 pub(crate) const NO_ANSWER: &str = "no answer in time";
-const LONGEST_PROMPT: usize = 60_000;
 const LONGEST_NAME: usize = 200;
 const LONGEST_DETAIL: usize = 1000;
 pub(crate) const FAILURES_SHOWN: usize = 50;
@@ -122,7 +121,8 @@ pub(crate) fn host_of(server: &str) -> &str {
 }
 
 /// Takes the token out of every answer as it arrives: a reason made from it is cut to a length,
-/// and part of a token is not found again.
+/// and part of a token is not found again. A refusal that is not in Yumdrake's words, such as a
+/// gateway's, is emptied, so that no reason is read from it.
 struct Scrubbed {
     client: Arc<dyn HttpClient>,
     token: Token,
@@ -133,7 +133,13 @@ impl HttpClient for Scrubbed {
     async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
         let mut response = self.client.send(request).await?;
         let body = String::from_utf8_lossy(&response.body);
-        response.body = crate::check::scrubbed(&body, &self.token).into_bytes();
+        let own = (200..300).contains(&response.status)
+            || serde_json::from_str::<Value>(&body)
+                .is_ok_and(|body| body["error"]["message"].is_string());
+        response.body = match own {
+            true => crate::check::scrubbed(&body, &self.token).into_bytes(),
+            false => Vec::new(),
+        };
         Ok(response)
     }
 }
@@ -241,7 +247,7 @@ impl YumdrakeSource {
                 other => HandoffGap::Failed(other.to_string()),
             })?;
         match found["prompt"].as_str() {
-            Some(prompt) if !prompt.is_empty() => Ok(prompt.chars().take(LONGEST_PROMPT).collect()),
+            Some(prompt) if !prompt.is_empty() => Ok(prompt.into()),
             _ => Err(HandoffGap::Failed("the answer holds no text".into())),
         }
     }
@@ -314,6 +320,8 @@ impl Source for YumdrakeSource {
         let mut detail = summary(&run);
         detail.facts = facts(&run);
         detail.sections = failed(&run).into_iter().collect();
+        // So that a later poll, which brings the summary only, keeps what was read.
+        detail.fetched_at = Some(Utc::now());
         Ok(SourceItem {
             title: found.title,
             updated_at: found.updated_at,
@@ -831,6 +839,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn only_yumdrakes_own_error_is_a_refusal_with_a_reason() {
+        for (body, own) in [
+            (json!({"error": {"message": "no"}}), true),
+            (json!({"message": "Unauthorized"}), false),
+            (json!({"errors": [{"message": "denied"}]}), false),
+        ] {
+            let fake = Arc::new(FakeHttp::new(move |_| HttpResponse::json(401, &body)));
+            let failed = source(&fake).run(12).await.unwrap_err();
+            assert_eq!(
+                matches!(failed, IntakeError::Refused { .. }),
+                own,
+                "{failed:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn an_answer_about_another_run_or_person_is_not_shown() {
         for answer in [row(12, 1, "failed"), row(13, 2, "failed")] {
             let fake = Arc::new(FakeHttp::new(move |request| {
@@ -1042,7 +1067,8 @@ mod tests {
             got
         };
         let long = json!({"prompt": "é".repeat(70_000)});
-        assert_eq!(answered(200, long).await.unwrap().chars().count(), 60_000);
+        // The brief cuts it, and says so there.
+        assert_eq!(answered(200, long).await.unwrap().chars().count(), 70_000);
         assert_eq!(answered(404, json!({})).await, Err(HandoffGap::NotKnown));
         assert_eq!(answered(403, json!({})).await, Err(HandoffGap::Off));
         for (status, body) in [(500, json!({})), (200, json!({"prompt": ""}))] {
