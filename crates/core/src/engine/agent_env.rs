@@ -66,7 +66,7 @@ impl Engine {
             Some(given) => YUMDRAKE_VARIABLES.iter().all(|name| {
                 given.added.contains_key(*name) || given.unread.iter().any(|n| n == name)
             }),
-            None => self.yumdrake_expected(&session.host).await,
+            None => self.yumdrake_env(&session.host).await.gap.is_none(),
         }
     }
 
@@ -83,7 +83,8 @@ impl Engine {
 
     /// The environment of this agent: what it was started with, or, after a restart of Core,
     /// what it would be started with now, as far as that is known without reading a stored
-    /// credential or writing a file.
+    /// credential or writing a file. The agents' Yumdrake token is read: it is Core's own login,
+    /// read every hour, and only it says for which server it is.
     pub(crate) async fn agent_environment(
         &self,
         session: &Session,
@@ -114,7 +115,7 @@ impl Engine {
                     .filter_map(|b| b.env_var.clone())
                     .filter(|var| super::creds::valid_env_name(var))
                     .collect();
-                if self.yumdrake_expected(&session.host).await {
+                if self.yumdrake_env(&session.host).await.gap.is_none() {
                     added.insert(YUMDRAKE_PAIR.into(), "1".into());
                     unread.extend(YUMDRAKE_VARIABLES.map(str::to_string));
                 }

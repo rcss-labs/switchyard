@@ -187,6 +187,13 @@ impl ProgramFinder {
         search(self.ask(|_| true)).or_else(|| search(self.environment()))
     }
 
+    /// [`Self::find`] in the `PATH` that is known: the shell is not asked again for a program
+    /// that is missing.
+    pub fn find_known(&self, name: &str) -> Option<PathBuf> {
+        let path = self.path().into();
+        crate::tools::locate_in(name, None, Some(path))
+    }
+
     /// `path()` for a program chosen by its full path: what lies beside it (such as `node`) is
     /// found as well.
     pub fn path_for(&self, program: &Path) -> String {

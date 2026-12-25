@@ -53,12 +53,17 @@ pub struct Keychain {
     items: Mutex<HashMap<(String, String), Secret>>,
     /// The agents' token cannot be read.
     pub locked: AtomicBool,
+    /// How often the agents' token was read.
+    pub read: AtomicUsize,
 }
 
 impl KeychainBackend for Keychain {
     fn get(&self, service: &str, account: &str) -> Result<Option<Secret>, KeychainError> {
-        if account == "yumdrake_agents" && self.locked.load(Ordering::SeqCst) {
-            return Err(KeychainError("the key store is locked".into()));
+        if account == "yumdrake_agents" {
+            self.read.fetch_add(1, Ordering::SeqCst);
+            if self.locked.load(Ordering::SeqCst) {
+                return Err(KeychainError("the key store is locked".into()));
+            }
         }
         let key = (service.to_string(), account.to_string());
         Ok(self.items.lock().unwrap().get(&key).cloned())

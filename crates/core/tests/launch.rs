@@ -955,3 +955,89 @@ async fn the_card_says_when_the_yumdrake_command_is_missing() {
     let entry = rig.yumdrake_entry("connectors.check").await;
     assert_eq!(entry["cli_missing"], false, "{entry}");
 }
+
+/// The owner's shell, which counts how often it is started.
+fn counting_shell(cfg: &mut CoreConfig) {
+    owners_shell(cfg, "echo . >> \"$HOME/asked\"");
+}
+
+fn shell_starts(rig: &Rig) -> usize {
+    let asked = std::fs::read_to_string(rig.cfg.home.join("asked")).unwrap_or_default();
+    asked.lines().count()
+}
+
+/// Longer than an answer of the shell is taken as fresh.
+const GONE_STALE: std::time::Duration = std::time::Duration::from_millis(5500);
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_an_agents_login_the_card_starts_no_shell() {
+    let (mut rig, _stand) = yumdrake::rig(counting_shell).await;
+    rig.ok("connectors.list", Value::Null).await;
+    tokio::time::sleep(GONE_STALE).await;
+    let before = shell_starts(&rig);
+    let entry = rig.yumdrake_entry("connectors.list").await;
+    assert!(entry.get("cli_missing").is_none(), "{entry}");
+    let entry = rig.yumdrake_entry("connectors.check").await;
+    assert!(entry.get("cli_missing").is_none(), "{entry}");
+    assert_eq!(shell_starts(&rig), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_check_asks_the_shell_again_for_the_yumdrake_command() {
+    let (mut rig, _stand) = with_yumdrake(counting_shell).await;
+    tokio::time::sleep(GONE_STALE).await;
+    let before = shell_starts(&rig);
+    let entry = rig.yumdrake_entry("connectors.list").await;
+    assert_eq!(entry["cli_missing"], true, "{entry}");
+    assert_eq!(shell_starts(&rig), before);
+    rig.yumdrake_entry("connectors.check").await;
+    assert!(shell_starts(&rig) > before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_a_server_the_hourly_check_reads_no_key_store() {
+    let (rig, stand) = yumdrake::rig(|cfg| {
+        cfg.yumdrake_check_every = std::time::Duration::from_millis(50);
+    })
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(600)).await;
+    assert_eq!(stand.keychain.read.load(Ordering::SeqCst), 0);
+    drop(rig);
+}
+
+async fn has_yumdrake(rig: &mut Rig, id: &str) -> bool {
+    let session = serde_json::from_value(rig.session(id).await).unwrap();
+    let engine = &rig.core.as_ref().unwrap().engine;
+    engine.session_has_yumdrake(&session).await
+}
+
+async fn restart(rig: &mut Rig) {
+    rig.stop_core().await;
+    rig.start_core().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_session_is_said_to_have_the_pair_only_when_it_was_or_would_be_given_it() {
+    let (mut rig, _stand) = yumdrake::rig(|_| {}).await;
+    let (without, _a, _) = launched(&mut rig, json!({"agent": "claude"})).await;
+    rig.connect_yumdrake("yumdrake_agents", SERVER, AGENTS)
+        .await;
+    let (with, _b, _) = launched(&mut rig, json!({"agent": "claude"})).await;
+    assert!(has_yumdrake(&mut rig, &with).await);
+    // What it was started with, not what a start would give now.
+    assert!(!has_yumdrake(&mut rig, &without).await);
+    restart(&mut rig).await;
+    assert!(has_yumdrake(&mut rig, &with).await);
+
+    // A token given for another address is handed to no agent, so none is told it is signed in.
+    let moved = json!({"settings": {"yumdrake_url": "https://moved.example.com"}});
+    rig.ok("settings.save", moved).await;
+    restart(&mut rig).await;
+    assert!(!has_yumdrake(&mut rig, &with).await);
+    let view = toolbox(&mut rig, &with).await;
+    assert!(
+        !view.to_string().contains("YUMDRAKE_"),
+        "{}",
+        view["variables"]
+    );
+}

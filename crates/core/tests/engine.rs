@@ -1503,9 +1503,15 @@ async fn an_agent_is_found_through_the_owners_shell() {
     let s = rig.scratch(json!({})).await;
     rig.agent_ready(&s).await;
     let env = Rig::file(&s, "env.log");
+    // Never the whole of it: names only.
+    let names: Vec<&str> = env
+        .lines()
+        .filter_map(|line| line.split_once('='))
+        .map(|(name, _)| name)
+        .collect();
     assert!(
         env.contains(&format!("\nPATH={}:/usr/bin:", tools.display())),
-        "{env}"
+        "the owner's PATH is not first; there are {names:?}"
     );
 }
 

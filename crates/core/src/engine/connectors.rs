@@ -595,31 +595,17 @@ impl Engine {
         })
     }
 
-    /// Whether the stored agents' login may be handed to an agent, told without reading it.
-    pub(super) async fn yumdrake_agents_may_get(&self, local: bool) -> bool {
-        let Some(server) = yumdrake_url(&self.settings()) else {
-            return false;
-        };
-        let stored = self
-            .secrets(|b| Slot::YumdrakeAgents.has(b))
-            .await
-            .unwrap_or(false);
-        let table = self.connectors.table.lock().unwrap();
-        let refused = table
-            .records
-            .get(YUMDRAKE_AGENTS)
-            .is_some_and(|r| r.state == ConnectorState::Refused);
-        stored && !refused && (local || !check::yumdrake_on_this_computer(&server))
-    }
-
     /// Checks the agents' token now and then, also while the Inbox does not ask Yumdrake: an
     /// expired one is told of once and is not handed out.
     pub(super) async fn watch_yumdrake_agents(self: Arc<Self>) {
         let every = self.cfg.yumdrake_check_every;
         tokio::time::sleep(every.min(Duration::from_secs(5))).await;
         loop {
-            // With no token there is nothing to ask; a key store that fails is asked next time.
-            let _ = self.connectors_check(YUMDRAKE_AGENTS).await;
+            // Without a server the key store is not read. With no token there is nothing to ask;
+            // a key store that fails is asked next time.
+            if !self.settings().yumdrake_url.trim().is_empty() {
+                let _ = self.check_login(YUMDRAKE_AGENTS).await;
+            }
             tokio::time::sleep(every).await;
         }
     }
@@ -813,17 +799,23 @@ impl Engine {
         };
         let is_set = self.is_set(&CONNECTORS).await?;
         let mut entry = self.entry(name, is_set[at]);
-        self.look_for_cli(&mut entry).await;
+        self.look_for_cli(&mut entry, false).await;
         Ok(entry)
     }
 
     /// Says on the agents' entry whether the `PATH` that agents get has the `yumdrake` command.
-    async fn look_for_cli(&self, entry: &mut ConnectorStatus) {
-        if entry.name != YUMDRAKE_AGENTS {
+    /// Without the agents' login nobody is asked: the owner's shell can be slow to start. With
+    /// `ask_again` it is started for a command that the known `PATH` lacks.
+    async fn look_for_cli(&self, entry: &mut ConnectorStatus, ask_again: bool) {
+        if entry.name != YUMDRAKE_AGENTS || !entry.is_set {
             return;
         }
         let programs = self.cfg.programs.clone();
-        let found = tokio::task::spawn_blocking(move || programs.find("yumdrake")).await;
+        let found = tokio::task::spawn_blocking(move || match ask_again {
+            true => programs.find("yumdrake"),
+            false => programs.find_known("yumdrake"),
+        })
+        .await;
         entry.cli_missing = found.ok().map(|path| path.is_none());
     }
 
@@ -832,7 +824,7 @@ impl Engine {
         let mut entries = Vec::new();
         for (name, set) in CONNECTORS.iter().zip(is_set) {
             let mut entry = self.entry(name, set);
-            self.look_for_cli(&mut entry).await;
+            self.look_for_cli(&mut entry, false).await;
             entries.push(entry);
         }
         to_value(&entries)
@@ -1154,6 +1146,15 @@ impl Engine {
     }
 
     pub(crate) async fn connectors_check(&self, name: &str) -> ApiResult {
+        self.check_login(name).await?;
+        let mut entry = self.status(name).await?;
+        // The owner asked: a command installed just now is looked for again.
+        self.look_for_cli(&mut entry, true).await;
+        to_value(&entry)
+    }
+
+    /// Asks the service about a stored login and keeps what it said.
+    async fn check_login(&self, name: &str) -> Result<(), RpcError> {
         let generation = self.connector_generation(name);
         // A Yumdrake token comes with the only server it may be sent to. The settings are not
         // read again for it: `settings.save` can change them at any time.
@@ -1173,7 +1174,7 @@ impl Engine {
             let settings = self.settings();
             if let Some(lacks) = jira_lacks(&settings).filter(|_| name == "jira") {
                 self.lacking(name, generation, lacks);
-                return to_value(&self.status(name).await?);
+                return Ok(());
             }
             let site = server.unwrap_or_else(|| settings.jira_base_url.clone());
             let answer = self
@@ -1184,7 +1185,7 @@ impl Engine {
                 record.checked(name, &answer, true, now)
             });
         }
-        to_value(&self.status(name).await?)
+        Ok(())
     }
 
     pub(crate) async fn connectors_disconnect(&self, name: &str) -> ApiResult {
