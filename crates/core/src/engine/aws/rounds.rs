@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use switchyard_intake::aws::{self as intake, Alarm, Anomaly, AskedProfile, Read};
 use switchyard_proto::model::{ItemChip, Tone};
-use switchyard_proto::{Settings, SourceItem, SourceKind};
+use switchyard_proto::{AwsSettings, Settings, SourceItem, SourceKind};
 use switchyard_secrets::{AwsCli, AwsError, SsoLogin, SsoProfile};
 use switchyard_store::{StoreError, StoredAnomaly, SETTLED};
 use tokio::sync::{Notify, Semaphore};
@@ -20,6 +20,8 @@ use tokio::task::{spawn_blocking, JoinSet};
 use tokio::time::Instant;
 
 const COMMANDS_AT_ONCE: usize = 4;
+/// Of those, what alarm rounds take at most: the cost check does not wait for a long one.
+const ALARM_COMMANDS: usize = 3;
 /// An alarm is listed once it has fired for this long.
 const OLD_ENOUGH: TimeDelta = TimeDelta::minutes(2);
 /// How long an alarm found without the tag is not asked about again.
@@ -39,9 +41,11 @@ pub(in crate::engine) struct Rounds {
     cost: tokio::sync::Mutex<()>,
     /// Shared by both kinds of rounds.
     commands: Arc<Semaphore>,
+    alarm_commands: Arc<Semaphore>,
     /// Held while anomalies are turned into items.
     applying: Mutex<()>,
-    wake: Notify,
+    wake_alarms: Notify,
+    wake_costs: Notify,
     known: Mutex<Known>,
 }
 
@@ -51,8 +55,10 @@ impl Default for Rounds {
             alarm: Default::default(),
             cost: Default::default(),
             commands: Arc::new(Semaphore::new(COMMANDS_AT_ONCE)),
+            alarm_commands: Arc::new(Semaphore::new(ALARM_COMMANDS)),
             applying: Default::default(),
-            wake: Default::default(),
+            wake_alarms: Default::default(),
+            wake_costs: Default::default(),
             known: Default::default(),
         }
     }
@@ -71,6 +77,8 @@ struct Known {
     cost_problems: HashMap<String, String>,
     /// When the last alarm round began, and how long after that the next one is due.
     started: Option<(Instant, Duration)>,
+    /// What could be listed at the last look: a changed file hides or brings back items.
+    listable: Option<AwsShown>,
 }
 
 /// How long after the start of a round the next one is due, for `pairs` of profile and region.
@@ -78,24 +86,54 @@ fn round_every(pairs: usize) -> Duration {
     Duration::from_secs(12 * pairs as u64).max(Duration::from_secs(120))
 }
 
-/// The logins that are not asked any more in this round, each with the profile that found it
-/// expired, when it was that.
-type Dead = Arc<Mutex<HashMap<SsoLogin, Option<String>>>>;
+/// What one round does not ask any more.
+#[derive(Default)]
+struct Ended {
+    /// Logins, each with the profile that found it expired, when it was that.
+    logins: HashMap<SsoLogin, Option<String>>,
+    /// Profiles and regions that were silent or asked to slow down. Nothing there is settled.
+    places: HashSet<(String, String)>,
+}
 
-/// Runs one command, when one of the few places is free. A login found expired is not asked
-/// again in this round.
+type Round = Arc<Mutex<Ended>>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Kind {
+    Alarms,
+    Costs,
+}
+
+/// Where the free question of who a profile is goes: no region of the owner's.
+const NO_REGION: &str = "";
+
+/// Runs one command, when a place is free and it is still wanted: the owner may have changed
+/// the settings while it waited. `before` is run with the place held, just before the command;
+/// without its yes nothing is run. `None`: not asked.
 async fn ask<T: Send + 'static>(
-    commands: Arc<Semaphore>,
-    cli: AwsCli,
-    dead: Dead,
+    engine: Arc<Engine>,
+    kind: Kind,
+    round: Round,
     profile: SsoProfile,
+    region: &str,
+    before: impl FnOnce(&Engine) -> bool + Send,
     question: impl FnOnce(&AwsCli, &str) -> Result<T, AwsError> + Send + 'static,
-) -> Result<T, AwsError> {
-    let place = commands.acquire_owned().await;
-    let place = place.map_err(|_| AwsError::NoAnswer)?;
-    if dead.lock().unwrap().contains_key(&profile.login) {
-        return Err(AwsError::Expired);
+) -> Option<Result<T, AwsError>> {
+    let _of_alarms = match kind {
+        Kind::Alarms => Some(engine.rounds.alarm_commands.clone().acquire_owned().await),
+        Kind::Costs => None,
+    };
+    let place = engine.rounds.commands.clone().acquire_owned().await;
+    let at = (profile.name.clone(), region.to_string());
+    {
+        let ended = round.lock().unwrap();
+        if ended.logins.contains_key(&profile.login) || ended.places.contains(&at) {
+            return None;
+        }
     }
+    if !engine.aws_wanted(kind) || !before(&engine) {
+        return None;
+    }
+    let cli = engine.aws_cli();
     let name = profile.name.clone();
     // The place stays taken for as long as the command runs, whoever still waits for it.
     let answer = spawn_blocking(move || {
@@ -103,19 +141,40 @@ async fn ask<T: Send + 'static>(
         question(&cli, &name)
     });
     let answer = answer.await.unwrap_or(Err(AwsError::NoAnswer));
-    if matches!(answer, Err(AwsError::Expired)) {
-        dead.lock()
-            .unwrap()
-            .insert(profile.login, Some(profile.name));
+    let mut ended = round.lock().unwrap();
+    match &answer {
+        Err(AwsError::Expired) => {
+            ended.logins.insert(profile.login, Some(profile.name));
+        }
+        Err(AwsError::NoAnswer | AwsError::Throttled) => {
+            ended.places.insert(at);
+        }
+        _ => {}
     }
-    answer
+    Some(answer)
+}
+
+/// Why nobody answered, when that is what happened: an expired login is no answer either.
+fn why_unreachable(errors: &[AwsError]) -> Option<&'static str> {
+    let why: Option<Vec<&str>> = errors
+        .iter()
+        .filter(|error| **error != AwsError::Expired)
+        .map(|error| match error {
+            AwsError::Missing | AwsError::OldCli => Some(NEEDS_CLI),
+            AwsError::NoAnswer => Some("AWS does not answer."),
+            AwsError::Throttled => Some("AWS asked to slow down."),
+            _ => None,
+        })
+        .collect();
+    why.and_then(|all| all.first().copied())
 }
 
 /// What one profile and region answered.
 struct Pair {
     profile: SsoProfile,
     region: String,
-    alarms: Result<Read<Alarm>, AwsError>,
+    /// `None`: not asked.
+    alarms: Option<Result<Read<Alarm>, AwsError>>,
     /// Of the alarms whose tags were read: whether each has the tag, by ARN.
     tagged: HashMap<String, bool>,
     tag_errors: Vec<AwsError>,
@@ -156,6 +215,7 @@ fn connected(settings: &Settings) -> bool {
 
 /// The accounts and regions whose items can be listed: what nothing asks about could never be
 /// settled.
+#[derive(Clone, PartialEq)]
 pub(in crate::engine) struct AwsShown {
     alarms: HashSet<(String, String)>,
     costs: HashSet<String>,
@@ -214,7 +274,8 @@ impl Engine {
             self.aws_apply_amount();
         }
         self.publish_unseen();
-        self.rounds.wake.notify_one();
+        self.rounds.wake_alarms.notify_one();
+        self.rounds.wake_costs.notify_one();
     }
 
     /// What is wrong with a profile, of its alarms and of its costs.
@@ -264,6 +325,16 @@ impl Engine {
                 .aws_round_every
                 .unwrap_or_else(|| round_every(pairs))
         };
+        if connected(&settings) {
+            let listable = self.aws_listable(&settings);
+            let before = {
+                let mut known = self.rounds.known.lock().unwrap();
+                known.listable.replace(listable.clone())
+            };
+            if before.is_some_and(|before| before != listable) {
+                self.publish_unseen();
+            }
+        }
         if !connected(&settings) || !alarms_wanted(&settings) {
             self.rounds.known.lock().unwrap().started = Some((began, every(0)));
             return;
@@ -275,30 +346,26 @@ impl Engine {
             known.started = Some((began, every(profiles.len() * regions.len())));
         }
 
-        let dead = Dead::default();
+        let round = Round::default();
         let mut answered = HashSet::new();
         let mut errors = Vec::new();
-        self.try_expired(&profiles, &dead, &mut answered, &mut errors)
+        self.try_expired(&profiles, &round, &mut answered, &mut errors)
             .await;
 
         let mut pairs = JoinSet::new();
         for profile in &profiles {
-            if dead.lock().unwrap().contains_key(&profile.login) {
-                continue;
-            }
             for region in &regions {
                 let engine = self.clone();
                 let (profile, region) = (profile.clone(), region.clone());
-                let dead = dead.clone();
-                pairs.spawn(engine.ask_pair(settings.clone(), dead, profile, region));
+                pairs.spawn(engine.ask_pair(settings.clone(), round.clone(), profile, region));
             }
         }
         let mut problems: HashMap<String, (Option<String>, bool)> = HashMap::new();
-        let mut items_changed = false;
         while let Some(pair) = pairs.join_next().await {
             let Ok(pair) = pair else { continue };
             let (refused, ok) = problems.entry(pair.profile.name.clone()).or_default();
-            let failed = pair.alarms.as_ref().err().into_iter();
+            let failed = pair.alarms.as_ref().and_then(|a| a.as_ref().err());
+            let failed = failed.into_iter();
             for error in failed.chain(&pair.tag_errors) {
                 if let AwsError::Denied(action) = error {
                     *refused = Some(denied(action));
@@ -308,10 +375,18 @@ impl Engine {
                 }
                 errors.push(error.clone());
             }
-            if let Ok(read) = &pair.alarms {
-                *ok = true;
-                answered.insert(pair.profile.login.clone());
-                items_changed |= self.apply_alarms(&settings, &pair, read);
+            let Some(Ok(read)) = &pair.alarms else {
+                continue;
+            };
+            *ok = true;
+            answered.insert(pair.profile.login.clone());
+            if !self.aws_wanted(Kind::Alarms) {
+                continue;
+            }
+            let at = (pair.profile.name.clone(), pair.region.clone());
+            let cut = round.lock().unwrap().places.contains(&at);
+            if self.apply_alarms(&settings, &pair, read, cut) {
+                self.publish_unseen();
             }
         }
 
@@ -327,20 +402,14 @@ impl Engine {
             }
             self.tell_problem(&name);
         }
-        self.tell_logins(&dead, answered.iter());
-        if answered.is_empty() {
-            self.tell_if_unreachable(&errors);
-        }
-        if items_changed {
-            self.publish_unseen();
-        }
+        self.tell_round(&round, &answered, &errors, true);
     }
 
     /// One profile of each expired login is tried, another one each time.
     async fn try_expired(
         &self,
         profiles: &[SsoProfile],
-        dead: &Dead,
+        round: &Round,
         answered: &mut HashSet<SsoLogin>,
         errors: &mut Vec<AwsError>,
     ) {
@@ -358,10 +427,13 @@ impl Engine {
         };
         for profile in tries {
             let (login, name) = (profile.login.clone(), profile.name.clone());
-            match self.identity(dead, profile).await {
+            let Some(answer) = self.identity(Kind::Alarms, round, profile).await else {
+                continue;
+            };
+            match answer {
                 Err(error) if !answered_by(&error) => {
                     let finder = (error == AwsError::Expired).then_some(name);
-                    dead.lock().unwrap().insert(login, finder);
+                    round.lock().unwrap().logins.insert(login, finder);
                     errors.push(error);
                 }
                 _ => {
@@ -372,44 +444,65 @@ impl Engine {
         }
     }
 
-    async fn identity(&self, dead: &Dead, profile: SsoProfile) -> Result<String, AwsError> {
-        let commands = self.rounds.commands.clone();
+    async fn identity(
+        &self,
+        kind: Kind,
+        round: &Round,
+        profile: SsoProfile,
+    ) -> Option<Result<String, AwsError>> {
+        let question = |cli: &AwsCli, name: &str| cli.identity(name);
         ask(
-            commands,
-            self.aws_cli(),
-            dead.clone(),
+            self.arc(),
+            kind,
+            round.clone(),
             profile,
-            |cli, name| cli.identity(name),
+            NO_REGION,
+            |_| true,
+            question,
         )
         .await
     }
 
-    fn tell_logins<'a>(&self, dead: &Dead, answered: impl Iterator<Item = &'a SsoLogin>) {
-        let dead = std::mem::take(&mut *dead.lock().unwrap());
-        for login in answered.filter(|login| !dead.contains_key(login)) {
-            self.aws_login_works(login);
-        }
-        for (login, finder) in dead {
-            let Some(profile) = finder else { continue };
-            let mut known = self.rounds.known.lock().unwrap();
-            known.expired.entry(login.clone()).or_default();
-            drop(known);
-            self.aws_login_expired(&login, &profile);
-        }
+    /// Whether the owner still wants this kind of question asked.
+    fn aws_wanted(&self, kind: Kind) -> bool {
+        let settings = self.settings();
+        connected(&settings)
+            && match kind {
+                Kind::Alarms => alarms_wanted(&settings),
+                Kind::Costs => settings.aws.costs,
+            }
     }
 
-    /// Nothing answered, and only because AWS or the command could not be reached.
-    fn tell_if_unreachable(&self, errors: &[AwsError]) {
-        let why: Option<Vec<&str>> = errors
-            .iter()
-            .map(|error| match error {
-                AwsError::Missing | AwsError::OldCli => Some(NEEDS_CLI),
-                AwsError::NoAnswer => Some("AWS does not answer."),
-                AwsError::Throttled => Some("AWS asked to slow down."),
-                _ => None,
-            })
-            .collect();
-        if let Some(why) = why.and_then(|all| all.first().copied()) {
+    /// What a round found of the logins, and whether anybody answered it.
+    fn tell_round(
+        &self,
+        round: &Round,
+        answered: &HashSet<SsoLogin>,
+        errors: &[AwsError],
+        of_everyone: bool,
+    ) {
+        let ended = std::mem::take(&mut round.lock().unwrap().logins);
+        let why = match of_everyone && answered.is_empty() {
+            true => why_unreachable(errors),
+            false => None,
+        };
+        for login in answered.iter().filter(|l| !ended.contains_key(l)) {
+            self.aws_login_works(login);
+        }
+        for (login, finder) in ended {
+            let Some(profile) = finder else { continue };
+            let new = {
+                let mut known = self.rounds.known.lock().unwrap();
+                let new = !known.expired.contains_key(&login);
+                known.expired.entry(login.clone()).or_default();
+                new
+            };
+            // Saying it again would count as an answer, and nobody gave one.
+            if new || why.is_none() {
+                self.aws_login_expired(&login, &profile);
+            }
+        }
+        if let Some(why) = why {
             self.aws_unreachable(why);
         }
     }
@@ -418,18 +511,18 @@ impl Engine {
     async fn ask_pair(
         self: Arc<Self>,
         settings: Settings,
-        dead: Dead,
+        round: Round,
         profile: SsoProfile,
         region: String,
     ) -> Pair {
-        let commands = self.rounds.commands.clone();
-        let cli = self.aws_cli();
         let there = region.clone();
         let alarms = ask(
-            commands.clone(),
-            cli.clone(),
-            dead.clone(),
+            self.clone(),
+            Kind::Alarms,
+            round.clone(),
             profile.clone(),
+            &region,
+            |_| true,
             move |cli, name| {
                 let answer = cli.firing(name, &there)?;
                 intake::alarms(&answer).map_err(unreadable_answer)
@@ -437,40 +530,47 @@ impl Engine {
         )
         .await;
         let mut tags = JoinSet::new();
-        for alarm in alarms.iter().flat_map(|read| &read.items) {
+        let found = alarms.iter().flatten().flat_map(|read| &read.items);
+        for alarm in found {
             if !self.wants_tags(&settings, &profile, &region, alarm) {
                 continue;
             }
             let (arn, there) = (alarm.arn.clone(), region.clone());
             let (key, value) = (settings.aws.tag_key.clone(), settings.aws.tag_value.clone());
-            let question = ask(
-                commands.clone(),
-                cli.clone(),
-                dead.clone(),
-                profile.clone(),
-                move |cli, name| {
-                    let answer = cli.tags(name, &there, &arn)?;
-                    let read = intake::has_tag(&answer, &key, &value).map_err(unreadable_answer)?;
-                    // Not tagged is only known from a tag list that was read whole.
-                    match (read.items.is_empty(), read.unreadable) {
-                        (false, _) => Ok(true),
-                        (true, 0) => Ok(false),
-                        _ => Err(unreadable_answer(())),
-                    }
-                },
-            );
-            let arn = alarm.arn.clone();
-            tags.spawn(async move { (arn, question.await) });
+            let question = move |cli: &AwsCli, name: &str| {
+                let answer = cli.tags(name, &there, &arn)?;
+                let read = intake::has_tag(&answer, &key, &value).map_err(unreadable_answer)?;
+                // Not tagged is only known from a tag list that was read whole.
+                match (read.items.is_empty(), read.unreadable) {
+                    (false, _) => Ok(true),
+                    (true, 0) => Ok(false),
+                    _ => Err(unreadable_answer(())),
+                }
+            };
+            let (engine, round, profile) = (self.clone(), round.clone(), profile.clone());
+            let (arn, region) = (alarm.arn.clone(), region.clone());
+            tags.spawn(async move {
+                let answer = ask(
+                    engine,
+                    Kind::Alarms,
+                    round,
+                    profile,
+                    &region,
+                    |_| true,
+                    question,
+                );
+                (arn, answer.await)
+            });
         }
         let mut tagged = HashMap::new();
         let mut tag_errors = Vec::new();
         while let Some(answer) = tags.join_next().await {
-            let Ok((arn, answer)) = answer else { continue };
             match answer {
-                Ok(has) => {
+                Ok((arn, Some(Ok(has)))) => {
                     tagged.insert(arn, has);
                 }
-                Err(error) => tag_errors.push(error),
+                Ok((_, Some(Err(error)))) => tag_errors.push(error),
+                _ => {}
             }
         }
         Pair {
@@ -524,7 +624,13 @@ impl Engine {
     }
 
     /// Takes one answer into the store; whether an item changed.
-    fn apply_alarms(&self, settings: &Settings, pair: &Pair, read: &Read<Alarm>) -> bool {
+    fn apply_alarms(
+        &self,
+        settings: &Settings,
+        pair: &Pair,
+        read: &Read<Alarm>,
+        cut: bool,
+    ) -> bool {
         let (account, region) = (&pair.profile.account_id, &pair.region);
         let mut changed = false;
         let mut firing = HashSet::new();
@@ -536,6 +642,10 @@ impl Engine {
             let Some(tagged) = pair.tagged.get(&alarm.arn) else {
                 continue;
             };
+            // Where AWS stopped answering nothing is settled.
+            if cut && !tagged {
+                continue;
+            }
             {
                 let mut known = self.rounds.known.lock().unwrap();
                 if *tagged {
@@ -549,7 +659,7 @@ impl Engine {
             changed |= self.keep_alarm(alarm, &pair.profile.name, *tagged);
         }
         // Without the whole list nothing is known to be gone.
-        if read.unreadable > 0 {
+        if read.unreadable > 0 || cut {
             return changed;
         }
         let here = |arn: &str| place_of(arn) == Some((account.as_str(), region.as_str()));
@@ -657,17 +767,16 @@ impl Engine {
 
     /// Asks about the costs of each account that was not asked in the last 24 hours.
     #[doc(hidden)]
-    pub async fn aws_cost_round(&self, now: DateTime<Utc>) {
+    pub async fn aws_cost_round(&self) {
         let _one_at_a_time = self.rounds.cost.lock().await;
-        let settings = self.settings();
-        if !connected(&settings) || !settings.aws.costs {
+        if !self.aws_wanted(Kind::Costs) {
             return;
         }
-        let dead = Dead::default();
+        let round = Round::default();
         let mut answered = HashSet::new();
         let mut errors = Vec::new();
         for profile in self.aws_cost_asked() {
-            if !self.cost_due(&profile, now) || dead.lock().unwrap().contains_key(&profile.login) {
+            if !self.cost_due(&profile, self.now()) {
                 continue;
             }
             let expired = {
@@ -675,11 +784,14 @@ impl Engine {
                 known.expired.contains_key(&profile.login)
             };
             // The alarm rounds try an expired login, where there are any.
-            if expired && alarms_wanted(&settings) {
+            if expired && alarms_wanted(&self.settings()) {
                 continue;
             }
             // Free, and first: an expired login must not use up the day.
-            match self.identity(&dead, profile.clone()).await {
+            let Some(answer) = self.identity(Kind::Costs, &round, profile.clone()).await else {
+                continue;
+            };
+            match answer {
                 Ok(_) => {}
                 Err(AwsError::Denied(action)) => {
                     answered.insert(profile.login.clone());
@@ -696,37 +808,54 @@ impl Engine {
                 known.expired.remove(&profile.login);
             }
             answered.insert(profile.login.clone());
-            // Stored before the question is sent: whatever follows, it is not sent again today.
-            let stored = self
-                .store
-                .note_cost_question(&profile.account_id, now)
-                .and_then(|()| self.store.note_cost_question(&profile.name, now));
-            if stored.is_err() {
-                tracing::warn!("AWS is not asked about costs, as the time cannot be stored");
-                continue;
-            }
-            self.ask_costs(&dead, profile, now).await;
+            self.ask_costs(&round, profile).await;
+            // Each profile's costs show as soon as they are read.
+            self.aws_apply_amount();
         }
-        self.tell_logins(&dead, answered.iter());
-        if answered.is_empty() && !alarms_wanted(&settings) {
-            self.tell_if_unreachable(&errors);
-        }
+        // With alarms, their rounds are who finds that nobody answers.
+        let alone = !alarms_wanted(&self.settings());
+        self.tell_round(&round, &answered, &errors, alone);
         self.aws_apply_amount();
     }
 
-    /// Whether the account was not asked in the last 24 hours. A time in the future, after the
-    /// clock was set back, counts as just asked; one that cannot be read does, too. The account
-    /// holds for every profile of it, and the name for the card's "Next".
+    /// Whether the account was not asked in the last 24 hours. The account holds for every
+    /// profile of it, and the name for the card's "Next". A time in the future, after the clock
+    /// was set back, or one that cannot be read, is set to now: the next question comes a day
+    /// later.
     fn cost_due(&self, profile: &SsoProfile, now: DateTime<Utc>) -> bool {
-        [&profile.account_id, &profile.name]
-            .iter()
-            .all(|key| match self.store.cost_asked_at(key) {
-                Ok(asked) => asked.is_none_or(|asked| now - asked >= COST_EVERY),
-                Err(_) => {
-                    tracing::warn!("AWS is not asked about costs, as the last time is unknown");
-                    false
+        let mut due = true;
+        for key in [&profile.account_id, &profile.name] {
+            match self.store.cost_asked_at(key) {
+                Ok(None) => {}
+                Ok(Some(asked)) if asked <= now => due &= now - asked >= COST_EVERY,
+                _ => {
+                    due = false;
+                    if self.store.note_cost_question(key, now).is_err() {
+                        tracing::warn!("the time of a cost question cannot be stored");
+                    }
                 }
-            })
+            }
+        }
+        due
+    }
+
+    /// Run with the command's place held: the settings, the profile and the clock as they are
+    /// now, and the time stored before the question is sent.
+    fn note_cost_question(&self, profile: &SsoProfile) -> bool {
+        let (_, chosen, _) = self.aws_places(&self.settings().aws);
+        let now = self.now();
+        if !chosen.contains(profile) || !self.cost_due(profile, now) {
+            return false;
+        }
+        // Whatever follows, it is not sent again today.
+        let stored = self
+            .store
+            .note_cost_question(&profile.account_id, now)
+            .and_then(|()| self.store.note_cost_question(&profile.name, now));
+        if stored.is_err() {
+            tracing::warn!("AWS is not asked about costs, as the time cannot be stored");
+        }
+        stored.is_ok()
     }
 
     fn cost_problem(&self, profile: &str, problem: Option<String>) {
@@ -740,13 +869,16 @@ impl Engine {
         self.tell_problem(profile);
     }
 
-    async fn ask_costs(&self, dead: &Dead, profile: SsoProfile, now: DateTime<Utc>) {
-        let since = (now - COST_KEPT).date_naive();
+    async fn ask_costs(&self, round: &Round, profile: SsoProfile) {
+        let since = (self.now() - COST_KEPT).date_naive();
+        let asked = profile.clone();
         let answer = ask(
-            self.rounds.commands.clone(),
-            self.aws_cli(),
-            dead.clone(),
+            self.arc(),
+            Kind::Costs,
+            round.clone(),
             profile.clone(),
+            NO_REGION,
+            move |engine| engine.note_cost_question(&asked),
             move |cli, name| {
                 let answer = cli.anomalies(name, since)?;
                 let read = intake::anomalies(&answer).map_err(unreadable_answer)?;
@@ -758,12 +890,16 @@ impl Engine {
             },
         )
         .await;
+        let Some(answer) = answer else { return };
         let problem = match answer {
             Ok((found, whole)) => {
-                self.keep_anomalies(&profile.account_id, &found, whole, now);
+                if self.keep_anomalies(&profile.account_id, &found, whole, self.now()) {
+                    self.publish_unseen();
+                }
                 None
             }
             Err(AwsError::Denied(action)) => Some(denied(&action)),
+            Err(AwsError::Expired) => None,
             Err(AwsError::Other(_)) => Some("AWS refused the cost question.".into()),
             // Says nothing about what the profile may do.
             Err(_) => return,
@@ -772,14 +908,20 @@ impl Engine {
     }
 
     /// Stores an answer about `account`. One that AWS no longer gives stays until seven days
-    /// after its last change, and only a whole answer takes one away.
-    fn keep_anomalies(&self, account: &str, found: &[Anomaly], whole: bool, now: DateTime<Utc>) {
+    /// after its last change, and only a whole answer takes one away. Whether an item went.
+    fn keep_anomalies(
+        &self,
+        account: &str,
+        found: &[Anomaly],
+        whole: bool,
+        now: DateTime<Utc>,
+    ) -> bool {
         let _applying = self.rounds.applying.lock().unwrap();
         let mut old = match self.store.anomalies() {
             Ok(old) => old,
             Err(_) => {
                 tracing::warn!("the unusual costs cannot be read");
-                return;
+                return false;
             }
         };
         old.retain(|row| row.account == account);
@@ -805,14 +947,16 @@ impl Engine {
         }
         if self.store.save_anomalies(account, &rows).is_err() {
             tracing::warn!("the unusual costs cannot be stored");
-            return;
+            return false;
         }
+        let mut changed = false;
         for gone in old.iter().filter(|o| !rows.iter().any(|r| r.id == o.id)) {
             let id = item_id(&format!("cost/{account}/{}", gone.id));
             if let Ok(Some(item)) = self.store.get_source_item(&id) {
-                self.change_item(&item, |item| item.status = SETTLED.into());
+                changed |= self.change_item(&item, |item| item.status = SETTLED.into());
             }
         }
+        changed
     }
 
     /// Lists the known anomalies from the amount in the settings. It asks nothing.
@@ -826,7 +970,24 @@ impl Engine {
         let mut changed = false;
         {
             let _applying = self.rounds.applying.lock().unwrap();
-            for row in self.store.anomalies().unwrap_or_default() {
+            // Rows that cannot be read say nothing about which items have none.
+            let Ok(rows) = self.store.anomalies() else {
+                return;
+            };
+            let stored: HashSet<String> = rows
+                .iter()
+                .map(|row| item_id(&format!("cost/{}/{}", row.account, row.id)))
+                .collect();
+            for item in self.store.list_source_items().unwrap_or_default() {
+                let without_a_row = item.source == SourceKind::Aws
+                    && is_cost(&item)
+                    && item.status != SETTLED
+                    && !stored.contains(&item.id);
+                if without_a_row {
+                    changed |= self.change_item(&item, |item| item.status = SETTLED.into());
+                }
+            }
+            for row in rows {
                 let Some(profile) = name_of(&row.account) else {
                     continue;
                 };
@@ -840,10 +1001,12 @@ impl Engine {
                 let spent = anomaly.account().and_then(name_of);
                 let fresh = intake::anomaly_item(&anomaly, &asked, spent);
                 let shown = row.impact_usd >= min;
-                // Twice what the owner last saw or dismissed is news again.
-                let doubled = row
-                    .impact_seen_usd
-                    .is_some_and(|seen| seen > 0.0 && row.impact_usd >= 2.0 * seen);
+                // Twice what the owner last saw or dismissed is news again; after nothing,
+                // a dollar is.
+                let doubled = row.impact_seen_usd.is_some_and(|seen| {
+                    let news = if seen > 0.0 { 2.0 * seen } else { 1.0 };
+                    row.impact_usd >= news
+                });
                 match self.store.get_source_item(&fresh.id) {
                     Ok(None) if shown => changed |= self.add_item(&fresh),
                     Ok(Some(old)) => {
@@ -874,35 +1037,54 @@ impl Engine {
         let Some(cost) = id.strip_prefix("aws:cost/") else {
             return;
         };
+        // Only an amount that was shown was seen.
+        let item = self.store.get_source_item(id).ok().flatten();
+        if !item.is_some_and(|item| (self.listed())(&item)) {
+            return;
+        }
         if let Some((account, anomaly)) = cost.split_once('/') {
             // An item whose anomaly is gone has nothing to note.
             let _ = self.store.note_impact_seen(account, anomaly);
         }
     }
 
-    /// One look of the loop.
-    async fn aws_look(&self, last: &mut Option<switchyard_proto::model::AwsSettings>) {
+    /// One look for alarms: a round after a change of the settings, or when one is due.
+    async fn aws_look_for_alarms(&self, last: &mut Option<AwsSettings>) {
         let settings = self.settings();
         if !connected(&settings) {
             *last = None;
             return;
         }
-        let changed = last.as_ref() != Some(&settings.aws);
         let due = {
             let known = self.rounds.known.lock().unwrap();
             known
                 .started
                 .is_none_or(|(began, every)| began.elapsed() >= every)
         };
-        if changed {
+        if last.as_ref() != Some(&settings.aws) {
             *last = Some(settings.aws);
             self.aws_new_alarm_round().await;
         } else if due {
             self.aws_alarm_round().await;
-        } else {
+        }
+    }
+
+    /// The same for costs, which wait for no alarm round.
+    async fn aws_look_for_costs(&self, last: &mut Option<(AwsSettings, Instant)>) {
+        let settings = self.settings();
+        if !connected(&settings) {
+            *last = None;
             return;
         }
-        self.aws_cost_round(self.now()).await;
+        let every = self.cfg.aws_round_every;
+        let every = every.unwrap_or_else(|| round_every(0));
+        let due = last
+            .as_ref()
+            .is_none_or(|(seen, at)| *seen != settings.aws || at.elapsed() >= every);
+        if due {
+            *last = Some((settings.aws, Instant::now()));
+            self.aws_cost_round().await;
+        }
     }
 }
 
@@ -913,14 +1095,27 @@ pub(in crate::engine) async fn aws_loop(engine: Arc<Engine>) {
         return;
     }
     let look = engine.cfg.aws_round_every.unwrap_or(Duration::from_secs(1));
-    let mut last = None;
-    loop {
-        tokio::select! {
-            _ = tokio::time::sleep(look) => {}
-            _ = engine.rounds.wake.notified() => {}
+    let alarms = async {
+        let mut last = None;
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(look) => {}
+                _ = engine.rounds.wake_alarms.notified() => {}
+            }
+            engine.aws_look_for_alarms(&mut last).await;
         }
-        engine.aws_look(&mut last).await;
-    }
+    };
+    let costs = async {
+        let mut last = None;
+        loop {
+            tokio::select! {
+                _ = tokio::time::sleep(look) => {}
+                _ = engine.rounds.wake_costs.notified() => {}
+            }
+            engine.aws_look_for_costs(&mut last).await;
+        }
+    };
+    tokio::join!(alarms, costs);
 }
 
 #[cfg(test)]

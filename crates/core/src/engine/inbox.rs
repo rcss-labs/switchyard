@@ -12,6 +12,9 @@ use switchyard_intake::{IntakeError, Source, Token};
 use switchyard_proto::{ItemDetail, SourceItem, SourceKind};
 use switchyard_secrets::Secret;
 
+/// How long "Refresh" waits for the alarm round of AWS.
+const AWS_REFRESH_LIMIT: Duration = Duration::from_secs(20);
+
 pub(super) async fn poll_loop(engine: Arc<Engine>) {
     tokio::time::sleep(Duration::from_secs(5)).await;
     loop {
@@ -326,7 +329,8 @@ impl Engine {
     pub(crate) async fn inbox_refresh(&self) -> ApiResult {
         let aws = async {
             if self.settings().enabled_sources.contains(&SourceKind::Aws) {
-                self.aws_alarm_round().await;
+                // The round goes on; what it finds later comes by the usual events.
+                let _ = tokio::time::timeout(AWS_REFRESH_LIMIT, self.aws_alarm_round()).await;
             }
         };
         let (polled, ()) = tokio::join!(self.poll_sources(), aws);

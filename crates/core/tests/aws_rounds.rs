@@ -65,7 +65,7 @@ impl World {
 
 #[derive(Default)]
 struct Gate {
-    shut: bool,
+    shut: Option<Vec<&'static str>>,
     running: usize,
     most: usize,
 }
@@ -131,7 +131,11 @@ impl CommandRunner for Aws {
             let mut gate = self.gate.lock().unwrap();
             gate.running += 1;
             gate.most = gate.most.max(gate.running);
-            while gate.shut {
+            while gate
+                .shut
+                .as_ref()
+                .is_some_and(|words| words.iter().all(|w| spec.args.iter().any(|a| a == w)))
+            {
                 gate = self.opened.wait(gate).unwrap();
             }
             gate.running -= 1;
@@ -264,7 +268,7 @@ struct Rig {
 impl Drop for Rig {
     fn drop(&mut self) {
         // A command left waiting would keep the test's runtime from ending.
-        self.aws.gate.lock().unwrap().shut = false;
+        self.aws.gate.lock().unwrap().shut = None;
         self.aws.opened.notify_all();
         if !std::thread::panicking() {
             assert_eq!(*self.aws.unexpected.lock().unwrap(), [""; 0]);
@@ -369,7 +373,7 @@ impl Rig {
     }
 
     async fn costs(&self) {
-        self.engine().aws_cost_round(self.now()).await;
+        self.engine().aws_cost_round().await;
     }
 
     async fn listed(&mut self) -> Vec<String> {
@@ -457,6 +461,21 @@ impl Rig {
     fn count(&self, command: &str) -> usize {
         let world = self.world();
         world.ran.iter().filter(|a| a[1] == command).count()
+    }
+
+    /// Holds the commands that have all of these arguments until `release`.
+    fn hold(&self, words: &[&'static str]) {
+        self.aws.gate.lock().unwrap().shut = Some(words.to_vec());
+    }
+
+    fn release(&self) {
+        self.aws.gate.lock().unwrap().shut = None;
+        self.aws.opened.notify_all();
+    }
+
+    async fn held(&self, commands: usize) {
+        let gate = || self.aws.gate.lock().unwrap().running >= commands;
+        until("held commands", gate).await;
     }
 
     fn write(&self, profiles: &[Profile]) {
@@ -755,8 +774,9 @@ async fn a_change_is_told_to_the_apps_once() {
     rig.write(&[prod(), staging()]);
     rig.alarms().await;
     assert_eq!(changes(rig.events(&mut watcher).await), 1, "the file");
-    rig.save(|s| s.aws.cost_profiles = vec!["prod".into()])
-        .await;
+    // Stored without a word to the loop, which would ask by itself.
+    rig.set(|s| s.aws.cost_profiles = vec!["prod".into()]);
+    rig.alarms().await;
     rig.events(&mut watcher).await;
     rig.costs().await;
     assert_eq!(changes(rig.events(&mut watcher).await), 1, "the next check");
@@ -933,24 +953,24 @@ async fn an_expired_login_is_tried_with_one_profile_a_round() {
 #[tokio::test]
 async fn at_most_four_commands_run_at_once_and_rounds_never_overlap() {
     let mut rig = rig(&[prod(), staging(), lab()], &[WEST, CENTRAL]).await;
-    rig.aws.gate.lock().unwrap().shut = true;
+    rig.hold(&[]);
     let engine = rig.engine();
     let first = tokio::spawn(async move { engine.aws_alarm_round().await });
-    until("four commands", || {
-        rig.aws.gate.lock().unwrap().running == 4
-    })
-    .await;
+    rig.held(3).await;
     let engine = rig.engine();
     let second = tokio::spawn(async move { engine.aws_alarm_round().await });
+    let engine = rig.engine();
+    let costs = tokio::spawn(async move { engine.aws_cost_round().await });
+    rig.held(4).await;
     rig.client.send(7, "inbox.refresh", json!({})).await;
     // Time for a fifth command or a second round to show.
     tokio::time::sleep(Duration::from_millis(200)).await;
     assert_eq!(rig.aws.gate.lock().unwrap().running, 4);
     assert!(!second.is_finished(), "it waits for the one that runs");
-    rig.aws.gate.lock().unwrap().shut = false;
-    rig.aws.opened.notify_all();
+    rig.release();
     first.await.unwrap();
     second.await.unwrap();
+    costs.await.unwrap();
     assert!(rig.client.recv().await.unwrap()["error"].is_null());
     assert_eq!(rig.count("describe-alarms"), 6, "one round");
     assert_eq!(rig.aws.gate.lock().unwrap().most, 4);
@@ -1000,9 +1020,8 @@ async fn costs_are_asked_once_a_day() {
     rig.wrong("ce get-anomalies", "prod", "*", Answer::Refused);
     rig.wrong("ce get-anomalies", "staging", "*", Answer::Silent);
     // Two at once, as two loops would.
-    let now = rig.now();
     let (one, two) = (rig.engine(), rig.engine());
-    tokio::join!(one.aws_cost_round(now), two.aws_cost_round(now));
+    tokio::join!(one.aws_cost_round(), two.aws_cost_round());
     assert_eq!(rig.count("get-anomalies"), 2);
     assert_eq!(
         rig.said_of("prod").await["problem"],
@@ -1016,10 +1035,6 @@ async fn costs_are_asked_once_a_day() {
     }
     rig.set(|s| s.aws.cost_min_usd = 1.0);
     rig.costs().await;
-    // A clock that jumps back asks nothing.
-    rig.later(-3 * DAY);
-    rig.costs().await;
-    rig.later(3 * DAY);
     rig.later(DAY - 60);
     rig.costs().await;
     assert_eq!(rig.count("get-anomalies"), 2);
@@ -1027,14 +1042,6 @@ async fn costs_are_asked_once_a_day() {
     rig.costs().await;
     rig.costs().await;
     assert_eq!(rig.count("get-anomalies"), 4);
-    // Forward, asked, and back again: not another one until the later day has passed.
-    rig.later(2 * DAY);
-    rig.costs().await;
-    assert_eq!(rig.count("get-anomalies"), 6);
-    rig.later(-2 * DAY);
-    rig.later(DAY + 60);
-    rig.costs().await;
-    assert_eq!(rig.count("get-anomalies"), 6);
 }
 
 #[tokio::test]
@@ -1233,4 +1240,265 @@ async fn no_command_assumes_a_role() {
             "list-tags-for-resource"
         ]
     );
+}
+
+// ---- A clock that was wrong ----
+
+#[tokio::test]
+async fn a_time_in_the_future_or_unreadable_is_set_to_now_and_asked_a_day_later() {
+    let rig = rig(&[prod()], &[WEST]).await;
+    rig.later(30 * DAY);
+    rig.costs().await;
+    // The clock is corrected.
+    rig.later(-30 * DAY);
+    rig.costs().await;
+    assert_eq!(rig.count("get-anomalies"), 1);
+    rig.later(DAY - 60);
+    rig.costs().await;
+    assert_eq!(rig.count("get-anomalies"), 1);
+    rig.later(60);
+    rig.costs().await;
+    assert_eq!(
+        rig.count("get-anomalies"),
+        2,
+        "a day after it was corrected"
+    );
+    rig.database("UPDATE cost_questions SET asked_at = 'garbage';");
+    rig.costs().await;
+    assert_eq!(rig.count("get-anomalies"), 2);
+    rig.later(DAY);
+    rig.costs().await;
+    assert_eq!(rig.count("get-anomalies"), 3);
+}
+
+// ---- What changes while a round runs ----
+
+/// A cost round held at the identity of the second profile, then changed.
+async fn costs_changed_between_two_profiles(change: impl AsyncFnOnce(&mut Rig)) {
+    let mut rig = rig(&[prod(), lab()], &[WEST]).await;
+    rig.hold(&["get-caller-identity", "lab"]);
+    let engine = rig.engine();
+    let round = tokio::spawn(async move { engine.aws_cost_round().await });
+    rig.held(1).await;
+    change(&mut rig).await;
+    rig.release();
+    round.await.unwrap();
+    assert_eq!(rig.count("get-anomalies"), 1);
+    assert_eq!(rig.store.cost_asked_at(THREE).unwrap(), None);
+}
+
+#[tokio::test]
+async fn costs_switched_off_between_two_profiles_ask_no_more() {
+    costs_changed_between_two_profiles(async |rig| rig.save(|s| s.aws.costs = false).await).await;
+}
+
+#[tokio::test]
+async fn a_profile_no_longer_chosen_for_costs_is_not_asked() {
+    costs_changed_between_two_profiles(async |rig| {
+        rig.save(|s| s.aws.cost_profiles = vec!["prod".into()])
+            .await
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_profile_gone_from_the_file_is_not_asked_about_costs() {
+    costs_changed_between_two_profiles(async |rig| rig.write(&[prod()])).await;
+}
+
+/// An alarm round with every place taken, then changed: no further command.
+async fn alarms_changed_in_a_round(change: impl AsyncFnOnce(&mut Rig)) {
+    let mut rig = rig(&[prod(), staging(), lab()], &[WEST, CENTRAL]).await;
+    rig.hold(&[]);
+    let engine = rig.engine();
+    let round = tokio::spawn(async move { engine.aws_alarm_round().await });
+    rig.held(3).await;
+    change(&mut rig).await;
+    rig.release();
+    round.await.unwrap();
+    assert_eq!(rig.count("describe-alarms"), 3);
+}
+
+#[tokio::test]
+async fn disconnecting_ends_the_round() {
+    alarms_changed_in_a_round(async |rig| {
+        rig.ok("connectors.disconnect", json!({"name": "aws"}))
+            .await;
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn switching_alarms_off_ends_the_round() {
+    alarms_changed_in_a_round(async |rig| rig.set(|s| s.aws.alarms = false)).await;
+}
+
+#[tokio::test]
+async fn clearing_the_tag_ends_the_round() {
+    alarms_changed_in_a_round(async |rig| rig.set(|s| s.aws.tag_key = String::new())).await;
+}
+
+#[tokio::test]
+async fn silence_and_throttling_end_the_questions_to_a_profile_and_region() {
+    for answer in [Answer::Silent, Answer::Slow] {
+        let mut rig = rig(&[prod()], &[WEST]).await;
+        rig.fire(ONE, WEST, "gone", 600);
+        rig.alarms().await;
+        rig.quiet(ONE, WEST, "gone");
+        for n in 0..10 {
+            rig.fire(ONE, WEST, &format!("new-{n}"), 600);
+        }
+        rig.wrong("cloudwatch list-tags-for-resource", "*", "*", answer);
+        rig.ran();
+        rig.alarms().await;
+        let tags = rig.count("list-tags-for-resource");
+        assert!((1..=3).contains(&tags), "{tags} tag questions");
+        assert_eq!(rig.listed().await, [id_of(ONE, WEST, "gone")]);
+    }
+}
+
+#[tokio::test]
+async fn the_cost_check_does_not_wait_for_a_long_alarm_round() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    for n in 0..8 {
+        rig.fire(ONE, WEST, &format!("a-{n}"), 600);
+    }
+    rig.hold(&["list-tags-for-resource"]);
+    // Wakes the loop, which would not look by itself for an hour.
+    rig.save(|s| s.aws.cost_min_usd = 1.0).await;
+    let asked = || rig.count("get-anomalies") == 1;
+    until("the cost question", asked).await;
+    rig.release();
+}
+
+#[tokio::test]
+async fn refresh_answers_after_twenty_seconds_while_the_round_goes_on() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    rig.fire(ONE, WEST, "a", 600);
+    rig.hold(&["describe-alarms"]);
+    rig.client.send(7, "inbox.refresh", json!({})).await;
+    rig.held(1).await;
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(21)).await;
+    tokio::time::resume();
+    let answer = tokio::time::timeout(Duration::from_secs(5), rig.client.recv()).await;
+    assert!(answer.is_ok(), "Refresh still waits");
+    let mut watcher = rig.watch().await;
+    rig.release();
+    let item = id_of(ONE, WEST, "a");
+    until("the item", || {
+        rig.store.get_source_item(&item).unwrap().is_some()
+    })
+    .await;
+    let events = rig.events(&mut watcher).await;
+    assert!(changed(&events), "{events:?}");
+}
+
+#[tokio::test]
+async fn expired_logins_and_silence_otherwise_count_as_unreachable() {
+    let mut rig = rig(&[prod(), lab()], &[WEST]).await;
+    rig.wrong("*", "lab", "*", Answer::Expired);
+    rig.wrong("*", "prod", "*", Answer::Silent);
+    for _ in 0..3 {
+        rig.alarms().await;
+    }
+    let entry = rig.entry().await;
+    assert_eq!(entry["state"], "unreachable", "{entry}");
+}
+
+// ---- What the apps are told ----
+
+fn changed(events: &[Value]) -> bool {
+    events.iter().any(|e| e["type"] == "inbox_changed")
+}
+
+#[tokio::test]
+async fn a_cost_that_goes_is_told() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    rig.anomaly(ONE, "a", 10.0, 1);
+    rig.costs().await;
+    rig.world().anomalies.clear();
+    rig.later(8 * DAY);
+    let mut watcher = rig.watch().await;
+    rig.costs().await;
+    assert!(changed(&rig.events(&mut watcher).await));
+}
+
+#[tokio::test]
+async fn a_changed_file_that_hides_items_is_told() {
+    let mut rig = rig(&[prod(), staging()], &[WEST]).await;
+    rig.fire(TWO, WEST, "a", 600);
+    rig.alarms().await;
+    let mut watcher = rig.watch().await;
+    rig.write(&[prod()]);
+    rig.alarms().await;
+    assert!(changed(&rig.events(&mut watcher).await));
+}
+
+#[tokio::test]
+async fn a_cost_item_whose_anomaly_is_not_stored_goes() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    rig.anomaly(ONE, "a", 10.0, 1);
+    rig.costs().await;
+    rig.database("DELETE FROM anomalies;");
+    rig.costs().await;
+    assert_eq!(rig.listed().await, [""; 0]);
+}
+
+#[tokio::test]
+async fn the_costs_of_a_profile_show_as_soon_as_they_are_read() {
+    let mut rig = rig(&[prod(), staging()], &[WEST]).await;
+    rig.anomaly(ONE, "a", 10.0, 1);
+    rig.hold(&["get-anomalies", "staging"]);
+    let engine = rig.engine();
+    let round = tokio::spawn(async move { engine.aws_cost_round().await });
+    rig.held(1).await;
+    assert_eq!(rig.listed().await, [cost_id(ONE, "a")]);
+    rig.release();
+    round.await.unwrap();
+}
+
+#[tokio::test]
+async fn new_alarms_show_as_soon_as_their_profile_and_region_are_read() {
+    let mut rig = rig(&[prod()], &[WEST, CENTRAL]).await;
+    rig.fire(ONE, WEST, "a", 600);
+    let mut watcher = rig.watch().await;
+    rig.hold(&["describe-alarms", CENTRAL]);
+    let engine = rig.engine();
+    let round = tokio::spawn(async move { engine.aws_alarm_round().await });
+    let item = id_of(ONE, WEST, "a");
+    until("the item", || {
+        rig.store.get_source_item(&item).unwrap().is_some()
+    })
+    .await;
+    assert!(changed(&rig.events(&mut watcher).await));
+    rig.release();
+    round.await.unwrap();
+}
+
+#[tokio::test]
+async fn an_amount_that_was_not_shown_is_not_noted_as_seen() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    rig.anomaly(ONE, "a", 10.0, 1);
+    rig.costs().await;
+    rig.save(|s| s.aws.cost_min_usd = 100.0).await;
+    rig.ok("inbox.dismiss_many", json!({"ids": [cost_id(ONE, "a")]}))
+        .await;
+    assert_eq!(rig.store.anomalies().unwrap()[0].impact_seen_usd, None);
+}
+
+#[tokio::test]
+async fn a_cost_seen_at_nothing_is_new_again_from_one_dollar() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    rig.set(|s| s.aws.cost_min_usd = 0.0);
+    rig.anomaly(ONE, "a", 0.0, 1);
+    rig.costs().await;
+    let id = cost_id(ONE, "a");
+    rig.ok("inbox.open", json!({"id": id})).await;
+    for (impact, seen) in [(0.99, true), (1.0, false)] {
+        rig.later(DAY);
+        rig.anomaly(ONE, "a", impact, 1);
+        rig.costs().await;
+        assert_eq!(rig.item(&id).seen, seen, "{impact}");
+    }
 }
