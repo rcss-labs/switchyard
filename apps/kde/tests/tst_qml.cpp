@@ -819,6 +819,57 @@ private slots:
         QVERIFY(QApplication::focusWidget() != terminal);
     }
 
+    void tryAgainAsksForTheTerminalAgainAndSaysWhyItFailedAgain()
+    {
+        Harness s;
+        QString why = "no launch is offered";
+        s.server.setHandler("sessions.attach_command", [&](const QJsonObject &p) {
+            if (p.value("id").toString() == "s3" && !why.isEmpty()) return FakeReply::error(sy::error_code::Conflict, why);
+            return FakeReply::ok(QJsonObject{{"argv", QJsonArray{"sleep", "100000"}}});
+        });
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        auto *bridge = s.window->quickWidget()->rootContext()->contextProperty("terminals").value<QObject *>();
+        QVERIFY(bridge);
+        QTRY_COMPARE(bridge->property("error").toString(), why);
+        auto tryAgain = [&s] {
+            QQuickItem *button = nullptr;
+            for (auto *item : visualItems(s.window->quickWidget()->quickWindow()->contentItem()))
+                if (item->property("text").toString() == "Try again" && item->isVisible()) button = item;
+            QVERIFY(button);
+            button->setObjectName("tryAgain");
+            click(s, "tryAgain");
+        };
+        why = "the run is over";
+        tryAgain();
+        QTRY_COMPARE(bridge->property("error").toString(), why);
+        why.clear();
+        tryAgain();
+        QTRY_VERIFY(s.window->terminalHost()->hasTerminal("s3") && s.window->terminalHost()->isVisible());
+        QCOMPARE(bridge->property("error").toString(), QString());
+    }
+
+    void anAttachErrorStaysWithItsOwnAgent()
+    {
+        Harness s;
+        s.server.setHandler("sessions.attach_command", [](const QJsonObject &p) {
+            if (p.value("id").toString() == "s3") return FakeReply::error(sy::error_code::Conflict, "s3 cannot be attached");
+            return FakeReply::ok(QJsonObject{{"argv", QJsonArray{"sleep", "100000"}}});
+        });
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        auto *bridge = s.window->quickWidget()->rootContext()->contextProperty("terminals").value<QObject *>();
+        QVERIFY(bridge);
+        QTRY_COMPARE(bridge->property("error").toString(), QString("s3 cannot be attached"));
+        s.controller.openAgent("s6", "terminal"); // done, no terminal
+        s.settle(400);
+        QCOMPARE(bridge->property("error").toString(), QString());
+        QVERIFY(shown(s, "terminalIdle"));
+        s.controller.openAgent("s3", "terminal");
+        s.settle(400);
+        QCOMPARE(bridge->property("error").toString(), QString("s3 cannot be attached"));
+    }
+
     // The desktop ends the session: a window that ignores the close holds the logout up. It closes, after asking Core to stop
     // the agents correctly, for as long as the short time there is allows.
     void closingBecauseTheDesktopEndsTheSessionIsNeverHeldBackAndStopsTheAgents()
