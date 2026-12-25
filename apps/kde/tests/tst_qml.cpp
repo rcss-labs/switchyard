@@ -462,6 +462,8 @@ private slots:
         g_previous = qInstallMessageHandler(captureQmlWarnings);
     }
     void init() { g_qmlWarnings.clear(); }
+    // The pointer is the process's, not the test's: left over a window's place, the next window has something hovered.
+    void cleanup() { QCursor::setPos(-10000, -10000); }
 
     void everyQmlFileCompiles()
     {
@@ -8188,6 +8190,10 @@ private slots:
         openTerminalRunning(s, "exec sleep 100000");
         QPoint at;
         const auto goes = [&](const char *what) {
+            // A closed menu leaves the pointer where it was, and what is under it shows its tooltip, rightly.
+            const QPoint nothing(4, s.window->quickWidget()->height() / 2); // the sidebar's margin
+            QCursor::setPos(s.window->quickWidget()->mapToGlobal(nothing));
+            QTest::mouseMove(s.window->quickWidget(), nothing);
             QTRY_VERIFY2(popupRects(s).isEmpty(), what);
             QTRY_VERIFY2(terminalAt(s, at), what);
         };
@@ -8215,6 +8221,8 @@ private slots:
         goes("tooltip");
         // The "..." menu of the card about a changed file, which opens down over the terminal.
         QTRY_VERIFY(shown(s, "collisionMore"));
+        // A menu opens where the pointer is. At the sidebar's edge again, so that this one reaches over the terminal.
+        QCursor::setPos(s.window->quickWidget()->mapToGlobal(spot));
         click(s, "collisionMore");
         popupIsSeenOverTheTerminal(s, &at);
         s.shot("menu-over-terminal");
