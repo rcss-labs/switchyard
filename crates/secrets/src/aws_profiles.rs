@@ -15,8 +15,18 @@ use std::time::Duration;
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// For the questions that belong to no region: who the profile is, and Cost Explorer.
 const GLOBAL_REGION: &str = "us-east-1";
-/// Variables of Core that would sign in as someone else than the profile, or take a role.
-const OTHER_LOGINS: [&str; 7] = [
+/// Settings that sign in with something else than SSO.
+const OTHER_ACCESS: [&str; 6] = [
+    "role_arn",
+    "web_identity_token_file",
+    "credential_process",
+    "aws_access_key_id",
+    "aws_secret_access_key",
+    "aws_session_token",
+];
+/// Variables of Core that would sign in as someone else than the profile, take a role, or send
+/// the SSO token to another server.
+const REMOVED_VARIABLES: [&str; 10] = [
     "AWS_ACCESS_KEY",
     "AWS_SECRET",
     "AWS_SESSION_TOKEN",
@@ -24,8 +34,23 @@ const OTHER_LOGINS: [&str; 7] = [
     "AWS_PROFILE",
     "AWS_DEFAULT_PROFILE",
     "AWS_ROLE_",
+    "AWS_WEB_IDENTITY",
+    "AWS_CONTAINER_",
+    "AWS_ENDPOINT_URL",
 ];
-const WEB_IDENTITY: &str = "AWS_WEB_IDENTITY";
+/// Set on every command.
+const SET_VARIABLES: [(&str, &str); 6] = [
+    // No question may open a browser or wait for someone to type.
+    ("BROWSER", "/usr/bin/false"),
+    ("AWS_CLI_AUTO_PROMPT", "off"),
+    // The owner's `cli_error_format` must not hide the error code.
+    ("AWS_CLI_ERROR_FORMAT", "legacy"),
+    // A role or keys in `~/.aws/credentials` under the same name must not be used.
+    ("AWS_SHARED_CREDENTIALS_FILE", "/dev/null"),
+    // No server named in the configuration may receive the SSO token.
+    ("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true"),
+    ("AWS_EC2_METADATA_DISABLED", "true"),
+];
 
 /// What a profile signs in with. Profiles with the same login expire together.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -47,80 +72,169 @@ pub struct SsoProfile {
 /// The SSO profiles in the text of an AWS configuration file, in its order. A profile that
 /// takes a role or holds keys is not one, and neither is one whose name `aws` could take
 /// for something else.
+///
+/// The file is read as the `aws` command reads it (Python's `configparser`, then botocore),
+/// and a profile with a line that is in doubt is left out. The aliases in `~/.aws/cli/alias`
+/// could turn a question into another command; that file is the owner's own and is accepted.
 pub fn sso_profiles(config: &str) -> Vec<SsoProfile> {
-    let mut sections: Vec<(String, BTreeMap<String, String>)> = Vec::new();
+    let mut sections: Vec<Section> = Vec::new();
     let mut current = None;
-    // The indentation of the last setting: deeper lines continue it.
-    let mut setting_indent: Option<usize> = None;
-    for line in config.split('\n') {
-        let text = line.trim();
+    // The indentation of the last header or setting: deeper lines continue a setting.
+    let mut indent_of_setting: Option<usize> = None;
+    // A line ends at `\n`, `\r\n` or a lone `\r`.
+    for line in config.split(['\n', '\r']) {
+        let text = line.trim_matches(is_space);
         if text.is_empty() || text.starts_with(['#', ';']) {
             continue;
         }
-        let indent = line.len() - line.trim_start().len();
-        if setting_indent.is_some_and(|outer| indent > outer) {
+        let indent = line.chars().take_while(|c| is_space(*c)).count();
+        if indent_of_setting.is_some_and(|outer| indent > outer) {
             continue;
         }
-        if let Some(header) = text.strip_prefix('[') {
-            setting_indent = None;
-            current = header
-                .rsplit_once(']')
-                .and_then(|(header, _)| profile_name(header))
-                .map(|name| {
-                    sections
-                        .iter()
-                        .position(|(known, _)| *known == name)
-                        .unwrap_or_else(|| {
-                            sections.push((name, BTreeMap::new()));
-                            sections.len() - 1
-                        })
-                });
+        let header = text
+            .strip_prefix('[')
+            .and_then(|rest| rest.rsplit_once(']'))
+            .map(|(header, _)| header)
+            .filter(|header| !header.is_empty());
+        if let Some(header) = header {
+            indent_of_setting = None;
+            let known = sections.iter().position(|s| s.header == header);
+            current = Some(known.unwrap_or_else(|| {
+                sections.push(Section::new(header));
+                sections.len() - 1
+            }));
             continue;
         }
-        setting_indent = Some(indent);
-        if let (Some(at), Some((key, value))) = (current, text.split_once('=')) {
-            sections[at]
-                .1
-                .insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+        // Before the first header the whole file is refused by `aws`.
+        let Some(at) = current else { continue };
+        let section: &mut Section = &mut sections[at];
+        match text.split_once(['=', ':']) {
+            Some((key, value)) if !key.is_empty() => {
+                indent_of_setting = Some(indent);
+                let key = key.trim_matches(is_space).to_lowercase();
+                section.takes_other_access |= OTHER_ACCESS.contains(&key.as_str());
+                section
+                    .settings
+                    .insert(key, value.trim_matches(is_space).to_string());
+            }
+            _ => section.unreadable = true,
         }
     }
-    sections
+
+    // What `[DEFAULT]` holds is part of every section.
+    let defaults = sections
+        .iter()
+        .position(|s| s.header == "DEFAULT")
+        .map(|at| sections.remove(at))
+        .unwrap_or_else(|| Section::new("DEFAULT"));
+    if defaults.takes_other_access || defaults.unreadable {
+        return Vec::new();
+    }
+
+    let mut names: Vec<String> = Vec::new();
+    for section in &sections {
+        if let Some(name) = &section.profile {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+    }
+    names
         .into_iter()
-        .filter_map(|(name, settings)| sso_profile(name, &settings))
+        .filter_map(|name| {
+            let mine = || {
+                sections
+                    .iter()
+                    .filter(|s| s.profile.as_ref() == Some(&name))
+            };
+            if mine().any(|s| s.takes_other_access || s.unreadable) {
+                return None;
+            }
+            // Of several sections for one profile, `aws` takes the last.
+            let mut settings = defaults.settings.clone();
+            settings.extend(mine().next_back()?.settings.clone());
+            sso_profile(name, &settings)
+        })
         .collect()
 }
 
-/// The profile that a section header names, read as the `aws` command reads it.
+struct Section {
+    header: String,
+    /// The profile that the header names, if it names one.
+    profile: Option<String>,
+    settings: BTreeMap<String, String>,
+    takes_other_access: bool,
+    /// It has a line that is neither a setting, a continuation nor a comment.
+    unreadable: bool,
+}
+
+impl Section {
+    fn new(header: &str) -> Self {
+        Section {
+            header: header.into(),
+            profile: profile_name(header),
+            settings: BTreeMap::new(),
+            takes_other_access: false,
+            unreadable: false,
+        }
+    }
+}
+
+/// What Python counts as white space.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || ('\x1c'..='\x1f').contains(&c)
+}
+
+/// The profile that a section header names: `default`, or the second of two words of which the
+/// first starts with `profile`.
 fn profile_name(header: &str) -> Option<String> {
     if header == "default" {
         return Some(header.into());
     }
-    let rest = header.strip_prefix("profile")?;
-    if !rest.starts_with([' ', '\t']) {
+    if !header.starts_with("profile") {
         return None;
     }
-    let rest = rest.trim_matches([' ', '\t']);
-    let quoted = ['"', '\'']
-        .iter()
-        .find_map(|q| rest.strip_prefix(*q)?.strip_suffix(*q));
-    match quoted {
-        Some(name) => Some(name.into()),
-        None => (!rest.contains([' ', '\t'])).then(|| rest.into()),
+    match <[String; 2]>::try_from(shell_words(header)?) {
+        Ok([_, name]) => Some(name),
+        Err(_) => None,
     }
 }
 
+/// The words of a header as Python's `shlex.split` finds them; `None` where it gives up.
+fn shell_words(text: &str) -> Option<Vec<String>> {
+    let mut words = Vec::new();
+    let mut word: Option<String> = None;
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            ' ' | '\t' | '\r' | '\n' => words.extend(word.take()),
+            '\\' => word.get_or_insert_default().push(chars.next()?),
+            '\'' | '"' => {
+                let word = word.get_or_insert_default();
+                loop {
+                    match chars.next()? {
+                        end if end == c => break,
+                        // Between double quotes, `\` escapes only `"` and itself.
+                        '\\' if c == '"' => {
+                            let next = chars.next()?;
+                            if !matches!(next, '"' | '\\') {
+                                word.push('\\');
+                            }
+                            word.push(next);
+                        }
+                        other => word.push(other),
+                    }
+                }
+            }
+            other => word.get_or_insert_default().push(other),
+        }
+    }
+    words.extend(word);
+    Some(words)
+}
+
 fn sso_profile(name: String, settings: &BTreeMap<String, String>) -> Option<SsoProfile> {
-    let has_other_access = [
-        "role_arn",
-        "web_identity_token_file",
-        "credential_process",
-        "aws_access_key_id",
-        "aws_secret_access_key",
-        "aws_session_token",
-    ]
-    .iter()
-    .any(|key| settings.contains_key(*key));
-    if has_other_access || check_plain_arg("profile", &name).is_err() {
+    if check_plain_arg("profile", &name).is_err() {
         return None;
     }
     let value = |key: &str| settings.get(key).filter(|v| !v.is_empty()).cloned();
@@ -268,12 +382,11 @@ impl AwsCli {
 }
 
 fn command(args: Vec<String>) -> CommandSpec {
-    let mut spec = CommandSpec::new("aws", args)
-        .with_timeout(TIMEOUT)
-        // No question may open a browser or wait for someone to type.
-        .with_env("BROWSER", Secret::new("/usr/bin/false".into()))
-        .with_env("AWS_CLI_AUTO_PROMPT", Secret::new("off".into()));
-    for prefix in OTHER_LOGINS.iter().chain([&WEB_IDENTITY]) {
+    let mut spec = CommandSpec::new("aws", args).with_timeout(TIMEOUT);
+    for (name, value) in SET_VARIABLES {
+        spec = spec.with_env(name, Secret::new(value.into()));
+    }
+    for prefix in REMOVED_VARIABLES {
         spec = spec.without_env_prefix(prefix);
     }
     spec
@@ -507,6 +620,9 @@ sso_region = eu-west-1
             let config = format!("[profile p]\n{KEYS}{extra}\n");
             assert_eq!(names(&config), Vec::<String>::new(), "{extra}");
         }
+        for config in role_configs() {
+            assert_eq!(names(&config), Vec::<String>::new(), "{config:?}");
+        }
         for config in [
             "[profile p]\nsso_session = corp\n",
             "[profile p]\nsso_account_id = 111111111111\n",
@@ -515,6 +631,42 @@ sso_region = eu-west-1
         ] {
             assert_eq!(names(config), Vec::<String>::new(), "{config}");
         }
+    }
+
+    /// Ways to write a profile that the `aws` command would take a role for, or cannot read.
+    fn role_configs() -> Vec<String> {
+        const ROLE: &str = "role_arn = arn:aws:iam::111111111111:role/x\nsource_profile = q\n";
+        let p = format!("[profile p]\n{KEYS}");
+        vec![
+            format!("{p}role_arn : arn:aws:iam::111111111111:role/x\nsource_profile : q\n"),
+            format!("{p}region = eu-west-1\r{ROLE}"),
+            format!("{p}[profilex p]\n{KEYS}{ROLE}"),
+            format!("[profilex p]\n{KEYS}{ROLE}{p}"),
+            format!("{p}[profile  'p']\n{ROLE}"),
+            format!("{p}[profile\tp]\n{ROLE}"),
+            format!("{p}[profile \\p]\n{ROLE}"),
+            format!("[DEFAULT]\n{ROLE}{p}"),
+            format!("{p}[DEFAULT]\nrole_arn: x\n"),
+            format!("{p}[profile p]\n{ROLE}"),
+            format!("{p}role_arn: x\nrole_arn = y\n"),
+            format!("{p}a line that is no setting\n"),
+            format!("{p}= no key\n"),
+            format!("{p}[unclosed\n"),
+            format!("[DEFAULT]\nnothing\n{p}"),
+        ]
+    }
+
+    #[test]
+    fn a_profile_is_read_as_the_cli_reads_it() {
+        let config = "[profilex p]\nsso_session: corp\rsso_account_id : 111111111111\r\n\
+                      region:eu-west-1\n# a comment\ns3 =\n  max_concurrent_requests = 2\n\n  more\n";
+        assert_eq!(
+            sso_profiles(config),
+            vec![sso("p", "111111111111", Some("eu-west-1"), session("corp"))]
+        );
+        // The later section for a profile is the one that counts.
+        let config = format!("[profile p]\n{KEYS}[profilex p]\nregion = eu-west-1\n");
+        assert_eq!(names(&config), Vec::<String>::new());
     }
 
     /// Which headers name a profile was seen with `aws configure list-profiles` 2.36.2.
@@ -663,6 +815,39 @@ sso_region = eu-west-1
             // Where the profiles are read from stays the owner's choice.
             assert!(!removed("AWS_CONFIG_FILE"));
             assert!(!call.args.iter().any(|a| a.contains("assume-role")));
+        }
+    }
+
+    #[test]
+    fn nothing_but_the_profile_of_the_config_file_decides_a_question() {
+        let (fake, cli) = fake(Ok((0, r#"{"Account":"111111111111"}"#, "")));
+        every_question(&cli);
+        cli.version().unwrap_err();
+        let calls = fake.calls.lock().unwrap();
+        assert_eq!(calls.len(), 5);
+        for call in calls.iter() {
+            for (name, value) in [
+                ("AWS_CLI_ERROR_FORMAT", "legacy"),
+                ("AWS_SHARED_CREDENTIALS_FILE", "/dev/null"),
+                ("AWS_IGNORE_CONFIGURED_ENDPOINT_URLS", "true"),
+                ("AWS_EC2_METADATA_DISABLED", "true"),
+            ] {
+                assert_eq!(env(call, name), Some(value), "{name} {:?}", call.args);
+            }
+            for name in [
+                "AWS_CONTAINER_CREDENTIALS_FULL_URI",
+                "AWS_CONTAINER_AUTHORIZATION_TOKEN",
+                "AWS_ENDPOINT_URL",
+                "AWS_ENDPOINT_URL_SSO",
+            ] {
+                assert!(
+                    call.env_remove_prefixes
+                        .iter()
+                        .any(|p| name.starts_with(p.as_str())),
+                    "{name} {:?}",
+                    call.args
+                );
+            }
         }
     }
 
