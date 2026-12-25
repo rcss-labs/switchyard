@@ -137,7 +137,7 @@ SyDialog {
                     spacing: Kirigami.Units.smallSpacing
                     RowLayout {
                         Layout.fillWidth: true
-                        QQC2.CheckBox {
+                        Tick {
                             objectName: "startInclude_" + card.line.id
                             checked: card.line.included === true
                             enabled: !card.fixed

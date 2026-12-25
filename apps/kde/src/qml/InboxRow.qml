@@ -65,7 +65,7 @@ QQC2.ItemDelegate {
                 width: Look.s; height: width; radius: width / 2
                 color: row.seen ? "transparent" : Brand.signalOrange
             }
-            QQC2.CheckBox {
+            Tick {
                 id: check
                 anchors.centerIn: parent
                 objectName: "inboxCheck_" + row.itemId

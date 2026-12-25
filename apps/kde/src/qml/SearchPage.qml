@@ -231,7 +231,7 @@ Rectangle {
             Layout.topMargin: Look.m
             Layout.bottomMargin: Look.m
             spacing: Look.m
-            QQC2.ProgressBar { visible: page.search.indexing; value: page.search.progress; implicitWidth: Look.size(144) }
+            ProgressLine { visible: page.search.indexing; value: page.search.progress; implicitWidth: Look.size(144) }
             Words { objectName: "searchIndexLine"; Layout.fillWidth: true; text: page.search.indexLine; quiet: true; small: true }
             ActionButton { objectName: "searchDeleteIndex"; kind: "ghost"; text: "Delete the index\u2026"; onClicked: deleteIndex.open() }
         }

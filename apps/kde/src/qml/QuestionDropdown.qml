@@ -191,7 +191,7 @@ FocusScope {
                 kind: "ghost"
                 objectName: "showInTerminal"
                 text: "Show in terminal"
-                icon.name: "utilities-terminal"
+                icon.name: "utilities-terminal-symbolic"
                 onClicked: app.question.showInTerminal()
             }
         }

@@ -140,7 +140,7 @@ ColumnLayout {
                             spacing: Look.s
                             RowLayout {
                                 Layout.fillWidth: true
-                                QQC2.CheckBox {
+                                Tick {
                                     objectName: "pullMark_" + checkRow.entry.id
                                     visible: checkRow.entry.state === "failed"
                                     checked: checkRow.entry.marked === true
@@ -248,7 +248,7 @@ ColumnLayout {
                                     y: Look.m
                                     width: parent.width - Look.m * 2
                                     RowLayout {
-                                        QQC2.CheckBox {
+                                        Tick {
                                             objectName: "pullMark_" + threadRow.entry.id
                                             checked: threadRow.entry.marked === true
                                             Accessible.name: "Select the comment on " + threadRow.entry.path

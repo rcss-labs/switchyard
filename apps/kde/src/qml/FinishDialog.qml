@@ -21,10 +21,10 @@ SyDialog {
     ColumnLayout {
         spacing: Look.s
         QQC2.Label { textFormat: Text.PlainText; text: "Choose what happens when \"" + (dialog.agent.name || "") + "\" finishes."; wrapMode: Text.Wrap; Layout.fillWidth: true }
-        QQC2.CheckBox { id: pr; objectName: "draftPrBox"; text: "Open a draft pull request linked to the source"; enabled: dialog.agent.workspaceKind === "worktree" }
-        QQC2.CheckBox { id: comment; text: "Comment on the ticket or thread with a summary and PR link"; enabled: !!dialog.agent.sourceItemId }
-        QQC2.CheckBox { id: worktree; text: "Remove the worktree"; enabled: dialog.agent.workspaceKind === "worktree" }
-        QQC2.CheckBox { id: obsidian; text: "Export plan, decisions and summary to Obsidian" }
+        Tick { id: pr; Layout.fillWidth: true; objectName: "draftPrBox"; text: "Open a draft pull request linked to the source"; enabled: dialog.agent.workspaceKind === "worktree" }
+        Tick { id: comment; Layout.fillWidth: true; text: "Comment on the ticket or thread with a summary and PR link"; enabled: !!dialog.agent.sourceItemId }
+        Tick { id: worktree; Layout.fillWidth: true; text: "Remove the worktree"; enabled: dialog.agent.workspaceKind === "worktree" }
+        Tick { id: obsidian; Layout.fillWidth: true; text: "Export plan, decisions and summary to Obsidian" }
         QQC2.Label { visible: !dialog.agent.sourceItemId; text: "Comment-back needs a source. Use Link to ticket... first."; opacity: 0.7; Layout.fillWidth: true; wrapMode: Text.Wrap }
         Kirigami.InlineMessage {
             Layout.fillWidth: true

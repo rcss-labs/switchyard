@@ -110,7 +110,7 @@ void TerminalBridge::showToolTip(const QString &text, qreal x, qreal y)
     // Qt puts a tooltip right of and below the point it is given.
     QPoint at(qRound(x) - width - 24, qRound(y) - 16);
     if (const QScreen *screen = QGuiApplication::screenAt(QPoint(qRound(x), qRound(y)))) at.setX(qMax(at.x(), screen->availableGeometry().left()));
-    QToolTip::showText(at, text, m_toolTipParent);
+    QToolTip::showText(at, text, m_scene);
 }
 
 void TerminalBridge::hideToolTip() { QToolTip::hideText(); }
@@ -129,6 +129,8 @@ void TerminalBridge::sync()
     // it back by itself (above).
     const bool appears = visible && m_host->isHidden() && m_controller->panel().isEmpty() && !m_controller->question()->open() && !m_holding;
     const bool another = has && m_host->currentAgent() != id;
+    // Given to the window first: a widget that hides with the keyboard passes it on like Tab, to the first button.
+    if (!visible && m_scene && m_host->isAncestorOf(QApplication::focusWidget())) m_scene->setFocus(Qt::OtherFocusReason);
     m_host->setVisible(visible);
     // Under a panel or the dropdown the keys are theirs, also when the terminal is another agent's by now.
     if (another || appears) m_host->showTerminal(id, m_controller->panel().isEmpty() && !m_controller->question()->open());

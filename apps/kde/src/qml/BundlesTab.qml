@@ -116,7 +116,7 @@ ColumnLayout {
                     Quiet { font.family: "monospace"; text: delegate.row.path || "" }
                     Line { objectName: "bundleReason_" + delegate.copyId; text: delegate.row.reason || "" }
                     Line { text: delegate.row.progress || "" }
-                    QQC2.ProgressBar { visible: delegate.row.canCancel === true; Layout.fillWidth: true; indeterminate: !(delegate.row.fraction >= 0); value: Math.max(0, delegate.row.fraction || 0) }
+                    ProgressLine { visible: delegate.row.canCancel === true; Layout.fillWidth: true; indeterminate: !(delegate.row.fraction >= 0); value: Math.max(0, delegate.row.fraction || 0) }
                     Line { text: delegate.row.summary || "" }
                     Line { text: delegate.row.span || "" }
                     Line { color: Look.toneInk("attention"); text: delegate.row.stopped || "" }

@@ -1174,6 +1174,20 @@ private slots:
     }
 
     // Several lines are as wide as the longest, and Wayland places a tooltip only with the window it belongs to.
+    /// Qt passes the keyboard on as if Tab was pressed when the widget that has it hides: the first button got a ring.
+    void aTerminalThatHidesLeavesNoFocusRingOnTheFirstButton()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->hasTerminal("s3"); }, 8000));
+        QTRY_VERIFY(s.window->terminalHost()->isAncestorOf(QApplication::focusWidget()));
+        s.controller.openAgent("s7", "terminal"); // failed: it has no terminal
+        QTRY_VERIFY(s.window->terminalHost()->isHidden());
+        s.settle(200);
+        QVERIFY(!s.itemNamed("newAgentButton")->property("visualFocus").toBool());
+    }
+
     void aToolTipOfSeveralLinesEndsBesideItsPointAndBelongsToTheWindow()
     {
         Harness s;

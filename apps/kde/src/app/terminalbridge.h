@@ -36,8 +36,8 @@ public:
     void setSlot(const QRect &rect, bool visible, int covered, int coveredTop = 0);
     /// Gives the keyboard to the agent on screen, when its terminal is there.
     Q_INVOKABLE void focusTerminal();
-    /// The window's QML: a tooltip is placed with it (Wayland).
-    void setToolTipParent(QWidget *widget) { m_toolTipParent = widget; }
+    /// The window's QML: a tooltip is placed with it (Wayland), and it takes the keyboard of a terminal that hides.
+    void setScene(QWidget *widget) { m_scene = widget; }
     /// A native tooltip left of a point of the screen: the terminal widget lies over what QML would draw there.
     Q_INVOKABLE void showToolTip(const QString &text, qreal x, qreal y);
     Q_INVOKABLE void hideToolTip();
@@ -57,7 +57,7 @@ private:
     void terminalWanted(const QString &id);
     AppController *m_controller;
     TerminalHost *m_host;
-    QWidget *m_toolTipParent = nullptr;
+    QWidget *m_scene = nullptr;
     QRect m_rect;
     bool m_holding = false;
     bool m_visible = false;

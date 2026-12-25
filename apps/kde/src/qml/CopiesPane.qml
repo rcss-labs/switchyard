@@ -174,7 +174,7 @@ SettingsPane {
         RowLayout {
             Layout.fillWidth: true
             spacing: Look.l
-            QQC2.ProgressBar { visible: !!pane.job.running; from: 0; to: Math.max(1, pane.job.total || 1); value: pane.job.done || 0 }
+            ProgressLine { visible: !!pane.job.running; from: 0; to: Math.max(1, pane.job.total || 1); value: pane.job.done || 0 }
             Words { visible: !!pane.job.running; text: (pane.job.done || 0) + " of " + (pane.job.total || 0) }
             Item { Layout.fillWidth: true }
             QQC2.BusyIndicator { visible: !!pane.v.sending; running: visible; implicitWidth: Look.size(22); implicitHeight: implicitWidth }

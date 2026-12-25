@@ -33,7 +33,7 @@ SyDialog {
                         Layout.fillWidth: true
                         spacing: Kirigami.Units.largeSpacing
                         opacity: copy.ticked ? 1 : 0.5
-                        QQC2.CheckBox {
+                        Tick {
                             objectName: "confirmTick_" + (line.copy.id || "")
                             visible: !dialog.c.single
                             Layout.alignment: Qt.AlignTop

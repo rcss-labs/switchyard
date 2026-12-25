@@ -185,7 +185,7 @@ ColumnLayout {
             NavRow {
                 objectName: "machineRow"
                 visible: foot.open
-                icon.name: "utilities-system-monitor"
+                icon.name: "speedometer"
                 text: "Machine"
                 on: foot.section === "machine" && foot.onPage
                 onClicked: foot.machineRequested()

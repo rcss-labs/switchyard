@@ -148,7 +148,7 @@ Rectangle {
             Layout.fillWidth: true
             Layout.fillHeight: true
             Layout.leftMargin: Look.xl
-            Layout.rightMargin: Look.xl
+            Layout.rightMargin: page.wide ? 0 : Look.xl
             spacing: Look.l
             Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
 
@@ -292,17 +292,17 @@ Rectangle {
         Flickable {
             id: side
             visible: page.wide
-            Layout.preferredWidth: Look.size(300)
+            Layout.preferredWidth: Look.size(300) + Look.xl
             Layout.fillHeight: true
-            Layout.topMargin: Look.xl
-            Layout.bottomMargin: Look.xl
             clip: true
+            topMargin: Look.xl
+            bottomMargin: Look.xl
             contentHeight: aside.implicitHeight
             boundsBehavior: Flickable.StopAtBounds
             QQC2.ScrollBar.vertical: ThinBar {}
             ColumnLayout {
                 id: aside
-                width: side.width - Look.m
+                width: side.width - Look.xl
                 spacing: Look.xl
                 Loader { Layout.fillWidth: true; active: page.wide; sourceComponent: Waits {} }
                 Sources { Layout.fillWidth: true }

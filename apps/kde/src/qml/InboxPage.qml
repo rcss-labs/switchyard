@@ -286,6 +286,7 @@ Item {
             ListView {
                 id: list
                 objectName: "inboxList"
+                Layout.topMargin: Look.s
                 Layout.fillWidth: !detailShown
                 Layout.fillHeight: true
                 readonly property bool detailShown: page.width >= Look.size(540)

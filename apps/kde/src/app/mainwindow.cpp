@@ -51,7 +51,7 @@ MainWindow::MainWindow(AppController *controller, QWidget *parent)
     m_host = new TerminalHost(m_central);
     m_host->hide();
     m_bridge = new TerminalBridge(controller, m_host, this);
-    m_bridge->setToolTipParent(m_quick);
+    m_bridge->setScene(m_quick);
     TerminalSlot::setBridge(m_bridge);
 
     // A question asked in a window hidden in the tray is never seen. Connected before the screens are loaded,

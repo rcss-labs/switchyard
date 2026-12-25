@@ -29,7 +29,7 @@ Rectangle {
     // Each part only with its capability.
     readonly property var insightPanels: [
         { name: "files", title: "Files", icon: "document-multiple", width: Kirigami.Units.gridUnit * 30, content: filesPanel, fills: true, shown: app.files.supported },
-        { name: "environment", title: "Environment", icon: "utilities-terminal", width: Kirigami.Units.gridUnit * 30, content: environmentPanel, fills: true, shown: app.toolbox.supported || app.account.supported },
+        { name: "environment", title: "Environment", icon: "utilities-terminal-symbolic", width: Kirigami.Units.gridUnit * 30, content: environmentPanel, fills: true, shown: app.toolbox.supported || app.account.supported },
         { name: "bundles", title: "Log bundles", icon: "package-x-generic", width: Kirigami.Units.gridUnit * 28, content: bundlesPanel, fills: true, shown: app.bundles.supported }
     ].filter(p => p.shown)
     Component { id: filesPanel; FilesTab { agent: page.agent } }
