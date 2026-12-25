@@ -20,7 +20,8 @@ production=111111111111
 staging=222222222222
 sandbox=333333333333
 # How much earlier the stand-in says an alarm fired than it did, so that the two minutes an alarm
-# must have fired take half a minute of the run.
+# must have fired take half a minute of the run. It says the true time until Core has been seen not
+# to list the alarms.
 earlier=90
 
 usage() {
@@ -43,8 +44,8 @@ with test keys. It checks:
     describe-alarms, cloudwatch list-tags-for-resource, ce get-anomalies) and the version, so no
     role is taken and no login is started
 
-The stand-in says each alarm fired $earlier seconds earlier than it did, so that the run does not wait
-two minutes. SSO logins and cost anomalies are not part of it: Floci has neither.
+Once Core has been seen not to list the alarms, the stand-in says each fired $earlier seconds earlier than
+it did, so that the run does not wait two minutes. SSO logins and cost anomalies are not part of it: Floci has neither.
 
 The container and the temporary folder are removed at the end, also after a failure or Ctrl-C.
 Floci's image stays. A run takes about a minute, and longer when Core is built.
@@ -81,6 +82,8 @@ abort() {
   if [[ -s $work/core.log ]]; then
     say "the end of Core's log:" >&2
     tail -n 20 "$work/core.log" >&2 || true
+  elif [[ -e $work/core.log ]]; then
+    say "Core's log is empty" >&2
   fi
   if [[ -s $work/aws.log ]]; then
     say "the last questions Core asked AWS:" >&2
@@ -121,16 +124,19 @@ stop_stragglers() {
   fail "processes of this run are left: $pids"
 }
 
+# Run in a subshell, where the count of `fail` is lost: it returns 1 and the caller counts.
 remove_floci() {
   local left
   docker rm -f -v "$container" >/dev/null 2>&1 || true # it may never have been made
   if ! left="$(docker ps -aq --filter "name=^${container}\$")"; then
     fail "Docker did not say whether the container $container is left"
-  elif [[ -n $left ]]; then
-    fail "the container $container is left"
-  else
-    pass "no container of this run is left"
+    return 1
   fi
+  if [[ -n $left ]]; then
+    fail "the container $container is left"
+    return 1
+  fi
+  pass "no container of this run is left"
 }
 
 cleanup() {
@@ -163,8 +169,13 @@ require_tools() {
     command -v "$tool" >/dev/null 2>&1 || die "$tool is required" 3
   done
   docker info >/dev/null 2>&1 || die "Docker is not available" 3
+}
+
+# Like every `aws` here, with an empty home: even `--version` reads ~/.aws/config.
+require_aws_2() {
   real_aws="$(command -v aws)"
-  [[ "$("$real_aws" --version 2>&1)" == aws-cli/2.* ]] || die "the AWS CLI, version 2, is required" 3
+  [[ "$(env -i PATH=/usr/bin:/bin HOME="$work/awshome" AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+    "$real_aws" --version 2>&1)" == aws-cli/2.* ]] || die "the AWS CLI, version 2, is required" 3
 }
 
 # Built with nothing of the caller's environment but what cargo needs.
@@ -212,9 +223,10 @@ floci_aws() { # account, region, arguments
 # The `aws` that Core finds. Every command it was given is in $work/aws.log: one line
 # of verdict, profile, region, question and all arguments, tab between them.
 write_standin() {
-  printf 'real_aws=%q\nendpoint=%q\nlog=%q\nhome=%q\nproduction=%q\nstaging=%q\nsandbox=%q\nearlier=%q\n' \
-    "$real_aws" "$endpoint" "$work/aws.log" "$work/awshome" "$production" "$staging" "$sandbox" "$earlier" >"$work/bin/aws.env"
+  printf 'real_aws=%q\nendpoint=%q\nlog=%q\nhome=%q\nproduction=%q\nstaging=%q\nsandbox=%q\nearlier_file=%q\nfailures_file=%q\n' \
+    "$real_aws" "$endpoint" "$work/aws.log" "$work/awshome" "$production" "$staging" "$sandbox" "$work/earlier" "$work/aws.failed" >"$work/bin/aws.env"
   : >"$work/aws.log"
+  echo 0 >"$work/earlier"
   cat >"$work/bin/aws" <<'E'
 #!/usr/bin/env bash
 set -euo pipefail
@@ -253,8 +265,22 @@ esac
 # Nothing of what Core set is passed on: test keys, Floci and no configuration.
 on_floci() {
   env -i PATH=/usr/bin:/bin HOME="$home" AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
-    AWS_EC2_METADATA_DISABLED=true AWS_ACCESS_KEY_ID="$account" AWS_SECRET_ACCESS_KEY=test \
-    "$real_aws" "${args[@]}" --endpoint-url "$endpoint"
+    AWS_EC2_METADATA_DISABLED=true AWS_ACCESS_KEY_ID="$account" AWS_SECRET_ACCESS_KEY=test AWS_MAX_ATTEMPTS=1 \
+    "$real_aws" "${args[@]}" --endpoint-url "$endpoint" --cli-connect-timeout 5 --cli-read-timeout 10
+}
+# A failure is written down, so that the run can name it instead of only running out of time.
+ask_floci() {
+  local answer error code=0
+  error="$(mktemp "$home/error.XXXXXX")"
+  answer="$(on_floci 2>"$error")" || code=$?
+  if ((code)); then
+    printf '%s with %s in %s: exit %s: %s\n' "${words[*]}" "$profile" "$region" "$code" \
+      "$(grep . "$error" | tail -n 1)" >>"$failures_file"
+    cat "$error" >&2
+  fi
+  rm -f "$error"
+  printf '%s\n' "$answer"
+  return "$code"
 }
 case "${words[*]-}" in
   'sts get-caller-identity')
@@ -262,7 +288,8 @@ case "${words[*]-}" in
     printf '{"UserId": "test", "Account": "%s", "Arn": "arn:aws:iam::%s:user/test"}\n' "$account" "$account" ;;
   'cloudwatch describe-alarms')
     record allowed
-    on_floci | python3 -I -c '
+    answer="$(ask_floci)"
+    python3 -I -c '
 import datetime, json, sys
 answer = json.load(sys.stdin)
 for alarms in answer.values():
@@ -272,10 +299,10 @@ for alarms in answer.values():
                 at = datetime.datetime.fromisoformat(alarm[key]) - datetime.timedelta(seconds=int(sys.argv[1]))
                 alarm[key] = at.isoformat()
 print(json.dumps(answer))
-' "$earlier" ;;
+' "$(cat "$earlier_file")" <<<"$answer" ;;
   'cloudwatch list-tags-for-resource')
     record allowed
-    on_floci ;;
+    ask_floci ;;
   # Floci does not know this one.
   'ce get-anomalies')
     record allowed
@@ -283,6 +310,11 @@ print(json.dumps(answer))
   *) refuse "not one of the four questions: ${words[*]-}" ;;
 esac
 E
+}
+
+# Names a failure of AWS itself, which Core would only show by listing nothing.
+aws_answers() {
+  [[ ! -s $work/aws.failed ]] || abort "AWS (Floci) failed: $(head -n 1 "$work/aws.failed")"
 }
 
 # The stand-in is what the last checks rest on, so it is tried before Core uses it.
@@ -404,34 +436,37 @@ start_core() {
   [[ -S $core_socket ]] || abort "Core did not start"
 }
 
-# rpc METHOD, parameters on stdin (none: </dev/null): prints the result.
+# rpc METHOD, parameters on stdin (none: </dev/null): prints the result. A request that fails ends
+# the run here, with a FAIL line and the end of Core's log, wherever it was made.
 rpc() {
   python3 -I -c '
 import json, socket, sys
-s = socket.socket(socket.AF_UNIX)
-s.settimeout(60)
-s.connect(sys.argv[1])
-params = json.loads(sys.stdin.read().strip() or "null")
-s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": sys.argv[2], "params": params}) + "\n").encode())
-answer = json.loads(s.makefile("rb").readline())
+try:
+    s = socket.socket(socket.AF_UNIX)
+    s.settimeout(60)
+    s.connect(sys.argv[1])
+    params = json.loads(sys.stdin.read().strip() or "null")
+    s.sendall((json.dumps({"jsonrpc": "2.0", "id": 1, "method": sys.argv[2], "params": params}) + "\n").encode())
+    answer = json.loads(s.makefile("rb").readline())
+except (OSError, ValueError) as error:
+    sys.exit("rpc " + sys.argv[2] + ": " + str(error))
 if "error" in answer:
     sys.exit("rpc " + sys.argv[2] + ": " + answer["error"].get("message", ""))
 print(json.dumps(answer["result"]))
-' "$core_socket" "$1"
+' "$core_socket" "$1" || abort "the request $1 to Core failed"
 }
 
 scenario_connect() {
   local answer
-  answer="$(rpc system.ping </dev/null)" || abort "Core does not answer"
+  answer="$(rpc system.ping </dev/null)"
   jq -e '.capabilities | index("aws_inbox")' <<<"$answer" >/dev/null ||
     abort "this Core does not offer AWS in the Inbox: system.ping has no capability aws_inbox"
   rpc settings.save >/dev/null <<<'{"settings":{"aws":{"regions":["eu-west-1","eu-central-1"],"alarms":true,
     "tag_key":"switchyard","tag_value":"","costs":true,"cost_profiles":[],"cost_min_usd":5,
-    "profiles":[{"name":"sandbox","on":false}]}}}' ||
-    abort "the AWS settings were not saved"
-  answer="$(rpc connectors.connect <<<'{"name":"aws"}')" || abort "AWS was not connected"
+    "profiles":[{"name":"sandbox","on":false}]}}}'
+  answer="$(rpc connectors.connect <<<'{"name":"aws"}')"
   jq -e '.state == "connected"' <<<"$answer" >/dev/null || abort "AWS is $(jq -c '{state, problem}' <<<"$answer")"
-  answer="$(rpc aws.profiles <<<'{}')" || abort "Core does not list the AWS profiles"
+  answer="$(rpc aws.profiles <<<'{}')"
   jq -e --arg p "$production" --arg s "$staging" --arg x "$sandbox" \
     '[.profiles[] | [.name, .account_id, .on]] | sort ==
       [["production", $p, true], ["sandbox", $x, false], ["staging", $s, true]]' \
@@ -441,7 +476,7 @@ scenario_connect() {
 
 refresh() {
   local answer
-  answer="$(rpc inbox.refresh </dev/null)" || abort "the Inbox could not be refreshed"
+  answer="$(rpc inbox.refresh </dev/null)"
   jq -e '.errors == []' <<<"$answer" >/dev/null || abort "the Inbox: $(jq -r '.errors | join("; ")' <<<"$answer")"
 }
 
@@ -452,25 +487,54 @@ listed_alarms() {
 
 expected() { jq -nc '$ARGS.positional | sort' --args "$@"; }
 
+# Whether Core asked for the alarms of every profile and region at least this often.
+alarms_asked() {
+  local profile region
+  for profile in production staging; do
+    for region in eu-west-1 eu-central-1; do
+      (($(grep -c "^allowed"$'\t'"$profile"$'\t'"$region"$'\t'"cloudwatch describe-alarms"$'\t' "$work/aws.log" || true) >= $1)) ||
+        return 1
+    done
+  done
+}
+
+# With the true times the alarms have only just fired. A second round of questions begins only
+# after the first is over, so by then Core has had every answer and has made of it what it will.
+scenario_not_yet() {
+  local listed deadline=$((SECONDS + 100))
+  until alarms_asked 2; do
+    ((SECONDS < deadline)) || abort "Core did not ask for the alarms twice"
+    refresh
+    aws_answers
+  done
+  listed="$(listed_alarms)"
+  [[ $listed == '[]' ]] ||
+    abort "$((SECONDS - fired_at)) s after they fired, the Inbox already lists $listed"
+}
+
 scenario_listed() {
-  local want listed="" age young=0 deadline=$((SECONDS + 300))
+  local want listed="" reported
+  # A rule of six minutes instead of two would have the age AWS reports reach 360 s first.
+  local deadline=$((fired_at + 360 - earlier - 20))
   want="$(expected "$orders" "$payments" "$checkout")"
-  say "waiting for the alarms to have fired for two minutes"
+  say "waiting for the alarms to be reported as firing for two minutes"
+  echo "$earlier" >"$work/earlier.new"
+  mv "$work/earlier.new" "$work/earlier"
   while ((SECONDS < deadline)); do
     refresh
+    aws_answers
     listed="$(listed_alarms)"
-    # Whole seconds: one of them may be lost to rounding.
-    age=$((SECONDS - fired_at))
-    if ((age < 119 - earlier)); then
-      [[ $listed == '[]' ]] || abort "after $age s, before the two minutes, the Inbox already lists $listed"
-      young=1
+    # On the high side, as the alarms fired after fired_at.
+    reported=$((SECONDS - fired_at + earlier))
+    if ((reported < 119)); then
+      [[ $listed == '[]' ]] || abort "AWS reports $reported s of firing and the Inbox already lists $listed"
     fi
     [[ $listed == "$want" ]] && break
     sleep 1
   done
-  [[ $listed == "$want" ]] || abort "after $((SECONDS - fired_at)) s the Inbox lists $listed, want $want"
-  ((young)) || abort "the Inbox was not read while the alarms were younger than two minutes"
-  pass "no alarm was listed before it had fired for two minutes"
+  [[ $listed == "$want" ]] ||
+    abort "with AWS reporting $((SECONDS - fired_at + earlier)) s of firing the Inbox lists $listed, want $want"
+  pass "no alarm was listed while the age AWS reported was under two minutes, and they were before it reached six"
   pass "the tagged alarms of both regions and both accounts are listed, the one without the tag is not"
 }
 
@@ -505,6 +569,7 @@ scenario_ok_again() {
   deadline=$((SECONDS + 60))
   while ((SECONDS < deadline)); do
     refresh
+    aws_answers
     listed="$(listed_alarms)"
     [[ $listed == "$want" ]] && break
     sleep 1
@@ -522,6 +587,7 @@ times_asked() { # profile, question
 wait_asked() { # profile, question, how often it had
   local deadline=$((SECONDS + 60))
   while (($(times_asked "$1" "$2") <= $3)); do
+    aws_answers
     ((SECONDS < deadline)) || abort "Core did not ask '$2' with the profile $1 in 60 s"
     sleep 0.2
   done
@@ -558,6 +624,7 @@ scenario_costs() {
 # Every command that Core gave to `aws`, over the whole run.
 scenario_commands() {
   local other profile region
+  aws_answers
   other="$(awk -F'\t' '$1 != "allowed" && $1 != "version"' "$work/aws.log")"
   if [[ -z $other ]] && ! grep -qiE 'assume|role|login|configure' "$work/aws.log"; then
     pass "Core ran only the four questions and the version: no role, no login"
@@ -587,6 +654,7 @@ main() {
   work="$(mktemp -d /tmp/sy-aws.XXXXXX)"
   local dir
   for dir in bin home awshome data run agents; do mkdir "$work/$dir"; done
+  require_aws_2
   build_core
   start_floci
   write_standin
@@ -597,6 +665,7 @@ main() {
   start_core
   scenario_alarms_fire
   scenario_connect
+  scenario_not_yet
   scenario_listed
   scenario_brief
   scenario_ok_again
