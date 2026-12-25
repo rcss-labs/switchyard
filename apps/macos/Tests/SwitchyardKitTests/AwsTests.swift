@@ -79,6 +79,35 @@ import Testing
         #expect(aws.sameAccount(as: shown[3], among: shown) == nil)
     }
 
+    @Test func swappingProfilesOfAnAccountSwapsTheOneAskedForCosts() {
+        var aws = AwsSettings()
+        aws.costProfiles = ["production", "staging"]
+        aws.turn("production-admin", on: true, among: four)
+        #expect(aws.costProfiles == ["production-admin", "staging"])
+        // A name that is not there is not added.
+        var other = AwsSettings()
+        other.costProfiles = ["staging"]
+        other.turn("production-admin", on: true, among: four)
+        #expect(other.costProfiles == ["staging"])
+    }
+
+    @Test func costsWithNoChosenProfileOnAreSaidNotToBeChecked() {
+        var aws = AwsSettings()
+        #expect(!aws.costsUnchecked(among: four))
+        aws.costProfiles = ["sandbox"]
+        #expect(aws.costsUnchecked(among: four))
+        aws.costs = false
+        #expect(!aws.costsUnchecked(among: four))
+        // Nothing to say before the profiles are known.
+        #expect(!AwsSettings().costsUnchecked(among: []))
+        #expect(AwsWords.noneOn == "None of these profiles is on, so costs are not checked.")
+    }
+
+    @Test func aTitleWithoutLatinLettersNamesTheBranchByTheKind() {
+        #expect(BranchNaming.suggest(externalId: "alarm", title: "שגיאה !!") == "alarm")
+        #expect(BranchNaming.suggest(externalId: "cost", title: "") == "cost")
+    }
+
     @Test func aSwitchShowsWhatCoreDoesUnlessItWasChangedAndNotSaved() throws {
         // Saved as on, and Core does not use it: the first profile of the account is.
         let saved = try decode(AwsSettings.self, #"{"profiles":[{"name":"production","on":true},{"name":"production-admin","on":true},{"name":"sandbox","on":true}]}"#)

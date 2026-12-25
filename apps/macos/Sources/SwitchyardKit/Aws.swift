@@ -125,7 +125,14 @@ public struct AwsSettings: Codable, Sendable, Equatable, Hashable {
     public mutating func turn(_ name: String, on: Bool, among profiles: [AwsProfile]) {
         if on, let account = profiles.first(where: { $0.name == name })?.accountId {
             choose(name, true)
-            for other in profiles where other.name != name && other.accountId == account && other.on { choose(other.name, false) }
+            for other in profiles where other.name != name && other.accountId == account && other.on {
+                choose(other.name, false)
+                // The account is asked for costs under the profile that now stands for it.
+                var seen: Set<String> = []
+                if costProfiles.contains(other.name) {
+                    costProfiles = costProfiles.map { $0 == other.name ? name : $0 }.filter { seen.insert($0).inserted }
+                }
+            }
         } else {
             choose(name, on)
         }
@@ -143,6 +150,11 @@ public struct AwsSettings: Codable, Sendable, Equatable, Hashable {
     public func asksCosts(_ name: String, among profiles: [AwsProfile]) -> Bool {
         guard let profile = profiles.first(where: { $0.name == name }), profile.on else { return false }
         return costProfiles.isEmpty || costProfiles.contains(name)
+    }
+
+    /// Costs are on, and none of the chosen profiles is on.
+    public func costsUnchecked(among profiles: [AwsProfile]) -> Bool {
+        costs && !profiles.isEmpty && !profiles.contains { asksCosts($0.name, among: profiles) }
     }
 
     private func listed(among profiles: [AwsProfile]) -> [String] {
@@ -207,6 +219,10 @@ public enum AwsWords {
     public static let value = "Value"
     public static let anyValue = "(any)"
     public static let checkWith = "Check with"
+    public static let noneOn = "None of these profiles is on, so costs are not checked."
+    public static let regionsHint = "Where alarms are looked for. Separate them with commas. Empty: the regions your profiles name."
+    public static let regionsPrompt = "From your profiles"
+    public static let noMonitor = "An account without a cost monitor finds nothing."
     public static let from = "From"
     public static let setATag = "Set a tag to see alarms."
     public static let noProfile = "No SSO profile found. Run `aws configure sso`."
@@ -278,7 +294,9 @@ public struct AwsCommandPlaces: Equatable, Sendable {
 public struct AwsExpiredLogin: Equatable, Sendable, Identifiable {
     public var command: String
     public var id: String { command }
-    public var line: String { "Your AWS login has expired. Run \(command)" }
+    /// Before the command, which a view sets as code.
+    public static let lead = "Your AWS login has expired. Run "
+    public var line: String { Self.lead + command }
 
     public static func all(profiles: [AwsProfile], connector: ConnectorStatus?, enabled: [SourceKind]) -> [AwsExpiredLogin] {
         guard enabled.contains(.aws), let connector, connector.configured else { return [] }

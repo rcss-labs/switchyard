@@ -377,7 +377,8 @@ struct SourceProblemRows: View {
                 ForEach(logins) { login in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Brand.problemInk).accessibilityHidden(true)
-                        Text(verbatim: login.line).font(.callout).textSelection(.enabled)
+                        Text("\(Text(verbatim: AwsExpiredLogin.lead))\(Text(verbatim: login.command).font(.system(.callout, design: .monospaced)))")
+                            .font(.callout).textSelection(.enabled)
                             .lineLimit(4).help(login.line)
                         Spacer(minLength: 8)
                         CopyCommandButton(command: login.command)

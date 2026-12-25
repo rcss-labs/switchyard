@@ -60,16 +60,20 @@ private struct AwsOptions: View {
         quiet(AwsWords.only)
 
         heading(AwsWords.regions)
-        TextField(AwsWords.regions, text: regions, prompt: Text(store.aws.profiles?.regions.joined(separator: ", ") ?? ""))
-            .labelsHidden().focused($focused, equals: .regions).accessibilityLabel(AwsWords.regions)
+        VStack(alignment: .leading, spacing: 4) {
+            TextField(AwsWords.regions, text: regions, prompt: Text(AwsWords.regionsPrompt))
+                .labelsHidden().textFieldStyle(.roundedBorder).focused($focused, equals: .regions)
+                .accessibilityLabel(AwsWords.regions).accessibilityHint(AwsWords.regionsHint)
+            quiet(AwsWords.regionsHint)
+        }
 
-        Toggle(AwsWords.alarms, isOn: aws.alarms).fontWeight(.semibold)
+        Toggle(isOn: aws.alarms) { heading(AwsWords.alarms) }
         TextField(AwsWords.tag, text: aws.tagKey).accessibilityLabel(AwsWords.tag)
         TextField(AwsWords.value, text: aws.tagValue, prompt: Text(AwsWords.anyValue)).accessibilityLabel(AwsWords.value)
         if aws.wrappedValue.tagKey.isEmpty { ProblemLine(text: AwsWords.setATag, symbol: "info.circle", ink: Brand.quietInk) }
         if let list = store.aws.profiles { quiet(AwsWords.checked(roundSeconds: list.roundSeconds)) }
 
-        Toggle(AwsWords.costs, isOn: aws.costs).fontWeight(.semibold)
+        Toggle(isOn: aws.costs) { heading(AwsWords.costs) }
         checkWith
         amount
         if let list = store.aws.profiles {
@@ -131,6 +135,7 @@ private struct AwsOptions: View {
         let on = profiles.filter(\.on)
         VStack(alignment: .leading, spacing: 6) {
             Text(AwsWords.checkWith).accessibilityAddTraits(.isHeader)
+            if aws.wrappedValue.costsUnchecked(among: profiles) { ProblemLine(text: AwsWords.noneOn) }
             ForEach(on) { profile in
                 let asked = aws.wrappedValue.asksCosts(profile.name, among: profiles)
                 Toggle(isOn: Binding(get: { asked }, set: { ask in change { $0.askCosts(profile.name, ask, among: profiles) } })) {
@@ -141,6 +146,7 @@ private struct AwsOptions: View {
                 .accessibilityLabel("Check costs with \(profile.name)")
             }
             quiet(AwsWords.management)
+            quiet(AwsWords.noMonitor)
             Link(destination: AwsWords.monitorPage) { Label(AwsWords.monitorTitle, systemImage: "arrow.up.right.square") }
                 .font(.callout).foregroundStyle(Brand.orangeText)
         }
@@ -164,6 +170,7 @@ private struct AwsOptions: View {
             if old == .amount, !refused { typedAmount = nil }
             if old == .regions { typedRegions = nil }
         }
+        .onChange(of: refused) { was, now in if was && !now { store.aws.clearFailure() } }
     }
 
     private var amountText: Binding<String> {
@@ -189,7 +196,7 @@ private struct AwsOptions: View {
     }
 
     private func heading(_ title: String) -> some View {
-        Text(title).font(.subheadline.weight(.semibold)).accessibilityAddTraits(.isHeader)
+        Text(title).font(.headline).accessibilityAddTraits(.isHeader)
     }
 
     private func quiet(_ words: String) -> some View {

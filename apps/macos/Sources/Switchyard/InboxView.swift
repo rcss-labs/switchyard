@@ -22,27 +22,53 @@ struct InboxView: View {
         return item
     }
 
+    private var sourcePicker: some View {
+        @Bindable var store = store
+        return Picker("Source", selection: $store.inboxSource) {
+            Text("All").tag(SourceKind?.none)
+            ForEach(store.filterSources, id: \.self) { Text($0.label).tag(SourceKind?.some($0)) }
+        }
+        .pickerStyle(.segmented).labelsHidden().fixedSize()
+    }
+
+    @ViewBuilder private var listChoices: some View {
+        @Bindable var store = store
+        Toggle("Unseen only", isOn: $store.inboxUnseenOnly).toggleStyle(.checkbox).fixedSize()
+        Toggle("Show dismissed", isOn: $store.includeDismissed).toggleStyle(.checkbox).fixedSize()
+            .onChange(of: store.includeDismissed) { _, _ in Task { await store.reloadInbox() } }
+    }
+
+    @ViewBuilder private var listButtons: some View {
+        Button("Dismiss all") { dismissQuestion = store.dismissAllQuestion() }
+            .fixedSize()
+            .disabled(!items.contains { !$0.dismissed } || store.connection != .connected)
+        Button { Task { await refresh() } } label: {
+            HStack(spacing: 5) { if refreshing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }; Text("Refresh") }
+        }
+        .fixedSize()
+        .disabled(refreshing || store.connection != .connected)
+    }
+
     var body: some View {
         @Bindable var store = store
         VStack(spacing: 0) {
             SourceProblemRows()
-            HStack(spacing: 12) {
-                Picker("Source", selection: $store.inboxSource) {
-                    Text("All").tag(SourceKind?.none)
-                    ForEach(store.filterSources, id: \.self) { Text($0.label).tag(SourceKind?.some($0)) }
+            // One row where it fits; with many sources in a narrow window the picker gets its own.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    sourcePicker
+                    listChoices
+                    Spacer()
+                    listButtons
                 }
-                .pickerStyle(.segmented).labelsHidden().fixedSize()
-                Toggle("Unseen only", isOn: $store.inboxUnseenOnly).toggleStyle(.checkbox)
-                Toggle("Show dismissed", isOn: $store.includeDismissed).toggleStyle(.checkbox)
-                    .onChange(of: store.includeDismissed) { _, _ in Task { await store.reloadInbox() } }
-                Spacer()
-                Button("Dismiss all") { dismissQuestion = store.dismissAllQuestion() }
-                    .fixedSize()
-                    .disabled(!items.contains { !$0.dismissed } || store.connection != .connected)
-                Button { Task { await refresh() } } label: {
-                    HStack(spacing: 5) { if refreshing { ProgressView().controlSize(.small) } else { Image(systemName: "arrow.clockwise") }; Text("Refresh") }
+                VStack(alignment: .leading, spacing: 6) {
+                    sourcePicker
+                    HStack(spacing: 12) {
+                        listChoices
+                        Spacer()
+                        listButtons
+                    }
                 }
-                .disabled(refreshing || store.connection != .connected)
             }
             .controlSize(.small)
             .disabled(store.settings.enabledSources.isEmpty)
