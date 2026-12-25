@@ -369,6 +369,8 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
     public private(set) var hasSavedAgentsToken: Bool
     private var broken: Set<ConnectorField>
     private var savedAt: [ConnectorField: String] = [:]
+    /// The logins Core has taken a token of while this form was open.
+    private var takenHere: Set<ConnectorField> = []
     public static let enterAgainWords = "Enter this token again for the new server"
     /// false: an older Core, which saves without asking the service.
     public let checks: Bool
@@ -404,6 +406,7 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
         let field: ConnectorField = request.name == ConnectorService.yumdrakeAgents.rawValue ? .agentsToken : .token
         if field == .token { hasSavedToken = true } else { hasSavedAgentsToken = true }
         broken.remove(field)
+        takenHere.insert(field)
         savedAt[field] = request.site.flatMap(ConnectorInput.server)
     }
     /// A saved login whose token is not typed again for the new server.
@@ -430,7 +433,7 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
         guard service.isYumdrake else { return service.fields.allSatisfy { !isEmpty($0) || ($0 == .token && keepsSavedToken) } }
         let pressed: ConnectorField = service == .yumdrakeAgents ? .agentsToken : .token
         // The clicked login needs its token unless it is saved; a new server needs one to be typed at all.
-        return !isEmpty(.site) && (!isEmpty(pressed) || (mode == .edit && hasSaved(pressed)))
+        return !isEmpty(.site) && (!isEmpty(pressed) || ((mode == .edit || takenHere.contains(pressed)) && hasSaved(pressed)))
             && !(missingAtNewServer != nil && token.isEmpty && agentsToken.isEmpty)
     }
 
@@ -443,7 +446,7 @@ public struct ConnectorForm: Equatable, Sendable, CustomStringConvertible, Custo
     /// What is said under a token field of Yumdrake.
     public func hint(for field: ConnectorField) -> String? {
         if moved(field) { return Self.enterAgainWords }
-        if hasSaved(field) && !broken.contains(field) && !(mode == .replace && field == (service == .yumdrakeAgents ? .agentsToken : .token)) {
+        if hasSaved(field) && !broken.contains(field) && !(mode == .replace && !takenHere.contains(field) && field == (service == .yumdrakeAgents ? .agentsToken : .token)) {
             return "Leave empty to keep the present token"
         }
         // A form opened for the agents' login requires their token.
