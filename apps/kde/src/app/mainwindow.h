@@ -5,6 +5,7 @@
 #include <QHash>
 #include <QPointer>
 #include <KStatusNotifierItem>
+#include <QElapsedTimer>
 #include <QMainWindow>
 #include <QQuickWidget>
 #include <QTimer>
@@ -113,8 +114,22 @@ private:
         bool stays = false;
         QList<QPointer<KNotificationAction>> buttons;
         QPointer<KNotificationReplyAction> reply;
+        bool working = false; ///< the agent was at work when it was last looked at
     };
+    /// What says how an agent stands: its question, "your turn", "finished", "failed". One an agent.
     QHash<QString, AgentNotice> m_notices;
+    /// The other notices that are up, by agent and kind, so that a copy of one is not sent again.
+    QHash<QPair<QString, QString>, QPointer<KNotification>> m_otherNotices;
+    void send(KNotification *n, const QString &words);
+    /// Takes one away, sent or still waiting for its turn.
+    void withdraw(KNotification *n);
+    /// The owner has the agent in front: what only told how it stands is done with.
+    void withdrawSeen(const QString &sessionId);
+    bool isWorking(const QString &sessionId) const;
+    QString m_selectedBefore;
+    QElapsedTimer m_noticeClock;
+    QString m_lastWords;     ///< title, text and buttons of the last one sent
+    qint64 m_lastSentAt = 0; ///< on m_noticeClock; later than now while one waits
     void openAsked(const QString &sessionId);
     /// `typed` is what a reply field held: kept when its question has ended.
     void answerNotice(const QString &sessionId, const QString &questionId, const QString &title, const QJsonObject &answer,
