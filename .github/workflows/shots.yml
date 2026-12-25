@@ -35,7 +35,7 @@ jobs:
 
       - name: Build
         id: build
-        run: cd apps/macos && swift build --build-tests
+        run: cd apps/macos && swift build
 
       # ci.yml runs test.sh --critical; all tests here, for the AWS ones and the app's own.
       - name: Test the Mac app
