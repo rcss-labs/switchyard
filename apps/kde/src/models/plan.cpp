@@ -284,7 +284,7 @@ void PlanController::setShown(bool shown)
     if (shown == m_shown) return;
     m_shown = shown;
     if (shown) {
-        m_readThisVisit = false;
+        m_readThisVisit = m_sawAll = false;
         m_current.clear(); // it opens on the one picked last
         rebuild(); // what was read before, with the times of now
         emit changed(); // and with the agents as they are now: the mark may have read before they were there
@@ -298,9 +298,9 @@ void PlanController::setShown(bool shown)
     m_problem.clear();
     m_askStates.clear();
     ++m_askRevision;
-    // Only what the owner could see is seen.
-    if (m_readThisVisit) seen();
-    m_readThisVisit = false;
+    // Only what the owner could see is seen: the page of one agent shows a part.
+    if (m_sawAll) seen();
+    m_readThisVisit = m_sawAll = false;
     emit changed();
 }
 
@@ -347,6 +347,7 @@ void PlanController::take(int asked, const RpcResult &result, bool looked)
     }
     m_taken = asked;
     if (m_shown && looked) m_readThisVisit = true;
+    noteSeen();
     const bool news = !m_loaded || !m_unread.isEmpty() || plan != m_plan;
     m_unread.clear();
     m_loaded = true;
@@ -983,13 +984,32 @@ void PlanController::rebuildAgents(const QDateTime &now)
     };
     const QList<QJsonObject> goals = allGoals(m_plan, m_hidden);
     bool nobody = false;
+    struct Of {
+        QString title; ///< of its first goal
+        int done = 0, open = 0, total = 0;
+    };
+    QHash<QString, Of> of;
     for (const QJsonObject &goal : goals) {
-        for (const auto &id : goal.value("session_ids").toArray()) named(id.toString());
-        bool anyones = !goal.value("session_ids").toArray().isEmpty();
-        for (const auto &step : goal.value("steps").toArray()) {
-            const QString id = step.toObject().value("session_id").toString();
+        const QJsonArray sessions = goal.value("session_ids").toArray();
+        const QString title = line(goal.value("title"));
+        const auto part = [&](const QString &id) {
             named(id);
-            anyones = anyones || !id.isEmpty();
+            if (!id.isEmpty() && of[id].title.isEmpty()) of[id].title = title;
+        };
+        for (const auto &id : sessions) part(id.toString());
+        bool anyones = !sessions.isEmpty();
+        for (const auto &value : goal.value("steps").toArray()) {
+            const QJsonObject step = value.toObject();
+            const QString session = step.value("session_id").toString(), state = step.value("state").toString();
+            part(session);
+            anyones = anyones || !session.isEmpty();
+            // As stepOf says.
+            const QString owner = !session.isEmpty() ? session : sessions.size() == 1 ? sessions.at(0).toString() : QString();
+            if (owner.isEmpty()) continue;
+            Of &o = of[owner];
+            ++o.total;
+            o.done += state == "done";
+            o.open += state != "done" && state != "skipped";
         }
         nobody = nobody || !anyones;
     }
@@ -1007,20 +1027,7 @@ void PlanController::rebuildAgents(const QDateTime &now)
     QList<Line> lines;
     for (const QString &id : std::as_const(ids)) {
         const auto s = m_session(id);
-        int done = 0, open = 0, total = 0;
-        QString title;
-        const QList<QJsonObject> mine = goalsOf(id);
-        for (const QJsonObject &goal : mine) {
-            if (title.isEmpty()) title = line(goal.value("title"));
-            for (const auto &value : goal.value("steps").toArray()) {
-                const QJsonObject step = value.toObject();
-                if (!stepOf(id, goal, step)) continue;
-                const QString state = step.value("state").toString();
-                ++total;
-                done += state == "done";
-                open += state != "done" && state != "skipped";
-            }
-        }
+        const auto [title, done, open, total] = of.value(id);
         const bool failed = s && s->state == SessionState::Failed;
         const bool asks = s && s->state == SessionState::WaitingOnMe && !isFinishedTurn(*s);
         const bool works = s && (s->state == SessionState::Running || s->state == SessionState::Preparing);
@@ -1069,7 +1076,9 @@ void PlanController::rebuildAgents(const QDateTime &now)
                 group = l.group;
                 rows << PlanRows::Row{QStringLiteral("h:%1").arg(group), {{"kind", "head"}, {"name", heads[group]}}};
             }
-            rows << PlanRows::Row{"a:" + id, l.data};
+            QVariantMap data = l.data;
+            data.insert("group", words[group]);
+            rows << PlanRows::Row{"a:" + id, data};
             choices << QVariantMap{{"id", id}, {"label", l.data.value("name").toString() + QStringLiteral(" \u00b7 ") + words[group]}};
             present << id;
         }
@@ -1092,9 +1101,29 @@ void PlanController::rebuildAgents(const QDateTime &now)
             m_ruled = m_current == "all";
         }
     }
+    noteSeen();
+    showPage(now);
+}
+
+void PlanController::showPage(const QDateTime &now)
+{
     const bool one = !m_current.isEmpty() && m_current != "all";
     m_head = one ? headOf(m_current, now) : QVariantMap();
     m_agentPage.set(one ? pageOf(m_current, now) : QList<PlanRows::Row>());
+}
+
+void PlanController::noteSeen()
+{
+    if (m_shown && m_readThisVisit && m_current == "all") m_sawAll = true;
+}
+
+void PlanController::showAll()
+{
+    m_ruled = false;
+    m_current = QStringLiteral("all");
+    noteSeen();
+    showPage(m_now());
+    tellAbove();
 }
 
 QVariantMap PlanController::headOf(const QString &agent, const QDateTime &now) const
@@ -1159,9 +1188,15 @@ QList<PlanRows::Row> PlanController::pageOf(const QString &agent, const QDateTim
                 if (v.toObject().value("id").toString() != step) continue;
                 waited << goal + '/' + step;
                 note = line(v.toObject().value("note"));
-                // It stands here already: the action leads to its agent.
-                wait.insert("action", "Open");
+                // Core sends the note as the wait's text: once is enough.
+                if (note == wait.value("text").toString()) note.clear();
+                // It stands here already: the action leads to what a click on the step opens, when there is that.
+                const bool leads = stepRow(goal, v.toObject(), now).value("openable").toBool();
+                wait.insert("action", leads ? "Open" : "");
+                wait.insert("why", leads ? "" : "its agent is gone");
             }
+        // Its title is the agent's name, which the header already says.
+        if (kind == "question") wait.insert("title", "Asks you");
         wait.insert("what", kind);
         wait.insert("kind", "wait");
         wait.insert("note", note);
@@ -1250,7 +1285,8 @@ void PlanController::choose(const QString &id)
         m_wanted = id;
         emit chose(id);
     }
-    rebuildAgents(m_now());
+    noteSeen();
+    showPage(m_now());
     tellAbove();
 }
 
@@ -1266,7 +1302,7 @@ void PlanController::unfoldAgent(const QString &section)
 {
     const QString key = m_current + '/' + section;
     if (!m_sections.remove(key)) m_sections.insert(key);
-    rebuildAgents(m_now());
+    showPage(m_now());
 }
 
 void PlanController::openAgent(const QString &session)

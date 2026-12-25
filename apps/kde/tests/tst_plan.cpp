@@ -19,6 +19,8 @@ class TstPlan : public QObject {
             : env([&fixture](FakeDaemon &d) { d.seedPlan(fixture); }), plan(env.controller.plan())
         {
             QVERIFY(env.connected());
+            // These are about the whole plan: leaving it marks it seen only from there.
+            plan->setChoice("all");
             plan->setClock([] { return QDateTime::fromString("2026-12-24T09:54:00Z", Qt::ISODate); });
             if (!show) return;
             env.controller.selectAgent("");
@@ -129,11 +131,22 @@ private slots:
     {
         Busy b;
         QCOMPARE(b.plan->chosen(), QString("helper")); // the first that needs the owner
-        QCOMPARE(b.page(), (QStringList{"WAITS FOR YOU 2", "? Answer the question in the terminal", "? Choose what to say about the redesign",
+        // The question's title is the agent's name, which the header already says.
+        QCOMPARE(b.page(), (QStringList{"WAITS FOR YOU 2", "? Asks you", "? Choose what to say about the redesign",
                                         "NEXT", "Publish with the release", "DONE 1"}));
         const QVariantMap step = b.plan->agentPage()->at(2);
         QCOMPARE(step.value("action").toString(), QString("Open"));
-        QCOMPARE(step.value("note").toString(), QString("Two wordings are ready."));
+        // Core sends the note as the wait's text: it is said once.
+        QCOMPARE(step.value("text").toString(), QString("Two wordings are ready."));
+        QCOMPARE(step.value("note").toString(), QString());
+        b.changePlan([](QJsonObject &plan) {
+            QJsonArray waits = plan.value("waits").toArray();
+            QJsonObject wait = waits.at(1).toObject();
+            wait["text"] = "you";
+            waits[1] = wait;
+            plan["waits"] = waits;
+        });
+        QTRY_COMPARE(b.plan->agentPage()->at(2).value("note").toString(), QString("Two wordings are ready."));
         b.plan->choose("jenkins");
         QCOMPARE(b.page(), (QStringList{"FAILED 1", "Pin the plugin versions", "NEXT", "Roll out the image", "DONE 1"}));
         QCOMPARE(b.plan->agentHead().value("failure").toString(), QString("The agent's terminal ended with status 1."));
@@ -176,6 +189,135 @@ private slots:
         });
         QTRY_COMPARE(b.plan->chosen(), QString("helper"));
         QCOMPARE(picked.count(), 3); // a fallback is not a pick
+    }
+
+    void leavingAfterOneAgentAtATimeSeesNothing()
+    {
+        Busy b("yum");
+        b.plan->choose("timeline");
+        b.env.controller.setSection("inbox");
+        QTest::qWait(200);
+        QCOMPARE(b.env.server.countOf("plan.seen"), 0);
+    }
+
+    void leavingAfterAllAgentsSeesWhatWasThere()
+    {
+        Busy b("yum");
+        b.plan->choose("all");
+        b.plan->choose("yum"); // it was shown; going on to one agent does not undo that
+        b.env.controller.setSection("inbox");
+        QTRY_COMPARE(b.env.server.countOf("plan.seen"), 1);
+        // The next visit starts anew.
+        b.env.controller.setSection("plan");
+        QTRY_VERIFY(b.plan->looked());
+        b.env.controller.setSection("inbox");
+        QTest::qWait(200);
+        QCOMPARE(b.env.server.countOf("plan.seen"), 1);
+    }
+
+    void showingTheChangesIsNoPick()
+    {
+        Busy b("yum");
+        QSignalSpy picked(b.plan, &PlanController::chose);
+        b.plan->showAll();
+        QCOMPARE(b.plan->chosen(), QString("all"));
+        QCOMPARE(picked.count(), 0);
+        b.env.controller.setSection("inbox");
+        b.env.controller.setSection("plan");
+        QCOMPARE(b.plan->chosen(), QString("yum"));
+    }
+
+    void allAgentsByFallbackStaysOnceTheOwnerIsAtIt()
+    {
+        const auto quiet = [](FakeDaemon &d) {
+            d.plan["waits"] = QJsonArray{};
+            for (Session &s : d.sessions) {
+                s.state = SessionState::Done;
+                s.question.reset();
+            }
+        };
+        const auto wake = [](QJsonObject &plan) {
+            plan["waits"] = QJsonArray{QJsonObject{{"kind", "pull"}, {"session_id", "yum"}, {"title", "Ready"}, {"url", "https://example.org/1"}}};
+        };
+        Busy untouched({}, quiet);
+        QCOMPARE(untouched.plan->chosen(), QString("all"));
+        untouched.changePlan(wake);
+        QTRY_COMPARE(untouched.plan->chosen(), QString("yum"));
+        Busy b({}, quiet);
+        b.plan->keep();
+        b.changePlan(wake);
+        QTRY_COMPARE(b.left().value(1), QString("Needs you"));
+        QCOMPARE(b.plan->chosen(), QString("all"));
+    }
+
+    void anAgentThatIsGoneOffersNothingToOpen()
+    {
+        Busy b("helper", [](FakeDaemon &d) { d.sessions.remove("helper"); });
+        QCOMPARE(b.plan->chosen(), QString("helper"));
+        QVERIFY(b.left().contains("helper 1/3 !2"));
+        QCOMPARE(b.plan->agentHead().value("name").toString(), QString("Release notes"));
+        QCOMPARE(b.plan->agentHead().value("line").toString(), QString("This agent is gone"));
+        QVERIFY(!b.plan->agentHead().value("open").toBool() && !b.plan->agentHead().value("askable").toBool());
+        for (int i = 1; i <= 2; ++i) {
+            const QVariantMap wait = b.plan->agentPage()->at(i);
+            QCOMPARE(wait.value("action").toString(), QString());
+            QCOMPARE(wait.value("why").toString(), QString("its agent is gone"));
+        }
+    }
+
+    void aWaitThatWasAnsweredHasNoAction()
+    {
+        Busy b("helper", [](FakeDaemon &d) { d.sessions["helper"].question.reset(); });
+        const QVariantMap wait = b.plan->agentPage()->at(1);
+        QCOMPARE(wait.value("action").toString(), QString());
+        QCOMPARE(wait.value("why").toString(), QString("already answered"));
+    }
+
+    void skippedStepsAreDoneButNotCounted()
+    {
+        Busy b("docdb", [](FakeDaemon &d) {
+            QString json = QString::fromUtf8(QJsonDocument(d.plan).toJson(QJsonDocument::Compact));
+            d.plan = QJsonDocument::fromJson(json.toUtf8()).object();
+            QJsonArray groups = d.plan["groups"].toArray();
+            QJsonObject group = groups[1].toObject();
+            QJsonArray goals = group["goals"].toArray();
+            QJsonObject goal = goals[0].toObject();
+            QJsonArray steps = goal["steps"].toArray();
+            QJsonObject step = steps[1].toObject();
+            step["state"] = "skipped";
+            steps[1] = step;
+            goal["steps"] = steps;
+            goals[0] = goal;
+            group["goals"] = goals;
+            groups[1] = group;
+            d.plan["groups"] = groups;
+        });
+        QVERIFY(b.left().indexOf("docdb 1/2") > b.left().indexOf("Finished"));
+        QCOMPARE(b.page(), QStringList{"DONE 1"});
+        QCOMPARE(b.plan->agentPage()->at(0).value("skipped").toInt(), 1);
+        b.plan->unfoldAgent("done");
+        QCOMPARE(b.page().size(), 3);
+    }
+
+    void hiddenGoalsCountNowhereUntilShown()
+    {
+        Busy b("yum", [](FakeDaemon &d) {
+            QJsonArray groups = d.plan["groups"].toArray();
+            QJsonObject group = groups[0].toObject();
+            QJsonArray goals = group["goals"].toArray();
+            QJsonObject goal = goals[0].toObject();
+            goal["hidden"] = true;
+            goals[0] = goal;
+            group["goals"] = goals;
+            groups[0] = group;
+            d.plan["groups"] = groups;
+        });
+        QVERIFY(b.left().contains("yum 3/7"));
+        QCOMPARE(b.left().value(0), QString("All agents 11/27"));
+        QCOMPARE(b.page().last(), QString("DONE 3"));
+        b.plan->setShowHidden(true);
+        QVERIFY(b.left().contains("yum 7/11"));
+        QCOMPARE(b.page().last(), QString("DONE 7"));
     }
 
     void theFirstTimeWithNothingNeededItIsTheFirstThatWorks()

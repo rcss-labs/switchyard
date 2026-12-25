@@ -109,9 +109,9 @@ inline void seedBusyPlan(FakeDaemon &d)
         {"seen_at", ago(120)},
         {"changes", QJsonArray{QJsonObject{{"at", ago(40)}, {"group", "release"}, {"goal", "apps"}, {"step", "mac"}, {"title", "macOS settings"}, {"from", "running"}, {"to", "done"}},
                                QJsonObject{{"at", ago(20)}, {"group", "infra"}, {"goal", "image"}, {"step", "fix"}, {"title", "Pin the plugin versions"}, {"from", "running"}, {"to", "failed"}}}},
-        {"waits", QJsonArray{QJsonObject{{"kind", "question"}, {"session_id", "helper"}, {"question_id", "q1"}, {"title", "Answer the question in the terminal"},
+        {"waits", QJsonArray{QJsonObject{{"kind", "question"}, {"session_id", "helper"}, {"question_id", "q1"}, {"title", "Codex helper that writes the release notes of the next version"},
                                          {"text", "Should the notes name the redesign, or only list what changed?"}, {"since", ago(4)}},
-                             QJsonObject{{"kind", "step"}, {"session_id", "helper"}, {"goal", "notes"}, {"step", "ask"}, {"title", "Choose what to say about the redesign"}, {"since", ago(4)}}}},
+                             QJsonObject{{"kind", "step"}, {"session_id", "helper"}, {"goal", "notes"}, {"step", "ask"}, {"title", "Choose what to say about the redesign"}, {"text", "Two wordings are ready."}, {"since", ago(4)}}}},
         {"notes", QJsonArray{}}, {"taught_text", ""}};
     if (!d.capabilities.contains("plan")) d.capabilities << "plan";
 }

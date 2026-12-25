@@ -43,6 +43,8 @@ Item {
     ListView {
         id: list
         objectName: "planAgentList"
+        Accessible.role: Accessible.List
+        Accessible.name: "Plan of " + (view.head.name || "")
         anchors { top: parent.top; bottom: foot.top; horizontalCenter: parent.horizontalCenter }
         width: Math.min(parent.width - Look.xl * 2, 760) + Look.m
         clip: true
@@ -81,6 +83,12 @@ Item {
         header: ColumnLayout {
             width: list.width - Look.m
             spacing: Look.xs
+            // A list keeps its place when its header grows: whoever stands at the top keeps seeing the top.
+            property real before: 0
+            onHeightChanged: {
+                if (Math.abs(list.contentY + before + list.topMargin) < 2) Qt.callLater(list.positionViewAtBeginning)
+                before = height
+            }
             Item { implicitHeight: Look.l }
             Words {
                 objectName: "planAgentName"
@@ -224,7 +232,7 @@ Item {
                     hoverEnabled: true
                     focusPolicy: Qt.NoFocus
                     implicitHeight: Look.size(folds ? 44 : 40)
-                    Accessible.name: line.row.title + (line.row.count ? " " + line.row.count : "")
+                    Accessible.name: line.row.title + (line.row.count ? " " + line.row.count : "") + (folds ? ", " + (line.row.open ? "open" : "closed") : "")
                     onClicked: app.plan.unfoldAgent(line.row.fold)
                     background: Item {
                         Rectangle {
@@ -298,9 +306,9 @@ Item {
                 objectName: "planAgentChanges"
                 kind: "ghost"
                 text: "Show changes"
-                onClicked: { view.screen.listingChanges = true; app.plan.choose("all") }
+                onClicked: { view.screen.listingChanges = true; app.plan.showAll() }
             }
-            ActionButton { objectName: "planAgentSeen"; kind: "ghost"; text: "Mark as seen"; onClicked: app.plan.markSeen() }
+            ActionButton { objectName: "planAgentSeen"; kind: "ghost"; text: "Mark all as seen"; onClicked: app.plan.markSeen() }
         }
     }
 }

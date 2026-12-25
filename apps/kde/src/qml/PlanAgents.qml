@@ -26,8 +26,24 @@ Rectangle {
         Accessible.name: "Agents on the plan"
         Keys.onUpPressed: app.plan.chooseNext(-1)
         Keys.onDownPressed: app.plan.chooseNext(1)
-        property int picked: -1
-        function reveal() { positionViewAtIndex(picked, ListView.Contain) }
+        currentIndex: -1
+        Accessible.role: Accessible.List
+        // To the chosen row when the choice changes or the screen opens, and at no other time: the owner scrolls.
+        // Later: moving a list while it makes its delegates frees rows it still holds (a crash).
+        property string revealed: ""
+        function reveal() {
+            const id = app.plan.chosen
+            const row = app.plan.agentRows.rowOf(id === "all" || id === "none" ? id : "a:" + id)
+            if (row >= 0) positionViewAtIndex(row, ListView.Contain)
+        }
+        function follow() {
+            if (revealed === app.plan.chosen) return
+            revealed = app.plan.chosen
+            Qt.callLater(reveal)
+        }
+        onVisibleChanged: if (visible) { revealed = ""; follow() }
+        Component.onCompleted: follow()
+        Connections { target: app.plan; function onChanged() { list.follow() } }
         delegate: T.ItemDelegate {
             id: item
             required property var row
@@ -40,11 +56,14 @@ Rectangle {
             hoverEnabled: true
             focusPolicy: Qt.NoFocus
             onClicked: { list.forceActiveFocus(); app.plan.choose(row.id) }
-            // Later: a delegate is made while the list lays out, and moving the list then frees rows it still holds (a crash).
-            onPickedChanged: if (picked) { list.picked = index; Qt.callLater(list.reveal) }
-            required property int index
-            Accessible.role: head ? Accessible.StaticText : Accessible.Button
-            Accessible.name: head ? row.name : row.name + (row.count ? ", " + row.count + " done" : "") + (row.badge ? ", " + row.badge + " waiting for you" : "")
+            Accessible.role: head ? Accessible.StaticText : Accessible.ListItem
+            Accessible.name: head ? row.name : [row.name, row.group, row.count ? row.count.replace("/", " of ") + " done" : "",
+                                                row.badge ? row.badge + " waiting for you" : ""].filter(t => !!t).join(", ")
+            Accessible.selectable: !head
+            Accessible.selected: picked
+            // The list has the keyboard; a screen reader follows the chosen row.
+            Accessible.focused: picked && list.activeFocus
+            Accessible.onPressAction: if (!head) item.clicked()
             QQC2.ToolTip.visible: hovered && name.truncated
             QQC2.ToolTip.delay: 600
             QQC2.ToolTip.text: head ? "" : app.plainText(row.name)

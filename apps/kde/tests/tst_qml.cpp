@@ -8276,6 +8276,119 @@ private slots:
     QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
 }
 
+/// Forty more agents, so that the left list is longer than any window.
+static void manyAgentsOnThePlan(FakeDaemon &d)
+{
+    QJsonArray goals;
+    for (int i = 0; i < 40; ++i) {
+        const QString id = QString("more%1").arg(i);
+        Session s = d.sessions.value("eks");
+        s.id = id;
+        s.name = QString("Agent number %1").arg(i);
+        d.sessions.insert(id, s);
+        goals << QJsonObject{{"id", "o" + id}, {"title", "Goal"}, {"session_ids", QJsonArray{id}},
+                             {"steps", QJsonArray{QJsonObject{{"id", "s"}, {"title", "Work"}, {"state", "running"}, {"session_id", id}}}}};
+    }
+    QJsonArray groups = d.plan.value("groups").toArray();
+    groups << QJsonObject{{"id", "many"}, {"title", "Many"}, {"goals", goals}};
+    d.plan["groups"] = groups;
+}
+
+void thePlansLongListShowsTheSavedPickAndStaysWhereItWasScrolled()
+{
+    Harness s(false, false);
+    seedBusyPlan(s.daemon);
+    manyAgentsOnThePlan(s.daemon);
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.plan()->setChoice("more39");
+    s.controller.selectAgent("");
+    s.controller.setSection("plan");
+    QTRY_VERIFY(s.controller.plan()->looked());
+    QTRY_VERIFY(shown(s, "planAgent_more39"));
+    auto *list = s.itemNamed("planAgents");
+    QTRY_VERIFY(sceneRect(list).contains(sceneRect(s.itemNamed("planAgent_more39")).center()));
+    // The owner looks at the top; a new reading leaves it there.
+    QMetaObject::invokeMethod(list, "positionViewAtBeginning");
+    s.settle();
+    const double at = list->property("contentY").toDouble();
+    Session changed = s.daemon.sessions.value("more39");
+    changed.name = "Renamed";
+    s.daemon.pushSession(changed);
+    QTRY_COMPARE(s.controller.plan()->agentHead().value("name").toString(), QString("Renamed"));
+    s.daemon.plan["seen_at"] = "2026-01-01T00:00:00Z";
+    s.daemon.planChanged();
+    s.settle(600);
+    QCOMPARE(list->property("contentY").toDouble(), at);
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+void thePlanOfOneAgentTellsAScreenReaderWhereItIs()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    click(s, "planAgent_yum");
+    auto *row = QAccessible::queryAccessibleInterface(s.itemNamed("planAgent_yum"));
+    QVERIFY(row);
+    QCOMPARE(row->text(QAccessible::Name), QString("Yumdrake in Switchyard, working, 7 of 11 done"));
+    QVERIFY(row->state().selected);
+    auto *helper = QAccessible::queryAccessibleInterface(s.itemNamed("planAgent_helper"));
+    QCOMPARE(helper->text(QAccessible::Name), QString("Codex helper that writes the release notes of the next version, needs you, 1 of 3 done, 2 waiting for you"));
+    QVERIFY(!helper->state().selected);
+    auto *done = s.itemNamed("planSection_done");
+    QCOMPARE(QAccessible::queryAccessibleInterface(done)->text(QAccessible::Name), QString("Done 7, closed"));
+    click(s, "planSection_done");
+    done = s.itemNamed("planSection_done");
+    QCOMPARE(QAccessible::queryAccessibleInterface(done)->text(QAccessible::Name), QString("Done 7, open"));
+}
+
+void thePlanShowsItsChangesAndKeepsItsTop()
+{
+    Harness s(false, false);
+    openBusyPlan(s);
+    click(s, "planAgent_yum");
+    auto *list = s.itemNamed("planAgentList");
+    // The header grows: its top stays in view.
+    Session failed = s.daemon.sessions.value("yum");
+    failed.state = SessionState::Failed;
+    failed.failureReason = QString("The agent's terminal ended with status 1. ").repeated(5);
+    s.daemon.pushSession(failed);
+    QTRY_VERIFY(s.controller.plan()->agentHead().value("failure").toString().size() > 10);
+    s.settle(400);
+    QVERIFY(sceneRect(list).contains(sceneRect(s.itemNamed("planAgentName")).center()));
+    QCOMPARE(::textOf(s, "planAgentSeen"), QString("Mark all as seen"));
+    click(s, "planAgentChanges");
+    QTRY_VERIFY(shown(s, "planChange"));
+    QCOMPARE(s.controller.plan()->chosen(), QString("all"));
+    s.controller.setSection("inbox");
+    s.controller.setSection("plan");
+    QTRY_COMPARE(s.controller.plan()->chosen(), QString("yum"));
+    QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+}
+
+void aClickOnAllAgentsByFallbackKeepsIt()
+{
+    Harness s(false, false);
+    seedBusyPlan(s.daemon);
+    s.daemon.plan["waits"] = QJsonArray{};
+    for (Session &session : s.daemon.sessions) {
+        session.state = SessionState::Done;
+        session.question.reset();
+    }
+    s.server.listen();
+    QVERIFY(s.waitConnected());
+    s.controller.selectAgent("");
+    s.controller.setSection("plan");
+    QTRY_VERIFY(s.controller.plan()->looked());
+    QTRY_VERIFY(shown(s, "planSince"));
+    s.settle(300);
+    click(s, "planSince");
+    s.daemon.plan["waits"] = QJsonArray{QJsonObject{{"kind", "pull"}, {"session_id", "yum"}, {"title", "Ready"}, {"url", "https://example.org/1"}}};
+    s.daemon.planChanged();
+    QTRY_VERIFY(shown(s, "planWait_pull"));
+    QCOMPARE(s.controller.plan()->chosen(), QString("all"));
+}
+
 void thePlanOfOneAgentWorksWithTheKeyboard()
 {
     Harness s(false, false);

@@ -169,11 +169,19 @@ Rectangle {
             Layout.preferredWidth: Look.size(272)
             Layout.fillHeight: true
         }
-        ColumnLayout {
+        Item {
         id: content
         Layout.fillWidth: true
         Layout.fillHeight: true
         Layout.preferredWidth: 0
+        // Sees every press without taking it: who clicks here has read what is here.
+        Item {
+            anchors.fill: parent
+            z: 1
+            PointHandler { onActiveChanged: if (active) page.plan.keep() }
+        }
+        ColumnLayout {
+        anchors.fill: parent
         spacing: 0
         PlanAgent {
             visible: !page.all
@@ -216,6 +224,8 @@ Rectangle {
             activeFocusOnTab: true
             boundsBehavior: Flickable.StopAtBounds
             QQC2.ScrollBar.vertical: ThinBar {}
+            onMovementStarted: page.plan.keep()
+            onCurrentIndexChanged: if (activeFocus && currentIndex >= 0) page.plan.keep()
             function act(toggleOnly) {
                 const row = page.plan.rows.at(currentIndex)
                 if (row.kind === "goal") page.plan.toggle(row.id)
@@ -355,6 +365,7 @@ Rectangle {
             }
         }
             Item { Layout.fillWidth: true; Layout.preferredWidth: 0 }
+        }
         }
         }
         }

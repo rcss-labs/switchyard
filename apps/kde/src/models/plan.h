@@ -116,7 +116,7 @@ public:
     /// The next step of this state after the last one gone to; returns its row, -1 when there is none.
     Q_INVOKABLE int next(const QString &state);
     /// The page is about to change without the owner having looked: nothing is marked seen.
-    void keepUnseen() { m_readThisVisit = false; }
+    void keepUnseen() { m_readThisVisit = m_sawAll = false; }
     QVariantList changes() const;
     QVariantList waits() const;
     int waitCount() const { return int(m_plan.value("waits").toArray().size()); }
@@ -145,6 +145,10 @@ public:
     void setChoice(const QString &id) { m_wanted = id; }
     /// The line `by` places after the chosen one, headings left out: the arrow keys.
     Q_INVOKABLE void chooseNext(int by);
+    /// "Show changes": all agents, without that being the pick.
+    Q_INVOKABLE void showAll();
+    /// The owner scrolled or clicked in what is shown: it is not swapped away under them.
+    Q_INVOKABLE void keep() { m_ruled = false; }
     /// "done" or "next": the folded lines of the chosen agent's page.
     Q_INVOKABLE void unfoldAgent(const QString &section);
     Q_INVOKABLE void openAgent(const QString &session);
@@ -182,6 +186,8 @@ private:
     void take(int asked, const RpcResult &result, bool looked = true);
     void rebuild();
     void rebuildAgents(const QDateTime &now);
+    void showPage(const QDateTime &now);
+    void noteSeen();
     QList<PlanRows::Row> pageOf(const QString &agent, const QDateTime &now);
     QVariantMap headOf(const QString &agent, const QDateTime &now) const;
     QVariantMap goalRow(const QJsonObject &goal, const QDateTime &now) const;
@@ -203,6 +209,7 @@ private:
     std::function<QDateTime()> m_now;
     bool m_supported = false, m_shown = false, m_loaded = false, m_finished = false, m_hidden = false;
     bool m_readThisVisit = false;
+    bool m_sawAll = false; ///< "All agents" was on screen with what was read in this visit
     int m_asked = 0, m_taken = 0, m_askRevision = 0;
     QJsonObject m_plan;
     QString m_problem, m_unread; ///< an edit that failed; a reading that did
