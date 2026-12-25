@@ -6,6 +6,10 @@ use app_core::plan::{Block, Head, Left, Line, Pick, Section, Tone, ALL, NOBODY};
 
 /// Under this width of the screen the list is a drop-down above the content.
 const COMPACT: f64 = 760.0;
+/// The row of the whole plan, whose screen stands beside the list.
+pub(super) const WHOLE: &str = ALL;
+/// What holds a line of an agent's page together with its buttons.
+const LINEBOX: &str = "sy-plan-linebox";
 /// What the arrow keys go through on an agent's page.
 const KEYLINE: &str = "sy-plan-keyline";
 
@@ -42,6 +46,7 @@ enum PieceOf {
         rows: Keyed<Kept<StepRow>>,
     },
     Wait {
+        card: gtk::Box,
         title: gtk::Label,
         text: gtk::Label,
         note: gtk::Label,
@@ -76,6 +81,9 @@ pub(super) struct ByAgent {
     goal: gtk::Box,
     goal_title: gtk::Label,
     goal_id: Rc<RefCell<String>>,
+    goal_menu: std::cell::OnceCell<gtk::MenuButton>,
+    /// The keyboard is to go to the list once there is a row for it.
+    owes_focus: Cell<bool>,
     blocks_box: gtk::Box,
     blocks: Keyed<Kept<PieceOf>>,
     footer: gtk::Box,
@@ -116,7 +124,6 @@ fn list_row(id: &str) -> Rc<ListRow> {
     margins(&inside, 4, 4);
     let dot = line(0);
     dot.add_css_class("sy-dot");
-    dot.add_css_class("sy-plan-list-dot");
     dot.set_valign(gtk::Align::Center);
     inside.append(&dot);
     let name = one_line(&[]);
@@ -154,19 +161,42 @@ fn tone_class(tone: Tone) -> Option<&'static str> {
     }
 }
 
-/// The last name of the widgets the arrow keys go through, in their order.
-fn keylines(widget: &gtk::Widget, found: &mut Vec<gtk::Widget>) {
+/// The widgets the arrow keys go through, in their order, and how many of them stand before the one
+/// that has the keyboard.
+fn keylines(
+    widget: &gtk::Widget,
+    focus: &gtk::Widget,
+    found: &mut Vec<gtk::Widget>,
+    before: &mut usize,
+) {
     if !widget.is_mapped() {
         return;
+    }
+    if widget == focus {
+        *before = found.len();
     }
     if widget.has_css_class(KEYLINE) {
         found.push(widget.clone());
     }
     let mut child = widget.first_child();
     while let Some(widget) = child {
-        keylines(&widget, found);
+        keylines(&widget, focus, found, before);
         child = widget.next_sibling();
     }
+}
+
+/// The line that this widget is, or belongs to.
+fn line_of(focus: &gtk::Widget, lines: &[gtk::Widget]) -> Option<usize> {
+    if let Some(at) = lines.iter().position(|l| l == focus) {
+        return Some(at);
+    }
+    let mut holder = focus.clone();
+    while !holder.has_css_class(LINEBOX) {
+        holder = holder.parent()?;
+    }
+    lines
+        .iter()
+        .position(|l| *l == holder || l.is_ancestor(&holder))
 }
 
 impl ByAgent {
@@ -176,7 +206,7 @@ impl ByAgent {
         list.set_widget_name("sy-plan-agents");
         list.set_selection_mode(gtk::SelectionMode::Browse);
         list.add_css_class("navigation-sidebar");
-        name_for_readers(&list, "Agents of the plan");
+        name_for_readers(&list, "Agents on the plan");
         let list_scroll = scrolled(&list);
         list_scroll.set_vexpand(true);
         list_scroll.set_hexpand(true);
@@ -305,6 +335,8 @@ impl ByAgent {
             goal,
             goal_title,
             goal_id,
+            goal_menu: Default::default(),
+            owes_focus: Cell::new(false),
             blocks_box,
             blocks: Keyed::default(),
             footer,
@@ -332,11 +364,7 @@ impl PlanView {
         let menu = menu_button(&self.me, &by.goal_id, false);
         menu.add_css_class("sy-plan-more");
         by.goal.append(&apart(&menu));
-        let id = by.goal_id.clone();
-        menu.connect_map(move |menu| {
-            let id = id.borrow();
-            menu.set_widget_name(&format!("sy-plan-menu:{id}"));
-        });
+        let _ = by.goal_menu.set(menu);
 
         let compact = adw::Breakpoint::new(adw::BreakpointCondition::new_length(
             adw::BreakpointConditionLengthType::MaxWidth,
@@ -391,6 +419,14 @@ impl PlanView {
                 view.choose(name.trim_start_matches("sy-plan-agent:"));
             }
         });
+        // A click on the row that is chosen already is a pick too.
+        let weak = self.me.clone();
+        by.list.connect_row_activated(move |_, row| {
+            if let Some(view) = weak.upgrade() {
+                let name = row.widget_name();
+                view.choose(name.trim_start_matches("sy-plan-agent:"));
+            }
+        });
         let weak = self.me.clone();
         by.drop.connect_selected_notify(move |drop| {
             let Some(view) = weak.upgrade() else { return };
@@ -431,6 +467,7 @@ impl PlanView {
             if let Some(view) = weak.upgrade() {
                 view.show_changes.set(true);
                 // Looked at, not picked: the saved pick stays.
+                view.forget_answer();
                 view.by_agent.pick.borrow_mut().choose(ALL);
                 view.redraw();
             }
@@ -467,17 +504,23 @@ impl PlanView {
         if focus.ancestor(gtk::Popover::static_type()).is_some() {
             return false;
         }
-        let mut lines = vec![];
-        keylines(&page, &mut lines);
-        let at = lines.iter().position(|l| *l == focus);
-        let next = match at {
+        let (mut lines, mut before) = (vec![], 0);
+        keylines(&page, &focus, &mut lines, &mut before);
+        let next = match line_of(&focus, &lines) {
             Some(at) => at.checked_add_signed(by as isize),
-            None => (by > 0).then_some(0),
+            // Between lines: the one below, or the one above.
+            None if by > 0 => Some(before),
+            None => before.checked_sub(1),
         };
         if let Some(line) = next.and_then(|n| lines.get(n)) {
             line.grab_focus();
         }
         true
+    }
+
+    /// The words beside the buttons were about what has passed.
+    pub(super) fn forget_answer(&self) {
+        self.by_agent.answer.take();
     }
 
     /// Whose page is on screen.
@@ -487,6 +530,9 @@ impl PlanView {
 
     /// The owner picked a row.
     fn choose(&self, id: &str) {
+        if self.by_agent.current() != id {
+            self.forget_answer();
+        }
         self.by_agent.pick.borrow_mut().choose(id);
         let saved = Some(id.to_string());
         if self.ctx.view.borrow().plan_agent != saved {
@@ -501,15 +547,25 @@ impl PlanView {
         self.by_agent.pick.borrow_mut().reopened();
         // The same choice as before still counts as new on a screen that opens.
         self.by_agent.drawn.borrow_mut().clear();
+        self.by_agent.owes_focus.set(true);
+        self.focus_soon();
+    }
+
+    /// Once the screen has its place, and a row is there.
+    fn focus_soon(&self) {
         let me = self.me.clone();
         glib::idle_add_local_once(move || {
             let Some(view) = me.upgrade() else { return };
             let by = &view.by_agent;
-            if by.compact.get() {
-                by.drop.grab_focus();
-            } else if let Some(row) = by.list.selected_row() {
-                row.grab_focus();
+            if !by.owes_focus.get() {
+                return;
             }
+            let taken = match by.list.selected_row() {
+                _ if by.compact.get() => by.drop.grab_focus(),
+                Some(row) => row.grab_focus(),
+                None => false,
+            };
+            by.owes_focus.set(!taken);
         });
     }
 
@@ -546,6 +602,9 @@ impl PlanView {
         let saved = self.ctx.view.borrow().plan_agent.clone();
         by.pick.borrow_mut().read(&left, saved.as_deref());
         self.draw_list(&left, true);
+        if by.owes_focus.get() {
+            self.focus_soon();
+        }
         let agent = by.current();
         // Said only now: a reading may have moved the choice.
         self.ctx
@@ -563,6 +622,9 @@ impl PlanView {
             if changed {
                 by.scroll.vadjustment().set_value(0.0);
             }
+        }
+        if changed && agent == ALL {
+            self.scroll.vadjustment().set_value(0.0);
         }
         if changed {
             self.scroll_to_choice();
@@ -726,6 +788,11 @@ impl PlanView {
         by.goal.set_visible(goal.is_some());
         if let Some(goal) = goal {
             by.goal_id.replace(goal.id.clone());
+            if let Some(menu) = by.goal_menu.get() {
+                menu.set_widget_name(&format!("sy-plan-menu:{}", goal.id));
+                let title = plan::plain(&goal.title, 120);
+                name_for_readers(menu, &format!("More for the goal {title}"));
+            }
             by.goal_title.set_text(&plan::plain(&goal.title, 200));
         }
 
@@ -882,6 +949,7 @@ impl PlanView {
         card.add_css_class("card");
         card.add_css_class("sy-plan-wait-card");
         card.add_css_class("sy-plan-line");
+        card.add_css_class(LINEBOX);
         let texts = column(2);
         texts.set_hexpand(true);
         margins(&texts, 12, 10);
@@ -935,8 +1003,24 @@ impl PlanView {
                 (PlanWaitKind::Step, None) => {}
             }
         });
+        let keys = gtk::EventControllerKey::new();
+        let weak = menu.downgrade();
+        keys.connect_key_pressed(move |_, key, _, modifiers| {
+            let asked = key == gdk::Key::Menu
+                || (key == gdk::Key::F10 && modifiers.contains(gdk::ModifierType::SHIFT_MASK));
+            let menu = weak.upgrade();
+            match menu.filter(|m| asked && m.parent().is_some_and(|holder| holder.is_visible())) {
+                Some(menu) => {
+                    menu.popup();
+                    glib::Propagation::Stop
+                }
+                None => glib::Propagation::Proceed,
+            }
+        });
+        card.add_controller(keys);
         root.append(&card);
         PieceOf::Wait {
+            card,
             title: heading,
             text,
             note,
@@ -989,6 +1073,7 @@ impl PlanView {
                     wanted,
                     |step| {
                         let row = self.step_row(&goal.id, step);
+                        row.root.add_css_class(LINEBOX);
                         row.root
                             .set_widget_name(&format!("sy-plan-own:{}:{}", goal.id, step.id));
                         row.of.open.add_css_class(KEYLINE);
@@ -1001,6 +1086,7 @@ impl PlanView {
             }
             (
                 PieceOf::Wait {
+                    card: holder,
                     title,
                     text,
                     note,
@@ -1033,6 +1119,13 @@ impl PlanView {
                     None => card.since.clone(),
                 });
                 action.set_visible(card.action.is_some());
+                // A card without a button is a line itself.
+                holder.set_focusable(card.action.is_none());
+                if card.action.is_none() {
+                    holder.add_css_class(KEYLINE);
+                } else {
+                    holder.remove_css_class(KEYLINE);
+                }
                 action.set_label(card.action.unwrap_or_default());
                 if let Some(what) = card.action {
                     name_for_readers(action, &format!("{what}: {heading}"));

@@ -68,7 +68,7 @@ impl Line {
     pub fn spoken(&self) -> String {
         let mut said = format!("{}, {}", self.name, self.group.word());
         if let Some(count) = self.count() {
-            said += &format!(", {count} done");
+            said += &format!(", {} of {} done", self.done, self.total);
         }
         if self.badge > 0 {
             said += &format!(", {} waiting for you", self.badge);
@@ -292,6 +292,12 @@ pub struct Head {
     pub goal: Option<String>,
 }
 
+/// The parts of what a screen reader is told of a line.
+pub fn spoken(parts: &[&str]) -> String {
+    let said: Vec<&str> = parts.iter().copied().filter(|p| !p.is_empty()).collect();
+    said.join(". ")
+}
+
 /// How long something has lasted.
 fn lasted(since: DateTime<Utc>, now: Now) -> String {
     let minutes = (now.with_timezone(&Utc) - since).num_minutes().max(0);
@@ -327,7 +333,10 @@ pub fn head(state: &AppState, plan: &Read, agent: &str, hidden: bool, now: Now) 
     let stands = match s.state {
         SessionState::Running | SessionState::Preparing => {
             let since = s.progress.as_ref().and_then(|p| p.working_since);
-            match since {
+            // Under a minute there is nothing to say of how long.
+            let minute =
+                |since: &DateTime<Utc>| (now.with_timezone(&Utc) - *since).num_minutes() > 0;
+            match since.filter(minute) {
                 Some(since) => format!("working for {}", lasted(since, now)),
                 None => "working".into(),
             }

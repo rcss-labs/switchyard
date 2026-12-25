@@ -405,10 +405,28 @@ fn a_rows_spoken_name_says_its_group_count_and_waits() {
     assert_eq!(
         lines[0].spoken(),
         "Codex helper that writes the release notes of the next version, needs you, \
-         1/3 done, 2 waiting for you"
+         1 of 3 done, 2 waiting for you"
     );
     assert_eq!(
         lines[7].spoken(),
-        "Rotate the Packer base AMI in all three regions, finished, 2/2 done"
+        "Rotate the Packer base AMI in all three regions, finished, 2 of 2 done"
+    );
+}
+
+#[test]
+fn work_that_has_just_begun_is_just_working() {
+    let state = read(|data| {
+        let progress = data.sessions[0].progress.as_mut().unwrap();
+        progress.working_since = Some(chrono::Utc::now());
+    });
+    assert!(head(&state, "yum").line.ends_with("\u{b7} working"));
+}
+
+#[test]
+fn a_spoken_name_has_no_empty_parts() {
+    assert_eq!(plan::spoken(&["Merge", "", ""]), "Merge");
+    assert_eq!(
+        plan::spoken(&["Merge", "done 07:40", "stated"]),
+        "Merge. done 07:40. stated"
     );
 }

@@ -4,8 +4,10 @@ use crate::panel_tests::{all, named, Page};
 use crate::plan::PlanView;
 use crate::runterm::tests::{pump_until, pump_until_idle};
 use adw::prelude::*;
+use app_core::tell::NOT_OPEN;
 use app_core::testing::{sample_plan, FakeData};
 use gtk::glib;
+use gtk::glib::translate::IntoGlib;
 use std::rc::Rc;
 use switchyard_proto::{method, Event, SessionState};
 
@@ -347,7 +349,8 @@ fn named_for_readers(widget: &gtk::Widget) -> bool {
 }
 
 fn long_names_never_push_out_who_since_when_and_why() {
-    for width in [1100, 360] {
+    // Beside the list of agents, what a window of 1100 had before it.
+    for width in [1372, 360] {
         let s = screen(width, |data| {
             let steps = &mut data.plan.as_mut().unwrap().groups[0].goals[0].steps;
             steps[1].title = "w".repeat(200);
@@ -716,6 +719,24 @@ fn busy_sized(
     screen
 }
 
+/// The screen opened while the plan cannot be read.
+fn busy_unread(saved: Option<&str>) -> Screen {
+    let page = Page::new(1200, |data| {
+        app_core::testing::busy_plan(data);
+        data.failing_methods.push("plan.get".into());
+    });
+    page.ctx.view.borrow_mut().plan_agent = saved.map(str::to_string);
+    let plan = PlanView::new(page.ctx.clone(), page.answering.clone());
+    let window = gtk::Window::new();
+    window.set_default_size(1200, 800);
+    window.set_child(Some(&plan.root));
+    window.present();
+    plan.set_shown(true);
+    let screen = Screen { page, plan, window };
+    pump_until_idle();
+    screen
+}
+
 impl Screen {
     /// Everything the labels under the widget of this name say, in their order.
     fn words(&self, name: &str) -> Vec<String> {
@@ -1009,7 +1030,248 @@ fn a_reading_that_moves_the_choice_off_all_agents_marks_nothing() {
     s.close();
 }
 
+fn calm(data: &mut FakeData) {
+    data.plan.as_mut().unwrap().waits.clear();
+    for session in &mut data.sessions {
+        session.state = SessionState::Done;
+        (session.question, session.waiting_reason) = (None, None);
+    }
+}
+
+fn step_wait(p: &mut switchyard_proto::Plan, session: &str) {
+    p.waits.push(
+        serde_json::from_value(serde_json::json!({"kind": "step", "session_id": session,
+            "title": "Look at it", "since": "2026-12-25T10:00:00Z"}))
+        .unwrap(),
+    );
+}
+
+fn a_click_on_the_chosen_row_is_a_pick_too() {
+    let s = busy(1200, None, calm);
+    assert_eq!(s.chosen(), "all");
+    let row = named(&s.root(), "sy-plan-agent:all")
+        .downcast::<gtk::ListBoxRow>()
+        .unwrap();
+    s.list().emit_by_name::<()>("row-activated", &[&row]);
+    pump_until_idle();
+    assert_eq!(s.saved().as_deref(), Some("all"));
+    s.change_plan(|p| step_wait(p, "yum"));
+    s.until("the wait", |s| s.says("Look at it"));
+    assert_eq!(s.chosen(), "all");
+    s.close();
+}
+
+impl Screen {
+    fn focus(&self) -> gtk::Widget {
+        gtk::prelude::GtkWindowExt::focus(&self.window).expect("the focus")
+    }
+
+    fn on_page(&self, name: &str) -> gtk::Widget {
+        named(&named(&self.root(), "sy-plan-agent-page"), name)
+    }
+
+    /// The button that opens the step of this line.
+    fn own(&self, goal: &str, step: &str) -> gtk::Widget {
+        named(
+            &self.on_page(&format!("sy-plan-own:{goal}:{step}")),
+            "sy-plan-open",
+        )
+    }
+
+    fn grab(&self, widget: &gtk::Widget) {
+        assert!(widget.grab_focus(), "{}", widget.widget_name());
+        pump_until_idle();
+    }
+}
+
+/// The menu key, on the widget that has the keyboard.
+fn menu_key(from: &gtk::Widget) {
+    let mut widget = Some(from.clone());
+    while let Some(at) = widget {
+        let controllers = at.observe_controllers();
+        for i in 0..controllers.n_items() {
+            let keys = controllers
+                .item(i)
+                .and_downcast::<gtk::EventControllerKey>();
+            let taken = keys.is_some_and(|keys| {
+                keys.emit_by_name::<bool>(
+                    "key-pressed",
+                    &[
+                        &gtk::gdk::Key::Menu.into_glib(),
+                        &0u32,
+                        &gtk::gdk::ModifierType::empty(),
+                    ],
+                )
+            });
+            if taken {
+                pump_until_idle();
+                return;
+            }
+        }
+        widget = at.parent();
+    }
+    panic!("no menu");
+}
+
+fn the_arrows_go_from_line_to_line() {
+    let s = busy(1200, Some("helper"), |_| {});
+    let answer = s.on_page("sy-plan-wait-action:question");
+    let open = s.on_page("sy-plan-wait-action:step");
+    let publish = s.own("notes", "final");
+    let card = open
+        .parent()
+        .and_then(|holder| holder.parent())
+        .expect("the card");
+    let menu = all(&card, &|w| w.is::<gtk::MenuButton>() && w.is_mapped());
+    let menu = menu[0].first_child().expect("its button");
+    // From a button inside a line, on from that line.
+    s.grab(&menu);
+    assert!(s.plan.move_line(1));
+    assert_eq!(s.focus(), publish);
+    s.grab(&menu);
+    assert!(s.plan.move_line(-1));
+    assert_eq!(s.focus(), answer);
+    // The menu key on a wait's card opens its menu.
+    s.grab(&open);
+    menu_key(&open);
+    assert!(!all(&card, &|w| w.is::<gtk::Popover>() && w.is_mapped()).is_empty());
+    s.close();
+    // A card without a button is a line too.
+    let s = busy(1200, Some("helper"), |data| {
+        data.sessions[1].question = None;
+        data.sessions[1].waiting_reason = Some(switchyard_proto::WaitingReason::Terminal);
+    });
+    s.grab(&s.on_page("sy-plan-wait-action:step"));
+    assert!(s.plan.move_line(-1));
+    assert!(s.focus().has_css_class("sy-plan-wait-card"));
+    assert!(s.plan.move_line(1));
+    assert_eq!(s.focus(), s.on_page("sy-plan-wait-action:step"));
+    s.close();
+}
+
+fn the_menu_of_the_single_goal_has_its_goals_name() {
+    let s = busy(1200, Some("helper"), |_| {});
+    s.on_page("sy-plan-menu:notes");
+    s.choose("timeline");
+    s.on_page("sy-plan-menu:timeline");
+    s.close();
+}
+
+fn focus_and_an_open_menu_stay_over_a_reading() {
+    let s = busy(1200, Some("timeline"), |_| {});
+    let line = s.own("timeline", "dark");
+    s.grab(&line);
+    menu_key(&line);
+    let popover = all(&line, &|w| w.is::<gtk::Popover>());
+    assert_eq!(popover.len(), 1);
+    let popover = popover[0].clone().downcast::<gtk::Popover>().unwrap();
+    s.change_plan(|p| p.groups[0].goals[4].steps[3].title = "Narrower".into());
+    s.until("the new title", |s| s.says("Narrower"));
+    assert!(popover.is_mapped(), "the menu stays open");
+    popover.popdown();
+    s.grab(&line);
+    s.change_plan(|p| p.groups[0].goals[4].steps[3].title = "Narrowest".into());
+    s.until("the newer title", |s| s.says("Narrowest"));
+    assert_eq!(s.focus(), line);
+    s.close();
+}
+
+fn a_long_plan_is_folded_and_unfolds_whole() {
+    let s = busy(1200, Some("yum"), |data| {
+        let goal = &mut data.plan.as_mut().unwrap().groups[0].goals[2];
+        let step = goal.steps[0].clone();
+        goal.steps = (0..300)
+            .map(|i| {
+                let mut step = step.clone();
+                (step.id, step.title) = (format!("n{i}"), format!("Step {i}"));
+                step
+            })
+            .collect();
+    });
+    assert!(s.says("297 more to come"));
+    assert!(s.all("sy-plan-own:ship:n299").is_empty());
+    s.click("sy-plan-more-next");
+    assert_eq!(s.all("sy-plan-own:ship:n299").len(), 1);
+    s.close();
+}
+
+fn the_keyboard_comes_to_the_list_when_the_plan_is_read() {
+    let s = busy_unread(Some("yum"));
+    s.page._core.data().failing_methods.clear();
+    s.page.controller.load_plan();
+    s.until("the agents", |s| !s.all("sy-plan-agent:yum").is_empty());
+    assert_eq!(s.focus().widget_name(), "sy-plan-agent:yum");
+    s.close();
+}
+
+fn all_agents_starts_at_the_top() {
+    let s = busy_sized(1200, 300, Some("all"), |_| {});
+    let top = s
+        .plan
+        .content()
+        .ancestor(gtk::ScrolledWindow::static_type())
+        .and_downcast::<gtk::ScrolledWindow>()
+        .unwrap()
+        .vadjustment();
+    pump_until_idle();
+    top.set_value(200.0);
+    s.choose("yum");
+    s.choose("all");
+    assert_eq!(top.value(), 0.0);
+    top.set_value(200.0);
+    s.choose("yum");
+    s.click("sy-plan-show-changes");
+    assert_eq!(top.value(), 0.0);
+    s.close();
+}
+
+fn words_beside_the_buttons_go_when_the_agent_is_left() {
+    let s = busy(1200, Some("yum"), |_| {});
+    let beside = |s: &Screen| s.words("sy-plan-agent-page").iter().any(|w| w == NOT_OPEN);
+    s.click("sy-plan-ask-agent");
+    assert!(beside(&s));
+    s.choose("timeline");
+    s.choose("yum");
+    assert!(!beside(&s));
+    s.click("sy-plan-ask-agent");
+    s.plan.set_shown(false);
+    s.plan.set_shown(true);
+    s.until("shown again", |s| !s.all("sy-plan-agent:yum").is_empty());
+    assert!(!beside(&s));
+    s.close();
+}
+
+fn the_hidden_whole_plan_is_not_drawn_over_and_over() {
+    let s = busy(1200, Some("yum"), |_| {});
+    let drawn = |s: &Screen| {
+        !all(&s.plan.content(), &|w| {
+            w.downcast_ref::<gtk::Label>()
+                .is_some_and(|l| l.text() == "Renamed")
+        })
+        .is_empty()
+    };
+    s.change_plan(|p| p.groups[0].goals[4].title = "Renamed".into());
+    s.until("the reading", |s| {
+        let plan = s.page.controller.snapshot().plan.unwrap();
+        plan.groups[0].goals[4].title == "Renamed"
+    });
+    s.choose("timeline");
+    assert!(!drawn(&s));
+    s.choose("all");
+    assert!(drawn(&s));
+    s.close();
+}
+
 pub(crate) fn the_plan_screen() {
+    a_click_on_the_chosen_row_is_a_pick_too();
+    the_arrows_go_from_line_to_line();
+    the_menu_of_the_single_goal_has_its_goals_name();
+    focus_and_an_open_menu_stay_over_a_reading();
+    a_long_plan_is_folded_and_unfolds_whole();
+    the_keyboard_comes_to_the_list_when_the_plan_is_read();
+    all_agents_starts_at_the_top();
+    words_beside_the_buttons_go_when_the_agent_is_left();
+    the_hidden_whole_plan_is_not_drawn_over_and_over();
     a_change_brought_while_one_agent_is_shown_is_not_marked_seen();
     a_reading_that_moves_the_choice_off_all_agents_marks_nothing();
     looking_at_single_agents_marks_nothing_as_seen();

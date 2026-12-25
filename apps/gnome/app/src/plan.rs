@@ -617,6 +617,9 @@ impl PlanView {
         if self.shown.replace(shown) == shown {
             return;
         }
+        if !shown {
+            self.forget_answer();
+        }
         if shown {
             self.keep_unseen.set(false);
             self.open_by_agent();
@@ -698,6 +701,10 @@ impl PlanView {
 
     pub fn refresh(&self, state: &AppState) {
         self.draw_by_agent(state);
+        // What is not on the screen is drawn when it is.
+        if state.plan.is_some() && self.pick_shown() != by_agent::WHOLE {
+            return;
+        }
         let Some(plan) = state.plan.as_deref() else {
             let why = state.plan_error.as_deref();
             self.waiting
@@ -1470,10 +1477,7 @@ impl PlanView {
             }
         };
         of.dot.add_css_class(&format!("state-{class}"));
-        of.open
-            .update_property(&[gtk::accessible::Property::Label(&format!(
-                "{title}. {detail}. {source}"
-            ))]);
+        name_for_readers(&of.open, &plan::spoken(&[&title, &detail, &source]));
         of.action.set_visible(action.is_some());
         of.action.set_label(action.unwrap_or_default());
         if let Some(action) = action {
@@ -1579,6 +1583,8 @@ impl PlanView {
     }
 
     fn edit(&self, edit: PlanEdit) {
+        self.forget_answer();
+        self.redraw();
         let controller = self.ctx.controller.clone();
         let ctx = self.ctx.clone();
         let (view, agent) = (self.me.clone(), self.pick_shown());
