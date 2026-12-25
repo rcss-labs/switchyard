@@ -7859,6 +7859,10 @@ int main(int argc, char **argv)
     QFont font("Noto Sans", 10);
     QApplication::setFont(font);
     QQuickStyle::setStyle(QStringLiteral("org.kde.desktop"));
+    // The app's own colours, as in main().
+    SystemAppearance desktop;
+    SwitchyardSchemeApplier colours(&desktop);
+    colours.apply(scheme == "dark" ? QStringLiteral("dark") : QStringLiteral("light"));
     TstQml test;
     return QTest::qExec(&test, argc, argv);
 }

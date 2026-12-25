@@ -39,7 +39,7 @@ ColumnLayout {
             kind: details.worker.kind || ""
             color: workerState === "failed" ? Kirigami.Theme.negativeTextColor
                 : workerState === "waiting" ? (details.worker.id === "main" && app.selectedAgent.finishedTurn === true ? Brand.teal : Kirigami.Theme.neutralTextColor)
-                : workerState === "running" ? Kirigami.Theme.highlightColor : Kirigami.Theme.disabledTextColor
+                : workerState === "running" ? Kirigami.Theme.focusColor : Kirigami.Theme.disabledTextColor
         }
         ColumnLayout {
             Layout.fillWidth: true

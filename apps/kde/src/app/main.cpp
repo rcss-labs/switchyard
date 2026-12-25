@@ -54,7 +54,8 @@ int main(int argc, char **argv)
     controller.setExecutablePath(QCoreApplication::applicationFilePath());
     controller.setAppVersion(QStringLiteral(SWITCHYARD_VERSION));
     ViewState viewState(ViewState::defaultPath());
-    KColorSchemeApplier themeApplier;
+    SystemAppearance desktop;
+    SwitchyardSchemeApplier themeApplier(&desktop);
     controller.setThemeApplier(&themeApplier); // before the saved view state, which carries the Theme setting
     controller.setViewState(&viewState);
     MainWindow window(&controller);
