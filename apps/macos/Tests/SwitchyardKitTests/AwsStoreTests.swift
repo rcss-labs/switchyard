@@ -160,6 +160,21 @@ import FakeCoreKit
         #expect(store.aws.failure == nil && store.settingsError == nil)
     }
 
+    @Test func askingAwsMayTakeLongerThanOtherCalls() async throws {
+        #expect(ReconnectPolicy().awsTimeout == .seconds(90))
+        let server = FakeCoreServer(socketPath: tempSocketPath())
+        server.state.offerAws()
+        try server.start(); defer { server.stop() }
+        let store = makeStore(server: server, policy: ReconnectPolicy(initialDelay: .milliseconds(20), maxDelay: .milliseconds(100), requestTimeout: .milliseconds(400)))
+        store.start(); defer { store.stop() }
+        #expect(await waitUntil { store.hasLoaded && store.aws.profiles != nil })
+        server.delays = ["connectors.connect": .milliseconds(900), "connectors.check": .milliseconds(900)]
+        await store.aws.connect()
+        #expect(store.aws.failure == nil && store.connector("aws")?.state == .connected)
+        let checked = try await store.client.checkService("aws")
+        #expect(checked.state == .connected)
+    }
+
     @Test func theEmptyInboxNamesAws() async throws {
         let (server, store) = try await loaded { $0.offerAws() }
         defer { store.stop(); server.stop() }
