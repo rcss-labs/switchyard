@@ -5664,6 +5664,39 @@ private slots:
         QCOMPARE(s.daemon.tells[0].value("text").toString(), QString("Read src/refund.rs before you go on."));
     }
 
+    void editingTheWordsInFilesKeepsThemThereUntilThePanelCloses()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        s.controller.selectAgent("s1");
+        QTRY_VERIFY(shown(s, "panelButton-files"));
+        s.settle(400);
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filePath_read:src/pay.rs"));
+        QMetaObject::invokeMethod(s.itemNamed("filesList"), "positionViewAtEnd");
+        QTRY_VERIFY(shown(s, "fileTell_never:src/refund.rs"));
+        s.settle(300);
+        click(s, "fileTell_never:src/refund.rs");
+        QTRY_VERIFY(shown(s, "filesTell"));
+        click(s, "filesTell");
+        auto *field = s.itemNamed("filesTell");
+        QVERIFY(field->hasActiveFocus());
+        QTest::keyClick(s.window->quickWidget(), Qt::Key_X);
+        s.settle(300);
+        QVERIFY(!shown(s, "strayNote"));
+        QVERIFY(field->hasActiveFocus());
+        const QString typed = field->property("text").toString();
+        QVERIFY(typed.contains('x'));
+        // With the panel gone the words are still offered.
+        click(s, "panelClose");
+        QTRY_VERIFY(shown(s, "strayText"));
+        QCOMPARE(::textOf(s, "strayText"), typed);
+        // And back in the panel they stand in one place again.
+        click(s, "panelButton-files");
+        QTRY_VERIFY(shown(s, "filePath_read:src/pay.rs"));
+    }
+
     void closingTheFilesPanelForgetsTheSearch()
     {
         Harness s;
