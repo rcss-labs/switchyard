@@ -3,6 +3,7 @@
 
 use crate::error::IntakeError;
 use crate::http::percent_encode;
+use crate::markdown::{escape, escape_line_starts};
 use crate::source::truncate_title;
 use chrono::{DateTime, NaiveDate, NaiveTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -32,7 +33,7 @@ pub struct Alarm {
     pub region: String,
     pub kind: AlarmKind,
     pub reason: String,
-    pub since: DateTime<Utc>,
+    pub since: Option<DateTime<Utc>>,
     /// The metric with its dimensions and threshold, or the rule of a composite alarm.
     pub rule: String,
 }
@@ -57,6 +58,20 @@ pub struct Cause {
     pub account_name: String,
     pub usage_type: String,
     pub contribution_usd: f64,
+}
+
+/// What of an answer could be read. Nothing may be taken for gone while `unreadable` is not 0.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Read<T> {
+    pub items: Vec<T>,
+    pub unreadable: usize,
+}
+
+/// A tag of a resource.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tag {
+    pub key: String,
+    pub value: String,
 }
 
 /// The profile that was asked about costs.
@@ -104,35 +119,64 @@ fn largest<'a>(
 }
 
 /// The firing alarms of an answer of `cloudwatch describe-alarms`.
-pub fn alarms(json: &str) -> Result<Vec<Alarm>, IntakeError> {
+pub fn alarms(json: &str) -> Result<Read<Alarm>, IntakeError> {
     let answer = answer(json)?;
     let lists = [
         ("MetricAlarms", AlarmKind::Metric),
         ("CompositeAlarms", AlarmKind::Composite),
         ("LogAlarms", AlarmKind::Log),
     ];
-    let mut alarms = Vec::new();
-    for (list, kind) in lists {
-        alarms.extend(rows(&answer[list]).filter_map(|found| read_alarm(found, kind)));
+    let mut read = Read {
+        items: Vec::new(),
+        unreadable: 0,
+    };
+    for (name, kind) in lists {
+        // A CLI that does not know a kind of alarm leaves its list out.
+        if kind != AlarmKind::Metric && answer.get(name).is_none() {
+            continue;
+        }
+        for found in list(&answer, name)? {
+            // A state that is not ALARM is no fault of the answer.
+            if !matches!(found["StateValue"].as_str(), None | Some("ALARM")) {
+                continue;
+            }
+            match read_alarm(found, kind) {
+                Some(alarm) => read.items.push(alarm),
+                None => read.unreadable += 1,
+            }
+        }
     }
-    Ok(alarms)
+    Ok(read)
 }
 
-/// Whether the answer of `cloudwatch list-tags-for-resource` holds the tag. An empty `value`
-/// means any; without a `key` no alarm has the tag.
-pub fn has_tag(json: &str, key: &str, value: &str) -> Result<bool, IntakeError> {
+/// The tags in the answer of `cloudwatch list-tags-for-resource` that are the wanted one: none
+/// when the alarm does not have it. An empty `value` means any; without a `key` there is none.
+pub fn has_tag(json: &str, key: &str, value: &str) -> Result<Read<Tag>, IntakeError> {
     let answer = answer(json)?;
-    let found = rows(&answer["Tags"])
-        .any(|tag| tag["Key"] == key && (value.is_empty() || tag["Value"] == value));
-    Ok(!key.is_empty() && found)
+    let mut read = read_each(list(&answer, "Tags")?, |tag| {
+        Some(Tag {
+            key: tag["Key"].as_str()?.into(),
+            value: tag["Value"].as_str()?.into(),
+        })
+    });
+    read.items.retain(|tag| {
+        !key.is_empty() && tag.key == key && (value.is_empty() || tag.value == value)
+    });
+    Ok(read)
 }
 
 /// The anomalies of an answer of `ce get-anomalies`.
-pub fn anomalies(json: &str) -> Result<Vec<Anomaly>, IntakeError> {
+pub fn anomalies(json: &str) -> Result<Read<Anomaly>, IntakeError> {
     let answer = answer(json)?;
-    Ok(rows(&answer["Anomalies"])
-        .filter_map(read_anomaly)
-        .collect())
+    Ok(read_each(list(&answer, "Anomalies")?, read_anomaly))
+}
+
+fn read_each<T>(rows: &[Value], read: impl Fn(&Value) -> Option<T>) -> Read<T> {
+    let items: Vec<T> = rows.iter().filter_map(read).collect();
+    Read {
+        unreadable: rows.len() - items.len(),
+        items,
+    }
 }
 
 /// An answer is a JSON object. Anything else is none, and settles nothing.
@@ -140,10 +184,20 @@ fn answer(json: &str) -> Result<Value, IntakeError> {
     serde_json::from_str::<Value>(json)
         .ok()
         .filter(Value::is_object)
-        .ok_or_else(|| IntakeError::BadResponse {
-            service: SERVICE,
-            message: "not an answer of the aws command".into(),
-        })
+        .ok_or_else(not_an_answer)
+}
+
+/// A list the answer must hold: without it, nothing is known to be gone.
+fn list<'a>(answer: &'a Value, name: &str) -> Result<&'a [Value], IntakeError> {
+    let list = answer[name].as_array();
+    list.map(Vec::as_slice).ok_or_else(not_an_answer)
+}
+
+fn not_an_answer() -> IntakeError {
+    IntakeError::BadResponse {
+        service: SERVICE,
+        message: "not an answer of the aws command".into(),
+    }
 }
 
 fn rows(list: &Value) -> impl Iterator<Item = &Value> {
@@ -162,8 +216,13 @@ pub(crate) fn line(text: &str) -> String {
 
 /// A longer text, which keeps its lines.
 fn long(text: &str) -> String {
-    let kept = text.chars().filter(|c| *c == '\n' || !breaks(*c));
-    kept.take(LONGEST_DETAIL).collect()
+    let text = text.replace('\t', " ");
+    let mut kept = text.chars().filter(|c| *c == '\n' || !breaks(*c));
+    let mut out: String = kept.by_ref().take(LONGEST_DETAIL).collect();
+    if kept.next().is_some() {
+        out.push('…');
+    }
+    out
 }
 
 fn text(value: &Value) -> &str {
@@ -195,7 +254,7 @@ fn arn_parts(arn: &str) -> Option<(&str, &str, &str)> {
         return None;
     }
     let parts: Vec<&str> = arn.splitn(7, ':').collect();
-    let ["arn", _, "cloudwatch", region, account, "alarm", name] = parts[..] else {
+    let ["arn", "aws", "cloudwatch", region, account, "alarm", name] = parts[..] else {
         return None;
     };
     let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
@@ -208,9 +267,6 @@ fn arn_parts(arn: &str) -> Option<(&str, &str, &str)> {
 }
 
 fn read_alarm(found: &Value, kind: AlarmKind) -> Option<Alarm> {
-    if !matches!(found["StateValue"].as_str(), None | Some("ALARM")) {
-        return None;
-    }
     let arn = text(&found["AlarmArn"]);
     let (region, account, name) = arn_parts(arn)?;
     let shown = match text(&found["AlarmName"]) {
@@ -222,10 +278,8 @@ fn read_alarm(found: &Value, kind: AlarmKind) -> Option<Alarm> {
         AlarmKind::Composite => text(&found["AlarmRule"]).into(),
         AlarmKind::Log => log_rule(found),
     };
-    // Without a time it has fired as long as anyone knows: a time of now would never be old.
     let since = time(&found["StateTransitionedTimestamp"])
-        .or_else(|| time(&found["StateUpdatedTimestamp"]))
-        .unwrap_or_default();
+        .or_else(|| time(&found["StateUpdatedTimestamp"]));
     Some(Alarm {
         arn: arn.into(),
         name: line(shown),
@@ -264,9 +318,12 @@ fn over(period: &Value) -> String {
 fn metric_rule(found: &Value) -> String {
     let query = text(&found["EvaluationCriteria"]["PromQLCriteria"]["Query"]);
     if !query.is_empty() {
-        return line(query);
+        return query.replace(breaks, " ");
     }
-    let subject = match found["Metrics"].as_array() {
+    let math = found["Metrics"]
+        .as_array()
+        .filter(|parts| !parts.is_empty());
+    let subject = match math {
         // Metric math: each part, then the one that is compared.
         Some(parts) => {
             let each: Vec<String> = parts
@@ -367,25 +424,39 @@ fn read_anomaly(found: &Value) -> Option<Anomaly> {
             contribution_usd: cause["Impact"]["Contribution"].as_f64().unwrap_or(0.0),
         })
         .collect();
-    // The dimension of a monitor is a service only for some: of an account monitor it is a number.
-    let dimension = line(text(&found["DimensionValue"]));
-    let service = match largest(causes.iter(), |cause| &cause.service) {
-        Some(service) => service.to_string(),
-        None if dimension.chars().all(|c| c.is_ascii_digit()) => String::new(),
-        None => dimension,
-    };
+    // Not `DimensionValue`: it is a service only for a monitor by service, and the answer does not
+    // say by what its monitor is.
+    let service = largest(causes.iter(), |cause| &cause.service)
+        .unwrap_or("")
+        .to_string();
+    let total = impact["TotalImpact"]
+        .as_f64()
+        .or_else(|| impact["MaxImpact"].as_f64())?;
     (!id.is_empty()).then(|| Anomaly {
         id,
         service,
         start,
         end,
-        impact_usd: impact["TotalImpact"]
-            .as_f64()
-            .or_else(|| impact["MaxImpact"].as_f64())
-            .unwrap_or(0.0),
+        impact_usd: total,
         causes,
         monitor_arn: line(text(&found["MonitorArn"])),
     })
+}
+
+/// Dollars with whole cents, cut and not rounded: an amount under the limit must not look as if
+/// it had reached it.
+pub(crate) fn dollars(amount: f64) -> String {
+    // Nine places, so that 0.29 is not cut to 0.28 for being stored as 0.28999999999999998.
+    let exact = format!("{:.9}", amount.abs());
+    let cents = exact
+        .find('.')
+        .map_or(exact.as_str(), |dot| &exact[..dot + 3]);
+    let sign = if amount < 0.0 && cents != "0.00" {
+        "-"
+    } else {
+        ""
+    };
+    format!("{sign}${cents}")
 }
 
 /// The alarm in the console of its region.
@@ -455,21 +526,28 @@ fn detail(type_label: &str, chip: String, tone: Tone, facts: &[(&str, &str)]) ->
     }
 }
 
+/// Text from outside, as Markdown that shows it as it is.
+fn markdown(text: &str) -> String {
+    escape_line_starts(&escape(text))
+}
+
 /// The item of a firing alarm; `profile` is the owner's name for its account.
-pub fn alarm_item(alarm: &Alarm, profile: &str) -> SourceItem {
+/// `now` stands in for the time of an alarm that has none.
+pub fn alarm_item(alarm: &Alarm, profile: &str, now: DateTime<Utc>) -> SourceItem {
     let profile = line(profile);
     let facts = [("Account", profile.as_str()), ("Region", &alarm.region)];
     let detail = detail("Alarm", "Alarm".into(), Tone::Bad, &facts);
-    let mut body = format!("{profile} · {}", alarm.region);
+    // The body is Markdown, all other fields are plain.
+    let mut body = markdown(&format!("{profile} · {}", alarm.region));
     if !alarm.reason.is_empty() {
-        body.push_str(&format!("\n{}", alarm.reason));
+        body.push_str(&format!("\n\n{}", markdown(&alarm.reason)));
     }
     SourceItem {
         url: alarm_url(alarm),
         title: alarm.name.clone(),
         body,
         status: "ALARM".into(),
-        updated_at: alarm.since,
+        updated_at: alarm.since.unwrap_or(now),
         ..item(alarm.arn.clone(), detail)
     }
 }
@@ -486,7 +564,7 @@ pub fn anomaly_item(anomaly: &Anomaly, asked: &AskedProfile, spent: Option<&str>
         ("Service", &anomaly.service),
         ("Region", region),
     ];
-    let chip = format!("${:.2}", anomaly.impact_usd);
+    let chip = dollars(anomaly.impact_usd);
     let detail = detail("Cost", chip, Tone::Attention, &facts);
     let since = format!("since {}", anomaly.start.format("%-d %B"));
     let body: Vec<&str> = [account.as_str(), region, &since]
@@ -497,7 +575,7 @@ pub fn anomaly_item(anomaly: &Anomaly, asked: &AskedProfile, spent: Option<&str>
     SourceItem {
         url: anomaly_url(anomaly),
         title: cost_title(anomaly),
-        body: body.join(" · "),
+        body: markdown(&body.join(" · ")),
         status: "ANOMALY".into(),
         updated_at: changed.and_time(NaiveTime::MIN).and_utc(),
         ..item(format!("cost/{}/{}", asked.account_id, anomaly.id), detail)
@@ -516,12 +594,12 @@ mod tests {
     const ANOMALIES: &str = include_str!("../tests/fixtures/aws/get-anomalies.json");
 
     fn alarm(name: &str) -> Alarm {
-        let all = alarms(ALARMS).unwrap();
+        let all = alarms(ALARMS).unwrap().items;
         all.into_iter().find(|a| a.name == name).expect(name)
     }
 
     fn anomaly(id: &str) -> Anomaly {
-        let all = anomalies(ANOMALIES).unwrap();
+        let all = anomalies(ANOMALIES).unwrap().items;
         all.into_iter().find(|a| a.id == id).expect(id)
     }
 
@@ -549,7 +627,7 @@ mod tests {
 
     #[test]
     fn metric_composite_and_log_alarms_are_read() {
-        let all = alarms(ALARMS).unwrap();
+        let all = alarms(ALARMS).unwrap().items;
         let kinds: Vec<AlarmKind> = all.iter().map(|a| a.kind).collect();
         use AlarmKind::{Composite, Log, Metric};
         assert_eq!(kinds, [Metric, Metric, Composite, Log]);
@@ -558,14 +636,18 @@ mod tests {
         assert_eq!(metric.account_id, "111111111111");
         assert_eq!(metric.region, "eu-west-1");
         assert_eq!(metric.description, "Too many errors");
-        assert_eq!(metric.since, at("2026-12-25T11:58:00Z"));
+        assert_eq!(metric.since, Some(at("2026-12-25T11:58:00Z")));
         assert_eq!(
             metric.rule,
             "AWS/ApplicationELB HTTPCode_Target_5XX_Count (LoadBalancer=app/orders/abc): \
              Sum over 60 s > 5, 3 of 3 periods"
         );
         let math = alarm("math-alarm");
-        assert_eq!(math.since, at("2026-12-25T11:00:00Z"), "no transition time");
+        assert_eq!(
+            math.since,
+            Some(at("2026-12-25T11:00:00Z")),
+            "no transition time"
+        );
         assert_eq!(
             math.rule,
             "e1 = m1*2; m1 = N M (a=b) Average over 60 s: e1 > 1, 1 of 1 periods"
@@ -575,7 +657,7 @@ mod tests {
             "ALARM(\"orders/5xx rate #1 é\")"
         );
         let log = alarm("orders-errors-in-logs");
-        assert_eq!(log.since.timestamp_millis(), 1_798_200_000_500);
+        assert_eq!(log.since.unwrap().timestamp_millis(), 1_798_200_000_500);
         assert_eq!(
             log.rule,
             "count(*) of \"fields @message | filter level = 'error'\" in /orders/api > 10, \
@@ -599,41 +681,49 @@ mod tests {
                 "StateUpdatedTimestamp": time,
             }]});
             let read = alarms(&answer.to_string()).unwrap();
-            assert_eq!(read[0].since, at("2026-12-25T11:58:00Z"), "{time}");
+            assert_eq!(
+                read.items[0].since,
+                Some(at("2026-12-25T11:58:00Z")),
+                "{time}"
+            );
 
             let answer = json!({"Anomalies": [{
                 "AnomalyId": "a", "AnomalyStartDate": time, "Impact": {"MaxImpact": 1.0},
             }]});
             let read = anomalies(&answer.to_string()).unwrap();
-            assert_eq!(read[0].start.to_string(), "2026-12-25", "{time}");
+            assert_eq!(read.items[0].start.to_string(), "2026-12-25", "{time}");
         }
+    }
+
+    fn tagged(json: &str, key: &str, value: &str) -> bool {
+        !has_tag(json, key, value).unwrap().items.is_empty()
     }
 
     #[test]
     fn a_tag_needs_its_key_and_its_value() {
-        assert!(has_tag(TAGS, "switchyard", "").unwrap());
-        assert!(has_tag(TAGS, "switchyard", "yes").unwrap());
-        assert!(!has_tag(TAGS, "switchyard", "no").unwrap());
-        assert!(!has_tag(TAGS, "Switchyard", "").unwrap());
-        assert!(!has_tag(TAGS, "switchyard", "Yes").unwrap());
-        assert!(!has_tag(TAGS, "", "").unwrap());
-        assert!(!has_tag(TAGS, "", "yes").unwrap());
+        assert!(tagged(TAGS, "switchyard", ""));
+        assert!(tagged(TAGS, "switchyard", "yes"));
+        assert!(!tagged(TAGS, "switchyard", "no"));
+        assert!(!tagged(TAGS, "Switchyard", ""));
+        assert!(!tagged(TAGS, "switchyard", "Yes"));
+        assert!(!tagged(TAGS, "", ""));
+        assert!(!tagged(TAGS, "", "yes"));
         assert!(has_tag("not json", "switchyard", "").is_err());
     }
 
     #[test]
     fn an_alarm_shows_where_and_why() {
         let alarm = alarm("orders/5xx rate #1 é");
-        let item = alarm_item(&alarm, "production");
+        let item = alarm_item(&alarm, "production", at("2026-12-25T12:30:00Z"));
         assert_eq!(item.source, SourceKind::Aws);
         assert_eq!(item.external_id, alarm.arn);
         assert_eq!(item.id, format!("aws:{}", alarm.arn));
         assert_eq!(item.title, "orders/5xx rate #1 é");
         assert_eq!(
             item.body,
-            "production · eu-west-1\nThreshold crossed: 3 datapoints were greater than 5.0"
+            "production · eu-west-1\n\nThreshold crossed: 3 datapoints were greater than 5.0"
         );
-        assert_eq!(item.updated_at, alarm.since);
+        assert_eq!(Some(item.updated_at), alarm.since);
         assert_eq!(
             item.url,
             "https://eu-west-1.console.aws.amazon.com/cloudwatch/home?region=eu-west-1\
@@ -693,7 +783,7 @@ mod tests {
         let bare = json!({"Anomalies": [{
             "AnomalyId": "x", "AnomalyStartDate": "2026-12-03", "Impact": {"TotalImpact": 7},
         }]});
-        let bare = &anomalies(&bare.to_string()).unwrap()[0];
+        let bare = &anomalies(&bare.to_string()).unwrap().items[0];
         let item = anomaly_item(bare, &asked(), None);
         assert_eq!(item.title, "AWS costs more than usual");
         assert_eq!(item.body, "since 3 December");
@@ -779,24 +869,147 @@ mod tests {
     #[test]
     fn unknown_fields_and_an_empty_answer_do_no_harm() {
         // The fixtures hold fields that are not known.
-        assert_eq!(alarms(ALARMS).unwrap().len(), 4);
-        assert_eq!(anomalies(ANOMALIES).unwrap().len(), 2);
-        let empty = r#"{"MetricAlarms": [], "CompositeAlarms": []}"#;
-        assert!(alarms(empty).unwrap().is_empty());
-        assert!(anomalies(r#"{"Anomalies": []}"#).unwrap().is_empty());
-        assert!(!has_tag(r#"{"Tags": []}"#, "a", "").unwrap());
+        let read = alarms(ALARMS).unwrap();
+        assert_eq!((read.items.len(), read.unreadable), (4, 0));
+        let read = anomalies(ANOMALIES).unwrap();
+        assert_eq!((read.items.len(), read.unreadable), (2, 0));
+        assert_eq!(has_tag(TAGS, "switchyard", "").unwrap().unreadable, 0);
+        let empty = alarms(r#"{"MetricAlarms": []}"#).unwrap();
+        assert_eq!((empty.items.len(), empty.unreadable), (0, 0));
+        assert!(anomalies(r#"{"Anomalies": []}"#).unwrap().items.is_empty());
+        assert!(!tagged(r#"{"Tags": []}"#, "a", ""));
         // What is no answer settles nothing: it is an error, not an empty list.
-        for none in ["", "null", "[]", "An error occurred"] {
+        for none in ["", "null", "[]", "{}", "An error occurred"] {
             assert!(alarms(none).is_err(), "{none}");
             assert!(anomalies(none).is_err(), "{none}");
             assert!(has_tag(none, "a", "").is_err(), "{none}");
         }
-        // A state that is not ALARM is not a firing alarm.
+        assert!(alarms(r#"{"MetricAlarms": null}"#).is_err());
+        assert!(alarms(r#"{"MetricAlarms": [], "LogAlarms": 1}"#).is_err());
+        // A state that is not ALARM is not a firing alarm, and is no fault of the answer.
         let other = json!({"MetricAlarms": [{
             "AlarmName": "a", "StateValue": "SOMETHING_NEW",
             "AlarmArn": "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:a",
         }]});
-        assert!(alarms(&other.to_string()).unwrap().is_empty());
+        let read = alarms(&other.to_string()).unwrap();
+        assert_eq!((read.items.len(), read.unreadable), (0, 0));
+    }
+
+    #[test]
+    fn what_cannot_be_read_is_counted() {
+        let answer = json!({"MetricAlarms": [
+            {"AlarmName": "a", "AlarmArn": "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:a"},
+            {"AlarmName": "no arn"},
+            {"AlarmArn": "arn:aws-cn:cloudwatch:cn-north-1:111111111111:alarm:a"},
+        ], "CompositeAlarms": [7]});
+        let read = alarms(&answer.to_string()).unwrap();
+        assert_eq!((read.items.len(), read.unreadable), (1, 3));
+
+        let answer = json!({"Tags": [
+            {"Key": "a", "Value": ""}, {"Key": "b"}, {"Value": "c"},
+        ]});
+        let read = has_tag(&answer.to_string(), "a", "").unwrap();
+        assert_eq!((read.items.len(), read.unreadable), (1, 2));
+
+        let impact = json!({"MaxImpact": 1.0});
+        let answer = json!({"Anomalies": [
+            {"AnomalyId": "a", "AnomalyStartDate": "2026-12-01", "Impact": impact},
+            {"AnomalyStartDate": "2026-12-01", "Impact": impact},
+            {"AnomalyId": "no date", "Impact": impact},
+            {"AnomalyId": "no amount", "AnomalyStartDate": "2026-12-01"},
+        ]});
+        let read = anomalies(&answer.to_string()).unwrap();
+        assert_eq!((read.items.len(), read.unreadable), (1, 3));
+    }
+
+    #[test]
+    fn an_alarm_without_a_time_says_none() {
+        let answer = json!({"MetricAlarms": [{
+            "AlarmName": "a", "AlarmArn": "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:a",
+        }]});
+        let read = alarms(&answer.to_string()).unwrap().items;
+        assert_eq!(read[0].since, None);
+        let now = at("2026-12-25T12:30:00Z");
+        assert_eq!(alarm_item(&read[0], "p", now).updated_at, now);
+        assert!(!render_alarm(&read[0], "p").contains("Since"));
+    }
+
+    #[test]
+    fn rules_are_cut_with_a_sign_and_hold_no_tabs() {
+        let arn = "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:a";
+        let query = format!("up\t{}", "x".repeat(600));
+        let answer = json!({"MetricAlarms": [
+            {"AlarmArn": arn, "AlarmDescription": format!("a\tb{}", "y".repeat(2000)),
+             "EvaluationCriteria": {"PromQLCriteria": {"Query": query}}},
+            {"AlarmArn": arn, "Metrics": [], "Namespace": "N", "MetricName": "M",
+             "Statistic": "Sum", "Threshold": 1, "ComparisonOperator": "GreaterThanThreshold"},
+        ]});
+        let read = alarms(&answer.to_string()).unwrap().items;
+        assert_eq!(read[0].rule, format!("up {}", "x".repeat(600)));
+        assert!(
+            read[0].description.starts_with("a by"),
+            "{}",
+            read[0].description
+        );
+        assert!(read[0].description.ends_with("y…"));
+        assert_eq!(read[0].description.chars().count(), 1001);
+        assert_eq!(read[1].rule, "N M: Sum > 1");
+    }
+
+    #[test]
+    fn a_dimension_is_not_taken_for_a_service() {
+        for dimension in ["111111111111", "Team A", "Amazon S3"] {
+            let answer = json!({"Anomalies": [{
+                "AnomalyId": "a", "AnomalyStartDate": "2026-12-01",
+                "DimensionValue": dimension, "Impact": {"TotalImpact": 1},
+            }]});
+            let found = &anomalies(&answer.to_string()).unwrap().items[0];
+            let title = anomaly_item(found, &asked(), None).title;
+            assert_eq!(title, "AWS costs more than usual", "{dimension}");
+        }
+    }
+
+    #[test]
+    fn a_cost_without_an_account_says_that_aws_named_none() {
+        let answer = json!({"Anomalies": [{
+            "AnomalyId": "a", "AnomalyStartDate": "2026-12-01", "Impact": {"TotalImpact": 1},
+        }]});
+        let found = &anomalies(&answer.to_string()).unwrap().items[0];
+        let brief = render_anomaly(found, &asked(), None);
+        assert!(
+            brief.contains(
+                "Use the AWS profile payer.\nAWS did not name the account that spent it: payer \
+                 is the profile that was asked about costs.\n"
+            ),
+            "{brief}"
+        );
+    }
+
+    #[test]
+    fn an_amount_is_never_shown_as_more_than_it_is() {
+        for (amount, shown) in [
+            (4.999, "$4.99"),
+            (5.0, "$5.00"),
+            (0.29, "$0.29"),
+            (42.1, "$42.10"),
+            (-5.0, "-$5.00"),
+            (-0.001, "$0.00"),
+        ] {
+            let answer = json!({"Anomalies": [{
+                "AnomalyId": "a", "AnomalyStartDate": "2026-12-01",
+                "Impact": {"TotalImpact": amount},
+                "RootCauses": [{"Service": "S", "Impact": {"Contribution": amount}}],
+            }]});
+            let found = &anomalies(&answer.to_string()).unwrap().items[0];
+            let item = anomaly_item(found, &asked(), None);
+            assert_eq!(item.detail.unwrap().chips[0].text, shown);
+            let brief = render_anomaly(found, &asked(), None);
+            assert!(
+                brief.contains(&format!("Total impact: {shown}\n")),
+                "{brief}"
+            );
+            assert!(brief.contains(&format!("- S, {shown}\n")), "{brief}");
+        }
     }
 
     #[test]
@@ -811,12 +1024,13 @@ mod tests {
             {"AlarmName": "a", "AlarmArn": "arn:aws:cloudwatch:evil.test/x:111111111111:alarm:a"},
             {"AlarmName": "a", "AlarmArn": "--profile"},
         ]});
-        let read = alarms(&answer.to_string()).unwrap();
+        let read = alarms(&answer.to_string()).unwrap().items;
         assert_eq!(read.len(), 1);
-        let item = alarm_item(&read[0], "p");
+        let now = at("2026-12-25T12:30:00Z");
+        let item = alarm_item(&read[0], "p", now);
         assert_eq!(item.title.chars().count(), 201);
         assert!(!item.title.contains(char::is_control) && !item.title.contains('\u{2028}'));
-        assert!(item.body.chars().count() < 1100);
+        assert!(item.body.chars().count() < 2100);
         assert!(!item.body.contains('\u{1b}'));
         assert!(render_alarm(&read[0], "p").len() < 6_000);
 
@@ -829,8 +1043,9 @@ mod tests {
         let answer = json!({"Anomalies": [{
             "AnomalyId": "a/b c", "AnomalyStartDate": "2026-12-01", "RootCauses": causes,
             "MonitorArn": "arn:aws:ce::111111111111:anomalymonitor/..?#",
+            "Impact": {"TotalImpact": 1},
         }]});
-        let found = &anomalies(&answer.to_string()).unwrap()[0];
+        let found = &anomalies(&answer.to_string()).unwrap().items[0];
         let item = anomaly_item(found, &asked(), None);
         assert!(item.title.chars().count() < 230);
         assert!(!item.body.contains(char::is_control));
@@ -838,5 +1053,21 @@ mod tests {
         let brief = render_anomaly(found, &asked(), None);
         assert!(brief.contains("- 10 more are in AWS\n"), "{brief}");
         assert!(brief.contains("There is no profile for the account that spent most"));
+
+        // The body is Markdown: what AWS and the owner wrote stays text there.
+        let answer = json!({"MetricAlarms": [{
+            "AlarmArn": "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:a",
+            "StateReason": "[x](https://evil.test)\n# h\n<b>\n```",
+        }]});
+        let read = alarms(&answer.to_string()).unwrap().items;
+        assert!(read[0].reason.starts_with("[x]"), "the brief gets it raw");
+        let body = alarm_item(&read[0], "# *p*", now).body;
+        assert_eq!(
+            body,
+            "\\# \\*p\\* · eu-west-1\n\n\\[x\\](https://evil.test)\n\\# h\n\\<b>\n\\`\\`\\`"
+        );
+        let own = anomaly("two-accounts");
+        let body = anomaly_item(&own, &asked(), Some("<i>")).body;
+        assert!(body.starts_with("\\<i> · eu-west-1 · "), "{body}");
     }
 }
