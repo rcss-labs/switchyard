@@ -522,6 +522,117 @@ async fn short_pieces_are_joined_and_the_sums_stay() {
     assert_eq!(lane(&got, "one")["your_turn_seconds"], 5 * 60);
 }
 
+/// (from, to) in minutes, rounded down.
+fn spans(value: &Value) -> Vec<(i64, i64)> {
+    let minute = |v: &Value| {
+        let at: DateTime<Utc> = v.as_str().unwrap().parse().unwrap();
+        (at - start()).num_minutes()
+    };
+    let spans = value.as_array().unwrap().iter();
+    spans
+        .map(|s| (minute(&s["from"]), minute(&s["to"])))
+        .collect()
+}
+
+#[tokio::test]
+async fn a_fitted_answer_begins_at_the_first_activity_and_folds_long_empty_times() {
+    let mut rig = rig().await;
+    record(&rig, "one", "running", after(200));
+    record(&rig, "one", "done", after(250));
+    // Shorter than a twentieth of the span: it stays.
+    record(&rig, "one", "running", after(270));
+    record(&rig, "one", "done", after(300));
+    record(&rig, "one", "running", after(500));
+    record(&rig, "one", "done", after(600));
+    let got = timeline(&mut rig, json!({"fit": true, "resolution_seconds": 1})).await;
+    // 200 minutes hold something, and a fiftieth of them stays on both sides.
+    let from: DateTime<Utc> = got["from"].as_str().unwrap().parse().unwrap();
+    assert_eq!((from - start()).num_minutes(), 196, "{got}");
+    assert_eq!(spans(&got["breaks"]), [(304, 496)]);
+    assert!(
+        got["notes"]
+            .to_string()
+            .contains("so the timeline starts there"),
+        "{got}"
+    );
+    // The sums are those of the span asked for, fitted or not.
+    let plain = timeline(&mut rig, json!({"resolution_seconds": 1})).await;
+    assert_eq!(plain["from"], iso(start()));
+    assert!(plain.get("breaks").is_none(), "{plain}");
+    assert_eq!(
+        lane(&got, "one")["worked_seconds"],
+        lane(&plain, "one")["worked_seconds"]
+    );
+}
+
+#[tokio::test]
+async fn a_fitted_answer_to_an_empty_span_is_that_span() {
+    let mut rig = rig().await;
+    let got = timeline(&mut rig, json!({"fit": true})).await;
+    assert_eq!(got["from"], iso(start()));
+    assert!(got.get("breaks").is_none(), "{got}");
+}
+
+#[tokio::test]
+async fn a_fitted_answer_joins_what_would_be_a_few_pixels_but_keeps_the_waits() {
+    let mut rig = rig().await;
+    record(&rig, "one", "running", after(0));
+    for (minute, state) in [(100, "done"), (103, "running"), (200, "waiting_on_me")] {
+        record(&rig, "one", state, after(minute));
+    }
+    record(&rig, "one", "running", after(201));
+    record(&rig, "one", "done", after(600));
+    let agent = |minute, name: &str, end| line("one", after(minute), "subagent", end, Some(name));
+    let tag = |minute, name: &str| record_of("one", after(minute), "tag", json!({"text": name}));
+    let mut lines = asked("one", 200, 201, "question").to_vec();
+    lines.extend([
+        agent(300, "first", false),
+        tag(301, "v1"),
+        tag(312, "v2"),
+        agent(330, "first", true),
+        tag(400, "v3"),
+    ]);
+    details(&rig, &lines);
+    // One pixel is a minute.
+    let got = timeline(&mut rig, json!({"fit": true, "resolution_seconds": 60})).await;
+    assert_eq!(
+        pieces(&got, "one")[..3],
+        [
+            piece("worked", 0, 200),
+            piece("waited", 200, 201),
+            piece("worked", 201, 600)
+        ],
+        "{got}"
+    );
+    // A subagent is a line under the lane: it is not counted with the moments above it.
+    assert_eq!(
+        marks(&got, "one")[1..],
+        [
+            mark("subagent", "first", 300, Some(330)),
+            mark("tag", "v1 seen (2)", 301, None),
+            mark("tag", "v3 seen", 400, None),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_removed_agent_that_did_next_to_nothing_is_short() {
+    let mut rig = rig().await;
+    let second = Duration::seconds(1);
+    for id in ["gone", "long", "here"] {
+        record(&rig, id, "running", after(100));
+        let end = if id == "long" { 90 } else { 30 };
+        record(&rig, id, "done", after(100) + second * end);
+    }
+    for id in ["gone", "long"] {
+        rig.store().delete_session(id).unwrap();
+    }
+    let got = timeline(&mut rig, json!({})).await;
+    assert_eq!(lane(&got, "gone")["short"], true, "{got}");
+    assert!(lane(&got, "long").get("short").is_none(), "{got}");
+    assert!(lane(&got, "here").get("short").is_none(), "{got}");
+}
+
 #[tokio::test]
 async fn a_span_over_31_days_is_refused() {
     let mut rig = rig().await;
@@ -875,4 +986,18 @@ async fn a_step_whose_start_is_not_known_is_not_given_to_another() {
     ])
     .await;
     assert_eq!(step, Value::Null);
+}
+
+#[tokio::test]
+async fn the_line_for_all_of_an_agents_work_is_no_step_of_it() {
+    let step = named_step(&[(0, "work", "", "running"), (40, "work", "running", "done")]).await;
+    assert_eq!(step, Value::Null);
+    let step = named_step(&[
+        (0, "work", "", "running"),
+        (10, "first", "todo", "running"),
+        (30, "first", "running", "done"),
+        (40, "work", "running", "done"),
+    ])
+    .await;
+    assert_eq!(step, "first");
 }

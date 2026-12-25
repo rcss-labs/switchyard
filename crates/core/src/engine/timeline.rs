@@ -3,7 +3,7 @@
 //! what has no recorded end gets none.
 
 use super::*;
-use chrono::{DateTime, Duration, Utc};
+use chrono::{DateTime, Duration, DurationRound, Utc};
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use switchyard_proto::{
@@ -21,6 +21,15 @@ const PIECES_IN_ALL: usize = 6000;
 const MARKS_IN_ALL: usize = 2500;
 const AT_ONCE: usize = 1000;
 const TEXT: usize = 120;
+/// In a fitted answer an empty time longer than this part of the span is folded.
+const FOLDED_PART: i32 = 20;
+/// What is less than this many pixels cannot be read apart, by a pointer or an eye.
+const PIECE_PIXELS: i32 = 4;
+const WAIT_PIXELS: i32 = 3;
+/// A mark that stands for several has room for its number.
+const MARK_PIXELS: i32 = 20;
+/// A removed agent that was busy for less has no line of its own in the apps.
+const SHORT_SECONDS: u64 = 60;
 /// The state of a question is written a moment after the state of its agent.
 const MOMENT: Duration = Duration::seconds(5);
 
@@ -188,6 +197,11 @@ fn tags(marks: &mut Vec<LaneMark>, seen: &[(DateTime<Utc>, String)]) {
     }
 }
 
+/// The step that Core gives an agent without a plan, for all of its work: it says nothing.
+fn whole_work(step: &str) -> bool {
+    step == "work" || step.ends_with(":work")
+}
+
 /// The steps of the plan log: those that finished are marks, and those that ran are intervals.
 fn read_plan(
     log: &[PlanChange],
@@ -212,8 +226,10 @@ fn read_plan(
             .any(|p| step.starts_with(p))
             || ["pull", "checks", "merge", "release", "work", "tag"].contains(&step);
         if let Some((from, running)) = began.remove(&key) {
-            let title = plain(&running.title);
-            of.steps.push(((from, Some(change.at)), title));
+            if !whole_work(step) {
+                let title = plain(&running.title);
+                of.steps.push(((from, Some(change.at)), title));
+            }
         } else if change.from == Some(PlanState::Running) {
             of.unnamed.push((DateTime::<Utc>::MIN_UTC, Some(change.at)));
         } else if !seen
@@ -246,7 +262,7 @@ fn read_plan(
         }
     }
     for ((session, step), (from, change)) in began {
-        if running.contains(&(session.to_string(), step.to_string())) {
+        if !whole_work(step) && running.contains(&(session.to_string(), step.to_string())) {
             let of = details.entry(session.to_string()).or_default();
             of.steps.push(((from, Some(now)), plain(&change.title)));
         }
@@ -660,6 +676,77 @@ fn lane_drawn(pieces: Vec<Piece>, asked: Duration, resolution: Duration) -> Vec<
     }
 }
 
+/// The marks of one lane. Subagents are lines under it and the others moments above it, so a
+/// fitted answer joins each only with its own.
+fn marks_drawn(marks: &[LaneMark], resolution: Duration, fit: bool) -> Vec<LaneMark> {
+    if !fit {
+        return clustered(marks, resolution);
+    }
+    let (under, above): (Vec<LaneMark>, Vec<LaneMark>) = marks
+        .iter()
+        .cloned()
+        .partition(|m| m.kind == LaneMarkKind::Subagent);
+    let mut drawn = clustered(&under, resolution);
+    drawn.extend(clustered(&above, resolution));
+    drawn.sort_by_key(|m| m.at);
+    drawn
+}
+
+/// Where a fitted answer begins, and the long times in it with nothing to show.
+fn fitted_axis(
+    lanes: &[Undrawn],
+    (from, to): (DateTime<Utc>, DateTime<Utc>),
+) -> (DateTime<Utc>, Vec<TimeSpan>) {
+    // An agent may stay ended, failed or in review for days: that is no activity.
+    let quiet = |kind| {
+        matches!(
+            kind,
+            PieceKind::Ended | PieceKind::Failed | PieceKind::Review
+        )
+    };
+    let mut busy: Vec<(DateTime<Utc>, DateTime<Utc>)> = Vec::new();
+    for (_, _, pieces, marks) in lanes {
+        busy.extend(pieces.iter().map(|p| match quiet(p.kind) {
+            true => (p.from, p.from),
+            false => (p.from, p.to),
+        }));
+        busy.extend(marks.iter().map(|m| (m.at, m.at)));
+    }
+    // What only goes on from before the span did not happen in it.
+    busy.retain(|b| b.1 > from && b.0 < to);
+    busy.sort();
+    if busy.is_empty() {
+        return (from, Vec::new());
+    }
+    let mut empty = Vec::new();
+    let mut end = from;
+    for (began, ended) in busy.into_iter().chain([(to, to)]) {
+        if (began - end) * FOLDED_PART > to - from {
+            empty.push((end, began));
+        }
+        end = end.max(ended);
+    }
+    let folded = empty
+        .iter()
+        .fold(Duration::zero(), |sum, e| sum + (e.1 - e.0));
+    // Some of it stays on both sides, so that what is there does not touch the edge.
+    let margin = ((to - from - folded) / 50).max(Duration::minutes(1));
+    let mut begins = from;
+    let mut breaks = Vec::new();
+    for (a, b) in empty {
+        let whole = |at: DateTime<Utc>| at.duration_trunc(Duration::seconds(1)).unwrap_or(at);
+        if a == from {
+            begins = whole(b - margin).max(from);
+        } else if b - margin > a + margin {
+            breaks.push(TimeSpan {
+                from: whole(a + margin),
+                to: whole(b - margin),
+            });
+        }
+    }
+    (begins, breaks)
+}
+
 /// How many worked and waited at each change; the most of each slice when there are too many.
 fn at_once(pieces: &[Vec<Piece>], resolution: Duration) -> Vec<AtOnce> {
     let mut steps: BTreeMap<DateTime<Utc>, (i64, i64)> = BTreeMap::new();
@@ -838,11 +925,20 @@ fn build(input: Input) -> Timeline {
                 .map(|s| s.host.clone())
                 .filter(|host| host != LOCAL_HOST),
             removed: !recorded.live,
+            short: false,
             pieces: Vec::new(),
             marks: Vec::new(),
             worked_seconds: seconds(&pieces, PieceKind::Worked),
             waited_seconds: seconds(&pieces, PieceKind::Waited),
             your_turn_seconds: seconds(&pieces, PieceKind::YourTurn),
+        };
+        let busy = lane.worked_seconds + lane.your_turn_seconds;
+        let lane = Lane {
+            short: lane.removed
+                && lane.waited_seconds == 0
+                && busy < SHORT_SECONDS
+                && marks.is_empty(),
+            ..lane
         };
         lanes.push((lane, began, pieces, marks));
     }
@@ -865,19 +961,38 @@ fn build(input: Input) -> Timeline {
         .map(|(_, _, pieces, _)| pieces.iter().filter(|p| stays(p.kind)).count())
         .sum();
     let in_all = PIECES_IN_ALL.max(2 * stay + lanes.len());
+    let (begins, breaks) = match get.fit {
+        true => fitted_axis(&lanes, (get.from, until)),
+        false => (get.from, Vec::new()),
+    };
+    // A pixel stands for less where less is drawn.
+    let folded = breaks
+        .iter()
+        .fold(begins - get.from, |sum, b| sum + (b.to - b.from));
+    let part = (span - folded).num_seconds() as f64 / span.num_seconds() as f64;
+    let pixel = Duration::milliseconds((resolution.num_milliseconds() as f64 * part) as i64)
+        .max(Duration::seconds(1));
+    let (apart, coarse, marked_apart) = match get.fit {
+        true => (
+            pixel * WAIT_PIXELS,
+            pixel * PIECE_PIXELS,
+            pixel * MARK_PIXELS,
+        ),
+        false => (resolution, resolution, resolution),
+    };
     let drawn = fitted(
         &lanes,
-        resolution,
+        coarse,
         (PIECES, in_all),
         span,
-        |(_, _, pieces, _), coarse| lane_drawn(pieces.clone(), resolution, coarse),
+        |(_, _, pieces, _), coarse| lane_drawn(pieces.clone(), apart, coarse),
     );
     let marked = fitted(
         &lanes,
-        resolution,
+        marked_apart,
         (MARKS, MARKS_IN_ALL),
         span,
-        |(.., marks), resolution| clustered(marks, resolution),
+        |(.., marks), apart| marks_drawn(marks, apart, get.fit),
     );
     let lanes: Vec<Lane> = lanes
         .into_iter()
@@ -917,8 +1032,15 @@ fn build(input: Input) -> Timeline {
         )),
     };
     notes.extend(clock);
+    if begins > get.from {
+        let date = begins.with_timezone(&chrono::Local);
+        notes.push(format!(
+            "There is nothing to show before {}, so the timeline starts there.",
+            date.format("%-d %B %Y, %H:%M")
+        ));
+    }
     Timeline {
-        from: get.from,
+        from: begins,
         to: get.to,
         states_since: recorded.states_since,
         details_since: first_line.into_iter().chain(first_change).min(),
@@ -927,8 +1049,9 @@ fn build(input: Input) -> Timeline {
             .iter()
             .map(|&(from, to)| TimeSpan { from, to })
             .collect(),
+        breaks,
         lanes,
-        at_once: at_once(&all_pieces, resolution),
+        at_once: at_once(&all_pieces, pixel),
         waited: waited(&ids, &all_pieces),
         more_lanes: (more > 0).then_some(more as u32),
         notes,

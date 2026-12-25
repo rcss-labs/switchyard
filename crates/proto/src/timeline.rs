@@ -12,6 +12,10 @@ pub struct TimelineGet {
     /// What one pixel stands for; shorter pieces are joined into `mixed`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resolution_seconds: Option<u64>,
+    /// Draw what is there: `from` may move later, long empty times come as `breaks`, and pieces
+    /// and marks are joined where they would not be read apart.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fit: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -23,6 +27,9 @@ pub struct Timeline {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub details_since: Option<DateTime<Utc>>,
     pub gaps: Vec<TimeSpan>,
+    /// Long times with nothing to show, for an axis that folds them. Only with `fit`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub breaks: Vec<TimeSpan>,
     pub lanes: Vec<Lane>,
     pub at_once: Vec<AtOnce>,
     pub waited: Waited,
@@ -79,6 +86,9 @@ pub struct Lane {
     pub host: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removed: bool,
+    /// Removed, never waited, and busy for less than a minute: apps fold these into one line.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub short: bool,
     pub pieces: Vec<Piece>,
     pub marks: Vec<LaneMark>,
     pub worked_seconds: u64,
