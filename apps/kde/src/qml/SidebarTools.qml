@@ -30,8 +30,7 @@ ColumnLayout {
         const next = !open
         forced = false
         app.toolsOpen = next
-        // On a low window the rows would open out of sight.
-        if (next) Qt.callLater(() => scroll.contentY = Math.max(0, Math.min(toolsRow.y, scroll.contentHeight - scroll.height)))
+        scroll.reveal = next
     }
 
     Rectangle { Layout.fillWidth: true; Layout.bottomMargin: Look.xs; implicitHeight: 1; color: Look.line }
@@ -44,6 +43,12 @@ ColumnLayout {
         Layout.preferredHeight: content.implicitHeight
         Layout.maximumHeight: content.implicitHeight
         Layout.minimumHeight: 0
+        /// Opened on a low window the rows would be out of sight: "Tools" goes to the top, once they have their places.
+        property bool reveal: false
+        function bringUp() { if (reveal) contentY = Math.max(0, Math.min(toolsRow.y, contentHeight - height)) }
+        onContentHeightChanged: Qt.callLater(bringUp)
+        onHeightChanged: Qt.callLater(bringUp)
+        onMovementStarted: reveal = false
         contentWidth: width
         contentHeight: content.implicitHeight
         boundsBehavior: Flickable.StopAtBounds

@@ -6378,7 +6378,8 @@ private slots:
         goes("row menu");
         // A tooltip at the sidebar's edge.
         auto *button = s.itemNamed("groupByButton");
-        QQmlExpression(qmlContext(button), button, "QQC2.ToolTip.show('Some words that are long enough to reach past the sidebar')").evaluate();
+        // The button stands high in the list: the words are put lower, beside the terminal.
+        QQmlExpression(qmlContext(button), button, "QQC2.ToolTip.show('Some words that are long enough to reach past the sidebar'); QQC2.ToolTip.toolTip.y = 260").evaluate();
         popupIsSeenOverTheTerminal(s, &at);
         QQmlExpression(qmlContext(button), button, "QQC2.ToolTip.hide()").evaluate();
         goes("tooltip");
@@ -6549,6 +6550,7 @@ private slots:
         QVERIFY(s.itemNamed("machineRow")->property("highlighted").toBool());
         s.openInbox();
         QTRY_VERIFY(!shown(s, "machineRow")); // the owner never opened it
+        s.shot("sidebar-tools-closed");
         click(s, "toolsRow");
         QVERIFY(shown(s, "machineRow"));
         QVERIFY(s.controller.property("toolsOpen").toBool());
@@ -6578,7 +6580,11 @@ private slots:
         s.daemon.seedInsight();
         s.daemon.seedCollisions();
         s.daemon.seedLimits();
+        s.daemon.seedTimeline();
+        s.daemon.seedSearch();
+        s.daemon.seedLogs();
         toolsSidebar(s);
+        QTRY_VERIFY(s.controller.timeline()->supported());
         s.smallestWindow();
         click(s, "toolsRow");
         auto *bar = s.itemNamed("sidebar");
@@ -6586,9 +6592,13 @@ private slots:
         auto *list = s.itemNamed("agentList");
         QVERIFY(QQuickTest::qWaitForPolish(s.window->quickWidget()->quickWindow()));
         s.shot("sidebar-tools-open");
+        // What was just opened is in sight, not below the notices and the limits.
+        const QRect view = sceneRect(s.itemNamed("lowerPart"));
+        QVERIFY2(view.contains(sceneRect(s.itemNamed("toolsRow"))), "Tools itself");
+        QVERIFY2(view.contains(sceneRect(s.itemNamed("timelineRow"))), qPrintable(QString("the first row under Tools ends at %1 of %2").arg(sceneRect(s.itemNamed("timelineRow")).bottom()).arg(view.bottom())));
         QVERIFY2(list->height() >= bar->height() * 0.4, qPrintable(QString("%1 of %2").arg(list->height()).arg(bar->height())));
         const QRect edge = sceneRect(bar);
-        for (const char *name : {"newAgentButton", "agentSearchField", "inboxNav", "planRow", "settingsRow", "coreStatus", "agentList", "lowerPart"}) {
+        for (const char *name : {"newAgentButton", "agentSearchField", "inboxNav", "questionsRow", "settingsRow", "coreStatus", "agentList", "lowerPart"}) {
             auto *item = s.itemNamed(name);
             QVERIFY2(item && item->isVisible(), name);
             const QRect r = sceneRect(item);
@@ -6597,7 +6607,7 @@ private slots:
         }
         // Every place to go is as high as the others and starts where they do.
         const QRect first = sceneRect(s.itemNamed("inboxNav"));
-        for (const char *name : {"planRow", "toolsRow", "timelineRow", "branchesRow", "searchRow", "logsRow", "usageRow", "machineRow", "skillsRow", "settingsRow"}) {
+        for (const char *name : {"questionsRow", "toolsRow", "timelineRow", "branchesRow", "searchRow", "logsRow", "usageRow", "machineRow", "skillsRow", "settingsRow"}) {
             auto *row = s.itemNamed(name);
             QVERIFY2(row && row->isVisible(), name);
             QVERIFY2(row->height() == first.height() && sceneRect(row).left() == first.left() && sceneRect(row).width() == first.width(), name);
@@ -6656,6 +6666,8 @@ private slots:
         QVERIFY(s.itemNamed("row_s5")->property("tip").toString().contains("build-box"));
         QVERIFY(s.itemNamed("row_s5")->property("tip").toString().contains("feat/eks-autoscaling"));
         QCOMPARE(s.itemNamed("rowLine_s7")->property("textFormat").toInt(), int(Qt::PlainText));
+        s.settle(600);
+        s.shot("sidebar-picked");
     }
 
     void theUpdateBannerStandsClearOfTheWindowsEdges()
