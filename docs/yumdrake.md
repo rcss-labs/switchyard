@@ -52,12 +52,24 @@ If you cannot have a service user, leave the field empty, or give a second token
 
 Agents use Yumdrake's own command, `yumdrake`. Switchyard does not install or update it. Install it on every computer where agents run, including remote hosts:
 
+Take a release's archive and check it against the release's checksums. This is for `cli-v0.1.0` on Linux x86_64; for another computer set `os` to `darwin` or `arch` to `arm64`, and for a newer release change `v` (see the [releases page](https://github.com/rcss-labs/yumdrake/releases), under tags that start with `cli-v`):
+
 ```sh
-curl -fsSL https://raw.githubusercontent.com/rcss-labs/yumdrake/main/cli/install.sh | bash
-yumdrake version
+v=cli-v0.1.0 os=linux arch=amd64
+name=yumdrake_${os}_${arch}
+url=https://github.com/rcss-labs/yumdrake/releases/download/$v
+curl -fsSLO "$url/$name.tar.gz"
+curl -fsSLO "$url/checksums.txt"
+grep " $name.tar.gz\$" checksums.txt | sha256sum -c   # on macOS: shasum -a 256 -c
 ```
 
-The script checks the download against the release's checksums and installs into `/usr/local/bin`, or into `~/.local/bin` when it cannot write there. Archives to install by hand are on the [releases page](https://github.com/rcss-labs/yumdrake/releases), under tags that start with `cli-v`.
+Only when that prints `OK`, install it into a folder on your `PATH`:
+
+```sh
+tar -xzf "$name.tar.gz"
+mkdir -p ~/.local/bin && mv "$name/yumdrake" ~/.local/bin/
+yumdrake version
+```
 
 You do not need `yumdrake login` for agents: they get the server and their token from Switchyard, and those win over a sign-in of your own on that computer. An agent on a remote host gets neither when the server is on `localhost`, which is another computer there.
 
