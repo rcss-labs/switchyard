@@ -1590,6 +1590,21 @@ mod aws_tests {
     }
 
     #[test]
+    fn what_aws_wrote_does_not_go_into_the_first_prompt_unfenced() {
+        let template: Template = serde_json::from_value(serde_json::json!(
+            {"name": "Look", "workspace": "worktree",
+             "first_prompt": "{ticket}|{title}|{description}"}
+        ))
+        .unwrap();
+        for item in aws_items() {
+            let fill = Fill::new(&template, Some(&item), None);
+            let title = &item.title;
+            assert_eq!(fill.message(), format!("{title}|{title}|"));
+            assert!(fill.blanks().is_empty());
+        }
+    }
+
+    #[test]
     fn a_title_without_latin_letters_or_digits_leaves_no_dash_at_the_end() {
         let [mut alarm, mut cost] = aws_items();
         for title in ["\u{5ea}\u{5e7}\u{5dc}\u{5d4} !!", "!!!", "-", ""] {

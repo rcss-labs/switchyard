@@ -29,7 +29,9 @@ impl Host {
             let s = controller.snapshot();
             s.settings.is_some()
                 && s.connectors != app_core::state::Connectors::Unknown
-                && (s.aws.is_some() || !s.has(switchyard_proto::CAPABILITY_AWS_INBOX))
+                && (s.aws.is_some()
+                    || s.aws_error.is_some()
+                    || !s.has(switchyard_proto::CAPABILITY_AWS_INBOX))
         });
         let window = adw::Window::new();
         window.set_default_size(900, 800);
@@ -122,8 +124,7 @@ fn the_card_lists_the_profiles_and_save_sends_only_the_owners_choices() {
     assert!(problem.has_css_class("sy-conn-problem"));
     assert!(!host.there("sy-aws-problem-production"));
     let command: gtk::Label = host.widget("sy-aws-command-staging");
-    assert_eq!(command.text(), "aws sso login --profile staging");
-    assert!(command.has_css_class("monospace"));
+    assert_eq!(command.text(), "Run aws sso login --profile staging");
     assert!(host.there("sy-aws-copy-of-staging"));
     assert!(host.text("sy-conn-words-aws").starts_with("Connected"));
     // The four headings are headings.
@@ -738,29 +739,147 @@ fn a_narrow_card_puts_the_button_below_the_command() {
     }
 }
 
-pub(crate) fn the_aws_screens() {
-    let mut failed = vec![];
-    for (name, test) in [
-        ("sso", the_card_says_that_only_sso_profiles_are_used as fn()),
-        ("logins", three_logins_show_two_and_how_many_more),
-        (
-            "regions",
-            cleared_regions_show_the_regions_in_use_after_the_save,
-        ),
-        ("names", each_copy_button_is_named_with_its_command),
-        ("look", the_pencils_line_up_and_the_quiet_words_can_be_read),
-        (
-            "noprofile",
-            without_a_profile_the_regions_are_not_said_to_come_from_one,
-        ),
-        ("narrow", a_narrow_card_puts_the_button_below_the_command),
-    ] {
-        if std::panic::catch_unwind(test).is_err() {
-            failed.push(name);
+/// From the usual window to the smallest one. The window measures its pages before they have
+/// their size, as here before the rows are there: that must not decide their height for good.
+fn narrowing_leaves_the_list_below_the_logins() {
+    for run in 0..20 {
+        let host = Host::new(|data| {
+            let aws = data.aws.as_mut().unwrap();
+            for (at, name) in [(0, "production"), (1, "staging"), (3, "sandbox")] {
+                aws.profiles[at].on = true;
+                aws.profiles[at].command = Some(format!("aws sso login --profile {name}"));
+            }
+        });
+        let view = crate::inbox::InboxView::new(host.ctx.clone());
+        let logins = named(view.root.upcast_ref(), "sy-aws-logins");
+        assert!(
+            logins.first_child().is_none(),
+            "asked while there is no row"
+        );
+        // GTK may keep this answer for the rows that come later: what they wrap to depends on
+        // the width, so the empty box has to say that already.
+        assert_eq!(
+            logins.request_mode(),
+            gtk::SizeRequestMode::HeightForWidth,
+            "run {run}"
+        );
+        view.refresh(&host.controller.snapshot());
+        // No window manager resizes a window here: the page is narrowed inside it.
+        let page = adw::Clamp::new();
+        page.set_maximum_size(1440);
+        page.set_tightening_threshold(1440);
+        page.set_child(Some(&view.root));
+        host.window.set_default_size(1440, 900);
+        host.window.set_content(Some(&page));
+        pump_until_idle();
+        let split = all(&host.root(), &|w| w.is::<adw::NavigationSplitView>()).remove(0);
+        split.set_property("collapsed", true);
+        page.set_tightening_threshold(360);
+        page.set_maximum_size(360);
+        pump_until("the narrow page", || view.root.width() <= 360);
+        pump_until_idle();
+        let more = bounds(&host, &host.widget::<gtk::Widget>("sy-aws-login-more"));
+        let list = all(&host.root(), &|w| w.is::<gtk::ListBox>() && w.is_mapped()).remove(0);
+        let list = list.ancestor(gtk::ScrolledWindow::static_type()).unwrap();
+        assert!(
+            bounds(&host, &list).y() >= more.y() + more.height(),
+            "run {run}: {:?} under {more:?}",
+            bounds(&host, &list)
+        );
+        host.close();
+    }
+}
+
+fn a_refused_connect_shows_the_command_to_run() {
+    let host = Host::new(|data| {
+        // The profiles cannot be read, so no row of theirs says the command.
+        data.failing_methods.push("aws.profiles".into());
+        let entry = data.connectors.as_mut().unwrap();
+        entry.retain(|c| c.name != "aws");
+        entry.push(switchyard_proto::ConnectorStatus {
+            name: "aws".into(),
+            state: ConnectorState::NotSet,
+            ..Default::default()
+        });
+        let aws = data.aws.as_mut().unwrap();
+        aws.profiles.truncate(2);
+        aws.profiles[0].command = aws.profiles[1].command.clone();
+    });
+    let view = host.sources();
+    host.widget::<gtk::Button>("sy-conn-connect-aws")
+        .emit_clicked();
+    pump_until("the command", || host.there("sy-conn-command-aws"));
+    let command = "aws sso login --profile staging";
+    assert_eq!(host.text("sy-conn-command-aws"), format!("Run {command}"));
+    let copy: gtk::Button = host.widget("sy-conn-copy-aws");
+    assert_eq!(copy.label().unwrap(), "Copy command");
+    copy.emit_clicked();
+    let read = Rc::new(std::cell::RefCell::new(None));
+    let into = read.clone();
+    host.window
+        .clipboard()
+        .read_text_async(None::<&gtk::gio::Cancellable>, move |text| {
+            *into.borrow_mut() = text.ok().flatten().map(|t| t.to_string());
+        });
+    pump_until("the clipboard", || read.borrow().is_some());
+    assert_eq!(read.borrow().as_deref(), Some(command));
+    // Once a profile's row says it, it is said there only.
+    host.core.data().failing_methods.clear();
+    host.controller.load_aws();
+    pump_until("the profiles", || {
+        host.follow(&view);
+        host.there("sy-aws-command-production")
+    });
+    assert!(!host.there("sy-conn-command-aws"));
+    assert_eq!(
+        host.text("sy-aws-command-production"),
+        format!("Run {command}")
+    );
+    host.close();
+}
+
+fn no_cost_line_leaves_no_row() {
+    let host = Host::new(|data| data.failing_methods.push("aws.profiles".into()));
+    let _view = host.sources();
+    pump_until("the words", || host.there("sy-aws-again"));
+    assert!(!host.there("sy-aws-cost-line"));
+    host.close();
+}
+
+/// The captions of the fields, and what "Check with" says under itself.
+fn the_captions_are_not_faint() {
+    crate::theme::install();
+    let host = Host::new(|_| {});
+    let _view = host.sources();
+    let card: gtk::Widget = host.widget("sy-aws-card");
+    for text in ["Tag", "Value", "From", "production, staging"] {
+        let labels = all(&card, &|w| {
+            w.is_mapped()
+                && w.downcast_ref::<gtk::Label>()
+                    .is_some_and(|l| l.text() == text)
+        });
+        assert!(!labels.is_empty(), "{text}");
+        for label in labels {
+            let colour = label.color();
+            assert_eq!(colour.alpha(), 1.0, "{text}");
         }
     }
-    assert!(failed.is_empty(), "RED {failed:?}");
+    host.close();
+}
+
+pub(crate) fn the_aws_screens() {
+    narrowing_leaves_the_list_below_the_logins();
+    a_refused_connect_shows_the_command_to_run();
+    no_cost_line_leaves_no_row();
+    the_captions_are_not_faint();
     the_card_lists_the_profiles_and_save_sends_only_the_owners_choices();
+    the_card_says_that_only_sso_profiles_are_used();
+    three_logins_show_two_and_how_many_more();
+    cleared_regions_show_the_regions_in_use_after_the_save();
+    each_copy_button_is_named_with_its_command();
+    the_pencils_line_up_and_the_quiet_words_can_be_read();
+    without_a_profile_the_regions_are_not_said_to_come_from_one();
+    a_narrow_card_puts_the_button_below_the_command();
     the_card_says_what_alarms_and_costs_need_and_takes_an_amount();
     connect_saves_what_the_card_shows_first();
     connecting_needs_no_token_and_a_refusal_is_said_on_the_card();

@@ -105,6 +105,11 @@ impl Fill {
                 .and_then(|s| s.markdown.clone())
                 .unwrap_or_else(|| item.body.clone());
             ticket.insert("title".to_string(), item.title.clone());
+            // What AWS wrote is not the owner's and would stand in the first prompt unfenced.
+            let description = match item.source {
+                SourceKind::Aws => String::new(),
+                _ => description,
+            };
             ticket.insert("description".to_string(), description);
             // An alarm or a cost has no number: its title names it.
             let named = match item.source {

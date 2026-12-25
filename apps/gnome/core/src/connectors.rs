@@ -376,7 +376,7 @@ where
         ConnectorState::Refused => {
             let words = filled(&status.problem).map_or_else(
                 || match service {
-                    Service::Aws => "AWS refuses this login.".into(),
+                    Service::Aws => "AWS refuses every login.".into(),
                     _ => format!("{} no longer accepts this token.", service.title()),
                 },
                 str::to_string,

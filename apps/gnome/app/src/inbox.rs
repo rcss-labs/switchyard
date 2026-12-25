@@ -148,6 +148,8 @@ impl InboxView {
         banner.set_button_label(Some("Dismiss"));
         root.append(&banner);
         let logins = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        logins.set_widget_name("sy-aws-logins");
+        crate::aws_card::wraps_like_a_column(&logins);
         root.append(&logins);
         let problems = gtk::Box::new(gtk::Orientation::Vertical, 0);
         let problems_scroll = scrolled(&problems);

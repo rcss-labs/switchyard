@@ -918,12 +918,26 @@ fn response(id: u64, outcome: Outcome) -> Response {
                     data: Some(json!({"field": field, "reason": reason})),
                 },
             ),
-            _ => Response::err(Some(id), code, message),
+            _ => match message.split_once(COMMAND_MARK) {
+                Some((command, reason)) if code == error_code::CONNECTOR_REFUSED => {
+                    Response::failure(
+                        Some(id),
+                        switchyard_proto::RpcError {
+                            code,
+                            message: reason.into(),
+                            data: Some(json!({"reason": reason, "command": command})),
+                        },
+                    )
+                }
+                _ => Response::err(Some(id), code, message),
+            },
         },
     }
 }
 
 const FIELD_MARK: char = '\u{1}';
+/// The same for what a refusal says to run.
+pub(super) const COMMAND_MARK: char = '\u{2}';
 
 fn refused(field: &str, reason: impl std::fmt::Display) -> (i64, String) {
     (

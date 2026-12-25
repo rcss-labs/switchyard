@@ -141,3 +141,31 @@ fn connecting_sends_no_token() {
         })
     });
 }
+
+#[test]
+fn a_refused_connect_keeps_the_command_to_run() {
+    let mut data = sample_data();
+    let mut aws = app_core::testing::aws_profiles();
+    aws.profiles.truncate(2);
+    aws.profiles[0].command = aws.profiles[1].command.clone();
+    data.aws = Some(aws);
+    let rig = ready(data);
+    let (tx, rx) = mpsc::channel::<RpcResult<()>>();
+    let request = ConnectRequest {
+        service: Service::Aws,
+        token: None,
+        site: None,
+        email: None,
+        unchecked: false,
+    };
+    let _handle = rig.controller.connect(request, move |r| {
+        let _ = tx.send(r);
+    });
+    match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+        Err(app_core::RpcError::RefusedCommand { message, command }) => {
+            assert_eq!(message, "The SSO login is expired.");
+            assert_eq!(command, "aws sso login --profile staging");
+        }
+        other => panic!("{other:?}"),
+    }
+}

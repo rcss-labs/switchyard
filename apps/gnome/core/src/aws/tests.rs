@@ -346,8 +346,37 @@ fn a_save_that_failed_lets_what_is_reversed_go() {
         ..AwsDraft::default()
     };
     draft.send();
-    draft.failed();
+    draft.failed(&fixture().profiles);
     draft.alarms = Some(true);
     draft.prune(&old, "", '.');
     assert!(draft.is_empty(), "{draft:?}");
+}
+
+#[test]
+fn a_save_without_changes_leaves_a_running_save_protected() {
+    let mut draft = AwsDraft {
+        alarms: Some(false),
+        ..AwsDraft::default()
+    };
+    draft.send();
+    let again = draft.clone();
+    draft.nothing_to_send(&again);
+    assert_eq!(draft.sending, 1);
+    assert_eq!(draft.alarms, Some(false), "not yet known to be stored");
+}
+
+#[test]
+fn after_a_failed_save_a_reversed_switch_does_not_stay() {
+    let profiles = fixture().profiles;
+    let mut draft = AwsDraft::default();
+    draft.switch(&profiles, &[], "staging", false);
+    draft.switch(&profiles, &[], "sandbox", true);
+    draft.send();
+    draft.switch(&profiles, &[], "staging", true);
+    draft.failed(&profiles);
+    assert_eq!(
+        draft.profiles,
+        [("sandbox".to_string(), true)],
+        "only what still differs"
+    );
 }

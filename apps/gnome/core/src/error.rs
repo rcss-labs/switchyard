@@ -14,6 +14,9 @@ pub enum RpcError {
     /// `connectors.*`: the service or Core does not accept what was entered in one field.
     #[error("{message}")]
     Refused { field: String, message: String },
+    /// `connectors.connect` for a service without a field: refused, with what the owner can run.
+    #[error("{message}")]
+    RefusedCommand { message: String, command: String },
     /// Core answered, but not with the shape the contract promises.
     #[error("unexpected answer from Core: {0}")]
     Decode(String),

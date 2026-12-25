@@ -242,6 +242,8 @@ progressbar.sy-limit-high > trough > progress {{ background: @error_bg_color; }}
 .sy-conn-problem {{ color: {problem}; }}
 .sy-conn-quiet {{ color: {quiet_ink}; }}
 #sy-aws-card .dim-label {{ color: {quiet_ink}; opacity: 1; }}
+#sy-aws-card row .subtitle {{ color: {quiet_ink}; opacity: 1; }}
+#sy-aws-card row.error .subtitle, #sy-aws-card row.sy-conn-problem .subtitle {{ color: {problem}; }}
 entry.sy-field, .sy-field-box {{ border: 1px solid alpha(currentColor, 0.3); border-radius: 6px; }}
 entry.sy-field {{ min-height: 34px; }}
 entry.sy-field.sy-bad {{ border-color: {problem}; }}
@@ -527,6 +529,19 @@ mod tests {
                 .unwrap();
             let card = if dark { "#36363a" } else { "#ffffff" };
             assert!(contrast(colour, card) >= 4.5, "{colour} on {card}");
+        }
+    }
+
+    #[test]
+    fn the_captions_of_the_aws_card_can_be_read() {
+        for dark in [false, true] {
+            let css = stylesheet(dark);
+            // The captions of entry rows and what an expander says under itself.
+            let rule = css
+                .lines()
+                .find(|l| l.starts_with("#sy-aws-card row .subtitle"))
+                .expect("a rule for the captions");
+            assert!(rule.contains("opacity: 1"), "{rule}");
         }
     }
 
