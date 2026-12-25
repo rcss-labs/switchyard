@@ -567,7 +567,7 @@ async fn serve(
         let params = claim_params(&session, &claim);
         let r = call_keeping(&mut client, &mut held, "runs.claim", params).await;
         launch = serde_json::from_value(r["result"].clone())
-            .unwrap_or_else(|_| panic!("the restarted launch was not there: {r}"));
+            .unwrap_or_else(|_| panic!("the restarted launch was not there: {}", r["error"]));
         launches.lock().unwrap().push(launch.clone());
     }
 }
@@ -690,6 +690,8 @@ pub struct RemoteHost {
     pub old_agents: Option<String>,
     /// What the Runner says its version is, for the next `start_runner`; else this one.
     pub version: Option<String>,
+    /// The owner's shell there, for the next `start_runner`; else none.
+    pub shell: Option<PathBuf>,
 }
 
 /// Ends what one session left behind. Never everything that has a mark: on this computer that
@@ -750,6 +752,7 @@ impl RemoteHost {
             stop: None,
             old_agents: None,
             version: None,
+            shell: None,
         };
         for dir in [&host.home, &host.run_dir] {
             std::fs::create_dir_all(dir).unwrap();
@@ -779,7 +782,7 @@ impl RemoteHost {
         )));
         let programs = Arc::new(switchyard_runner::programs::ProgramFinder::new(
             &self.home,
-            None,
+            self.shell.clone(),
             "/usr/bin:/bin".into(),
         ));
         config.programs = Some(programs.clone());

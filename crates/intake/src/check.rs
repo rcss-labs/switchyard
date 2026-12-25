@@ -207,9 +207,11 @@ pub fn yumdrake_server(pasted: &str) -> Option<String> {
 
 fn is_loopback(name: &str) -> bool {
     name == "localhost"
+        || name.ends_with(".localhost")
+        // `::ffff:127.0.0.1` is the loopback of IPv4, too.
         || name
             .parse::<std::net::IpAddr>()
-            .is_ok_and(|address| address.is_loopback())
+            .is_ok_and(|address| address.to_canonical().is_loopback())
 }
 
 /// Whether a server, as [`yumdrake_server`] writes it, is on the computer that asks.
@@ -508,6 +510,20 @@ pub async fn slack(client: &dyn HttpClient, token: &Token) -> Result<Identity, C
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_under_localhost_and_mapped_loopback_are_this_computer() {
+        for typed in [
+            "http://yum.localhost:8080",
+            "http://[::ffff:127.0.0.1]:8080",
+        ] {
+            let server = yumdrake_server(typed).unwrap_or_else(|| panic!("{typed} refused"));
+            assert!(yumdrake_on_this_computer(&server), "{typed}");
+        }
+        for typed in ["https://localhost.example.com", "https://[::ffff:10.0.0.1]"] {
+            assert!(!yumdrake_on_this_computer(typed), "{typed}");
+        }
+    }
 
     use crate::http::FakeHttp;
 

@@ -43,7 +43,7 @@ const YUMDRAKE_TEXT: &str =
 impl Engine {
     /// What an agent started on `host` now would be told.
     pub(in crate::engine) async fn taught_on(&self, host: &str) -> Taught {
-        let has_login = self.yumdrake_expected(host).await;
+        let has_login = self.yumdrake_env(host).await.gap.is_none();
         self.taught(host, has_login).await
     }
 

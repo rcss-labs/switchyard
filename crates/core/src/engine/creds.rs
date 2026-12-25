@@ -14,6 +14,9 @@ use switchyard_runner::ops::AwsProfile;
 use switchyard_runner::programs::{sets_yumdrake, YUMDRAKE_PAIR, YUMDRAKE_VARIABLES};
 use switchyard_secrets::{GitHostGrant, SecretsError};
 
+/// The version whose Runner knows `YUMDRAKE_PAIR`.
+const PAIR_BROUGHT_IN: (u32, u32, u32) = (0, 1, 20);
+
 /// What an agent on one computer gets of the agents' Yumdrake login.
 pub struct YumdrakeEnv {
     /// Both variables, or neither.
@@ -33,6 +36,8 @@ pub enum YumdrakeGap {
     OwnVariable,
     /// The server is on this computer, and the agent is not.
     LoopbackServer,
+    /// The Runner there is from before it could drop the pair.
+    OldRunner,
     Unreadable(String),
     /// The token was given for another server than the one set now.
     OldAddress,
@@ -233,6 +238,10 @@ impl Engine {
         if host != LOCAL_HOST && yumdrake_on_this_computer(&login.server) {
             return Err(YumdrakeGap::LoopbackServer);
         }
+        // It would pass the marker on, and give the pair over a variable of the owner's there.
+        if !self.runner_is_new_enough(host, PAIR_BROUGHT_IN) {
+            return Err(YumdrakeGap::OldRunner);
+        }
         if host == LOCAL_HOST && self.owners_shell_sets_yumdrake().await {
             return Err(YumdrakeGap::OwnVariable);
         }
@@ -242,16 +251,6 @@ impl Engine {
             .into_iter()
             .zip(values)
             .collect())
-    }
-
-    /// Whether an agent started on `host` now would get the two variables, as far as that is
-    /// known without reading the token.
-    pub(super) async fn yumdrake_expected(&self, host: &str) -> bool {
-        let local = host == LOCAL_HOST;
-        let usable = self.yumdrake_agents_may_get(local).await;
-        usable
-            && self.own_yumdrake_credential().is_none()
-            && !(local && self.owners_shell_sets_yumdrake().await)
     }
 
     fn running_session(&self, session_id: &str) -> Result<Session, RpcError> {

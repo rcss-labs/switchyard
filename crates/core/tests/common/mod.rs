@@ -63,12 +63,37 @@ pub struct Harness {
 }
 
 pub fn private_tempdir() -> tempfile::TempDir {
+    without_the_callers_secrets();
     let dir = tempfile::Builder::new()
         .prefix("sc")
         .tempdir_in("/tmp")
         .unwrap();
     std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     dir
+}
+
+/// The stand-ins for agents and shells inherit this process: whoever runs the tests may have
+/// secrets of their own exported, which a failing test would print, and Yumdrake variables, which
+/// would change what agents are given. `SWY_` variables are the tests' own.
+fn without_the_callers_secrets() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        let secret = [
+            "TOKEN",
+            "SECRET",
+            "PASSWORD",
+            "API_KEY",
+            "ACCESS_KEY",
+            "CREDENTIAL",
+        ];
+        for (name, _) in std::env::vars_os() {
+            let Some(text) = name.to_str() else { continue };
+            let theirs = text.starts_with("YUMDRAKE_") || secret.iter().any(|s| text.contains(s));
+            if theirs && !text.starts_with("SWY_") {
+                std::env::remove_var(&name);
+            }
+        }
+    });
 }
 
 pub fn start() -> Harness {
