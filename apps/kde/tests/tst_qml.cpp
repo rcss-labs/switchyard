@@ -7973,6 +7973,7 @@ void theBranchCopyButtonIsClearOfTheScrollBar()
     Harness s;
     s.daemon.seedInsight();
     QVERIFY(s.waitConnected());
+    openTools(s);
     QTRY_VERIFY(shown(s, "branchesRow"));
     click(s, "branchesRow");
     QTRY_VERIFY(shown(s, "branchesList"));
