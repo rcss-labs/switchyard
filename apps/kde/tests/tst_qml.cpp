@@ -1717,6 +1717,13 @@ private slots:
         QCOMPARE(s.controller.inbox()->get(0).value("itemId").toString(), QString("n24"));
         QCOMPARE(y(), before);
         QCOMPARE(list->property("chosenId").toString(), QString("n22"));
+        // Several at once: every one of them reaches the view as a change of its own.
+        s.daemon.inbox["n23"].updatedAt = now.addMSecs(1200);
+        s.daemon.inbox["n26"].updatedAt = now.addMSecs(1400);
+        s.daemon.inbox["n30"].updatedAt = now.addMSecs(1600);
+        readAnew();
+        QCOMPARE(s.controller.inbox()->get(0).value("itemId").toString(), QString("n30"));
+        QCOMPARE(y(), before);
         // At the top of the list what arrives there is seen.
         QMetaObject::invokeMethod(list, "positionViewAtBeginning");
         s.settle(300);
@@ -2014,6 +2021,17 @@ private slots:
         QTRY_VERIFY(!says());
         refuse = true;
         QMetaObject::invokeMethod(s.itemNamed("failureRetry"), "clicked");
+        QTRY_VERIFY(says());
+        s.controller.openAgent("s3", "terminal");
+        QTRY_VERIFY(!says());
+
+        // A failure without a reason has its Retry in the header.
+        Session unsaid = s.daemon.sessions["s7"];
+        unsaid.failureReason.clear();
+        s.daemon.pushSession(unsaid);
+        s.controller.openAgent("s7", "terminal");
+        QTRY_VERIFY(shown(s, "headerRetry"));
+        QMetaObject::invokeMethod(s.itemNamed("headerRetry"), "clicked");
         QTRY_VERIFY(says());
         s.controller.openAgent("s3", "terminal");
         QTRY_VERIFY(!says());
@@ -3898,6 +3916,48 @@ private slots:
         QTRY_COMPARE(s.server.countOf("sessions.graduate"), 1);
     }
 
+    void tabLeavesAFieldOfSeveralLines()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.newAgent();
+        QTRY_VERIFY(isWithin(focused(s), "promptField"));
+        press(s, Qt::Key_Tab);
+        QTRY_VERIFY(focused(s) && !isWithin(focused(s), "promptField"));
+        press(s, Qt::Key_Backtab, Qt::ShiftModifier);
+        QTRY_VERIFY(isWithin(focused(s), "promptField"));
+    }
+
+    void theSearchKeyWorksWithTheFilesPanelOpen()
+    {
+        Harness s;
+        s.daemon.seedInsight();
+        QVERIFY(s.waitConnected());
+        s.controller.openAgent("s1", "files");
+        QTRY_VERIFY(shown(s, "filesSearch"));
+        s.window->activateWindow();
+        press(s, Qt::Key_F, Qt::ControlModifier);
+        QTRY_VERIFY(isWithin(focused(s), "agentSearchField"));
+    }
+
+    void theKeyboardsPlaceInAnOpenDropdownIsSeen()
+    {
+        Harness s;
+        QVERIFY(s.waitConnected());
+        s.openSettings("general");
+        QObject *box = s.itemNamed("defaultAgentBox");
+        QVERIFY(box);
+        qobject_cast<QQuickItem *>(box)->forceActiveFocus(Qt::TabFocusReason);
+        press(s, Qt::Key_Space);
+        QTRY_VERIFY(box->property("down").toBool() || box->property("popup").value<QObject *>()->property("opened").toBool());
+        QObject *list = box->property("popup").value<QObject *>()->property("contentItem").value<QObject *>();
+        const int before = box->property("highlightedIndex").toInt();
+        press(s, before > 0 ? Qt::Key_Up : Qt::Key_Down);
+        QTRY_VERIFY(box->property("highlightedIndex").toInt() != before);
+        QTRY_COMPARE(list->property("currentIndex").toInt(), box->property("highlightedIndex").toInt());
+        QVERIFY(list->property("currentItem").value<QObject *>()->property("highlighted").toBool());
+    }
+
     void enterNeverSubmitsADialogThatDestroys()
     {
         Harness s;
@@ -3930,7 +3990,11 @@ private slots:
             QVERIFY(finish);
             QMetaObject::invokeMethod(finish, "open");
             QTRY_VERIFY(finish->property("opened").toBool());
+            // It opens a pull request, writes on the ticket and removes the worktree: not by a stray Return.
             press(s, Qt::Key_Return);
+            s.settle(200);
+            QCOMPARE(s.server.countOf("sessions.finish"), 0);
+            QMetaObject::invokeMethod(s.itemNamed("finishButtonsAccept"), "clicked");
             QTRY_COMPARE(s.server.countOf("sessions.finish"), 1);
             const QJsonObject steps = paramsOf(s, "sessions.finish").value("steps").toObject();
             const bool worktree = QString(id) == "s3";

@@ -2,6 +2,7 @@
 
 #include <KNotification>
 #include <KNotificationReplyAction>
+#include <KWindowSystem>
 #include "models/noticeplan.h"
 #include "models/question.h"
 #include "terminalslot.h"
@@ -296,6 +297,9 @@ void MainWindow::showMainWindow()
     show();
     raise();
     activateWindow();
+    // Wayland raises a window only for a token of the click that asks for it. Those of the tray and of a notification
+    // are with KWindowSystem; Qt knows only the one in the environment (a second start).
+    if (KWindowSystem::isPlatformWayland()) KWindowSystem::activateWindow(windowHandle());
 }
 
 void MainWindow::setInstance(SingleInstance *instance)
@@ -459,6 +463,7 @@ void MainWindow::showNotification(const QString &kind, const QString &title, con
     if (old) withdraw(old);
     ++m_shownNotifications;
     auto *n = new KNotification(QStringLiteral("agent-event"), plan.stays || pull ? KNotification::Persistent : KNotification::CloseOnTimeout);
+    connect(n, &KNotification::xdgActivationTokenChanged, n, [n] { KWindowSystem::setCurrentXdgActivationToken(n->xdgActivationToken()); });
     n->setProperty("syKey", key);
     m_lastNotification = n;
     n->setComponentName(QStringLiteral("switchyard"));

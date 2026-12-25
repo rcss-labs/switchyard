@@ -219,7 +219,7 @@ QString TerminalHost::ensureTerminal(const QString &agentId, const QStringList &
     terminal->startProgram(argv.first(), argv);
     const QDateTime started = QDateTime::currentDateTimeUtc();
     m_terminals.insert(agentId, {page, loaded.plugin, terminal->terminalProcessId(), false, argv, {}, ++m_serial, {started, {}, false, 0}});
-    if (m_current.isEmpty()) showTerminal(agentId);
+    if (m_current.isEmpty()) showTerminal(agentId, false); // whoever shows it knows whether a panel has the keys
     return {};
 }
 

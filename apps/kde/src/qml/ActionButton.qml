@@ -16,7 +16,7 @@ T.Button {
     Accessible.name: text || tip
     QQC2.ToolTip.visible: hovered && tip !== ""
     QQC2.ToolTip.delay: 500
-    QQC2.ToolTip.text: tip
+    QQC2.ToolTip.text: typeof app !== "undefined" && app ? app.plainText(tip) : tip // it may hold a name from outside
     Accessible.role: Accessible.Button
     contentItem: Item {
         Row {

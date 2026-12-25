@@ -63,6 +63,7 @@ Rectangle {
             Layout.fillWidth: true
             agent: page.agent
             onLinkRequested: page.linkRequested()
+            onRetryRequested: page.retry()
         }
         AccountLine {
             objectName: "agentAccount"

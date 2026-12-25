@@ -33,10 +33,9 @@ T.ScrollView {
         selectionColor: Brand.signalOrange
         selectedTextColor: Brand.carbon
         // Tab leaves the field: a form is filled in from the keyboard.
-        KeyNavigation.priority: KeyNavigation.BeforeItem
         Keys.onPressed: (event) => view.keyPressed(event)
-        KeyNavigation.tab: nextItemInFocusChain(true)
-        KeyNavigation.backtab: nextItemInFocusChain(false)
+        Keys.onTabPressed: nextItemInFocusChain(true).forceActiveFocus(Qt.TabFocusReason)
+        Keys.onBacktabPressed: nextItemInFocusChain(false).forceActiveFocus(Qt.BacktabFocusReason)
         Text {
             visible: area.text === "" && area.preeditText === ""
             x: area.leftPadding; y: area.topPadding

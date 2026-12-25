@@ -95,7 +95,7 @@ SettingsPane {
         title: "New agents"
         SettingRow {
             label: "Default agent"
-            Dropdown { id: agent; model: ["Claude Code", "Codex"]; Accessible.name: "Default agent" }
+            Dropdown { id: agent; objectName: "defaultAgentBox"; model: ["Claude Code", "Codex"]; Accessible.name: "Default agent" }
         }
         SwitchRow {
             id: suggestWorkspace

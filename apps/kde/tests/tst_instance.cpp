@@ -38,6 +38,7 @@ private Q_SLOTS:
     void anotherSocketIsAnotherInstance()
     {
         PrivateBus bus;
+        QVERIFY(bus.running());
         SingleInstance first(bus.connection(), "/tmp/a.sock");
         SingleInstance other(bus.connection(), "/tmp/b.sock");
         QSignalSpy asked(&first, &SingleInstance::showRequested);

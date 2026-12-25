@@ -313,7 +313,11 @@ Item {
                 // scroll position: the rows in sight are noted before it and one of them is put back where it was.
                 property var held: []
                 property bool heldTop: true
+                /// Several rows may move in one reading; only what was in sight before the first of them counts.
+                property bool holding: false
                 function holdPlace() {
+                    if (holding) return
+                    holding = true
                     held = []
                     heldTop = atYBeginning
                     for (let i = indexAt(1, contentY + 1); i >= 0 && i < count; ++i) {
@@ -323,6 +327,7 @@ Item {
                     }
                 }
                 function keepPlace() {
+                    holding = false
                     forceLayout()
                     if (heldTop) return positionViewAtBeginning()
                     const at = ({})

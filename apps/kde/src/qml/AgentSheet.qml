@@ -499,5 +499,5 @@ SyDialog {
         ]
     }
 
-    FolderDialog { id: folderDialog; onAccepted: folder.text = selectedFolder.toString().replace("file://", "") }
+    FolderDialog { id: folderDialog; onAccepted: folder.text = app.localPath(selectedFolder) }
 }

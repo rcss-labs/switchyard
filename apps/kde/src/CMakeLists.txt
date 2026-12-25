@@ -64,7 +64,7 @@ add_library(switchyard_kde STATIC
     app/themeapplier.cpp app/themeapplier.h
     app/singleinstance.cpp app/singleinstance.h
 )
-target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::DBus Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons KF6::ColorScheme)
+target_link_libraries(switchyard_kde PUBLIC switchyard_client Qt6::DBus Qt6::Widgets Qt6::Qml Qt6::Quick Qt6::QuickWidgets KF6::Parts KF6::Notifications KF6::StatusNotifierItem KF6::CoreAddons KF6::ColorScheme KF6::WindowSystem)
 set_target_properties(switchyard_kde PROPERTIES POSITION_INDEPENDENT_CODE ON)
 # Our two colour schemes, built in so the colours never depend on installed files.
 qt_add_resources(switchyard_kde switchyard_colors PREFIX /colors BASE ${CMAKE_CURRENT_SOURCE_DIR}/../data/colors
@@ -170,7 +170,6 @@ qt_add_qml_module(switchyard_ui
         qml/LinkTicketDialog.qml
         qml/Main.qml
         qml/MainView.qml
-        qml/MarkdownPane.qml
         qml/ObsidianPane.qml
         qml/PrimaryButton.qml
         qml/RemoteText.qml
@@ -179,7 +178,6 @@ qt_add_qml_module(switchyard_ui
         qml/SettingsPane.qml
         qml/Sidebar.qml qml/SidebarNav.qml qml/SidebarTools.qml qml/AgentList.qml qml/AgentRow.qml
         qml/SourcesPane.qml
-        qml/StateChip.qml
         qml/Swatch.qml
         qml/SyDialog.qml
         qml/TerminalTab.qml

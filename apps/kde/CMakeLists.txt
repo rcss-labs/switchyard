@@ -36,7 +36,7 @@ find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Core Network Gui Widgets 
 if(BUILD_TESTING)
     find_package(Qt6 ${QT_MIN_VERSION} REQUIRED COMPONENTS Test QuickTest)
 endif()
-find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS CoreAddons I18n Notifications StatusNotifierItem Parts Kirigami ColorScheme)
+find_package(KF6 ${KF_MIN_VERSION} REQUIRED COMPONENTS CoreAddons I18n Notifications StatusNotifierItem Parts Kirigami ColorScheme WindowSystem)
 
 add_subdirectory(src)
 if(BUILD_TESTING)

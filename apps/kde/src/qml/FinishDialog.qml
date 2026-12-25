@@ -39,6 +39,7 @@ SyDialog {
         acceptText: dialog.warnings.length > 0 ? "Close" : "Finish"
         cancelText: dialog.warnings.length > 0 ? "" : "Cancel"
         busy: dialog.busy
+        enterSubmits: false // a pull request, a comment and the worktree: too much for a stray Return
         onRejected: dialog.close()
         onAccepted: {
             if (dialog.warnings.length > 0) { dialog.close(); return }

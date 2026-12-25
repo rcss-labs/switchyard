@@ -40,7 +40,6 @@ ColumnLayout {
         placeholderText: "Did it open \u2026?"
         Accessible.name: "Search the files"
         onTextChanged: app.files.setQuery(text)
-        Shortcut { sequences: [StandardKey.Find]; onActivated: search.forceActiveFocus() }
         ActionButton {
             anchors { right: parent.right; rightMargin: Look.xs; verticalCenter: parent.verticalCenter }
             visible: search.text !== ""

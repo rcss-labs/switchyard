@@ -10,6 +10,7 @@ Item {
     objectName: "agentHeader"
     property var agent: ({})
     signal linkRequested()
+    signal retryRequested()
     implicitHeight: Look.header
 
     readonly property bool present: !!agent.id
@@ -176,7 +177,7 @@ Item {
             next: true
             label: "Retry"
             icon.name: "view-refresh"
-            onClicked: app.call("sessions.retry", { id: header.agent.id })
+            onClicked: header.retryRequested()
         }
         Action {
             objectName: "graduateButton"

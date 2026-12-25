@@ -14,12 +14,13 @@ T.ComboBox {
         required property var modelData
         required property int index
         width: ListView.view.width; height: Look.control; hoverEnabled: true
+        highlighted: c.highlightedIndex === index
         contentItem: Words { leftPadding: 10; text: c.textRole ? d.modelData[c.textRole] : d.modelData; verticalAlignment: Text.AlignVCenter; font.weight: c.currentIndex === d.index ? Font.DemiBold : Font.Normal }
-        background: Rectangle { radius: Look.radius; color: d.hovered ? Look.hover : "transparent" }
+        background: Rectangle { radius: Look.radius; color: d.highlighted || d.hovered ? Look.hover : "transparent" }
     }
     popup: T.Popup {
         y: c.height + 4; width: c.width; padding: 5; implicitHeight: contentItem.implicitHeight + 10
-        contentItem: ListView { implicitHeight: Math.min(contentHeight, Look.control * 9); T.ScrollBar.vertical: ThinBar {} model: c.delegateModel; clip: true }
+        contentItem: ListView { implicitHeight: Math.min(contentHeight, Look.control * 9); T.ScrollBar.vertical: ThinBar {} model: c.delegateModel; currentIndex: c.highlightedIndex; clip: true }
         background: Rectangle { radius: 8; color: Look.card; border.color: Look.edge }
     }
 }
