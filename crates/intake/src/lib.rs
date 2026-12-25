@@ -2,6 +2,7 @@
 //! Obsidian export and token usage parsing.
 
 pub mod adf;
+pub mod aws;
 pub mod brief;
 pub mod check;
 pub mod error;

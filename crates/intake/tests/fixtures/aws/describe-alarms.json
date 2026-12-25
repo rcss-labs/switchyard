@@ -1,0 +1,120 @@
+{
+    "MetricAlarms": [
+        {
+            "AlarmName": "orders/5xx rate #1 é",
+            "AlarmArn": "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:orders/5xx rate #1 é",
+            "AlarmDescription": "Too many errors",
+            "AlarmConfigurationUpdatedTimestamp": "2026-12-24T09:00:00+02:00",
+            "ActionsEnabled": true,
+            "OKActions": [],
+            "AlarmActions": [],
+            "InsufficientDataActions": [],
+            "StateValue": "ALARM",
+            "StateReason": "Threshold crossed: 3 datapoints were greater than 5.0",
+            "StateUpdatedTimestamp": "2026-12-25T14:10:00+02:00",
+            "MetricName": "HTTPCode_Target_5XX_Count",
+            "Namespace": "AWS/ApplicationELB",
+            "Statistic": "Sum",
+            "Dimensions": [
+                {
+                    "Name": "LoadBalancer",
+                    "Value": "app/orders/abc"
+                }
+            ],
+            "Period": 60,
+            "EvaluationPeriods": 3,
+            "DatapointsToAlarm": 3,
+            "Threshold": 5.0,
+            "ComparisonOperator": "GreaterThanThreshold",
+            "StateTransitionedTimestamp": "2026-12-25T13:58:00+02:00"
+        },
+        {
+            "AlarmName": "math-alarm",
+            "AlarmArn": "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:math-alarm",
+            "AlarmConfigurationUpdatedTimestamp": "2026-12-24T09:00:00+02:00",
+            "ActionsEnabled": true,
+            "OKActions": [],
+            "AlarmActions": [],
+            "InsufficientDataActions": [],
+            "StateValue": "ALARM",
+            "StateReason": "Threshold crossed: 3 datapoints were greater than 5.0",
+            "StateUpdatedTimestamp": "2026-12-25T11:00:00+00:00",
+            "EvaluationPeriods": 1,
+            "Threshold": 1.0,
+            "ComparisonOperator": "GreaterThanThreshold",
+            "Metrics": [
+                {
+                    "Id": "e1",
+                    "Expression": "m1*2",
+                    "Label": "double",
+                    "ReturnData": true
+                },
+                {
+                    "Id": "m1",
+                    "MetricStat": {
+                        "Metric": {
+                            "Namespace": "N",
+                            "MetricName": "M",
+                            "Dimensions": [
+                                {
+                                    "Name": "a",
+                                    "Value": "b"
+                                }
+                            ]
+                        },
+                        "Period": 60,
+                        "Stat": "Average"
+                    },
+                    "ReturnData": false
+                }
+            ]
+        }
+    ],
+    "CompositeAlarms": [
+        {
+            "ActionsEnabled": true,
+            "AlarmActions": [],
+            "AlarmArn": "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:orders-composite",
+            "AlarmConfigurationUpdatedTimestamp": "2026-12-24T09:00:00+02:00",
+            "AlarmName": "orders-composite",
+            "AlarmRule": "ALARM(\"orders/5xx rate #1 é\")",
+            "InsufficientDataActions": [],
+            "OKActions": [],
+            "StateReason": "Threshold crossed: 3 datapoints were greater than 5.0",
+            "StateUpdatedTimestamp": "2026-12-25T12:05:00+00:00",
+            "StateValue": "ALARM",
+            "StateTransitionedTimestamp": "2026-12-25T12:00:00+00:00"
+        }
+    ],
+    "LogAlarms": [
+        {
+            "AlarmName": "orders-errors-in-logs",
+            "AlarmArn": "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:orders-errors-in-logs",
+            "ActionsEnabled": true,
+            "StateValue": "ALARM",
+            "StateReason": "2 of 2 query results crossed the threshold",
+            "StateUpdatedTimestamp": 1798200000.5,
+            "ScheduledQueryConfiguration": {
+                "QueryString": "fields @message | filter level = 'error'",
+                "LogGroupIdentifiers": [
+                    "/orders/api"
+                ],
+                "ScheduledQueryRoleARN": "arn:aws:iam::111111111111:role/query",
+                "ScheduleConfiguration": {
+                    "ScheduleExpression": "rate(5 minutes)"
+                },
+                "AggregationExpression": "count(*)"
+            },
+            "QueryResultsToEvaluate": 2,
+            "QueryResultsToAlarm": 2,
+            "Threshold": 10.0,
+            "ComparisonOperator": "GreaterThanThreshold",
+            "SomethingNewer": {
+                "deep": [
+                    1
+                ]
+            }
+        }
+    ],
+    "SomethingNewer": true
+}
