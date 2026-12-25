@@ -26,7 +26,8 @@ private func color(_ kind: TimelinePicture.Kind) -> Color {
 struct AgentTimelineView: View {
     @Environment(AppStore.self) private var store
     @State private var shown = true
-    @State private var drag: ClosedRange<CGFloat>?
+    /// The dragged part of the axis. SwiftUI puts it back also when it cancels the drag, with no end.
+    @GestureState private var drag: ClosedRange<CGFloat>?
     /// The pixels across a bar; 0 until measured, and nothing is read before.
     @State private var laneWidth: CGFloat = 0
     @FocusState private var focused: Bool
@@ -68,8 +69,8 @@ struct AgentTimelineView: View {
                 try? await Task.sleep(for: .seconds(30))
             }
         }
+        .onChange(of: drag != nil) { _, on in model.dragging(on) }
         .onDisappear {
-            drag = nil
             model.dragging(false)
             model.pointerLeft()
         }
@@ -114,23 +115,30 @@ struct AgentTimelineView: View {
         if let picture = model.picture(width: Double(max(1, laneWidth))) {
             VStack(alignment: .leading, spacing: 0) {
                 summary(model, picture).padding(.top, 16).padding(.bottom, 12)
+                // Over the rows and not among them: a row moved to with the keys is never under it.
+                HStack(spacing: 0) {
+                    if !narrow { Color.clear.frame(width: nameWidth, height: 1) }
+                    labels(model, picture).frame(width: max(1, laneWidth))
+                }
                 ScrollViewReader { scroll in
                     ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 0, pinnedViews: [.sectionHeaders]) {
-                            Section {
+                        VStack(alignment: .leading, spacing: 0) {
+                            // Measured among the rows: a scroll bar that takes room takes it from them.
+                            HStack(spacing: 0) {
+                                if !narrow { Color.clear.frame(width: nameWidth, height: 0) }
+                                GeometryReader { area in
+                                    Color.clear.onChange(of: area.size.width, initial: true) { _, width in measured(model, width) }
+                                }
+                                .frame(height: 0)
+                            }
+                            LazyVStack(alignment: .leading, spacing: 0) {
                                 ForEach(picture.rows) { row in
                                     line(model, picture, row, narrow: narrow)
                                         .background(focused && model.current == row.id ? Color.accentColor.opacity(0.08) : Color.clear)
                                         .overlay(alignment: .top) { if row.id != picture.rows.first?.id { faint.frame(height: 1) } }
                                 }
-                            } header: {
-                                HStack(spacing: 0) {
-                                    if !narrow { Color.clear.frame(width: nameWidth, height: 1) }
-                                    labels(model, picture)
-                                }
-                                .background(.background)
+                                foot(model, picture)
                             }
-                            foot(model, picture)
                         }
                     }
                     // Rows scrolled away from under a resting pointer send no "left". The next move holds again.
@@ -210,24 +218,23 @@ struct AgentTimelineView: View {
                 // Over the breaks too: a drag may begin on one.
                 .contentShape(Rectangle())
                 .gesture(choosing(model, picture.axis))
-                .onChange(of: area.size.width, initial: true) { _, width in measured(model, width) }
             }
         }
         .accessibilityHidden(true)
     }
 
     private func choosing(_ model: TimelineModel, _ axis: TimelinePicture.Axis) -> some Gesture {
-        DragGesture(minimumDistance: 6)
-            .onChanged { value in
-                if drag == nil { model.dragging(true) }
-                let a = min(max(0, value.startLocation.x), CGFloat(axis.width)), b = min(max(0, value.location.x), CGFloat(axis.width))
-                drag = min(a, b)...max(a, b)
-            }
-            .onEnded { _ in
-                let chosen = drag
-                drag = nil
+        func part(_ value: DragGesture.Value) -> ClosedRange<CGFloat> {
+            let a = min(max(0, value.startLocation.x), CGFloat(axis.width)), b = min(max(0, value.location.x), CGFloat(axis.width))
+            return min(a, b)...max(a, b)
+        }
+        return DragGesture(minimumDistance: 6)
+            .updating($drag) { value, state, _ in state = part(value) }
+            .onEnded { value in
+                let chosen = part(value)
+                // Before the zoom, so that a reading held meanwhile does not come after it.
                 model.dragging(false)
-                guard let chosen, chosen.upperBound - chosen.lowerBound >= 6 else { return }
+                guard chosen.upperBound - chosen.lowerBound >= 6 else { return }
                 let from = axis.date(Double(chosen.lowerBound)), to = axis.date(Double(chosen.upperBound))
                 Task { await model.zoom(from, to) }
             }
@@ -236,7 +243,6 @@ struct AgentTimelineView: View {
     private func line(_ model: TimelineModel, _ picture: TimelinePicture, _ row: TimelinePicture.Row, narrow: Bool) -> some View {
         let name = model.name(of: row.id)
         let exists = store.session(row.id) != nil
-        let waited = row.waitedSeconds > 0 ? "waited for you \(TimelineWords.duration(row.waitedSeconds))" : "did not wait"
         // The part chosen with the keys or a VoiceOver step, else the longest few waits.
         let chosen = model.selected.flatMap { $0.sessionId == row.id ? row.words($0.segment) : nil }
         let waits = row.segments.filter { $0.kind == .waited }.sorted { $0.seconds > $1.seconds }.prefix(3)
@@ -276,7 +282,7 @@ struct AgentTimelineView: View {
         }
         .frame(height: rowHeight)
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(name)\(row.removed ? ", removed" : ""): \(waited), worked \(TimelineWords.duration(row.workedSeconds))")
+        .accessibilityLabel(row.spoken(name))
         .accessibilityValue(chosen ?? waits.map { row.words($0) }.joined(separator: ", "))
         .accessibilityAdjustableAction { direction in
             switch direction {
@@ -291,13 +297,8 @@ struct AgentTimelineView: View {
     }
 
     private func bar(_ model: TimelineModel, _ picture: TimelinePicture, _ row: TimelinePicture.Row) -> some View {
-        // From the times: the places of the clicked part are those of the width it was clicked in.
-        var outline: (from: Double, to: Double)?
-        if let selected = model.selected, selected.sessionId == row.id, row.before == nil {
-            let axis = picture.axis
-            let from = axis.x(max(selected.segment.from, axis.start)), to = axis.x(min(selected.segment.to, axis.end))
-            if to >= from { outline = (from, selected.segment.kind == .waited ? max(to, from + 6) : to) }
-        }
+        var outline: ClosedRange<Double>?
+        if let selected = model.selected, selected.sessionId == row.id { outline = row.outline(of: selected.segment, on: picture.axis) }
         return Canvas { context, size in
             func rect(_ x0: Double, _ x1: Double, _ height: CGFloat) -> CGRect {
                 CGRect(x: CGFloat(x0), y: (size.height - height) / 2, width: max(1, CGFloat(x1 - x0)), height: height)
@@ -315,7 +316,7 @@ struct AgentTimelineView: View {
                     inside.fill(Path(rect(part.x0, part.x1, barHeight)), with: .color(color(part.kind)))
                 }
             }
-            if let outline { context.stroke(Path(rect(outline.from, outline.to, barHeight)), with: .color(.primary), lineWidth: 1.5) }
+            if let outline { context.stroke(Path(rect(outline.lowerBound, outline.upperBound, barHeight)), with: .color(.primary), lineWidth: 1.5) }
             if let drag { context.fill(Path(CGRect(x: drag.lowerBound, y: 0, width: drag.upperBound - drag.lowerBound, height: size.height)), with: .color(.accentColor.opacity(0.2))) }
         }
         .overlay {
