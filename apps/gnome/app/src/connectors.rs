@@ -4,11 +4,11 @@
 use crate::ctx::Ctx;
 use crate::util::*;
 use adw::prelude::*;
-use app_core::aws::CHECKING;
+use app_core::aws::{CHECKING, COPY_COMMAND};
 use app_core::connectors::*;
 use app_core::controller::ConnectHandle;
 use app_core::state::{AppState, Area, Connectors};
-use app_core::RpcResult;
+use app_core::{RpcError, RpcResult};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -51,6 +51,29 @@ pub fn set_mono(label: &gtk::Label, text: &str, spans: &[std::ops::Range<usize>]
     label.set_attributes(Some(&attributes));
 }
 
+pub const RUN: &str = "Run ";
+
+/// "Run COMMAND", the command in the monospace font and with no line broken inside an option.
+pub fn show_command(label: &gtk::Label, command: Option<&str>) {
+    let text = command.map_or_else(String::new, |c| format!("{RUN}{c}"));
+    let attributes = gtk::pango::AttrList::new();
+    if !text.is_empty() {
+        let mut mono = gtk::pango::AttrString::new_family("monospace");
+        mono.set_start_index(RUN.len() as u32);
+        mono.set_end_index(text.len() as u32);
+        attributes.insert(mono);
+    }
+    for word in text.split(' ').filter(|w| w.starts_with('-')) {
+        let start = word.as_ptr() as usize - text.as_ptr() as usize;
+        let mut whole = gtk::pango::AttrInt::new_allow_breaks(false);
+        whole.set_start_index(start as u32);
+        whole.set_end_index((start + word.len()) as u32);
+        attributes.insert(whole);
+    }
+    label.set_text(&text);
+    label.set_attributes(Some(&attributes));
+}
+
 /// The state of one connector with what can be done about it: the first row of its card.
 pub struct CardView {
     ctx: Rc<Ctx>,
@@ -67,6 +90,12 @@ pub struct CardView {
     /// AWS has no form: its "Connect" runs from the card, which says what came of it.
     connecting: RefCell<Option<ConnectHandle>>,
     failed: gtk::Label,
+    /// What a refused connect says to run, with the button that copies it.
+    to_run: gtk::Box,
+    to_run_line: gtk::Label,
+    command: Rc<RefCell<Option<String>>>,
+    /// Commands the card says elsewhere.
+    said_commands: RefCell<Vec<String>>,
     before_asking: RefCell<Option<BeforeAsking>>,
     /// The message is of a save that failed, which a later save can put right.
     failed_to_save: Cell<bool>,
@@ -102,6 +131,23 @@ impl CardView {
         failed.add_css_class("sy-conn-problem");
         failed.set_widget_name(&format!("sy-conn-failed-{name}"));
         failed.set_visible(false);
+        let command = Rc::<RefCell<Option<String>>>::default();
+        let to_run = gtk::Box::new(gtk::Orientation::Vertical, 4);
+        let to_run_line = plain("");
+        to_run_line.set_widget_name(&format!("sy-conn-command-{name}"));
+        let copy = gtk::Button::with_label(COPY_COMMAND);
+        copy.set_halign(gtk::Align::Start);
+        copy.set_widget_name(&format!("sy-conn-copy-{name}"));
+        let (toasts, said) = (ctx.clone(), command.clone());
+        copy.connect_clicked(move |button| {
+            if let Some(command) = said.borrow().as_ref() {
+                button.clipboard().set_text(command);
+                toasts.toast("Command copied");
+            }
+        });
+        to_run.append(&to_run_line);
+        to_run.append(&copy);
+        to_run.set_visible(false);
         let cli_missing = gtk::Box::new(gtk::Orientation::Vertical, 2);
         let missing = plain(CLI_MISSING);
         missing.set_widget_name(&format!("sy-conn-cli-{name}"));
@@ -119,6 +165,14 @@ impl CardView {
         column.append(&note);
         column.append(&info);
         column.append(&failed);
+        column.append(&to_run);
+        // It goes where the refusal above it goes.
+        let hidden = to_run.clone();
+        failed.connect_visible_notify(move |failed| {
+            if !failed.is_visible() {
+                hidden.set_visible(false);
+            }
+        });
         column.append(&cli_missing);
         column.append(&buttons);
         let row = adw::PreferencesRow::new();
@@ -139,6 +193,10 @@ impl CardView {
             checking: Cell::new(false),
             connecting: RefCell::default(),
             failed,
+            to_run,
+            to_run_line,
+            command,
+            said_commands: RefCell::default(),
             before_asking: RefCell::default(),
             failed_to_save: Cell::new(false),
             no_connect: Cell::new(false),
@@ -291,10 +349,26 @@ impl CardView {
         *self.before_asking.borrow_mut() = Some(Rc::new(save));
     }
 
+    /// Under the refusal, unless the card says the command already.
+    fn show_to_run(&self) {
+        let command = self.command.borrow();
+        let said = |c: &String| self.said_commands.borrow().contains(c);
+        let command = command.as_ref().filter(|c| !said(c));
+        show_command(&self.to_run_line, command.map(String::as_str));
+        self.to_run
+            .set_visible(self.failed.get_visible() && command.is_some());
+    }
+
+    pub fn set_said_commands(&self, commands: Vec<String>) {
+        *self.said_commands.borrow_mut() = commands;
+        self.show_to_run();
+    }
+
     /// Runs `then` once what the card holds is saved; when it cannot be, the card says why.
     fn after_saving(self: &Rc<Self>, then: fn(&Rc<Self>)) {
         self.failed.set_visible(false);
         self.failed_to_save.set(false);
+        self.command.take();
         let Some(save) = self.before_asking.borrow().clone() else {
             return then(self);
         };
@@ -343,12 +417,23 @@ impl CardView {
                 return;
             };
             card.connecting.take();
+            *card.command.borrow_mut() = match &result {
+                Err(RpcError::RefusedCommand { command, .. }) => Some(command.clone()),
+                _ => None,
+            };
+            if let Some(command) = card.command.borrow().as_ref() {
+                let spoken = format!("{COPY_COMMAND}: {command}");
+                if let Some(copy) = card.to_run.last_child() {
+                    copy.update_property(&[gtk::accessible::Property::Label(&spoken)]);
+                }
+            }
             if let Err(error) = result {
                 set_code(&card.failed, &format!("▲ {}", error.user_message()));
                 card.failed.set_visible(true);
                 // The profiles say which login it is about, and what to run.
                 card.ctx.controller.load_aws();
             }
+            card.show_to_run();
             card.redraw();
         });
     }

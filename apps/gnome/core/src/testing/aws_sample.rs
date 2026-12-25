@@ -1,5 +1,6 @@
 //! Invented AWS profiles, alarms and costs, and how the fake Core answers about them.
 
+use super::fake_core::COMMAND_MARK;
 use super::FakeData;
 use chrono::{Duration, Utc};
 use serde_json::{json, Value};
@@ -132,9 +133,12 @@ pub(super) fn connect(
         let words = "No SSO profile found. Run `aws configure sso`.";
         return Err((error_code::CONNECTOR_REFUSED, words.into()));
     }
-    if on.iter().all(|p| p.command.is_some()) {
-        let words = "The SSO login is expired.";
-        return Err((error_code::CONNECTOR_REFUSED, words.into()));
+    if let Some(command) = on[0].command.as_ref() {
+        if on.iter().all(|p| p.command.is_some()) {
+            let words = "The SSO login is expired.";
+            let message = format!("{command}{COMMAND_MARK}{words}");
+            return Err((error_code::CONNECTOR_REFUSED, message));
+        }
     }
     let entry = ConnectorStatus {
         name: "aws".into(),

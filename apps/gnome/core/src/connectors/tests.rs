@@ -1145,6 +1145,16 @@ mod aws {
         let unchecked = entry(ConnectorState::Unchecked, None);
         let card = card(Service::Aws, &unchecked, true, &Utc::now());
         assert_eq!(card.words, "Connected, not checked yet");
+        let refused = super::card(
+            Service::Aws,
+            &ConnectorStatus {
+                problem: None,
+                ..entry(ConnectorState::Refused, None)
+            },
+            true,
+            &Utc::now(),
+        );
+        assert_eq!(refused.words, "AWS refuses every login.");
         assert!(Service::Aws.fields().is_empty());
         assert_eq!(Service::Aws.title(), "AWS");
         assert_eq!(Service::Aws.source(), Some(SourceKind::Aws));

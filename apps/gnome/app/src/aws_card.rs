@@ -1,7 +1,7 @@
 //! The AWS card of Settings. The words and what is saved are in `app_core::aws`. Every name of a
 //! profile comes from the owner's AWS configuration and is shown as plain text.
 
-use crate::connectors::{plain, set_code, CardView};
+use crate::connectors::{plain, set_code, show_command, CardView, RUN};
 use crate::ctx::{on_main, signature, Ctx};
 use crate::util::*;
 use adw::prelude::*;
@@ -9,6 +9,7 @@ use app_core::aws::*;
 use app_core::connectors::Service;
 use app_core::state::{AppState, Connectors};
 use app_core::{RpcError, RpcResult};
+use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use switchyard_proto::{AwsProfile, AwsSettings, ConnectorStatus};
@@ -35,6 +36,7 @@ pub struct AwsCard {
     from: adw::EntryRow,
     amount_error_row: adw::PreferencesRow,
     cost_line: gtk::Label,
+    cost_line_row: adw::PreferencesRow,
     /// What the owner changed and has not saved.
     draft: RefCell<AwsDraft>,
     /// Told when an amount that could not be saved was corrected.
@@ -82,14 +84,16 @@ impl ProfileRow {
         problem.add_css_class("sy-conn-problem");
         problem.set_widget_name(&format!("sy-aws-problem-{name}"));
         let command = plain("");
-        command.add_css_class("monospace");
         command.set_selectable(true);
         command.set_widget_name(&format!("sy-aws-command-{name}"));
         let copy = gtk::Button::with_label(COPY_COMMAND);
         copy.set_widget_name(&format!("sy-aws-copy-of-{name}"));
         let (ctx, said) = (ctx.clone(), command.clone());
         copy.connect_clicked(move |button| {
-            button.clipboard().set_text(&said.text());
+            let said = said.text();
+            button
+                .clipboard()
+                .set_text(said.strip_prefix(RUN).unwrap_or(&said));
             ctx.toast("Command copied");
         });
         let command_line = beside_or_below(&command, &copy);
@@ -169,6 +173,76 @@ fn beside_or_below(command: &gtk::Label, button: &gtk::Button) -> gtk::Box {
     line.append(command);
     line.append(button);
     line
+}
+
+/// Rows one under another whose heights depend on the width, and which says so while it is still
+/// empty: GTK keeps that answer for a box that gets its rows before it has a size, and a box
+/// that once said its height is the same at every width is drawn over by what is under it.
+mod column {
+    use gtk::glib;
+    use gtk::prelude::*;
+    use gtk::subclass::prelude::*;
+
+    fn shown(rows: &gtk::Widget) -> impl Iterator<Item = gtk::Widget> {
+        std::iter::successors(rows.first_child(), |row| row.next_sibling())
+            .filter(|row| row.should_layout())
+    }
+
+    #[derive(Default)]
+    pub struct Imp;
+
+    #[glib::object_subclass]
+    impl ObjectSubclass for Imp {
+        const NAME: &'static str = "SyColumn";
+        type Type = Column;
+        type ParentType = gtk::LayoutManager;
+    }
+
+    impl ObjectImpl for Imp {}
+
+    impl LayoutManagerImpl for Imp {
+        fn request_mode(&self, _rows: &gtk::Widget) -> gtk::SizeRequestMode {
+            gtk::SizeRequestMode::HeightForWidth
+        }
+
+        fn measure(
+            &self,
+            rows: &gtk::Widget,
+            orientation: gtk::Orientation,
+            width: i32,
+        ) -> (i32, i32, i32, i32) {
+            let across = orientation == gtk::Orientation::Horizontal;
+            let width = if across { -1 } else { width };
+            let (mut least, mut natural) = (0, 0);
+            for row in shown(rows) {
+                let size = row.measure(orientation, width);
+                if across {
+                    (least, natural) = (least.max(size.0), natural.max(size.1));
+                } else {
+                    (least, natural) = (least + size.0, natural + size.1);
+                }
+            }
+            (least, natural, -1, -1)
+        }
+
+        fn allocate(&self, rows: &gtk::Widget, width: i32, _height: i32, _baseline: i32) {
+            let mut y = 0;
+            for row in shown(rows) {
+                let height = row.measure(gtk::Orientation::Vertical, width).1;
+                row.size_allocate(&gtk::Allocation::new(0, y, width, height), -1);
+                y += height;
+            }
+        }
+    }
+
+    glib::wrapper! {
+        pub struct Column(ObjectSubclass<Imp>) @extends gtk::LayoutManager;
+    }
+}
+
+/// See [`column`].
+pub fn wraps_like_a_column(rows: &gtk::Box) {
+    rows.set_layout_manager(Some(glib::Object::new::<column::Column>()));
 }
 
 /// A layout of two: the second beside the first, or below it where they do not fit.
@@ -259,20 +333,6 @@ mod below {
     glib::wrapper! {
         pub struct BesideOrBelow(ObjectSubclass<Imp>) @extends gtk::LayoutManager;
     }
-}
-
-/// No line of a command is broken inside an option such as "--profile".
-fn keep_options_whole(command: &gtk::Label) {
-    let text = command.text();
-    let attributes = gtk::pango::AttrList::new();
-    for word in text.split(' ').filter(|w| w.starts_with('-')) {
-        let start = word.as_ptr() as usize - text.as_ptr() as usize;
-        let mut whole = gtk::pango::AttrInt::new_allow_breaks(false);
-        whole.set_start_index(start as u32);
-        whole.set_end_index((start + word.len()) as u32);
-        attributes.insert(whole);
-    }
-    command.set_attributes(Some(&attributes));
 }
 
 /// A wrapped line of text as a row of a list.
@@ -412,6 +472,7 @@ impl AwsCard {
             from,
             amount_error_row,
             cost_line,
+            cost_line_row,
             draft: RefCell::default(),
             amount_fixed: RefCell::default(),
             drawing: Cell::new(false),
@@ -512,7 +573,7 @@ impl AwsCard {
         };
         if changes.is_empty() {
             // A field that only says nothing new, such as cleared Regions, shows what is in use.
-            self.draft.borrow_mut().saved(&sent);
+            self.draft.borrow_mut().nothing_to_send(&sent);
             self.refresh(&self.ctx.controller.snapshot());
             return done(Ok(()));
         }
@@ -525,12 +586,23 @@ impl AwsCard {
                     card.draft.borrow_mut().saved(&sent);
                     card.status.clear_save_failure();
                 } else {
-                    card.draft.borrow_mut().failed();
+                    card.failed_save();
                 }
                 card.refresh(&card.ctx.controller.snapshot());
                 done(result);
             },
         );
+    }
+
+    /// What was not stored stays in the draft; what says what is stored does not.
+    fn failed_save(&self) {
+        let state = self.ctx.controller.snapshot();
+        let profiles = state.aws.as_ref().map(|a| a.profiles.as_slice());
+        let mut draft = self.draft.borrow_mut();
+        draft.failed(profiles.unwrap_or_default());
+        let settings = stored(&state);
+        let in_use = regions_in_use(&state, &settings);
+        draft.prune(&settings, &in_use, decimal_sign());
     }
 
     pub fn refresh(self: &Rc<Self>, state: &AppState) {
@@ -539,6 +611,9 @@ impl AwsCard {
         }
         let none = state.aws.as_ref().is_some_and(|a| a.profiles.is_empty());
         self.status.set_no_connect(none);
+        let said = state.aws.iter().flat_map(|a| &a.profiles);
+        self.status
+            .set_said_commands(said.filter_map(|p| p.command.clone()).collect());
         self.status.refresh(state);
         let settings = stored(state);
         let draft = self.draft.borrow().clone();
@@ -622,6 +697,7 @@ impl AwsCard {
         self.say_amount_problem(wrong);
         let line = answer.map(|a| cost_line(a.cost_per_month_usd, a.next_cost_check, now));
         self.cost_line.set_text(line.as_deref().unwrap_or_default());
+        self.cost_line_row.set_visible(line.is_some());
     }
 
     fn say_amount_problem(&self, wrong: bool) {
@@ -675,9 +751,7 @@ impl AwsCard {
             row.problem.set_visible(problem.is_some());
             let command = profile.command.as_ref().filter(|c| !said.contains(c));
             said.extend(command);
-            row.command
-                .set_text(command.map(String::as_str).unwrap_or_default());
-            keep_options_whole(&row.command);
+            show_command(&row.command, command.map(String::as_str));
             if let Some(command) = command {
                 let spoken = format!("{COPY_COMMAND}: {command}");
                 row.copy

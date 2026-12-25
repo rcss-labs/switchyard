@@ -116,8 +116,16 @@ impl AwsDraft {
     }
 
     /// The save did not work.
-    pub fn failed(&mut self) {
+    pub fn failed(&mut self, profiles: &[AwsProfile]) {
         self.sending = self.sending.saturating_sub(1);
+        if self.sending == 0 {
+            // A switch that was put back meanwhile is no change of what is still stored.
+            let stored: Vec<(String, bool)> = profiles
+                .iter()
+                .map(|p| (p.name.clone(), self.stored_on(p)))
+                .collect();
+            self.profiles.retain(|choice| !stored.contains(choice));
+        }
     }
 
     /// Forgets what says what is stored again. `in_use` is what the Regions field shows.
@@ -149,6 +157,14 @@ impl AwsDraft {
         }
         if self.cost_profiles.as_ref() == Some(&stored.cost_profiles) {
             self.cost_profiles = None;
+        }
+    }
+
+    /// A save that found nothing to send: what only said what is stored is forgotten.
+    pub fn nothing_to_send(&mut self, sent: &AwsDraft) {
+        // While another save runs, what is stored is about to change.
+        if self.sending == 0 {
+            self.saved(sent);
         }
     }
 

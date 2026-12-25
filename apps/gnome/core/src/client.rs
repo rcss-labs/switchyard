@@ -445,7 +445,15 @@ fn handle_line(shared: &Shared, line: &str) {
                 field: field.to_string(),
                 message,
             },
-            _ => RpcError::Rpc { code, message },
+            _ => match error.pointer("/data/command").and_then(Value::as_str) {
+                Some(command) if code == error_code::CONNECTOR_REFUSED => {
+                    RpcError::RefusedCommand {
+                        message,
+                        command: command.to_string(),
+                    }
+                }
+                _ => RpcError::Rpc { code, message },
+            },
         }));
     } else {
         callback(Ok(value.get("result").cloned().unwrap_or(Value::Null)));
