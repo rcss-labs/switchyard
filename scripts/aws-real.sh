@@ -18,28 +18,36 @@ floci_image=floci/floci:2.6.0
 # Invented accounts. Floci takes a 12-digit access key for the account it belongs to.
 production=111111111111
 staging=222222222222
+sandbox=333333333333
+# How much earlier the stand-in says an alarm fired than it did, so that the two minutes an alarm
+# must have fired take half a minute of the run.
+earlier=90
 
 usage() {
   cat <<U
 usage: scripts/aws-real.sh [-h|--help]
 
 Starts Floci ($floci_image) on a free loopback port, builds Switchyard's Core and starts it with a
-temporary home that has two SSO profiles with invented accounts. A stand-in named \`aws\`, first on
-Core's PATH, turns the profile into test keys for the real \`aws\` command on Floci. It checks:
+temporary home that has three SSO profiles with invented accounts, one of them switched off. A
+stand-in named \`aws\`, first on Core's PATH, answers who a profile is and what costs are unusual
+(there are none) itself, and passes the CloudWatch questions to the real \`aws\` command on Floci
+with test keys. It checks:
   - a firing alarm with the tag is in the Inbox once it has fired for two minutes, and not before;
     one without the tag is not
   - alarms of a second region and of a second account are there too
   - the brief of an agent on an alarm names the AWS profile to use
   - an alarm that is set to OK leaves the Inbox
-  - Core asked AWS only what it may (sts get-caller-identity, cloudwatch describe-alarms,
-    cloudwatch list-tags-for-resource, ce get-anomalies), and about costs at most once for each
-    profile
+  - about costs AWS is asked exactly once for each profile that is on, also after several refreshes
+    and a restart of Core, and never for the one that is off
+  - Core ran no \`aws\` command but the four questions (sts get-caller-identity, cloudwatch
+    describe-alarms, cloudwatch list-tags-for-resource, ce get-anomalies) and the version, so no
+    role is taken and no login is started
 
-SSO logins and cost anomalies are not part of it: Floci has neither, so the stand-in answers that
-there are no anomalies.
+The stand-in says each alarm fired $earlier seconds earlier than it did, so that the run does not wait
+two minutes. SSO logins and cost anomalies are not part of it: Floci has neither.
 
 The container and the temporary folder are removed at the end, also after a failure or Ctrl-C.
-Floci's image stays. A run takes about three minutes, and longer when Core is built.
+Floci's image stays. A run takes about a minute, and longer when Core is built.
 
 Needs Linux (elsewhere Core would use the owner's key store), Docker, the AWS CLI version 2, curl,
 jq, python3 and cargo.
@@ -92,6 +100,7 @@ stop_core() {
     kill -KILL "$core_pid" 2>/dev/null || true
   fi
   wait "$core_pid" 2>/dev/null || true
+  rm -f "$core_socket" # so that a new Core is waited for, not the old one's socket
   core_pid=""
 }
 
@@ -200,11 +209,11 @@ floci_aws() { # account, region, arguments
     "$real_aws" --endpoint-url "$endpoint" --region "$region" --output json --no-cli-pager "$@"
 }
 
-# The `aws` that Core finds. What it was asked, and what it refused, is in $work/aws.log: one line
+# The `aws` that Core finds. Every command it was given is in $work/aws.log: one line
 # of verdict, profile, region, question and all arguments, tab between them.
 write_standin() {
-  printf 'real_aws=%q\nendpoint=%q\nlog=%q\nhome=%q\nproduction=%q\nstaging=%q\n' \
-    "$real_aws" "$endpoint" "$work/aws.log" "$work/awshome" "$production" "$staging" >"$work/bin/aws.env"
+  printf 'real_aws=%q\nendpoint=%q\nlog=%q\nhome=%q\nproduction=%q\nstaging=%q\nsandbox=%q\nearlier=%q\n' \
+    "$real_aws" "$endpoint" "$work/aws.log" "$work/awshome" "$production" "$staging" "$sandbox" "$earlier" >"$work/bin/aws.env"
   : >"$work/aws.log"
   cat >"$work/bin/aws" <<'E'
 #!/usr/bin/env bash
@@ -224,27 +233,49 @@ while (($#)); do
     *) ((${#words[@]} >= 2)) || words+=("$1"); args+=("$1"); shift ;;
   esac
 done
-# Core asks for the version to tell an old CLI; that asks AWS nothing.
-if [[ ${args[*]-} == --version && -z $profile ]]; then
-  exec env -i PATH=/usr/bin:/bin HOME="$home" "$real_aws" --version
-fi
 record() { printf '%s\t%s\t%s\t%s\t%s\n' "$1" "$profile" "$region" "${words[*]-}" "$given" >>"$log"; }
 refuse() {
   record refused
   echo "aws stand-in: refused: $1" >&2
   exit 252
 }
+# Core asks for the version to tell an old CLI; that asks AWS nothing.
+if [[ ${args[*]-} == --version && -z $profile ]]; then
+  record version
+  exec env -i PATH=/usr/bin:/bin HOME="$home" "$real_aws" --version
+fi
 case $profile in
   production) account=$production ;;
   staging) account=$staging ;;
+  sandbox) account=$sandbox ;;
   *) refuse "no test profile '$profile'" ;;
 esac
+# Nothing of what Core set is passed on: test keys, Floci and no configuration.
+on_floci() {
+  env -i PATH=/usr/bin:/bin HOME="$home" AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
+    AWS_EC2_METADATA_DISABLED=true AWS_ACCESS_KEY_ID="$account" AWS_SECRET_ACCESS_KEY=test \
+    "$real_aws" "${args[@]}" --endpoint-url "$endpoint"
+}
 case "${words[*]-}" in
-  'sts get-caller-identity'|'cloudwatch describe-alarms'|'cloudwatch list-tags-for-resource')
+  'sts get-caller-identity')
     record allowed
-    exec env -i PATH=/usr/bin:/bin HOME="$home" AWS_CONFIG_FILE=/dev/null AWS_SHARED_CREDENTIALS_FILE=/dev/null \
-      AWS_EC2_METADATA_DISABLED=true AWS_ACCESS_KEY_ID="$account" AWS_SECRET_ACCESS_KEY=test \
-      "$real_aws" "${args[@]}" --endpoint-url "$endpoint" ;;
+    printf '{"UserId": "test", "Account": "%s", "Arn": "arn:aws:iam::%s:user/test"}\n' "$account" "$account" ;;
+  'cloudwatch describe-alarms')
+    record allowed
+    on_floci | python3 -I -c '
+import datetime, json, sys
+answer = json.load(sys.stdin)
+for alarms in answer.values():
+    for alarm in alarms if isinstance(alarms, list) else []:
+        for key in ("StateTransitionedTimestamp", "StateUpdatedTimestamp"):
+            if key in alarm:
+                at = datetime.datetime.fromisoformat(alarm[key]) - datetime.timedelta(seconds=int(sys.argv[1]))
+                alarm[key] = at.isoformat()
+print(json.dumps(answer))
+' "$earlier" ;;
+  'cloudwatch list-tags-for-resource')
+    record allowed
+    on_floci ;;
   # Floci does not know this one.
   'ce get-anomalies')
     record allowed
@@ -256,11 +287,11 @@ E
 
 # The stand-in is what the last checks rest on, so it is tried before Core uses it.
 scenario_standin() {
-  local account code=0
-  account="$("$work/bin/aws" sts get-caller-identity --profile staging --region eu-west-1 --output json | jq -r .Account)" ||
-    abort "the stand-in aws did not reach Floci"
-  [[ $account == "$staging" ]] || abort "the stand-in aws answers account $account for the profile staging"
-  "$work/bin/aws" s3 ls --profile staging >/dev/null 2>&1 || code=$?
+  local firing code=0
+  firing="$("$work/bin/aws" cloudwatch describe-alarms --profile staging --region eu-west-1 --output json |
+    jq -c .MetricAlarms)" || abort "the stand-in aws did not reach Floci"
+  [[ $firing == '[]' ]] || abort "a new Floci already has the alarms $firing"
+  "$work/bin/aws" sso login --profile staging >/dev/null 2>&1 || code=$?
   [[ $code -ne 0 ]] && grep -q $'^refused\tstaging\t' "$work/aws.log" ||
     abort "the stand-in aws did not refuse a command that is not allowed"
   : >"$work/aws.log"
@@ -302,7 +333,7 @@ scenario_alarms_fire() {
 
 # ---- Switchyard ------------------------------------------------------------------
 
-# A home with two SSO profiles, one in each of the two forms, of two logins that nothing answers.
+# A home with three SSO profiles, in both of the two forms, of two logins that nothing answers.
 write_home() {
   mkdir -p "$work/home/.aws"
   cat >"$work/home/.aws/config" <<E
@@ -320,6 +351,12 @@ sso_region = eu-west-1
 sso_start_url = https://two.example.invalid/start
 sso_region = eu-west-1
 sso_account_id = $staging
+sso_role_name = ReadOnly
+region = eu-west-1
+
+[profile sandbox]
+sso_session = test
+sso_account_id = $sandbox
 sso_role_name = ReadOnly
 region = eu-west-1
 E
@@ -356,7 +393,7 @@ start_core() {
     XDG_RUNTIME_DIR="$work/run" DBUS_SESSION_BUS_ADDRESS=unix:path=/nonexistent DOCKER_HOST=unix:///nonexistent \
     SWITCHYARD_SOCKET="$core_socket" SWITCHYARD_DATA_DIR="$work/data" SWITCHYARD_AGENT_SOCKET_DIR="$work/agents" \
     SWITCHYARD_SECRET_STORE=secret-service SWITCHYARD_CLAUDE="$work/bin/fake-agent" SWITCHYARD_CODEX=/bin/false \
-    "$core_bin" >"$work/core.log" 2>&1 </dev/null &
+    "$core_bin" >>"$work/core.log" 2>&1 </dev/null &
   core_pid=$!
   local _
   for _ in $(seq 1 100); do
@@ -389,15 +426,17 @@ scenario_connect() {
   jq -e '.capabilities | index("aws_inbox")' <<<"$answer" >/dev/null ||
     abort "this Core does not offer AWS in the Inbox: system.ping has no capability aws_inbox"
   rpc settings.save >/dev/null <<<'{"settings":{"aws":{"regions":["eu-west-1","eu-central-1"],"alarms":true,
-    "tag_key":"switchyard","tag_value":"","costs":true,"cost_profiles":[],"cost_min_usd":5,"profiles":[]}}}' ||
+    "tag_key":"switchyard","tag_value":"","costs":true,"cost_profiles":[],"cost_min_usd":5,
+    "profiles":[{"name":"sandbox","on":false}]}}}' ||
     abort "the AWS settings were not saved"
   answer="$(rpc connectors.connect <<<'{"name":"aws"}')" || abort "AWS was not connected"
   jq -e '.state == "connected"' <<<"$answer" >/dev/null || abort "AWS is $(jq -c '{state, problem}' <<<"$answer")"
   answer="$(rpc aws.profiles <<<'{}')" || abort "Core does not list the AWS profiles"
-  jq -e --arg p "$production" --arg s "$staging" \
-    '[.profiles[] | select(.on) | [.name, .account_id]] | sort == [["production", $p], ["staging", $s]]' \
-    <<<"$answer" >/dev/null || abort "the profiles are not production and staging, both on: $(jq -c .profiles <<<"$answer")"
-  pass "Core is connected to AWS with both profiles"
+  jq -e --arg p "$production" --arg s "$staging" --arg x "$sandbox" \
+    '[.profiles[] | [.name, .account_id, .on]] | sort ==
+      [["production", $p, true], ["sandbox", $x, false], ["staging", $s, true]]' \
+    <<<"$answer" >/dev/null || abort "want production and staging on and sandbox off: $(jq -c .profiles <<<"$answer")"
+  pass "Core is connected to AWS with the two profiles that are on"
 }
 
 refresh() {
@@ -422,12 +461,12 @@ scenario_listed() {
     listed="$(listed_alarms)"
     # Whole seconds: one of them may be lost to rounding.
     age=$((SECONDS - fired_at))
-    if ((age < 119)); then
-      [[ $listed == '[]' ]] || abort "after $age s, under two minutes, the Inbox already lists $listed"
+    if ((age < 119 - earlier)); then
+      [[ $listed == '[]' ]] || abort "after $age s, before the two minutes, the Inbox already lists $listed"
       young=1
     fi
     [[ $listed == "$want" ]] && break
-    sleep 5
+    sleep 1
   done
   [[ $listed == "$want" ]] || abort "after $((SECONDS - fired_at)) s the Inbox lists $listed, want $want"
   ((young)) || abort "the Inbox was not read while the alarms were younger than two minutes"
@@ -468,34 +507,74 @@ scenario_ok_again() {
     refresh
     listed="$(listed_alarms)"
     [[ $listed == "$want" ]] && break
-    sleep 5
+    sleep 1
   done
   [[ $listed == "$want" ]] || abort "after orders-5xx is OK the Inbox lists $listed, want $want"
   pass "the alarm that is OK again left the Inbox, and the others stayed"
 }
 
-scenario_questions() {
-  local refused profile region asked
-  refused="$(grep -c '^refused' "$work/aws.log" || true)"
-  if [[ $refused -eq 0 ]]; then
-    pass "Core asked AWS only the four questions, each with a profile"
+# How often Core asked this question with this profile.
+times_asked() { # profile, question
+  awk -F'\t' -v p="$1" -v q="$2" '$1 == "allowed" && $2 == p && $4 == q' "$work/aws.log" | wc -l
+}
+
+# Waits, at most a minute, until Core has asked it more often than it had.
+wait_asked() { # profile, question, how often it had
+  local deadline=$((SECONDS + 60))
+  while (($(times_asked "$1" "$2") <= $3)); do
+    ((SECONDS < deadline)) || abort "Core did not ask '$2' with the profile $1 in 60 s"
+    sleep 0.2
+  done
+}
+
+costs_asked_once() { # when
+  local profile asked
+  for profile in production staging; do
+    asked="$(times_asked "$profile" 'ce get-anomalies')"
+    [[ $asked -eq 1 ]] || abort "$1, costs of $profile were asked about $asked times, not once"
+  done
+  asked="$(times_asked sandbox 'ce get-anomalies')"
+  [[ $asked -eq 0 ]] || abort "$1, costs of the profile that is off were asked about"
+  pass "$1, costs were asked about once for production and for staging, never for sandbox"
+}
+
+scenario_costs() {
+  local _ before
+  wait_asked production 'ce get-anomalies' 0
+  wait_asked staging 'ce get-anomalies' 0
+  for _ in 1 2 3; do refresh; done
+  costs_asked_once "after several refreshes"
+  stop_core
+  before="$(times_asked staging 'cloudwatch describe-alarms')"
+  start_core
+  # The loop of the new Core is at work once it asks about alarms; it looks at costs as early.
+  wait_asked staging 'cloudwatch describe-alarms' "$before"
+  for _ in 1 2 3; do refresh; done
+  [[ $(listed_alarms) == "$(expected "$payments" "$checkout")" ]] ||
+    abort "after a restart the Inbox lists $(listed_alarms)"
+  costs_asked_once "after a restart of Core"
+}
+
+# Every command that Core gave to `aws`, over the whole run.
+scenario_commands() {
+  local other profile region
+  other="$(awk -F'\t' '$1 != "allowed" && $1 != "version"' "$work/aws.log")"
+  if [[ -z $other ]] && ! grep -qiE 'assume|role|login|configure' "$work/aws.log"; then
+    pass "Core ran only the four questions and the version: no role, no login"
   else
-    fail "$refused command(s) of Core were refused:"
-    grep '^refused' "$work/aws.log" >&2
+    fail "Core ran an aws command that is not allowed:"
+    grep -iE $'^refused\t|assume|role|login|configure' "$work/aws.log" >&2 || printf '%s\n' "$other" >&2
   fi
-  # Without this, a Core that never reached the stand-in would pass both checks.
+  # Without this, a Core that never reached the stand-in would pass.
   for profile in production staging; do
     for region in eu-west-1 eu-central-1; do
       grep -q "^allowed"$'\t'"$profile"$'\t'"$region"$'\t'"cloudwatch describe-alarms"$'\t' "$work/aws.log" ||
         fail "the stand-in aws was not asked for the alarms of $profile in $region"
     done
-    asked="$(awk -F'\t' -v p="$profile" '$2 == p && $4 == "ce get-anomalies"' "$work/aws.log" | wc -l)"
-    if [[ $asked -le 1 ]]; then
-      pass "costs of $profile were asked about $asked time(s), at most once"
-    else
-      fail "costs of $profile were asked about $asked times"
-    fi
   done
+  if grep -q $'\tsandbox\t' "$work/aws.log"; then
+    fail "AWS was asked something with the profile that is off"
+  fi
 }
 
 main() {
@@ -521,7 +600,8 @@ main() {
   scenario_listed
   scenario_brief
   scenario_ok_again
-  scenario_questions
+  scenario_costs
+  scenario_commands
 }
 
 main
