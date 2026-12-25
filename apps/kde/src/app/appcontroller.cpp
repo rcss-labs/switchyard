@@ -225,7 +225,8 @@ AppController::AppController(QObject *parent)
     // The pull request panel asks only while somebody can see it.
     connect(this, &AppController::windowShownChanged, this, [this] { m_pulls.setShown(m_windowShown); });
     connect(this, &AppController::countsChanged, &m_pulls, &PullsController::sessionsChanged);
-    // The plan screen: read only while it is on screen; leaving it, or hiding the window, marks it seen.
+    // The plan screen: read only while it is on screen; leaving it, or hiding the window, marks it seen
+    // when "All agents" was what was shown (PlanController).
     // Each is read only while it is on screen.
     const auto instrumentsShown = [this] {
         const bool page = m_windowShown && m_selected.isEmpty();
@@ -249,6 +250,9 @@ AppController::AppController(QObject *parent)
     connect(this, &AppController::selectedAgentChanged, this, planShown);
     connect(this, &AppController::viewChanged, this, planShown);
     connect(&m_plan, &PlanController::agentRequested, this, &AppController::openAgent);
+    connect(&m_plan, &PlanController::chose, this, [this](const QString &id) {
+        if (m_view) m_view->setPlanAgent(id);
+    });
     connect(&m_agents, &QAbstractItemModel::modelReset, &m_plan, &PlanController::agentsChanged);
     connect(&m_agents, &QAbstractItemModel::dataChanged, &m_plan, &PlanController::agentsChanged);
     connect(&m_agents, &QAbstractItemModel::rowsInserted, &m_plan, &PlanController::agentsChanged);
@@ -1145,6 +1149,7 @@ void AppController::setViewState(ViewState *state)
     m_settingsSection = m_view->settingsSection();
     m_sidebarWidth = m_view->sidebarWidth();
     m_toolsOpen = m_view->toolsOpen();
+    m_plan.setChoice(m_view->planAgent());
     setTheme(m_view->theme());
     m_skillFilters = m_view->skillFilters();
     const auto f = m_view->inboxFilter();

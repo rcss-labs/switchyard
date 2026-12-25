@@ -21,6 +21,8 @@ public struct ViewState: Codable, Equatable, Sendable {
     public var machinePeriod: String?
     public var toolsSection: String?
     public var recentAgents: [String]?
+    /// The pick of the Plan screen: `all`, `none` or a session id.
+    public var planAgent: String?
     public var agentGrouping: String?
     /// Bundles added to a running agent that it was not told of yet, and those that could not be told.
     public var bundlesToTell: [String]?

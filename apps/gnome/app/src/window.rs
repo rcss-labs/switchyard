@@ -1205,7 +1205,11 @@ impl MainWindow {
                 );
             }
             Selection::Timeline => {
-                self.show_page("timeline", "Timeline", "");
+                self.show_page(
+                    "timeline",
+                    "Timeline",
+                    "When each agent worked, and when it waited for you",
+                );
             }
             Selection::Logs => {
                 self.logs.refresh(&state);

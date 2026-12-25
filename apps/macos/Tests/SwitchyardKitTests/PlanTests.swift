@@ -17,6 +17,8 @@ import FakeCoreKit
         let store = makeStore(server: server)
         let terminal = RecordingTerminal()
         store.questions.terminal = { _ in terminal }
+        // "Seen" moves only when All agents was on the screen.
+        store.plan.wanted = PlanChoice.all
         store.start()
         #expect(await waitUntil { store.hasLoaded })
         if enabled { #expect(await waitUntil { store.plan.plan != nil }) }
@@ -276,10 +278,10 @@ import FakeCoreKit
         #expect(store.plan.action(of: waits[1]) == .show(goal: "s:s-release:upload", step: "review"))
         #expect(store.plan.action(of: waits[2]) == .pull("s-release"))
         store.sessions = []
-        #expect(store.plan.action(of: waits[0]) == .nothing("this agent is gone"))
+        #expect(store.plan.action(of: waits[0]) == .nothing("its agent is gone"))
         #expect(store.plan.action(of: waits[2]) == .link(URL(string: waits[2].url!)!))
         var newer = waits[2]; newer.kind = "approval"; newer.url = nil
-        #expect(store.plan.action(of: newer) == .nothing("this agent is gone"))
+        #expect(store.plan.action(of: newer) == .nothing("its agent is gone"))
         store.sessions = [release]
         #expect(store.plan.action(of: newer) == .nothing(nil))
         var lost = waits[1]; lost.step = "no such step"
