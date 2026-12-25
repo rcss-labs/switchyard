@@ -18,6 +18,7 @@
 #include <QEvent>
 #include <QLabel>
 #include <QRegularExpression>
+#include <QScopedValueRollback>
 #include <QVBoxLayout>
 #include <csignal>
 #include <cerrno>
@@ -35,9 +36,9 @@ TerminalHost::TerminalHost(QWidget *parent) : QStackedWidget(parent)
     m_poll.setInterval(1000);
     connect(&m_poll, &QTimer::timeout, this, &TerminalHost::pollProcesses);
     m_poll.start();
-    m_snapshot.setInterval(300);
+    m_snapshot.setSingleShot(true);
+    m_snapshot.setInterval(300); // at most this often while output keeps coming
     connect(&m_snapshot, &QTimer::timeout, this, &TerminalHost::rememberScreen);
-    m_snapshot.start();
     qApp->installEventFilter(this); // to keep Konsole's size hint from showing
 }
 
@@ -50,10 +51,12 @@ TerminalHost::~TerminalHost()
 void TerminalHost::rememberScreen()
 {
     const auto it = m_terminals.find(m_current);
-    if (it == m_terminals.end() || it->exited || !it->part || !isVisible()) return;
+    if (it == m_terminals.end() || it->exited || !it->part || !isVisible() || window()->isMinimized()) return;
     QWidget *view = it->part->widget();
     if (!view || !view->isVisible() || view->width() < 20 || view->height() < 20) return;
+    const QScopedValueRollback grabbing(m_grabbing, true);
     it->lastScreen = view->grab();
+    ++m_pictures;
 }
 
 void TerminalHost::showLastScreen(const QString &agentId)
@@ -152,6 +155,12 @@ void TerminalHost::noteInput(QObject *watched, QEvent *event)
 bool TerminalHost::eventFilter(QObject *watched, QEvent *event)
 {
     noteInput(watched, event);
+    // The view draws what the program wrote: only then is there something new to keep.
+    if (event->type() == QEvent::Paint && !m_grabbing && !m_snapshot.isActive()) {
+        const auto *widget = qobject_cast<QWidget *>(watched);
+        const auto it = m_terminals.constFind(m_current);
+        if (widget && it != m_terminals.constEnd() && it->page && it->page->isAncestorOf(widget)) m_snapshot.start();
+    }
     if (takeFiles(watched, event)) return true;
     // What the owner does in the terminal on screen. Text typed for them goes to the program, not through here.
     if (event->type() == QEvent::KeyPress && !m_current.isEmpty() && watched == display(m_current)) {

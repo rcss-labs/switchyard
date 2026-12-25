@@ -34,6 +34,8 @@ public:
     QStringList argvOf(const QString &agentId) const { return m_terminals.value(agentId).argv; }
     void showTerminal(const QString &agentId);
     QString currentAgent() const { return m_current; }
+    /// How often a picture of a terminal was taken, for the tests.
+    int picturesTaken() const { return m_pictures; }
     /// Removes the terminal widget (used when an agent is removed or the user reattaches).
     void dropTerminal(const QString &agentId);
     /// Pid of the program started in the terminal, 0 when unknown.
@@ -86,6 +88,8 @@ private:
     QHash<QString, Terminal> m_terminals;
     QString m_current;
     quint64 m_serial = 0;
+    int m_pictures = 0;
+    bool m_grabbing = false; // taking a picture paints too
     QTimer m_poll;
-    QTimer m_snapshot; // keeps a picture of the screen shown, for when the program ends and Konsole closes its view
+    QTimer m_snapshot; // started by a paint, so that nothing is drawn twice while nothing changes; keeps a picture of the screen shown, for when the program ends and Konsole closes its view
 };
