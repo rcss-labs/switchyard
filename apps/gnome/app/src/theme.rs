@@ -197,6 +197,8 @@ button.sy-plan-earlier {{ font-weight: normal; padding: 1px 8px; min-height: 0; 
 .sy-plan-count-running, .sy-plan-yours {{ color: {accent_text}; }}
 .sy-plan-count-failed {{ color: @error_color; }}
 
+.sy-timeline-next {{ border-top: 1px solid alpha(currentColor, 0.07); }}
+
 .sy-reader {{ font-family: monospace; font-size: 0.92em; }}
 .sy-reader-row {{ padding: 0 8px; }}
 .sy-reader-row.sy-reader-error {{ background: alpha(@error_bg_color, 0.20); }}

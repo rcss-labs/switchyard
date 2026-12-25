@@ -39,8 +39,10 @@ fn lane(id: &str, pieces: Vec<Value>) -> Value {
 }
 
 fn answer(lanes: Vec<Value>) -> Timeline {
-    timeline::read(json!({"from": t("08:00"), "to": t("14:00"), "gaps": [], "lanes": lanes,
-        "at_once": [], "waited": {"seconds": 0, "added_seconds": 0}}))
+    timeline::read(
+        json!({"from": t("08:00"), "to": t("14:00"), "gaps": [], "lanes": lanes,
+        "at_once": [], "waited": {"seconds": 0, "added_seconds": 0}}),
+    )
     .unwrap()
 }
 
@@ -96,11 +98,14 @@ fn a_row_says_how_long_it_waited() {
         lane("a", vec![piece("09:00", "09:12", "waited")]),
         lane("b", vec![piece("09:00", "09:12", "worked")]),
     ]);
-    assert_eq!(timeline::row_words(&data.lanes[0]), "waited for you 12 min");
-    assert_eq!(timeline::row_words(&data.lanes[1]), "did not wait");
+    let says = |lane: &Lane, from| timeline::row_words(lane, t(from), zone());
+    assert_eq!(says(&data.lanes[0], "08:00"), "waited for you 12 min");
+    assert_eq!(says(&data.lanes[1], "08:00"), "did not wait");
     let mut short: Lane = data.lanes[0].clone();
     short.waited_seconds = 40;
-    assert_eq!(timeline::row_words(&short), "did not wait");
+    assert_eq!(says(&short, "08:00"), "did not wait");
+    // One that lies before the axis says when it was.
+    assert_eq!(says(&data.lanes[1], "10:00"), "23 Dec 11:00");
 }
 
 #[test]
@@ -121,18 +126,15 @@ fn agents_that_exist_come_first_then_removed_ones_the_most_active_first() {
         lane("little", vec![piece("09:00", "09:05", "worked")]),
         lane("much", vec![piece("09:00", "11:00", "worked")]),
         lane("nothing", vec![]),
+        lane("only-ended", vec![piece("09:00", "11:00", "ended")]),
     ]);
     let rows = timeline::rows(&data);
-    let ids = |lanes: &[&Lane]| -> Vec<String> {
-        lanes.iter().map(|l| l.session_id.clone()).collect()
-    };
+    let ids =
+        |lanes: &[&Lane]| -> Vec<String> { lanes.iter().map(|l| l.session_id.clone()).collect() };
     assert_eq!(ids(&rows.shown), ["much", "little", "gone-long"]);
     // Core's own word, and the same for a Core without it.
     assert_eq!(ids(&rows.short), ["gone-flagged", "gone-blink"]);
-    assert_eq!(
-        timeline::short_words(2),
-        "2 agents ran for under a minute."
-    );
+    assert_eq!(timeline::short_words(2), "2 agents ran for under a minute.");
     assert_eq!(timeline::short_words(1), "1 agent ran for under a minute.");
 }
 
@@ -192,6 +194,7 @@ fn what_was_not_recorded_inside_a_bar_is_a_piece_of_its_own() {
         piece("09:00", "10:00", "worked"),
         piece("10:30", "11:00", "mixed"),
         piece("11:00", "12:00", "ended"),
+        piece("12:00", "13:00", "worked"),
     ];
     assert_eq!(
         bar(pieces),
@@ -200,13 +203,82 @@ fn what_was_not_recorded_inside_a_bar_is_a_piece_of_its_own() {
             seg(Look::Unrecorded, "10:00", "10:30"),
             seg(Look::Worked, "10:30", "11:00"),
             seg(Look::Ended, "11:00", "12:00"),
+            seg(Look::Worked, "12:00", "13:00"),
         ]
     );
 }
 
 #[test]
+fn an_ended_piece_is_no_part_of_a_bar_at_its_ends() {
+    let pieces = vec![
+        piece("08:00", "09:00", "ended"),
+        piece("09:00", "10:00", "worked"),
+        piece("10:30", "12:00", "ended"),
+    ];
+    assert_eq!(bar(pieces), [seg(Look::Worked, "09:00", "10:00")]);
+}
+
+#[test]
+fn a_narrow_piece_goes_into_the_longer_neighbour_and_not_into_a_wait() {
+    let pieces = vec![
+        piece("09:00", "09:10", "worked"),
+        piece("09:10", "09:13", "failed"),
+        piece("09:13", "10:00", "your_turn"),
+    ];
+    assert_eq!(
+        bar(pieces),
+        [
+            seg(Look::Worked, "09:00", "09:10"),
+            seg(Look::YourTurn, "09:10", "10:00"),
+        ]
+    );
+    let pieces = vec![
+        piece("09:00", "09:30", "waited"),
+        piece("09:30", "09:33", "worked"),
+    ];
+    assert_eq!(
+        bar(pieces),
+        [
+            seg(Look::Waited, "09:00", "09:30"),
+            seg(Look::Worked, "09:30", "09:33"),
+        ]
+    );
+}
+
+#[test]
+fn the_pointer_finds_a_narrow_wait_and_nothing_beside_the_bar() {
+    let data = answer(vec![lane(
+        "a",
+        vec![
+            piece("09:00", "10:00", "worked"),
+            piece("10:00", "10:01", "waited"),
+            piece("10:01", "11:00", "worked"),
+        ],
+    )]);
+    let axis = timeline::Axis {
+        from: t("08:00"),
+        to: t("18:00"),
+        breaks: vec![],
+    };
+    let scale = Scale::new(&axis, 600.0);
+    let bar = timeline::bar(&data.lanes[0], &scale);
+    // A wait is drawn 6 pixels wide, over what follows it.
+    assert_eq!(timeline::drawn(&bar[1], &scale), (120.0, 126.0));
+    assert_eq!(timeline::segment_at(&bar, &scale, 124.0), Some(1));
+    assert_eq!(timeline::segment_at(&bar, &scale, 130.0), Some(2));
+    assert_eq!(timeline::segment_at(&bar, &scale, 30.0), None);
+    assert_eq!(timeline::segment_at(&bar, &scale, 300.0), None);
+}
+
+#[test]
 fn the_legend_names_only_what_is_in_the_picture() {
-    let looks = [Look::Unrecorded, Look::Failed, Look::Waited, Look::Worked, Look::Waited];
+    let looks = [
+        Look::Unrecorded,
+        Look::Failed,
+        Look::Waited,
+        Look::Worked,
+        Look::Waited,
+    ];
     let words: Vec<&str> = timeline::legend(looks.into_iter())
         .into_iter()
         .filter_map(timeline::look_word)
@@ -221,10 +293,18 @@ fn the_legend_names_only_what_is_in_the_picture() {
 fn the_axis_starts_at_a_round_time_before_the_first_activity() {
     let data = answer(vec![lane("a", vec![piece("10:59", "13:00", "worked")])]);
     let rows = timeline::rows(&data);
-    let axis = timeline::axis(&data, &rows.shown).unwrap();
+    let axis = timeline::axis(&data, &rows.shown, zone()).unwrap();
     assert_eq!((axis.from, axis.to), (t("10:45"), t("14:00")));
     assert!(axis.breaks.is_empty());
-    assert_eq!(timeline::axis(&data, &[]), None);
+    // Never before what Core answered: a fitting Core has said where to begin.
+    let mut fitted = data.clone();
+    fitted.from = t("10:50");
+    let rows = timeline::rows(&fitted);
+    assert_eq!(
+        timeline::axis(&fitted, &rows.shown, zone()).unwrap().from,
+        t("10:50")
+    );
+    assert_eq!(timeline::axis(&data, &[], zone()), None);
 }
 
 #[test]
@@ -238,7 +318,7 @@ fn a_break_of_core_is_one_narrow_band_and_times_go_over_it() {
         to: t("13:00"),
     }];
     let rows = timeline::rows(&data);
-    let axis = timeline::axis(&data, &rows.shown).unwrap();
+    let axis = timeline::axis(&data, &rows.shown, zone()).unwrap();
     let scale = Scale::new(&axis, 228.0);
     assert_eq!(scale.x(t("08:00")), 0.0);
     assert_eq!(scale.x(t("09:00")), 100.0);
@@ -288,7 +368,7 @@ fn the_axis_has_round_times_that_never_overlap() {
 fn a_piece_says_from_to_how_long_why_the_step_and_the_events() {
     let data = timeline::read(fixture()).unwrap();
     let lane = &data.lanes[0];
-    let axis = timeline::axis(&data, &[lane]).unwrap();
+    let axis = timeline::axis(&data, &[lane], zone()).unwrap();
     let bar = timeline::bar(lane, &Scale::new(&axis, 2000.0));
     assert_eq!(
         timeline::segment_words(lane, &bar, 1, zone()),
@@ -307,8 +387,8 @@ fn a_piece_says_from_to_how_long_why_the_step_and_the_events() {
     assert_eq!(
         events,
         [
-            "Question: Allow terraform fmt?",
             "Checks failed: #41",
+            "Question: Allow terraform fmt?",
             "Merged: #41",
             "Tag: v2.3.0"
         ]

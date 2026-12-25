@@ -6,7 +6,7 @@ use crate::plan::{each, plain, replace_unknown};
 use chrono::{DateTime, Duration, FixedOffset, Utc};
 use serde::Deserialize;
 use serde_json::Value;
-use switchyard_proto::timeline::{Lane, LaneMark, LaneMarkKind, Piece, PieceKind, Timeline};
+use switchyard_proto::timeline::{Lane, LaneMark, LaneMarkKind, PieceKind, Timeline};
 use switchyard_proto::{AgentKind, WaitingReason};
 
 pub fn supported(capabilities: &[String]) -> bool {
@@ -113,13 +113,6 @@ fn stamp(at: DateTime<Utc>, zone: FixedOffset, dated: bool) -> String {
         .to_string()
 }
 
-/// "14:05", with the day when `dated`.
-fn stamp(at: DateTime<Utc>, zone: FixedOffset, dated: bool) -> String {
-    let at = at.with_timezone(&zone);
-    at.format(if dated { "%-d %b %H:%M" } else { "%H:%M" })
-        .to_string()
-}
-
 /// A mark in words; one that stands for several says how many.
 pub fn mark_words(mark: &LaneMark) -> String {
     let what = match mark.kind {
@@ -189,18 +182,24 @@ pub fn lane_name(lane: &Lane) -> String {
     }
 }
 
-/// What a row says under the name.
-pub fn row_words(lane: &Lane) -> String {
+/// What a row says under the name. One that lies before the axis says when it was.
+pub fn row_words(lane: &Lane, axis_from: DateTime<Utc>, zone: FixedOffset) -> String {
+    if let (Some(first), Some(last)) = (lane.pieces.first(), lane.pieces.last()) {
+        if last.to < axis_from {
+            return stamp(first.from, zone, true);
+        }
+    }
     match lane.waited_seconds {
         0..60 => "did not wait".into(),
         seconds => format!("waited for you {}", duration(seconds)),
     }
 }
 
-/// How long the agent has anything recorded.
+/// How long the agent was there.
 fn active(lane: &Lane) -> i64 {
     lane.pieces
         .iter()
+        .filter(|p| p.kind != PieceKind::Ended)
         .map(|p| (p.to - p.from).num_seconds())
         .sum()
 }
@@ -212,18 +211,18 @@ pub struct Rows<'a> {
 }
 
 /// The agents that exist first, then the removed ones; inside, the most active first. An agent
-/// with nothing recorded has no row.
+/// that was never there in the span has no row.
 pub fn rows(timeline: &Timeline) -> Rows<'_> {
     let mut lanes: Vec<&Lane> = timeline
         .lanes
         .iter()
-        .filter(|l| !l.pieces.is_empty())
+        .filter(|l| l.pieces.iter().any(|p| p.kind != PieceKind::Ended))
         .collect();
     lanes.sort_by_cached_key(|l| (l.removed, -active(l), l.session_id.clone()));
     // A Core without `fit` does not say which are short.
     let (short, shown) = lanes
         .into_iter()
-        .partition(|l| l.short || (l.removed && l.waited_seconds == 0 && active(l) < 60));
+        .partition(|l| l.short || (l.removed && active(l) < 60));
     Rows { shown, short }
 }
 
@@ -285,28 +284,32 @@ pub struct Axis {
     pub breaks: Vec<(DateTime<Utc>, DateTime<Utc>)>,
 }
 
-/// From a round time before the first activity of the rows to the end of the span. Only Core
-/// says where there are breaks.
-pub fn axis(timeline: &Timeline, rows: &[&Lane]) -> Option<Axis> {
+/// The round local time before `at`, by Core's steps for an axis of this length.
+fn round_before(at: DateTime<Utc>, long: Duration, zone: FixedOffset) -> DateTime<Utc> {
+    let step = match long.num_hours() {
+        0 => 5 * 60,
+        1..=11 => 15 * 60,
+        12..=71 => 3600,
+        _ => 6 * 3600,
+    };
+    let shift = i64::from(zone.local_minus_utc());
+    let round = (at.timestamp() + shift).div_euclid(step) * step - shift;
+    DateTime::from_timestamp(round, 0).unwrap_or(at)
+}
+
+/// From a round time before the first activity of the rows to the end of the span, never before
+/// what Core answered. Only Core says where there are breaks.
+pub fn axis(timeline: &Timeline, rows: &[&Lane], zone: FixedOffset) -> Option<Axis> {
     let first = rows
         .iter()
-        .flat_map(|l| l.pieces.iter().map(|p| p.from))
+        .flat_map(|l| l.pieces.iter())
+        .filter(|p| p.kind != PieceKind::Ended)
+        .map(|p| p.from)
         .min()?;
     let to = timeline.to;
-    let long = to - first;
-    let step = if long <= Duration::hours(8) {
-        15 * 60
-    } else if long <= Duration::days(2) {
-        3600
-    } else if long <= Duration::days(10) {
-        6 * 3600
-    } else {
-        86_400
-    };
-    let from = first.timestamp().div_euclid(step) * step;
-    let from = DateTime::from_timestamp(from, 0)
-        .unwrap_or(first)
-        .min(to - Duration::minutes(15));
+    let from = round_before(first, to - first, zone)
+        .max(timeline.from)
+        .min(to - Duration::minutes(1));
     let mut breaks: Vec<_> = timeline
         .breaks
         .iter()
@@ -390,9 +393,7 @@ impl<'a> Scale<'a> {
     /// Each break: its left and right pixel and its times.
     pub fn breaks(&self) -> Vec<(f64, f64, DateTime<Utc>, DateTime<Utc>)> {
         let breaks = self.axis.breaks.iter();
-        breaks
-            .map(|&(a, b)| (self.x(a), self.x(b), a, b))
-            .collect()
+        breaks.map(|&(a, b)| (self.x(a), self.x(b), a, b)).collect()
     }
 }
 
@@ -519,8 +520,19 @@ fn push(parts: &mut Vec<Segment>, next: Segment) {
 /// The agent's time from its first to its last moment, as it can be read on this scale.
 pub fn bar(lane: &Lane, scale: &Scale) -> Vec<Segment> {
     let wide = |from, to| scale.x(to) - scale.x(from);
-    let mut parts: Vec<Segment> = Vec::with_capacity(lane.pieces.len());
-    for piece in &lane.pieces {
+    let there = |p: &switchyard_proto::timeline::Piece| p.kind != PieceKind::Ended;
+    let first = lane
+        .pieces
+        .iter()
+        .position(there)
+        .unwrap_or(lane.pieces.len());
+    let end = lane
+        .pieces
+        .iter()
+        .rposition(there)
+        .map_or(first, |at| at + 1);
+    let mut parts: Vec<Segment> = Vec::with_capacity(end - first);
+    for piece in &lane.pieces[first..end] {
         if let Some(end) = parts.last().map(|p| p.to).filter(|end| *end < piece.from) {
             push(
                 &mut parts,
@@ -574,8 +586,11 @@ pub fn bar(lane: &Lane, scale: &Scale) -> Vec<Segment> {
     }
 
     // Narrow parts that follow each other are looked at together: enough of them stay to be
-    // seen, as the look that has the most of the time; else they go into a neighbour.
+    // seen, as the look that has the most of the time. Else they go into the longer neighbour,
+    // never into a wait, which would then say more than was waited.
     let narrow = |p: &Segment| p.look != Look::Waited && wide(p.from, p.to) < NARROW;
+    let open = |p: &&Segment| p.look != Look::Waited;
+    let length = |p: &Segment| p.to - p.from;
     let mut bar: Vec<Segment> = Vec::with_capacity(joined.len());
     let mut rest = joined.into_iter().peekable();
     while let Some(part) = rest.next() {
@@ -584,18 +599,19 @@ pub fn bar(lane: &Lane, scale: &Scale) -> Vec<Segment> {
             continue;
         }
         let mut run = vec![part];
-        while let Some(more) = rest.next_if(|p| narrow(p)) {
+        while let Some(more) = rest.next_if(narrow) {
             run.push(more);
         }
         let mut most: Vec<(Look, Duration)> = vec![];
         for p in &run {
             match most.iter_mut().find(|(look, _)| *look == p.look) {
-                Some((_, time)) => *time += p.to - p.from,
-                None => most.push((p.look, p.to - p.from)),
+                Some((_, time)) => *time += length(p),
+                None => most.push((p.look, length(p))),
             }
         }
         let look = most.iter().max_by_key(|(_, time)| *time).map(|m| m.0);
-        let mut one = run.remove(0);
+        let mut run = run.into_iter();
+        let Some(mut one) = run.next() else { continue };
         for p in run {
             take(&mut one, p);
         }
@@ -604,28 +620,49 @@ pub fn bar(lane: &Lane, scale: &Scale) -> Vec<Segment> {
             push(&mut bar, one);
             continue;
         }
-        let before = bar.last().map(|p| p.look);
-        match before {
-            Some(look) if look != Look::Waited => take(bar.last_mut().expect("seen"), one),
-            _ => match rest.peek().map(|p| p.look) {
-                Some(after) if after != Look::Waited => {
-                    let mut next = rest.next().expect("seen");
+        let before = bar.last().filter(open).map(length);
+        let after = rest.peek().filter(open).map(length);
+        match (before, after) {
+            (Some(a), b) if b.is_none_or(|b| a >= b) => {
+                if let Some(last) = bar.last_mut() {
+                    take(last, one);
+                }
+            }
+            (_, Some(_)) => {
+                if let Some(mut next) = rest.next() {
                     take(&mut next, one);
                     push(&mut bar, next);
                 }
-                // Between waits only, or alone.
-                _ if before.is_some() => take(bar.last_mut().expect("seen"), one),
-                _ => match rest.next() {
-                    Some(mut next) => {
-                        take(&mut next, one);
-                        push(&mut bar, next);
-                    }
-                    None => bar.push(one),
-                },
-            },
+            }
+            _ => bar.push(one),
         }
     }
     bar
+}
+
+/// The least a wait is drawn wide, so that it is seen.
+const WAIT_DRAWN: f64 = 6.0;
+
+/// The left and right pixel a part is drawn over.
+pub fn drawn(part: &Segment, scale: &Scale) -> (f64, f64) {
+    let (left, right) = (scale.x(part.from), scale.x(part.to));
+    let least = if part.look == Look::Waited {
+        WAIT_DRAWN
+    } else {
+        0.0
+    };
+    let right = right.max(left + least).min(scale.width().max(right));
+    (left.min(right - least).max(0.0), right)
+}
+
+/// The part under a pixel; a wait is over what it covers.
+pub fn segment_at(bar: &[Segment], scale: &Scale, x: f64) -> Option<usize> {
+    let under = |part: &Segment| {
+        let (left, right) = drawn(part, scale);
+        left <= x && x < right
+    };
+    let waits = bar.iter().position(|p| p.look == Look::Waited && under(p));
+    waits.or_else(|| bar.iter().position(under))
 }
 
 /// Most telling first.
