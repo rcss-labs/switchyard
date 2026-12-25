@@ -431,7 +431,7 @@ fn is_rate_limit(response: &HttpResponse) -> bool {
 const LONGEST_REASON: usize = 300;
 
 /// What the service says about its refusal, as one line: `errorMessages` and `errors` of Jira,
-/// `message` and `errors` of GitHub.
+/// `message` and `errors` of GitHub, `error.message` of Yumdrake.
 fn reason(response: &HttpResponse) -> Option<String> {
     let body: serde_json::Value = serde_json::from_slice(&response.body).ok()?;
     let messages = body["errorMessages"].as_array().into_iter().flatten();
@@ -441,6 +441,7 @@ fn reason(response: &HttpResponse) -> Option<String> {
         .chain(by_field.map(|(_, message)| message))
         .filter_map(|m| m.as_str())
         .chain(body["message"].as_str())
+        .chain(body["error"]["message"].as_str())
         .chain(listed.filter_map(|e| e["message"].as_str().or(e.as_str())))
         .collect();
     short_line(&text.join(" "))
