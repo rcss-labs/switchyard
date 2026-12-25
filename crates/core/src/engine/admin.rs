@@ -83,6 +83,7 @@ impl Engine {
         self.store.put_settings(&settings).map_err(store_err)?;
         drop(guard);
         self.settings_changed(&previous, &settings);
+        self.aws_settings_saved(&previous, &settings);
         to_value(&settings)
     }
 

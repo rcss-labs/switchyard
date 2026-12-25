@@ -24,7 +24,6 @@ impl Engine {
 }
 
 /// What connecting gives the rounds. Until it is built they find no profile to ask.
-#[allow(dead_code)] // Task 5 calls these and removes this.
 impl Engine {
     /// The profiles that are on, read from the owner's file as it is now.
     pub(in crate::engine) fn aws_asked(&self) -> Vec<SsoProfile> {

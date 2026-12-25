@@ -6,4 +6,5 @@ mod rounds;
 mod start;
 
 pub(super) use connect::not_yet;
-pub(super) use rounds::aws_loop;
+pub use rounds::AwsStandIn;
+pub(super) use rounds::{aws_loop, Rounds};

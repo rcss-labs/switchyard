@@ -75,7 +75,8 @@ impl Engine {
         let login = yumdrake_url(&settings)
             .zip(self.yumdrake_user())
             .filter(|_| settings.enabled_sources.contains(&SourceKind::Yumdrake));
-        let aws = settings.enabled_sources.contains(&SourceKind::Aws);
+        let on = settings.enabled_sources.contains(&SourceKind::Aws);
+        let aws = on.then(|| self.aws_shown(&settings));
         move |item| match item.source {
             _ if item.session_id.is_some() => true,
             // Of Slack, only what the owner marked.
@@ -89,7 +90,9 @@ impl Engine {
                 of_login && item.status != SETTLED && !self.aged(item.updated_at)
             }
             SourceKind::Jira | SourceKind::Github => true,
-            SourceKind::Aws => aws && item.status != SETTLED,
+            SourceKind::Aws => {
+                item.status != SETTLED && aws.as_ref().is_some_and(|aws| aws.shows(item))
+            }
         }
     }
 
