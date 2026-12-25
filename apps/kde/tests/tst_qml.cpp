@@ -253,6 +253,11 @@ static bool wholeOnScreen(Harness &s, const QString &name)
     return seen == own;
 }
 
+static QStringList g_announced;
+static void recordAnnouncements(QAccessibleEvent *event)
+{
+    if (event->type() == QAccessible::Announcement) g_announced << static_cast<QAccessibleAnnouncementEvent *>(event)->message();
+}
 
 class TstQml : public QObject {
     Q_OBJECT
@@ -2779,6 +2784,48 @@ private slots:
     }
 
     // ---- failures no page shows by itself, dialogs and messages that are closed -----------------------------------
+
+    void aFailureNobodyElseShowsIsSaidAboveEveryPageUntilItIsClosed()
+    {
+        Harness s;
+        s.server.setHandler("sessions.pin", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "cannot <b>pin</b>"); });
+        s.server.setHandler("projects.set_color", [](const QJsonObject &) { return FakeReply::error(error_code::Internal, "no colour"); });
+        QVERIFY(s.waitConnected());
+        QVERIFY(!shown(s, "errorBar"));
+        const auto previous = QAccessible::installUpdateHandler(recordAnnouncements);
+        g_announced.clear();
+        s.controller.setPinned("s1", true);
+        QTRY_VERIFY(shown(s, "errorBar"));
+        QCOMPARE(::textOf(s, "errorBar"), AppController::plainText("cannot <b>pin</b>"));
+        QTRY_COMPARE(g_announced, QStringList{"cannot <b>pin</b>"});
+        QAccessible::installUpdateHandler(previous);
+
+        // Above the terminal, not behind it.
+        s.controller.openAgent("s3", "terminal");
+        QVERIFY(QTest::qWaitFor([&] { return s.window->terminalHost()->isVisible(); }, 8000));
+        s.settle(600);
+        QVERIFY(shown(s, "errorBar"));
+        QVERIFY(sceneRect(s.itemNamed("errorBar")).bottom() <= s.window->terminalHost()->geometry().top());
+        s.shot("error-bar-agent");
+        s.openSettings("general");
+        QVERIFY(wholeOnScreen(s, "errorBar"));
+
+        // A second one waits for the first to be read; the same one again adds nothing.
+        s.controller.setProjectColor("/tmp/x", "red");
+        s.controller.setPinned("s1", true);
+        QTRY_COMPARE(s.server.countOf("sessions.pin"), 2);
+        s.settle(300);
+        QVERIFY(::textOf(s, "errorBar").startsWith(AppController::plainText("cannot <b>pin</b>")));
+        QVERIFY(::textOf(s, "errorBar").endsWith("(1 more)"));
+        closeMessage(s, "errorBar");
+        QCOMPARE(::textOf(s, "errorBar"), QString("no colour"));
+        closeMessage(s, "errorBar");
+        QVERIFY(!shown(s, "errorBar"));
+        // Closed is not forgotten for good: it is said again when it happens again.
+        s.controller.setPinned("s1", true);
+        QTRY_VERIFY(shown(s, "errorBar"));
+        QVERIFY2(g_qmlWarnings.isEmpty(), qPrintable(g_qmlWarnings.join("\n")));
+    }
 
     void aClickBesideADialogDoesNotCloseIt()
     {

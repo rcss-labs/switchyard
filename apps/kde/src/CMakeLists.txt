@@ -174,6 +174,7 @@ qt_add_qml_module(switchyard_ui
         qml/TerminalTab.qml
         qml/UpdateBanner.qml
         qml/ClosableMessage.qml
+        qml/ErrorBar.qml
 )
 target_link_libraries(switchyard_ui PUBLIC Qt6::Quick Qt6::QuickControls2)
 
