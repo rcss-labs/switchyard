@@ -45,7 +45,9 @@ shot() { # name scheme screen [core flags...]
     # WINDOW=WIDTHxHEIGHT opens a smaller window on the same screen.
     local window=${WINDOW:-$size}
     # GROUPING=project|computer: how the sidebar groups the agents.
-    printf '{"window_width":%d,"window_height":%d,"agent_grouping":"%s"}' "$(( ${window%x*} / ${SCALE:-1} ))" "$(( ${window#*x} / ${SCALE:-1} ))" "${GROUPING:-state}" \
+    # PLAN_AGENT=all|none|ID: whose plan the Plan screen opens on; else it takes its own pick.
+    local plan=${PLAN_AGENT:+,\"plan_agent\":\"$PLAN_AGENT\"}
+    printf '{"window_width":%d,"window_height":%d,"agent_grouping":"%s"%s}' "$(( ${window%x*} / ${SCALE:-1} ))" "$(( ${window#*x} / ${SCALE:-1} ))" "${GROUPING:-state}" "$plan" \
         >"$HOME/.local/state/switchyard/gnome-view.json"
     export SWITCHYARD_SOCKET="$work/core-$name-$scheme.sock"
     local core_pid=""
@@ -294,9 +296,16 @@ for scheme in ${SCHEMES:-light dark}; do
     WINDOW=1100x600 WAIT=7 shot insight-low-window "$scheme" "agent:ag-docdb" --insight
     WAIT=8 shot insight-start-sheet "$scheme" "start:item-do-4710,item-gh-231,item-gh-240" --insight
     # The plan screen: every state and source, and a long run of three versions.
-    WAIT=7 shot plan "$scheme" plan --plan
-    WAIT=7 shot plan-versions "$scheme" plan --plan-versions
-    WAIT=7 WINDOW=360x900 shot plan-narrow "$scheme" plan --plan
+    PLAN_AGENT=all WAIT=7 shot plan "$scheme" plan --plan
+    PLAN_AGENT=all WAIT=7 shot plan-versions "$scheme" plan --plan-versions
+    PLAN_AGENT=all WAIT=7 WINDOW=360x900 shot plan-narrow "$scheme" plan --plan
+    # One agent at a time, on a busy day.
+    WAIT=7 shot plan-needs-you "$scheme" plan --plan-busy
+    PLAN_AGENT=yum WAIT=7 shot plan-one-agent "$scheme" plan --plan-busy
+    PLAN_AGENT=jenkins WAIT=7 shot plan-failed "$scheme" plan --plan-busy
+    PLAN_AGENT=all WAIT=7 shot plan-all-agents "$scheme" plan --plan-busy
+    PLAN_AGENT=yum WAIT=7 WINDOW=640x900 shot plan-one-agent-narrow "$scheme" plan --plan-busy
+    WAIT=7 WINDOW=360x900 shot plan-needs-you-narrow "$scheme" plan --plan-busy
     # The timeline, the reader for big logs and the tunnels.
     WAIT=7 shot timeline "$scheme" timeline --tools
     WAIT=7 shot logs "$scheme" logs:/var/log/api.log --tools
