@@ -537,6 +537,20 @@ import FakeCoreKit
         #expect(row.segments.isEmpty && row.parts.isEmpty && row.secondLine == "24 Dec 10:00")
     }
 
+    /// Core says which are short. The app's own rule is only for an older one, and never for a lane that was
+    /// cut where the span begins.
+    @Test func onlyWithoutFitDoesTheAppSayItselfWhoIsShort() {
+        func folded(_ data: Timeline) -> String? { picture(data).shortLine }
+        var data = timeline([lane("a", [piece(0, 1000, .worked)]), lane("gone", [piece(10, 40, .worked)], removed: true)])
+        #expect(folded(data) == "1 agent ran for under a minute.")
+        data.fit = true
+        #expect(folded(data) == nil)
+        data.lanes[1].short = true
+        #expect(folded(data) == "1 agent ran for under a minute.")
+        let cut = timeline([lane("a", [piece(0, 1000, .worked)]), lane("gone", [piece(0, 30, .worked)], removed: true)], from: 0)
+        #expect(folded(cut) == nil)
+    }
+
     // MARK: - Keyboard, drag and width
 
     @Test func theArrowKeysChooseARowAndItsPieces() async throws {

@@ -236,17 +236,19 @@ public struct TimelinePicture: Equatable, Sendable {
         var busy: TimeInterval
         var short: Bool
 
-        init(_ lane: TimelineLane) {
+        init(_ lane: TimelineLane, fit: Bool?, spanStart: Date) {
             self.lane = lane
             pieces = Array(lane.pieces.drop { $0.kind == .ended }.reversed().drop { $0.kind == .ended }.reversed())
             busy = pieces.filter { $0.kind != .ended }.reduce(0) { $0 + $1.to.timeIntervalSince($1.from) }
-            short = lane.short == true || (lane.removed == true && busy < 60)
+            // Core says so with `fit`; the rule here is for one that does not, and a lane cut at the span's start is not short.
+            let cut = lane.pieces.first.map { $0.from <= spanStart } == true
+            short = lane.short == true || (fit == nil && !cut && lane.removed == true && busy < 60)
         }
     }
 
     public init(_ data: Timeline, width: Double, showShort: Bool, live: Bool, timeZone: TimeZone) {
         let width = max(1, width)
-        let agents = data.lanes.map(Agent.init).filter { !$0.pieces.isEmpty }
+        let agents = data.lanes.map { Agent($0, fit: data.fit, spanStart: data.from) }.filter { !$0.pieces.isEmpty }
         let short = agents.filter(\.short).count
         // The short ones move no axis, unless there are only such: listing them moves nothing.
         let long = agents.filter { !$0.short }
