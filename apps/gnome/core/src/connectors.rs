@@ -1048,7 +1048,6 @@ where
         .collect()
 }
 
-/// Whether this Core has the Yumdrake connectors.
 /// Whether Core is known to have no Yumdrake, which "not listed yet" is not.
 pub fn yumdrake_gone(connectors: &Connectors) -> bool {
     match connectors {
@@ -1058,6 +1057,7 @@ pub fn yumdrake_gone(connectors: &Connectors) -> bool {
     }
 }
 
+/// Whether this Core has the Yumdrake connectors.
 pub fn has_yumdrake(connectors: &Connectors) -> bool {
     matches!(connectors, Connectors::Loaded(list)
         if list.iter().any(|c| c.name == Service::Yumdrake.name()))

@@ -589,6 +589,32 @@ fn a_new_server_asks_for_the_saved_tokens_again() {
     host.close();
 }
 
+fn a_login_that_core_refused_is_not_offered_to_be_kept_by_the_form() {
+    for (refused, hint, other) in [
+        ("yumdrake", "sy-hint-token", "sy-hint-agents-token"),
+        ("yumdrake_agents", "sy-hint-agents-token", "sy-hint-token"),
+    ] {
+        let host = Host::new(|data| {
+            yumdrake_connected(data);
+            for entry in data.connectors.as_mut().unwrap() {
+                if entry.name == refused {
+                    entry.state = ConnectorState::Refused;
+                }
+            }
+        });
+        // Opened from the card of the login that still works.
+        host.open(if refused == "yumdrake" {
+            Service::YumdrakeAgents
+        } else {
+            Service::Yumdrake
+        });
+        let keep = "Leave empty to keep the present token";
+        assert_eq!(host.shown(other).unwrap_or_default(), keep);
+        assert_ne!(host.shown(hint).unwrap_or_default(), keep, "{refused}");
+        host.close();
+    }
+}
+
 fn the_empty_inbox_names_yumdrake_only_for_a_core_that_has_it() {
     for (has, on, sentence) in [
         (true, false, "Enable Jira, GitHub, Slack or Yumdrake in Settings to see assigned tickets, review requests, marked Slack messages and your failed runs here."),
@@ -662,6 +688,10 @@ fn nothing_names_yumdrake_to_an_older_core() {
             shown.iter().all(|t| !t.contains("Yumdrake")),
             "{page:?}: {shown:?}"
         );
+        let switch = all(&host.root(), &|w| {
+            w.widget_name() == "sy-setting-open-agents"
+        });
+        assert!(switch.is_empty(), "{page:?}: no switch for opening agents");
     }
     let poll = all(&host.root(), &|w| {
         w.downcast_ref::<adw::SpinRow>()
@@ -813,14 +843,8 @@ fn what_agents_are_told_has_its_own_block() {
         host.core.data().plan.as_mut().unwrap().taught_text = text.into();
         host.core.push_event(&Event::PlanChanged {});
     };
-    // A change that comes soon after another is read at the next tick.
-    let mut later = std::time::Instant::now();
-    let mut wait = |what: &str, want: Option<(String, bool, bool)>| {
-        pump_until(what, || {
-            later += Duration::from_secs(60);
-            host.controller.plan_tick(later);
-            block() == want
-        });
+    let wait = |what: &str, want: Option<(String, bool, bool)>| {
+        pump_until(what, || block() == want);
     };
     // An older Core tells of the plan only.
     change("State your plan.");
@@ -834,6 +858,23 @@ fn what_agents_are_told_has_its_own_block() {
     assert!(title.is_empty(), "nor its title");
     change(TOLD);
     wait("it is back", told(TOLD));
+
+    // What changed while another page showed is read when this one appears.
+    view.show_page(SettingsPage::Sources);
+    pump_until_idle();
+    host.core.data().plan.as_mut().unwrap().taught_text = "Since then.".into();
+    view.show_page(SettingsPage::Agents);
+    wait("the text of now", told("Since then."));
+
+    // A read that failed is made again.
+    host.core.data().failing_methods = vec!["plan.get".into()];
+    change("After a failure.");
+    pump_until("the failure", || {
+        host.controller.snapshot().plan_error.is_some()
+    });
+    host.core.data().failing_methods.clear();
+    host.controller.plan_tick(std::time::Instant::now());
+    wait("the next read", told("After a failure."));
     host.close();
 }
 
@@ -841,6 +882,7 @@ pub(crate) fn the_connector_screens() {
     what_agents_are_told_has_its_own_block();
     the_yumdrake_card_tells_the_two_logins();
     the_yumdrake_form_takes_both_tokens_and_says_which_was_refused();
+    a_login_that_core_refused_is_not_offered_to_be_kept_by_the_form();
     the_empty_inbox_names_yumdrake_only_for_a_core_that_has_it();
     nothing_names_yumdrake_to_an_older_core();
     a_saved_filter_of_runs_waits_for_the_list_of_connectors();

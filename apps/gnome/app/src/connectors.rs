@@ -11,7 +11,7 @@ use app_core::RpcResult;
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use switchyard_proto::ConnectorStatus;
+use switchyard_proto::{ConnectorState, ConnectorStatus};
 
 /// A wrapped line of text that is never read as markup.
 pub fn plain(text: &str) -> gtk::Label {
@@ -489,6 +489,11 @@ pub fn open_form(ctx: &Rc<Ctx>, parent: &impl IsA<gtk::Widget>, service: Service
     }
     if yumdrake {
         form.has_saved_agents = saved(Service::YumdrakeAgents);
+        let refused = |service| {
+            status_of(&snapshot, service).is_some_and(|s| s.state == ConnectorState::Refused)
+        };
+        form.token_refused = refused(Service::Yumdrake);
+        form.agents_refused = refused(Service::YumdrakeAgents);
         if let Some(settings) = &snapshot.settings {
             form.site = settings.yumdrake_url.clone();
             form.saved_site = settings.yumdrake_url.clone();

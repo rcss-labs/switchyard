@@ -1,6 +1,6 @@
 //! `plan.*`: the plan is read while its screen is shown, after a change and after a reconnect.
-//! While it is closed only the mark needs it: read without looking, at most once a minute. While
-//! the window is minimised nothing is read. "Seen" moves when the owner leaves the screen or marks
+//! While it is closed only the mark needs it: read without looking, at most once a minute, or at
+//! once while Settings shows what agents are told. While the window is minimised nothing is read. "Seen" moves when the owner leaves the screen or marks
 //! it, and only after a look that was answered; one that did not reach Core is not told later,
 //! when it would cover changes that the owner never saw.
 
@@ -42,6 +42,15 @@ impl Controller {
     /// Off the screen without the owner having left it: "seen" stays where it was.
     pub fn plan_close(&self) {
         self.inner.plan_shown.store(false, Ordering::SeqCst);
+    }
+
+    /// Whether the Settings page that shows what agents are told is on the screen.
+    pub fn plan_in_settings(&self, shown: bool) {
+        self.inner.plan_in_settings.store(shown, Ordering::SeqCst);
+        if shown {
+            self.inner.plan_mark.lock().unwrap().stale = true;
+            self.plan_tick(Instant::now());
+        }
     }
 
     pub(super) fn plan_changed(&self) {
@@ -93,7 +102,8 @@ impl Controller {
         }
         {
             let mut mark = self.inner.plan_mark.lock().unwrap();
-            let soon = mark.read_at.is_some_and(|at| now < at + MARK_EVERY);
+            let soon = !self.inner.plan_in_settings.load(Ordering::SeqCst)
+                && mark.read_at.is_some_and(|at| now < at + MARK_EVERY);
             if !mark.stale || soon {
                 return;
             }
@@ -125,6 +135,9 @@ impl Controller {
                 this.inner
                     .plan_looked
                     .store(answer.is_ok(), Ordering::SeqCst);
+            } else if answer.is_err() {
+                // What it should have brought is still to be read.
+                this.inner.plan_mark.lock().unwrap().stale = true;
             }
             // A lost connection is said by the app as a whole.
             let why = match answer {

@@ -1029,9 +1029,12 @@ impl SettingsView {
             let help = later_switches(state, settings);
             let taught = help.plan.is_some().then(|| Taught::new(state));
             self.taught.replace(taught.clone());
-            if help.plan.is_some() && state.plan.is_none() {
-                // Once: the text comes with the plan.
-                self.ctx.controller.read_plan_quietly();
+            if help.plan.is_some() {
+                // The text comes with the plan, which is kept new while this page is on the screen.
+                let ctx = self.ctx.clone();
+                column.connect_map(move |_| ctx.controller.plan_in_settings(true));
+                let ctx = self.ctx.clone();
+                column.connect_unmap(move |_| ctx.controller.plan_in_settings(false));
             }
             if let Some(group) = &help.group {
                 column.append(group);
