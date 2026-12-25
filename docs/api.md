@@ -355,7 +355,7 @@ Listed are the runs that the owner of the `yumdrake` token requested (those of t
 | `url` | the alarm in the region's console | the anomaly in the console |
 | `detail.type_label` | `Alarm` | `Cost` |
 | `detail.chips` | `{text: "Alarm", tone: "bad"}`; instead `{text: "OK again", tone: "good"}` once it does not fire and a session still works on it | `{text: "$42.10", tone: "attention"}`: the total impact |
-| `detail.facts`, in this order | `Account`, `Region` | `Account`, `Service`, `Region` |
+| `detail.facts`, in this order | `Account`, `Region`, `Description`, `Rule` (the metric and its threshold, or the composite rule), `Since` (as `2026-12-25 11:58 UTC`) | `Account`, `Service`, `Region` |
 
 `PROFILE` and the fact `Account` name the profile of the account, else the account's number. A cost's account is the one with the largest contribution. A fact without a value is left out, and more facts and `sections` may follow: an app draws what it is given.
 

@@ -535,7 +535,17 @@ fn markdown(text: &str) -> String {
 /// `now` stands in for the time of an alarm that has none.
 pub fn alarm_item(alarm: &Alarm, profile: &str, now: DateTime<Utc>) -> SourceItem {
     let profile = line(profile);
-    let facts = [("Account", profile.as_str()), ("Region", &alarm.region)];
+    let since = alarm.since.map_or(String::new(), |since| {
+        since.format("%Y-%m-%d %H:%M UTC").to_string()
+    });
+    // The item is all that Core keeps of an alarm: its brief is made from these.
+    let facts = [
+        ("Account", profile.as_str()),
+        ("Region", &alarm.region),
+        ("Description", &alarm.description),
+        ("Rule", &alarm.rule),
+        ("Since", &since),
+    ];
     let detail = detail("Alarm", "Alarm".into(), Tone::Bad, &facts);
     // The body is Markdown, all other fields are plain.
     let mut body = markdown(&format!("{profile} · {}", alarm.region));
@@ -739,9 +749,29 @@ mod tests {
             }]
         );
         assert_eq!(
-            facts(&item),
+            facts(&item)[..2],
             pairs(&[("Account", "production"), ("Region", "eu-west-1")])
         );
+    }
+
+    #[test]
+    fn an_alarm_keeps_what_its_brief_needs() {
+        let found = alarm("orders/5xx rate #1 é");
+        let now = at("2026-12-25T12:30:00Z");
+        let item = alarm_item(&found, "production", now);
+        let kept = facts(&item);
+        assert_eq!(kept[2], ("Description".into(), "Too many errors".into()));
+        assert_eq!(kept[3], ("Rule".into(), found.rule.clone()));
+        assert_eq!(kept[4], ("Since".into(), "2026-12-25 11:58 UTC".into()));
+        // A time that AWS did not give is not made up.
+        let timeless = Alarm {
+            since: None,
+            description: String::new(),
+            ..found
+        };
+        let kept = facts(&alarm_item(&timeless, "production", now));
+        let labels: Vec<&str> = kept.iter().map(|f| f.0.as_str()).collect();
+        assert_eq!(labels, ["Account", "Region", "Rule"]);
     }
 
     #[test]
