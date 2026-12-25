@@ -34,6 +34,7 @@ pub struct Run {
     pub requested_by: i64,
     pub via: String,
     pub created_at: DateTime<Utc>,
+    pub started_at: Option<DateTime<Utc>>,
     pub finished_at: Option<DateTime<Utc>>,
     pub services: Vec<RunService>,
     pub failures: Vec<RunFailure>,
@@ -75,15 +76,18 @@ pub fn settles(later: &Run, earlier: &Run, owner: i64) -> bool {
     {
         return false;
     }
-    if earlier.services.is_empty() {
+    let unfinished: Vec<&RunService> = earlier
+        .services
+        .iter()
+        .filter(|service| service.state != "succeeded")
+        .collect();
+    // Without one, nothing says what a later run would have to cover.
+    if unfinished.is_empty() {
         return succeeded && own;
     }
-    let covers = !later.services.is_empty()
-        && earlier
-            .services
-            .iter()
-            .filter(|service| service.state != "succeeded")
-            .all(|service| later.services.iter().any(|l| l.service == service.service));
+    let covers = unfinished
+        .iter()
+        .all(|service| later.services.iter().any(|l| l.service == service.service));
     // A newer failure of the owner's takes the older one's place in the Inbox.
     covers && (succeeded || (own && FAILED_STATES.contains(&later.state.as_str())))
 }
@@ -109,8 +113,25 @@ pub(crate) fn host_of(server: &str) -> &str {
     server.split_once("://").map_or(server, |(_, host)| host)
 }
 
-pub struct YumdrakeSource {
+/// Takes the token out of every answer as it arrives: a reason made from it is cut to a length,
+/// and part of a token is not found again.
+struct Scrubbed {
     client: Arc<dyn HttpClient>,
+    token: Token,
+}
+
+#[async_trait]
+impl HttpClient for Scrubbed {
+    async fn send(&self, request: HttpRequest) -> Result<HttpResponse, IntakeError> {
+        let mut response = self.client.send(request).await?;
+        let body = String::from_utf8_lossy(&response.body);
+        response.body = crate::check::scrubbed(&body, &self.token).into_bytes();
+        Ok(response)
+    }
+}
+
+pub struct YumdrakeSource {
+    client: Scrubbed,
     /// Empty when the server is not one a token may be sent to.
     server: String,
     user_id: i64,
@@ -121,7 +142,10 @@ pub struct YumdrakeSource {
 impl YumdrakeSource {
     pub fn new(client: Arc<dyn HttpClient>, server: &str, user_id: i64, token: Token) -> Self {
         Self {
-            client,
+            client: Scrubbed {
+                client,
+                token: token.clone(),
+            },
             server: crate::check::yumdrake_server(server).unwrap_or_default(),
             user_id,
             token,
@@ -129,14 +153,7 @@ impl YumdrakeSource {
         }
     }
 
-    fn scrubbed(&self, text: &str) -> String {
-        match self.token.expose() {
-            "" => text.to_string(),
-            secret => text.replace(secret, "[token]"),
-        }
-    }
-
-    /// The JSON at `path`, with the token taken out of anything the server said.
+    /// The JSON at `path`.
     async fn get(&self, path: &str) -> Result<Value, IntakeError> {
         if self.server.is_empty() {
             return Err(IntakeError::Config(
@@ -146,22 +163,7 @@ impl YumdrakeSource {
         let request = HttpRequest::get(format!("{}{path}", self.server))
             .header("Authorization", format!("Bearer {}", self.token.expose()))
             .header("Accept", "application/json");
-        let answer = send_checked(self.client.as_ref(), SERVICE, request, &self.retry).await;
-        let mut response: HttpResponse = answer.map_err(|error| match error {
-            IntakeError::Refused {
-                service,
-                status,
-                reason,
-            } => IntakeError::Refused {
-                service,
-                status,
-                reason: self.scrubbed(&reason),
-            },
-            other => other,
-        })?;
-        response.body = self
-            .scrubbed(&String::from_utf8_lossy(&response.body))
-            .into_bytes();
+        let response = send_checked(&self.client, SERVICE, request, &self.retry).await?;
         response.parse_json(SERVICE)
     }
 
@@ -266,6 +268,9 @@ impl Source for YumdrakeSource {
                 IntakeError::Invalid(format!("item {} is of another Yumdrake login", item.id))
             })?;
         let run = self.run(number).await?;
+        if run.number != number || run.requested_by != self.user_id {
+            return Err(not_understood("it is not the run that was asked for"));
+        }
         let found = self.item(&run);
         let mut detail = summary(&run);
         detail.facts = facts(&run);
@@ -342,6 +347,7 @@ fn read_run(found: &Value) -> Option<Run> {
         requested_by: found["requested_by"].as_i64().unwrap_or(0),
         via: line(&found["via"]),
         created_at: time(&found["created_at"]).unwrap_or_default(),
+        started_at: time(&found["started_at"]),
         finished_at: time(&found["finished_at"]),
         services,
         failures,
@@ -369,6 +375,9 @@ fn services_of_legs(found: &Value) -> Vec<RunService> {
         };
         match services.iter_mut().find(|s| s.service == name) {
             Some(service) => {
+                if service.version.is_empty() {
+                    service.version = line(&leg["version"]);
+                }
                 if rank(&state) > rank(&service.state) {
                     service.state = state;
                 }
@@ -434,6 +443,8 @@ fn summary(run: &Run) -> ItemDetail {
         "cli" => " from the CLI",
         "schedule" => " by a schedule",
         "trigger" => " by a trigger",
+        "assistant" => " through the assistant",
+        "run-job" => " by another run",
         _ => "",
     };
     let mut parts = vec![
@@ -460,6 +471,8 @@ fn facts(run: &Run) -> Vec<ItemFact> {
         "cli" => "CLI",
         "schedule" => "Schedule",
         "trigger" => "Trigger",
+        "assistant" => "Assistant",
+        "run-job" => "Another run",
         other => other,
     };
     let all = [
@@ -467,7 +480,10 @@ fn facts(run: &Run) -> Vec<ItemFact> {
         ("Environment", run.environment.clone()),
         ("Versions", versions(run).join(", ")),
         ("Started by", via.to_string()),
-        ("Started", at(run.created_at)),
+        match run.started_at {
+            Some(started) => ("Started", at(started)),
+            None => ("Created", at(run.created_at)),
+        },
         ("Finished", run.finished_at.map(at).unwrap_or_default()),
     ];
     all.into_iter()
@@ -713,7 +729,7 @@ mod tests {
                 ("Environment", "staging"),
                 ("Versions", "1.4.2"),
                 ("Started by", "Web"),
-                ("Started", "25 Dec 2026, 10:00 UTC"),
+                ("Created", "25 Dec 2026, 10:00 UTC"),
                 ("Finished", "25 Dec 2026, 10:05 UTC"),
             ]
         );
@@ -752,6 +768,68 @@ mod tests {
         assert_eq!(fake.requests().len(), 1);
     }
 
+    #[tokio::test]
+    async fn an_answer_about_another_run_or_person_is_not_shown() {
+        for answer in [row(12, 1, "failed"), row(13, 2, "failed")] {
+            let fake = Arc::new(FakeHttp::new(move |request| {
+                match request.url.ends_with("/api/v1/runs/12") {
+                    true => HttpResponse::json(200, &answer),
+                    false => page(vec![row(12, 2, "failed")], None),
+                }
+            }));
+            let source = source(&fake);
+            let item = source.poll().await.unwrap().remove(0);
+            assert!(source.detail(&item).await.is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn how_and_when_a_run_began_is_said() {
+        for (via, how, fact) in [
+            ("assistant", "through the assistant", "Assistant"),
+            ("run-job", "by another run", "Another run"),
+        ] {
+            let mut answer = row(12, 2, "failed");
+            answer["via"] = json!(via);
+            answer["started_at"] = json!("2026-12-25T10:02:00Z");
+            let fake = Arc::new(FakeHttp::new(move |request| {
+                match request.url.ends_with("/api/v1/runs/12") {
+                    true => HttpResponse::json(200, &answer),
+                    false => page(vec![answer.clone()], None),
+                }
+            }));
+            let source = source(&fake);
+            let item = source.poll().await.unwrap().remove(0);
+            let detail = source.detail(&item).await.unwrap().detail.unwrap();
+            let subtitle = detail.subtitle.unwrap();
+            assert_eq!(
+                subtitle,
+                format!("Run 12 · started by you {how} · version 1.4.2")
+            );
+            let said = |label: &str| {
+                let found = detail.facts.iter().find(|f| f.label == label);
+                found.map(|f| f.text.as_str())
+            };
+            assert_eq!(said("Started by"), Some(fact));
+            assert_eq!(said("Started"), Some("25 Dec 2026, 10:02 UTC"));
+            assert_eq!(said("Created"), None);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_service_has_the_first_version_its_legs_name() {
+        let leg = |version: &str| {
+            json!({"step_id": 1, "kind": "step", "service": "api",
+                "version": version, "state": "failed"})
+        };
+        let mut answer = row(12, 2, "failed");
+        answer.as_object_mut().unwrap().remove("services");
+        answer["legs"] = json!([leg(""), leg("1.4.2"), leg("1.5.0")]);
+        let fake = Arc::new(FakeHttp::new(move |_| HttpResponse::json(200, &answer)));
+        let run = source(&fake).run(12).await.unwrap();
+        assert_eq!(run.services[0].version, "1.4.2");
+    }
+
     #[test]
     fn an_external_id_names_server_user_and_run() {
         let id = external_id("https://yum.example.com:8443", 2, 4812);
@@ -771,6 +849,7 @@ mod tests {
         const BAD: &str = "failed";
         let earlier = with(run(10), BAD, 2, &[("api", OK), ("orders", BAD)]);
         let bare = with(run(10), BAD, 2, &[]);
+        let done = with(run(10), BAD, 2, &[("api", OK), ("orders", OK)]);
         let both = [("api", OK), ("orders", OK)];
         let later = |state, user, services: &[(&str, &str)]| with(run(11), state, user, services);
         let changed = |change: fn(&mut Run)| {
@@ -862,6 +941,24 @@ mod tests {
                 false,
             ),
             ("no services after", later(OK, 2, &[]), &earlier, false),
+            (
+                "failed outside services, another's",
+                later(OK, 1, &both),
+                &done,
+                false,
+            ),
+            (
+                "failed outside services, own success",
+                later(OK, 2, &both),
+                &done,
+                true,
+            ),
+            (
+                "failed outside services, own failure",
+                later(BAD, 2, &both),
+                &done,
+                false,
+            ),
         ] {
             assert_eq!(settles(&newer, older, 2), expected, "{name}");
         }
@@ -917,28 +1014,32 @@ mod tests {
 
     #[tokio::test]
     async fn the_token_is_in_no_error_or_debug_output() {
-        for status in [200, 401, 403, 500] {
-            let fake = Arc::new(FakeHttp::new(move |_| {
-                let echo = format!("bad token {TOKEN}");
-                let mut row = row(12, 2, "failed");
-                row["summary"]["failures"][0]["detail"] = json!(echo);
-                HttpResponse::json(
-                    status,
-                    &json!({"runs": [row], "prompt": echo, "error": {"message": echo}}),
-                )
-            }));
-            let source = source(&fake);
-            let said = format!(
-                "{:?} {:?} {:?}",
-                source.poll().await,
-                source.run(12).await,
-                source.handoff(12).await
-            );
-            assert!(!said.contains(TOKEN), "{status}: {said}");
-            if let Err(error) = source.poll().await {
-                assert!(!error.to_string().contains(TOKEN), "{error}");
+        // The second one lies across the place where the reason of a refusal is cut.
+        for padding in [0, 290] {
+            for status in [200, 401, 403, 500, 503] {
+                let fake = Arc::new(FakeHttp::new(move |_| {
+                    let echo = format!("{} {TOKEN}", "x".repeat(padding));
+                    let mut row = row(12, 2, "failed");
+                    row["summary"]["failures"][0]["detail"] = json!(echo);
+                    HttpResponse::json(
+                        status,
+                        &json!({"runs": [row], "prompt": echo, "error": {"message": echo}}),
+                    )
+                    .with_header("Retry-After", "0")
+                }));
+                let source = source(&fake);
+                let poll = source.poll().await;
+                let mut said = format!(
+                    "{poll:?} {:?} {:?}",
+                    source.run(12).await,
+                    source.handoff(12).await
+                );
+                if let Err(error) = poll {
+                    said.push_str(&error.to_string());
+                }
+                assert!(!said.contains("ymd_"), "{status}, {padding}: {said}");
+                assert!(!format!("{:?}", fake.requests()).contains(TOKEN));
             }
-            assert!(!format!("{:?}", fake.requests()).contains(TOKEN));
         }
     }
 
