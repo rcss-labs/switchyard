@@ -1,42 +1,35 @@
 import QtQuick
 import QtQuick.Controls as QQC2
 import QtQuick.Layouts
-import org.kde.kirigami as Kirigami
 import Switchyard.Native
 
-/// Timeline: what every agent did, and above all when it waited for the owner and how long (docs/api.md, "Timeline").
+/// Timeline: one bar for each agent, when it worked and when it waited for the owner (docs/api.md, "Timeline").
 Rectangle {
     id: page
     objectName: "timelinePage"
     color: Look.page
     readonly property var timeline: app.timeline
-    readonly property bool dark: Look.dark
-    readonly property real barSpace: Look.m // the room of the scroll bar
     readonly property var axis: timeline.axis
-    readonly property var colors: ({waited: ink("waited"), your_turn: ink("your_turn"), worked: ink("worked"), review: ink("review"), limit: ink("limit"),
-                                    failed: ink("failed"), ended: ink("ended"), other: ink("other"), mark: Look.quiet, number: Look.card,
-                                    bad: ink("failed"), hatch: Qt.alpha(Look.ink, 0.35), card: Look.card, fold: Qt.alpha(Look.ink, 0.07)})
+    readonly property real nameWidth: Math.min(Look.size(236), width * 0.3)
+    readonly property int rowHeight: Look.size(64)
+    // Waiting for the owner is what one look should find: the only strong colour.
+    readonly property var colors: Look.dark
+        ? ({waited: Brand.signalOrange, worked: "#6B8E4E", your_turn: "#2B4A46", review: "#4B6480", limit: "#C084FC", failed: "#FF8F85", none: "#343431"})
+        : ({waited: Brand.signalOrange, worked: "#8DB36B", your_turn: "#CFE9E4", review: "#A9C0DA", limit: "#7E22CE", failed: "#B3261E", none: "#EFEDE8"})
+    readonly property color faint: Look.dark ? "#2A2A28" : "#F1EFEA"
+    readonly property var names: ({worked: "worked", waited: "waited for you", your_turn: "finished, idle", failed: "failed", limit: "at a limit", review: "in review"})
     // Before the first layout the width says nothing: a reading for it would join everything.
-    readonly property real axisWidth: strip.width
+    readonly property real axisWidth: ruler.width
     onAxisWidthChanged: measure()
     Component.onCompleted: measure()
     function measure() { if (axisWidth >= 100) timeline.setWidth(Math.round(axisWidth), Look.scale) }
     Accessible.name: "Timeline"
 
-    // Waiting for the owner is what one look should find: the only strong colour.
-    function ink(kind) {
-        if (kind === "waited") return Brand.signalOrange
-        if (kind === "your_turn") return Brand.teal // "Finished, your turn", as in the sidebar
-        if (kind === "worked") return page.dark ? "#6B8E4E" : "#8DB36B" // clearly not that teal
-        if (kind === "review") return Qt.alpha(page.dark ? "#8FC0F5" : "#1F5A96", 0.55)
-        if (kind === "limit") return page.dark ? "#C084FC" : "#7E22CE"
-        if (kind === "failed") return page.dark ? "#FF8F85" : "#B3261E"
-        return Qt.alpha(Look.ink, kind === "ended" ? 0.12 : 0.3)
-    }
     component Tip: QQC2.ToolTip {
         id: tip
         contentItem: QQC2.Label { textFormat: Text.PlainText; text: tip.text; wrapMode: Text.Wrap }
     }
+
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -44,7 +37,7 @@ Rectangle {
         PageHeader {
             objectName: "timelineHeader"
             title: "Timeline"
-            sub: "What each agent did, and when it waited"
+            sub: "When each agent worked, and when it waited for you"
             Segments {
                 prefix: "span_"
                 Accessible.name: "Time shown"
@@ -53,207 +46,223 @@ Rectangle {
                 onPicked: (id) => page.timeline.span = id
             }
         }
-        FilterBar {
-            Repeater {
-                model: [["waited", "waited for you"], ["your_turn", "your turn"], ["worked", "worked"], ["review", "in review"], ["limit", "limit"], ["failed", "failed"], ["ended", "ended"]]
-                Row {
-                    id: legend
-                    required property var modelData
-                    height: Look.control
-                    rightPadding: Look.s
-                    spacing: Look.xs
-                    Rectangle { width: Look.size(12); height: width; radius: 3; color: page.ink(legend.modelData[0]); anchors.verticalCenter: parent.verticalCenter }
-                    Words { text: legend.modelData[1]; quiet: true; small: true; anchors.verticalCenter: parent.verticalCenter }
-                }
-            }
-            ToggleOption { objectName: "onlyWaited"; text: "Only agents that waited for you"; checked: page.timeline.onlyWaited; onToggled: page.timeline.onlyWaited = checked }
-        }
 
-    // The sentence, then the lanes in a card: they use the width.
-    ColumnLayout {
-        Layout.fillWidth: true
-        Layout.fillHeight: true
-        Layout.margins: Look.xl
-        spacing: Look.m
-
-        Words { objectName: "timelineSentence"; Layout.fillWidth: true;
-            HoverHandler { id: sentenceOver }
-            Tip { visible: sentenceOver.hovered && page.timeline.sentenceTip !== ""; text: page.timeline.sentenceTip }
-            wrapMode: Text.Wrap; font.pixelSize: Look.size(17); font.weight: Font.DemiBold; text: page.timeline.sentence }
-        Words { Layout.fillWidth: true; visible: text !== ""; wrapMode: Text.Wrap; color: Look.toneInk("bad"); text: page.timeline.problem }
-
-        Rectangle {
-            Layout.fillWidth: true
-            Layout.fillHeight: true
-            color: Look.card; radius: Look.cardRadius; border.color: Look.line
         ColumnLayout {
-        anchors.fill: parent
-        anchors.margins: Look.l
-        spacing: Look.s
-
-        // Above the lanes: how many worked and how many waited at each moment. A drag over it keeps that span.
-        // It, the times and every lane have the same width, which is all there is.
-        Words { objectName: "atOnceWords"; quiet: true; small: true; text: "At once, up to " + (page.axis.most || 1) }
-        Item {
-            id: strip
-            objectName: "timelineStrip"
-            Layout.fillWidth: true
-            Layout.rightMargin: page.barSpace
-            Layout.preferredHeight: Look.size(36)
-            LaneStrip {
-                objectName: "atOnceStrip"
-                anchors.fill: parent
-                atOnce: page.axis.atOnce || []
-                axis: page.axis.time
-                most: page.axis.most || 1
-                colors: page.colors
-            }
-            Rectangle { visible: drag.pressed; height: parent.height; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Look.focus, 0.3) }
-            MouseArea {
-                id: drag
-                property real from: 0
-                anchors.fill: parent
-                onPressed: (mouse) => from = mouse.x
-                onReleased: (mouse) => { if (Math.abs(mouse.x - from) > 5) page.timeline.zoom(from / width, mouse.x / width) }
-            }
-        }
-        Item {
-            id: tickLine
-            objectName: "timelineScale"
-            Layout.fillWidth: true
-            Layout.rightMargin: page.barSpace
-            Layout.preferredHeight: Look.size(18)
-            Repeater {
-                model: page.axis.ticks || []
-                Words {
-                    id: tick
-                    objectName: "tick"
-                    required property var modelData
-                    x: Math.max(0, Math.min(tickLine.width - width, modelData.x * tickLine.width - width / 2))
-                    text: modelData.text; quiet: true; small: true; elide: Text.ElideNone
-                    HoverHandler { id: tickOver }
-                    Tip { visible: tickOver.hovered && text !== ""; text: tick.modelData.tip }
-                }
-            }
-        }
-        Rectangle { Layout.fillWidth: true; implicitHeight: 1; color: Look.line }
-
-        ListView {
-            id: list
-            objectName: "timelineList"
             Layout.fillWidth: true
             Layout.fillHeight: true
-            clip: true
-            model: page.timeline.lanes
-            boundsBehavior: Flickable.StopAtBounds
-            readonly property alias hoverText: tip.text
-            QQC2.ScrollBar.vertical: ThinBar {}
-            // At the end of the lanes: in a small window they need the room.
-            footer: Words {
-                objectName: "timelineNotes"
-                width: list.width - page.barSpace
-                topPadding: Look.s
-                visible: text !== ""
-                wrapMode: Text.Wrap; quiet: true; small: true
-                readonly property var lines: page.timeline.notes.concat(page.timeline.since === "" ? [] : [page.timeline.since])
-                text: lines.slice(0, 1).concat(lines.slice(1).join(" ")).filter(l => l !== "").join("\n")
-            }
-            // Nothing moves under a pointer that moves: what arrives meanwhile is shown when it leaves or rests.
-            // One handler and one tooltip for all lanes; the piece is found from where the pointer is.
-            HoverHandler {
-                id: over
-                onPointChanged: if (hovered) { page.timeline.hold(true); list.tell() }
-                onHoveredChanged: { page.timeline.hold(hovered); list.tell() }
-            }
-            TapHandler {
-                onTapped: (point) => {
-                    const hit = list.under(list.mapFromItem(parent, point.position.x, point.position.y))
-                    if (hit && hit.index >= 0) page.timeline.pick(hit.session, hit.index)
-                }
-            }
-            function under(at) {
-                const lane = list.itemAtIndex(list.indexAt(at.x, list.contentY + at.y))
-                if (!lane) return null
-                const p = lane.bar.mapFromItem(list, at.x, at.y)
-                if (p.x < 0 || p.x > lane.bar.width) return null
-                const hit = page.timeline.at(lane.key, p.x / lane.bar.width, p.y / lane.bar.height, 1 / lane.bar.width)
-                return { session: lane.key, index: hit.index, tip: hit.tip }
-            }
-            function pointer() { return list.mapFromItem(over.parent, over.point.position.x, over.point.position.y) }
-            function tell() {
-                const hit = over.hovered ? under(pointer()) : null
-                tip.text = hit ? hit.tip : ""
-            }
-            onContentYChanged: tell()
-            Tip {
-                id: tip
-                parent: list
-                visible: text !== ""
-                readonly property point at: text !== "" ? list.pointer() : Qt.point(0, 0)
-                x: Math.min(list.width - width, Math.max(0, at.x - width / 2))
-                y: at.y + Look.size(27)
-            }
-            delegate: Item {
-                id: lane
-                required property var row
-                required property string key
-                objectName: "lane_" + key
-                property alias bar: laneStrip
-                width: list.width - page.barSpace
-                height: Look.size(68)
-                // The words stand above the bar, so that it has the whole width.
-                ColumnLayout {
-                    anchors.fill: parent
-                    anchors.bottomMargin: Look.s
-                    spacing: 0
-                    RowLayout {
-                        Layout.fillWidth: true
-                        spacing: Look.m
-                        Words {
-                            objectName: "laneName"
-                            Layout.fillWidth: true; Layout.maximumWidth: Math.ceil(implicitWidth); Layout.minimumWidth: Look.size(60)
-                            font.weight: Font.DemiBold; text: lane.row.name
-                            opacity: lane.row.removed ? 0.7 : 1
-                        }
-                        Words { Layout.fillWidth: true; Layout.preferredWidth: 0; quiet: true; small: true; text: lane.row.under }
-                        ActionButton {
-                            objectName: "laneFold"
-                            visible: lane.row.folds
-                            kind: "ghost"; implicitHeight: Look.size(22)
-                            text: lane.row.open ? "Hide" : "Show"
-                            onClicked: page.timeline.toggleShort()
-                        }
-                        Words { objectName: "laneWaited"; visible: lane.row.waitedAny; text: lane.row.waited; font.weight: Font.DemiBold; color: Look.toneInk("attention") }
-                        Words { objectName: "laneYours"; visible: lane.row.yoursAny; text: lane.row.yours; small: true }
-                        Words { visible: lane.row.workedAny; text: lane.row.worked; quiet: true; small: true }
-                    }
-                    LaneStrip {
-                        id: laneStrip
-                        objectName: "laneBar"
-                        Layout.fillWidth: true
-                        Layout.fillHeight: true
-                        opacity: lane.row.removed ? 0.7 : 1
-                        pieces: lane.row.pieces
-                        marks: lane.row.marks
-                        axis: page.axis.time
-                        gaps: page.axis.gaps || []
-                        colors: page.colors
-                    }
-                }
-            }
-            Words { anchors.centerIn: parent; visible: list.count === 0; quiet: true; text: page.timeline.loaded ? "Nothing in this span." : "Reading\u2026" }
-        }
+            Layout.margins: Look.xl
+            Layout.rightMargin: Look.xl + Look.m
+            spacing: 0
 
-        RowLayout {
-            objectName: "timelinePicked"
-            visible: page.timeline.picked.text !== undefined
-            Layout.fillWidth: true
-            Words { Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 4; elide: Text.ElideRight; text: page.timeline.picked.text !== undefined ? page.timeline.picked.title + " \u2014 " + page.timeline.picked.text : "" }
-            ActionButton { objectName: "timelineOpen"; visible: page.timeline.picked.open === true; text: "Open the agent"; onClicked: page.timeline.open(page.timeline.picked.session) }
-            ActionButton { kind: "ghost"; icon.name: "window-close"; tip: "Close"; onClicked: page.timeline.unpick() }
+            GridLayout {
+                Layout.fillWidth: true
+                columns: page.width < Look.size(820) ? 1 : 2
+                rowSpacing: Look.m
+                columnSpacing: Look.xl
+                ColumnLayout {
+                    Layout.fillWidth: true
+                    spacing: Look.xs
+                    Words { objectName: "timelineSentence"; Layout.fillWidth: true; wrapMode: Text.Wrap; font.pixelSize: Look.size(20); font.weight: Font.DemiBold; text: page.timeline.sentence }
+                    Words { objectName: "timelineLongest"; Layout.fillWidth: true; visible: text !== ""; quiet: true; text: page.timeline.longest }
+                }
+                Flow {
+                    objectName: "timelineLegend"
+                    Layout.alignment: Qt.AlignTop
+                    Layout.topMargin: parent.columns > 1 ? Look.xs : 0
+                    Layout.fillWidth: parent.columns === 1
+                    Layout.preferredWidth: visibleChildren.reduce((sum, c) => sum + (c.width > 0 ? c.width + spacing : 0), -spacing)
+                    spacing: Look.l
+                    Repeater {
+                        model: page.axis.kinds || []
+                        Row {
+                            id: legend
+                            objectName: "legend_" + modelData
+                            required property string modelData
+                            spacing: Look.size(6)
+                            Rectangle { width: Look.size(12); height: width; radius: 3; color: page.colors[legend.modelData]; anchors.verticalCenter: parent.verticalCenter }
+                            Words { text: page.names[legend.modelData]; quiet: true; font.pixelSize: Look.size(13); anchors.verticalCenter: parent.verticalCenter }
+                        }
+                    }
+                }
+            }
+            Words { Layout.fillWidth: true; Layout.topMargin: Look.s; visible: text !== ""; wrapMode: Text.Wrap; color: Look.toneInk("bad"); text: page.timeline.problem }
+
+            Item {
+                id: board
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.topMargin: Look.l
+
+                // Behind the rows: a faint line for each time, and one band for each long time in which nothing happened.
+                Item {
+                    id: grid
+                    x: page.nameWidth
+                    width: ruler.width
+                    y: ruler.height
+                    height: Math.min(list.height, Math.max(0, list.count * page.rowHeight - list.contentY))
+                    Repeater {
+                        model: (page.axis.ticks || []).filter(t => t.kind === "time")
+                        Rectangle { required property var modelData; x: Math.round(modelData.x * grid.width); width: 1; height: grid.height; color: page.faint }
+                    }
+                    Repeater {
+                        model: page.axis.breaks || []
+                        Rectangle { objectName: "breakBand"; required property var modelData; x: modelData.x * grid.width; width: modelData.width * grid.width; height: grid.height; color: Look.dark ? "#252523" : "#F6F4F0" }
+                    }
+                }
+
+                // The axis. A drag over it keeps that span.
+                Item {
+                    id: ruler
+                    objectName: "timelineScale"
+                    x: page.nameWidth
+                    width: parent.width - x
+                    height: Look.size(30)
+                    Repeater {
+                        model: page.axis.ticks || []
+                        Words {
+                            objectName: "tick"
+                            required property var modelData
+                            x: Math.max(0, Math.min(ruler.width - width, modelData.x * ruler.width - width / 2))
+                            y: Look.size(4)
+                            text: modelData.text; quiet: true; small: true; elide: Text.ElideNone
+                        }
+                    }
+                    Rectangle { visible: drag.pressed; height: parent.height + grid.height; radius: 3; x: Math.min(drag.from, drag.mouseX); width: Math.abs(drag.mouseX - drag.from); color: Qt.alpha(Look.focus, 0.2) }
+                    MouseArea {
+                        id: drag
+                        objectName: "timelineDrag"
+                        property real from: 0
+                        readonly property var fold: (page.axis.breaks || []).find(b => mouseX >= b.x * width && mouseX <= (b.x + b.width) * width)
+                        anchors.fill: parent
+                        hoverEnabled: true
+                        cursorShape: Qt.SplitHCursor
+                        onPressed: (mouse) => from = mouse.x
+                        onReleased: (mouse) => { if (Math.abs(mouse.x - from) > 5) page.timeline.zoom(from / width, mouse.x / width) }
+                        Tip { visible: drag.containsMouse && !drag.pressed; text: drag.fold ? drag.fold.tip : "Drag across to look at that time only" }
+                    }
+                }
+
+                ListView {
+                    id: list
+                    objectName: "timelineList"
+                    anchors { fill: parent; topMargin: ruler.height }
+                    clip: true
+                    model: page.timeline.lanes
+                    boundsBehavior: Flickable.StopAtBounds
+                    activeFocusOnTab: true
+                    keyNavigationEnabled: true
+                    Accessible.role: Accessible.List
+                    Accessible.name: "Agents"
+                    readonly property alias hoverText: tip.text
+                    Keys.onLeftPressed: if (currentItem) page.timeline.step(currentItem.key, -1)
+                    Keys.onRightPressed: if (currentItem) page.timeline.step(currentItem.key, 1)
+                    // Nothing moves under a pointer that moves: what arrives meanwhile is shown when it leaves or rests.
+                    // One handler and one tooltip for all lanes; the piece is found from where the pointer is.
+                    HoverHandler {
+                        id: over
+                        onPointChanged: if (hovered) { page.timeline.hold(true); list.tell() }
+                        onHoveredChanged: { page.timeline.hold(hovered); list.tell() }
+                    }
+                    TapHandler {
+                        onTapped: (point) => {
+                            const hit = list.under(list.mapFromItem(parent, point.position.x, point.position.y))
+                            if (hit) page.timeline.pick(hit.session, hit.x)
+                        }
+                    }
+                    /// The lane whose bar is there, and the place on its axis.
+                    function under(at) {
+                        const lane = list.itemAtIndex(list.indexAt(at.x, list.contentY + at.y))
+                        if (!lane) return null
+                        const p = lane.bar.mapFromItem(list, at.x, at.y)
+                        if (p.x < 0 || p.x > lane.bar.width || p.y < 0 || p.y > lane.bar.height) return null
+                        return { session: lane.key, x: p.x / lane.bar.width }
+                    }
+                    function pointer() { return list.mapFromItem(over.parent, over.point.position.x, over.point.position.y) }
+                    function tell() {
+                        const hit = over.hovered ? under(pointer()) : null
+                        tip.text = hit ? page.timeline.at(hit.session, hit.x) : ""
+                    }
+                    onContentYChanged: tell()
+                    Tip {
+                        id: tip
+                        parent: list
+                        visible: text !== ""
+                        readonly property point at: text !== "" ? list.pointer() : Qt.point(0, 0)
+                        x: Math.min(list.width - width, Math.max(0, at.x - width / 2))
+                        y: at.y + Look.size(27)
+                    }
+                    QQC2.ScrollBar.vertical: ThinBar { parent: board; x: board.width + 2; y: list.y; height: list.height }
+                    delegate: Item {
+                        id: lane
+                        required property var row
+                        required property string key
+                        required property int index
+                        objectName: "lane_" + key
+                        property alias bar: laneBar
+                        width: list.width
+                        height: page.rowHeight
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: row.spoken
+                        Rectangle { visible: lane.index > 0; width: parent.width; height: 1; color: page.faint }
+                        Rectangle { visible: list.activeFocus && lane.ListView.isCurrentItem; anchors { fill: parent; topMargin: 3; bottomMargin: 2 } radius: Look.radius; color: "transparent"; border.color: Look.focus }
+                        Column {
+                            anchors.verticalCenter: parent.verticalCenter
+                            x: list.activeFocus ? Look.xs : 0
+                            width: page.nameWidth - Look.l
+                            spacing: 2
+                            Words {
+                                id: name
+                                objectName: "laneName"
+                                width: parent.width; font.pixelSize: Look.size(15); font.weight: Font.DemiBold; quiet: lane.row.removed; text: lane.row.name
+                                HoverHandler { id: nameOver }
+                                Tip { visible: nameOver.hovered && text !== ""; text: (name.truncated ? [lane.row.name] : []).concat(lane.row.place === "" ? [] : [lane.row.place]).join("\n") }
+                            }
+                            Words { objectName: "laneLine"; width: parent.width; font.pixelSize: Look.size(13); quiet: !lane.row.waited; text: lane.row.line; Binding on color { when: lane.row.waited; value: Look.toneInk("attention") } }
+                        }
+                        LaneStrip {
+                            id: laneBar
+                            objectName: "laneBar"
+                            x: page.nameWidth
+                            width: parent.width - x
+                            height: Look.size(24)
+                            anchors.verticalCenter: parent.verticalCenter
+                            opacity: lane.row.removed ? 0.6 : 1
+                            pieces: lane.row.pieces
+                            axis: page.axis.time
+                            colors: page.colors
+                        }
+                    }
+                    footer: Item {
+                        width: list.width
+                        height: under.height
+                        Column {
+                            id: under
+                            width: parent.width
+                            topPadding: Look.m
+                            spacing: Look.s
+                            Row {
+                                visible: page.timeline.shortWords !== ""
+                                spacing: Look.m
+                                Words { objectName: "timelineShort"; anchors.verticalCenter: parent.verticalCenter; quiet: true; font.pixelSize: Look.size(13); text: page.timeline.shortWords }
+                                ActionButton { objectName: "timelineShowShort"; kind: "ghost"; text: page.timeline.shortOpen ? "Hide" : "Show"; onClicked: page.timeline.toggleShort() }
+                            }
+                            Words { objectName: "timelineNote"; visible: text !== ""; width: parent.width; wrapMode: Text.Wrap; quiet: true; small: true; text: page.timeline.note }
+                        }
+                    }
+                    Words { anchors.centerIn: parent; visible: list.count === 0 && page.timeline.shortWords === ""; quiet: true; text: page.timeline.loaded ? "No agent was there in this time." : page.timeline.problem === "" ? "Reading\u2026" : "" }
+                }
+            }
+
+            RowLayout {
+                objectName: "timelinePicked"
+                visible: page.timeline.picked.text !== undefined
+                Layout.fillWidth: true
+                Layout.topMargin: Look.s
+                spacing: Look.s
+                Words { Layout.fillWidth: true; wrapMode: Text.Wrap; maximumLineCount: 7; elide: Text.ElideRight; text: page.timeline.picked.text !== undefined ? page.timeline.picked.title + "\n" + page.timeline.picked.text : "" }
+                ActionButton { objectName: "timelineOpen"; visible: page.timeline.picked.open === true; text: "Open the agent"; onClicked: page.timeline.open(page.timeline.picked.session) }
+                ActionButton { kind: "ghost"; icon.name: "window-close"; tip: "Close"; onClicked: page.timeline.unpick() }
+            }
         }
-        }
-        }
-    }
     }
 }

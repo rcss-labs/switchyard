@@ -2,8 +2,11 @@
 
 #include <QJsonArray>
 #include <QLocale>
+#include <QSet>
 #include <QTimeZone>
 #include <algorithm>
+#include <cmath>
+#include <optional>
 
 #include "models/spelled.h"
 
@@ -33,13 +36,14 @@ QString lasted(qint64 seconds)
     const qint64 minutes = seconds / 60;
     if (seconds > 0 && minutes == 0) return QStringLiteral("under 1 min");
     if (minutes < 60) return QStringLiteral("%1 min").arg(minutes);
+    if (minutes % 60 == 0) return QStringLiteral("%1 h").arg(minutes / 60);
     return QStringLiteral("%1 h %2 min").arg(minutes / 60).arg(minutes % 60);
 }
 
 /// Local time, with the day where the axis has more than one.
-QString when(const QDateTime &at, bool dated)
+QString when(double seconds, bool dated)
 {
-    return QLocale(QLocale::English).toString(at.toLocalTime(), dated ? QStringLiteral("d MMM HH:mm") : QStringLiteral("HH:mm"));
+    return QLocale(QLocale::English).toString(QDateTime::fromMSecsSinceEpoch(qint64(seconds * 1000)), dated ? QStringLiteral("d MMM HH:mm") : QStringLiteral("HH:mm"));
 }
 
 QString kindWord(const QString &kind, const QString &reason)
@@ -50,37 +54,84 @@ QString kindWord(const QString &kind, const QString &reason)
         if (reason == "interrupted") return QStringLiteral("waited for you: interrupted");
         return reason.isEmpty() ? QStringLiteral("waited for you") : "waited for you: " + reason;
     }
-    if (kind == "your_turn") return QStringLiteral("your turn: it finished");
+    if (kind == "your_turn") return QStringLiteral("finished, idle");
     if (kind == "review") return QStringLiteral("in review");
-    if (kind == "limit") return QStringLiteral("stopped by a limit");
-    if (kind == "mixed") return QStringLiteral("several states, too short to draw apart");
-    return kind; // worked, failed, ended, and what a newer Core says
-}
-
-const QString shortLane = QStringLiteral("short");
-/// The pixels a break has on the axis.
-constexpr double breakPixels = 36;
-
-/// "10 h", "3 d", "40 min": for the narrow place of a break.
-QString roughly(double seconds)
-{
-    if (seconds < 3600) return QStringLiteral("%1 min").arg(qRound(seconds / 60));
-    if (seconds < 48 * 3600) return QStringLiteral("%1 h").arg(qRound(seconds / 3600));
-    return QStringLiteral("%1 d").arg(qRound(seconds / 86400));
-}
-
-QString breakTip(double from, double to)
-{
-    const auto at = [](double s) { return when(QDateTime::fromMSecsSinceEpoch(qint64(s * 1000)), true); };
-    return "Nothing to show from " + at(from) + " to " + at(to) + " (" + lasted(qint64(to - from)) + ")";
+    if (kind == "limit") return QStringLiteral("at a limit");
+    return kind; // worked, failed, and what a newer Core says
 }
 
 QString markWord(const QString &kind)
 {
+    if (kind == "question") return QStringLiteral("asked");
     if (kind == "pull_opened") return QStringLiteral("pull request opened");
     if (kind == "checks_failed") return QStringLiteral("checks failed");
-    return kind;
+    if (kind == "circles") return QStringLiteral("went in circles");
+    if (kind == "step") return QStringLiteral("step finished");
+    return kind; // merged, tag, and what a newer Core says
 }
+
+/// The pixels a break has on the axis.
+constexpr double breakPixels = 28;
+/// The least time of an agent that has a row of its own when it is removed.
+constexpr double shortSeconds = 60;
+constexpr int eventsTold = 4;
+
+/// "19 h", "3 d", "40 min": of a break.
+QString roughly(double seconds)
+{
+    if (seconds < 3600) return QStringLiteral("%1 min").arg(qRound(seconds / 60));
+    if (seconds < 72 * 3600) return QStringLiteral("%1 h").arg(qRound(seconds / 3600));
+    return QStringLiteral("%1 d").arg(qRound(seconds / 86400));
+}
+
+/// The round local time before `at`, as Core begins a fitted answer: an older Core does not.
+double roundBefore(double at, double axis)
+{
+    const int step = axis < 3600 ? 300 : axis < 12 * 3600 ? 900 : axis < 72 * 3600 ? 3600 : 6 * 3600;
+    const int offset = QDateTime::fromSecsSinceEpoch(qint64(at)).offsetFromUtc();
+    return std::floor((at + offset) / step) * step - offset;
+}
+}
+
+QList<LanePiece> barOf(const QList<LanePiece> &pieces, const TimeAxis &axis, double width)
+{
+    constexpr double narrow = 7 - 1e-6, near = 10 - 1e-6; // of pixels
+    const auto asks = [](const LanePiece &p) { return p.kind == QLatin1String("waited"); };
+    const auto pixels = [&](double a, double b) { return (axis.place(b) - axis.place(a)) * width; };
+    const auto extend = [](LanePiece &last, const LanePiece &p) {
+        if (p.to - p.from > last.to - last.from) last.index = p.index;
+        last.to = std::max(last.to, p.to);
+    };
+    QList<LanePiece> out;
+    const auto add = [&](const LanePiece &p) {
+        if (out.isEmpty()) return out.append(p);
+        LanePiece &last = out.last();
+        const double between = pixels(last.to, p.from);
+        if (last.kind == p.kind && between < (asks(p) ? near : narrow)) return extend(last, p);
+        if (asks(p) && !asks(last) && out.size() > 1) {
+            LanePiece &wait = out[out.size() - 2];
+            if (asks(wait) && pixels(wait.to, p.from) < near) {
+                extend(wait, p);
+                out.removeLast();
+                return;
+            }
+        }
+        if (!asks(p) && !asks(last) && between < narrow) {
+            if (pixels(p.from, p.to) < narrow) {
+                last.to = p.to;
+                return;
+            }
+            if (pixels(last.from, last.to) < narrow) { // it had only a wait before it
+                LanePiece whole = p;
+                whole.from = last.from;
+                last = whole;
+                return;
+            }
+        }
+        out.append(p);
+    };
+    for (const LanePiece &p : pieces) add(p);
+    return out;
 }
 
 TimeAxis::TimeAxis(double a, double b, const QList<QPair<double, double>> &given, double each) : from(a), to(b)
@@ -196,7 +247,7 @@ void TimelineController::read()
     m_rpc(QStringLiteral("timeline.get"),
           {{"from", from.toUTC().toString(Qt::ISODate)}, {"to", to.toUTC().toString(Qt::ISODate)},
            {"fit", true}, {"resolution_seconds", int(std::max<qint64>(1, seconds / std::max(1, m_width)))}},
-          [this, asked](const RpcResult &r) {
+          [this, asked, from](const RpcResult &r) {
               // Of another span, or older than what is shown. A slow one is shown while nothing newer came.
               if (asked < m_first || asked <= m_taken) return;
               m_taken = asked;
@@ -208,15 +259,16 @@ void TimelineController::read()
               m_problem.clear();
               const QJsonObject answer = r.result.toObject();
               if (m_held && !m_answer.isEmpty()) {
-                  m_later = answer;
+                  m_later = {answer, from};
                   return;
               }
-              take(answer);
+              take(answer, from);
           });
 }
 
-void TimelineController::take(const QJsonObject &answer)
+void TimelineController::take(const QJsonObject &answer, const QDateTime &from)
 {
+    m_shownFrom = from;
     m_answer = answer;
     rebuild();
     emit changed();
@@ -228,9 +280,9 @@ void TimelineController::hold(bool on)
     if (on) return m_release.start();
     m_release.stop();
     if (!m_later) return;
-    const QJsonObject later = *m_later;
+    const auto later = *m_later;
     m_later.reset();
-    take(later);
+    take(later.first, later.second);
 }
 
 void TimelineController::setSpan(const QString &span)
@@ -277,35 +329,78 @@ void TimelineController::toggleShort()
     emit changed();
 }
 
-void TimelineController::setOnlyWaited(bool on)
-{
-    if (on == m_onlyWaited) return;
-    m_onlyWaited = on;
-    rebuild();
-    emit changed();
-}
-
 bool TimelineController::dated() const
 {
-    return timeOf(m_answer.value("from")).toLocalTime().date() != timeOf(m_answer.value("to")).toLocalTime().date();
+    return QDateTime::fromSecsSinceEpoch(qint64(m_time.from)).date() != QDateTime::fromSecsSinceEpoch(qint64(m_time.to)).date();
 }
 
-QString TimelineController::pieceTip(const QJsonObject &p) const
+void TimelineController::rebuild()
 {
-    const QDateTime a = timeOf(p.value("from")), b = timeOf(p.value("to"));
-    const bool day = dated();
-    const QString step = line(p.value("step"));
-    const QString of = line(p.value("of")); // in the line of several agents
-    return (of.isEmpty() ? QString() : of + ": ") + when(a, day) + " to " + when(b, day) + " (" + lasted(a.secsTo(b)) + "): "
-           + kindWord(p.value("kind").toString(), line(p.value("reason"))) + (step.isEmpty() ? QString() : "\nStep: " + step);
-}
-
-QString TimelineController::markTip(const QJsonObject &mark) const
-{
-    const QString kind = mark.value("kind").toString(), text = line(mark.value("text"));
-    const int count = mark.value("count").toInt(); // marks too close to draw apart are one
-    return when(timeOf(mark.value("at")), dated()) + " " + markWord(kind) + (text.isEmpty() ? QString() : ": " + text)
-           + (count > 1 ? QStringLiteral(" (%1 in all)").arg(count) : QString());
+    const double start = secondsOf(m_answer.value("from")), end = secondsOf(m_answer.value("to"));
+    struct Lane {
+        int group; ///< 0 the agents, 1 the removed ones, 2 those of under a minute
+        double all;
+        PlanRows::Row row;
+    };
+    QList<Lane> lanes;
+    m_lane.clear();
+    m_short = 0;
+    m_begins = end;
+    double earliest = end; // when only short ones are there
+    for (const auto &value : m_answer.value("lanes").toArray()) {
+        const QJsonObject lane = value.toObject();
+        const QString id = lane.value("session_id").toString();
+        m_lane.insert(id, lane);
+        Drawn &drawn = m_drawn[id];
+        const QJsonArray given = lane.value("pieces").toArray();
+        if (!drawn.pieces.isValid() || drawn.given != given) {
+            QList<LanePiece> pieces;
+            drawn.first = drawn.all = 0;
+            for (int i = 0; i < given.size(); ++i) {
+                const QJsonObject p = given.at(i).toObject();
+                const double a = secondsOf(p.value("from")), b = secondsOf(p.value("to"));
+                QString kind = p.value("kind").toString();
+                // An agent that ended does nothing; a clock may have been set back.
+                if (kind == "ended" || !a || !(a < b) || a >= end) continue;
+                if (kind == "mixed") kind = QStringLiteral("worked"); // of an older Core, and too short to matter
+                if (!drawn.first) drawn.first = a;
+                drawn.all += b - a;
+                pieces << LanePiece{a, b, kind, i};
+            }
+            drawn.given = given;
+            drawn.pieces = QVariant::fromValue(pieces);
+        }
+        if (!drawn.first) continue;
+        const bool removed = lane.value("removed").toBool();
+        const bool tiny = lane.value("short").toBool() || (removed && drawn.all < shortSeconds);
+        earliest = std::min(earliest, drawn.first);
+        if (tiny) ++m_short;
+        else m_begins = std::min(m_begins, drawn.first);
+        if (tiny && !m_shortOpen) continue;
+        const auto s = m_session(id);
+        QString name = line(lane.value("name"));
+        if (name.isEmpty()) name = s ? spelled(s->name.simplified()) : QStringLiteral("Not available");
+        const QString project = line(lane.value("project")), host = line(lane.value("host"));
+        QStringList place;
+        if (!project.isEmpty()) place << project;
+        if (!host.isEmpty()) place << "on " + host;
+        if (removed) place << QStringLiteral("removed");
+        const qint64 waited = lane.value("waited_seconds").toInteger(), worked = lane.value("worked_seconds").toInteger(), idle = lane.value("your_turn_seconds").toInteger();
+        // The axis may begin after a short one, so its row says when it was.
+        const QString line = waited > 0 ? "waited for you " + lasted(waited) : tiny ? when(drawn.first, true) : QStringLiteral("did not wait");
+        lanes << Lane{tiny ? 2 : removed ? 1 : 0, drawn.all,
+                      {id, {{"session", id}, {"name", name}, {"place", place.join(QStringLiteral(" \u00b7 "))}, {"removed", removed},
+                            {"line", line}, {"waited", waited > 0}, {"pieces", drawn.pieces},
+                            {"spoken", name + ": " + (waited > 0 ? "waited for you " + lasted(waited) : QStringLiteral("did not wait")) + ", worked "
+                                           + lasted(worked) + ", finished and idle " + lasted(idle)}}}};
+    }
+    if (m_begins >= end) m_begins = earliest;
+    m_begins = std::max(start, roundBefore(m_begins, end - m_begins));
+    std::stable_sort(lanes.begin(), lanes.end(), [](const Lane &a, const Lane &b) { return a.group != b.group ? a.group < b.group : a.all > b.all; });
+    QList<PlanRows::Row> rows;
+    for (const Lane &lane : std::as_const(lanes)) rows << lane.row;
+    m_lanes.set(rows);
+    rebuildAxis();
 }
 
 void TimelineController::rebuildAxis()
@@ -313,29 +408,20 @@ void TimelineController::rebuildAxis()
     m_axis.clear();
     m_time = {};
     if (m_answer.isEmpty()) return;
-    QList<QPair<double, double>> breaks;
+    QList<QPair<double, double>> given;
     for (const auto &value : m_answer.value("breaks").toArray())
-        breaks << qMakePair(secondsOf(value.toObject().value("from")), secondsOf(value.toObject().value("to")));
-    m_time = TimeAxis(secondsOf(m_answer.value("from")), secondsOf(m_answer.value("to")), breaks, breakPixels * m_letters / m_width);
-    QVariantList gaps, atOnce;
-    for (const auto &value : m_answer.value("gaps").toArray()) {
-        const QJsonObject gap = value.toObject();
-        const double a = m_time.place(secondsOf(gap.value("from"))), b = m_time.place(secondsOf(gap.value("to")));
-        // Beside a break the hatching would only say again that there is nothing.
-        const bool folded = std::any_of(m_time.breaks.cbegin(), m_time.breaks.cend(), [&](const TimeAxis::Break &one) { return a < one.x + one.width && b > one.x; });
-        if (b > a && !folded) gaps << QVariantMap{{"x", a}, {"width", b - a}};
-    }
-    const QJsonArray counts = m_answer.value("at_once").toArray();
-    int most = 1;
-    for (int i = 0; i < counts.size(); ++i) {
-        const QJsonObject c = counts.at(i).toObject();
-        const double a = m_time.place(secondsOf(c.value("at")));
-        const double b = i + 1 < counts.size() ? m_time.place(secondsOf(counts.at(i + 1).toObject().value("at"))) : 1.0;
-        const int working = c.value("working").toInt(), waiting = c.value("waiting").toInt();
-        most = std::max(most, working + waiting);
-        if (b > a && working + waiting > 0) atOnce << QVariantMap{{"x", a}, {"width", b - a}, {"working", working}, {"waiting", waiting}};
-    }
-    m_axis = {{"time", QVariant::fromValue(m_time)}, {"gaps", gaps}, {"atOnce", atOnce}, {"most", most}, {"ticks", ticks()}};
+        given << qMakePair(secondsOf(value.toObject().value("from")), secondsOf(value.toObject().value("to")));
+    m_time = TimeAxis(m_begins, secondsOf(m_answer.value("to")), given, breakPixels * m_letters / m_width);
+    QVariantList breaks;
+    for (const TimeAxis::Break &one : m_time.breaks)
+        breaks << QVariantMap{{"x", one.x}, {"width", one.width}, {"tip", "Nothing happened for " + roughly(one.to - one.from)}};
+    QSet<QString> there;
+    for (int row = 0; row < m_lanes.rowCount(); ++row)
+        for (const LanePiece &p : drawnOf(m_lanes.at(row).value("session").toString())) there << p.kind;
+    QStringList kinds;
+    for (const char *kind : {"worked", "waited", "your_turn", "failed", "limit", "review"})
+        if (there.contains(QLatin1String(kind))) kinds << QLatin1String(kind);
+    m_axis = {{"time", QVariant::fromValue(m_time)}, {"breaks", breaks}, {"ticks", ticks()}, {"kinds", kinds}};
 }
 
 // Round local times that fit beside each other, the length of every break, and "now".
@@ -347,29 +433,24 @@ QVariantList TimelineController::ticks() const
     };
     QList<Label> labels;
     const double letter = 7 * m_letters, apart = 12 * m_letters;
-    const auto put = [&](double x, const QString &text, const QString &tip = {}) {
+    const auto put = [&](double x, const QString &text, const QString &kind) {
         const double wide = letter * double(text.size());
         const double left = std::clamp(x * m_width - wide / 2, 0.0, std::max(0.0, m_width - wide));
         for (const Label &other : std::as_const(labels))
             if (left < other.right + apart && left + wide + apart > other.left) return false;
-        labels << Label{left, left + wide, {{"x", x}, {"text", text}, {"tip", tip}}};
+        labels << Label{left, left + wide, {{"x", x}, {"text", text}, {"kind", kind}}};
         return true;
     };
-    const auto local = [](double seconds) { return QDateTime::fromMSecsSinceEpoch(qint64(seconds * 1000)); };
     const QLocale english(QLocale::English);
-    if (m_span != "custom") put(1, QStringLiteral("now"));
-    for (const TimeAxis::Break &one : m_time.breaks)
-        for (const char *words : {"%1 not shown", "%1"})
-            if (put(one.x + one.width / 2, QString::fromLatin1(words).arg(roughly(one.to - one.from)), breakTip(one.from, one.to))) break;
+    if (m_span != "custom") put(1, QStringLiteral("now"), QStringLiteral("now"));
+    for (const TimeAxis::Break &one : m_time.breaks) put(one.x + one.width / 2, roughly(one.to - one.from), QStringLiteral("break"));
     const double pixels = m_time.scale * m_width; // of a second
-    const QDate first = local(m_time.from).date(), last = local(m_time.to).date();
-    const auto wanted = [&](int step) {
-        return step * pixels >= letter * (step >= 86400 ? 6 : 5) + 2.5 * apart;
-    };
+    const QDate first = QDateTime::fromSecsSinceEpoch(qint64(m_time.from)).date(), last = QDateTime::fromSecsSinceEpoch(qint64(m_time.to)).date();
     static constexpr int steps[] = {60, 120, 300, 600, 900, 1800, 3600, 7200, 10800, 21600, 43200, 86400, 2 * 86400, 7 * 86400};
+    const bool days = m_time.to - m_time.from > 72 * 3600;
     int step = steps[std::size(steps) - 1];
     for (const int one : steps)
-        if (wanted(one)) {
+        if (one * pixels >= 90 * m_letters && (!days || one >= 86400)) {
             step = one;
             break;
         }
@@ -381,11 +462,11 @@ QVariantList TimelineController::ticks() const
             const double time = double(at.toSecsSinceEpoch()), x = m_time.place(time);
             if (time < m_time.from || time > m_time.to || m_time.breakAt(x)) continue;
             if (step >= 86400) {
-                put(x, english.toString(at, QStringLiteral("d MMM")));
-            } else if (first != last && named != day && put(x, english.toString(at, QStringLiteral("d MMM HH:mm")))) {
+                put(x, english.toString(at, QStringLiteral("d MMM")), QStringLiteral("time"));
+            } else if (first != last && named != day && put(x, english.toString(at, QStringLiteral("d MMM HH:mm")), QStringLiteral("time"))) {
                 named = day;
             } else if (first == last || named == day || day == first) {
-                put(x, english.toString(at, QStringLiteral("HH:mm")));
+                put(x, english.toString(at, QStringLiteral("HH:mm")), QStringLiteral("time"));
             }
         }
     }
@@ -395,224 +476,119 @@ QVariantList TimelineController::ticks() const
     return out;
 }
 
-/// The agents that Core calls short as one lane, when there are several.
-static QJsonObject shortOnes(const QJsonArray &lanes)
+QString TimelineController::sentence() const
 {
-    QList<QJsonObject> pieces;
-    qint64 worked = 0, yours = 0;
-    int count = 0;
-    for (const auto &value : lanes) {
-        const QJsonObject lane = value.toObject();
-        if (!lane.value("short").toBool()) continue;
-        ++count;
-        worked += lane.value("worked_seconds").toInteger();
-        yours += lane.value("your_turn_seconds").toInteger();
-        for (const auto &part : lane.value("pieces").toArray()) {
-            QJsonObject piece = part.toObject();
-            piece.insert("of", lane.value("name").toString("Not available"));
-            pieces << piece;
-        }
-    }
-    if (count < 2) return {};
-    std::stable_sort(pieces.begin(), pieces.end(), [](const QJsonObject &a, const QJsonObject &b) { return secondsOf(a.value("from")) < secondsOf(b.value("from")); });
-    QJsonArray all;
-    for (const QJsonObject &piece : std::as_const(pieces)) all << piece;
-    return {{"session_id", shortLane}, {"name", QStringLiteral("%1 short agents").arg(count)}, {"removed", true}, {"pieces", all},
-            {"worked_seconds", worked}, {"waited_seconds", 0}, {"your_turn_seconds", yours}};
+    if (m_answer.isEmpty()) return {};
+    const qint64 waited = m_answer.value("waited").toObject().value("seconds").toInteger();
+    return waited > 0 ? "Agents waited for you " + lasted(waited) : QStringLiteral("No agent waited for you.");
 }
 
-void TimelineController::rebuild()
+QString TimelineController::longest() const
 {
-    const double start = secondsOf(m_answer.value("from")), end = secondsOf(m_answer.value("to"));
-    struct Lane {
-        int group; ///< 0 the agents, 1 the line of the short ones, 2 those one by one
-        QString project;
-        double first;
-        PlanRows::Row row;
-    };
-    QList<Lane> lanes;
-    m_lane.clear();
-    QJsonArray given = m_answer.value("lanes").toArray();
-    const QJsonObject folded = shortOnes(given);
-    if (!folded.isEmpty()) given << folded;
-    for (const auto &value : std::as_const(given)) {
-        const QJsonObject lane = value.toObject();
-        const QString id = lane.value("session_id").toString();
-        const bool one = id == shortLane, tiny = !folded.isEmpty() && lane.value("short").toBool();
-        m_lane.insert(id, lane);
-        if (tiny && !m_shortOpen) continue;
-        if (m_onlyWaited && lane.value("waited_seconds").toInteger() <= 0) continue;
-        Drawn &drawn = m_drawn[id];
-        const QJsonArray parts = lane.value("pieces").toArray(), marked = lane.value("marks").toArray();
-        if (!drawn.piecesValue.isValid() || drawn.pieces != parts || drawn.marks != marked) {
-            QList<LanePiece> pieces;
-            QList<LaneMark> marks;
-            drawn.first = 0;
-            for (int i = 0; i < parts.size(); ++i) {
-                const QJsonObject p = parts.at(i).toObject();
-                const double a = secondsOf(p.value("from")), b = secondsOf(p.value("to"));
-                if (!a || !(a < b) || b <= start || a >= end) continue; // a clock set back, or outside the span
-                if (!drawn.first || a < drawn.first) drawn.first = a;
-                pieces << LanePiece{a, b, p.value("kind").toString(), i};
-            }
-            for (int i = 0; i < marked.size(); ++i) {
-                const QJsonObject mark = marked.at(i).toObject();
-                const double a = secondsOf(mark.value("at")), b = secondsOf(mark.value("end"));
-                if (a > end || (b ? b : a) < start) continue;
-                marks << LaneMark{a, b, mark.value("kind").toString(), i, std::max(1, mark.value("count").toInt())};
-            }
-            drawn.pieces = parts;
-            drawn.marks = marked;
-            drawn.piecesValue = QVariant::fromValue(pieces);
-            drawn.marksValue = QVariant::fromValue(marks);
-        }
-        if (!drawn.first) continue;
-        const auto s = m_session(id);
-        QString name = line(lane.value("name"));
-        if (name.isEmpty()) name = s ? spelled(s->name.simplified()) : QStringLiteral("Not available");
-        const QString project = lane.value("project").toString(), host = line(lane.value("host"));
-        QStringList under;
-        if (!project.isEmpty()) under << line(lane.value("project")); // the name of the repository
-        if (!host.isEmpty()) under << "on " + host;
-        if (lane.value("removed").toBool() && !one) under << QStringLiteral("removed");
-        const qint64 waited = lane.value("waited_seconds").toInteger();
-        const qint64 worked = lane.value("worked_seconds").toInteger(), yours = lane.value("your_turn_seconds").toInteger();
-        lanes << Lane{one ? 1 : tiny ? 2 : 0, project, drawn.first,
-                      {id, {{"session", id}, {"name", name}, {"under", under.join(QStringLiteral(" \u00b7 "))},
-                            {"removed", lane.value("removed").toBool()}, {"openable", s.has_value()}, {"pieces", drawn.piecesValue}, {"marks", drawn.marksValue},
-                            {"worked", "worked " + lasted(worked)}, {"workedAny", worked > 0},
-                            {"waited", "waited for you " + lasted(waited)}, {"waitedAny", waited > 0},
-                            {"yours", "your turn " + lasted(yours)}, {"yoursAny", yours > 0},
-                            {"folds", one}, {"open", one && m_shortOpen}}}};
-    }
-    std::stable_sort(lanes.begin(), lanes.end(), [](const Lane &a, const Lane &b) {
-        if (a.group != b.group) return a.group < b.group;
-        if (a.project.isEmpty() != b.project.isEmpty()) return b.project.isEmpty();
-        return a.project != b.project ? a.project < b.project : a.first < b.first;
-    });
-    QList<PlanRows::Row> rows;
-    for (const Lane &lane : std::as_const(lanes)) rows << lane.row;
-    m_lanes.set(rows);
-
-    rebuildAxis();
-    m_sentence.clear();
-    if (m_answer.isEmpty()) return;
-    const QJsonObject waited = m_answer.value("waited").toObject(), longest = waited.value("longest").toObject();
-    const qint64 total = waited.value("seconds").toInteger();
-    if (total <= 0) {
-        m_sentence = QStringLiteral("No agent waited for you in this span.");
-        return;
-    }
-    m_sentence = "Agents waited for you " + lasted(total) + " in this span";
-    if (!longest.isEmpty()) {
-        const QString id = longest.value("session_id").toString();
-        QString name;
-        for (const auto &value : m_answer.value("lanes").toArray())
-            if (value.toObject().value("session_id").toString() == id) name = line(value.toObject().value("name"));
-        if (name.isEmpty()) name = QStringLiteral("an agent");
-        if (name.size() > 40) name = name.left(40) + QChar(0x2026);
-        m_sentence += "; the longest was " + lasted(longest.value("seconds").toInteger()) + " (" + name + ", " + when(timeOf(longest.value("from")), dated()) + ")";
-    }
-    m_sentence += '.';
+    const QJsonObject longest = m_answer.value("waited").toObject().value("longest").toObject();
+    if (longest.isEmpty()) return {};
+    QString name = line(m_lane.value(longest.value("session_id").toString()).value("name"));
+    if (name.isEmpty()) name = QStringLiteral("Not available");
+    if (name.size() > 40) name = name.left(40) + QChar(0x2026);
+    return "Longest: " + lasted(longest.value("seconds").toInteger()) + " (" + name + ", " + when(secondsOf(longest.value("from")), dated()) + ")";
 }
 
-QString TimelineController::sentenceTip() const
+QString TimelineController::shortWords() const
 {
-    const qint64 added = m_answer.value("waited").toObject().value("added_seconds").toInteger();
-    return added > 0 ? "Added up over the agents: " + lasted(added) : QString();
+    if (!m_short) return {};
+    return m_short == 1 ? QStringLiteral("1 agent ran for under a minute.") : QStringLiteral("%1 agents ran for under a minute.").arg(m_short);
 }
 
-QString TimelineController::since() const
+QString TimelineController::note() const
 {
-    const auto day = [](const QDateTime &t) { return QLocale(QLocale::English).toString(t.toLocalTime(), QStringLiteral("d MMMM yyyy")); };
     QStringList out;
-    const QDateTime states = timeOf(m_answer.value("states_since")), details = timeOf(m_answer.value("details_since"));
-    if (states.isValid()) out << "Recorded since " + day(states) + '.';
-    else if (loaded()) out << QStringLiteral("Nothing is recorded yet.");
-    if (details.isValid()) out << "Details since " + day(details) + '.';
+    const double states = secondsOf(m_answer.value("states_since"));
+    if (states && m_shownFrom.isValid() && double(m_shownFrom.toSecsSinceEpoch()) < states) out << "Nothing recorded before " + when(states, true) + '.';
+    const int more = m_answer.value("more_lanes").toInt();
+    if (more > 0) out << (more == 1 ? QStringLiteral("1 less busy agent is not shown.") : QStringLiteral("%1 less busy agents are not shown.").arg(more));
     return out.join(' ');
 }
 
-QStringList TimelineController::notes() const
+QList<LanePiece> TimelineController::drawnOf(const QString &session) const
 {
-    QStringList out;
-    for (const auto &note : m_answer.value("notes").toArray()) out << line(note);
-    const int more = m_answer.value("more_lanes").toInt();
-    if (more > 0) out << QStringLiteral("%1 more agents are not shown; the busiest are.").arg(more);
-    return out;
+    auto pieces = m_drawn.value(session).pieces.value<QList<LanePiece>>();
+    // The axis may begin after an agent of under a minute.
+    pieces.removeIf([this](const LanePiece &p) { return p.to <= m_time.from; });
+    return sy::barOf(pieces, m_time, m_width);
 }
 
-QVariantList TimelineController::piecesOf(const QString &session) const
+QVariantList TimelineController::barOf(const QString &session) const
 {
-    const int row = m_lanes.rowOf(session);
-    if (row < 0) return {};
-    const QJsonArray given = m_lane.value(session).value("pieces").toArray();
     QVariantList out;
-    for (const LanePiece &p : m_lanes.at(row).value("pieces").value<QList<LanePiece>>()) {
-        const double a = m_time.place(p.from), b = m_time.place(p.to);
-        out << QVariantMap{{"index", p.index}, {"kind", p.kind}, {"x", a}, {"width", b - a}, {"tip", pieceTip(given.at(p.index).toObject())}};
-    }
+    for (const LanePiece &p : drawnOf(session)) out << QVariantMap{{"kind", p.kind}, {"x", m_time.place(p.from)}, {"width", m_time.place(p.to) - m_time.place(p.from)}};
     return out;
 }
 
-QVariantList TimelineController::marksOf(const QString &session) const
+QString TimelineController::words(const QString &session, const LanePiece &piece) const
 {
-    const int row = m_lanes.rowOf(session);
-    if (row < 0) return {};
-    const QJsonArray given = m_lane.value(session).value("marks").toArray();
-    QVariantList out;
-    for (const LaneMark &m : m_lanes.at(row).value("marks").value<QList<LaneMark>>()) {
-        const double a = m_time.place(m.at), b = m.end ? m_time.place(m.end) : a;
-        out << QVariantMap{{"kind", m.kind}, {"x", a}, {"width", b - a}, {"tip", markTip(given.at(m.index).toObject())}};
+    const QJsonObject lane = m_lane.value(session), given = lane.value("pieces").toArray().at(piece.index).toObject();
+    QStringList out{when(piece.from, dated()) + " to " + when(piece.to, dated()) + " (" + lasted(qint64(piece.to - piece.from)) + "): "
+                    + kindWord(piece.kind, line(given.value("reason")))};
+    const QString step = line(given.value("step"));
+    if (!step.isEmpty()) out << "Step: " + step;
+    int told = 0;
+    for (const auto &value : lane.value("marks").toArray()) {
+        const QJsonObject mark = value.toObject();
+        const QString kind = mark.value("kind").toString(), text = line(mark.value("text"));
+        const double at = secondsOf(mark.value("at"));
+        if (kind == "subagent" || at < piece.from || at >= piece.to || ++told > eventsTold) continue;
+        out << when(at, dated()) + ' ' + markWord(kind) + (text.isEmpty() ? QString() : ": " + text);
     }
-    return out;
+    return out.join('\n');
 }
 
-QVariantMap TimelineController::at(const QString &session, double x, double y, double pixel) const
+QString TimelineController::at(const QString &session, double x) const
 {
-    QVariantMap nothing{{"tip", QString()}, {"index", -1}};
-    const int row = m_lanes.rowOf(session);
-    if (row < 0 || x < 0 || x > 1) return nothing;
-    if (const TimeAxis::Break *one = m_time.breakAt(x)) return {{"tip", breakTip(one->from, one->to)}, {"index", -1}};
-    const double time = m_time.time(x), second = pixel / std::max(1e-12, m_time.scale); // the seconds of a pixel
-    // The marks: moments above the pieces, subagents under them.
-    const bool top = y < 0.3, bottom = y > 0.86;
-    if (top || bottom) {
-        for (const LaneMark &m : m_lanes.at(row).value("marks").value<QList<LaneMark>>()) {
-            if (bottom != (m.kind == QLatin1String("subagent"))) continue;
-            // A number has more room than the diamond of one.
-            const double near = (m.count > 1 && !bottom ? 9 : 4) * second;
-            if (time < m.at - near || time > (m.end && bottom ? m.end : m.at) + near) continue;
-            return {{"tip", markTip(m_lane.value(session).value("marks").toArray().at(m.index).toObject())}, {"index", -1}};
-        }
-        return nothing;
-    }
-    for (const auto &value : m_axis.value("gaps").toList()) {
-        const QVariantMap gap = value.toMap();
-        if (x >= gap.value("x").toDouble() && x <= gap.value("x").toDouble() + gap.value("width").toDouble())
-            return {{"tip", QStringLiteral("Not recorded: Core did not run")}, {"index", -1}};
-    }
-    // A wait is drawn over its neighbours and is never narrower than 3 pixels, so it is found first.
-    const auto pieces = m_lanes.at(row).value("pieces").value<QList<LanePiece>>();
+    if (!m_lane.contains(session) || x < 0 || x > 1) return {};
+    const auto pieces = drawnOf(session);
+    if (pieces.isEmpty()) return {};
+    const double pixel = 1.0 / m_width, first = m_time.place(pieces.first().from), last = std::max(m_time.place(pieces.last().to), first + 8 * pixel);
+    if (x < first || x > last) return {};
+    if (const TimeAxis::Break *one = m_time.breakAt(x)) return "Nothing happened for " + roughly(one->to - one->from);
+    // A wait is drawn over its neighbours, so it is found first.
     const LanePiece *found = nullptr;
     for (const LanePiece &p : pieces) {
         const bool asks = p.kind == QLatin1String("waited");
-        if (time < p.from || time > std::max(p.to, asks ? p.from + 3 * second : p.to)) continue;
+        const double a = m_time.place(p.from), b = std::max(m_time.place(p.to), a + (asks ? narrowestWait : 1) * pixel);
+        if (x < a || x > b) continue;
         found = &p;
         if (asks) break;
     }
-    if (!found) return nothing;
-    return {{"tip", pieceTip(m_lane.value(session).value("pieces").toArray().at(found->index).toObject())}, {"index", found->index}};
+    if (found) return words(session, *found);
+    const double time = m_time.time(x);
+    for (const auto &value : m_answer.value("gaps").toArray()) {
+        const QJsonObject gap = value.toObject();
+        const double a = secondsOf(gap.value("from")), b = secondsOf(gap.value("to"));
+        if (time >= a && time <= b) return when(a, dated()) + " to " + when(b, dated()) + " (" + lasted(qint64(b - a)) + "): not recorded";
+    }
+    return {};
 }
 
-void TimelineController::pick(const QString &session, int piece)
+void TimelineController::pick(const QString &session, double x)
 {
-    const int row = m_lanes.rowOf(session);
-    const QJsonArray given = m_lane.value(session).value("pieces").toArray();
-    if (row < 0 || piece < 0 || piece >= given.size()) return;
-    const QVariantMap lane = m_lanes.at(row);
-    m_picked = {{"session", session}, {"title", lane.value("name")}, {"text", pieceTip(given.at(piece).toObject())}, {"open", lane.value("openable")}};
+    const QString text = at(session, x);
+    if (text.isEmpty()) return unpick();
+    m_pickedAt = m_time.time(x);
+    const auto s = m_session(session);
+    m_picked = {{"session", session}, {"title", m_lanes.at(m_lanes.rowOf(session)).value("name")}, {"text", text}, {"open", s.has_value()}};
     emit pickedChanged();
+}
+
+void TimelineController::step(const QString &session, int by)
+{
+    const auto pieces = drawnOf(session);
+    if (pieces.isEmpty()) return;
+    int to = by > 0 ? 0 : int(pieces.size()) - 1;
+    if (m_picked.value("session").toString() == session)
+        for (int i = 0; i < pieces.size(); ++i)
+            if (m_pickedAt >= pieces[i].from && m_pickedAt <= pieces[i].to) to = std::clamp(i + by, 0, int(pieces.size()) - 1);
+    const LanePiece &piece = pieces[to];
+    pick(session, m_time.place((std::max(piece.from, m_time.from) + piece.to) / 2));
 }
 
 void TimelineController::unpick()
