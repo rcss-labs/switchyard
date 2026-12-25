@@ -473,6 +473,42 @@ import FakeCoreKit
         #expect(store.timeline.name(of: "s-retry") == "retry\\u{202e}ipa")
     }
 
+    /// A wait of the last seconds is painted left of its time, so that it is seen: its outline lies there too.
+    @Test func theOutlineOfAWaitThatEndsNowLiesOnItsPaint() throws {
+        let data = timeline([lane("a", [piece(0, 970, .worked), piece(970, 1000, .waited)])])
+        let clicked = try #require(picture(data, width: 500).rows[0].segments.last)
+        let made = picture(data)
+        let row = made.rows[0]
+        let painted = try #require(row.segments.last)
+        #expect(painted.x1 <= 1000)
+        #expect(row.outline(of: clicked, on: made.axis) == painted.x0...painted.x1)
+        // Grown since it was clicked: the part that covers most of it.
+        var shorter = clicked
+        shorter.to = clicked.to - 10
+        #expect(row.outline(of: shorter, on: made.axis) == painted.x0...painted.x1)
+        // Not in the bar any more: where its times are.
+        var gone = clicked
+        (gone.from, gone.to) = (base - 200, base - 100)
+        gone.kind = .failed
+        #expect(row.outline(of: gone, on: made.axis) == nil)
+    }
+
+    @Test func aStretchWithoutRoomForDateAndTimeStillSaysItsDate() {
+        // Five hours of work over two days, with four breaks between them.
+        let gap = 36_000.0
+        let pieces = (0..<5).map { piece(Double($0) * gap, Double($0) * gap + 3600, .worked) }
+        let breaks = (0..<4).map { TimelineRange(base + Double($0) * gap + 3600, base + Double($0 + 1) * gap) }
+        let axis = picture(timeline([lane("a", pieces)], to: 4 * gap + 3600, breaks: breaks), width: 400).axis
+        #expect(axis.ticks.contains { $0.kind == .time && $0.label.contains("Dec") })
+    }
+
+    @Test func aRowSaysItsSumsAsKDEDoes() {
+        let rows = picture(timeline([lane("a", [piece(0, 600, .worked), piece(600, 900, .yourTurn)]),
+                                     lane("b", [piece(0, 300, .waited)], removed: true)])).rows
+        #expect(rows[0].spoken("api") == "api: did not wait, worked 10 min, finished and idle 5 min")
+        #expect(rows[1].spoken("web") == "web, removed: waited for you 5 min, worked 0 min, finished and idle 0 min")
+    }
+
     // MARK: - Keyboard, drag and width
 
     @Test func theArrowKeysChooseARowAndItsPieces() async throws {

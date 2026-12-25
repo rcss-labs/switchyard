@@ -82,6 +82,7 @@ public struct TimelinePicture: Equatable, Sendable {
         public var removed: Bool
         public var waitedSeconds: Int
         public var workedSeconds: Int
+        public var idleSeconds: Int
         /// The bar, from the agent's first to its last moment.
         public var x0: Double
         public var x1: Double
@@ -97,6 +98,25 @@ public struct TimelinePicture: Equatable, Sendable {
         var gaps: [Gap]
         var folds: [Fold]
         var clock: Clock
+
+        /// What a screen reader says of the row.
+        public func spoken(_ name: String) -> String {
+            let waited = waitedSeconds > 0 ? "waited for you \(TimelineWords.duration(waitedSeconds))" : "did not wait"
+            return "\(name)\(removed ? ", removed" : ""): \(waited), worked \(TimelineWords.duration(workedSeconds)), finished and idle \(TimelineWords.duration(idleSeconds))"
+        }
+
+        /// Where the outline of a clicked piece lies: on that piece as it is painted now, which at the ends and
+        /// where it is narrow is not where its times are; else on the one that covers most of its time.
+        public func outline(of segment: Segment, on axis: Axis) -> ClosedRange<Double>? {
+            func shared(_ other: Segment) -> TimeInterval { min(other.to, segment.to).timeIntervalSince(max(other.from, segment.from)) }
+            let alike = segments.filter { $0.kind == segment.kind }
+            if let painted = alike.first(where: { $0.from == segment.from && $0.to == segment.to })
+                ?? alike.filter({ shared($0) > 0 }).max(by: { shared($0) < shared($1) }) {
+                return painted.x0...painted.x1
+            }
+            let from = max(segment.from, axis.start), to = min(segment.to, axis.end)
+            return before == nil && to >= from ? axis.x(from)...axis.x(to) : nil
+        }
 
         /// What is at this place of the bar. A wait lies on top of its neighbours.
         public func segment(at x: Double) -> Segment? {
@@ -343,11 +363,16 @@ public struct TimelinePicture: Equatable, Sendable {
         // A span of days without a break has a day on every label.
         if !axis.folds.isEmpty || (first != last && step < 86400) {
             for start in [axis.start] + axis.folds.map(\.to) {
-                let label = (first == last ? time : both).string(from: start)
-                let wide = letter * Double(label.count), x = axis.x(start)
+                let x = axis.x(start)
                 // After the length of the break before it.
                 let after = labels.filter { $0.tick.kind == .fold && $0.tick.x < x }.map { $0.right + apart }.max() ?? 0
-                if put(inside(max(x, after), wide), x, label, .time) { named.insert(calendar.startOfDay(for: start)) }
+                // The longest that has room: without both, the date rather than the time.
+                for format in first == last ? [time] : [both, day, time] {
+                    let label = format.string(from: start)
+                    guard put(inside(max(x, after), letter * Double(label.count)), x, label, .time) else { continue }
+                    if format !== time || first == last { named.insert(calendar.startOfDay(for: start)) }
+                    break
+                }
             }
         }
         var date = first
@@ -405,7 +430,7 @@ public struct TimelinePicture: Equatable, Sendable {
             }
             if segment.x1 > from { parts.append(Part(kind: segment.kind, x0: from, x1: segment.x1)) }
         }
-        return Row(id: lane.sessionId, removed: lane.removed == true, waitedSeconds: lane.waitedSeconds, workedSeconds: lane.workedSeconds,
+        return Row(id: lane.sessionId, removed: lane.removed == true, waitedSeconds: lane.waitedSeconds, workedSeconds: lane.workedSeconds, idleSeconds: lane.yourTurnSeconds,
                    x0: x0, x1: x1, segments: segments, parts: parts, before: before, secondLine: second, marks: lane.marks, gaps: notRecorded.compactMap { gap in
                        let from = max(gap.from, pieces[0].from), to = min(gap.to, pieces[pieces.count - 1].to)
                        return to > from ? Gap(from: from, to: to, x0: axis.x(from), x1: axis.x(to)) : nil
