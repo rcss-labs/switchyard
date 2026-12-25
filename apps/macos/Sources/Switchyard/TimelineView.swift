@@ -6,9 +6,10 @@ import SwitchyardKit
 
 private let nameWidth: CGFloat = 230, rowHeight: CGFloat = 64, barHeight: CGFloat = 24, screen = "timeline"
 
-private let neutral = Brand.dynamic(light: 0xEFEDE8, dark: 0x343431)
-private let faint = Brand.dynamic(light: 0xF1EFEA, dark: 0x2A2A28)
-private let band = Brand.dynamic(light: 0xF5F3EF, dark: 0x262624)
+private let neutral = Brand.dynamic(light: 0xEFEDE8, dark: 0x454642)
+// Shades of the text colour: a fixed dark grey is not seen on a dark window.
+private let faint = Color.primary.opacity(0.07)
+private let band = Color.primary.opacity(0.045)
 
 private func color(_ kind: TimelinePicture.Kind) -> Color {
     switch kind {
@@ -161,6 +162,7 @@ struct AgentTimelineView: View {
             if let sentence = model.sentence { Text(verbatim: sentence).font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader) }
             if let longest = model.longestLine { Text(verbatim: longest).font(.callout).foregroundStyle(.secondary) }
         }
+        // The legend takes its own line when it does not fit beside the sentence: no word of it is cut.
         return ViewThatFits(in: .horizontal) {
             HStack(alignment: .top, spacing: 12) {
                 words
@@ -169,8 +171,12 @@ struct AgentTimelineView: View {
             }
             VStack(alignment: .leading, spacing: 8) {
                 words
+                HStack(spacing: 16) { swatches(picture.legend) }
+            }
+            VStack(alignment: .leading, spacing: 8) {
+                words
                 HStack(spacing: 16) { swatches(Array(picture.legend.prefix(3))) }
-                if picture.legend.count > 3 { HStack(spacing: 16) { swatches(Array(picture.legend.dropFirst(3))) } }
+                HStack(spacing: 16) { swatches(Array(picture.legend.dropFirst(3))) }
             }
         }
     }
@@ -179,7 +185,7 @@ struct AgentTimelineView: View {
         ForEach(kinds, id: \.self) { kind in
             HStack(spacing: 6) {
                 RoundedRectangle(cornerRadius: 3).fill(color(kind)).frame(width: 12, height: 12)
-                Text(kind.word).font(.callout).foregroundStyle(.secondary).lineLimit(1)
+                Text(kind.word).font(.callout).foregroundStyle(.secondary).fixedSize()
             }
         }
     }
