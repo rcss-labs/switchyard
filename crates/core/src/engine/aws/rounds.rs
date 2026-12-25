@@ -73,6 +73,9 @@ struct Known {
     first_seen: HashMap<String, DateTime<Utc>>,
     /// Alarms without the tag, by ARN: when that was read, and for which tag.
     untagged: HashMap<String, (DateTime<Utc>, String, String)>,
+    /// When AWS last answered for the tags of an alarm, by ARN, counted in `tag_answers`.
+    tag_turns: HashMap<String, u64>,
+    tag_answers: u64,
     alarm_problems: HashMap<String, String>,
     cost_problems: HashMap<String, String>,
     /// When the last alarm round began, and how long after that the next one is due.
@@ -529,48 +532,67 @@ impl Engine {
             },
         )
         .await;
-        let mut tags = JoinSet::new();
         let found = alarms.iter().flatten().flat_map(|read| &read.items);
-        for alarm in found {
-            if !self.wants_tags(&settings, &profile, &region, alarm) {
-                continue;
-            }
-            let (arn, there) = (alarm.arn.clone(), region.clone());
-            let (key, value) = (settings.aws.tag_key.clone(), settings.aws.tag_value.clone());
-            let question = move |cli: &AwsCli, name: &str| {
-                let answer = cli.tags(name, &there, &arn)?;
-                let read = intake::has_tag(&answer, &key, &value).map_err(unreadable_answer)?;
-                // Not tagged is only known from a tag list that was read whole.
-                match (read.items.is_empty(), read.unreadable) {
-                    (false, _) => Ok(true),
-                    (true, 0) => Ok(false),
-                    _ => Err(unreadable_answer(())),
-                }
-            };
-            let (engine, round, profile) = (self.clone(), round.clone(), profile.clone());
-            let (arn, region) = (alarm.arn.clone(), region.clone());
-            tags.spawn(async move {
-                let answer = ask(
-                    engine,
-                    Kind::Alarms,
-                    round,
-                    profile,
-                    &region,
-                    |_| true,
-                    question,
-                );
-                (arn, answer.await)
-            });
+        let mut wanted: Vec<&Alarm> = found
+            .filter(|alarm| self.wants_tags(&settings, &profile, &region, alarm))
+            .collect();
+        // Those AWS did not get to come first: throttling must not hide the same ones for ever.
+        {
+            let known = self.rounds.known.lock().unwrap();
+            wanted.sort_by_key(|alarm| known.tag_turns.get(&alarm.arn).copied().unwrap_or(0));
         }
+        let mut tags = JoinSet::new();
         let mut tagged = HashMap::new();
         let mut tag_errors = Vec::new();
-        while let Some(answer) = tags.join_next().await {
+        let mut wanted = wanted.into_iter();
+        loop {
+            // No more than can run at once, so that they are asked in this order.
+            while tags.len() < ALARM_COMMANDS {
+                let Some(alarm) = wanted.next() else { break };
+                let (arn, there) = (alarm.arn.clone(), region.clone());
+                let (key, value) = (settings.aws.tag_key.clone(), settings.aws.tag_value.clone());
+                let question = move |cli: &AwsCli, name: &str| {
+                    let answer = cli.tags(name, &there, &arn)?;
+                    let read = intake::has_tag(&answer, &key, &value).map_err(unreadable_answer)?;
+                    // Not tagged is only known from a tag list that was read whole.
+                    match (read.items.is_empty(), read.unreadable) {
+                        (false, _) => Ok(true),
+                        (true, 0) => Ok(false),
+                        _ => Err(unreadable_answer(())),
+                    }
+                };
+                let (engine, round, profile) = (self.clone(), round.clone(), profile.clone());
+                let (arn, region) = (alarm.arn.clone(), region.clone());
+                tags.spawn(async move {
+                    let answer = ask(
+                        engine,
+                        Kind::Alarms,
+                        round,
+                        profile,
+                        &region,
+                        |_| true,
+                        question,
+                    );
+                    (arn, answer.await)
+                });
+            }
+            let Some(done) = tags.join_next().await else {
+                break;
+            };
+            let Ok((arn, Some(answer))) = done else {
+                continue;
+            };
+            if !matches!(answer, Err(AwsError::Throttled)) {
+                let mut known = self.rounds.known.lock().unwrap();
+                known.tag_answers += 1;
+                let turn = known.tag_answers;
+                known.tag_turns.insert(arn.clone(), turn);
+            }
             match answer {
-                Ok((arn, Some(Ok(has)))) => {
+                Ok(has) => {
                     tagged.insert(arn, has);
                 }
-                Ok((_, Some(Err(error)))) => tag_errors.push(error),
-                _ => {}
+                Err(error) => tag_errors.push(error),
             }
         }
         Pair {
@@ -668,6 +690,7 @@ impl Engine {
             let kept = |arn: &String| !here(arn) || firing.contains(arn.as_str());
             known.first_seen.retain(|arn, _| kept(arn));
             known.untagged.retain(|arn, _| kept(arn));
+            known.tag_turns.retain(|arn, _| kept(arn));
         }
         for item in self.store.list_source_items().unwrap_or_default() {
             let gone = item.source == SourceKind::Aws

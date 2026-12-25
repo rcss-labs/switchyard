@@ -39,6 +39,8 @@ enum Answer {
 
 #[derive(Default)]
 struct World {
+    /// How many tag questions are answered before AWS asks to slow down.
+    tags_left: Option<usize>,
     /// Firing alarms, by account and region.
     firing: BTreeMap<(String, String), Vec<Value>>,
     /// The tags of an alarm, by ARN.
@@ -162,6 +164,15 @@ impl CommandRunner for Aws {
                 return failed("An error occurred (Throttling) when calling the operation: no")
             }
             None => {}
+        }
+        if command == "cloudwatch list-tags-for-resource" {
+            match &mut world.tags_left {
+                Some(0) => {
+                    return failed("An error occurred (Throttling) when calling the operation: no")
+                }
+                Some(left) => *left -= 1,
+                None => {}
+            }
         }
         let body = match command.as_str() {
             "sts get-caller-identity" => json!({"Account": account}),
@@ -1355,6 +1366,19 @@ async fn silence_and_throttling_end_the_questions_to_a_profile_and_region() {
         assert!((1..=3).contains(&tags), "{tags} tag questions");
         assert_eq!(rig.listed().await, [id_of(ONE, WEST, "gone")]);
     }
+}
+
+#[tokio::test]
+async fn throttling_does_not_hide_the_same_alarms_for_ever() {
+    let mut rig = rig(&[prod()], &[WEST]).await;
+    for n in 0..10 {
+        rig.fire(ONE, WEST, &format!("a-{n}"), 600);
+    }
+    for _ in 0..8 {
+        rig.world().tags_left = Some(2);
+        rig.alarms().await;
+    }
+    assert_eq!(rig.listed().await.len(), 10);
 }
 
 #[tokio::test]
