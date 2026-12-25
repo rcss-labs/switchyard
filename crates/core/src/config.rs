@@ -31,6 +31,8 @@ pub struct CoreConfig {
     /// socket. Another one only in tests: no process there outlives SIGKILL.
     pub sweep: Sweep,
     pub home: PathBuf,
+    /// The owner's AWS configuration, which the `aws` command reads too. Read, never written.
+    pub aws_config_file: PathBuf,
     /// Database, per-session state and request files.
     pub data_dir: PathBuf,
     pub socket_path: PathBuf,
@@ -135,7 +137,16 @@ impl CoreConfig {
             .or_else(|_| std::env::var("LOGNAME"))
             .unwrap_or_else(|_| "user".into());
         let locate = switchyard_runner::tools::locate;
+        // As the `aws` command does, which gets Core's environment.
+        let aws_config_file = match std::env::var("AWS_CONFIG_FILE") {
+            Ok(path) if !path.is_empty() => match path.strip_prefix("~/") {
+                Some(rest) => home.join(rest),
+                None => PathBuf::from(path),
+            },
+            _ => home.join(".aws/config"),
+        };
         Ok(Self {
+            aws_config_file,
             adopt_window: Duration::from_secs(5),
             offer_fresh: Duration::from_secs(30),
             clock_ahead: Default::default(),

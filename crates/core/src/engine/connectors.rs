@@ -15,13 +15,14 @@ use switchyard_proto::{ConnectorAccess, ConnectorState, ConnectorStatus, NoticeK
 use switchyard_runner::caller;
 use switchyard_secrets::{OpCheckError, Secret, SecretsError};
 
-const CONNECTORS: [&str; 6] = [
+const CONNECTORS: [&str; 7] = [
     "jira",
     "github",
     "slack",
     "onepassword",
     YUMDRAKE,
     YUMDRAKE_AGENTS,
+    AWS,
 ];
 /// The owner's own login, which fills the Inbox.
 const YUMDRAKE: &str = "yumdrake";
@@ -41,6 +42,7 @@ pub(super) fn source_kind(name: &str) -> Option<SourceKind> {
         "github" => Some(SourceKind::Github),
         "slack" => Some(SourceKind::Slack),
         YUMDRAKE => Some(SourceKind::Yumdrake),
+        AWS => Some(SourceKind::Aws),
         _ => None,
     }
 }
@@ -401,7 +403,9 @@ pub(super) struct Connectors {
     file: PathBuf,
     table: Mutex<Table>,
     /// One change of a login at a time.
-    change: tokio::sync::Mutex<()>,
+    pub(super) change: tokio::sync::Mutex<()>,
+    /// AWS has no token: what is known of it is kept apart.
+    pub(super) aws: super::aws::AwsState,
 }
 
 impl Connectors {
@@ -420,6 +424,7 @@ impl Connectors {
                 deleted: HashSet::new(),
             }),
             change: Default::default(),
+            aws: super::aws::AwsState::load(data_dir),
         }
     }
 
@@ -463,7 +468,7 @@ fn store_unavailable(e: impl std::fmt::Display) -> RpcError {
     rpc(error_code::CREDENTIALS_UNAVAILABLE, e.to_string())
 }
 
-fn cancelled() -> RpcError {
+pub(super) fn cancelled() -> RpcError {
     conflict("cancelled: nothing was saved")
 }
 
@@ -813,7 +818,11 @@ impl Engine {
 
     async fn is_set(&self, names: &'static [&'static str]) -> Result<Vec<bool>, RpcError> {
         self.secrets(move |b| {
-            let has = |name: &&str| Slot::of(name).has(b);
+            // AWS has no token in any store: its entry says whether it is connected.
+            let has = |name: &&str| match *name {
+                AWS => Ok(false),
+                name => Slot::of(name).has(b),
+            };
             Ok(names.iter().map(|n| has(n).unwrap_or(false)).collect())
         })
         .await
@@ -823,6 +832,9 @@ impl Engine {
         let Some(at) = CONNECTORS.iter().position(|c| *c == name) else {
             return Err(invalid("no such connector"));
         };
+        if name == AWS {
+            return Ok(self.aws_entry());
+        }
         let is_set = self.is_set(&CONNECTORS).await?;
         let mut entry = self.entry(name, is_set[at]);
         self.look_for_cli(&mut entry, false).await;
@@ -849,6 +861,10 @@ impl Engine {
         let is_set = self.is_set(&CONNECTORS).await?;
         let mut entries = Vec::new();
         for (name, set) in CONNECTORS.iter().zip(is_set) {
+            if *name == AWS {
+                entries.push(self.aws_entry());
+                continue;
+            }
             let mut entry = self.entry(name, set);
             self.look_for_cli(&mut entry, false).await;
             entries.push(entry);
@@ -1139,6 +1155,7 @@ impl Engine {
         if shown(before) != shown(after) {
             self.publish_unseen();
         }
+        self.aws_settings_changed(before, after);
         let site = |s: &Settings| (s.jira_base_url.clone(), s.jira_email.clone());
         if site(before) != site(after) {
             self.new_generation("jira");
@@ -1193,7 +1210,7 @@ impl Engine {
     pub(crate) async fn connectors_check(&self, name: &str) -> ApiResult {
         // It has no token: what follows would read another login's.
         if name == AWS {
-            return Err(super::aws::not_yet());
+            return self.aws_check().await;
         }
         self.check_login(name).await?;
         let mut entry = self.status(name).await?;
@@ -1242,7 +1259,7 @@ impl Engine {
     pub(crate) async fn connectors_disconnect(&self, name: &str) -> ApiResult {
         // It has no token: what follows would delete another login's.
         if name == AWS {
-            return Err(super::aws::not_yet());
+            return self.aws_disconnect().await;
         }
         let _change = self.connectors.change.lock().await;
         self.new_generation(name);

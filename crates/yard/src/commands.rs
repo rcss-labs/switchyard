@@ -165,7 +165,8 @@ pub enum ConnectorCommand {
         /// (your own token, for the Inbox) or yumdrake_agents (the one agents get)
         name: String,
     },
-    /// Show which connectors have a token (never the values)
+    /// Show which connectors are set up (never a token). AWS has no token: it is connected in
+    /// the app, with your SSO profiles.
     List,
 }
 

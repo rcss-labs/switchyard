@@ -1615,13 +1615,12 @@ async fn aws_takes_no_token_and_touches_no_other() {
         let error = rig.err(method, token.clone()).await;
         assert_eq!(error["code"], -32602, "{method}: {error}");
     }
-    for method in [
-        "connectors.connect",
-        "connectors.check",
-        "connectors.disconnect",
-    ] {
-        let error = rig.err(method, json!({"name": "aws"})).await;
-        assert_eq!(error["code"], -32011, "{method}: {error}");
+    // Without a profile there is nothing to connect with, and nothing to check or undo.
+    let error = rig.err("connectors.connect", json!({"name": "aws"})).await;
+    assert_eq!(error["code"], -32011, "{error}");
+    for method in ["connectors.check", "connectors.disconnect"] {
+        let entry = rig.ok(method, json!({"name": "aws"})).await;
+        assert_eq!(entry["state"], "not_set", "{method}: {entry}");
     }
     assert_eq!(rig.token("op-service-account").as_deref(), Some(GOOD));
     assert_eq!(rig.entry("onepassword").await["state"], "connected");

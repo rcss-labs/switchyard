@@ -5,5 +5,5 @@ mod connect;
 mod rounds;
 mod start;
 
-pub(super) use connect::not_yet;
+pub(super) use connect::AwsState;
 pub(super) use rounds::aws_loop;

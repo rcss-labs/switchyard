@@ -50,6 +50,7 @@ async fn rig() -> Rig {
         sweep: switchyard_core::config::sweep_session,
         home: root.join("home"),
         data_dir: root.join("data"),
+        aws_config_file: root.join("home/.aws/config"),
         socket_path: run.join("core.sock"),
         yard_binary: PathBuf::from("/usr/bin/true"),
         ssh_binary: PathBuf::from("/usr/bin/ssh"),
