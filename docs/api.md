@@ -713,7 +713,7 @@ Tried by hand on 2026-12-24 with Claude Code and Codex 0.163.0 in a temporary ho
 
 ## Agents that open agents
 
-`agents.open` is `sessions.create` asked by an agent: `opener` is its session, and the other fields are those of `CreateSession`. It answers the new `Session`; without `host` the new agent runs where its opener runs, and as every agent it starts when an app is open. `agents.list` answers the sessions. `yard new` and `yard list` use these two inside an agent (`SWITCHYARD_SESSION_ID` is set), and `sessions.create` and `sessions.list` otherwise or with a Core that does not know them. The owner gets an `agent_opened` notice for each agent opened.
+`agents.open` is `sessions.create` asked by an agent: `opener` is its session, and the other fields are those of `CreateSession`. It answers the new `Session`; without `host` the new agent runs where its opener runs, and as every agent it starts when an app is open. `agents.list` answers the sessions. `yard new` and `yard list` use these two inside an agent (`SWITCHYARD_SESSION_ID` is set), and `sessions.create` and `sessions.list` otherwise or with a Core that does not know them. On Core's own socket they also fall back when the id is of no session (a terminal left from a removed one); over a host's link that is an error. The owner gets an `agent_opened` notice for each agent opened.
 
 On Core's computer any host may be named and all sessions are listed. Over a host's link an agent opens and lists agents of its own host only, within limits: docs/remote.md, "Who may call what".
 
