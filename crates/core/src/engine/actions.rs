@@ -253,6 +253,10 @@ impl Engine {
         if item.source == SourceKind::Yumdrake {
             return Err(declined("A Yumdrake run takes no comments."));
         }
+        // Nor may what AWS says, before an agent starts.
+        if item.source == SourceKind::Aws {
+            return Err(declined("An AWS item takes no comments."));
+        }
         let item = self.item_for_brief(item).await;
         let agent_said = item
             .session_id

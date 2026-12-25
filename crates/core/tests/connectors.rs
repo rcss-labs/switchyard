@@ -10,7 +10,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use switchyard_core::api::{Api, Scope};
 use switchyard_core::app::{self, CoreHandle};
+use switchyard_core::call::{Call, SaveSettingsParams};
 use switchyard_core::config::CoreConfig;
 use switchyard_intake::{HttpClient, HttpRequest, HttpResponse, IntakeError};
 use switchyard_secrets::{
@@ -1575,4 +1577,59 @@ async fn saving_without_a_token_leaves_a_source_that_is_off_off() {
         }
         assert_eq!(rig.settings().await["enabled_sources"], json!([name]));
     }
+}
+
+#[tokio::test]
+async fn the_amount_must_be_a_number_from_zero() {
+    let mut rig = rig().await;
+    let amount = |value: Value| json!({"settings": {"aws": {"cost_min_usd": value}}});
+    for good in [json!(0), json!(2.5)] {
+        rig.ok("settings.save", amount(good.clone())).await;
+        let stored = rig.settings().await["aws"]["cost_min_usd"].clone();
+        assert_eq!(stored.as_f64(), good.as_f64());
+    }
+    for bad in [json!(-1), json!(-0.01), json!(null), json!("NaN")] {
+        let error = rig.err("settings.save", amount(bad.clone())).await;
+        assert_eq!(error["code"], -32602, "{bad}: {error}");
+    }
+    // JSON has no such numbers; a caller inside Core does.
+    let engine = rig.core.as_ref().unwrap().engine.clone();
+    for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut settings = switchyard_proto::Settings::default();
+        settings.aws.cost_min_usd = bad;
+        let sent = vec!["aws".into()];
+        let call = Call::SettingsSave(Box::new(SaveSettingsParams { settings, sent }));
+        let error = engine.call(&Scope::Local, call).await.unwrap_err();
+        assert_eq!(error.code, -32602, "{bad}: {}", error.message);
+    }
+    assert_eq!(rig.settings().await["aws"]["cost_min_usd"], 2.5);
+}
+
+/// AWS has no token: nothing said of it may reach another login's.
+#[tokio::test]
+async fn aws_takes_no_token_and_touches_no_other() {
+    let mut rig = rig().await;
+    rig.connect("onepassword", GOOD).await;
+    let token = json!({"name": "aws", "token": NEWER});
+    for method in ["connectors.set_token", "connectors.connect"] {
+        let error = rig.err(method, token.clone()).await;
+        assert_eq!(error["code"], -32602, "{method}: {error}");
+    }
+    for method in [
+        "connectors.connect",
+        "connectors.check",
+        "connectors.disconnect",
+    ] {
+        let error = rig.err(method, json!({"name": "aws"})).await;
+        assert_eq!(error["code"], -32011, "{method}: {error}");
+    }
+    assert_eq!(rig.token("op-service-account").as_deref(), Some(GOOD));
+    assert_eq!(rig.entry("onepassword").await["state"], "connected");
+    assert_eq!(
+        rig.ok("aws.profiles", json!({})).await["profiles"],
+        json!([])
+    );
+    let ping = rig.ok("system.ping", Value::Null).await;
+    let capabilities = ping["capabilities"].as_array().unwrap();
+    assert!(capabilities.contains(&json!("aws_inbox")), "{ping}");
 }

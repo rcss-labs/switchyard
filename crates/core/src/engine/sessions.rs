@@ -290,6 +290,7 @@ impl Engine {
         if let Some(item) = source.clone() {
             let text = match item.source {
                 SourceKind::Yumdrake => self.yumdrake_brief(&item).await,
+                SourceKind::Aws => self.aws_brief(&item).await,
                 _ => brief::render(&self.item_for_brief(item).await, &[]),
             };
             ws.write_file(&state_path(&session, "brief.md"), &text, 0o600)
@@ -949,8 +950,8 @@ impl Engine {
         if steps.comment_back {
             match &source {
                 None => warnings.push("comment skipped: no linked source item".into()),
-                // A run takes none, so there is nothing to warn of.
-                Some(item) if item.source == SourceKind::Yumdrake => {}
+                // A run and an AWS item take none, so there is nothing to warn of.
+                Some(item) if matches!(item.source, SourceKind::Yumdrake | SourceKind::Aws) => {}
                 Some(item) => {
                     let summary = format!("Finished work on \"{}\".", session.name);
                     let body = tagged_comment(&summary, pr_url.as_deref());
@@ -1143,10 +1144,16 @@ pub(super) fn github_repo(url: &str) -> Option<String> {
     (parts.next().is_none() && ok(owner) && ok(name)).then(|| format!("{owner}/{name}"))
 }
 
-/// What a branch is named after. The id of a Yumdrake item holds the server's address.
+/// What a branch is named after. The id of a Yumdrake item holds the server's address, that of
+/// an AWS item the account.
 fn branch_key(item: &SourceItem) -> &str {
     match item.source {
         SourceKind::Yumdrake => item.external_id.rsplit('/').next().unwrap_or_default(),
+        // Only the kind: the title says which one.
+        SourceKind::Aws => match item.external_id.starts_with("cost/") {
+            true => "cost",
+            false => "alarm",
+        },
         _ => &item.external_id,
     }
 }
@@ -1156,6 +1163,7 @@ fn compose_prompt(source: Option<&SourceItem>, first: Option<&str>) -> Option<St
     let ticket = source.map(|item| {
         let from = match item.source {
             SourceKind::Yumdrake => "a failed deploy",
+            SourceKind::Aws => "something AWS reports",
             _ => "a ticket",
         };
         format!("Your task comes from {from}. Read .switchyard/brief.md first.")
@@ -1485,7 +1493,37 @@ impl ResumeFailure {
 
 #[cfg(test)]
 mod tests {
-    use super::github_repo;
+    use super::{branch_key, git, github_repo, SourceItem, SourceKind};
+
+    #[test]
+    fn a_branch_of_an_aws_item_names_no_account_and_no_id() {
+        let item = |external_id: &str, title: &str| SourceItem {
+            id: format!("aws:{external_id}"),
+            source: SourceKind::Aws,
+            external_id: external_id.into(),
+            url: String::new(),
+            title: title.into(),
+            body: String::new(),
+            status: String::new(),
+            seen: false,
+            dismissed: false,
+            changes: Vec::new(),
+            session_id: None,
+            updated_at: chrono::DateTime::default(),
+            detail: None,
+        };
+        let branch = |item: &SourceItem| git::branch_name(branch_key(item), &item.title);
+        let alarm = item(
+            "arn:aws:cloudwatch:eu-west-1:111111111111:alarm:orders 5xx rate",
+            "orders 5xx rate",
+        );
+        assert_eq!(branch(&alarm), "alarm-orders-5xx-rate");
+        let cost = item(
+            "cost/111111111111/abc-123",
+            "Amazon EC2 costs more than usual",
+        );
+        assert_eq!(branch(&cost), "cost-amazon-ec2-costs-more-than-usual");
+    }
 
     #[test]
     fn github_urls_become_owner_slash_name_and_other_hosts_do_not() {

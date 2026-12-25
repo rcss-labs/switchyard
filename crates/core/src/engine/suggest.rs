@@ -1207,10 +1207,10 @@ impl Engine {
             Some(item) => format!("{}@{}", item.id, item.updated_at.to_rfc3339()),
             None => format!("text:{:x}", hash_of(&text)),
         };
-        // What a run says may not be sent to an AI, so for one no program is run.
-        let of_a_run = item
+        // What a run or AWS says may not be sent to an AI, so for those no program is run.
+        let not_for_an_ai = item
             .as_ref()
-            .is_some_and(|i| i.source == SourceKind::Yumdrake);
+            .is_some_and(|i| matches!(i.source, SourceKind::Yumdrake | SourceKind::Aws));
         if let Some(path) = item.as_ref().and_then(|i| self.remembered_repository(i)) {
             return to_value(&used_last_time(path));
         }
@@ -1244,7 +1244,7 @@ impl Engine {
                 item_url: &item_url,
                 text: &text,
                 agent,
-                enabled: settings.suggest_workspace && !of_a_run,
+                enabled: settings.suggest_workspace && !not_for_an_ai,
                 candidates: &candidates,
                 launch: &launch,
                 home: &seeds.home,
@@ -1254,7 +1254,7 @@ impl Engine {
         .await
         .map_err(internal)?;
         let mut suggestion = suggestion;
-        if of_a_run && suggestion.method == SuggestMethod::None {
+        if not_for_an_ai && suggestion.method == SuggestMethod::None {
             suggestion.reason = "Choose the repository this job deploys.".into();
         }
         to_value(&suggestion)
