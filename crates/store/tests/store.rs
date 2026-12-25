@@ -1284,3 +1284,92 @@ fn a_slack_message_fetched_as_another_type_stays_seen() {
     assert!(stored.seen);
     assert!(stored.changes.is_empty(), "{:?}", stored.changes);
 }
+
+fn of_yumdrake(external_id: &str) -> SourceItem {
+    SourceItem {
+        source: SourceKind::Yumdrake,
+        status: "failed".into(),
+        ..item(external_id)
+    }
+}
+
+#[test]
+fn settling_an_item_keeps_the_owners_flags_and_tells_of_no_change() {
+    let store = Store::open_in_memory().unwrap();
+    let mut failed = of_yumdrake("h/1/2");
+    failed.dismissed = true;
+    failed.changes = vec!["body changed".into()];
+    store.upsert_source_item(&failed).unwrap();
+    store.settle_source_item(&failed.id).unwrap();
+    let settled = store.get_source_item(&failed.id).unwrap().unwrap();
+    assert_eq!(
+        settled,
+        SourceItem {
+            status: "settled".into(),
+            ..failed
+        }
+    );
+    assert!(store.settle_source_item("nope").is_err());
+}
+
+#[test]
+fn a_read_that_began_before_the_settling_does_not_undo_it() {
+    let store = Store::open_in_memory().unwrap();
+    let run = of_yumdrake("h/1/2");
+    store.upsert_source_item(&run).unwrap();
+    store.settle_source_item(&run.id).unwrap();
+    assert_eq!(store.set_source_item_read(&run).unwrap().status, "settled");
+
+    // Another source's status is its own word, whatever it says.
+    let ticket = SourceItem {
+        status: "settled".into(),
+        ..item("A-1")
+    };
+    store.upsert_source_item(&ticket).unwrap();
+    let read = SourceItem {
+        status: "Open".into(),
+        ..ticket
+    };
+    assert_eq!(store.set_source_item_read(&read).unwrap().status, "Open");
+}
+
+#[test]
+fn the_repository_of_a_job_is_replaced_and_kept_for_its_server() {
+    let store = Store::open_in_memory().unwrap();
+    assert_eq!(store.job_repo("a", "deploy").unwrap(), None);
+    store.remember_job_repo("a", "deploy", "/one").unwrap();
+    store.remember_job_repo("b", "deploy", "/other").unwrap();
+    store.remember_job_repo("a", "deploy", "/two").unwrap();
+    assert_eq!(
+        store.job_repo("a", "deploy").unwrap().as_deref(),
+        Some("/two")
+    );
+    assert_eq!(
+        store.job_repo("b", "deploy").unwrap().as_deref(),
+        Some("/other")
+    );
+}
+
+#[test]
+fn a_database_without_the_job_tables_gets_them_on_opening() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("yard.db");
+    let version = {
+        let store = Store::open(&path).unwrap();
+        store.upsert_source_item(&item("A-1")).unwrap();
+        store.schema_version().unwrap()
+    };
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch("DROP TABLE item_jobs; DROP TABLE job_repos;")
+        .unwrap();
+    drop(conn);
+    let store = Store::open(&path).unwrap();
+    assert_eq!(store.schema_version().unwrap(), version);
+    assert!(store.get_source_item("item-A-1").unwrap().is_some());
+    store.remember_item_job("item-A-1", "deploy").unwrap();
+    store.remember_job_repo("a", "deploy", "/one").unwrap();
+    assert_eq!(
+        store.item_job("item-A-1").unwrap().as_deref(),
+        Some("deploy")
+    );
+}

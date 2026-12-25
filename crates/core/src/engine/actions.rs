@@ -249,6 +249,10 @@ impl Engine {
 
     pub(super) async fn inbox_draft_comment(&self, id: &str) -> ApiResult {
         let item = self.item(id)?;
+        // What a run says may not be sent to an AI (docs/superpowers/specs/2026-12-25-yumdrake-design.md).
+        if item.source == SourceKind::Yumdrake {
+            return Err(declined("A Yumdrake run takes no comments."));
+        }
         let item = self.item_for_brief(item).await;
         let agent_said = item
             .session_id

@@ -17,7 +17,7 @@ use std::time::Duration;
 use std::time::Instant;
 use switchyard_extensions::{CommandSpec, RunError, SystemRunner};
 use switchyard_proto::{
-    AgentKind, RepoCandidate, SuggestConfidence, SuggestMethod, WorkspaceSuggestion,
+    AgentKind, RepoCandidate, SourceKind, SuggestConfidence, SuggestMethod, WorkspaceSuggestion,
 };
 
 /// How long the headless program may take before its process group is killed.
@@ -1150,6 +1150,22 @@ pub(crate) fn earlier_repos(sessions: &[switchyard_proto::Session]) -> Vec<PathB
     earlier
 }
 
+/// The answer for a job an agent worked on before.
+fn used_last_time(path: PathBuf) -> WorkspaceSuggestion {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
+    WorkspaceSuggestion {
+        primary: Some(RepoCandidate {
+            path: path.to_string_lossy().into_owned(),
+            name: name.unwrap_or_default(),
+        }),
+        also: Vec::new(),
+        confidence: SuggestConfidence::High,
+        reason: "Used last time for this job".into(),
+        method: SuggestMethod::Link,
+        problem: None,
+    }
+}
+
 // --- the method ----------------------------------------------------------------------------
 
 impl Engine {
@@ -1191,6 +1207,13 @@ impl Engine {
             Some(item) => format!("{}@{}", item.id, item.updated_at.to_rfc3339()),
             None => format!("text:{:x}", hash_of(&text)),
         };
+        // What a run says may not be sent to an AI, so for one no program is run.
+        let of_a_run = item
+            .as_ref()
+            .is_some_and(|i| i.source == SourceKind::Yumdrake);
+        if let Some(path) = item.as_ref().and_then(|i| self.remembered_repository(i)) {
+            return to_value(&used_last_time(path));
+        }
         let item_url = item.map(|i| i.url).unwrap_or_default();
         let agent = p.agent.unwrap_or(settings.default_agent);
 
@@ -1221,7 +1244,7 @@ impl Engine {
                 item_url: &item_url,
                 text: &text,
                 agent,
-                enabled: settings.suggest_workspace,
+                enabled: settings.suggest_workspace && !of_a_run,
                 candidates: &candidates,
                 launch: &launch,
                 home: &seeds.home,
@@ -1230,6 +1253,10 @@ impl Engine {
         })
         .await
         .map_err(internal)?;
+        let mut suggestion = suggestion;
+        if of_a_run && suggestion.method == SuggestMethod::None {
+            suggestion.reason = "Choose the repository this job deploys.".into();
+        }
         to_value(&suggestion)
     }
 }
